@@ -197,11 +197,13 @@ fn flush_cross_edition_events_dim(
         }
         bsrv.pending_effects.clear();
     }
-    return relayed + flush_cross_edition_events(jsrv, bsrv);
+    relayed += flush_cross_edition_events_core(jsrv, bsrv);
+    relayed += sync_pl9_domain_store_dim(jsrv, bsrv, pmgr);
+    return relayed;
 }
 
-// Drain pending Java <-> Bedrock block updates, chat, effects, boats, containers, and PL9 state.
-fn flush_cross_edition_events(
+// Drain pending Java <-> Bedrock block updates, chat, effects, boats, and containers (excluding PL9).
+fn flush_cross_edition_events_core(
     jsrv: java_proto::Server&,
     bsrv: bedrock_proto::Server&,
 ) -> i32 {
@@ -214,7 +216,7 @@ fn flush_cross_edition_events(
         && boat::g_sync_events.len == 0
         && java_proto::g_java_pending_chest_slots.len == 0
         && bsrv.pending_container_slots.len == 0 {
-        return sync_pl9_domain_store(jsrv, bsrv);
+        return 0;
     }
 
     let j_active = has_active_java(jsrv);
@@ -431,7 +433,13 @@ fn flush_cross_edition_events(
         }
         bsrv.pending_container_slots.clear();
     }
-    // Sync PL9 domain store (/title, /playsound, /stopsound, /particle, /scoreboard, /bossbar, /worldborder)
-    relayed += sync_pl9_domain_store(jsrv, bsrv);
     return relayed;
+}
+
+// Legacy wrapper retained for callers without `player::Manager&` (prefer `flush_cross_edition_events_dim`).
+fn flush_cross_edition_events(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+) -> i32 {
+    return flush_cross_edition_events_core(jsrv, bsrv) + sync_pl9_domain_store(jsrv, bsrv);
 }

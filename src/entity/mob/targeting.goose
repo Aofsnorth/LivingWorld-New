@@ -111,7 +111,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
         let pidx = player::find_by_entity_id(pmgr, m.hurt_by_entity_id);
         if pidx >= 0 && pidx < pmgr.players.len {
             let p .= pmgr.players[pidx];
-            if is_valid_combat_target(p) {
+            if is_valid_combat_target(p) && p.dim == m.dim {
                 m.target_entity_id = m.hurt_by_entity_id;
                 record_target_seen(m, p);
                 return pidx;
@@ -126,7 +126,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
                 let pidx = player::find_by_entity_id(pmgr, m.anger_target_id);
                 if pidx >= 0 && pidx < pmgr.players.len {
                     let p .= pmgr.players[pidx];
-                    if is_valid_combat_target(p) {
+                    if is_valid_combat_target(p) && p.dim == m.dim {
                         if scan_due && find_staring_player(m, w, pmgr) == pidx {
                             m.anger_expire_tick = m.ai_tick + GAZE_ANGER_TICKS;
                         }
@@ -166,7 +166,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
                 let pidx = player::find_by_entity_id(pmgr, m.anger_target_id);
                 if pidx >= 0 && pidx < pmgr.players.len {
                     let p .= pmgr.players[pidx];
-                    if is_valid_combat_target(p) {
+                    if is_valid_combat_target(p) && p.dim == m.dim {
                         m.target_entity_id = m.anger_target_id;
                         record_target_seen(m, p);
                         return pidx;
@@ -203,7 +203,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
             let cur_idx = player::find_by_entity_id(pmgr, m.target_entity_id);
             if cur_idx >= 0 && cur_idx < pmgr.players.len {
                 let cp .= pmgr.players[cur_idx];
-                if is_valid_combat_target(cp) {
+                if is_valid_combat_target(cp) && cp.dim == m.dim {
                     let keep_gold_ok = !def.aggressive_unless_gold || !player_wearing_gold_for_piglin(cp) || m.provoked;
                     let dx = cp.x - m.x;
                     let dz = cp.z - m.z;
@@ -246,7 +246,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
         for i in pmgr.players.len {
             if i >= pmgr.players.len { break; }
             let p .= pmgr.players[i];
-            if !is_valid_combat_target(p) { continue; }
+            if !is_valid_combat_target(p) || p.dim != m.dim { continue; }
             if def.aggressive_unless_gold && player_wearing_gold_for_piglin(p) && !m.provoked {
                 continue;
             }
@@ -294,7 +294,7 @@ fn find_tempting_player(m: MobEntity&, def: MobDef, pmgr: player::Manager&) -> i
     var best_idx: i64 = -1;
     var best_sq = TEMPT_RANGE_SQ;
     for i in pmgr.players.len {
-        if !pmgr.players[i].online || !pmgr.players[i].alive { continue; }
+        if !pmgr.players[i].online || !pmgr.players[i].alive || pmgr.players[i].dim != m.dim { continue; }
         let dx = pmgr.players[i].x - m.x;
         let dz = pmgr.players[i].z - m.z;
         let sq = dx * dx + dz * dz;
@@ -384,6 +384,7 @@ fn enqueue_ranged_shot(s: Store&, idx: i64, def: MobDef, target_p: player::Playe
         effect_id:    eff_id,
         effect_amp:   eff_amp,
         effect_ticks: eff_ticks,
+        dim:          m.dim,
     });
     push_sound(s, m, def, sound::SoundKind.Shoot, 1.0, 1.0);
     set_body_yaw(m, yaw);

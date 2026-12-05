@@ -195,21 +195,21 @@ fn has_memory_target(m: MobEntity&) -> bool {
 }
 
 fn expire_brain_memories(m: MobEntity&, def: MobDef, pmgr: player::Manager&) {
-    // 1. MEM_HURT_BY expiration (100 ticks or attacker offline/dead)
+    // 1. MEM_HURT_BY expiration (100 ticks or attacker offline/dead/other dim)
     if m.hurt_by_entity_id >= 0 {
         let expired = (m.ai_tick - m.hurt_by_tick) > HURT_BY_FORGET_TICKS;
         let pidx = player::find_by_entity_id(pmgr, m.hurt_by_entity_id);
-        let invalid = pidx < 0 || pidx >= pmgr.players.len || !pmgr.players[pidx].online || !pmgr.players[pidx].alive;
+        let invalid = pidx < 0 || pidx >= pmgr.players.len || !pmgr.players[pidx].online || !pmgr.players[pidx].alive || pmgr.players[pidx].dim != m.dim;
         if expired || invalid {
             m.hurt_by_entity_id = -1;
         }
     }
 
-    // 2. MEM_ANGRY_AT expiration (600 ticks or target invalid)
+    // 2. MEM_ANGRY_AT expiration (600 ticks or target invalid/other dim)
     if m.anger_target_id >= 0 {
         let expired = m.ai_tick >= m.anger_expire_tick;
         let pidx = player::find_by_entity_id(pmgr, m.anger_target_id);
-        let invalid = pidx < 0 || pidx >= pmgr.players.len || !is_valid_combat_target(pmgr.players[pidx]);
+        let invalid = pidx < 0 || pidx >= pmgr.players.len || !is_valid_combat_target(pmgr.players[pidx]) || pmgr.players[pidx].dim != m.dim;
         if expired || invalid {
             let old_id = m.anger_target_id;
             m.anger_target_id = -1;
@@ -222,10 +222,10 @@ fn expire_brain_memories(m: MobEntity&, def: MobDef, pmgr: player::Manager&) {
         }
     }
 
-    // 3. MEM_ATTACK_TARGET validation (invalidate immediately if offline/dead/creative/spectator)
+    // 3. MEM_ATTACK_TARGET validation (invalidate immediately if offline/dead/creative/spectator/other dim)
     if m.target_entity_id >= 0 {
         let pidx = player::find_by_entity_id(pmgr, m.target_entity_id);
-        if pidx < 0 || pidx >= pmgr.players.len || !is_valid_combat_target(pmgr.players[pidx]) {
+        if pidx < 0 || pidx >= pmgr.players.len || !is_valid_combat_target(pmgr.players[pidx]) || pmgr.players[pidx].dim != m.dim {
             m.target_entity_id = -1;
         }
     }
@@ -236,14 +236,18 @@ fn expire_brain_memories(m: MobEntity&, def: MobDef, pmgr: player::Manager&) {
 // Horizontal simulation distance (96 blocks) beyond which mob AI & physics fast-path skip.
 const SIM_DIST_SQ: f64 = 9216.0;
 
-fn is_within_sim_dist(x: f64, z: f64, pmgr: player::Manager&) -> bool {
+fn is_within_sim_dist_dim(dim: i32, x: f64, z: f64, pmgr: player::Manager&) -> bool {
     for pi in pmgr.players.len {
-        if !pmgr.players[pi].online { continue; }
+        if !pmgr.players[pi].online || pmgr.players[pi].dim != dim { continue; }
         let dx = pmgr.players[pi].x - x;
         let dz = pmgr.players[pi].z - z;
         if (dx * dx + dz * dz) <= SIM_DIST_SQ { return true; }
     }
     return false;
+}
+
+fn is_within_sim_dist(x: f64, z: f64, pmgr: player::Manager&) -> bool {
+    return is_within_sim_dist_dim(world::DIM_OVERWORLD, x, z, pmgr);
 }
 
 fn tick_mob_melee_and_passive_goals(
@@ -430,7 +434,11 @@ fn tick_mob_melee_and_passive_goals(
                     mate.breed_cooldown = BREEDING_COOLDOWN_TICKS;
                     clear_breed_cache_for(m.entity_id);
                     clear_breed_cache_for(mate.entity_id);
-                    let _ = spawn_with_options(s, sp, (m.x + mx) * 0.5, m.y, (m.z + mz) * 0.5, 0, true);
+                    let parent_dim = m.dim;
+                    let baby_x = (m.x + mx) * 0.5;
+                    let baby_y = m.y;
+                    let baby_z = (m.z + mz) * 0.5;
+                    let _ = spawn_with_options_dim(s, sp, baby_x, baby_y, baby_z, 0, true, parent_dim);
                 } else {
                     navigate_to_with_scratch(s, idx, def, w, mx, my, mz, def.wander_speed, astar_sc);
                 }
@@ -470,7 +478,7 @@ fn tick_mob_melee_and_passive_goals(
             m.ai_state = AIState.Idle;
         } else if m.owner_entity_id >= 0 {
             let oidx = player::find_by_entity_id(pmgr, m.owner_entity_id);
-            if oidx >= 0 && oidx < pmgr.players.len && pmgr.players[oidx].online && pmgr.players[oidx].alive {
+            if oidx >= 0 && oidx < pmgr.players.len && pmgr.players[oidx].online && pmgr.players[oidx].alive && pmgr.players[oidx].dim == m.dim {
                 let op .= pmgr.players[oidx];
                 let ox = op.x;
                 let oy = op.y;
@@ -499,7 +507,7 @@ fn tick_mob_melee_and_passive_goals(
     }
 
     // Goal Priority 6a: Undead SeekShadeGoal in daylight when burning
-    if can_acquire_flags(m.active_flags, FLAG_MOVE | FLAG_LOOK) && def.burns_in_daylight && is_day && m.fire_ticks > 0 {
+    if can_acquire_flags(m.active_flags, FLAG_MOVE | FLAG_LOOK) && m.dim == world::DIM_OVERWORLD && def.burns_in_daylight && is_day && m.fire_ticks > 0 {
         let bx = floor(m.x) as i32;
         let by = floor(m.y) as i32;
         let bz = floor(m.z) as i32;

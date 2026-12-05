@@ -168,13 +168,15 @@ fn handle_bedrock_command_request(
                         });
                     }
                 } else if res.target_name == "wither" || res.target_name == "minecraft:wither" {
-                    let _ = boss::enqueue_boss_summon(boss::BOSS_SUMMON_WITHER, res.fx, res.fy, res.fz);
-                    let _ = mob::spawn_by_name(mobs, "wither", res.fx, res.fy, res.fz);
+                    let pdim = pmgr.players[pidx].dim;
+                    let _ = boss::enqueue_boss_summon_dim(boss::BOSS_SUMMON_WITHER, res.fx, res.fy, res.fz, pdim);
+                    let _ = mob::spawn_by_name_dim(mobs, "wither", res.fx, res.fy, res.fz, pdim);
                 } else if res.target_name == "ender_dragon" || res.target_name == "minecraft:ender_dragon" {
-                    let _ = boss::enqueue_boss_summon(boss::BOSS_SUMMON_ENDER_DRAGON, res.fx, res.fy, res.fz);
-                    let _ = mob::spawn_by_name(mobs, "ender_dragon", res.fx, res.fy, res.fz);
+                    let pdim = pmgr.players[pidx].dim;
+                    let _ = boss::enqueue_boss_summon_dim(boss::BOSS_SUMMON_ENDER_DRAGON, res.fx, res.fy, res.fz, pdim);
+                    let _ = mob::spawn_by_name_dim(mobs, "ender_dragon", res.fx, res.fy, res.fz, pdim);
                 } else {
-                    let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                    let _ = mob::spawn_by_name_dim(mobs, res.target_name, res.fx, res.fy, res.fz, pmgr.players[pidx].dim);
                 }
             },
             BroadcastChat => {

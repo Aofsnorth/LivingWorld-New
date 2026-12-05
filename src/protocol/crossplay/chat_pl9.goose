@@ -8,6 +8,7 @@ import protocol.bedrock;
 import protocol.bedrock_packets;
 import protocol.crossplay.chat_ui;
 import protocol.crossplay.chat_bossbar;
+import entity.player;
 import command.handlers.player_meta;
 import command.handlers.world_blocks;
 
@@ -89,12 +90,10 @@ fn pl9_boss_uuid(id: const u8[:]) -> u8[16] {
     return u;
 }
 
-// Drain & synchronize Pl9DomainStore (/title, /playsound, /stopsound, /particle, /scoreboard, /bossbar)
-// and WorldBorderState (/worldborder) to both Java 26.3 (777) and Bedrock 26.66 (2225) clients.
-fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&) -> i32 {
+fn pl9_sync_titles(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&) -> i32 {
     var emitted: i32 = 0;
 
-    // 1. /title & /actionbar events
+    // 1. /title & /actionbar events (global HUD; TitleEvent carries no dimension)
     if command::g_pl9_store.title_events.len > 0 {
         for ev in command::g_pl9_store.title_events {
             if ev.kind == "actionbar" {
@@ -123,112 +122,102 @@ fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
         }
         command::g_pl9_store.title_events.clear();
     }
+    return emitted;
+}
 
-    // 2. /playsound & /stopsound events
-    if command::g_pl9_store.sound_events.len > 0 {
-        for ev in command::g_pl9_store.sound_events {
-            if ev.stop {
-                g_pl9_java_pkt.clear();
-                let src_id = if ev.source.len > 0 && ev.source != "*" { pl9_sound_source_id(ev.source) } else { -1 };
-                java_packets::encode_stop_sound(g_pl9_java_pkt, src_id, ev.sound);
-                java_proto::broadcast_play(jsrv, g_pl9_java_pkt);
-                g_pl9_bed_pkt.clear();
-                bedrock_packets::encode_stop_sound(g_pl9_bed_pkt, ev.sound, ev.sound.len == 0);
-                bedrock_proto::broadcast_game_packet(bsrv, g_pl9_bed_pkt);
-                emitted++;
-            } else {
-                g_pl9_java_pkt.clear();
-                java_packets::encode_sound(
-                    g_pl9_java_pkt,
-                    ev.sound,
-                    pl9_sound_source_id(ev.source),
-                    ev.x,
-                    ev.y,
-                    ev.z,
-                    ev.volume,
-                    ev.pitch,
-                    0,
-                );
-                java_proto::broadcast_play(jsrv, g_pl9_java_pkt);
-                g_pl9_bed_pkt.clear();
-                bedrock_packets::encode_play_sound(
-                    g_pl9_bed_pkt,
-                    ev.sound,
-                    ev.x as f32,
-                    ev.y as f32,
-                    ev.z as f32,
-                    ev.volume,
-                    ev.pitch,
-                );
-                bedrock_proto::broadcast_game_packet(bsrv, g_pl9_bed_pkt);
-                emitted++;
-            }
-        }
-        command::g_pl9_store.sound_events.clear();
+fn pl9_encode_sound_packets(
+    stop:   bool,
+    sound:  const u8[:],
+    source: const u8[:],
+    x:      f64,
+    y:      f64,
+    z:      f64,
+    volume: f32,
+    pitch:  f32,
+) {
+    if stop {
+        g_pl9_java_pkt.clear();
+        let src_id = if source.len > 0 && source != "*" { pl9_sound_source_id(source) } else { -1 };
+        java_packets::encode_stop_sound(g_pl9_java_pkt, src_id, sound);
+        g_pl9_bed_pkt.clear();
+        bedrock_packets::encode_stop_sound(g_pl9_bed_pkt, sound, sound.len == 0);
+    } else {
+        g_pl9_java_pkt.clear();
+        java_packets::encode_sound(
+            g_pl9_java_pkt,
+            sound,
+            pl9_sound_source_id(source),
+            x,
+            y,
+            z,
+            volume,
+            pitch,
+            0,
+        );
+        g_pl9_bed_pkt.clear();
+        bedrock_packets::encode_play_sound(
+            g_pl9_bed_pkt,
+            sound,
+            x as f32,
+            y as f32,
+            z as f32,
+            volume,
+            pitch,
+        );
     }
+}
 
-    // 3. /particle events (respects Vanilla 32.0 normal / 512.0 force distance culling)
-    if command::g_pl9_store.particle_events.len > 0 {
-        for ev in command::g_pl9_store.particle_events {
-            let pid = if ev.particle_id >= 0 { ev.particle_id } else { java_packets::PARTICLE_TYPE_DAMAGE_INDICATOR };
-            g_pl9_java_pkt.clear();
-            java_packets::encode_level_particles_simple(
-                g_pl9_java_pkt,
-                pid,
-                ev.x,
-                ev.y,
-                ev.z,
-                ev.dx as f32,
-                ev.dy as f32,
-                ev.dz as f32,
-                ev.speed as f32,
-                0.0,
-                0.0,
-                ev.count,
-            );
-            if ev.range_filtered {
-                var sent_any = false;
-                for ci in jsrv.conns.len {
-                    let c .= jsrv.conns[ci];
-                    if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.player_idx >= 0 && c.player_idx < 64 {
-                        if (ev.viewer_mask & ((1 as u64) << (c.player_idx as u64))) != 0 {
-                            java_proto::send_conn(c, g_pl9_java_pkt);
-                            sent_any = true;
-                        }
-                    }
-                }
-                if sent_any || ev.viewer_mask != 0 {
-                    g_pl9_bed_pkt.clear();
-                    bedrock_packets::encode_spawn_particle_effect(
-                        g_pl9_bed_pkt,
-                        0,
-                        -1,
-                        ev.x as f32,
-                        ev.y as f32,
-                        ev.z as f32,
-                        ev.name,
-                    );
-                    bedrock_proto::broadcast_game_packet(bsrv, g_pl9_bed_pkt);
-                    emitted++;
-                }
-            } else {
-                java_proto::broadcast_play(jsrv, g_pl9_java_pkt);
-                g_pl9_bed_pkt.clear();
-                bedrock_packets::encode_spawn_particle_effect(
-                    g_pl9_bed_pkt,
-                    0,
-                    -1,
-                    ev.x as f32,
-                    ev.y as f32,
-                    ev.z as f32,
-                    ev.name,
-                );
-                bedrock_proto::broadcast_game_packet(bsrv, g_pl9_bed_pkt);
-                emitted++;
-            }
-        }
-        command::g_pl9_store.particle_events.clear();
-    }
+fn pl9_encode_java_particle(
+    particle_id: i32,
+    x:           f64,
+    y:           f64,
+    z:           f64,
+    dx:          f64,
+    dy:          f64,
+    dz:          f64,
+    speed:       f64,
+    count:       i32,
+) {
+    let pid = if particle_id >= 0 { particle_id } else { java_packets::PARTICLE_TYPE_DAMAGE_INDICATOR };
+    g_pl9_java_pkt.clear();
+    java_packets::encode_level_particles_simple(
+        g_pl9_java_pkt,
+        pid,
+        x,
+        y,
+        z,
+        dx as f32,
+        dy as f32,
+        dz as f32,
+        speed as f32,
+        0.0,
+        0.0,
+        count,
+    );
+}
+
+fn pl9_encode_bedrock_particle(
+    world_dim: i32,
+    x:         f64,
+    y:         f64,
+    z:         f64,
+    name:      const u8[:],
+) {
+    let bdim_i32, _ = bedrock_proto::world_dim_to_bedrock_dim(world_dim);
+    g_pl9_bed_pkt.clear();
+    bedrock_packets::encode_spawn_particle_effect(
+        g_pl9_bed_pkt,
+        bdim_i32 as u8,
+        -1,
+        x as f32,
+        y as f32,
+        z as f32,
+        name,
+    );
+}
+
+fn pl9_sync_global_state(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&) -> i32 {
+    var emitted: i32 = 0;
 
     // 4. /scoreboard objectives, display slots & scores (Vanilla emits set_objective only for displayed objectives)
     let cur_obj_len = command::g_pl9_store.objectives.len;
@@ -340,5 +329,116 @@ fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
         emitted++;
     }
 
+    return emitted;
+}
+
+// Dimension-filtered sibling of `sync_pl9_domain_store`: drains & synchronizes Pl9DomainStore
+// (/title, /playsound, /stopsound, /particle, /scoreboard, /bossbar) and WorldBorderState
+// (/worldborder) to Java 26.3 (777) and Bedrock 26.66 (2225) clients.
+// Spatial sound & particle events are isolated to `ev.dim` (with Bedrock particle wire dimension
+// mapped via `world_dim_to_bedrock_dim`); global server domains remain cross-dimension.
+fn sync_pl9_domain_store_dim(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+    pmgr: player::Manager&,
+) -> i32 {
+    var emitted: i32 = pl9_sync_titles(jsrv, bsrv);
+
+    // 2. /playsound & /stopsound events (filtered by ev.dim on both Java and Bedrock)
+    if command::g_pl9_store.sound_events.len > 0 {
+        for ev in command::g_pl9_store.sound_events {
+            pl9_encode_sound_packets(ev.stop, ev.sound, ev.source, ev.x, ev.y, ev.z, ev.volume, ev.pitch);
+            java_proto::broadcast_play_dim(jsrv, pmgr, ev.dim, g_pl9_java_pkt);
+            bedrock_proto::broadcast_game_packet_dim(bsrv, ev.dim, g_pl9_bed_pkt);
+            emitted++;
+        }
+        command::g_pl9_store.sound_events.clear();
+    }
+
+    // 3. /particle events (filtered by ev.dim; respects Vanilla 32.0 normal / 512.0 force culling)
+    if command::g_pl9_store.particle_events.len > 0 {
+        for ev in command::g_pl9_store.particle_events {
+            pl9_encode_java_particle(ev.particle_id, ev.x, ev.y, ev.z, ev.dx, ev.dy, ev.dz, ev.speed, ev.count);
+            if ev.range_filtered {
+                var sent_any = false;
+                for ci in jsrv.conns.len {
+                    let c .= jsrv.conns[ci];
+                    if c.fd >= 0 && c.state == java_proto::ConnState.Play
+                        && c.player_idx >= 0 && c.player_idx < 64
+                        && c.player_idx < pmgr.players.len
+                        && pmgr.players[c.player_idx].dim == ev.dim {
+                        if (ev.viewer_mask & ((1 as u64) << (c.player_idx as u64))) != 0 {
+                            java_proto::send_conn(c, g_pl9_java_pkt);
+                            sent_any = true;
+                        }
+                    }
+                }
+                if sent_any || ev.viewer_mask != 0 {
+                    pl9_encode_bedrock_particle(ev.dim, ev.x, ev.y, ev.z, ev.name);
+                    bedrock_proto::broadcast_game_packet_dim(bsrv, ev.dim, g_pl9_bed_pkt);
+                    emitted++;
+                }
+            } else {
+                java_proto::broadcast_play_dim(jsrv, pmgr, ev.dim, g_pl9_java_pkt);
+                pl9_encode_bedrock_particle(ev.dim, ev.x, ev.y, ev.z, ev.name);
+                bedrock_proto::broadcast_game_packet_dim(bsrv, ev.dim, g_pl9_bed_pkt);
+                emitted++;
+            }
+        }
+        command::g_pl9_store.particle_events.clear();
+    }
+
+    emitted += pl9_sync_global_state(jsrv, bsrv);
+    return emitted;
+}
+
+// Legacy wrapper retained for callers without `player::Manager&` (prefer `sync_pl9_domain_store_dim`).
+// Bedrock sound/particle delivery still filters by `ev.dim` and maps Bedrock wire dimension;
+// Java fallback broadcasts globally when `pmgr` is unavailable.
+fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&) -> i32 {
+    var emitted: i32 = pl9_sync_titles(jsrv, bsrv);
+
+    // 2. /playsound & /stopsound events
+    if command::g_pl9_store.sound_events.len > 0 {
+        for ev in command::g_pl9_store.sound_events {
+            pl9_encode_sound_packets(ev.stop, ev.sound, ev.source, ev.x, ev.y, ev.z, ev.volume, ev.pitch);
+            java_proto::broadcast_play(jsrv, g_pl9_java_pkt);
+            bedrock_proto::broadcast_game_packet_dim(bsrv, ev.dim, g_pl9_bed_pkt);
+            emitted++;
+        }
+        command::g_pl9_store.sound_events.clear();
+    }
+
+    // 3. /particle events (respects Vanilla 32.0 normal / 512.0 force distance culling)
+    if command::g_pl9_store.particle_events.len > 0 {
+        for ev in command::g_pl9_store.particle_events {
+            pl9_encode_java_particle(ev.particle_id, ev.x, ev.y, ev.z, ev.dx, ev.dy, ev.dz, ev.speed, ev.count);
+            if ev.range_filtered {
+                var sent_any = false;
+                for ci in jsrv.conns.len {
+                    let c .= jsrv.conns[ci];
+                    if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.player_idx >= 0 && c.player_idx < 64 {
+                        if (ev.viewer_mask & ((1 as u64) << (c.player_idx as u64))) != 0 {
+                            java_proto::send_conn(c, g_pl9_java_pkt);
+                            sent_any = true;
+                        }
+                    }
+                }
+                if sent_any || ev.viewer_mask != 0 {
+                    pl9_encode_bedrock_particle(ev.dim, ev.x, ev.y, ev.z, ev.name);
+                    bedrock_proto::broadcast_game_packet_dim(bsrv, ev.dim, g_pl9_bed_pkt);
+                    emitted++;
+                }
+            } else {
+                java_proto::broadcast_play(jsrv, g_pl9_java_pkt);
+                pl9_encode_bedrock_particle(ev.dim, ev.x, ev.y, ev.z, ev.name);
+                bedrock_proto::broadcast_game_packet_dim(bsrv, ev.dim, g_pl9_bed_pkt);
+                emitted++;
+            }
+        }
+        command::g_pl9_store.particle_events.clear();
+    }
+
+    emitted += pl9_sync_global_state(jsrv, bsrv);
     return emitted;
 }

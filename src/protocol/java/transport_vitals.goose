@@ -165,6 +165,44 @@ fn sync_player_health(s: Server&, entity_id: i32, p: player::Player&) {
     }
 }
 
+fn sync_player_health_by_idx_dim(s: Server&, pmgr: player::Manager&, pidx: i64) {
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let absorption = pmgr.players[pidx].absorption;
+    let synced_absorption = pmgr.players[pidx].synced_absorption;
+    if s.conns.len == 0 {
+        if absorption != synced_absorption { pmgr.players[pidx].synced_absorption = absorption; }
+        return;
+    }
+    if pmgr.players[pidx].last_damage_absorbed_only {
+        if absorption != synced_absorption {
+            send_absorption_metadata_by_idx_dim(s, pmgr, pidx);
+        }
+        return;
+    }
+    let entity_id = pmgr.players[pidx].entity_id;
+    let pdim = pmgr.players[pidx].dim;
+    let health = pmgr.players[pidx].health;
+    if absorption != synced_absorption {
+        g_transport_pkt.clear();
+        java_packets::encode_health_and_absorption_metadata(g_transport_pkt, entity_id, health, true, absorption, true);
+        send_observers_then_owner_dim(s, pmgr, pdim, entity_id, g_transport_pkt);
+        pmgr.players[pidx].synced_absorption = absorption;
+    }
+    g_transport_pkt.clear();
+    java_packets::encode_set_health(g_transport_pkt, health, pmgr.players[pidx].hunger_state.food, pmgr.players[pidx].hunger_state.saturation);
+    for &c in s.conns {
+        if c.fd >= 0 && c.player_idx >= 0 && c.entity_id == entity_id {
+            match c.state {
+                Play => {
+                    send_conn(c, g_transport_pkt);
+                    return;
+                },
+                _ => {},
+            }
+        }
+    }
+}
+
 fn send_absorption_metadata(s: Server&, p: player::Player&) {
     if s.conns.len > 0 {
         g_transport_pkt.clear();
@@ -215,6 +253,22 @@ fn send_absorption_grant_sync(s: Server&, p: player::Player&) {
     p.synced_max_absorption = p.max_absorption;
 }
 
+fn send_absorption_grant_sync_by_idx_dim(s: Server&, pmgr: player::Manager&, pidx: i64) {
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let entity_id = pmgr.players[pidx].entity_id;
+    let pdim = pmgr.players[pidx].dim;
+    let absorption = pmgr.players[pidx].absorption;
+    let max_absorption = pmgr.players[pidx].max_absorption;
+    g_transport_pkt.clear();
+    java_packets::encode_absorption_effect_metadata(g_transport_pkt, entity_id, true, true, true, absorption);
+    send_observers_then_owner_dim(s, pmgr, pdim, entity_id, g_transport_pkt);
+    g_transport_pkt.clear();
+    java_packets::encode_update_max_absorption_attribute(g_transport_pkt, entity_id, max_absorption, true);
+    send_observers_then_owner_dim(s, pmgr, pdim, entity_id, g_transport_pkt);
+    pmgr.players[pidx].synced_absorption = absorption;
+    pmgr.players[pidx].synced_max_absorption = max_absorption;
+}
+
 fn send_absorption_clear_sync(s: Server&, p: player::Player&) {
     let include_abs = p.absorption != p.synced_absorption;
     g_transport_pkt.clear();
@@ -227,11 +281,39 @@ fn send_absorption_clear_sync(s: Server&, p: player::Player&) {
     p.synced_max_absorption = p.max_absorption;
 }
 
+fn send_absorption_clear_sync_by_idx_dim(s: Server&, pmgr: player::Manager&, pidx: i64) {
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let entity_id = pmgr.players[pidx].entity_id;
+    let pdim = pmgr.players[pidx].dim;
+    let absorption = pmgr.players[pidx].absorption;
+    let max_absorption = pmgr.players[pidx].max_absorption;
+    let include_abs = absorption != pmgr.players[pidx].synced_absorption;
+    g_transport_pkt.clear();
+    java_packets::encode_absorption_effect_metadata(g_transport_pkt, entity_id, true, false, include_abs, absorption);
+    send_observers_then_owner_dim(s, pmgr, pdim, entity_id, g_transport_pkt);
+    g_transport_pkt.clear();
+    java_packets::encode_update_max_absorption_attribute(g_transport_pkt, entity_id, 0.0, false);
+    send_observers_then_owner_dim(s, pmgr, pdim, entity_id, g_transport_pkt);
+    pmgr.players[pidx].synced_absorption = absorption;
+    pmgr.players[pidx].synced_max_absorption = max_absorption;
+}
+
 fn send_absorption_attribute_update(s: Server&, p: player::Player&) {
     g_transport_pkt.clear();
     java_packets::encode_update_max_absorption_attribute(g_transport_pkt, p.entity_id, p.max_absorption, p.max_absorption > 0.0);
     send_observers_then_owner(s, p.entity_id, g_transport_pkt);
     p.synced_max_absorption = p.max_absorption;
+}
+
+fn send_absorption_attribute_update_by_idx_dim(s: Server&, pmgr: player::Manager&, pidx: i64) {
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let entity_id = pmgr.players[pidx].entity_id;
+    let pdim = pmgr.players[pidx].dim;
+    let max_absorption = pmgr.players[pidx].max_absorption;
+    g_transport_pkt.clear();
+    java_packets::encode_update_max_absorption_attribute(g_transport_pkt, entity_id, max_absorption, max_absorption > 0.0);
+    send_observers_then_owner_dim(s, pmgr, pdim, entity_id, g_transport_pkt);
+    pmgr.players[pidx].synced_max_absorption = max_absorption;
 }
 
 // Current Java player tracker broadcasts to all play connections. Publish to
@@ -240,6 +322,16 @@ fn send_command_health_metadata(s: Server&, p: player::Player&, health: bool, pa
     g_transport_pkt.clear();
     java_packets::encode_command_health_metadata(g_transport_pkt, p.entity_id, p.health, health, particles, include_particles);
     send_observers_then_owner(s, p.entity_id, g_transport_pkt);
+}
+
+fn send_command_health_metadata_by_idx_dim(s: Server&, pmgr: player::Manager&, pidx: i64, health: bool, particles: bool, include_particles: bool) {
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let entity_id = pmgr.players[pidx].entity_id;
+    let pdim = pmgr.players[pidx].dim;
+    let cur_health = pmgr.players[pidx].health;
+    g_transport_pkt.clear();
+    java_packets::encode_command_health_metadata(g_transport_pkt, entity_id, cur_health, health, particles, include_particles);
+    send_observers_then_owner_dim(s, pmgr, pdim, entity_id, g_transport_pkt);
 }
 
 fn send_command_instant_health_effect(s: Server&, entity_id: i32, amplifier: u8, duration_ticks: i32, remove: bool) {

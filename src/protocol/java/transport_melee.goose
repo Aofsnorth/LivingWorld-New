@@ -99,17 +99,19 @@ fn sync_player_melee_hit(
         || victim_idx < 0 || victim_idx >= pmgr.players.len { return; }
     let atk .= pmgr.players[attacker_idx];
     let vt .= pmgr.players[victim_idx];
+    let vt_dim = vt.dim;
+    let vt_eid = vt.entity_id;
 
     // 1. damage_event (player_attack) to observers then victim
     g_transport_pkt.clear();
     java_packets::encode_damage_event(
         g_transport_pkt,
-        vt.entity_id,
+        vt_eid,
         java_packets::DAMAGE_TYPE_PLAYER_ATTACK,
         atk.entity_id,
         atk.entity_id,
     );
-    send_observers_then_owner(s, vt.entity_id, g_transport_pkt);
+    send_observers_then_owner_dim(s, pmgr, vt_dim, vt_eid, g_transport_pkt);
 
     // 2. victim-only hurt_animation (direction from victim toward attacker) + knockback motion
     let hdx = atk.x - vt.x;
@@ -129,8 +131,7 @@ fn sync_player_melee_hit(
     g_contact_near.clear();
     java_packets::encode_registered_player_sound(
         g_contact_near, hurt_snd, vt.x, vt.y, vt.z, 1.0, voice_pitch_random(1.0), random_seed() as! i64);
-    let vt_dim = vt.dim;
-    broadcast_play_nearby_dim(s, pmgr, vt_dim, vt.entity_id, vt.x, vt.y, vt.z, SOUND_RADIUS_SQ, g_contact_near);
+    broadcast_play_nearby_dim(s, pmgr, vt_dim, vt_eid, vt.x, vt.y, vt.z, SOUND_RADIUS_SQ, g_contact_near);
 
     // 4. attack sound at attacker position to all nearby players (including victim & attacker)
     broadcast_player_attack_sound(s, pmgr, attacker_idx, dealt > 0.0, is_crit, is_knockback, is_sweep, cd_strength);
@@ -172,11 +173,11 @@ fn sync_player_melee_hit(
                 dmg_hearts,
             );
         }
-        send_observers_then_owner(s, vt.entity_id, g_transport_pkt);
+        send_observers_then_owner_dim(s, pmgr, vt_dim, vt_eid, g_transport_pkt);
     }
 
     if !vt.alive {
-        emit_fatal_player_death(s, vt, "player");
+        emit_fatal_player_death(s, pmgr, victim_idx, "player");
         return;
     }
 
@@ -184,16 +185,16 @@ fn sync_player_melee_hit(
 
     if vt.last_damage_absorbed_only {
         if vt.absorption != vt.synced_absorption {
-            send_absorption_metadata(s, vt);
+            send_absorption_metadata_by_idx_dim(s, pmgr, victim_idx);
         }
     } else if vt.absorption != vt.synced_absorption {
         g_transport_pkt.clear();
-        java_packets::encode_health_and_absorption_metadata(g_transport_pkt, vt.entity_id, vt.health, true, vt.absorption, true);
-        send_observers_then_owner(s, vt.entity_id, g_transport_pkt);
+        java_packets::encode_health_and_absorption_metadata(g_transport_pkt, vt_eid, vt.health, true, vt.absorption, true);
+        send_observers_then_owner_dim(s, pmgr, vt_dim, vt_eid, g_transport_pkt);
         vt.synced_absorption = vt.absorption;
         g_transport_pkt.clear();
         java_packets::encode_set_health(g_transport_pkt, vt.health, vt.hunger_state.food, vt.hunger_state.saturation);
-        send_owner(s, vt.entity_id, g_transport_pkt);
+        send_owner(s, vt_eid, g_transport_pkt);
     } else {
         s.pending_melee_vitals.push(JavaMeleeVitals {
             entity_id:  vt.entity_id,

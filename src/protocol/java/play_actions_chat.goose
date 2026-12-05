@@ -315,13 +315,15 @@ fn handle_java_chat_cmd(
                         });
                     }
                 } else if res.target_name == "wither" || res.target_name == "minecraft:wither" {
-                    let _ = boss::enqueue_boss_summon(boss::BOSS_SUMMON_WITHER, res.fx, res.fy, res.fz);
-                    let _ = mob::spawn_by_name(mobs, "wither", res.fx, res.fy, res.fz);
+                    let pdim = pmgr.players[c.player_idx].dim;
+                    let _ = boss::enqueue_boss_summon_dim(boss::BOSS_SUMMON_WITHER, res.fx, res.fy, res.fz, pdim);
+                    let _ = mob::spawn_by_name_dim(mobs, "wither", res.fx, res.fy, res.fz, pdim);
                 } else if res.target_name == "ender_dragon" || res.target_name == "minecraft:ender_dragon" {
-                    let _ = boss::enqueue_boss_summon(boss::BOSS_SUMMON_ENDER_DRAGON, res.fx, res.fy, res.fz);
-                    let _ = mob::spawn_by_name(mobs, "ender_dragon", res.fx, res.fy, res.fz);
+                    let pdim = pmgr.players[c.player_idx].dim;
+                    let _ = boss::enqueue_boss_summon_dim(boss::BOSS_SUMMON_ENDER_DRAGON, res.fx, res.fy, res.fz, pdim);
+                    let _ = mob::spawn_by_name_dim(mobs, "ender_dragon", res.fx, res.fy, res.fz, pdim);
                 } else {
-                    let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                    let _ = mob::spawn_by_name_dim(mobs, res.target_name, res.fx, res.fy, res.fz, pmgr.players[c.player_idx].dim);
                 }
             },
             SetBlock => {
@@ -457,7 +459,7 @@ fn handle_java_chat_cmd(
                 java_packets::encode_stop_sound(_chat_pkt_buf, src_id, ev.sound);
                 if ev.target.len > 0 {
                     let tidx = player::find_by_name(pmgr, ev.target);
-                    if tidx >= 0 && pmgr.players[tidx].online {
+                    if tidx >= 0 && pmgr.players[tidx].online && pmgr.players[tidx].dim == ev.dim {
                         for &tc in s.conns {
                             if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
                                 send_conn(tc, _chat_pkt_buf);
@@ -466,11 +468,11 @@ fn handle_java_chat_cmd(
                         }
                     }
                 } else {
-                    broadcast_play(s, _chat_pkt_buf);
+                    broadcast_play_dim(s, pmgr, ev.dim, _chat_pkt_buf);
                 }
             } else if ev.target.len > 0 {
                 let tidx = player::find_by_name(pmgr, ev.target);
-                if tidx >= 0 && pmgr.players[tidx].online {
+                if tidx >= 0 && pmgr.players[tidx].online && pmgr.players[tidx].dim == ev.dim {
                     let tp .= pmgr.players[tidx];
                     let delivery = sound::resolve_playsound_delivery(ev.x, ev.y, ev.z, tp.x, tp.y, tp.z, ev.volume, ev.min_volume);
                     if delivery.audible {
@@ -498,6 +500,7 @@ fn handle_java_chat_cmd(
                 for &tc in s.conns {
                     if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx >= 0 && tc.player_idx < pmgr.players.len {
                         let tp .= pmgr.players[tc.player_idx];
+                        if tp.dim != ev.dim { continue; }
                         let delivery = sound::resolve_playsound_delivery(ev.x, ev.y, ev.z, tp.x, tp.y, tp.z, ev.volume, ev.min_volume);
                         if delivery.audible {
                             _chat_pkt_buf.clear();
@@ -521,7 +524,6 @@ fn handle_java_chat_cmd(
         command::pl9_clear_sound_events();
     }
     if command::g_pl9_store.particle_events.len > 0 {
-        let pdim = if c.player_idx >= 0 && c.player_idx < pmgr.players.len { pmgr.players[c.player_idx].dim } else { world::DIM_OVERWORLD };
         for ev in command::g_pl9_store.particle_events {
             let pid = if ev.particle_id >= 0 { ev.particle_id } else { command::particle_type_protocol_id(ev.name) };
             if pid >= 0 {
@@ -548,36 +550,40 @@ fn handle_java_chat_cmd(
                     if ev.viewers == "@s" {
                         if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
                             let vp .= pmgr.players[c.player_idx];
-                            let dx = vp.x - ev.x;
-                            let dy = vp.y - ev.y;
-                            let dz = vp.z - ev.z;
-                            if dx * dx + dy * dy + dz * dz < max_dist_sq {
-                                send_conn(c, _chat_pkt_buf);
+                            if vp.dim == ev.dim {
+                                let dx = vp.x - ev.x;
+                                let dy = vp.y - ev.y;
+                                let dz = vp.z - ev.z;
+                                if dx * dx + dy * dy + dz * dz < max_dist_sq {
+                                    send_conn(c, _chat_pkt_buf);
+                                }
                             }
                         }
                     } else if ev.viewers == "@a" {
-                        broadcast_play_nearby_dim(s, pmgr, pdim, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
+                        broadcast_play_nearby_dim(s, pmgr, ev.dim, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
                     } else {
                         let tidx = player::find_by_name(pmgr, ev.viewers);
                         if tidx >= 0 && pmgr.players[tidx].online {
                             let vp .= pmgr.players[tidx];
-                            let dx = vp.x - ev.x;
-                            let dy = vp.y - ev.y;
-                            let dz = vp.z - ev.z;
-                            if dx * dx + dy * dy + dz * dz < max_dist_sq {
-                                for &tc in s.conns {
-                                    if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
-                                        send_conn(tc, _chat_pkt_buf);
-                                        break;
+                            if vp.dim == ev.dim {
+                                let dx = vp.x - ev.x;
+                                let dy = vp.y - ev.y;
+                                let dz = vp.z - ev.z;
+                                if dx * dx + dy * dy + dz * dz < max_dist_sq {
+                                    for &tc in s.conns {
+                                        if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
+                                            send_conn(tc, _chat_pkt_buf);
+                                            break;
+                                        }
                                     }
                                 }
                             }
                         } else {
-                            broadcast_play_nearby_dim(s, pmgr, pdim, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
+                            broadcast_play_nearby_dim(s, pmgr, ev.dim, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
                         }
                     }
                 } else {
-                    broadcast_play_nearby_dim(s, pmgr, pdim, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
+                    broadcast_play_nearby_dim(s, pmgr, ev.dim, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
                 }
             }
         }

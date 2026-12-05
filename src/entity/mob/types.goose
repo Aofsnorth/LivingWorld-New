@@ -290,6 +290,7 @@ struct QueuedProjectile {
     effect_id:    u8  = player::EFFECT_NONE,
     effect_amp:   u8  = 0,
     effect_ticks: i32 = 0,
+    dim:          i32 = 0,
 }
 
 struct QueuedExplosion {
@@ -314,6 +315,7 @@ struct QueuedDoorBreak {
     x:      i32,
     y:      i32,
     z:      i32,
+    dim:    i32 = 0,
 }
 
 struct QueuedThrow {
@@ -332,6 +334,7 @@ struct QueuedBarter {
     count:                   u8,
     is_fire_resistance:      bool = false,
     is_soul_speed_enchanted: bool = false,
+    dim:                     i32  = 0,
 }
 
 struct MobPath {

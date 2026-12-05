@@ -123,7 +123,9 @@ fn sync_player_respawn(s: Server&, c: JavaConn&, pmgr: player::Manager&, mobs: m
         pkt.clear();
         java_packets::encode_respawn_player_metadata(pkt, p);
         java_packets::encode_respawn_player_attributes(pkt, p, false);
-        send_observers_then_owner(s, p.entity_id, pkt);
+        let pdim = p.dim;
+        let peid = p.entity_id;
+        send_observers_then_owner_dim(s, pmgr, pdim, peid, pkt);
         let _ = publish_player_waypoint(s, pmgr, c.player_idx);
         pkt.clear();
         java_packets::encode_set_health(pkt, p.health, p.hunger_state.food, p.hunger_state.saturation);

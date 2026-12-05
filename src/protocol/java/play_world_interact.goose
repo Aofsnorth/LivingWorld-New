@@ -546,7 +546,7 @@ fn handle_play_use_item_on_inner(
                 }
                 for ph in eres.players {
                     if ph.damage > 0.0 && ph.player_idx >= 0 && ph.player_idx < pmgr.players.len {
-                        sync_player_health(s, ph.entity_id, pmgr.players[ph.player_idx]);
+                        sync_player_health_by_idx_dim(s, pmgr, ph.player_idx);
                     }
                 }
                 if s.conns.len > 0 {

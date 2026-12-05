@@ -48,7 +48,10 @@ fn tick_single_mob_with_scratch(
     if m.rider_entity_id > 0 {
         let ridx = player::find_by_entity_id(pmgr, m.rider_entity_id);
         if ridx < 0 || ridx >= pmgr.players.len || !pmgr.players[ridx].online || !pmgr.players[ridx].alive
-            || pmgr.players[ridx].riding_entity_id != m.entity_id {
+            || pmgr.players[ridx].riding_entity_id != m.entity_id || pmgr.players[ridx].dim != m.dim {
+            if ridx >= 0 && ridx < pmgr.players.len && pmgr.players[ridx].riding_entity_id == m.entity_id && pmgr.players[ridx].dim != m.dim {
+                pmgr.players[ridx].riding_entity_id = -1;
+            }
             m.rider_entity_id = -1;
             m.jump_charge = 0.0;
         } else {
@@ -100,7 +103,7 @@ fn tick_single_mob_with_scratch(
     let mz0 = m.z;
     for pi in pmgr.players.len {
         let p .= pmgr.players[pi];
-        if !p.online { continue; }
+        if !p.online || p.dim != m.dim { continue; }
         has_online = true;
         let dx = p.x - mx0;
         let dy = p.y - my0;
@@ -185,6 +188,7 @@ fn tick_single_mob_with_scratch(
                     count:                   br.count,
                     is_fire_resistance:      br.is_fire_resistance,
                     is_soul_speed_enchanted: br.is_soul_speed_enchanted,
+                    dim:                     m.dim,
                 });
             }
         }
@@ -256,7 +260,7 @@ fn tick_single_mob_with_scratch(
             var fz = m.z + cos(m.yaw * DEG_TO_RAD);
             if m.hurt_by_entity_id >= 0 {
                 let aidx = player::find_by_entity_id(pmgr, m.hurt_by_entity_id);
-                if aidx >= 0 && aidx < pmgr.players.len {
+                if aidx >= 0 && aidx < pmgr.players.len && pmgr.players[aidx].dim == m.dim {
                     fx = pmgr.players[aidx].x;
                     fz = pmgr.players[aidx].z;
                 }
@@ -425,15 +429,11 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
         tick_single_mob_with_scratch(s, i, w, pmgr, r, is_day, g_tick_astar_sc);
     }
 
-    var has_online = false;
     var has_push_player = false;
     for pi in pmgr.players.len {
-        if pmgr.players[pi].online {
-            has_online = true;
-            if pmgr.players[pi].alive && pmgr.players[pi].gamemode != 3 {
-                has_push_player = true;
-                break;
-            }
+        if pmgr.players[pi].online && pmgr.players[pi].alive && pmgr.players[pi].gamemode != 3 {
+            has_push_player = true;
+            break;
         }
     }
 
@@ -449,7 +449,7 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
             var push_x: f64 = 0.0;
             var push_z: f64 = 0.0;
             for pi in pmgr.players.len {
-                if !pmgr.players[pi].online || !pmgr.players[pi].alive || pmgr.players[pi].gamemode == 3 { continue; }
+                if !pmgr.players[pi].online || !pmgr.players[pi].alive || pmgr.players[pi].gamemode == 3 || pmgr.players[pi].dim != m.dim { continue; }
                 if abs(pmgr.players[pi].y - m.y) >= 1.2 { continue; }
                 var dx = m.x - pmgr.players[pi].x;
                 var dz = m.z - pmgr.players[pi].z;
@@ -475,28 +475,40 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
         }
     }
 
-    // 2. Spatial hash grid Mob <-> Mob soft collision pushing (allocation-free hot-path scratch reuse; skips mobs > 96b)
-    s.push_bodies.clear();
-    for i in s.mobs.len {
-        if s.mobs[i].alive && (!has_online || is_within_sim_dist(s.mobs[i].x, s.mobs[i].z, pmgr)) {
-            let def = def_by_id(s.mobs[i].species);
-            let bw, _ = mob_hitbox_size(s.mobs[i], def);
-            s.push_bodies.push(spatial::Body { id: s.mobs[i].entity_id, x: s.mobs[i].x, y: s.mobs[i].y, z: s.mobs[i].z, radius: bw * 0.5 });
+    // 2. Spatial hash grid Mob <-> Mob soft collision pushing, isolated per dimension
+    //    (allocation-free hot-path scratch reuse; skips mobs > 96b from same-dim players).
+    let push_dims: i32[3] = [world::DIM_OVERWORLD, world::DIM_NETHER, world::DIM_END];
+    for di in 3 {
+        let pdim = push_dims[di];
+        var has_dim_online = false;
+        for pi in pmgr.players.len {
+            if pmgr.players[pi].online && pmgr.players[pi].dim == pdim {
+                has_dim_online = true;
+                break;
+            }
         }
-    }
-    if s.push_bodies.len > 1 {
-        spatial::resolve_pushes_with_scratch(s.push_bodies, s.push_next);
-        var bi: i64 = 0;
-        for &m in s.mobs {
-            if m.alive && (!has_online || is_within_sim_dist(m.x, m.z, pmgr)) {
-                if bi >= 0 && bi < s.push_bodies.len {
-                    let px = s.push_bodies[bi].push_x;
-                    let pz = s.push_bodies[bi].push_z;
-                    if px != 0.0 || pz != 0.0 {
-                        try_nudge_xz(m, w, px, pz);
+        s.push_bodies.clear();
+        for i in s.mobs.len {
+            if s.mobs[i].alive && s.mobs[i].dim == pdim && (!has_dim_online || is_within_sim_dist_dim(pdim, s.mobs[i].x, s.mobs[i].z, pmgr)) {
+                let def = def_by_id(s.mobs[i].species);
+                let bw, _ = mob_hitbox_size(s.mobs[i], def);
+                s.push_bodies.push(spatial::Body { id: s.mobs[i].entity_id, x: s.mobs[i].x, y: s.mobs[i].y, z: s.mobs[i].z, radius: bw * 0.5 });
+            }
+        }
+        if s.push_bodies.len > 1 {
+            spatial::resolve_pushes_with_scratch(s.push_bodies, s.push_next);
+            var bi: i64 = 0;
+            for &m in s.mobs {
+                if m.alive && m.dim == pdim && (!has_dim_online || is_within_sim_dist_dim(pdim, m.x, m.z, pmgr)) {
+                    if bi >= 0 && bi < s.push_bodies.len {
+                        let px = s.push_bodies[bi].push_x;
+                        let pz = s.push_bodies[bi].push_z;
+                        if px != 0.0 || pz != 0.0 {
+                            try_nudge_xz(m, w, px, pz);
+                        }
                     }
+                    bi++;
                 }
-                bi++;
             }
         }
     }

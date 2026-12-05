@@ -33,26 +33,37 @@ fn random_unit_f32() -> f32 {
     return (random_seed() & RANDOM_MANTISSA_MASK) / RANDOM_MANTISSA_DIVISOR;
 }
 
-fn sync_post_damage_vitals(s: Server&, p: player::Player&) {
-    if p.last_damage_absorbed_only {
+fn sync_post_damage_vitals(s: Server&, pmgr: player::Manager&, idx: i64) {
+    if idx < 0 || idx >= pmgr.players.len { return; }
+    if pmgr.players[idx].last_damage_absorbed_only {
         // Fully absorbed hit: send absorption metadata (index 17) only; MUST NOT send SetHealth or health metadata (index 9).
-        if p.absorption != p.synced_absorption {
-            send_absorption_metadata(s, p);
+        if pmgr.players[idx].absorption != pmgr.players[idx].synced_absorption {
+            send_absorption_metadata_by_idx_dim(s, pmgr, idx);
         }
-    } else if p.absorption != p.synced_absorption {
+        return;
+    }
+    let peid = pmgr.players[idx].entity_id;
+    let health = pmgr.players[idx].health;
+    let absorption = pmgr.players[idx].absorption;
+    let synced_absorption = pmgr.players[idx].synced_absorption;
+    let food = pmgr.players[idx].hunger_state.food;
+    let saturation = pmgr.players[idx].hunger_state.saturation;
+    if absorption != synced_absorption {
         // Depleting hit: absorption decreased and normal HP also changed.
+        let pdim = pmgr.players[idx].dim;
         g_transport_pkt.clear();
-        java_packets::encode_health_and_absorption_metadata(g_transport_pkt, p.entity_id, p.health, true, p.absorption, true);
-        send_observers_then_owner(s, p.entity_id, g_transport_pkt);
-        p.synced_absorption = p.absorption;
+        java_packets::encode_health_and_absorption_metadata(g_transport_pkt, peid, health, true, absorption, true);
+        send_observers_then_owner_dim(s, pmgr, pdim, peid, g_transport_pkt);
+        pmgr.players[idx].synced_absorption = absorption;
         g_transport_pkt.clear();
-        java_packets::encode_set_health(g_transport_pkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
-        send_owner(s, p.entity_id, g_transport_pkt);
+        java_packets::encode_set_health(g_transport_pkt, health, food, saturation);
+        send_owner(s, peid, g_transport_pkt);
     } else {
         g_transport_pkt.clear();
-        java_packets::encode_set_health(g_transport_pkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
-        send_owner(s, p.entity_id, g_transport_pkt);
+        java_packets::encode_set_health(g_transport_pkt, health, food, saturation);
+        send_owner(s, peid, g_transport_pkt);
         // Vanilla entity tracking publishes dirty health on the next tick.
+        let p .= pmgr.players[idx];
         queue_player_health_metadata(s, p);
     }
 }
@@ -178,10 +189,12 @@ fn sync_player_command_damage(
     let idx = player::find_by_name(pmgr, target_name);
     if idx < 0 || idx >= pmgr.players.len { return; }
     let p .= pmgr.players[idx];
+    let pdim = p.dim;
+    let peid = p.entity_id;
     let damage_id = damage_type_for_cause(dtype);
     g_transport_pkt.clear();
-    java_packets::encode_damage_event(g_transport_pkt, p.entity_id, damage_id, cause_eid, direct_eid);
-    send_observers_then_owner(s, p.entity_id, g_transport_pkt);
+    java_packets::encode_damage_event(g_transport_pkt, peid, damage_id, cause_eid, direct_eid);
+    send_observers_then_owner_dim(s, pmgr, pdim, peid, g_transport_pkt);
 
     let sound_id = if !p.alive {
         java_packets::SOUND_EVENT_PLAYER_DEATH
@@ -202,47 +215,52 @@ fn sync_player_command_damage(
     g_contact_near.clear();
     java_packets::encode_registered_player_sound(
         g_contact_near, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    let pdim = p.dim;
-    broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
 
     if !p.alive {
-        emit_fatal_player_death(s, p, dtype);
+        emit_fatal_player_death(s, pmgr, idx, dtype);
         return;
     }
-    sync_post_damage_vitals(s, p);
-    queue_player_motion(s, p.entity_id, p.motion_x, p.motion_y, p.motion_z, true);
+    sync_post_damage_vitals(s, pmgr, idx);
+    queue_player_motion(s, peid, p.motion_x, p.motion_y, p.motion_z, true);
 }
 
 // Verified Java 26.3 fatal death tail sequence:
 // owner player_combat_kill (translate NBT) -> observer+owner system_chat (translate NBT) ->
 // observer+owner entity_event(3) -> mark death_sent & pending_death_health (single T+1 SetHealth(0.0)) ->
 // queue T+1 health metadata (0.0) and T+1 set_entity_motion.
-fn emit_fatal_player_death(s: Server&, p: player::Player&, cause: const u8[:]) {
+fn emit_fatal_player_death(s: Server&, pmgr: player::Manager&, idx: i64, cause: const u8[:]) {
+    if idx < 0 || idx >= pmgr.players.len { return; }
     let key = death_translate_key_for_cause(cause);
+    let peid = pmgr.players[idx].entity_id;
+    let pdim = pmgr.players[idx].dim;
     g_transport_pkt.clear();
     java_packets::encode_player_combat_kill_translate(
-        g_transport_pkt, p.entity_id, key, p.username);
-    send_owner(s, p.entity_id, g_transport_pkt);
+        g_transport_pkt, peid, key, pmgr.players[idx].username);
+    send_owner(s, peid, g_transport_pkt);
 
+    // Intentionally server-wide (non-spatial): Vanilla ServerPlayer.die() broadcasts death
+    // system_chat to all dimensions via PlayerList.broadcastSystemMessage, preserving observer-then-owner order.
     g_transport_pkt.clear();
     java_packets::encode_system_chat_translate(
-        g_transport_pkt, key, p.username, false);
-    send_observers_then_owner(s, p.entity_id, g_transport_pkt);
-    p.pending_death_msg.clear();
+        g_transport_pkt, key, pmgr.players[idx].username, false);
+    send_observers_then_owner(s, peid, g_transport_pkt);
+    pmgr.players[idx].pending_death_msg.clear();
 
     g_transport_pkt.clear();
-    java_packets::encode_entity_event(g_transport_pkt, p.entity_id, java_packets::ENTITY_EVENT_DEATH);
-    send_observers_then_owner(s, p.entity_id, g_transport_pkt);
+    java_packets::encode_entity_event(g_transport_pkt, peid, java_packets::ENTITY_EVENT_DEATH);
+    send_observers_then_owner_dim(s, pmgr, pdim, peid, g_transport_pkt);
 
     for &c in s.conns {
-        if c.fd >= 0 && c.state == ConnState.Play && c.entity_id == p.entity_id {
+        if c.fd >= 0 && c.state == ConnState.Play && c.entity_id == peid {
             c.death_sent = true;
             c.pending_death_health = true;
             break;
         }
     }
+    let p .= pmgr.players[idx];
     queue_player_health_metadata(s, p);
-    queue_player_motion(s, p.entity_id, p.motion_x, p.motion_y, p.motion_z, true);
+    queue_player_motion(s, peid, p.motion_x, p.motion_y, p.motion_z, true);
 }
 
 // Physical drowning feedback (both nonlethal and fatal). The victim derives its
@@ -250,12 +268,14 @@ fn emit_fatal_player_death(s: Server&, p: player::Player&, cause: const u8[:]) {
 fn sync_player_drowning(s: Server&, pmgr: player::Manager&, idx: i64) {
     if s.conns.len == 0 || idx < 0 || idx >= pmgr.players.len { return; }
     let p .= pmgr.players[idx];
+    let pdim = p.dim;
+    let peid = p.entity_id;
     g_transport_pkt.clear();
-    java_packets::encode_entity_event(g_transport_pkt, p.entity_id, java_packets::ENTITY_EVENT_DROWNING_BUBBLES);
-    send_observers_then_owner(s, p.entity_id, g_transport_pkt);
+    java_packets::encode_entity_event(g_transport_pkt, peid, java_packets::ENTITY_EVENT_DROWNING_BUBBLES);
+    send_observers_then_owner_dim(s, pmgr, pdim, peid, g_transport_pkt);
     g_transport_pkt.clear();
-    java_packets::encode_contact_damage_event(g_transport_pkt, p.entity_id, java_packets::DAMAGE_TYPE_DROWN);
-    send_observers_then_owner(s, p.entity_id, g_transport_pkt);
+    java_packets::encode_contact_damage_event(g_transport_pkt, peid, java_packets::DAMAGE_TYPE_DROWN);
+    send_observers_then_owner_dim(s, pmgr, pdim, peid, g_transport_pkt);
     let sound_id = if !p.alive {
         java_packets::SOUND_EVENT_PLAYER_DEATH
     } else {
@@ -263,14 +283,13 @@ fn sync_player_drowning(s: Server&, pmgr: player::Manager&, idx: i64) {
     };
     g_transport_pkt.clear();
     java_packets::encode_registered_player_sound(g_transport_pkt, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    let pdim = p.dim;
-    broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_transport_pkt);
+    broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_transport_pkt);
     if !p.alive {
-        emit_fatal_player_death(s, p, "drown");
+        emit_fatal_player_death(s, pmgr, idx, "drown");
         return;
     }
-    sync_post_damage_vitals(s, p);
-    queue_player_motion(s, p.entity_id, p.motion_x, p.motion_y, p.motion_z, true);
+    sync_post_damage_vitals(s, pmgr, idx);
+    queue_player_motion(s, peid, p.motion_x, p.motion_y, p.motion_z, true);
 }
 
 // Contact damage feedback (both nonlethal and fatal): the victim plays its sound
@@ -291,55 +310,57 @@ fn sync_player_contact_damage(s: Server&, pmgr: player::Manager&, idx: i64, caus
     };
     // Actual oracle cross-recipient enqueue order: observer damage, owner
     // damage, observer hurt/death sound (plus lava burn sound), then death/health.
+    let pdim = p.dim;
+    let peid = p.entity_id;
     g_transport_pkt.clear();
-    java_packets::encode_contact_damage_event(g_transport_pkt, p.entity_id, damage_id);
-    send_observers_then_owner(s, p.entity_id, g_transport_pkt);
+    java_packets::encode_contact_damage_event(g_transport_pkt, peid, damage_id);
+    send_observers_then_owner_dim(s, pmgr, pdim, peid, g_transport_pkt);
 
     g_contact_near.clear();
     // Sound variation is independent of the authoritative simulation RNG.
     java_packets::encode_registered_player_sound(g_contact_near, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    let pdim = p.dim;
-    broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
     if lava {
         // Entity.lavaHurt emits generic burn after accepted damage, to nearby viewers and owner.
         g_contact_burn.clear();
         let pitch: f32 = 2.0 + random_unit_f32() * 0.4;
         java_packets::encode_registered_player_sound(
             g_contact_burn, java_packets::SOUND_EVENT_GENERIC_BURN, p.x, p.y, p.z, LAVA_BURN_VOLUME, pitch, random_seed() as! i64);
-        broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_burn);
-        send_owner(s, p.entity_id, g_contact_burn);
+        broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_burn);
+        send_owner(s, peid, g_contact_burn);
     }
     if !p.alive {
-        emit_fatal_player_death(s, p, cause);
+        emit_fatal_player_death(s, pmgr, idx, cause);
         return;
     }
-    sync_post_damage_vitals(s, p);
-    queue_player_motion(s, p.entity_id, p.motion_x, p.motion_y, p.motion_z, true);
+    sync_post_damage_vitals(s, pmgr, idx);
+    queue_player_motion(s, peid, p.motion_x, p.motion_y, p.motion_z, true);
 }
 
 // Unified Java 26.3 fatal environmental death feedback (void, starve, or fallback causes).
 fn sync_player_env_fatal_damage(s: Server&, pmgr: player::Manager&, idx: i64, cause: const u8[:]) {
     if s.conns.len == 0 || idx < 0 || idx >= pmgr.players.len { return; }
     let p .= pmgr.players[idx];
+    let pdim = p.dim;
+    let peid = p.entity_id;
     let damage_id = damage_type_for_cause(cause);
     g_transport_pkt.clear();
-    java_packets::encode_contact_damage_event(g_transport_pkt, p.entity_id, damage_id);
-    send_observers_then_owner(s, p.entity_id, g_transport_pkt);
+    java_packets::encode_contact_damage_event(g_transport_pkt, peid, damage_id);
+    send_observers_then_owner_dim(s, pmgr, pdim, peid, g_transport_pkt);
 
     g_contact_near.clear();
     java_packets::encode_registered_player_sound(
         g_contact_near, java_packets::SOUND_EVENT_PLAYER_DEATH, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    let pdim = p.dim;
-    broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
     if cause == "lava" {
         g_contact_burn.clear();
         let pitch: f32 = 2.0 + random_unit_f32() * 0.4;
         java_packets::encode_registered_player_sound(
             g_contact_burn, java_packets::SOUND_EVENT_GENERIC_BURN, p.x, p.y, p.z, LAVA_BURN_VOLUME, pitch, random_seed() as! i64);
-        broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_burn);
-        send_owner(s, p.entity_id, g_contact_burn);
+        broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_burn);
+        send_owner(s, peid, g_contact_burn);
     }
-    emit_fatal_player_death(s, p, cause);
+    emit_fatal_player_death(s, pmgr, idx, cause);
 }
 
 fn registered_block_fall_sound(block_state: u16) -> i32 {
@@ -386,11 +407,12 @@ fn sync_player_fall_damage(s: Server&, pmgr: player::Manager&, idx: i64, fdmg: f
     java_packets::encode_registered_player_sound(
         g_contact_near, block_fall_snd, p.x, p.y, p.z, BLOCK_FALL_SOUND_VOLUME, BLOCK_FALL_SOUND_PITCH, random_seed() as! i64);
     let pdim = p.dim;
-    broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    let peid = p.entity_id;
+    broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
 
     g_transport_pkt.clear();
-    java_packets::encode_contact_damage_event(g_transport_pkt, p.entity_id, java_packets::DAMAGE_TYPE_FALL);
-    send_observers_then_owner(s, p.entity_id, g_transport_pkt);
+    java_packets::encode_contact_damage_event(g_transport_pkt, peid, java_packets::DAMAGE_TYPE_FALL);
+    send_observers_then_owner_dim(s, pmgr, pdim, peid, g_transport_pkt);
 
     let hurt_snd = if !p.alive {
         java_packets::SOUND_EVENT_PLAYER_DEATH
@@ -400,18 +422,18 @@ fn sync_player_fall_damage(s: Server&, pmgr: player::Manager&, idx: i64, fdmg: f
     g_contact_near.clear();
     java_packets::encode_registered_player_sound(
         g_contact_near, hurt_snd, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
 
     if !p.alive {
         // Observed Java 26.3 fatal fall death tick order:
         // owner player_combat_kill -> observer+owner system_chat (death.fell.accident.generic) ->
         // observer+owner entity_event(3) -> T+1 health metadata + motion -> T+1 owner SetHealth(0.0).
-        emit_fatal_player_death(s, p, "fall");
+        emit_fatal_player_death(s, pmgr, idx, "fall");
         return;
     }
 
-    sync_post_damage_vitals(s, p);
-    queue_player_motion(s, p.entity_id, p.motion_x, p.motion_y, p.motion_z, true);
+    sync_post_damage_vitals(s, pmgr, idx);
+    queue_player_motion(s, peid, p.motion_x, p.motion_y, p.motion_z, true);
 }
 
 // Observed Java 26.3 LivingEntity.tickDeath() at tick 20:

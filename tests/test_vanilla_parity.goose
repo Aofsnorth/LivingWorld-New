@@ -42,6 +42,7 @@ import lw.protocol.java_packets;
 import lw.protocol.bedrock;
 import lw.protocol.bedrock_packets;
 import lw.protocol.crossplay;
+import lw.server.tick_boss_raid;
 
 fn run_all() {
     test_advancements_128bit_and_wire_packets();
@@ -77,6 +78,7 @@ fn run_all() {
     test_wave96_parity();
     test_wave97_parity();
     test_wave98_parity();
+    test_wave99_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -3003,4 +3005,220 @@ fn test_wave98_parity() {
     assert(en_rx.len > 0 && ow_rx.len == 0);
 
     net::close(ow_cli); net::close(ow_srv); net::close(en_cli); net::close(en_srv); net::close(lfd); net::close(udp_fd);
+}
+
+fn test_wave99_parity() {
+    // 1. mob::spawn_by_name_dim stamps .dim, slime/magma split inherits parent .dim,
+    //    and cross-dim targeting / collision-grid stay isolated.
+    var w = world::World {};
+    w.difficulty = 2;
+    var mobs = mob::Store {};
+    let zid = mob::spawn_by_name_dim(mobs, "zombie", 0.0, 64.0, 0.0, world::DIM_NETHER);
+    assert(zid >= 0 && mobs.mobs.len == 1 && mobs.mobs[0].dim == world::DIM_NETHER);
+
+    let sl_id = mob::spawn_with_options_dim(mobs, mob::MOB_SLIME, 5.0, 64.0, 0.0, 2, false, world::DIM_NETHER);
+    assert(sl_id >= 0);
+    let sl_idx = mobs.mobs.len - 1;
+    let before_sl = mobs.mobs.len;
+    let _ = mob::damage_mob(mobs, sl_idx, 100.0);
+    assert(mobs.mobs.len == before_sl + 2);
+    assert(mobs.mobs[before_sl].dim == world::DIM_NETHER && mobs.mobs[before_sl].size == 1);
+    assert(mobs.mobs[before_sl + 1].dim == world::DIM_NETHER && mobs.mobs[before_sl + 1].size == 1);
+
+    let mc_id = mob::spawn_with_options_dim(mobs, mob::MOB_MAGMA_CUBE, 8.0, 64.0, 0.0, 2, false, world::DIM_NETHER);
+    assert(mc_id >= 0);
+    let mc_idx = mobs.mobs.len - 1;
+    let before_mc = mobs.mobs.len;
+    let _ = mob::damage_mob(mobs, mc_idx, 100.0);
+    assert(mobs.mobs.len == before_mc + 2);
+    assert(mobs.mobs[before_mc].dim == world::DIM_NETHER && mobs.mobs[before_mc].size == 1);
+    assert(mobs.mobs[before_mc + 1].dim == world::DIM_NETHER && mobs.mobs[before_mc + 1].size == 1);
+
+    let end_sl = mob::spawn_by_name_dim(mobs, "slime", 12.0, 64.0, 0.0, world::DIM_END);
+    assert(end_sl >= 0 && mobs.mobs[mobs.mobs.len - 1].dim == world::DIM_END);
+
+    var pmgr = player::Manager {};
+    pmgr.players.push(player::Player { entity_id: 9951, dim: world::DIM_OVERWORLD, x: 2.0, y: 64.0, z: 0.0, gamemode: 0, health: 20.0, alive: true, online: true });
+    let zdef = mob::def_by_id(mobs.mobs[0].species);
+    let tgt_cross = mob::run_target_selector(mobs.mobs[0], zdef, w, pmgr, false);
+    assert(tgt_cross < 0);
+
+    pmgr.players.push(player::Player { entity_id: 9952, dim: world::DIM_NETHER, x: 3.0, y: 64.0, z: 0.0, gamemode: 0, health: 20.0, alive: true, online: true });
+    pmgr.players.push(player::Player { entity_id: 9953, dim: world::DIM_END, x: 2.0, y: 64.0, z: 0.0, gamemode: 0, health: 20.0, alive: true, online: true });
+    let tgt_same = mob::run_target_selector(mobs.mobs[0], zdef, w, pmgr, false);
+    assert(tgt_same == 1);
+
+    // Cross-dim mob collision-grid isolation: 1 cow per dim at identical coords yields push_bodies.len == 1 for last dim (END).
+    var cmobs = mob::Store {};
+    let _ = mob::spawn_by_name_dim(cmobs, "cow", 0.0, 64.0, 0.0, world::DIM_OVERWORLD);
+    let _ = mob::spawn_by_name_dim(cmobs, "cow", 0.0, 64.0, 0.0, world::DIM_NETHER);
+    let _ = mob::spawn_by_name_dim(cmobs, "cow", 0.0, 64.0, 0.0, world::DIM_END);
+    var m_rng = rng { 99011 };
+    mob::tick_all(cmobs, w, pmgr, m_rng);
+    assert(cmobs.push_bodies.len == 1);
+
+    // 2. tick_boss_raid: start_wither_dim / start_ender_dragon_dim / start_village_raid_dim
+    //    + sync_boss_and_raid_bars isolate bossbars per dimension and remove from last_*_dim.
+    let lfd = net::tcp_listen("127.0.0.1", 27836);
+    assert(lfd >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", 27836);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    var tries:  i32 = 0;
+    while ow_srv < 0 && tries < 500 { ow_srv = net::tcp_accept(lfd); if ow_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ow_srv >= 0);
+    let ne_cli = net::tcp_connect("127.0.0.1", 27836);
+    assert(ne_cli >= 0);
+    var ne_srv: i64 = -1;
+    tries = 0;
+    while ne_srv < 0 && tries < 500 { ne_srv = net::tcp_accept(lfd); if ne_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ne_srv >= 0);
+    let en_cli = net::tcp_connect("127.0.0.1", 27836);
+    assert(en_cli >= 0);
+    var en_srv: i64 = -1;
+    tries = 0;
+    while en_srv < 0 && tries < 500 { en_srv = net::tcp_accept(lfd); if en_srv < 0 { sleep_ms(1); } tries++; }
+    assert(en_srv >= 0);
+
+    var jsrv = java_proto::Server {};
+    jsrv.conns.push(java_proto::JavaConn { fd: ow_srv, state: java_proto::ConnState.Play, player_idx: 0, entity_id: 9951, compression_threshold: -1 });
+    jsrv.conns.push(java_proto::JavaConn { fd: ne_srv, state: java_proto::ConnState.Play, player_idx: 1, entity_id: 9952, compression_threshold: -1 });
+    jsrv.conns.push(java_proto::JavaConn { fd: en_srv, state: java_proto::ConnState.Play, player_idx: 2, entity_id: 9953, compression_threshold: -1 });
+    let udp_fd = net::udp_bind("127.0.0.1", 0);
+    assert(udp_fd >= 0);
+    var bsrv = bedrock_proto::Server {};
+    bsrv.udp_fd = udp_fd;
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39961, spawned: true, entity_id: 9961, active: true, current_dim: world::DIM_OVERWORLD });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39962, spawned: true, entity_id: 9962, active: true, current_dim: world::DIM_NETHER });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39963, spawned: true, entity_id: 9963, active: true, current_dim: world::DIM_END });
+
+    var br = server::BossRaidState {};
+    var ow_rx: u8[>..] = [];
+    var ne_rx: u8[>..] = [];
+    var en_rx: u8[>..] = [];
+
+    // Wither in Nether -> only Nether receives add.
+    server::start_wither_dim(br, 0.0, 64.0, 0.0, world::DIM_NETHER);
+    server::sync_boss_and_raid_bars(br, jsrv, bsrv, pmgr);
+    assert(br.wither_bar_added && br.last_wither_dim == world::DIM_NETHER);
+    assert(bsrv.peers[0].send_seq == 0 && bsrv.peers[1].send_seq == 1 && bsrv.peers[2].send_seq == 0);
+    for ci in jsrv.conns.len { java_proto::flush_tx(jsrv.conns[ci]); }
+    tries = 0;
+    while ne_rx.len == 0 && tries < 500 {
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+        let _ = net::tcp_recv(en_cli, en_rx, 2048);
+        if ne_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    let _ = net::tcp_recv(en_cli, en_rx, 2048);
+    assert(ne_rx.len > 0 && ow_rx.len == 0 && en_rx.len == 0);
+
+    // Wither moves Nether -> Overworld: remove sent to last_wither_dim (Nether), add sent to Overworld.
+    ow_rx.clear(); ne_rx.clear(); en_rx.clear();
+    br.wither.dim = world::DIM_OVERWORLD;
+    server::sync_boss_and_raid_bars(br, jsrv, bsrv, pmgr);
+    assert(br.wither_bar_added && br.last_wither_dim == world::DIM_OVERWORLD);
+    assert(bsrv.peers[0].send_seq == 1 && bsrv.peers[1].send_seq == 2 && bsrv.peers[2].send_seq == 0);
+    for ci in jsrv.conns.len { java_proto::flush_tx(jsrv.conns[ci]); }
+    tries = 0;
+    while (ow_rx.len == 0 || ne_rx.len == 0) && tries < 500 {
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+        let _ = net::tcp_recv(en_cli, en_rx, 2048);
+        if ow_rx.len == 0 || ne_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(en_cli, en_rx, 2048);
+    assert(ow_rx.len > 0 && ne_rx.len > 0 && en_rx.len == 0);
+
+    // Wither dies -> remove sent only to last_wither_dim (Overworld).
+    ow_rx.clear(); ne_rx.clear(); en_rx.clear();
+    br.wither.alive = false;
+    server::sync_boss_and_raid_bars(br, jsrv, bsrv, pmgr);
+    assert(!br.wither_bar_added);
+    assert(bsrv.peers[0].send_seq == 2 && bsrv.peers[1].send_seq == 2 && bsrv.peers[2].send_seq == 0);
+    for ci in jsrv.conns.len { java_proto::flush_tx(jsrv.conns[ci]); }
+    tries = 0;
+    while ow_rx.len == 0 && tries < 500 {
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+        let _ = net::tcp_recv(en_cli, en_rx, 2048);
+        if ow_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+    let _ = net::tcp_recv(en_cli, en_rx, 2048);
+    assert(ow_rx.len > 0 && ne_rx.len == 0 && en_rx.len == 0);
+
+    // Ender Dragon in End -> only End receives add and remove.
+    ow_rx.clear(); ne_rx.clear(); en_rx.clear();
+    server::start_ender_dragon_dim(br, false, world::DIM_END);
+    server::sync_boss_and_raid_bars(br, jsrv, bsrv, pmgr);
+    assert(br.dragon_bar_added && br.last_dragon_dim == world::DIM_END);
+    assert(bsrv.peers[0].send_seq == 2 && bsrv.peers[1].send_seq == 2 && bsrv.peers[2].send_seq == 1);
+    br.dragon.alive = false;
+    server::sync_boss_and_raid_bars(br, jsrv, bsrv, pmgr);
+    assert(!br.dragon_bar_added);
+    assert(bsrv.peers[0].send_seq == 2 && bsrv.peers[1].send_seq == 2 && bsrv.peers[2].send_seq == 2);
+    for ci in jsrv.conns.len { java_proto::flush_tx(jsrv.conns[ci]); }
+    tries = 0;
+    while en_rx.len == 0 && tries < 500 {
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+        let _ = net::tcp_recv(en_cli, en_rx, 2048);
+        if en_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+    assert(en_rx.len > 0 && ow_rx.len == 0 && ne_rx.len == 0);
+
+    // Village Raid in Nether -> only Nether receives add and remove via last_raid_dim.
+    ow_rx.clear(); ne_rx.clear(); en_rx.clear();
+    let ridx = server::start_village_raid_dim(br, 9952, 0.0, 64.0, 0.0, 1, 2, 2, world::DIM_NETHER);
+    assert(ridx >= 0);
+    server::sync_boss_and_raid_bars(br, jsrv, bsrv, pmgr);
+    assert(br.raid_bar_added && br.last_raid_dim == world::DIM_NETHER);
+    assert(bsrv.peers[0].send_seq == 2 && bsrv.peers[1].send_seq == 3 && bsrv.peers[2].send_seq == 2);
+    br.raid_mgr.raids[ridx].active = false;
+    server::sync_boss_and_raid_bars(br, jsrv, bsrv, pmgr);
+    assert(!br.raid_bar_added);
+    assert(bsrv.peers[0].send_seq == 2 && bsrv.peers[1].send_seq == 4 && bsrv.peers[2].send_seq == 2);
+    for ci in jsrv.conns.len { java_proto::flush_tx(jsrv.conns[ci]); }
+    tries = 0;
+    while ne_rx.len == 0 && tries < 500 {
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+        let _ = net::tcp_recv(en_cli, en_rx, 2048);
+        if ne_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    let _ = net::tcp_recv(en_cli, en_rx, 2048);
+    assert(ne_rx.len > 0 && ow_rx.len == 0 && en_rx.len == 0);
+
+    net::close(ow_cli); net::close(ow_srv);
+    net::close(ne_cli); net::close(ne_srv);
+    net::close(en_cli); net::close(en_srv);
+    net::close(lfd); net::close(udp_fd);
+
+    // 3. boss::enqueue_boss_summon_dim preserves DIM_NETHER / DIM_END without leakage.
+    var stale: boss::PendingBossSummon[>..] = [];
+    boss::drain_pending_boss_summons(stale);
+    assert(boss::enqueue_boss_summon_dim(boss::BOSS_SUMMON_WITHER, 10.0, 70.0, -5.0, world::DIM_NETHER));
+    assert(boss::enqueue_boss_summon_dim(boss::BOSS_SUMMON_ENDER_DRAGON, 0.0, 80.0, 0.0, world::DIM_END));
+    assert(boss::has_pending_boss_summons());
+    var drained: boss::PendingBossSummon[>..] = [];
+    boss::drain_pending_boss_summons(drained);
+    assert(drained.len == 2);
+    assert(drained[0].kind == boss::BOSS_SUMMON_WITHER && drained[0].dim == world::DIM_NETHER);
+    assert(drained[1].kind == boss::BOSS_SUMMON_ENDER_DRAGON && drained[1].dim == world::DIM_END);
+    assert(!boss::has_pending_boss_summons());
 }

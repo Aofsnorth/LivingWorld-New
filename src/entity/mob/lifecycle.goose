@@ -45,7 +45,7 @@ fn push_sound(s: Store&, m: MobEntity&, def: MobDef, skind: sound::SoundKind, vo
 
 // --- Spawning & Lookup ---
 
-fn spawn_with_options(s: Store&, species_id: u8, x: f64, y: f64, z: f64, size: u8, is_baby: bool) -> i32 {
+fn spawn_with_options_dim(s: Store&, species_id: u8, x: f64, y: f64, z: f64, size: u8, is_baby: bool, dim: i32) -> i32 {
     let def = def_by_id(species_id);
     let id = s.next_id;
     s.next_id++;
@@ -68,6 +68,7 @@ fn spawn_with_options(s: Store&, species_id: u8, x: f64, y: f64, z: f64, size: u
         max_health:        hp,
         baby:              is_baby,
         age_ticks:         if is_baby { -BABY_GROWTH_TICKS } else { 0 },
+        dim:               dim,
     };
     // Recycle settled dead/despawned slots (>= 2 ticks after death & net removal) to bound stack growth.
     for i in s.mobs.len {
@@ -83,13 +84,17 @@ fn spawn_with_options(s: Store&, species_id: u8, x: f64, y: f64, z: f64, size: u
     return id;
 }
 
-fn spawn_vanilla_entity(s: Store&, vanilla_id: i32, x: f64, y: f64, z: f64) -> i32 {
+fn spawn_with_options(s: Store&, species_id: u8, x: f64, y: f64, z: f64, size: u8, is_baby: bool) -> i32 {
+    return spawn_with_options_dim(s, species_id, x, y, z, size, is_baby, 0);
+}
+
+fn spawn_vanilla_entity_dim(s: Store&, vanilla_id: i32, x: f64, y: f64, z: f64, dim: i32) -> i32 {
     if vanilla_id < 0 || vanilla_id >= VANILLA_ENTITY_COUNT {
         return -1;
     }
     let sp = vanilla_entity_id_to_species(vanilla_id);
     if sp != MOB_VANILLA_GENERIC {
-        return spawn_by_id(s, sp, x, y, z);
+        return spawn_by_id_dim(s, sp, x, y, z, dim);
     }
     let id = s.next_id;
     s.next_id++;
@@ -108,6 +113,7 @@ fn spawn_vanilla_entity(s: Store&, vanilla_id: i32, x: f64, y: f64, z: f64) -> i
         health:            max_hp,
         max_health:        max_hp,
         last_health_net:   -1.0,
+        dim:               dim,
     };
     for i in s.mobs.len {
         if i >= s.mobs.len { break; }
@@ -122,48 +128,65 @@ fn spawn_vanilla_entity(s: Store&, vanilla_id: i32, x: f64, y: f64, z: f64) -> i
     return id;
 }
 
+fn spawn_vanilla_entity(s: Store&, vanilla_id: i32, x: f64, y: f64, z: f64) -> i32 {
+    return spawn_vanilla_entity_dim(s, vanilla_id, x, y, z, 0);
+}
+
+fn spawn_by_id_dim(s: Store&, kind_id: u8, x: f64, y: f64, z: f64, dim: i32) -> i32 {
+    return spawn_with_options_dim(s, kind_id, x, y, z, 0, false, dim);
+}
+
 fn spawn_by_id(s: Store&, kind_id: u8, x: f64, y: f64, z: f64) -> i32 {
-    return spawn_with_options(s, kind_id, x, y, z, 0, false);
+    return spawn_by_id_dim(s, kind_id, x, y, z, 0);
+}
+
+fn spawn_species_dim(s: Store&, sp: MobSpecies, x: f64, y: f64, z: f64, dim: i32) -> i32 {
+    return spawn_by_id_dim(s, species_to_id(sp), x, y, z, dim);
 }
 
 fn spawn_species(s: Store&, sp: MobSpecies, x: f64, y: f64, z: f64) -> i32 {
-    return spawn_by_id(s, species_to_id(sp), x, y, z);
+    return spawn_species_dim(s, sp, x, y, z, 0);
+}
+
+fn spawn_by_name_dim(s: Store&, name: const u8[:], x: f64, y: f64, z: f64, dim: i32) -> i32 {
+    let vid, ok = resolve_vanilla_entity_id(name);
+    if ok && is_vanilla_entity_summonable(vid) {
+        return spawn_vanilla_entity_dim(s, vid, x, y, z, dim);
+    }
+    return spawn_by_id_dim(s, species_from_name(name), x, y, z, dim);
 }
 
 fn spawn_by_name(s: Store&, name: const u8[:], x: f64, y: f64, z: f64) -> i32 {
-    let vid, ok = resolve_vanilla_entity_id(name);
-    if ok && is_vanilla_entity_summonable(vid) {
-        return spawn_vanilla_entity(s, vid, x, y, z);
-    }
-    return spawn_by_id(s, species_from_name(name), x, y, z);
+    return spawn_by_name_dim(s, name, x, y, z, 0);
 }
 
 fn spawn_natural_dim(s: Store&, dim: i32, species_id: u8, x: f64, y: f64, z: f64, r: rng&) -> i32 {
     let def = def_by_id(species_id);
     let is_baby = def.baby_chance > 0.0 && (r.rand_f32() < def.baby_chance);
-    let id = spawn_with_options(s, species_id, x, y, z, 0, is_baby);
-    if id >= 0 {
-        let mi = find_by_entity_id(s, id);
-        if mi >= 0 && mi < s.mobs.len {
-            s.mobs[mi].dim = dim;
-        }
-    }
-    return id;
+    return spawn_with_options_dim(s, species_id, x, y, z, 0, is_baby, dim);
 }
 
 fn spawn_natural(s: Store&, species_id: u8, x: f64, y: f64, z: f64, r: rng&) -> i32 {
     return spawn_natural_dim(s, world::DIM_OVERWORLD, species_id, x, y, z, r);
 }
 
-fn spawn(s: Store&, k: MobKind, x: f64, y: f64, z: f64) -> i32 {
-    return spawn_by_id(s, kind_to_id(k), x, y, z);
+fn spawn_dim(s: Store&, k: MobKind, x: f64, y: f64, z: f64, dim: i32) -> i32 {
+    return spawn_by_id_dim(s, kind_to_id(k), x, y, z, dim);
 }
 
-fn spawn_with_difficulty(s: Store&, w: world::World&, species_id: u8, x: f64, y: f64, z: f64) -> i32 {
+fn spawn(s: Store&, k: MobKind, x: f64, y: f64, z: f64) -> i32 {
+    return spawn_dim(s, k, x, y, z, 0);
+}
+
+fn spawn_with_difficulty_dim(s: Store&, w: world::World&, species_id: u8, x: f64, y: f64, z: f64, dim: i32) -> i32 {
     if w.difficulty <= 0 && is_hostile_mob(species_id) {
         return -1;
     }
-    return spawn_by_id(s, species_id, x, y, z);
+    return spawn_by_id_dim(s, species_id, x, y, z, dim);
+}
+
+fn spawn_with_difficulty(s: Store&, w: world::World&, species_id: u8, x: f64, y: f64, z: f64) -> i32 {
+    return spawn_with_difficulty_dim(s, w, species_id, x, y, z, 0);
 }
 
 // Immediately despawns a single hostile mob when the world is in Peaceful difficulty (0).
@@ -402,11 +425,10 @@ fn flush_pending_bee_anger(s: Store&) {
         for si in cnt {
             let off_x = ((si as f64) - 1.0) * 0.35;
             let off_z = if (si & 1) == 0 { 0.3 } else { -0.3 };
-            let eid = spawn_with_options(s, MOB_BEE, cx + off_x, cy + 0.2, cz + off_z, 1, false);
+            let eid = spawn_with_options_dim(s, MOB_BEE, cx + off_x, cy + 0.2, cz + off_z, 1, false, ev.dim);
             let midx = find_by_entity_id(s, eid);
             if midx >= 0 && midx < s.mobs.len {
                 let m .= s.mobs[midx];
-                m.dim = ev.dim;
                 m.provoked = true;
                 m.hurt_by_entity_id = ev.attacker_id;
                 m.hurt_by_tick = m.ai_tick;
@@ -534,8 +556,9 @@ fn damage_mob(s: Store&, mob_idx: i64, dmg: f32) -> i32 {
             let cx = m.x;
             let cy = m.y;
             let cz = m.z;
+            let cdim = m.dim;
             for k in 2 {
-                let _ = spawn_with_options(s, sp, cx + k * 0.5, cy, cz, child_sz, false);
+                let _ = spawn_with_options_dim(s, sp, cx + k * 0.5, cy, cz, child_sz, false, cdim);
             }
         }
         return def.xp_drop;
@@ -566,11 +589,11 @@ fn give_piglin_gold(s: Store&, mob_idx: i64, item_id: u16) -> bool {
     return true;
 }
 
-fn notify_piglin_block_break(s: Store&, player_id: i64, bx: f64, by: f64, bz: f64, block_name: const u8[:]) -> i32 {
+fn notify_piglin_block_break_dim(s: Store&, player_id: i64, bx: f64, by: f64, bz: f64, block_name: const u8[:], dim: i32) -> i32 {
     var angered: i32 = 0;
     for i in s.mobs.len {
         let m .= s.mobs[i];
-        if !m.alive || m.species != MOB_PIGLIN || m.baby { continue; }
+        if !m.alive || m.species != MOB_PIGLIN || m.baby || m.dim != dim { continue; }
         var ps = piglin::PiglinState { id: m.entity_id, x: m.x, y: m.y, z: m.z, is_baby: m.baby };
         if piglin::on_player_break_block(ps, player_id, bx, by, bz, block_name) {
             m.provoked = true;
@@ -582,11 +605,15 @@ fn notify_piglin_block_break(s: Store&, player_id: i64, bx: f64, by: f64, bz: f6
     return angered;
 }
 
-fn notify_piglin_container_open(s: Store&, player_id: i64, bx: f64, by: f64, bz: f64, block_name: const u8[:]) -> i32 {
+fn notify_piglin_block_break(s: Store&, player_id: i64, bx: f64, by: f64, bz: f64, block_name: const u8[:]) -> i32 {
+    return notify_piglin_block_break_dim(s, player_id, bx, by, bz, block_name, world::DIM_OVERWORLD);
+}
+
+fn notify_piglin_container_open_dim(s: Store&, player_id: i64, bx: f64, by: f64, bz: f64, block_name: const u8[:], dim: i32) -> i32 {
     var angered: i32 = 0;
     for i in s.mobs.len {
         let m .= s.mobs[i];
-        if !m.alive || m.species != MOB_PIGLIN || m.baby { continue; }
+        if !m.alive || m.species != MOB_PIGLIN || m.baby || m.dim != dim { continue; }
         var ps = piglin::PiglinState { id: m.entity_id, x: m.x, y: m.y, z: m.z, is_baby: m.baby };
         if piglin::on_player_open_container(ps, player_id, bx, by, bz, block_name) {
             m.provoked = true;
@@ -596,6 +623,10 @@ fn notify_piglin_container_open(s: Store&, player_id: i64, bx: f64, by: f64, bz:
         }
     }
     return angered;
+}
+
+fn notify_piglin_container_open(s: Store&, player_id: i64, bx: f64, by: f64, bz: f64, block_name: const u8[:]) -> i32 {
+    return notify_piglin_container_open_dim(s, player_id, bx, by, bz, block_name, world::DIM_OVERWORLD);
 }
 
 fn try_tame_wolf_in_store(s: Store&, mob_idx: i64, player_id: i64, r: rng&) -> bool {

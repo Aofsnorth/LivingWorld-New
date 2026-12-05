@@ -134,9 +134,9 @@ fn tick_command_instant_health(java_srv: java_proto::Server&, players: player::M
         boss::drain_pending_boss_summons(pending_boss);
         for pb in pending_boss {
             if pb.kind == boss::BOSS_SUMMON_WITHER {
-                start_wither_summoned(g_boss_raid, pb.x, pb.y, pb.z);
+                start_wither_summoned_dim(g_boss_raid, pb.x, pb.y, pb.z, pb.dim);
             } else if pb.kind == boss::BOSS_SUMMON_ENDER_DRAGON {
-                start_ender_dragon(g_boss_raid, false);
+                start_ender_dragon_dim(g_boss_raid, false, pb.dim);
             }
         }
     }

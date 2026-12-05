@@ -93,7 +93,7 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
         if pathfind::is_door_block(probe_blk) {
             world::set_block_dim(w, m.dim, probe_x, base_y, probe_z, blocks::AIR);
             if s.pending_door_breaks.len >= MAX_QUEUE_LEN { s.pending_door_breaks.clear(); }
-            s.pending_door_breaks.push(QueuedDoorBreak { mob_id: m.entity_id, x: probe_x, y: base_y, z: probe_z });
+            s.pending_door_breaks.push(QueuedDoorBreak { mob_id: m.entity_id, x: probe_x, y: base_y, z: probe_z, dim: m.dim });
             if s.pending_sounds.len >= MAX_QUEUE_LEN { s.pending_sounds.clear(); }
             s.pending_sounds.push(sound::make_emit_dim(
                 m.entity_id,

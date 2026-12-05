@@ -142,10 +142,13 @@ fn disconnect_java_conn(
             format(g_poll_pkt, "Player ", c.username, " disconnected (Java)");
         }
         logging::info("java", g_poll_pkt);
+        // Tab list removal is global; entity removal is scoped to the disconnecting player's dimension.
         g_poll_pkt.clear();
         java_packets::encode_player_info_remove(g_poll_pkt, pmgr.players[c.player_idx].uuid);
-        java_packets::encode_remove_entity(g_poll_pkt, pmgr.players[c.player_idx].entity_id);
         broadcast_play(s, g_poll_pkt);
+        g_poll_pkt.clear();
+        java_packets::encode_remove_entity(g_poll_pkt, pmgr.players[c.player_idx].entity_id);
+        broadcast_play_dim(s, pmgr, dc_dim, g_poll_pkt);
         g_poll_pkt.clear();
         format(g_poll_pkt, c.username, " left the game");
         broadcast_system_chat_colored(s, g_poll_pkt, "yellow");
@@ -293,7 +296,9 @@ fn poll(
                         send_conn(c, g_poll_pkt);
                         g_poll_pkt.clear();
                         java_packets::encode_entity_event(g_poll_pkt, p.entity_id, java_packets::ENTITY_EVENT_DEATH);
-                        send_observers_then_owner(s, p.entity_id, g_poll_pkt);
+                        let death_dim = p.dim;
+                        let death_eid = p.entity_id;
+                        send_observers_then_owner_dim(s, pmgr, death_dim, death_eid, g_poll_pkt);
                     }
                 }
                 if send_ka {
