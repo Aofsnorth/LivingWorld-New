@@ -360,6 +360,7 @@ fn set_bedrock_slot_ext(
                     bz:    s.peers[peer_idx].open_bz,
                     slot:  cslot as i32,
                     stack: clean,
+                    dim:   s.peers[peer_idx].current_dim,
                 });
             } else {
                 s.pending_container_slots.push(BedrockContainerSlotRelay {
@@ -368,6 +369,7 @@ fn set_bedrock_slot_ext(
                     bz:    containers.chests[partner_idx].z,
                     slot:  (cslot - 27) as i32,
                     stack: clean,
+                    dim:   containers.chests[partner_idx].dim,
                 });
             }
         }

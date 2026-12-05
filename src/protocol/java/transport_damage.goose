@@ -202,7 +202,8 @@ fn sync_player_command_damage(
     g_contact_near.clear();
     java_packets::encode_registered_player_sound(
         g_contact_near, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    let pdim = p.dim;
+    broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
 
     if !p.alive {
         emit_fatal_player_death(s, p, dtype);
@@ -262,7 +263,8 @@ fn sync_player_drowning(s: Server&, pmgr: player::Manager&, idx: i64) {
     };
     g_transport_pkt.clear();
     java_packets::encode_registered_player_sound(g_transport_pkt, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_transport_pkt);
+    let pdim = p.dim;
+    broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_transport_pkt);
     if !p.alive {
         emit_fatal_player_death(s, p, "drown");
         return;
@@ -296,14 +298,15 @@ fn sync_player_contact_damage(s: Server&, pmgr: player::Manager&, idx: i64, caus
     g_contact_near.clear();
     // Sound variation is independent of the authoritative simulation RNG.
     java_packets::encode_registered_player_sound(g_contact_near, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    let pdim = p.dim;
+    broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
     if lava {
         // Entity.lavaHurt emits generic burn after accepted damage, to nearby viewers and owner.
         g_contact_burn.clear();
         let pitch: f32 = 2.0 + random_unit_f32() * 0.4;
         java_packets::encode_registered_player_sound(
             g_contact_burn, java_packets::SOUND_EVENT_GENERIC_BURN, p.x, p.y, p.z, LAVA_BURN_VOLUME, pitch, random_seed() as! i64);
-        broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_burn);
+        broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_burn);
         send_owner(s, p.entity_id, g_contact_burn);
     }
     if !p.alive {
@@ -326,13 +329,14 @@ fn sync_player_env_fatal_damage(s: Server&, pmgr: player::Manager&, idx: i64, ca
     g_contact_near.clear();
     java_packets::encode_registered_player_sound(
         g_contact_near, java_packets::SOUND_EVENT_PLAYER_DEATH, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    let pdim = p.dim;
+    broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
     if cause == "lava" {
         g_contact_burn.clear();
         let pitch: f32 = 2.0 + random_unit_f32() * 0.4;
         java_packets::encode_registered_player_sound(
             g_contact_burn, java_packets::SOUND_EVENT_GENERIC_BURN, p.x, p.y, p.z, LAVA_BURN_VOLUME, pitch, random_seed() as! i64);
-        broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_burn);
+        broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_burn);
         send_owner(s, p.entity_id, g_contact_burn);
     }
     emit_fatal_player_death(s, p, cause);
@@ -381,7 +385,8 @@ fn sync_player_fall_damage(s: Server&, pmgr: player::Manager&, idx: i64, fdmg: f
     java_packets::encode_registered_player_sound(g_contact_near, fall_snd, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
     java_packets::encode_registered_player_sound(
         g_contact_near, block_fall_snd, p.x, p.y, p.z, BLOCK_FALL_SOUND_VOLUME, BLOCK_FALL_SOUND_PITCH, random_seed() as! i64);
-    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    let pdim = p.dim;
+    broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
 
     g_transport_pkt.clear();
     java_packets::encode_contact_damage_event(g_transport_pkt, p.entity_id, java_packets::DAMAGE_TYPE_FALL);
@@ -395,7 +400,7 @@ fn sync_player_fall_damage(s: Server&, pmgr: player::Manager&, idx: i64, fdmg: f
     g_contact_near.clear();
     java_packets::encode_registered_player_sound(
         g_contact_near, hurt_snd, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
 
     if !p.alive {
         // Observed Java 26.3 fatal fall death tick order:
@@ -442,12 +447,13 @@ fn sync_player_fire_extinguished(s: Server&, pmgr: player::Manager&, idx: i64) {
     g_transport_pkt.clear();
     java_packets::encode_registered_player_sound(g_transport_pkt, java_packets::SOUND_EVENT_PLAYER_SPLASH,
         p.x, p.y, p.z, WATER_SPLASH_VOLUME, splash_pitch, random_seed() as! i64);
-    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_transport_pkt);
+    let pdim = p.dim;
+    broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_transport_pkt);
 
     let extinguish_pitch: f32 = 1.5 + random_unit_f32() * 0.5;
     g_transport_pkt.clear();
     java_packets::encode_registered_player_sound(g_transport_pkt, java_packets::SOUND_EVENT_GENERIC_EXTINGUISH_FIRE,
         p.x, p.y, p.z, FIRE_EXTINGUISH_VOLUME, extinguish_pitch, random_seed() as! i64);
-    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_transport_pkt);
+    broadcast_play_nearby_dim(s, pmgr, pdim, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_transport_pkt);
     send_owner(s, p.entity_id, g_transport_pkt);
 }

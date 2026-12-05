@@ -227,6 +227,7 @@ fn handle_chest_container_click(
                     bz:    c.open_bz,
                     slot:  slot,
                     stack: containers.chests[cidx].slots[slot],
+                    dim:   c.open_dim,
                 });
             }
         }

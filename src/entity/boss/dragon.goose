@@ -60,6 +60,7 @@ struct EndCrystal {
     z:     f64  = 0.0,
     alive: bool = true,
     caged: bool = false,
+    dim:   i32  = 1, // world::DIM_END
 }
 
 struct EnderDragon {
@@ -85,6 +86,7 @@ struct EnderDragon {
     dragon_egg_x:        i32            = EXIT_PORTAL_X,
     dragon_egg_y:        i32            = DRAGON_EGG_Y,
     dragon_egg_z:        i32            = EXIT_PORTAL_Z,
+    dim:                 i32            = 1, // world::DIM_END
 }
 
 enum WitherSkullKind {
@@ -103,6 +105,7 @@ struct WitherSkull {
     damage:          f32             = WITHER_SKULL_DAMAGE,
     blast_power:     f32             = 1.0,
     breaks_obsidian: bool            = false,
+    dim:             i32             = 0,
 }
 
 struct Wither {
@@ -120,6 +123,7 @@ struct Wither {
     dropped_nether_star: bool = false,
     nether_star_item_id: u16  = 0,
     xp_dropped:          i32  = 0,
+    dim:                 i32  = 0,
 }
 
 fn resolve_item(bare_name: const u8[:]) -> u16 {
@@ -154,11 +158,12 @@ fn init_end_crystals(d: EnderDragon&) {
             z:     cz,
             alive: true,
             caged: caged,
+            dim:   d.dim,
         };
     }
 }
 
-fn spawn_ender_dragon(previously_killed: bool) -> EnderDragon {
+fn spawn_ender_dragon_dim(previously_killed: bool, dim: i32) -> EnderDragon {
     var d = EnderDragon {
         health:             DRAGON_MAX_HP,
         max_health:         DRAGON_MAX_HP,
@@ -171,15 +176,20 @@ fn spawn_ender_dragon(previously_killed: bool) -> EnderDragon {
         alive:              true,
         exit_portal_open:   false,
         dragon_egg_spawned: false,
+        dim:                dim,
     };
     init_end_crystals(d);
     return d;
 }
 
+fn spawn_ender_dragon(previously_killed: bool) -> EnderDragon {
+    return spawn_ender_dragon_dim(previously_killed, 1);
+}
+
 fn alive_crystals_count(d: EnderDragon&) -> i32 {
     var c: i32 = 0;
     for i in DRAGON_CRYSTAL_COUNT {
-        if d.crystals[i].alive { c++; }
+        if d.crystals[i].alive && d.crystals[i].dim == d.dim { c++; }
     }
     return c;
 }
@@ -188,7 +198,7 @@ fn find_nearest_crystal(d: EnderDragon&) -> i32 {
     var best_idx: i32 = -1;
     var best_dsq: f64 = DRAGON_CRYSTAL_HEAL_RANGE_SQ;
     for i in DRAGON_CRYSTAL_COUNT {
-        if !d.crystals[i].alive { continue; }
+        if !d.crystals[i].alive || d.crystals[i].dim != d.dim { continue; }
         let dx = d.x - d.crystals[i].x;
         let dy = d.y - d.crystals[i].y;
         let dz = d.z - d.crystals[i].z;
@@ -238,7 +248,7 @@ fn destroy_crystal(d: EnderDragon&, crystal_idx: i32) -> f32 {
     if crystal_idx < 0 || crystal_idx >= DRAGON_CRYSTAL_COUNT {
         return 0.0;
     }
-    if !d.crystals[crystal_idx].alive {
+    if !d.crystals[crystal_idx].alive || d.crystals[crystal_idx].dim != d.dim {
         return 0.0;
     }
     d.crystals[crystal_idx].alive = false;
@@ -258,10 +268,11 @@ fn can_respawn_dragon(portal_crystals: i32) -> bool {
     return portal_crystals >= DRAGON_RESPAWN_CRYSTALS;
 }
 
-fn respawn_ender_dragon(d: EnderDragon&, portal_crystals: i32) -> bool {
+fn respawn_ender_dragon_dim(d: EnderDragon&, portal_crystals: i32, dim: i32) -> bool {
     if d.alive || !can_respawn_dragon(portal_crystals) {
         return false;
     }
+    d.dim = dim;
     d.health = DRAGON_MAX_HP;
     d.max_health = DRAGON_MAX_HP;
     d.x = DRAGON_CRYSTAL_RING_RADIUS;
@@ -281,6 +292,10 @@ fn respawn_ender_dragon(d: EnderDragon&, portal_crystals: i32) -> bool {
     d.dragon_egg_spawned = false;
     init_end_crystals(d);
     return true;
+}
+
+fn respawn_ender_dragon(d: EnderDragon&, portal_crystals: i32) -> bool {
+    return respawn_ender_dragon_dim(d, portal_crystals, d.dim);
 }
 
 // Advances Ender Dragon AI, crystal healing, phase machine, and death sequence by 1 tick.
@@ -387,6 +402,10 @@ fn tick_dragon(d: EnderDragon&, target_x: f64, target_y: f64, target_z: f64, has
     }
 
     return fired_fireball;
+}
+
+fn tick_dragon_dim(d: EnderDragon&, target_x: f64, target_y: f64, target_z: f64, has_target: bool, r: rng&, target_dim: i32) -> bool {
+    return tick_dragon(d, target_x, target_y, target_z, has_target && target_dim == d.dim, r);
 }
 
 // ============================================================================

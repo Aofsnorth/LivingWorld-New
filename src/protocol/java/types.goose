@@ -96,6 +96,7 @@ struct JavaContainerSlotRelay {
     bz:    i32             = 0,
     slot:  i32             = 0,
     stack: item::ItemStack = item::ItemStack {},
+    dim:   i32             = 0,
 }
 
 var g_java_pending_chest_slots: JavaContainerSlotRelay[..32] = [];

@@ -70,7 +70,8 @@ fn broadcast_player_attack_sound(
     g_contact_near.clear();
     java_packets::encode_registered_player_sound(
         g_contact_near, atk_snd, atk.x, atk.y, atk.z, 1.0, 1.0, random_seed() as! i64);
-    broadcast_play_nearby(s, pmgr, -1, atk.x, atk.y, atk.z, SOUND_RADIUS_SQ, g_contact_near);
+    let atk_dim = atk.dim;
+    broadcast_play_nearby_dim(s, pmgr, atk_dim, -1, atk.x, atk.y, atk.z, SOUND_RADIUS_SQ, g_contact_near);
 }
 
 // Observed Java 26.3 PvP melee hit feedback order:
@@ -128,7 +129,8 @@ fn sync_player_melee_hit(
     g_contact_near.clear();
     java_packets::encode_registered_player_sound(
         g_contact_near, hurt_snd, vt.x, vt.y, vt.z, 1.0, voice_pitch_random(1.0), random_seed() as! i64);
-    broadcast_play_nearby(s, pmgr, vt.entity_id, vt.x, vt.y, vt.z, SOUND_RADIUS_SQ, g_contact_near);
+    let vt_dim = vt.dim;
+    broadcast_play_nearby_dim(s, pmgr, vt_dim, vt.entity_id, vt.x, vt.y, vt.z, SOUND_RADIUS_SQ, g_contact_near);
 
     // 4. attack sound at attacker position to all nearby players (including victim & attacker)
     broadcast_player_attack_sound(s, pmgr, attacker_idx, dealt > 0.0, is_crit, is_knockback, is_sweep, cd_strength);

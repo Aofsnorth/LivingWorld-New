@@ -274,7 +274,7 @@ fn tick_players_phase(
         if drowning_feedback {
             java_proto::sync_player_drowning(java_srv, players, pi);
             if other_visible_change {
-                java_proto::sync_player_vitals(java_srv, p, true, false, false);
+                java_proto::sync_player_vitals_by_idx_dim(java_srv, players, pi, true, false, false);
             }
             continue;
         }
@@ -304,7 +304,7 @@ fn tick_players_phase(
                     if fire_only {
                         java_proto::queue_player_fire_flags(java_srv, p);
                     }
-                    java_proto::sync_player_vitals(java_srv, p, env.meta_changed && !fire_only, send_health && !contact_feedback, took_dmg && !contact_feedback);
+                    java_proto::sync_player_vitals_by_idx_dim(java_srv, players, pi, env.meta_changed && !fire_only, send_health && !contact_feedback, took_dmg && !contact_feedback);
                 },
             }
         }

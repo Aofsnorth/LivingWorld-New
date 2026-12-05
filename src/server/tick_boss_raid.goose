@@ -132,29 +132,30 @@ fn sync_boss_and_raid_bars(
     st:   BossRaidState&,
     jsrv: java_proto::Server&,
     bsrv: bedrock_proto::Server&,
+    pmgr: player::Manager&,
 ) {
-    // 1. Ender Dragon boss bar
+    // 1. Ender Dragon boss bar (The End only)
     let dragon_uuid = boss_bar_uuid(1);
     if st.has_dragon && st.dragon.alive {
         let ratio = if st.dragon.max_health > 0.0 { st.dragon.health / st.dragon.max_health } else { 0.0 };
         if !st.dragon_bar_added {
-            crossplay::broadcast_bossbar_add(
-                jsrv, bsrv, dragon_uuid, BOSS_DRAGON_ACTOR_ID, "Ender Dragon", ratio,
+            crossplay::broadcast_bossbar_add_dim(
+                jsrv, bsrv, pmgr, world::DIM_END, dragon_uuid, BOSS_DRAGON_ACTOR_ID, "Ender Dragon", ratio,
                 BOSS_COLOR_PURPLE, BOSS_OVERLAY_NONE, BOSS_FLAG_PLAY_MUSIC,
             );
             st.dragon_bar_added = true;
             st.dragon_last_ratio = ratio;
             st.boss_bar_events++;
         } else if abs(ratio - st.dragon_last_ratio) > 0.001 {
-            crossplay::broadcast_bossbar_update_health(
-                jsrv, bsrv, dragon_uuid, BOSS_DRAGON_ACTOR_ID, "Ender Dragon", ratio,
+            crossplay::broadcast_bossbar_update_health_dim(
+                jsrv, bsrv, pmgr, world::DIM_END, dragon_uuid, BOSS_DRAGON_ACTOR_ID, "Ender Dragon", ratio,
                 BOSS_COLOR_PURPLE, BOSS_OVERLAY_NONE,
             );
             st.dragon_last_ratio = ratio;
             st.boss_bar_events++;
         }
     } else if st.dragon_bar_added {
-        crossplay::broadcast_bossbar_remove(jsrv, bsrv, dragon_uuid, BOSS_DRAGON_ACTOR_ID);
+        crossplay::broadcast_bossbar_remove_dim(jsrv, bsrv, pmgr, world::DIM_END, dragon_uuid, BOSS_DRAGON_ACTOR_ID);
         st.dragon_bar_added = false;
         st.dragon_last_ratio = -1.0;
         st.has_dragon = false;
@@ -288,7 +289,11 @@ fn tick_boss_raid_and_spawners(
     if st.has_wither && st.wither.alive {
         let _, _, exploded = boss::tick_wither(st.wither, tx, ty, tz, has_target, false, st.rng_state);
         if exploded {
-            crossplay::broadcast_explosion(java_srv, rt.bedrock_srv, st.wither.x, st.wither.y, st.wither.z, boss::WITHER_SPAWN_EXPLOSION_POWER);
+            // Wave 99: replace world::DIM_OVERWORLD with st.wither.dim once boss::Wither.dim lands.
+            crossplay::broadcast_explosion_dim(
+                java_srv, rt.bedrock_srv, players, world::DIM_OVERWORLD,
+                st.wither.x, st.wither.y, st.wither.z, boss::WITHER_SPAWN_EXPLOSION_POWER,
+            );
         }
     }
 
@@ -321,7 +326,7 @@ fn tick_boss_raid_and_spawners(
 
     // 3. Sync Boss & Raid boss bars to Java (9) & Bedrock (0x4A).
     if need_bars && (has_online || st.dragon_bar_added || st.wither_bar_added || st.raid_bar_added) {
-        sync_boss_and_raid_bars(st, java_srv, rt.bedrock_srv);
+        sync_boss_and_raid_bars(st, java_srv, rt.bedrock_srv, players);
     }
 
     // 4. Periodic world spawners (Pillager Patrols, Wandering Trader, Village Iron Golems).

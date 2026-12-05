@@ -379,4 +379,15 @@ fn sender_rot(pmgr: player::Manager&, sender: const u8[:]) -> f32, f32 {
     return 0.0, 0.0;
 }
 
+fn sender_dim(pmgr: player::Manager&, sender: const u8[:]) -> i32 {
+    if g_exec_override.active {
+        return g_exec_override.dim;
+    }
+    let idx = find_player_ci(pmgr, sender);
+    if idx >= 0 {
+        return pmgr.players[idx].dim;
+    }
+    return world::DIM_OVERWORLD;
+}
+
 // Strict signed integer parser with overflow guard (rejects out-of-range inputs cleanly).

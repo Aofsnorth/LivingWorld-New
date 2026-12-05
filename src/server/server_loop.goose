@@ -41,16 +41,16 @@ fn tick_once(
     // Phase 0: Flush deferred contact/air/motion/vitals queues and poll network adapters.
     if java_on {
         if java_srv.pending_contact_metadata.len > 0 || java_srv.pending_fire_flags.len > 0 {
-            java_proto::flush_contact_metadata(java_srv);
+            java_proto::flush_contact_metadata_dim(java_srv, players);
         }
         if java_srv.pending_air_metadata.len > 0 {
-            java_proto::flush_player_air_metadata(java_srv);
+            java_proto::flush_player_air_metadata_dim(java_srv, players);
         }
         if java_srv.pending_motion.len > 0 {
             java_proto::flush_player_motion_dim(java_srv, players);
         }
         if java_srv.pending_melee_vitals.len > 0 {
-            java_proto::flush_player_melee_vitals(java_srv);
+            java_proto::flush_player_melee_vitals_dim(java_srv, players);
         }
 
         java_proto::poll(java_srv, w, players, perms, drop_store, mobs, containers);

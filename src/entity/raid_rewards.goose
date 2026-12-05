@@ -16,10 +16,11 @@ struct RaidBossBar {
     overlay:           u8       = BOSS_BAR_OVERLAY_NOTCHED_10,
     title_key:         u8[..48] = "event.minecraft.raid",
     raiders_remaining: i32      = 0,
+    dim:               i32      = 0,
 }
 
 fn raid_boss_bar(r: Raid&) -> RaidBossBar {
-    var bb = RaidBossBar {};
+    var bb = RaidBossBar { dim: r.dim };
     if r.status == RaidStatus.Victory {
         bb.progress = 1.0;
         bb.title_key = "event.minecraft.raid.victory.full";
@@ -179,10 +180,12 @@ struct PatrolMember {
     z:                  f64  = 0.0,
     is_captain:         bool = false,
     has_ominous_banner: bool = false,
+    dim:                i32  = 0,
 }
 
 struct Patrol {
     members: PatrolMember[..5] = [],
+    dim:     i32               = 0,
 }
 
 struct CaptainDrop {
@@ -194,7 +197,7 @@ struct CaptainDrop {
 
 // Vanilla PatrolSpawner.tick: requires day_time >= 120000 (5 in-game days), non-peaceful,
 // not near a village, doPatrolSpawning enabled, 20% spawn chance per 12000..13199 tick cycle.
-fn try_spawn_patrol(
+fn try_spawn_patrol_dim(
     sp:                  PatrolSpawner&,
     day_time:            i64,
     difficulty:          u8,
@@ -205,8 +208,9 @@ fn try_spawn_patrol(
     py:                  f64,
     pz:                  f64,
     r:                   rng&,
+    dim:                 i32,
 ) -> Patrol, bool {
-    var pat = Patrol {};
+    var pat = Patrol { dim: dim };
     if !do_patrol_spawning || difficulty == DIFFICULTY_PEACEFUL {
         return pat, false;
     }
@@ -239,9 +243,37 @@ fn try_spawn_patrol(
             z:                  pz + off_z,
             is_captain:         is_cap,
             has_ominous_banner: is_cap,
+            dim:                dim,
         });
     }
     return pat, true;
+}
+
+fn try_spawn_patrol(
+    sp:                  PatrolSpawner&,
+    day_time:            i64,
+    difficulty:          u8,
+    regional_difficulty: f64,
+    near_village:        bool,
+    do_patrol_spawning:  bool,
+    px:                  f64,
+    py:                  f64,
+    pz:                  f64,
+    r:                   rng&,
+) -> Patrol, bool {
+    return try_spawn_patrol_dim(
+        sp,
+        day_time,
+        difficulty,
+        regional_difficulty,
+        near_village,
+        do_patrol_spawning,
+        px,
+        py,
+        pz,
+        r,
+        0,
+    );
 }
 
 // Vanilla 26.3 raid/patrol captain death loot: drops Ominous Banner + Ominous Bottle (level 1..5).

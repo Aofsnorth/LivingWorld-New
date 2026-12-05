@@ -166,6 +166,7 @@ struct BedrockContainerSlotRelay {
     bz:    i32             = 0,
     slot:  i32             = 0,
     stack: item::ItemStack = item::ItemStack {},
+    dim:   i32             = 0,
 }
 
 struct BedrockChatRelay {

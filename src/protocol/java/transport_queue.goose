@@ -88,11 +88,40 @@ fn queue_melee_observer_motion(s: Server&, p: player::Player&) {
     }
 }
 
+fn queue_send_observers_then_owner_dim(s: Server&, pmgr: player::Manager&, entity_id: i32, pkt: const u8[:]) {
+    var has_dim: bool = false;
+    var dim:     i32  = 0;
+    for i in pmgr.players.len {
+        if pmgr.players[i].entity_id == entity_id {
+            dim = pmgr.players[i].dim;
+            has_dim = true;
+            break;
+        }
+    }
+    if has_dim {
+        send_observers_then_owner_dim(s, pmgr, dim, entity_id, pkt);
+    } else {
+        send_observers_then_owner(s, entity_id, pkt);
+    }
+}
+
 fn flush_player_melee_vitals(s: Server&) {
     for &entry in s.pending_melee_vitals {
         g_transport_pkt.clear();
         java_packets::encode_living_health_metadata(g_transport_pkt, entry.entity_id, entry.health);
         send_observers_then_owner(s, entry.entity_id, g_transport_pkt);
+        g_transport_pkt.clear();
+        java_packets::encode_set_health(g_transport_pkt, entry.health, entry.food, entry.saturation);
+        send_owner(s, entry.entity_id, g_transport_pkt);
+    }
+    s.pending_melee_vitals.clear();
+}
+
+fn flush_player_melee_vitals_dim(s: Server&, pmgr: player::Manager&) {
+    for &entry in s.pending_melee_vitals {
+        g_transport_pkt.clear();
+        java_packets::encode_living_health_metadata(g_transport_pkt, entry.entity_id, entry.health);
+        queue_send_observers_then_owner_dim(s, pmgr, entry.entity_id, g_transport_pkt);
         g_transport_pkt.clear();
         java_packets::encode_set_health(g_transport_pkt, entry.health, entry.food, entry.saturation);
         send_owner(s, entry.entity_id, g_transport_pkt);
@@ -123,6 +152,15 @@ fn flush_player_air_metadata(s: Server&) {
         g_transport_pkt.clear();
         java_packets::encode_living_air_metadata(g_transport_pkt, entry.entity_id, entry.air, entry.health, entry.include_health);
         send_observers_then_owner(s, entry.entity_id, g_transport_pkt);
+    }
+    s.pending_air_metadata.clear();
+}
+
+fn flush_player_air_metadata_dim(s: Server&, pmgr: player::Manager&) {
+    for &entry in s.pending_air_metadata {
+        g_transport_pkt.clear();
+        java_packets::encode_living_air_metadata(g_transport_pkt, entry.entity_id, entry.air, entry.health, entry.include_health);
+        queue_send_observers_then_owner_dim(s, pmgr, entry.entity_id, g_transport_pkt);
     }
     s.pending_air_metadata.clear();
 }
@@ -172,6 +210,31 @@ fn flush_contact_metadata(s: Server&) {
         java_packets::encode_living_contact_metadata(g_transport_pkt, entry.entity_id, entry.flags,
             entry.health, entry.include_flags, entry.include_health);
         send_observers_then_owner(s, entry.entity_id, g_transport_pkt);
+    }
+    s.pending_contact_metadata.clear();
+    for &flags in s.pending_fire_flags {
+        var idx: i64 = -1;
+        for i in s.pending_contact_metadata.len {
+            if s.pending_contact_metadata[i].entity_id == flags.entity_id { idx = i; break; }
+        }
+        if idx < 0 {
+            s.pending_contact_metadata.push(flags);
+        } else {
+            s.pending_contact_metadata[idx].flags = flags.flags;
+            s.pending_contact_metadata[idx].include_flags = flags.include_flags;
+        }
+    }
+    s.pending_fire_flags.clear();
+}
+
+fn flush_contact_metadata_dim(s: Server&, pmgr: player::Manager&) {
+    // Flush already-due metadata first. Fire flag transitions are delayed one
+    // tracker tick, then merged with health dirtiness accumulated this tick.
+    for &entry in s.pending_contact_metadata {
+        g_transport_pkt.clear();
+        java_packets::encode_living_contact_metadata(g_transport_pkt, entry.entity_id, entry.flags,
+            entry.health, entry.include_flags, entry.include_health);
+        queue_send_observers_then_owner_dim(s, pmgr, entry.entity_id, g_transport_pkt);
     }
     s.pending_contact_metadata.clear();
     for &flags in s.pending_fire_flags {

@@ -66,6 +66,7 @@ struct Raider {
     max_hp: f32        = 24.0,
     alive:  bool       = true,
     wave:   u8         = 1,
+    dim:    i32        = 0,
 }
 
 struct Raid {
@@ -88,6 +89,7 @@ struct Raid {
     hero_awarded:        bool         = false,
     hero_level:          u8           = 0,
     hero_duration_ticks: i32          = 0,
+    dim:                 i32          = 0,
 }
 
 struct RaidManager {
@@ -188,6 +190,7 @@ fn push_raiders(r: Raid&, kind: RaiderKind, count: u8, wave: u8) {
             max_hp: hp,
             alive:  true,
             wave:   wave,
+            dim:    r.dim,
         });
     }
 }
@@ -230,7 +233,7 @@ fn boss_bar_progress(r: Raid&) -> f32 {
     return cur / max_sum;
 }
 
-fn try_trigger_raid_omen(
+fn try_trigger_raid_omen_dim(
     mgr:             RaidManager&,
     player_id:       i64,
     px:              f64,
@@ -242,8 +245,13 @@ fn try_trigger_raid_omen(
     village_z:       f64,
     villagers_alive: i32,
     difficulty:      u8,
+    player_dim:      i32,
+    village_dim:     i32,
 ) -> i32 {
     if difficulty == DIFFICULTY_PEACEFUL || bad_omen_level == 0 || villagers_alive <= 0 {
+        return -1;
+    }
+    if player_dim != village_dim {
         return -1;
     }
     let dx = px - village_x;
@@ -268,6 +276,7 @@ fn try_trigger_raid_omen(
         current_wave:    0,
         base_waves:      base_w,
         total_waves:     total_w,
+        dim:             village_dim,
     };
     add_hero_participant(raid_obj, player_id);
 
@@ -284,6 +293,36 @@ fn try_trigger_raid_omen(
     let idx = mgr.raids.len as i32;
     mgr.raids.push(raid_obj);
     return idx;
+}
+
+fn try_trigger_raid_omen(
+    mgr:             RaidManager&,
+    player_id:       i64,
+    px:              f64,
+    py:              f64,
+    pz:              f64,
+    bad_omen_level:  u8,
+    village_x:       f64,
+    village_y:       f64,
+    village_z:       f64,
+    villagers_alive: i32,
+    difficulty:      u8,
+) -> i32 {
+    return try_trigger_raid_omen_dim(
+        mgr,
+        player_id,
+        px,
+        py,
+        pz,
+        bad_omen_level,
+        village_x,
+        village_y,
+        village_z,
+        villagers_alive,
+        difficulty,
+        0,
+        0,
+    );
 }
 
 fn damage_raider(r: Raid&, raider_idx: i32, attacker_player_id: i64, amount: f32) -> bool {

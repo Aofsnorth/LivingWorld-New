@@ -183,6 +183,19 @@ fn send_absorption_metadata_dim(s: Server&, pmgr: player::Manager&, p: player::P
     p.synced_absorption = p.absorption;
 }
 
+fn send_absorption_metadata_by_idx_dim(s: Server&, pmgr: player::Manager&, pidx: i64) {
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let entity_id = pmgr.players[pidx].entity_id;
+    let pdim = pmgr.players[pidx].dim;
+    let absorption = pmgr.players[pidx].absorption;
+    if s.conns.len > 0 {
+        g_transport_pkt.clear();
+        java_packets::encode_absorption_metadata(g_transport_pkt, entity_id, absorption);
+        send_observers_then_owner_dim(s, pmgr, pdim, entity_id, g_transport_pkt);
+    }
+    pmgr.players[pidx].synced_absorption = absorption;
+}
+
 fn send_absorption_mob_effect(s: Server&, entity_id: i32, amplifier: i32, duration_ticks: i32, remove: bool) {
     send_absorption_mob_effect_flags(s, entity_id, amplifier, duration_ticks, remove, java_packets::COMMAND_EFFECT_FLAGS);
 }
@@ -340,6 +353,72 @@ fn sync_player_vitals_dim(s: Server&, pmgr: player::Manager&, p: player::Player&
         }
         if g_transport_pkt.len > 0 {
             broadcast_play_except_dim(s, pmgr, p.dim, owner_fd, g_transport_pkt);
+        }
+    }
+}
+
+// Borrow-safe sibling of sync_player_vitals_dim for callers indexing into pmgr.players.
+fn sync_player_vitals_by_idx_dim(s: Server&, pmgr: player::Manager&, pidx: i64, send_meta: bool, send_health: bool, send_hurt: bool) {
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let absorbed_only = pmgr.players[pidx].last_damage_absorbed_only;
+    let absorption = pmgr.players[pidx].absorption;
+    let synced_absorption = pmgr.players[pidx].synced_absorption;
+    if absorbed_only && absorption != synced_absorption {
+        send_absorption_metadata_by_idx_dim(s, pmgr, pidx);
+    }
+    if s.conns.len == 0 { return; }
+    let emit_health = send_health && !absorbed_only;
+    if !send_meta && !emit_health && !send_hurt { return; }
+
+    let entity_id = pmgr.players[pidx].entity_id;
+    let pdim = pmgr.players[pidx].dim;
+    let health = pmgr.players[pidx].health;
+    let food = pmgr.players[pidx].hunger_state.food;
+    let saturation = pmgr.players[pidx].hunger_state.saturation;
+
+    var owner_idx: i64 = -1;
+    var owner_fd:  i64 = -1;
+    for i in s.conns.len {
+        let c .= s.conns[i];
+        if c.fd >= 0 && c.player_idx >= 0 && c.entity_id == entity_id {
+            match c.state {
+                Play => {
+                    owner_idx = i;
+                    owner_fd = c.fd;
+                    break;
+                },
+                _ => {},
+            }
+        }
+    }
+
+    if owner_idx >= 0 {
+        g_transport_pkt.clear();
+        if send_meta {
+            java_packets::encode_player_metadata(g_transport_pkt, pmgr.players[pidx]);
+        }
+        if emit_health {
+            java_packets::encode_set_health(g_transport_pkt, health, food, saturation);
+        }
+        if send_hurt {
+            java_packets::encode_hurt_animation(g_transport_pkt, entity_id, 0.0);
+        }
+        if g_transport_pkt.len > 0 {
+            send_conn(s.conns[owner_idx], g_transport_pkt);
+        }
+    }
+
+    // Observer-visible updates (entity metadata flags/pose/health + hurt animation) must reach same-dim Play clients.
+    if (send_meta || send_hurt) && (owner_idx < 0 || s.conns.len > 1) {
+        g_transport_pkt.clear();
+        if send_meta {
+            java_packets::encode_player_metadata(g_transport_pkt, pmgr.players[pidx]);
+        }
+        if send_hurt {
+            java_packets::encode_hurt_animation(g_transport_pkt, entity_id, 0.0);
+        }
+        if g_transport_pkt.len > 0 {
+            broadcast_play_except_dim(s, pmgr, pdim, owner_fd, g_transport_pkt);
         }
     }
 }

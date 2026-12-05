@@ -71,6 +71,18 @@ fn sync_relit_chunks(jsrv: java_proto::Server&, w: world::World&) -> i32 {
     return g_blk_relit.len as i32;
 }
 
+// Dimension-filtered sibling of `sync_relit_chunks`: drains relit chunks from Starlight
+// 3x3 lighting (bounded to 2 chunks/tick) and only pushes refreshed chunks to Java Play
+// viewers currently in each chunk's dimension (`dc.dim`).
+fn sync_relit_chunks_dim(jsrv: java_proto::Server&, pmgr: player::Manager&, w: world::World&) -> i32 {
+    g_blk_relit.clear();
+    world::drain_relit_chunks_budgeted(w, g_blk_relit, 2);
+    for dc in g_blk_relit {
+        java_proto::broadcast_chunk_update_for_dim(jsrv, pmgr, w, dc.dim, dc.cx, dc.cz);
+    }
+    return g_blk_relit.len as i32;
+}
+
 fn encode_block_crack_packets(
     breaker_id: i32,
     x:          i32,

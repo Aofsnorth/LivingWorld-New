@@ -9,13 +9,17 @@ import entity.boss.wither;
 // --- Bedrock vs Java Wither ---
 const WITHER_BEDROCK_MAX_HP: f32 = 600.0;
 
-fn spawn_wither_edition(x: f64, y: f64, z: f64, is_bedrock: bool) -> Wither {
-    var w = spawn_wither(x, y, z);
+fn spawn_wither_edition_dim(x: f64, y: f64, z: f64, is_bedrock: bool, dim: i32) -> Wither {
+    var w = spawn_wither_dim(x, y, z, dim);
     if is_bedrock {
         w.max_health = WITHER_BEDROCK_MAX_HP;
         w.health = 200.0;
     }
     return w;
+}
+
+fn spawn_wither_edition(x: f64, y: f64, z: f64, is_bedrock: bool) -> Wither {
+    return spawn_wither_edition_dim(x, y, z, is_bedrock, 0);
 }
 
 // Vanilla Wither skull Wither effect duration: Easy=0, Normal=200t (10s), Hard=800t (40s).
@@ -39,21 +43,26 @@ struct ElderGuardian {
     health:      f32  = ELDER_GUARDIAN_MAX_HP,
     curse_timer: i32  = 0,
     alive:       bool = true,
+    dim:         i32  = 0,
 }
 
 // Returns true when Mining Fatigue III (6000t) should be inflicted on a Survival/Adventure player.
-fn tick_elder_guardian_curse(eg: ElderGuardian&, px: f64, py: f64, pz: f64, is_survival_or_adv: bool) -> bool {
+fn tick_elder_guardian_curse_dim(eg: ElderGuardian&, px: f64, py: f64, pz: f64, is_survival_or_adv: bool, player_dim: i32) -> bool {
     if !eg.alive { return false; }
     eg.curse_timer++;
     if eg.curse_timer < ELDER_GUARDIAN_CURSE_INTERVAL {
         return false;
     }
     eg.curse_timer = 0;
-    if !is_survival_or_adv { return false; }
+    if !is_survival_or_adv || player_dim != eg.dim { return false; }
     let dx = eg.x - px;
     let dy = eg.y - py;
     let dz = eg.z - pz;
     return (dx * dx + dy * dy + dz * dz) <= ELDER_GUARDIAN_CURSE_RANGE_SQ;
+}
+
+fn tick_elder_guardian_curse(eg: ElderGuardian&, px: f64, py: f64, pz: f64, is_survival_or_adv: bool) -> bool {
+    return tick_elder_guardian_curse_dim(eg, px, py, pz, is_survival_or_adv, 0);
 }
 
 // --- Shulker ---
@@ -70,6 +79,7 @@ struct Shulker {
     peek:           u8   = 0, // 0=closed, 30=peek, 100=open
     shoot_cooldown: i32  = 40,
     alive:          bool = true,
+    dim:            i32  = 1, // world::DIM_END
 }
 
 fn shulker_armor(s: Shulker&) -> f32 {
@@ -108,6 +118,7 @@ struct Endermite {
     life_ticks: i32  = 0,
     persistent: bool = false,
     alive:      bool = true,
+    dim:        i32  = 0,
 }
 
 // Returns true when Endermite despawns from 2400-tick lifetime expiration.

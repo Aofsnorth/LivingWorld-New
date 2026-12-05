@@ -10,7 +10,7 @@ import math;
 // --- Ender Dragon Constants ---
 import entity.boss.dragon;
 
-fn spawn_wither(x: f64, y: f64, z: f64) -> Wither {
+fn spawn_wither_dim(x: f64, y: f64, z: f64, dim: i32) -> Wither {
     return Wither {
         health:         WITHER_SPAWN_HP,
         max_health:     WITHER_MAX_HP,
@@ -21,12 +21,17 @@ fn spawn_wither(x: f64, y: f64, z: f64) -> Wither {
         spawn_exploded: false,
         skull_cooldown: WITHER_SKULL_COOLDOWN,
         alive:          true,
+        dim:            dim,
     };
+}
+
+fn spawn_wither(x: f64, y: f64, z: f64) -> Wither {
+    return spawn_wither_dim(x, y, z, 0);
 }
 
 // Vanilla Java 26.3 `/summon minecraft:wither` spawns at full 300.0 HP with invuln_ticks = 0
 // (unlike soul-sand construction via spawn_wither which charges 100 -> 300 HP over 220 ticks).
-fn spawn_wither_summoned(x: f64, y: f64, z: f64) -> Wither {
+fn spawn_wither_summoned_dim(x: f64, y: f64, z: f64, dim: i32) -> Wither {
     return Wither {
         health:         WITHER_MAX_HP,
         max_health:     WITHER_MAX_HP,
@@ -37,7 +42,12 @@ fn spawn_wither_summoned(x: f64, y: f64, z: f64) -> Wither {
         spawn_exploded: true,
         skull_cooldown: WITHER_SKULL_COOLDOWN,
         alive:          true,
+        dim:            dim,
     };
+}
+
+fn spawn_wither_summoned(x: f64, y: f64, z: f64) -> Wither {
+    return spawn_wither_summoned_dim(x, y, z, 0);
 }
 
 fn is_wither_invulnerable(w: Wither&) -> bool {
@@ -89,6 +99,7 @@ fn fire_wither_skull(w: Wither&, target_x: f64, target_y: f64, target_z: f64, is
         damage:          WITHER_SKULL_DAMAGE,
         blast_power:     1.0,
         breaks_obsidian: is_blue,
+        dim:             w.dim,
     };
 }
 
@@ -145,4 +156,17 @@ fn tick_wither(
     }
 
     return WitherSkull {}, false, false;
+}
+
+fn tick_wither_dim(
+    w:                 Wither&,
+    target_x:          f64,
+    target_y:          f64,
+    target_z:          f64,
+    has_target:        bool,
+    target_obstructed: bool,
+    r:                 rng&,
+    target_dim:        i32,
+) -> WitherSkull, bool, bool {
+    return tick_wither(w, target_x, target_y, target_z, has_target && target_dim == w.dim, target_obstructed, r);
 }

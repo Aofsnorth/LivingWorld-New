@@ -418,18 +418,16 @@ fn flush_cross_edition_events(
         }
         boat::g_sync_events.clear();
     }
-    // Drain shared cross-edition container slot updates (XT3 ICR-3).
-    // Wave 98: switch to `broadcast_shared_chest_slot_dim(..., cs.dim, ...)` once
-    // `JavaContainerSlotRelay` and `BedrockContainerSlotRelay` carry `.dim`.
+    // Drain shared cross-edition container slot updates (XT3 ICR-3), filtered by dimension.
     if java_proto::g_java_pending_chest_slots.len > 0 {
         for cs in java_proto::g_java_pending_chest_slots {
-            relayed += broadcast_shared_chest_slot(jsrv, bsrv, cs.bx, cs.by, cs.bz, cs.slot, cs.stack);
+            relayed += broadcast_shared_chest_slot_dim(jsrv, bsrv, cs.dim, cs.bx, cs.by, cs.bz, cs.slot, cs.stack);
         }
         java_proto::g_java_pending_chest_slots.clear();
     }
     if bsrv.pending_container_slots.len > 0 {
         for cs in bsrv.pending_container_slots {
-            relayed += broadcast_shared_chest_slot(jsrv, bsrv, cs.bx, cs.by, cs.bz, cs.slot, cs.stack);
+            relayed += broadcast_shared_chest_slot_dim(jsrv, bsrv, cs.dim, cs.bx, cs.by, cs.bz, cs.slot, cs.stack);
         }
         bsrv.pending_container_slots.clear();
     }

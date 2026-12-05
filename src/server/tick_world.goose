@@ -251,7 +251,7 @@ fn tick_world_phase(
         }
     }
     if w.relit_chunks.len > 0 {
-        let _ = crossplay::sync_relit_chunks(java_srv, w);
+        let _ = crossplay::sync_relit_chunks_dim(java_srv, players, w);
     }
     if containers.furnaces.len > 0 {
         let _ = container::tick_furnaces(containers);

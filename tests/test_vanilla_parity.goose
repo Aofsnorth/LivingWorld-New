@@ -23,10 +23,14 @@ import lw.entity.pathfind;
 import lw.entity.boat;
 import lw.entity.vehicle.minecart;
 import lw.entity.combat_sim;
+import lw.entity.boss;
+import lw.entity.raid;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.container;
+import lw.gameplay.permission;
 import lw.plugin.plugin;
+import lw.command.command;
 import lw.command.data.advancement_data;
 import lw.command.state.advancement;
 import lw.command.state.gamerule;
@@ -72,6 +76,7 @@ fn run_all() {
     test_wave95_parity();
     test_wave96_parity();
     test_wave97_parity();
+    test_wave98_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -2862,4 +2867,140 @@ fn test_wave97_parity() {
     assert(ow_rx.len > 0 && far_rx.len > 0 && ne_rx.len == 0);
 
     net::close(ow_cli); net::close(ow_srv); net::close(ne_cli); net::close(ne_srv); net::close(far_cli); net::close(far_srv); net::close(lfd); net::close(udp_fd);
+}
+
+fn test_wave98_parity() {
+    // 1. sender_dim, /playsound & /particle .dim stamping and cross-dim filtering.
+    var w = world::World { is_superflat: true };
+    var pmgr = player::Manager {};
+    pmgr.players.push(player::Player { username: "Alice", entity_id: 9851, dim: world::DIM_OVERWORLD, x: 0.0, y: 64.0, z: 0.0, online: true });
+    pmgr.players.push(player::Player { username: "Bob", entity_id: 9852, dim: world::DIM_NETHER, x: 0.0, y: 64.0, z: 0.0, online: true });
+    pmgr.players.push(player::Player { username: "Cara", entity_id: 9853, dim: world::DIM_END, x: 0.0, y: 64.0, z: 0.0, online: true });
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op_level(perms, "Alice", permission::OP_LEVEL_GAMEMASTER);
+    permission::set_op_level(perms, "Bob", permission::OP_LEVEL_GAMEMASTER);
+
+    command::g_exec_override.active = false;
+    command::g_pl9_store.sound_events.clear();
+    command::g_pl9_store.particle_events.clear();
+
+    assert(command::sender_dim(pmgr, "Alice") == world::DIM_OVERWORLD);
+    assert(command::sender_dim(pmgr, "Bob") == world::DIM_NETHER);
+    assert(command::sender_dim(pmgr, "Unknown") == world::DIM_OVERWORLD);
+    command::g_exec_override.active = true;
+    command::g_exec_override.dim = world::DIM_END;
+    assert(command::sender_dim(pmgr, "Alice") == world::DIM_END);
+    command::g_exec_override.active = false;
+
+    let r_snd = command::dispatch("Bob", false, "/playsound minecraft:entity.experience_orb.pickup master @a 0 64 0", w, pmgr, perms);
+    assert(r_snd.ok && r_snd.arg_i32 == 1);
+    assert(command::g_pl9_store.sound_events.len == 1);
+    assert(command::g_pl9_store.sound_events[0].dim == world::DIM_NETHER);
+
+    let r_snd_x = command::dispatch("Bob", false, "/playsound minecraft:entity.experience_orb.pickup master Alice 0 64 0", w, pmgr, perms);
+    assert(!r_snd_x.ok);
+
+    let r_pt = command::dispatch("Bob", false, "/particle minecraft:flame 0 64 0 0 0 0 0 1", w, pmgr, perms);
+    assert(r_pt.ok && command::g_pl9_store.particle_events.len == 1);
+    let pev = command::g_pl9_store.particle_events[0];
+    assert(pev.dim == world::DIM_NETHER);
+    assert((pev.viewer_mask & 1) == 0);
+    assert((pev.viewer_mask & 2) != 0);
+    assert((pev.viewer_mask & 4) == 0);
+    command::g_pl9_store.sound_events.clear();
+    command::g_pl9_store.particle_events.clear();
+
+    // 2. boss:: & raid:: trailing .dim defaults and cross-dim guards.
+    let def_dragon = boss::EnderDragon {};
+    let def_crystal = boss::EndCrystal {};
+    let def_shulker = boss::Shulker {};
+    let def_wither = boss::Wither {};
+    let def_raid = raid::Raid {};
+    assert(def_dragon.dim == 1 && def_crystal.dim == 1 && def_shulker.dim == 1);
+    assert(def_wither.dim == 0 && def_raid.dim == 0);
+
+    var r_rng = rng { 98042 };
+    var wi = boss::spawn_wither_dim(0.0, 64.0, 0.0, world::DIM_NETHER);
+    assert(wi.dim == world::DIM_NETHER);
+    wi.invuln_ticks = 0;
+    wi.skull_cooldown = 0;
+    let _, fired_x, _ = boss::tick_wither_dim(wi, 5.0, 64.0, 0.0, true, false, r_rng, world::DIM_OVERWORLD);
+    assert(!fired_x);
+    wi.skull_cooldown = 0;
+    let sk, fired_ok, _ = boss::tick_wither_dim(wi, 5.0, 64.0, 0.0, true, false, r_rng, world::DIM_NETHER);
+    assert(fired_ok && sk.dim == world::DIM_NETHER);
+
+    var dr = boss::spawn_ender_dragon_dim(false, world::DIM_END);
+    assert(dr.dim == world::DIM_END && dr.crystals.len > 0 && dr.crystals[0].dim == world::DIM_END);
+    dr.crystals[0].dim = world::DIM_OVERWORLD;
+    let dmg_x = boss::destroy_crystal(dr, 0);
+    assert(dmg_x == 0.0 && dr.crystals[0].alive);
+    dr.crystals[0].dim = world::DIM_END;
+    let _ = boss::destroy_crystal(dr, 0);
+    assert(!dr.crystals[0].alive);
+    let _ = boss::tick_dragon_dim(dr, 0.0, 64.0, 0.0, true, r_rng, world::DIM_OVERWORLD);
+
+    var eg = boss::ElderGuardian { x: 0.0, y: 64.0, z: 0.0, curse_timer: boss::ELDER_GUARDIAN_CURSE_INTERVAL - 1, alive: true, dim: world::DIM_OVERWORLD };
+    assert(!boss::tick_elder_guardian_curse_dim(eg, 1.0, 64.0, 0.0, true, world::DIM_NETHER));
+    eg.curse_timer = boss::ELDER_GUARDIAN_CURSE_INTERVAL - 1;
+    assert(boss::tick_elder_guardian_curse_dim(eg, 1.0, 64.0, 0.0, true, world::DIM_OVERWORLD));
+
+    var rm = raid::RaidManager {};
+    let rid_x = raid::try_trigger_raid_omen_dim(rm, 1, 0.0, 64.0, 0.0, 1, 0.0, 64.0, 0.0, 3, raid::DIFFICULTY_NORMAL, world::DIM_NETHER, world::DIM_OVERWORLD);
+    assert(rid_x < 0);
+    let rid_ok = raid::try_trigger_raid_omen_dim(rm, 1, 0.0, 64.0, 0.0, 1, 0.0, 64.0, 0.0, 3, raid::DIFFICULTY_NORMAL, world::DIM_NETHER, world::DIM_NETHER);
+    assert(rid_ok >= 0 && rm.raids[0].dim == world::DIM_NETHER);
+    let bb = raid::raid_boss_bar(rm.raids[0]);
+    assert(bb.dim == world::DIM_NETHER);
+
+    var psp = raid::PatrolSpawner {};
+    let pat, _ = raid::try_spawn_patrol_dim(psp, 140000, raid::DIFFICULTY_NORMAL, 1.5, false, true, 0.0, 64.0, 0.0, r_rng, world::DIM_NETHER);
+    assert(pat.dim == world::DIM_NETHER);
+
+    // 3. End-only dragon bossbar TCP verification (port 27834).
+    let lfd = net::tcp_listen("127.0.0.1", 27834);
+    assert(lfd >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", 27834);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    var tries:  i32 = 0;
+    while ow_srv < 0 && tries < 500 { ow_srv = net::tcp_accept(lfd); if ow_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ow_srv >= 0);
+    let en_cli = net::tcp_connect("127.0.0.1", 27834);
+    assert(en_cli >= 0);
+    var en_srv: i64 = -1;
+    tries = 0;
+    while en_srv < 0 && tries < 500 { en_srv = net::tcp_accept(lfd); if en_srv < 0 { sleep_ms(1); } tries++; }
+    assert(en_srv >= 0);
+
+    var jsrv = java_proto::Server {};
+    jsrv.conns.push(java_proto::JavaConn { fd: ow_srv, state: java_proto::ConnState.Play, player_idx: 0, entity_id: 9851, compression_threshold: -1 });
+    jsrv.conns.push(java_proto::JavaConn { fd: en_srv, state: java_proto::ConnState.Play, player_idx: 2, entity_id: 9853, compression_threshold: -1 });
+    let udp_fd = net::udp_bind("127.0.0.1", 0);
+    assert(udp_fd >= 0);
+    var bsrv = bedrock_proto::Server {};
+    bsrv.udp_fd = udp_fd;
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39861, spawned: true, entity_id: 9861, active: true, current_dim: world::DIM_OVERWORLD });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39862, spawned: true, entity_id: 9862, active: true, current_dim: world::DIM_END });
+
+    let dragon_uuid: u8[16] = [152, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    crossplay::broadcast_bossbar_add_dim(jsrv, bsrv, pmgr, world::DIM_END, dragon_uuid, 98001, "Ender Dragon", 1.0, 0, 0, 0);
+    assert(bsrv.peers[0].send_seq == 0 && bsrv.peers[1].send_seq == 1);
+    java_proto::flush_tx(jsrv.conns[0]);
+    java_proto::flush_tx(jsrv.conns[1]);
+    var ow_rx: u8[>..] = [];
+    var en_rx: u8[>..] = [];
+    tries = 0;
+    while en_rx.len == 0 && tries < 500 {
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(en_cli, en_rx, 2048);
+        if en_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    assert(en_rx.len > 0 && ow_rx.len == 0);
+
+    net::close(ow_cli); net::close(ow_srv); net::close(en_cli); net::close(en_srv); net::close(lfd); net::close(udp_fd);
 }

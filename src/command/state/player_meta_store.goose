@@ -84,6 +84,7 @@ struct SoundCmdEvent {
     volume:     f32       = 1.0,
     pitch:      f32       = 1.0,
     min_volume: f32       = 0.0,
+    dim:        i32       = 0,
 }
 
 struct ParticleCmdEvent {
@@ -101,6 +102,7 @@ struct ParticleCmdEvent {
     viewers:        u8[..32] = "",
     range_filtered: bool     = false,
     viewer_mask:    u64      = 0,
+    dim:            i32      = 0,
 }
 
 root struct Pl9DomainStore {
@@ -521,7 +523,10 @@ fn dispatch_player_meta_audio(
             min_vol = mv as f32;
         }
         let cat_id = sound::sound_category_id(cat);
+        let sdim = sender_dim(pmgr, sender);
+        var sent: i32 = 0;
         for pidx in targets.indices {
+            if pmgr.players[pidx].dim != sdim { continue; }
             var ev = SoundCmdEvent {};
             copy_m32(ev.target, pmgr.players[pidx].username);
             normalize_sound_id(ev.sound, args.tokens[1]);
@@ -530,9 +535,12 @@ fn dispatch_player_meta_audio(
             ev.stop = false;
             ev.x = sx; ev.y = sy; ev.z = sz;
             ev.volume = vol; ev.pitch = pit; ev.min_volume = min_vol;
+            ev.dim = sdim;
             g_pl9_store.sound_events.push(ev);
+            sent++;
         }
-        res.arg_i32 = targets.indices.len as i32;
+        if sent == 0 { return fail_cmd(res, "No player was found"); }
+        res.arg_i32 = sent;
         set_out(res, "Played sound");
         return true;
     }
@@ -551,16 +559,22 @@ fn dispatch_player_meta_audio(
             if !ok_cat { return fail_cmd(res, "Unknown sound source"); }
             cat_id = sound::sound_category_id(cat);
         }
+        let sdim = sender_dim(pmgr, sender);
+        var sent: i32 = 0;
         for pidx in targets.indices {
+            if pmgr.players[pidx].dim != sdim { continue; }
             var ev = SoundCmdEvent {};
             copy_m32(ev.target, pmgr.players[pidx].username);
             copy_m24(ev.source, src);
             ev.source_id = cat_id;
             normalize_sound_id(ev.sound, snd);
             ev.stop = true;
+            ev.dim = sdim;
             g_pl9_store.sound_events.push(ev);
+            sent++;
         }
-        res.arg_i32 = targets.indices.len as i32;
+        if sent == 0 { return fail_cmd(res, "No player was found"); }
+        res.arg_i32 = sent;
         set_out(res, "Stopped sound");
         return true;
     }
@@ -599,13 +613,14 @@ fn dispatch_player_meta_audio(
             copy_m32(ev.viewers, args.tokens[11]);
         }
         // Vanilla ServerLevel.sendParticles distance culling: 32.0 (normal) / 512.0 (force).
+        let sdim = sender_dim(pmgr, sender);
         let max_dist_sq: f64 = if ev.force { 512.0 * 512.0 } else { 32.0 * 32.0 };
         ev.range_filtered = true;
         if nargs >= 11 {
             let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[11]);
             if ok_sel {
                 for pidx in targets.indices {
-                    if pidx >= 0 && pidx < 64 {
+                    if pidx >= 0 && pidx < 64 && pmgr.players[pidx].dim == sdim {
                         let ddx = pmgr.players[pidx].x - ev.x;
                         let ddy = pmgr.players[pidx].y - ev.y;
                         let ddz = pmgr.players[pidx].z - ev.z;
@@ -617,7 +632,7 @@ fn dispatch_player_meta_audio(
             }
         } else {
             for pidx in pmgr.players.len {
-                if pidx < 64 {
+                if pidx < 64 && pmgr.players[pidx].dim == sdim {
                     let ddx = pmgr.players[pidx].x - ev.x;
                     let ddy = pmgr.players[pidx].y - ev.y;
                     let ddz = pmgr.players[pidx].z - ev.z;
@@ -627,6 +642,7 @@ fn dispatch_player_meta_audio(
                 }
             }
         }
+        ev.dim = sdim;
         g_pl9_store.particle_events.push(ev);
         res.arg_i32 = ev.count;
         set_out(res, "Displayed particle");
