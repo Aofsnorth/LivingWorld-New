@@ -254,6 +254,38 @@ fn broadcast_anvil_impact_sound(
     }
 }
 
+fn broadcast_anvil_impact_sound_dim(
+    jsrv:      java_proto::Server&,
+    bsrv:      bedrock_proto::Server&,
+    pmgr:      player::Manager&,
+    dim:       i32,
+    x:         i32,
+    y:         i32,
+    z:         i32,
+    destroyed: bool,
+) {
+    if has_active_java(jsrv) {
+        let jev = if destroyed {
+            java_packets::LEVEL_EVENT_SOUND_ANVIL_BROKEN
+        } else {
+            java_packets::LEVEL_EVENT_SOUND_ANVIL_LAND
+        };
+        g_sync_jpkt.clear();
+        java_packets::encode_level_event(g_sync_jpkt, jev, x, y, z, 0, false);
+        java_proto::broadcast_play_dim(jsrv, pmgr, dim, g_sync_jpkt);
+    }
+    if has_active_bedrock(bsrv) {
+        let bev = if destroyed {
+            bedrock_packets::LEVEL_EVENT_SOUND_ANVIL_BROKEN
+        } else {
+            bedrock_packets::LEVEL_EVENT_SOUND_ANVIL_LAND
+        };
+        g_sync_bpkt.clear();
+        bedrock_packets::encode_level_event(g_sync_bpkt, bev, x, y, z, 0);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_sync_bpkt);
+    }
+}
+
 fn broadcast_explosion(
     jsrv:   java_proto::Server&,
     bsrv:   bedrock_proto::Server&,

@@ -68,7 +68,7 @@ fn apply_bedrock_sweep_mobs(
         if sdealt {
             g_bmelee_pkt.clear();
             bedrock_packets::encode_actor_event(g_bmelee_pkt, mobs.mobs[si].entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
-            broadcast_game_packet(s, g_bmelee_pkt);
+            broadcast_game_packet_dim(s, mobs.mobs[si].dim, g_bmelee_pkt);
             if skilled {
                 g_bmelee_drops.clear();
                 let sxp = loot::eval_mob_loot_all(mob::kind_to_id(mobs.mobs[si].kind), w.rng_state, g_bmelee_drops);
@@ -147,12 +147,14 @@ fn handle_bedrock_attack_entity(
     let kb = combat::knockback_vector(atk_yaw, atk_sprinting, 0);
     let target_id = tx.target_runtime as i32;
     var mc_old_rider: i32 = -1;
+    var mc_dim:       i32 = pmgr.players[pidx].dim;
     var mc_x:         f64 = 0.0;
     var mc_y:         f64 = 0.0;
     var mc_z:         f64 = 0.0;
     let mc_pre_idx = minecart::find_by_id(minecart::g_minecarts, target_id);
     if mc_pre_idx >= 0 {
         mc_old_rider = minecart::g_minecarts.items[mc_pre_idx].rider_entity_id;
+        mc_dim = minecart::g_minecarts.items[mc_pre_idx].dim;
         mc_x = minecart::g_minecarts.items[mc_pre_idx].x;
         mc_y = minecart::g_minecarts.items[mc_pre_idx].y;
         mc_z = minecart::g_minecarts.items[mc_pre_idx].z;
@@ -174,7 +176,7 @@ fn handle_bedrock_attack_entity(
         } else {
             g_bmelee_pkt.clear();
             bedrock_packets::encode_actor_event(g_bmelee_pkt, target_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
-            broadcast_game_packet(s, g_bmelee_pkt);
+            broadcast_game_packet_dim(s, mc_dim, g_bmelee_pkt);
         }
         return;
     }
@@ -203,20 +205,20 @@ fn handle_bedrock_attack_entity(
             }
             g_bmelee_pkt.clear();
             bedrock_packets::encode_remove_actor(g_bmelee_pkt, target_id);
-            broadcast_game_packet(s, g_bmelee_pkt);
+            broadcast_game_packet_dim(s, bdim, g_bmelee_pkt);
             g_bmelee_pkt.clear();
             bedrock_packets::encode_play_sound(g_bmelee_pkt, "dig.wood", bx as f32, by as f32, bz as f32, 0.8, 1.0);
-            broadcast_game_packet(s, g_bmelee_pkt);
+            broadcast_game_packet_dim(s, bdim, g_bmelee_pkt);
             if atk_gm != 1 && drop_item != item::ITEM_AIR {
                 let _ = drops::spawn_dim(drop_store, bdim, bx, by + 0.3, bz, item::ItemStack { item_id: drop_item, count: 1 });
             }
         } else {
             g_bmelee_pkt.clear();
             bedrock_packets::encode_actor_event(g_bmelee_pkt, target_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
-            broadcast_game_packet(s, g_bmelee_pkt);
+            broadcast_game_packet_dim(s, bdim, g_bmelee_pkt);
             g_bmelee_pkt.clear();
             bedrock_packets::encode_play_sound(g_bmelee_pkt, "hit.wood", bx as f32, by as f32, bz as f32, 0.8, 1.0);
-            broadcast_game_packet(s, g_bmelee_pkt);
+            broadcast_game_packet_dim(s, bdim, g_bmelee_pkt);
         }
         return;
     }
@@ -249,7 +251,7 @@ fn handle_bedrock_attack_entity(
             }
             g_bmelee_pkt.clear();
             bedrock_packets::encode_actor_event(g_bmelee_pkt, target_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
-            broadcast_game_packet(s, g_bmelee_pkt);
+            broadcast_game_packet_dim(s, mobs.mobs[midx].dim, g_bmelee_pkt);
             g_bmelee_pkt.clear();
             bedrock_packets::encode_set_actor_motion(
                 g_bmelee_pkt,
@@ -259,11 +261,11 @@ fn handle_bedrock_attack_entity(
                 mobs.mobs[midx].vz as f32,
                 w.age as! u64,
             );
-            broadcast_game_packet(s, g_bmelee_pkt);
+            broadcast_game_packet_dim(s, mobs.mobs[midx].dim, g_bmelee_pkt);
             if is_crit {
                 g_bmelee_pkt.clear();
                 bedrock_packets::encode_animate(g_bmelee_pkt, ANIMATE_CRITICAL_HIT, target_id as! u64, "");
-                broadcast_game_packet(s, g_bmelee_pkt);
+                broadcast_game_packet_dim(s, mobs.mobs[midx].dim, g_bmelee_pkt);
             }
             if killed {
                 if mobs.mobs[midx].rider_entity_id > 0 {

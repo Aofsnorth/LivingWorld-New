@@ -354,11 +354,12 @@ struct PendingBeeAnger {
     z:           i32 = 0,
     attacker_id: i32 = -1,
     spawn_count: i32 = 0,
+    dim:         i32 = 0,
 }
 
 var g_pending_bee_anger: PendingBeeAnger[..16] = [];
 
-fn queue_bee_hive_anger(bx: i32, by: i32, bz: i32, attacker_id: i32, spawn_count: i32) {
+fn queue_bee_hive_anger_dim(dim: i32, bx: i32, by: i32, bz: i32, attacker_id: i32, spawn_count: i32) {
     if attacker_id < 0 || g_pending_bee_anger.len >= 16 { return; }
     g_pending_bee_anger.push(PendingBeeAnger {
         x:           bx,
@@ -366,7 +367,12 @@ fn queue_bee_hive_anger(bx: i32, by: i32, bz: i32, attacker_id: i32, spawn_count
         z:           bz,
         attacker_id: attacker_id,
         spawn_count: spawn_count,
+        dim:         dim,
     });
+}
+
+fn queue_bee_hive_anger(bx: i32, by: i32, bz: i32, attacker_id: i32, spawn_count: i32) {
+    queue_bee_hive_anger_dim(world::DIM_OVERWORLD, bx, by, bz, attacker_id, spawn_count);
 }
 
 // Spawn angry bees emerging from a disturbed bee_nest/beehive and provoke nearby bees within 16 blocks.
@@ -378,7 +384,7 @@ fn flush_pending_bee_anger(s: Store&) {
         let cz = (ev.z as f64) + 0.5;
         // Provoke existing bees within 16 blocks
         for i in s.mobs.len {
-            if !s.mobs[i].alive || s.mobs[i].species != MOB_BEE { continue; }
+            if !s.mobs[i].alive || s.mobs[i].species != MOB_BEE || s.mobs[i].dim != ev.dim { continue; }
             let dx = s.mobs[i].x - cx;
             let dy = s.mobs[i].y - cy;
             let dz = s.mobs[i].z - cz;
@@ -400,6 +406,7 @@ fn flush_pending_bee_anger(s: Store&) {
             let midx = find_by_entity_id(s, eid);
             if midx >= 0 && midx < s.mobs.len {
                 let m .= s.mobs[midx];
+                m.dim = ev.dim;
                 m.provoked = true;
                 m.hurt_by_entity_id = ev.attacker_id;
                 m.hurt_by_tick = m.ai_tick;

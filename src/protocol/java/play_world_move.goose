@@ -442,7 +442,7 @@ fn check_java_pressure_plate(
         g_pw_pkt.clear();
         let sname = java_plate_sound(new_st, true);
         java_packets::encode_sound(g_pw_pkt, sname, SOUND_CAT_BLOCKS, px + 0.5, py + 0.5, pz + 0.5, 0.3, 1.0, 0);
-        broadcast_play(s, g_pw_pkt);
+        broadcast_play_dim(s, pmgr, dim, g_pw_pkt);
         trigger_redstone_and_tnt_dim(s, w, pmgr, dim, px, py, pz);
     }
 }
@@ -507,7 +507,7 @@ fn check_java_big_dripleaf(
         if ev.has_sound && ev.java_sound.len > 0 {
             g_pw_pkt.clear();
             java_packets::encode_sound(g_pw_pkt, ev.java_sound, SOUND_CAT_BLOCKS, ev.x + 0.5, ev.y + 0.5, ev.z + 0.5, ev.volume, ev.pitch, 0);
-            broadcast_play(s, g_pw_pkt);
+            broadcast_play_dim(s, pmgr, dim, g_pw_pkt);
         }
     }
 }

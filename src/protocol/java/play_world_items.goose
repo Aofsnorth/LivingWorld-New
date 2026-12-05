@@ -149,12 +149,12 @@ fn try_place_java_boat(
 
     var pkt: u8[>..] = [];
     java_packets::encode_spawn_java_boat(pkt, eid, etype, sx, sy, sz, p.yaw);
-    broadcast_play(s, pkt);
+    broadcast_play_dim(s, pmgr, p.dim, pkt);
 
     pmgr.players[c.player_idx].pending_swing = true;
     var anim: u8[>..] = [];
     java_packets::encode_entity_animation(anim, p.entity_id, ANIM_SWING_MAIN_HAND);
-    broadcast_play(s, anim);
+    broadcast_play_dim(s, pmgr, p.dim, anim);
 
     if pmgr.players[c.player_idx].gamemode != GM_CREATIVE && pmgr.players[c.player_idx].inventory[slot].count > 0 {
         pmgr.players[c.player_idx].inventory[slot].count--;
@@ -225,7 +225,7 @@ fn try_use_java_spawn_egg(
     p.pending_swing = true;
     var anim: u8[>..] = [];
     java_packets::encode_entity_animation(anim, p.entity_id, ANIM_SWING_MAIN_HAND);
-    broadcast_play(s, anim);
+    broadcast_play_dim(s, pmgr, p.dim, anim);
 
     if p.gamemode != GM_CREATIVE && p.inventory[slot].count > 0 {
         p.inventory[slot].count--;
@@ -318,7 +318,7 @@ fn try_use_java_bucket(
             "minecraft:item.bucket.empty"
         };
         java_packets::encode_sound(snd, sname, SOUND_CAT_BLOCKS, px + 0.5, py + 0.5, pz + 0.5, 1.0, 1.0, 0);
-        broadcast_play(s, snd);
+        broadcast_play_dim(s, pmgr, pdim, snd);
         if p.gamemode != GM_CREATIVE {
             let empty_id = item::id_by_name("minecraft:bucket");
             p.inventory[slot] = item::ItemStack { item_id: empty_id, count: 1 };
@@ -357,7 +357,7 @@ fn try_use_java_bucket(
     var fsnd: u8[>..] = [];
     let fsname: const u8[:] = if fblk == blocks::LAVA { "minecraft:item.bucket.fill_lava" } else { "minecraft:item.bucket.fill" };
     java_packets::encode_sound(fsnd, fsname, SOUND_CAT_BLOCKS, fx + 0.5, fy + 0.5, fz + 0.5, 1.0, 1.0, 0);
-    broadcast_play(s, fsnd);
+    broadcast_play_dim(s, pmgr, pdim, fsnd);
     if p.gamemode != GM_CREATIVE {
         let filled_id = item::id_by_name(if fblk == blocks::LAVA { "minecraft:lava_bucket" } else { "minecraft:water_bucket" });
         if p.inventory[slot].count <= 1 {

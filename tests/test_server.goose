@@ -626,13 +626,19 @@ fn test_anvil_impact_helmet_mobs_dims_and_level_event() {
     let p_cre = player::spawn_player(players, "AnvilCreative", version::Edition.Java, 15.5, 64.0, 15.5, 1);
     players.players[p_cre].inventory[player::SLOT_HELMET] = item::ItemStack { item_id: iron_helm, count: 1, durability: 0 };
 
-    // 4. Unhelmeted player in Nether (dim = -1) still takes full anvil damage (dim restriction removed)
+    // 4. Unhelmeted player in Nether (dim = -1) takes full anvil damage; Overworld bystander at same coords takes 0
     let p_nether = player::spawn_player(players, "AnvilNether", version::Edition.Bedrock, 20.5, 64.0, 20.5, 0);
+    players.players[p_nether].dim = world::DIM_NETHER;
+    let p_ow_safe = player::spawn_player(players, "AnvilOwSafe", version::Edition.Java, 20.5, 64.0, 20.5, 0);
 
     // 5. Intersecting mob in End (dim = 1) takes anvil damage and I-frames
     let mob_id = mob::spawn_by_id(mobs, mob::MOB_ZOMBIE, 25.5, 64.0, 25.5);
     assert(mob_id > 0 && mobs.mobs.len == 1);
+    mobs.mobs[0].dim = world::DIM_END;
     let mob_hp_before = mobs.mobs[0].health;
+    let mob_ow_id = mob::spawn_by_id(mobs, mob::MOB_ZOMBIE, 25.5, 64.0, 25.5);
+    assert(mob_ow_id > 0 && mobs.mobs.len == 2);
+    let mob_ow_hp = mobs.mobs[1].health;
 
     var impacts: falling::AnvilImpact[>..] = [];
     impacts.push(falling::AnvilImpact { dim: world::DIM_OVERWORLD, x: 5, y: 64, z: 5, fall_distance: 9.0, damage: 16.0, degraded: false, destroyed: false });
@@ -650,7 +656,9 @@ fn test_anvil_impact_helmet_mobs_dims_and_level_event() {
     assert(players.players[p_cre].health == 20.0);
     assert(players.players[p_cre].inventory[player::SLOT_HELMET].durability == 0);
     assert(players.players[p_nether].health == 12.0 && players.players[p_nether].pending_hurt);
+    assert(players.players[p_ow_safe].health == 20.0 && !players.players[p_ow_safe].pending_hurt);
     assert(mobs.mobs[0].health == mob_hp_before - 10.0 && mobs.mobs[0].invuln_ticks == 10);
+    assert(mobs.mobs[1].health == mob_ow_hp && mobs.mobs[1].invuln_ticks == 0);
 
     // 6. Verify Java LevelEvent 1031 (land) and 1029 (broken) wire broadcast
     var wire_srv = java_proto::Server {};
@@ -665,7 +673,7 @@ fn test_anvil_impact_helmet_mobs_dims_and_level_event() {
         sleep_ms(1);
     }
     assert(sfd >= 0);
-    wire_srv.conns.push(java_proto::JavaConn { fd: sfd, state: java_proto::ConnState.Play });
+    wire_srv.conns.push(java_proto::JavaConn { fd: sfd, state: java_proto::ConnState.Play, player_idx: 0 });
 
     var ev_impacts: falling::AnvilImpact[>..] = [];
     ev_impacts.push(falling::AnvilImpact { dim: world::DIM_OVERWORLD, x: 3, y: 64, z: 4, fall_distance: 5.0, damage: 0.0, degraded: false, destroyed: false });

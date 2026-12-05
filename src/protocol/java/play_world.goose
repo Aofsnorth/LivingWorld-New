@@ -183,7 +183,7 @@ fn handle_play_world(
                     player::wake_up(p);
                     g_pw_pkt.clear();
                     java_packets::encode_animate_effect(g_pw_pkt, p.entity_id, JAVA_ANIM_WAKE_UP);
-                    broadcast_play(s, g_pw_pkt);
+                    broadcast_play_dim(s, pmgr, p.dim, g_pw_pkt);
                     changed = true;
                 }
             } else if action == PLAYER_CMD_START_SPRINTING {
@@ -275,7 +275,7 @@ fn handle_play_world(
                         p.meta_dirty = true;
                         g_pw_pkt.clear();
                         java_packets::encode_player_metadata(g_pw_pkt, p);
-                        broadcast_play(s, g_pw_pkt);
+                        broadcast_play_dim(s, pmgr, p.dim, g_pw_pkt);
                     }
                 }
             }

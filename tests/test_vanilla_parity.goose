@@ -68,6 +68,7 @@ fn run_all() {
     test_wave91_parity();
     test_wave92_parity();
     test_wave93_parity();
+    test_wave94_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -2362,4 +2363,118 @@ fn test_wave93_parity() {
     net::close(ne_srv);
     net::close(lfd);
     net::close(udp_fd);
+}
+
+fn test_wave94_parity() {
+    let jfx_def = java_proto::JavaEffectRelay { kind: 1, entity_id: 10, x: 3, y: 64, z: 5, data: 4 };
+    assert(jfx_def.dim == world::DIM_OVERWORLD);
+    let jfx_ne = java_proto::JavaEffectRelay { kind: 2, entity_id: 11, x: 3, y: 64, z: 5, data: 9, dim: world::DIM_NETHER };
+    assert(jfx_ne.dim == world::DIM_NETHER);
+
+    var drain_ms = mob::Store {};
+    mob::flush_pending_bee_anger(drain_ms);
+    var ms = mob::Store {};
+    let ow_bee_eid = mob::spawn_with_options(ms, mob::MOB_BEE, 12.5, 64.5, 10.5, 1, false);
+    let ow_bee_idx = mob::find_by_entity_id(ms, ow_bee_eid);
+    assert(ow_bee_idx >= 0);
+    ms.mobs[ow_bee_idx].dim = world::DIM_OVERWORLD;
+    let ne_bee_eid = mob::spawn_with_options(ms, mob::MOB_BEE, 11.5, 64.5, 10.5, 1, false);
+    let ne_bee_idx = mob::find_by_entity_id(ms, ne_bee_eid);
+    assert(ne_bee_idx >= 0);
+    ms.mobs[ne_bee_idx].dim = world::DIM_NETHER;
+    let en_bee_eid = mob::spawn_with_options(ms, mob::MOB_BEE, 10.5, 64.5, 11.5, 1, false);
+    let en_bee_idx = mob::find_by_entity_id(ms, en_bee_eid);
+    assert(en_bee_idx >= 0);
+    ms.mobs[en_bee_idx].dim = world::DIM_END;
+
+    mob::queue_bee_hive_anger_dim(world::DIM_NETHER, 10, 64, 10, 420, 2);
+    mob::flush_pending_bee_anger(ms);
+    assert(!ms.mobs[ow_bee_idx].provoked && ms.mobs[ow_bee_idx].anger_target_id != 420);
+    assert(!ms.mobs[en_bee_idx].provoked && ms.mobs[en_bee_idx].anger_target_id != 420);
+    assert(ms.mobs[ne_bee_idx].provoked && ms.mobs[ne_bee_idx].anger_target_id == 420);
+    assert(ms.mobs.len == 5);
+    var ei: i32 = 3;
+    while ei < 5 {
+        assert(ms.mobs[ei].species == mob::MOB_BEE && ms.mobs[ei].dim == world::DIM_NETHER);
+        assert(ms.mobs[ei].provoked && ms.mobs[ei].anger_target_id == 420);
+        ei++;
+    }
+
+    mob::queue_bee_hive_anger(10, 64, 10, 777, 1);
+    mob::flush_pending_bee_anger(ms);
+    assert(ms.mobs[ow_bee_idx].provoked && ms.mobs[ow_bee_idx].anger_target_id == 777);
+    assert(!ms.mobs[en_bee_idx].provoked && ms.mobs[en_bee_idx].anger_target_id != 777);
+    assert(ms.mobs.len == 6);
+    assert(ms.mobs[5].dim == world::DIM_OVERWORLD && ms.mobs[5].anger_target_id == 777);
+
+    let udp_fd = net::udp_bind("127.0.0.1", 0);
+    assert(udp_fd >= 0);
+    var bsrv = bedrock_proto::Server {};
+    bsrv.udp_fd = udp_fd;
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39731, spawned: true, entity_id: 951, active: true, current_dim: world::DIM_OVERWORLD });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39732, spawned: true, entity_id: 952, active: true, current_dim: world::DIM_NETHER });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39733, spawned: true, entity_id: 953, active: true, current_dim: world::DIM_END });
+
+    var jsrv = java_proto::Server {};
+    var pmgr = player::Manager {};
+    let lfd = net::tcp_listen("127.0.0.1", 27826);
+    assert(lfd >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", 27826);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    var tries:  i32 = 0;
+    while ow_srv < 0 && tries < 500 { ow_srv = net::tcp_accept(lfd); if ow_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ow_srv >= 0);
+    let ne_cli = net::tcp_connect("127.0.0.1", 27826);
+    assert(ne_cli >= 0);
+    var ne_srv: i64 = -1;
+    tries = 0;
+    while ne_srv < 0 && tries < 500 { ne_srv = net::tcp_accept(lfd); if ne_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ne_srv >= 0);
+
+    pmgr.players.push(player::Player { dim: world::DIM_OVERWORLD, online: true });
+    pmgr.players.push(player::Player { dim: world::DIM_NETHER, online: true });
+    jsrv.conns.push(java_proto::JavaConn { fd: ow_srv, state: java_proto::ConnState.Play, player_idx: 0, compression_threshold: -1 });
+    jsrv.conns.push(java_proto::JavaConn { fd: ne_srv, state: java_proto::ConnState.Play, player_idx: 1, compression_threshold: -1 });
+
+    crossplay::broadcast_anvil_impact_sound_dim(jsrv, bsrv, pmgr, world::DIM_NETHER, 10, 64, 10, false);
+    assert(bsrv.peers[0].send_seq == 0 && bsrv.peers[1].send_seq == 1 && bsrv.peers[2].send_seq == 0);
+    var ow_rx: u8[>..] = [];
+    var ne_rx: u8[>..] = [];
+    tries = 0;
+    while ne_rx.len == 0 && tries < 500 {
+        let g = net::tcp_recv(ne_cli, ne_rx, 2048);
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        if g <= 0 && ne_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    assert(ne_rx.len > 0 && ow_rx.len == 0);
+
+    ow_rx.clear(); ne_rx.clear();
+    crossplay::broadcast_anvil_impact_sound_dim(jsrv, bsrv, pmgr, world::DIM_OVERWORLD, 10, 64, 10, true);
+    assert(bsrv.peers[0].send_seq == 1 && bsrv.peers[1].send_seq == 1 && bsrv.peers[2].send_seq == 0);
+    tries = 0;
+    while ow_rx.len == 0 && tries < 500 {
+        let g = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+        if g <= 0 && ow_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+    assert(ow_rx.len > 0 && ne_rx.len == 0);
+
+    ow_rx.clear(); ne_rx.clear();
+    crossplay::broadcast_anvil_impact_sound_dim(jsrv, bsrv, pmgr, world::DIM_END, 10, 64, 10, false);
+    assert(bsrv.peers[0].send_seq == 1 && bsrv.peers[1].send_seq == 1 && bsrv.peers[2].send_seq == 1);
+    sleep_ms(5);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+    assert(ow_rx.len == 0 && ne_rx.len == 0);
+
+    net::close(ow_cli); net::close(ow_srv); net::close(ne_cli); net::close(ne_srv); net::close(lfd); net::close(udp_fd);
 }

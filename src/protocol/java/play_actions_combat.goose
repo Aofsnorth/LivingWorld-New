@@ -24,7 +24,9 @@ import protocol.java.play_world_items;
 
 var g_combat_pkt: u8[>..] = [];
 
-fn apply_melee_weapon_wear(s: Server&, c: JavaConn&, p: player::Player&, atk_slot: i64) {
+fn apply_melee_weapon_wear(s: Server&, c: JavaConn&, pmgr: player::Manager&, pidx: i64, atk_slot: i64) {
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let p .= pmgr.players[pidx];
     if p.gamemode == GM_CREATIVE || p.gamemode == GM_SPECTATOR { return; }
     if atk_slot < 0 || atk_slot >= player::HOTBAR_SIZE { return; }
     let held = p.inventory[atk_slot];
@@ -61,7 +63,7 @@ fn apply_melee_weapon_wear(s: Server&, c: JavaConn&, p: player::Player&, atk_slo
         p.attack_ticks = 0;
         var bsnd: u8[>..] = [];
         java_packets::encode_sound(bsnd, "minecraft:entity.item.break", SOUND_CAT_PLAYERS, p.x, p.y + 1.0, p.z, 0.8, 0.9, 0);
-        broadcast_play(s, bsnd);
+        broadcast_play_dim(s, pmgr, p.dim, bsnd);
         var beq: u8[>..] = [];
         java_packets::encode_set_equipment(beq, p.entity_id, 0, item::empty_stack());
         broadcast_play_except(s, c.fd, beq);
@@ -134,7 +136,7 @@ fn handle_java_attack(
         if !mc_broken {
             var hurt: u8[>..] = [];
             java_packets::encode_hurt_animation(hurt, target_id, 0.0);
-            broadcast_play(s, hurt);
+            broadcast_play_dim(s, pmgr, p_atk.dim, hurt);
         }
         return;
     }
@@ -172,14 +174,14 @@ fn handle_java_attack(
             }
             java_packets::encode_remove_entity(bpkt, target_id);
             java_packets::encode_sound(bpkt, "minecraft:block.wood.break", SOUND_CAT_PLAYERS, bx, by, bz, 0.8, 1.0, 0);
-            broadcast_play(s, bpkt);
+            broadcast_play_dim(s, pmgr, bdim, bpkt);
             if p_atk.gamemode != GM_CREATIVE && drop_item != item::ITEM_AIR {
                 let _ = drops::spawn_dim(drop_store, bdim, bx, by + 0.3, bz, item::ItemStack { item_id: drop_item, count: 1 });
             }
         } else {
             java_packets::encode_hurt_animation(bpkt, target_id, 0.0);
             java_packets::encode_sound(bpkt, "minecraft:block.wood.hit", SOUND_CAT_PLAYERS, bx, by, bz, 0.8, 1.0, 0);
-            broadcast_play(s, bpkt);
+            broadcast_play_dim(s, pmgr, bdim, bpkt);
         }
         return;
     }
@@ -206,13 +208,13 @@ fn handle_java_attack(
         let is_sweep = dealt && combat::is_sweep_attack(held_id, cd_strength, atk_on_ground, is_crit, atk_sprinting);
         broadcast_player_attack_sound(s, pmgr, c.player_idx, dealt, is_crit, is_knockback, is_sweep, cd_strength);
         if dealt {
-            apply_melee_weapon_wear(s, c, pmgr.players[c.player_idx], atk_slot);
+            apply_melee_weapon_wear(s, c, pmgr, c.player_idx, atk_slot);
             var hurt: u8[>..] = [];
             java_packets::encode_hurt_animation(hurt, target_id, 0.0);
             if is_crit {
                 java_packets::encode_animate_effect(hurt, target_id, ANIM_CRIT_EFFECT);
             }
-            broadcast_play(s, hurt);
+            broadcast_play_dim(s, pmgr, mobs.mobs[midx].dim, hurt);
             if killed {
                 var mdrops: item::ItemStack[>..] = [];
                 let xp = loot::eval_mob_loot_all(mob::kind_to_id(mobs.mobs[midx].kind), w.rng_state, mdrops);
@@ -242,7 +244,7 @@ fn handle_java_attack(
                         if sdealt {
                             var shurt: u8[>..] = [];
                             java_packets::encode_hurt_animation(shurt, mobs.mobs[si].entity_id, 0.0);
-                            broadcast_play(s, shurt);
+                            broadcast_play_dim(s, pmgr, mobs.mobs[si].dim, shurt);
                             if skilled {
                                 var sdrops: item::ItemStack[>..] = [];
                                 let sxp = loot::eval_mob_loot_all(mob::kind_to_id(mobs.mobs[si].kind), w.rng_state, sdrops);
@@ -290,7 +292,7 @@ fn handle_java_attack(
                 let dealt, _ = player::apply_melee_damage_from(pmgr.players[ti], scaled_dmg, is_crit, held_id, atk_x, atk_z);
                 let is_knockback = atk_sprinting && cd_strength > combat::ATTACK_COOLDOWN_CRIT_THRESHOLD;
                 if dealt > 0.0 {
-                    apply_melee_weapon_wear(s, c, pmgr.players[pidx], atk_slot);
+                    apply_melee_weapon_wear(s, c, pmgr, pidx, atk_slot);
                     let is_sweep = combat::is_sweep_attack(held_id, cd_strength, atk_on_ground, is_crit, atk_sprinting);
                     if pmgr.players[ti].edition == version::Edition.Java {
                         // Grounded non-sprint knockback uses the direction between the
@@ -321,7 +323,7 @@ fn handle_java_attack(
                         if is_crit {
                             var jcrit: u8[>..] = [];
                             java_packets::encode_animate_effect(jcrit, target_id, ANIM_CRIT_EFFECT);
-                            broadcast_play(s, jcrit);
+                            broadcast_play_dim(s, pmgr, pmgr.players[ti].dim, jcrit);
                         }
                     } else {
                         broadcast_player_attack_sound(s, pmgr, pidx, true, is_crit, is_knockback, is_sweep, cd_strength);

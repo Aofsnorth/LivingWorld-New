@@ -114,7 +114,7 @@ fn handle_java_entity_interact(
                     if old_vid > 0 {
                         var usp: u8[>..] = [];
                         java_packets::encode_set_passengers(usp, old_vid, 0);
-                        broadcast_play(s, usp);
+                        broadcast_play_dim(s, pmgr, p.dim, usp);
                     }
                 }
                 if boat::mount(bidx, p.entity_id, boat::ORIGIN_JAVA) {
@@ -124,14 +124,14 @@ fn handle_java_entity_interact(
                     p.z = bt.z;
                     var sp: u8[>..] = [];
                     java_packets::encode_set_passengers(sp, target_id, p.entity_id);
-                    broadcast_play(s, sp);
+                    broadcast_play_dim(s, pmgr, bt.dim, sp);
                 }
             }
         }
     } else if minecart::mount_player(minecart::g_minecarts, target_id, p) {
         var sp: u8[>..] = [];
         java_packets::encode_set_passengers(sp, target_id, p.entity_id);
-        broadcast_play(s, sp);
+        broadcast_play_dim(s, pmgr, p.dim, sp);
     } else {
         let midx = mob::find_by_entity_id(mobs, target_id);
         if midx >= 0 && midx < mobs.mobs.len {
@@ -158,7 +158,7 @@ fn handle_java_entity_interact(
                     }
                     var hm: u8[>..] = [];
                     java_packets::encode_horse_metadata(hm, m);
-                    broadcast_play(s, hm);
+                    broadcast_play_dim(s, pmgr, m.dim, hm);
                 } else if m.rider_entity_id <= 0 {
                     p.riding_entity_id = target_id;
                     p.x = m.x;
@@ -169,7 +169,7 @@ fn handle_java_entity_interact(
                     var sp: u8[>..] = [];
                     java_packets::encode_horse_metadata(sp, m);
                     java_packets::encode_set_passengers(sp, target_id, p.entity_id);
-                    broadcast_play(s, sp);
+                    broadcast_play_dim(s, pmgr, m.dim, sp);
                 }
             }
         }
@@ -276,7 +276,7 @@ fn handle_java_vehicle_jump(
             m.on_ground = false;
             g_veh_pkt.clear();
             java_packets::encode_set_entity_motion(g_veh_pkt, vid, m.vx, jump_vy, m.vz);
-            broadcast_play(s, g_veh_pkt);
+            broadcast_play_dim(s, pmgr, m.dim, g_veh_pkt);
         }
     }
 }
@@ -300,7 +300,7 @@ fn finish_java_dismount(
     player::mark_server_teleport(p, vx, safe_y, vz, TP_GRACE_NS_DISMOUNT);
     var sp: u8[>..] = [];
     java_packets::encode_set_passengers(sp, vid, 0);
-    broadcast_play(s, sp);
+    broadcast_play_dim(s, pmgr, p.dim, sp);
     var tp_pkt: u8[>..] = [];
     java_packets::encode_sync_player_pos(tp_pkt, vx, safe_y, vz, p.yaw, p.pitch, TP_ID_DISMOUNT);
     send_conn(c, tp_pkt);

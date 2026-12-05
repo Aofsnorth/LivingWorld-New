@@ -321,10 +321,10 @@ fn handle_play_use_item_on_inner(
             }
             g_pwi_pkt.clear();
             java_packets::encode_block_event(g_pwi_pkt, bx, by, bz, 1, bell_dir as u8, java_packets::JAVA_BLOCK_ID_BELL);
-            broadcast_play(s, g_pwi_pkt);
+            broadcast_play_dim(s, pmgr, pdim, g_pwi_pkt);
             g_pwi_pkt.clear();
             java_packets::encode_sound(g_pwi_pkt, "minecraft:block.bell.use", SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, 2.0, 1.0, 0);
-            broadcast_play(s, g_pwi_pkt);
+            broadcast_play_dim(s, pmgr, pdim, g_pwi_pkt);
             g_pwi_pkt.clear();
             java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
             broadcast_play_except(s, c.fd, g_pwi_pkt);
@@ -435,7 +435,7 @@ fn handle_play_use_item_on_inner(
             if fres.has_sound && fres.java_sound.len > 0 && !fres.trigger_explosion {
                 g_pwi_pkt.clear();
                 java_packets::encode_sound(g_pwi_pkt, fres.java_sound, SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, fres.sound_volume, fres.sound_pitch, 0);
-                broadcast_play(s, g_pwi_pkt);
+                broadcast_play_dim(s, pmgr, pdim, g_pwi_pkt);
             }
             if fres.add_food > 0 {
                 hunger::eat(pmgr.players[c.player_idx].hunger_state, fres.add_food, fres.add_saturation);
@@ -552,7 +552,7 @@ fn handle_play_use_item_on_inner(
                 if s.conns.len > 0 {
                     g_pwi_pkt.clear();
                     java_packets::encode_explode(g_pwi_pkt, exp_x, exp_y, exp_z, exp_power);
-                    broadcast_play(s, g_pwi_pkt);
+                    broadcast_play_dim(s, pmgr, pdim, g_pwi_pkt);
                 }
             }
             if fres.trigger_redstone {
@@ -602,7 +602,7 @@ fn handle_play_use_item_on_inner(
             if dsnd_name.len > 0 {
                 g_pwi_pkt.clear();
                 java_packets::encode_sound(g_pwi_pkt, dsnd_name, SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, 1.0, 1.0, 0);
-                broadcast_play(s, g_pwi_pkt);
+                broadcast_play_dim(s, pmgr, pdim, g_pwi_pkt);
                 if s.pending_effects.len < 32 {
                     s.pending_effects.push(JavaEffectRelay { kind: EFFECT_RELAY_DOOR_TOGGLE, entity_id: c.entity_id, x: bx, y: by, z: bz, data: new_st });
                 }
@@ -628,7 +628,7 @@ fn handle_play_use_item_on_inner(
             if (g_pwi_flint_and_steel != item::ITEM_AIR && held_ign.item_id == g_pwi_flint_and_steel)
                 || (g_pwi_fire_charge != item::ITEM_AIR && held_ign.item_id == g_pwi_fire_charge)
             {
-                let _ = combat_sim::spawn_primed_tnt_default(combat_sim::g_primed_tnt, w, bx, by, bz);
+                let _ = combat_sim::spawn_primed_tnt_default_dim(combat_sim::g_primed_tnt, w, pdim, bx, by, bz);
                 broadcast_block_update_dim(s, pmgr, pdim, bx, by, bz, blocks::AIR);
                 g_pwi_pkt.clear();
                 java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);

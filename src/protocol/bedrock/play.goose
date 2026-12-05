@@ -252,13 +252,13 @@ fn handle_single_game_packet(
                 pmgr.players[pidx].riding_entity_id = -1;
                 var lnk: u8[>..] = [];
                 bedrock_packets::encode_set_actor_link(lnk, dismounted_boat, pmgr.players[pidx].entity_id, 0);
-                broadcast_game_packet(s, lnk);
+                broadcast_game_packet_dim(s, pmgr.players[pidx].dim, lnk);
             } else {
                 let dismounted_mc = minecart::dismount_player(minecart::g_minecarts, pmgr.players[pidx]);
                 if dismounted_mc > 0 {
                     var lnk: u8[>..] = [];
                     bedrock_packets::encode_set_actor_link(lnk, dismounted_mc, pmgr.players[pidx].entity_id, 0);
-                    broadcast_game_packet(s, lnk);
+                    broadcast_game_packet_dim(s, pmgr.players[pidx].dim, lnk);
                 } else {
                     let vid = pmgr.players[pidx].riding_entity_id;
                     pmgr.players[pidx].riding_entity_id = -1;
@@ -268,7 +268,7 @@ fn handle_single_game_packet(
                     }
                     var lnk: u8[>..] = [];
                     bedrock_packets::encode_set_actor_link(lnk, vid, pmgr.players[pidx].entity_id, 0);
-                    broadcast_game_packet(s, lnk);
+                    broadcast_game_packet_dim(s, pmgr.players[pidx].dim, lnk);
                 }
             }
         } else if ok_i && act == bedrock_packets::INTERACT_OPEN_INVENTORY && !s.peers[peer_idx].inv_opened {

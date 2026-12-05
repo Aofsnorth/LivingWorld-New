@@ -314,11 +314,12 @@ fn dispatch_anvil_impacts(
     impacts:  const falling::AnvilImpact[:],
 ) {
     for imp in impacts {
-        crossplay::broadcast_anvil_impact_sound(java_srv, rt.bedrock_srv, imp.x, imp.y, imp.z, imp.destroyed);
+        crossplay::broadcast_anvil_impact_sound_dim(java_srv, rt.bedrock_srv, players, imp.dim, imp.x, imp.y, imp.z, imp.destroyed);
         if imp.damage <= 0.0 { continue; }
         for pi in players.players.len {
             let p .= players.players[pi];
             if !p.online || !p.alive || p.gamemode == 1 || p.gamemode == 3 { continue; }
+            if p.dim != imp.dim { continue; }
             if p.x >= imp.x - 0.3 && p.x <= imp.x + 1.3 && p.z >= imp.z - 0.3 && p.z <= imp.z + 1.3 && p.y >= imp.y - 1.8 && p.y <= imp.y + 1.1 {
                 let has_helmet = !item::is_empty(p.inventory[player::SLOT_HELMET]);
                 let dmg, helm_loss = falling::anvil_helmet_mitigation(imp.damage, has_helmet);
@@ -339,6 +340,7 @@ fn dispatch_anvil_impacts(
         }
         for mi in mobs.mobs.len {
             if !mobs.mobs[mi].alive || mobs.mobs[mi].invuln_ticks > 0 { continue; }
+            if mobs.mobs[mi].dim != imp.dim { continue; }
             let def = mob::def_by_id(mobs.mobs[mi].species);
             let mw, mh = mob::mob_hitbox_size(mobs.mobs[mi], def);
             let hw = mw * 0.5;

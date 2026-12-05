@@ -112,6 +112,7 @@ struct JavaEffectRelay {
     y:         i32 = 0,
     z:         i32 = 0,
     data:      i32 = 0,
+    dim:       i32 = 0,
 }
 
 // Snapshot a dirty air field at simulation tick T for tracking at T+1.

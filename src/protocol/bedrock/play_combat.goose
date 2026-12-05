@@ -259,13 +259,13 @@ fn handle_inventory_transaction(
                         if old_vid > 0 {
                             var ulnk: u8[>..] = [];
                             bedrock_packets::encode_set_actor_link(ulnk, old_vid, p_int.entity_id, 0);
-                            broadcast_game_packet(s, ulnk);
+                            broadcast_game_packet_dim(s, p_int.dim, ulnk);
                         } else {
                             let old_mc = minecart::dismount_player(minecart::g_minecarts, pmgr.players[pidx]);
                             if old_mc > 0 {
                                 var ulnk: u8[>..] = [];
                                 bedrock_packets::encode_set_actor_link(ulnk, old_mc, p_int.entity_id, 0);
-                                broadcast_game_packet(s, ulnk);
+                                broadcast_game_packet_dim(s, p_int.dim, ulnk);
                             } else {
                                 let old_midx = mob::find_by_entity_id(mobs, p_int.riding_entity_id);
                                 if old_midx >= 0 && mobs.mobs[old_midx].rider_entity_id == p_int.entity_id {
@@ -273,7 +273,7 @@ fn handle_inventory_transaction(
                                 }
                                 var ulnk: u8[>..] = [];
                                 bedrock_packets::encode_set_actor_link(ulnk, p_int.riding_entity_id, p_int.entity_id, 0);
-                                broadcast_game_packet(s, ulnk);
+                                broadcast_game_packet_dim(s, p_int.dim, ulnk);
                             }
                         }
                     }
@@ -284,14 +284,14 @@ fn handle_inventory_transaction(
                         pmgr.players[pidx].z = bt.z;
                         var lnk: u8[>..] = [];
                         bedrock_packets::encode_set_actor_link(lnk, target_id, p_int.entity_id, 1);
-                        broadcast_game_packet(s, lnk);
+                        broadcast_game_packet_dim(s, p_int.dim, lnk);
                     }
                 }
             }
         } else if minecart::mount_player(minecart::g_minecarts, target_id, pmgr.players[pidx]) {
             var lnk: u8[>..] = [];
             bedrock_packets::encode_set_actor_link(lnk, target_id, pmgr.players[pidx].entity_id, 1);
-            broadcast_game_packet(s, lnk);
+            broadcast_game_packet_dim(s, pmgr.players[pidx].dim, lnk);
         } else {
             let midx = mob::find_by_entity_id(mobs, target_id);
             let p_int = pmgr.players[pidx];
@@ -320,10 +320,10 @@ fn handle_inventory_transaction(
                             }
                             var hev: u8[>..] = [];
                             bedrock_packets::encode_actor_event(hev, target_id as! u64, ACTOR_EVENT_LOVE_PARTICLES, 0);
-                            broadcast_game_packet(s, hev);
+                            broadcast_game_packet_dim(s, mobs.mobs[midx].dim, hev);
                             var hsnd: u8[>..] = [];
                             bedrock_packets::encode_play_sound(hsnd, "mob.horse.eat", mobs.mobs[midx].x as f32, mobs.mobs[midx].y as f32, mobs.mobs[midx].z as f32, 0.8, 1.0);
-                            broadcast_game_packet(s, hsnd);
+                            broadcast_game_packet_dim(s, mobs.mobs[midx].dim, hsnd);
                         }
                     } else if iname.len > 0 && mob::is_horse_saddle(iname) && !mobs.mobs[midx].baby && !mobs.mobs[midx].saddled {
                         mobs.mobs[midx].saddled = true;
@@ -340,7 +340,7 @@ fn handle_inventory_transaction(
                         }
                         var ssnd: u8[>..] = [];
                         bedrock_packets::encode_play_sound(ssnd, "mob.horse.leather", mobs.mobs[midx].x as f32, mobs.mobs[midx].y as f32, mobs.mobs[midx].z as f32, 0.8, 1.0);
-                        broadcast_game_packet(s, ssnd);
+                        broadcast_game_packet_dim(s, mobs.mobs[midx].dim, ssnd);
                     } else if iname.len > 0 && mob::is_horse_armor(iname) && !mobs.mobs[midx].baby {
                         mobs.mobs[midx].horse_armor_item_id = held.item_id;
                         if pmgr.players[pidx].gamemode != 1 {
@@ -354,20 +354,20 @@ fn handle_inventory_transaction(
                         }
                         var asnd: u8[>..] = [];
                         bedrock_packets::encode_play_sound(asnd, "mob.horse.armor", mobs.mobs[midx].x as f32, mobs.mobs[midx].y as f32, mobs.mobs[midx].z as f32, 0.8, 1.0);
-                        broadcast_game_packet(s, asnd);
+                        broadcast_game_packet_dim(s, mobs.mobs[midx].dim, asnd);
                     } else if !mobs.mobs[midx].baby && mobs.mobs[midx].rider_entity_id <= 0 {
                         if p_int.riding_entity_id > 0 && p_int.riding_entity_id != target_id {
                             let old_vid = boat::dismount_player(p_int.entity_id, boat::ORIGIN_BEDROCK);
                             if old_vid > 0 {
                                 var ulnk: u8[>..] = [];
                                 bedrock_packets::encode_set_actor_link(ulnk, old_vid, p_int.entity_id, 0);
-                                broadcast_game_packet(s, ulnk);
+                                broadcast_game_packet_dim(s, p_int.dim, ulnk);
                             } else {
                                 let old_mc = minecart::dismount_player(minecart::g_minecarts, pmgr.players[pidx]);
                                 if old_mc > 0 {
                                     var ulnk: u8[>..] = [];
                                     bedrock_packets::encode_set_actor_link(ulnk, old_mc, p_int.entity_id, 0);
-                                    broadcast_game_packet(s, ulnk);
+                                    broadcast_game_packet_dim(s, p_int.dim, ulnk);
                                 } else {
                                     let old_midx = mob::find_by_entity_id(mobs, p_int.riding_entity_id);
                                     if old_midx >= 0 && mobs.mobs[old_midx].rider_entity_id == p_int.entity_id {
@@ -375,7 +375,7 @@ fn handle_inventory_transaction(
                                     }
                                     var ulnk: u8[>..] = [];
                                     bedrock_packets::encode_set_actor_link(ulnk, p_int.riding_entity_id, p_int.entity_id, 0);
-                                    broadcast_game_packet(s, ulnk);
+                                    broadcast_game_packet_dim(s, p_int.dim, ulnk);
                                 }
                             }
                         }
@@ -387,7 +387,7 @@ fn handle_inventory_transaction(
                         mobs.mobs[midx].rider_entity_id = pmgr.players[pidx].entity_id;
                         var lnk: u8[>..] = [];
                         bedrock_packets::encode_set_actor_link(lnk, target_id, pmgr.players[pidx].entity_id, 1);
-                        broadcast_game_packet(s, lnk);
+                        broadcast_game_packet_dim(s, mobs.mobs[midx].dim, lnk);
                     }
                 }
             }

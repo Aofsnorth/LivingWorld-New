@@ -79,7 +79,7 @@ fn handle_bedrock_riding_input(
             boat::move_to(bidx, nx, ny, nz, nyaw, boat::ORIGIN_BEDROCK);
             g_bride_pkt.clear();
             bedrock_packets::encode_move_actor_absolute(g_bride_pkt, riding_vid as! u64, nx as f32, ny as f32, nz as f32, 0.0, nyaw, true);
-            broadcast_game_packet(s, g_bride_pkt);
+            broadcast_game_packet_dim(s, pmgr.players[pidx].dim, g_bride_pkt);
         }
         pmgr.players[pidx].x = nx;
         pmgr.players[pidx].y = ny;
@@ -210,7 +210,7 @@ fn handle_bedrock_riding_input(
             mobs.mobs[midx].head_yaw,
             mobs.mobs[midx].on_ground,
         );
-        broadcast_game_packet(s, g_bride_pkt);
+        broadcast_game_packet_dim(s, pmgr.players[pidx].dim, g_bride_pkt);
         return true;
     }
 
