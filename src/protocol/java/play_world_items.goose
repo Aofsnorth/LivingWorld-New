@@ -307,9 +307,7 @@ fn try_use_java_bucket(
         let evaporate = is_water_b && pdim == world::DIM_NETHER;
         if !evaporate {
             world::set_block_dim(w, pdim, px, py, pz, place_blk);
-            if pdim == world::DIM_OVERWORLD {
-                broadcast_block_update(s, px, py, pz, world::get_block_dim(w, pdim, px, py, pz));
-            }
+            broadcast_block_update_dim(s, pmgr, pdim, px, py, pz, world::get_block_dim(w, pdim, px, py, pz));
         }
         var snd: u8[>..] = [];
         let sname: const u8[:] = if evaporate {
@@ -355,9 +353,7 @@ fn try_use_java_bucket(
         return true;
     }
     world::set_block_dim(w, pdim, fx, fy, fz, blocks::AIR);
-    if pdim == world::DIM_OVERWORLD {
-        broadcast_block_update(s, fx, fy, fz, blocks::AIR);
-    }
+    broadcast_block_update_dim(s, pmgr, pdim, fx, fy, fz, blocks::AIR);
     var fsnd: u8[>..] = [];
     let fsname: const u8[:] = if fblk == blocks::LAVA { "minecraft:item.bucket.fill_lava" } else { "minecraft:item.bucket.fill" };
     java_packets::encode_sound(fsnd, fsname, SOUND_CAT_BLOCKS, fx + 0.5, fy + 0.5, fz + 0.5, 1.0, 1.0, 0);

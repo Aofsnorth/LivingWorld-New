@@ -327,21 +327,17 @@ fn handle_java_chat_cmd(
             SetBlock => {
                 if w.block_changes.len > 0 {
                     for bc in w.block_changes {
-                        if bc.dim == world::DIM_OVERWORLD {
-                            broadcast_block_update(s, bc.x, bc.y, bc.z, bc.new_state);
-                        }
+                        broadcast_block_update_dim(s, pmgr, bc.dim, bc.x, bc.y, bc.z, bc.new_state);
                     }
                     w.block_changes.clear();
                 } else {
-                    broadcast_block_update(s, res.x1, res.y1, res.z1, res.block_id);
+                    broadcast_block_update_dim(s, pmgr, pmgr.players[c.player_idx].dim, res.x1, res.y1, res.z1, res.block_id);
                 }
                 trigger_redstone_and_tnt_dim(s, w, pmgr, pmgr.players[c.player_idx].dim, res.x1, res.y1, res.z1);
             },
             FillRegion => {
                 for bc in w.block_changes {
-                    if bc.dim == world::DIM_OVERWORLD {
-                        broadcast_block_update(s, bc.x, bc.y, bc.z, bc.new_state);
-                    }
+                    broadcast_block_update_dim(s, pmgr, bc.dim, bc.x, bc.y, bc.z, bc.new_state);
                 }
                 w.block_changes.clear();
             },

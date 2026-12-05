@@ -179,7 +179,7 @@ fn tick_once(
         crossplay::sync_drops(java_srv, rt.bedrock_srv, drop_store, players);
     }
     if has_online && mobs.mobs.len > 0 && (rt.ticks_executed % MOB_SYNC_PERIOD_TICKS) == 0 {
-        crossplay::sync_mobs(java_srv, rt.bedrock_srv, mobs);
+        crossplay::sync_mobs_dim(java_srv, rt.bedrock_srv, players, mobs);
     }
     if containers.furnaces.len > 0 && (rt.ticks_executed % FURNACE_SYNC_PERIOD) == FURNACE_SYNC_PHASE {
         let _ = crossplay::sync_furnace_block_states_dim(containers, w, java_srv, rt.bedrock_srv, players);

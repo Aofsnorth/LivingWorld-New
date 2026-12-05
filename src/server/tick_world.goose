@@ -242,9 +242,22 @@ fn tick_world_phase(
     tick_due_fire(w, players);
     if interact::dripleaf_active_count() > 0 {
         g_dripleaf_events.clear();
+        let bc_start: i64 = w.block_changes.len;
         let _ = interact::tick_big_dripleaf(w, g_dripleaf_events);
+        var bc_cursor: i64 = bc_start;
         for &ev in g_dripleaf_events {
-            crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, ev.x, ev.y, ev.z, ev.new_state);
+            var ev_dim: i32 = world::DIM_OVERWORLD;
+            var bi:     i64 = bc_cursor;
+            while bi < w.block_changes.len {
+                let bc = w.block_changes[bi];
+                if bc.x == ev.x && bc.y == ev.y && bc.z == ev.z && bc.new_state == ev.new_state {
+                    ev_dim = bc.dim;
+                    bc_cursor = bi + 1;
+                    break;
+                }
+                bi++;
+            }
+            crossplay::broadcast_block_change_dim(java_srv, rt.bedrock_srv, players, ev_dim, ev.x, ev.y, ev.z, ev.new_state);
             if ev.has_sound {
                 crossplay::broadcast_named_sound(java_srv, rt.bedrock_srv, ev.java_sound, ev.bedrock_sound, ev.x + 0.5, ev.y + 0.5, ev.z + 0.5, ev.volume, ev.pitch);
             }
@@ -464,19 +477,19 @@ fn tick_entities_phase(
         }
     }
     if combat_sim::g_primed_tnt.items.len > 0 {
-        crossplay::sync_new_primed_tnt(java_srv, rt.bedrock_srv, combat_sim::g_primed_tnt);
+        crossplay::sync_new_primed_tnt_dim(java_srv, rt.bedrock_srv, players, combat_sim::g_primed_tnt);
         g_tnt_expls.clear();
         let _ = combat_sim::tick_primed_tnt(combat_sim::g_primed_tnt, w, players, mobs, g_tnt_expls);
         for &ex in g_tnt_expls {
             crossplay::broadcast_tnt_explosion(java_srv, rt.bedrock_srv, ex.x, ex.y, ex.z, ex.power);
         }
-        crossplay::sync_primed_tnt(java_srv, rt.bedrock_srv, combat_sim::g_primed_tnt, w.age as! u64);
+        crossplay::sync_primed_tnt_dim(java_srv, rt.bedrock_srv, players, combat_sim::g_primed_tnt, w.age as! u64);
         combat_sim::compact_primed_tnt(combat_sim::g_primed_tnt);
     }
     if minecart::g_minecarts.items.len > 0 {
-        crossplay::sync_new_minecarts(java_srv, rt.bedrock_srv, minecart::g_minecarts);
+        crossplay::sync_new_minecarts_dim(java_srv, rt.bedrock_srv, players, minecart::g_minecarts);
         minecart::tick_all(minecart::g_minecarts, w, players);
-        crossplay::sync_minecarts(java_srv, rt.bedrock_srv, minecart::g_minecarts);
+        crossplay::sync_minecarts_dim(java_srv, rt.bedrock_srv, players, minecart::g_minecarts);
     }
     if w.block_changes.len > 0 {
         crossplay::broadcast_block_changes_dim(java_srv, rt.bedrock_srv, players, w.block_changes);

@@ -87,7 +87,7 @@ fn handle_play_player_action(
                 return;
             }
             world::set_block_dim(w, p.dim, bx, by, bz, blocks::AIR);
-            broadcast_block_update(s, bx, by, bz, blocks::AIR);
+            broadcast_block_update_dim(s, pmgr, p.dim, bx, by, bz, blocks::AIR);
             if s.pending_effects.len < 32 {
                 s.pending_effects.push(JavaEffectRelay { kind: 1, entity_id: c.entity_id, x: bx, y: by, z: bz, data: 10 });
             }
@@ -108,7 +108,7 @@ fn handle_play_player_action(
                     blocks::append_name(ob, _jbreak_other_name_buf);
                     if _jbreak_other_name_buf == _jbreak_cur_name_buf {
                         world::set_block_dim(w, p.dim, bx, oy, bz, blocks::AIR);
-                        broadcast_block_update(s, bx, oy, bz, blocks::AIR);
+                        broadcast_block_update_dim(s, pmgr, p.dim, bx, oy, bz, blocks::AIR);
                         if s.pending_effects.len < 32 {
                             s.pending_effects.push(JavaEffectRelay { kind: 2, entity_id: c.entity_id, x: bx, y: oy, z: bz, data: ob });
                         }
@@ -118,7 +118,7 @@ fn handle_play_player_action(
             _jbreak_popped_buf.clear();
             let _ = crack::cascade_support_break_collect_dim(w, p.dim, bx, by, bz, _jbreak_popped_buf);
             for pb in _jbreak_popped_buf {
-                broadcast_block_update(s, pb.x, pb.y, pb.z, blocks::AIR);
+                broadcast_block_update_dim(s, pmgr, p.dim, pb.x, pb.y, pb.z, blocks::AIR);
                 if pb.drop_loot {
                     let pld = loot::eval_block_loot(pb.old_state, false, 0, w.rng_state);
                     if !item::is_empty(pld.stack) {

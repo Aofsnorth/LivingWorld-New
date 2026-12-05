@@ -59,6 +59,7 @@ fn run_all() {
     test_wave86_parity();
     test_wave87_parity();
     test_wave88_parity();
+    test_wave89_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -1831,4 +1832,33 @@ fn test_wave88_parity() {
     assert(q.pending.len == 1);
     assert(terrain::async_gen_cancel_dim(q, test_seed, world::DIM_OVERWORLD, test_cx, test_cz));
     assert(q.pending.len == 0);
+}
+
+fn test_wave89_parity() {
+    // ChestData, HopperData, DispenserData default dim == 0 (Overworld) and preserve explicit Nether/End dim on Store.
+    var cs = container::Store {};
+    let ch_def = container::ChestData { x: 1, y: 64, z: 2 };
+    let hp_def = container::HopperData { x: 3, y: 64, z: 4 };
+    let dp_def = container::DispenserData { x: 5, y: 64, z: 6 };
+    assert(ch_def.dim == world::DIM_OVERWORLD);
+    assert(hp_def.dim == world::DIM_OVERWORLD);
+    assert(dp_def.dim == world::DIM_OVERWORLD);
+
+    cs.chests.push(ch_def);
+    cs.chests.push(container::ChestData { x: 1, y: 64, z: 2, dim: world::DIM_NETHER });
+    cs.chests.push(container::ChestData { x: 1, y: 64, z: 2, dim: world::DIM_END });
+    assert(cs.chests.len == 3);
+    assert(cs.chests[0].dim == 0 && cs.chests[1].dim == world::DIM_NETHER && cs.chests[2].dim == world::DIM_END);
+
+    cs.hoppers.push(hp_def);
+    cs.hoppers.push(container::HopperData { x: 3, y: 64, z: 4, dim: world::DIM_NETHER });
+    cs.hoppers.push(container::HopperData { x: 3, y: 64, z: 4, dim: world::DIM_END });
+    assert(cs.hoppers.len == 3);
+    assert(cs.hoppers[0].dim == 0 && cs.hoppers[1].dim == world::DIM_NETHER && cs.hoppers[2].dim == world::DIM_END);
+
+    cs.dispensers.push(dp_def);
+    cs.dispensers.push(container::DispenserData { x: 5, y: 64, z: 6, is_dropper: true, dim: world::DIM_NETHER });
+    cs.dispensers.push(container::DispenserData { x: 5, y: 64, z: 6, dim: world::DIM_END });
+    assert(cs.dispensers.len == 3);
+    assert(cs.dispensers[0].dim == 0 && cs.dispensers[1].dim == world::DIM_NETHER && cs.dispensers[2].dim == world::DIM_END);
 }

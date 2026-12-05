@@ -57,6 +57,7 @@ struct ChestData {
     z:      i32                 = 0,
     active: bool                = true,
     slots:  item::ItemStack[27] = [item::ItemStack {}; 27],
+    dim:    i32                 = 0,
 }
 
 struct FurnaceData {
@@ -85,6 +86,7 @@ struct HopperData {
     locked:         bool               = false, // true when redstone-powered
     cooldown_ticks: i32                = 0,
     slots:          item::ItemStack[5] = [item::ItemStack {}; 5],
+    dim:            i32                = 0,
 }
 
 struct DispenserData {
@@ -94,6 +96,7 @@ struct DispenserData {
     active:     bool               = true,
     is_dropper: bool               = false,
     slots:      item::ItemStack[9] = [item::ItemStack {}; 9],
+    dim:        i32                = 0,
 }
 
 struct CampfireData {

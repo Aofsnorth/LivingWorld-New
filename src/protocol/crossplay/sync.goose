@@ -166,7 +166,7 @@ fn flush_cross_edition_events(
             for b in jsrv.pending_blocks {
                 g_sync_bpkt.clear();
                 bedrock_packets::encode_update_block(g_sync_bpkt, b.x, b.y, b.z, b.state);
-                bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
+                bedrock_proto::broadcast_game_packet_dim(bsrv, b.dim, g_sync_bpkt);
                 relayed++;
             }
         } else {

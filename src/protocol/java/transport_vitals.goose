@@ -55,8 +55,8 @@ fn broadcast_block_update_dim(s: Server&, pmgr: player::Manager&, dim: i32, x: i
         java_packets::encode_block_update(g_transport_pkt, x, y, z, state);
         broadcast_play_dim(s, pmgr, dim, g_transport_pkt);
     }
-    if dim == world::DIM_OVERWORLD && s.pending_blocks.len < MAX_PENDING_RELAYS {
-        s.pending_blocks.push(JavaBlockRelay { x: x, y: y, z: z, state: state });
+    if s.pending_blocks.len < MAX_PENDING_RELAYS {
+        s.pending_blocks.push(JavaBlockRelay { x: x, y: y, z: z, state: state, dim: dim });
     }
 }
 
@@ -65,7 +65,7 @@ fn trigger_redstone_and_tnt_dim(s: Server&, w: world::World&, pmgr: player::Mana
     g_rs_tnt.clear();
     let _ = redstone::propagate_collect_dim(w, dim, x, y, z, g_rs_changed, g_rs_tnt);
     for ch in g_rs_changed {
-        broadcast_block_update(s, ch.x, ch.y, ch.z, ch.state);
+        broadcast_block_update_dim(s, pmgr, dim, ch.x, ch.y, ch.z, ch.state);
         if redstone::is_bell(ch.state) && redstone::get_prop_bool(ch.state, "powered") {
             if s.conns.len > 0 {
                 g_transport_pkt.clear();
@@ -89,7 +89,7 @@ fn trigger_redstone_and_tnt_dim(s: Server&, w: world::World&, pmgr: player::Mana
     }
     for tnt in g_rs_tnt {
         let _ = combat_sim::spawn_primed_tnt_default_dim(combat_sim::g_primed_tnt, w, dim, tnt.x, tnt.y, tnt.z);
-        broadcast_block_update(s, tnt.x, tnt.y, tnt.z, blocks::AIR);
+        broadcast_block_update_dim(s, pmgr, dim, tnt.x, tnt.y, tnt.z, blocks::AIR);
     }
 }
 

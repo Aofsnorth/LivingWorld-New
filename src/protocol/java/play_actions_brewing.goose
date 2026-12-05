@@ -45,7 +45,7 @@ fn ensure_java_brewing_stand(x: i32, y: i32, z: i32) -> i64 {
 
 // Recompute brewing stand has_bottle_0/1/2 block state from container::brewing_bottle_mask
 // and broadcast BlockUpdate if the block state changed.
-fn sync_brewing_stand_block_state(s: Server&, w: world::World&, bidx: i64) {
+fn sync_brewing_stand_block_state(s: Server&, w: world::World&, pmgr: player::Manager&, bidx: i64) {
     if bidx < 0 || bidx >= g_java_brewing_stands.len { return; }
     for bi in BREWING_BOTTLE_COUNT {
         g_java_brewing_stands[bidx].data.bottles[bi] = potion_slot_from_item(g_java_brewing_stands[bidx].bottle_items[bi]);
@@ -64,7 +64,7 @@ fn sync_brewing_stand_block_state(s: Server&, w: world::World&, bidx: i64) {
     let next_st = target as u16;
     if cur != next_st {
         world::set_block_dim(w, bdim, bx, by, bz, next_st);
-        broadcast_block_update(s, bx, by, bz, next_st);
+        broadcast_block_update_dim(s, pmgr, bdim, bx, by, bz, next_st);
     }
 }
 
@@ -92,7 +92,7 @@ fn handle_brewing_stand_container_click(
         let bi = slot as i64;
         if mode == CLICK_MODE_QUICK_MOVE {
             let _ = quick_move_to_player_inv_hotbar_rev(pmgr.players[c.player_idx], g_java_brewing_stands[bidx].bottle_items[bi]);
-            sync_brewing_stand_block_state(s, w, bidx);
+            sync_brewing_stand_block_state(s, w, pmgr, bidx);
             var spkt: u8[>..] = [];
             java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, g_java_brewing_stands[bidx].bottle_items[bi]);
             send_conn(c, spkt);
@@ -109,7 +109,7 @@ fn handle_brewing_stand_container_click(
                 } else {
                     g_java_brewing_stands[bidx].bottle_items[bi].count -= dcnt;
                 }
-                sync_brewing_stand_block_state(s, w, bidx);
+                sync_brewing_stand_block_state(s, w, pmgr, bidx);
                 var spkt: u8[>..] = [];
                 java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, g_java_brewing_stands[bidx].bottle_items[bi]);
                 send_conn(c, spkt);
@@ -121,7 +121,7 @@ fn handle_brewing_stand_container_click(
                 let tmp = g_java_brewing_stands[bidx].bottle_items[bi];
                 g_java_brewing_stands[bidx].bottle_items[bi] = incoming;
                 pmgr.players[c.player_idx].inventory[hidx] = tmp;
-                sync_brewing_stand_block_state(s, w, bidx);
+                sync_brewing_stand_block_state(s, w, pmgr, bidx);
             }
             var spkt: u8[>..] = [];
             java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, g_java_brewing_stands[bidx].bottle_items[bi]);
@@ -130,7 +130,7 @@ fn handle_brewing_stand_container_click(
         } else {
             if item::is_empty(c.cursor) {
                 apply_slot_click(g_java_brewing_stands[bidx].bottle_items[bi], c.cursor, button);
-                sync_brewing_stand_block_state(s, w, bidx);
+                sync_brewing_stand_block_state(s, w, pmgr, bidx);
             } else if is_brewing_bottle_item(c.cursor.item_id) && item::is_empty(g_java_brewing_stands[bidx].bottle_items[bi]) {
                 g_java_brewing_stands[bidx].bottle_items[bi] = jslots_with_count(c.cursor, 1);
                 if c.cursor.count <= 1 {
@@ -138,12 +138,12 @@ fn handle_brewing_stand_container_click(
                 } else {
                     c.cursor.count--;
                 }
-                sync_brewing_stand_block_state(s, w, bidx);
+                sync_brewing_stand_block_state(s, w, pmgr, bidx);
             } else if is_brewing_bottle_item(c.cursor.item_id) && c.cursor.count == 1 && !item::is_empty(g_java_brewing_stands[bidx].bottle_items[bi]) {
                 let tmp = g_java_brewing_stands[bidx].bottle_items[bi];
                 g_java_brewing_stands[bidx].bottle_items[bi] = c.cursor;
                 c.cursor = tmp;
-                sync_brewing_stand_block_state(s, w, bidx);
+                sync_brewing_stand_block_state(s, w, pmgr, bidx);
             }
             var spkt: u8[>..] = [];
             java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, g_java_brewing_stands[bidx].bottle_items[bi]);
@@ -225,7 +225,7 @@ fn handle_brewing_stand_container_click(
                     }
                 }
                 if bottle_changed {
-                    sync_brewing_stand_block_state(s, w, bidx);
+                    sync_brewing_stand_block_state(s, w, pmgr, bidx);
                 }
                 var spkt: u8[>..] = [];
                 for bi in BREWING_BOTTLE_COUNT {

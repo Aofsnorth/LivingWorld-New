@@ -59,6 +59,7 @@ fn run_all() {
     test_wolf_peaceful_death_anim_and_bedrock_stack_resp();
     test_unified_resourcepack_wire_and_quarantine();
     test_xt3_crossplay_inventory_and_ui_wire();
+    test_wave89_multidim_relay_and_entity_sync();
     print("[PASS] test_crossplay");
 }
 
@@ -3034,5 +3035,108 @@ fn test_xt3_crossplay_inventory_and_ui_wire() {
 
     net::close(cli_fd);
     net::close(srv_fd);
+    net::close(lfd);
+}
+
+fn test_wave89_multidim_relay_and_entity_sync() {
+    // 1. JavaBlockRelay.dim default == 0 and broadcast_block_update_dim queues Overworld/Nether/End relays with exact .dim.
+    let def_relay = java_proto::JavaBlockRelay { x: 0, y: 64, z: 0, state: blocks::STONE };
+    assert(def_relay.dim == world::DIM_OVERWORLD);
+
+    var jsrv = java_proto::Server {};
+    var bsrv = bedrock_proto::Server {};
+    var pmgr = player::Manager {};
+    java_proto::broadcast_block_update_dim(jsrv, pmgr, world::DIM_OVERWORLD, 1, 64, 2, blocks::STONE);
+    java_proto::broadcast_block_update_dim(jsrv, pmgr, world::DIM_NETHER, 10, 70, -5, blocks::COBBLESTONE);
+    java_proto::broadcast_block_update_dim(jsrv, pmgr, world::DIM_END, -8, 60, 12, blocks::DIRT);
+    assert(jsrv.pending_blocks.len == 3);
+    assert(jsrv.pending_blocks[0].dim == world::DIM_OVERWORLD && jsrv.pending_blocks[0].x == 1);
+    assert(jsrv.pending_blocks[1].dim == world::DIM_NETHER && jsrv.pending_blocks[1].x == 10 && jsrv.pending_blocks[1].state == blocks::COBBLESTONE);
+    assert(jsrv.pending_blocks[2].dim == world::DIM_END && jsrv.pending_blocks[2].x == -8 && jsrv.pending_blocks[2].state == blocks::DIRT);
+
+    let relayed = crossplay::flush_cross_edition_events(jsrv, bsrv);
+    assert(relayed == 3 && jsrv.pending_blocks.len == 0);
+
+    // 2. crossplay::sync_mobs_dim isolates Java entity sync packets by player/mob dimension.
+    let lfd = net::tcp_listen("127.0.0.1", 27819);
+    assert(lfd >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", 27819);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    var tries:  i32 = 0;
+    while ow_srv < 0 && tries < 500 {
+        ow_srv = net::tcp_accept(lfd);
+        if ow_srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(ow_srv >= 0);
+
+    let neth_cli = net::tcp_connect("127.0.0.1", 27819);
+    assert(neth_cli >= 0);
+    var neth_srv: i64 = -1;
+    tries = 0;
+    while neth_srv < 0 && tries < 500 {
+        neth_srv = net::tcp_accept(lfd);
+        if neth_srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(neth_srv >= 0);
+
+    pmgr.players.push(player::Player { dim: world::DIM_OVERWORLD, online: true });
+    pmgr.players.push(player::Player { dim: world::DIM_NETHER, online: true });
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    ow_srv,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            0,
+        compression_threshold: -1,
+    });
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    neth_srv,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            1,
+        compression_threshold: -1,
+    });
+
+    var mobs = mob::Store {};
+    let _ = mob::spawn(mobs, mob::MobKind.Zombie, 4.5, 64.0, 4.5);
+    mobs.mobs[0].dim = world::DIM_NETHER;
+    crossplay::sync_mobs_dim(jsrv, bsrv, pmgr, mobs);
+    assert(mobs.mobs[0].spawned_net);
+
+    var ow_rx:   u8[>..] = [];
+    var neth_rx: u8[>..] = [];
+    tries = 0;
+    while neth_rx.len == 0 && tries < 500 {
+        let g = net::tcp_recv(neth_cli, neth_rx, 2048);
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        if g <= 0 && neth_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    assert(neth_rx.len > 0);
+    assert(ow_rx.len == 0);
+
+    // Spawn an Overworld mob: only Overworld client should receive the spawn packet.
+    neth_rx.clear();
+    var mobs_ow = mob::Store {};
+    let _ = mob::spawn(mobs_ow, mob::MobKind.Zombie, 8.5, 64.0, 8.5);
+    mobs_ow.mobs[0].dim = world::DIM_OVERWORLD;
+    crossplay::sync_mobs_dim(jsrv, bsrv, pmgr, mobs_ow);
+    assert(mobs_ow.mobs[0].spawned_net);
+    tries = 0;
+    while ow_rx.len == 0 && tries < 500 {
+        let g = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(neth_cli, neth_rx, 2048);
+        if g <= 0 && ow_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    let _ = net::tcp_recv(neth_cli, neth_rx, 2048);
+    assert(ow_rx.len > 0);
+    assert(neth_rx.len == 0);
+
+    net::close(ow_cli);
+    net::close(ow_srv);
+    net::close(neth_cli);
+    net::close(neth_srv);
     net::close(lfd);
 }

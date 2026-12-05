@@ -72,7 +72,7 @@ fn apply_console_command_result(
                     crossplay::broadcast_block_changes_dim(java_srv, rt.bedrock_srv, players, w.block_changes);
                     w.block_changes.clear();
                 } else {
-                    crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, res.x1, res.y1, res.z1, res.block_id);
+                    crossplay::broadcast_block_change_dim(java_srv, rt.bedrock_srv, players, world::DIM_OVERWORLD, res.x1, res.y1, res.z1, res.block_id);
                 }
             },
             FillRegion => {

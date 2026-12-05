@@ -394,19 +394,19 @@ fn handle_play_use_item_on_inner(
         if fres.handled {
             var all_relayed = true;
             if fres.block_changed {
-                if pdim == world::DIM_OVERWORLD && s.pending_blocks.len >= MAX_PENDING_RELAYS {
+                if s.pending_blocks.len >= MAX_PENDING_RELAYS {
                     all_relayed = false;
                 }
-                broadcast_block_update(s, bx, by, bz, fres.new_state);
+                broadcast_block_update_dim(s, pmgr, pdim, bx, by, bz, fres.new_state);
                 if g_pwi_tname == "minecraft:campfire" || g_pwi_tname == "minecraft:soul_campfire" {
                     let _ = container::campfire_set_lit_dim(containers, pdim, bx, by, bz, redstone::get_prop_bool(fres.new_state, "lit"));
                 }
             }
             if fres.has_second_block {
-                if pdim == world::DIM_OVERWORLD && s.pending_blocks.len >= MAX_PENDING_RELAYS {
+                if s.pending_blocks.len >= MAX_PENDING_RELAYS {
                     all_relayed = false;
                 }
-                broadcast_block_update(s, fres.second_x, fres.second_y, fres.second_z, fres.second_state);
+                broadcast_block_update_dim(s, pmgr, pdim, fres.second_x, fres.second_y, fres.second_z, fres.second_state);
             }
             // Broadcast additional block changes emitted by functional interactions (e.g., the 9
             // minecraft:end_portal interior blocks on End Portal Frame ignition) immediately before
@@ -420,10 +420,10 @@ fn handle_play_use_item_on_inner(
                 }
                 if fres.block_changed && bc.x == bx && bc.y == by && bc.z == bz { continue; }
                 if fres.has_second_block && bc.x == fres.second_x && bc.y == fres.second_y && bc.z == fres.second_z { continue; }
-                if bc.dim == world::DIM_OVERWORLD && s.pending_blocks.len >= MAX_PENDING_RELAYS {
+                if s.pending_blocks.len >= MAX_PENDING_RELAYS {
                     all_relayed = false;
                 }
-                broadcast_block_update(s, bc.x, bc.y, bc.z, bc.new_state);
+                broadcast_block_update_dim(s, pmgr, pdim, bc.x, bc.y, bc.z, bc.new_state);
             }
             if all_relayed && bc_after > bc_before {
                 while w.block_changes.len > bc_before {
@@ -530,15 +530,13 @@ fn handle_play_use_item_on_inner(
                     }
                     broadcast_play_dim(s, pmgr, pdim, g_pwi_pkt);
                 }
-                var exp_all_relayed = pdim == world::DIM_OVERWORLD && eres.blocks.len == eres.destroyed;
-                if pdim == world::DIM_OVERWORLD {
-                    for eb in eres.blocks {
-                        if s.pending_blocks.len < MAX_PENDING_RELAYS {
-                            s.pending_blocks.push(JavaBlockRelay { x: eb.x, y: eb.y, z: eb.z, state: blocks::AIR });
-                        } else {
-                            exp_all_relayed = false;
-                            break;
-                        }
+                var exp_all_relayed = eres.blocks.len == eres.destroyed;
+                for eb in eres.blocks {
+                    if s.pending_blocks.len < MAX_PENDING_RELAYS {
+                        s.pending_blocks.push(JavaBlockRelay { x: eb.x, y: eb.y, z: eb.z, state: blocks::AIR, dim: pdim });
+                    } else {
+                        exp_all_relayed = false;
+                        break;
                     }
                 }
                 if exp_all_relayed && w.block_changes.len > exp_bc_before {
@@ -588,7 +586,7 @@ fn handle_play_use_item_on_inner(
         }
         if redstone::interact_block_dim(w, pdim, bx, by, bz) {
             let new_st = world::get_block_dim(w, pdim, bx, by, bz);
-            broadcast_block_update(s, bx, by, bz, new_st);
+            broadcast_block_update_dim(s, pmgr, pdim, bx, by, bz, new_st);
             g_pwi_name.clear();
             blocks::append_name(new_st, g_pwi_name);
             g_pwi_canon.clear();
@@ -596,7 +594,7 @@ fn handle_play_use_item_on_inner(
             if is_java_door_name(g_pwi_name) {
                 let other_y = if java_has_sub(g_pwi_canon, "half=lower") { by + 1 } else { by - 1 };
                 if other_y >= chunk::MIN_Y && other_y <= chunk::MAX_Y {
-                    broadcast_block_update(s, bx, other_y, bz, world::get_block_dim(w, pdim, bx, other_y, bz));
+                    broadcast_block_update_dim(s, pmgr, pdim, bx, other_y, bz, world::get_block_dim(w, pdim, bx, other_y, bz));
                 }
             }
             let is_open_now = java_has_sub(g_pwi_canon, "open=true");
@@ -631,7 +629,7 @@ fn handle_play_use_item_on_inner(
                 || (g_pwi_fire_charge != item::ITEM_AIR && held_ign.item_id == g_pwi_fire_charge)
             {
                 let _ = combat_sim::spawn_primed_tnt_default(combat_sim::g_primed_tnt, w, bx, by, bz);
-                broadcast_block_update(s, bx, by, bz, blocks::AIR);
+                broadcast_block_update_dim(s, pmgr, pdim, bx, by, bz, blocks::AIR);
                 g_pwi_pkt.clear();
                 java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
                 broadcast_play_except(s, c.fd, g_pwi_pkt);
