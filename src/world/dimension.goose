@@ -82,46 +82,58 @@ fn portal_transition(from: DimensionKind, to: DimensionKind, x: f64, y: f64, z: 
     return tid, tx, ty, tz;
 }
 
-fn check_portal_axis_x(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+fn check_portal_axis_x_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     for dx in 2 {
         for dy in 3 {
-            if !blocks::is_air_like(world::get_block(w, x + (dx as i32), y + (dy as i32), z)) {
+            if !blocks::is_air_like(world::get_block_dim(w, dim, x + (dx as i32), y + (dy as i32), z)) {
                 return false;
             }
         }
     }
     for dx in 2 {
-        if world::get_block(w, x + (dx as i32), y - 1, z) != blocks::OBSIDIAN { return false; }
-        if world::get_block(w, x + (dx as i32), y + 3, z) != blocks::OBSIDIAN { return false; }
+        if world::get_block_dim(w, dim, x + (dx as i32), y - 1, z) != blocks::OBSIDIAN { return false; }
+        if world::get_block_dim(w, dim, x + (dx as i32), y + 3, z) != blocks::OBSIDIAN { return false; }
     }
     for dy in 3 {
-        if world::get_block(w, x - 1, y + (dy as i32), z) != blocks::OBSIDIAN { return false; }
-        if world::get_block(w, x + 2, y + (dy as i32), z) != blocks::OBSIDIAN { return false; }
+        if world::get_block_dim(w, dim, x - 1, y + (dy as i32), z) != blocks::OBSIDIAN { return false; }
+        if world::get_block_dim(w, dim, x + 2, y + (dy as i32), z) != blocks::OBSIDIAN { return false; }
+    }
+    return true;
+}
+
+fn check_portal_axis_x(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return check_portal_axis_x_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
+fn check_portal_axis_z_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    for dz in 2 {
+        for dy in 3 {
+            if !blocks::is_air_like(world::get_block_dim(w, dim, x, y + (dy as i32), z + (dz as i32))) {
+                return false;
+            }
+        }
+    }
+    for dz in 2 {
+        if world::get_block_dim(w, dim, x, y - 1, z + (dz as i32)) != blocks::OBSIDIAN { return false; }
+        if world::get_block_dim(w, dim, x, y + 3, z + (dz as i32)) != blocks::OBSIDIAN { return false; }
+    }
+    for dy in 3 {
+        if world::get_block_dim(w, dim, x, y + (dy as i32), z - 1) != blocks::OBSIDIAN { return false; }
+        if world::get_block_dim(w, dim, x, y + (dy as i32), z + 2) != blocks::OBSIDIAN { return false; }
     }
     return true;
 }
 
 fn check_portal_axis_z(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    for dz in 2 {
-        for dy in 3 {
-            if !blocks::is_air_like(world::get_block(w, x, y + (dy as i32), z + (dz as i32))) {
-                return false;
-            }
-        }
-    }
-    for dz in 2 {
-        if world::get_block(w, x, y - 1, z + (dz as i32)) != blocks::OBSIDIAN { return false; }
-        if world::get_block(w, x, y + 3, z + (dz as i32)) != blocks::OBSIDIAN { return false; }
-    }
-    for dy in 3 {
-        if world::get_block(w, x, y + (dy as i32), z - 1) != blocks::OBSIDIAN { return false; }
-        if world::get_block(w, x, y + (dy as i32), z + 2) != blocks::OBSIDIAN { return false; }
-    }
-    return true;
+    return check_portal_axis_z_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
+fn is_valid_nether_portal_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    return check_portal_axis_x_dim(w, dim, x, y, z) || check_portal_axis_z_dim(w, dim, x, y, z);
 }
 
 fn is_valid_nether_portal(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    return check_portal_axis_x(w, x, y, z) || check_portal_axis_z(w, x, y, z);
+    return is_valid_nether_portal_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 fn end_spawn_platform() -> f64, f64, f64 {

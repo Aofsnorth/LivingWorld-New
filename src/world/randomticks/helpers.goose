@@ -121,13 +121,17 @@ fn is_soul_fire_base(id: u16) -> bool {
     return g_rt_name_buf == "minecraft:soul_sand" || g_rt_name_buf == "minecraft:soul_soil";
 }
 
-fn is_exposed_to_sky(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+fn is_exposed_to_sky_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let cx = world::floor_div16(x);
     let cz = world::floor_div16(z);
-    let idx = world::find_chunk(w, cx, cz);
+    let idx = world::find_chunk_dim(w, dim, cx, cz);
     if idx < 0 { return false; }
     let mb = chunk::motion_blocking_y(w.chunks[idx], x - cx * 16, z - cz * 16);
     return y > mb;
+}
+
+fn is_exposed_to_sky(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return is_exposed_to_sky_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 fn is_cold_biome(biome_id: u8) -> bool {
@@ -157,15 +161,19 @@ fn is_cactus_state(id: u16) -> bool {
     return id >= blocks::CACTUS && id < blocks::CACTUS + 16;
 }
 
-fn is_cactus_crowded_at(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+fn is_cactus_crowded_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let dx4: i32[4] = [1, -1, 0, 0];
     let dz4: i32[4] = [0, 0, 1, -1];
     for d in 4 {
-        let nb, ok = world::get_block_if_loaded(w, x + dx4[d], y, z + dz4[d]);
+        let nb, ok = world::get_block_if_loaded_dim(w, dim, x + dx4[d], y, z + dz4[d]);
         if !ok { return true; }
         if blocks::is_solid(nb) || is_cactus_state(nb) { return true; }
     }
     return false;
+}
+
+fn is_cactus_crowded_at(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return is_cactus_crowded_at_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 fn is_mushroom_soil(name: const u8[:]) -> bool {
@@ -214,14 +222,14 @@ fn has_nearby_log(w: world::World&, sx: i32, sy: i32, sz: i32) -> bool {
     return has_nearby_log_dim(w, world::DIM_OVERWORLD, sx, sy, sz);
 }
 
-fn has_nearby_water(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+fn has_nearby_water_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     var dz: i32 = -4;
     while dz <= 4 {
         var dx: i32 = -4;
         while dx <= 4 {
             var dy: i32 = 0;
             while dy <= 1 {
-                let b, ok = world::get_block_if_loaded(w, x + dx, y + dy, z + dz);
+                let b, ok = world::get_block_if_loaded_dim(w, dim, x + dx, y + dy, z + dz);
                 if ok && blocks::is_water(b) { return true; }
                 dy++;
             }
@@ -232,10 +240,18 @@ fn has_nearby_water(w: world::World&, x: i32, y: i32, z: i32) -> bool {
     return false;
 }
 
-fn effective_light(w: world::World&, x: i32, y: i32, z: i32) -> u8 {
-    let sl = world::get_sky_light_if_loaded(w, x, y, z);
-    let bl = world::get_block_light_if_loaded(w, x, y, z);
+fn has_nearby_water(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return has_nearby_water_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
+fn effective_light_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
+    let sl = world::get_sky_light_if_loaded_dim(w, dim, x, y, z);
+    let bl = world::get_block_light_if_loaded_dim(w, dim, x, y, z);
     return if sl > bl { sl } else { bl };
+}
+
+fn effective_light(w: world::World&, x: i32, y: i32, z: i32) -> u8 {
+    return effective_light_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 fn starts_with(hay: const u8[:], pre: const u8[:]) -> bool {

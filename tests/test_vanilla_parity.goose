@@ -5,6 +5,9 @@ namespace test_vanilla_parity;
 import std;
 import binary;
 import lw.world.world;
+import lw.world.dimension;
+import lw.world.randomticks;
+import lw.world.weather;
 import lw.world.crack;
 import lw.world.fluid_flow;
 import lw.world.interact;
@@ -39,6 +42,7 @@ fn run_all() {
     test_wave78_parity();
     test_wave79_parity();
     test_wave80_parity();
+    test_wave81_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -876,9 +880,9 @@ fn test_wave80_parity() {
     var w = world::World {};
     let stone_id = blocks::id_by_state_str("minecraft:stone") as u16;
     let water_id = blocks::id_by_state_str("minecraft:water[level=0]") as u16;
-    let fire_id = blocks::id_by_name("minecraft:fire") as u16;
-    let cactus_id = blocks::id_by_name("minecraft:cactus") as u16;
-    let psnow_id = blocks::id_by_name("minecraft:powder_snow") as u16;
+    let fire_id = blocks::id_by_name("minecraft:fire");
+    let cactus_id = blocks::id_by_name("minecraft:cactus");
+    let psnow_id = blocks::id_by_name("minecraft:powder_snow");
     assert(stone_id != blocks::AIR && water_id != blocks::AIR && fire_id != blocks::AIR && cactus_id != blocks::AIR && psnow_id != blocks::AIR);
 
     // 1. get_block_or_air_dim returns AIR on unloaded chunks without generating them, and isolates dimensions.
@@ -954,4 +958,87 @@ fn test_wave80_parity() {
     po_ps.gamemode = 0;
     let _ = player::tick_player_powder_snow_freeze(po_ps, w, true);
     assert(!po_ps.in_powder_snow && po_ps.frozen_ticks == 0);
+}
+
+fn test_wave81_parity() {
+    var w = world::World { is_superflat: true };
+    var r = rng { 8181 };
+    let stone_id = blocks::STONE;
+    let water_id = blocks::WATER;
+    let cactus_id = blocks::id_by_name("minecraft:cactus");
+    let glowstone_id = blocks::id_by_name("minecraft:glowstone");
+    let copper_id = blocks::id_by_name("minecraft:copper_block");
+    let exposed_id = blocks::id_by_name("minecraft:exposed_copper");
+    assert(cactus_id != blocks::AIR && glowstone_id != blocks::AIR && copper_id != blocks::AIR && exposed_id != blocks::AIR);
+
+    // 1. dimension::is_valid_nether_portal_dim isolates Nether from Overworld and End.
+    for dx in 2 {
+        world::set_block_dim(w, world::DIM_NETHER, 10 + (dx as i32), 139, 10, blocks::OBSIDIAN);
+        world::set_block_dim(w, world::DIM_NETHER, 10 + (dx as i32), 143, 10, blocks::OBSIDIAN);
+    }
+    for dy in 3 {
+        world::set_block_dim(w, world::DIM_NETHER, 9, 140 + (dy as i32), 10, blocks::OBSIDIAN);
+        world::set_block_dim(w, world::DIM_NETHER, 12, 140 + (dy as i32), 10, blocks::OBSIDIAN);
+    }
+    assert(dimension::is_valid_nether_portal_dim(w, world::DIM_NETHER, 10, 140, 10));
+    assert(!dimension::is_valid_nether_portal_dim(w, world::DIM_OVERWORLD, 10, 140, 10));
+    assert(!dimension::is_valid_nether_portal_dim(w, world::DIM_END, 10, 140, 10));
+
+    // 2. is_exposed_to_sky_dim checks roof in the requested dimension only.
+    world::set_block_dim(w, world::DIM_END, 16, 140, 16, stone_id);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 16, 140, 16, stone_id);
+    world::set_block_dim(w, world::DIM_END, 16, 160, 16, stone_id);
+    assert(!randomticks::is_exposed_to_sky_dim(w, world::DIM_END, 16, 144, 16));
+    assert(randomticks::is_exposed_to_sky_dim(w, world::DIM_OVERWORLD, 16, 144, 16));
+
+    // 3. is_cactus_crowded_at_dim and has_nearby_water_dim isolate dimensions.
+    world::set_block_dim(w, world::DIM_NETHER, 20, 140, 20, cactus_id);
+    world::set_block_dim(w, world::DIM_NETHER, 21, 140, 20, stone_id);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 20, 140, 20, cactus_id);
+    assert(randomticks::is_cactus_crowded_at_dim(w, world::DIM_NETHER, 20, 140, 20));
+    assert(!randomticks::is_cactus_crowded_at_dim(w, world::DIM_OVERWORLD, 20, 140, 20));
+
+    world::set_block_dim(w, world::DIM_END, 25, 140, 25, water_id);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 25, 136, 25, stone_id);
+    assert(randomticks::has_nearby_water_dim(w, world::DIM_END, 27, 140, 25));
+    assert(!randomticks::has_nearby_water_dim(w, world::DIM_OVERWORLD, 27, 140, 25));
+
+    // 4. crop_growth_speed_dim and trample_farmland_dim isolate dimensions.
+    world::set_block_dim(w, world::DIM_END, 30, 140, 30, blocks::FARMLAND + 7);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 30, 140, 30, blocks::FARMLAND);
+    let spd_end = randomticks::crop_growth_speed_dim(w, world::DIM_END, 30, 141, 30, "minecraft:wheat");
+    let spd_ow = randomticks::crop_growth_speed_dim(w, world::DIM_OVERWORLD, 30, 141, 30, "minecraft:wheat");
+    assert(spd_end > spd_ow);
+    let trampled = randomticks::trample_farmland_dim(w, world::DIM_END, r, 30, 140, 30, 10.0, true);
+    assert(trampled);
+    assert(world::get_block_dim(w, world::DIM_END, 30, 140, 30) == blocks::DIRT);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 30, 140, 30) == blocks::FARMLAND);
+
+    // 5. Farmland rain hydration only happens in Overworld (Vanilla: no rain in Nether/End).
+    w.weather_state.phase = weather::Phase.Rain;
+    world::set_block_dim(w, world::DIM_OVERWORLD, 35, 140, 35, blocks::FARMLAND);
+    world::set_block_dim(w, world::DIM_NETHER, 35, 140, 35, blocks::FARMLAND);
+    assert(randomticks::is_exposed_to_sky_dim(w, world::DIM_NETHER, 35, 141, 35));
+    assert(randomticks::tick_growth_block_dim(w, world::DIM_OVERWORLD, r, 35, 140, 35));
+    assert(randomticks::tick_growth_block_dim(w, world::DIM_NETHER, r, 35, 140, 35));
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 35, 140, 35) == blocks::FARMLAND + 7);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 35, 140, 35) == blocks::DIRT);
+
+    // 6. tick_block_dim_collect_drops melts ice to AIR in Nether and WATER in End.
+    world::set_block_dim(w, world::DIM_NETHER, 40, 140, 40, blocks::ICE);
+    world::set_block_dim(w, world::DIM_NETHER, 41, 140, 40, glowstone_id);
+    world::set_block_dim(w, world::DIM_END, 40, 140, 40, blocks::ICE);
+    world::set_block_dim(w, world::DIM_END, 41, 140, 40, glowstone_id);
+    var drops: randomticks::LeafDrop[>..] = [];
+    randomticks::tick_block_dim_collect_drops(w, world::DIM_NETHER, r, 40, 140, 40, drops);
+    randomticks::tick_block_dim_collect_drops(w, world::DIM_END, r, 40, 140, 40, drops);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 40, 140, 40) == blocks::AIR);
+    assert(world::get_block_dim(w, world::DIM_END, 40, 140, 40) == blocks::WATER);
+
+    // 7. copper_oxidation_chance_dim aborts on younger neighbor in same dim only.
+    world::set_block_dim(w, world::DIM_NETHER, 45, 140, 45, exposed_id);
+    world::set_block_dim(w, world::DIM_NETHER, 46, 140, 45, copper_id);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 45, 140, 45, exposed_id);
+    assert(randomticks::copper_oxidation_chance_dim(w, world::DIM_NETHER, 45, 140, 45, 1) == 0.0);
+    assert(randomticks::copper_oxidation_chance_dim(w, world::DIM_OVERWORLD, 45, 140, 45, 1) > 0.0);
 }
