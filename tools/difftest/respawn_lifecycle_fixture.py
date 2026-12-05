@@ -591,6 +591,21 @@ def decode_phase_packets(raw_received, victim_eid, sound_names, damage_names, in
     return buckets
 
 
+def sync_live_boundary(tail, bots, timeout=10.0):
+    """Advance past any buffered trace backlog and lock onto a fresh single-tick boundary."""
+    deadline = time.perf_counter() + timeout
+    prev = None
+    while time.perf_counter() < deadline:
+        ticks = tail.boundaries(-1 if prev is None else prev)
+        if ticks:
+            if prev is not None and ticks == [prev + 1]:
+                tick = ticks[-1]
+                return tick, max(tail.complete[tick].values())
+            prev = ticks[-1]
+        drain(bots, 0.003)
+    raise RuntimeError(f"No live single-tick player {tail.phase} boundary")
+
+
 def run_case(out_dir, port, agent=None, binary=None):
     candidate = binary is not None
     case_dir = out_dir / CASE_NAME
@@ -659,7 +674,7 @@ def run_case(out_dir, port, agent=None, binary=None):
             drain(bot_list, 0.15)
         drain(bot_list, 0.5)
 
-        start_tick, _ = next_boundary(tail, bot_list, None)
+        start_tick, _ = sync_live_boundary(tail, bot_list)
         for rec in records.values():
             rec["sent"].clear()
             rec["received"].clear()
@@ -699,7 +714,7 @@ def run_case(out_dir, port, agent=None, binary=None):
             raise RuntimeError("Victim death and observer removal were not captured")
 
         # Phase 2: Send SB_PLAY_CLIENT_COMMAND (12, action=0 Perform Respawn) + 20 ticks.
-        last_tick, _ = next_boundary(tail, bot_list, None)
+        last_tick, _ = sync_live_boundary(tail, bot_list)
         bots[VICTIM]._watching_respawn = True
         bots[VICTIM].send_packet(SB_PLAY_CLIENT_COMMAND, b"\x00")
         records[VICTIM]["sent"].append(

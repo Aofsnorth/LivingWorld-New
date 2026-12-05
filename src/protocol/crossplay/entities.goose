@@ -10,6 +10,7 @@ import protocol.bedrock_packets;
 import protocol.crossplay.entities_effects;
 import protocol.crossplay.entities_drops;
 import entity.mob;
+import entity.player;
 import entity.sound;
 import entity.combat_sim;
 import entity.vehicle.minecart;
@@ -201,18 +202,20 @@ fn sync_mobs(
     }
 }
 
-// Drain mobs.pending_sounds each tick and broadcast spatial mob sounds to both Java and Bedrock.
+// Drain mobs.pending_sounds each tick and broadcast distance-culled mob sounds to Java and Bedrock.
 fn publish_mob_sounds(
     jsrv: java_proto::Server&,
     bsrv: bedrock_proto::Server&,
     mobs: mob::Store&,
+    pmgr: player::Manager&,
 ) -> i32 {
     if mobs.pending_sounds.len == 0 { return 0; }
-    let has_bedrock = bsrv.peers.len > 0;
-    g_sync_jsound.clear();
+    let has_bedrock = bsrv.peers.len > 0 && bsrv.udp_fd >= 0;
     var sent: i32 = 0;
     for &ev in mobs.pending_sounds {
         if ev.sound_id.len == 0 { continue; }
+        let radius = if ev.volume > 1.0 { (ev.volume as f64) * 16.0 } else { 16.0 };
+        let radius_sq = radius * radius;
         var mob_cat: i32 = sound::SOUND_CAT_HOSTILE;
         for &m in mobs.mobs {
             if m.entity_id == ev.mob_id {
@@ -222,16 +225,14 @@ fn publish_mob_sounds(
             }
         }
         let jcat: i32 = match ev.kind {
-            Ambient => mob_cat,
-            Hurt => mob_cat,
-            Death => mob_cat,
             Shoot => sound::SOUND_CAT_HOSTILE,
             Fuse => sound::SOUND_CAT_HOSTILE,
             _ => mob_cat,
         };
+        g_sync_jsound.clear();
         java_packets::encode_sound(g_sync_jsound, ev.sound_id, jcat, ev.x, ev.y, ev.z, ev.volume, ev.pitch, random_seed() as! i64);
+        java_proto::broadcast_play_nearby(jsrv, pmgr, -1, ev.x, ev.y, ev.z, radius_sq, g_sync_jsound);
         if has_bedrock {
-            // Bedrock Protocol 2225 LevelSoundEvent string identifiers
             let btype: const u8[:] = match ev.kind {
                 Shoot => "bow",
                 Hurt => "hurt",
@@ -250,12 +251,19 @@ fn publish_mob_sounds(
                 if ev.mob_type.len > 0 { ev.mob_type } else { "minecraft:zombie" },
                 ev.mob_id,
             );
-            bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+            for pi in bsrv.peers.len {
+                let peer .= bsrv.peers[pi];
+                if !peer.active || !peer.spawned || peer.port <= 0 || peer.player_idx < 0 || peer.player_idx >= pmgr.players.len { continue; }
+                let viewer .= pmgr.players[peer.player_idx];
+                let dx = viewer.x - ev.x;
+                let dy = viewer.y - ev.y;
+                let dz = viewer.z - ev.z;
+                if dx * dx + dy * dy + dz * dz < radius_sq {
+                    bedrock_proto::send_reliable(bsrv, pi, bpkt);
+                }
+            }
         }
         sent++;
-    }
-    if g_sync_jsound.len > 0 {
-        java_proto::broadcast_play(jsrv, g_sync_jsound);
     }
     mobs.pending_sounds.clear();
     return sent;

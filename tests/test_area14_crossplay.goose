@@ -537,8 +537,9 @@ fn test_s8_pl9_and_mob_metadata() {
     command::g_pl9_store.sound_events.push(command::SoundCmdEvent { sound: "minecraft:entity.experience_orb.pickup", source: "master", x: 1.0, y: 64.0, z: 1.0 });
     command::g_pl9_store.particle_events.push(command::ParticleCmdEvent { name: "minecraft:flame", x: 1.0, y: 65.0, z: 1.0, count: 3 });
     command::g_pl9_store.objectives.push(command::ScoreObjective { name: "kills", display_name: "Kills" });
+    command::g_pl9_store.display_sidebar = "kills";
     command::g_pl9_store.scores.push(command::ScoreValue { holder: "Steve", objective: "kills", value: 7 });
-    command::g_pl9_store.bossbars.push(command::BossbarRecord { id: "raid:1", name: "Raid", color: "white", value: 50, max_val: 100, visible: true });
+    command::g_pl9_store.bossbars.push(command::BossbarRecord { id: "raid:1", name: "Raid", color: "white", value: 50, max_val: 100, visible: true, has_players: true, player_count: 1 });
     command::g_worldborder.diameter = 256.0;
     var jsrv = java_proto::Server {};
     var bsrv = bedrock_proto::Server {};

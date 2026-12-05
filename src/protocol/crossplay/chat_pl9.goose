@@ -20,7 +20,10 @@ const PL9_BOSS_ACTOR_ID_BASE:       i64 = 900000;
 var g_pl9_last_obj_len:   i64      = 0;
 var g_pl9_last_score_len: i64      = 0;
 var g_pl9_last_boss_len:  i64      = 0;
+var g_pl9_last_boss_rev:  i64      = 0;
 var g_pl9_last_sidebar:   u8[..32] = "";
+var g_pl9_last_list:      u8[..32] = "";
+var g_pl9_last_belowname: u8[..32] = "";
 var g_pl9_last_wb_cx:     f64      = 0.0;
 var g_pl9_last_wb_cz:     f64      = 0.0;
 var g_pl9_last_wb_diam:   f64      = DEFAULT_WORLDBORDER_DIAMETER;
@@ -33,7 +36,10 @@ fn reset_pl9_protocol_sync() {
     g_pl9_last_obj_len = 0;
     g_pl9_last_score_len = 0;
     g_pl9_last_boss_len = 0;
+    g_pl9_last_boss_rev = 0;
     g_pl9_last_sidebar.clear();
+    g_pl9_last_list.clear();
+    g_pl9_last_belowname.clear();
     g_pl9_last_wb_cx = 0.0;
     g_pl9_last_wb_cz = 0.0;
     g_pl9_last_wb_diam = DEFAULT_WORLDBORDER_DIAMETER;
@@ -161,13 +167,14 @@ fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
         command::g_pl9_store.sound_events.clear();
     }
 
-    // 3. /particle events
+    // 3. /particle events (respects Vanilla 32.0 normal / 512.0 force distance culling)
     if command::g_pl9_store.particle_events.len > 0 {
         for ev in command::g_pl9_store.particle_events {
+            let pid = if ev.particle_id >= 0 { ev.particle_id } else { java_packets::PARTICLE_TYPE_DAMAGE_INDICATOR };
             g_pl9_java_pkt.clear();
             java_packets::encode_level_particles_simple(
                 g_pl9_java_pkt,
-                java_packets::PARTICLE_TYPE_DAMAGE_INDICATOR,
+                pid,
                 ev.x,
                 ev.y,
                 ev.z,
@@ -179,28 +186,57 @@ fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
                 0.0,
                 ev.count,
             );
-            java_proto::broadcast_play(jsrv, g_pl9_java_pkt);
-            g_pl9_bed_pkt.clear();
-            bedrock_packets::encode_spawn_particle_effect(
-                g_pl9_bed_pkt,
-                0,
-                -1,
-                ev.x as f32,
-                ev.y as f32,
-                ev.z as f32,
-                ev.name,
-            );
-            bedrock_proto::broadcast_game_packet(bsrv, g_pl9_bed_pkt);
-            emitted++;
+            if ev.range_filtered {
+                var sent_any = false;
+                for ci in jsrv.conns.len {
+                    let c .= jsrv.conns[ci];
+                    if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.player_idx >= 0 && c.player_idx < 64 {
+                        if (ev.viewer_mask & ((1 as u64) << (c.player_idx as u64))) != 0 {
+                            java_proto::send_conn(c, g_pl9_java_pkt);
+                            sent_any = true;
+                        }
+                    }
+                }
+                if sent_any || ev.viewer_mask != 0 {
+                    g_pl9_bed_pkt.clear();
+                    bedrock_packets::encode_spawn_particle_effect(
+                        g_pl9_bed_pkt,
+                        0,
+                        -1,
+                        ev.x as f32,
+                        ev.y as f32,
+                        ev.z as f32,
+                        ev.name,
+                    );
+                    bedrock_proto::broadcast_game_packet(bsrv, g_pl9_bed_pkt);
+                    emitted++;
+                }
+            } else {
+                java_proto::broadcast_play(jsrv, g_pl9_java_pkt);
+                g_pl9_bed_pkt.clear();
+                bedrock_packets::encode_spawn_particle_effect(
+                    g_pl9_bed_pkt,
+                    0,
+                    -1,
+                    ev.x as f32,
+                    ev.y as f32,
+                    ev.z as f32,
+                    ev.name,
+                );
+                bedrock_proto::broadcast_game_packet(bsrv, g_pl9_bed_pkt);
+                emitted++;
+            }
         }
         command::g_pl9_store.particle_events.clear();
     }
 
-    // 4. /scoreboard objectives, display slots & scores (emit on change)
+    // 4. /scoreboard objectives, display slots & scores (Vanilla emits set_objective only for displayed objectives)
     let cur_obj_len = command::g_pl9_store.objectives.len;
     let cur_score_len = command::g_pl9_store.scores.len;
-    let sidebar_changed = command::g_pl9_store.display_sidebar != g_pl9_last_sidebar;
-    if cur_obj_len != g_pl9_last_obj_len || sidebar_changed {
+    let display_changed = command::g_pl9_store.display_sidebar != g_pl9_last_sidebar
+        || command::g_pl9_store.display_list != g_pl9_last_list
+        || command::g_pl9_store.display_belowname != g_pl9_last_belowname;
+    if cur_obj_len != g_pl9_last_obj_len || display_changed {
         for obj in command::g_pl9_store.objectives {
             let slot: i32 = if command::g_pl9_store.display_sidebar == obj.name {
                 JAVA_SCORE_SLOT_SIDEBAR
@@ -209,8 +245,9 @@ fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
             } else if command::g_pl9_store.display_belowname == obj.name {
                 JAVA_SCORE_SLOT_BELOWNAME
             } else {
-                JAVA_SCORE_SLOT_SIDEBAR
+                -1
             };
+            if slot < 0 { continue; }
             broadcast_scoreboard_objective(jsrv, bsrv, obj.name, obj.display_name, slot, 1);
             emitted++;
         }
@@ -218,6 +255,14 @@ fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
         g_pl9_last_sidebar.clear();
         for i in command::g_pl9_store.display_sidebar.len {
             if i < PL9_SIDEBAR_MAX_LEN { g_pl9_last_sidebar.push(command::g_pl9_store.display_sidebar[i]); }
+        }
+        g_pl9_last_list.clear();
+        for i in command::g_pl9_store.display_list.len {
+            if i < PL9_SIDEBAR_MAX_LEN { g_pl9_last_list.push(command::g_pl9_store.display_list[i]); }
+        }
+        g_pl9_last_belowname.clear();
+        for i in command::g_pl9_store.display_belowname.len {
+            if i < PL9_SIDEBAR_MAX_LEN { g_pl9_last_belowname.push(command::g_pl9_store.display_belowname[i]); }
         }
     }
     if cur_score_len != g_pl9_last_score_len {
@@ -229,15 +274,16 @@ fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
         g_pl9_last_score_len = cur_score_len;
     }
 
-    // 5. /bossbar records (emit on change)
+    // 5. /bossbar records (Vanilla emits boss_event only when visible AND players are subscribed)
     let cur_boss_len = command::g_pl9_store.bossbars.len;
-    if cur_boss_len != g_pl9_last_boss_len {
+    let cur_boss_rev = command::g_pl9_store.boss_rev;
+    if cur_boss_len != g_pl9_last_boss_len || cur_boss_rev != g_pl9_last_boss_rev {
         for bi in command::g_pl9_store.bossbars.len {
             let bb = command::g_pl9_store.bossbars[bi];
             let buuid = pl9_boss_uuid(bb.id);
             let b_uid: i64 = PL9_BOSS_ACTOR_ID_BASE + bi;
             let pct:   f32 = if bb.max_val > 0 { (bb.value as f32) / bb.max_val } else { 0.0 };
-            if bb.visible {
+            if bb.visible && bb.has_players {
                 emitted += broadcast_bossbar_sync(
                     jsrv,
                     bsrv,
@@ -250,11 +296,15 @@ fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
                     0,
                 );
             } else {
-                broadcast_bossbar_remove(jsrv, bsrv, buuid, b_uid);
-                emitted++;
+                let bidx = find_bossbar_sync_idx(buuid);
+                if bidx >= 0 && g_bossbar_sync_cache[bidx].active {
+                    broadcast_bossbar_remove(jsrv, bsrv, buuid, b_uid);
+                    emitted++;
+                }
             }
         }
         g_pl9_last_boss_len = cur_boss_len;
+        g_pl9_last_boss_rev = cur_boss_rev;
     }
 
     // 6. /worldborder state (Java SetBorderSize for size changes, InitializeBorder for other changes)

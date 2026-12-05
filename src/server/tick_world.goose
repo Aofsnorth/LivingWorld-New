@@ -245,7 +245,7 @@ fn tick_entities_phase(
             }
         }
         if mobs.pending_sounds.len > 0 {
-            let _ = crossplay::publish_mob_sounds(java_srv, rt.bedrock_srv, mobs);
+            let _ = crossplay::publish_mob_sounds(java_srv, rt.bedrock_srv, mobs, players);
         }
         if mobs.pending_projectiles.len > 0 {
             let _ = combat_sim::drain_mob_projectiles(mobs, combat_sim::g_projectiles);

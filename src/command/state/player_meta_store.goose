@@ -61,13 +61,15 @@ struct TeamMember {
 }
 
 struct BossbarRecord {
-    id:      u8[..64]  = "",
-    name:    u8[..128] = "",
-    color:   u8[..16]  = "white",
-    style:   u8[..24]  = "progress",
-    value:   i32       = 0,
-    max_val: i32       = 100,
-    visible: bool      = true,
+    id:           u8[..64]  = "",
+    name:         u8[..128] = "",
+    color:        u8[..16]  = "white",
+    style:        u8[..24]  = "progress",
+    value:        i32       = 0,
+    max_val:      i32       = 100,
+    visible:      bool      = true,
+    has_players:  bool      = false,
+    player_count: i32       = 0,
 }
 
 struct SoundCmdEvent {
@@ -85,18 +87,20 @@ struct SoundCmdEvent {
 }
 
 struct ParticleCmdEvent {
-    name:        u8[..64] = "",
-    particle_id: i32      = -1,
-    x:           f64      = 0.0,
-    y:           f64      = 0.0,
-    z:           f64      = 0.0,
-    dx:          f64      = 0.0,
-    dy:          f64      = 0.0,
-    dz:          f64      = 0.0,
-    speed:       f64      = 0.0,
-    count:       i32      = 1,
-    force:       bool     = false,
-    viewers:     u8[..32] = "",
+    name:           u8[..64] = "",
+    particle_id:    i32      = -1,
+    x:              f64      = 0.0,
+    y:              f64      = 0.0,
+    z:              f64      = 0.0,
+    dx:             f64      = 0.0,
+    dy:             f64      = 0.0,
+    dz:             f64      = 0.0,
+    speed:          f64      = 0.0,
+    count:          i32      = 1,
+    force:          bool     = false,
+    viewers:        u8[..32] = "",
+    range_filtered: bool     = false,
+    viewer_mask:    u64      = 0,
 }
 
 root struct Pl9DomainStore {
@@ -111,6 +115,7 @@ root struct Pl9DomainStore {
     teams:             TeamRecord[>..]       = [],
     team_members:      TeamMember[>..]       = [],
     bossbars:          BossbarRecord[>..]    = [],
+    boss_rev:          i64                   = 0,
     sound_events:      SoundCmdEvent[>..]    = [],
     particle_events:   ParticleCmdEvent[>..] = [],
 }
@@ -129,6 +134,7 @@ fn reset_pl9_stores() {
     g_pl9_store.teams.clear();
     g_pl9_store.team_members.clear();
     g_pl9_store.bossbars.clear();
+    g_pl9_store.boss_rev = 0;
     g_pl9_store.sound_events.clear();
     g_pl9_store.particle_events.clear();
 }
@@ -409,6 +415,7 @@ fn dispatch_player_meta_audio(
             copy_m64(bb.id, args.tokens[2]);
             copy_m128(bb.name, args.tokens[3]);
             g_pl9_store.bossbars.push(bb);
+            g_pl9_store.boss_rev++;
             res.arg_i32 = g_pl9_store.bossbars.len as i32;
             set_out(res, "Created custom bossbar");
             return true;
@@ -419,6 +426,7 @@ fn dispatch_player_meta_audio(
             let last = g_pl9_store.bossbars.len - 1;
             if bi != last { g_pl9_store.bossbars[bi] = g_pl9_store.bossbars[last]; }
             let _ = g_pl9_store.bossbars.pop();
+            g_pl9_store.boss_rev++;
             set_out(res, "Removed custom bossbar");
             return true;
         }
@@ -429,15 +437,28 @@ fn dispatch_player_meta_audio(
             if prop == "value" { res.arg_i32 = g_pl9_store.bossbars[bi].value; }
             else if prop == "max" { res.arg_i32 = g_pl9_store.bossbars[bi].max_val; }
             else if prop == "visible" { res.arg_i32 = if g_pl9_store.bossbars[bi].visible { 1 } else { 0 }; }
+            else if prop == "players" { res.arg_i32 = g_pl9_store.bossbars[bi].player_count; }
             else { return fail_cmd(res, "Unknown bossbar property"); }
             set_out(res, "Queried custom bossbar");
             return true;
         }
-        if sub == "set" && nargs >= 4 {
+        if sub == "set" && nargs >= 3 {
             let bi = pl9_find_bossbar(args.tokens[2]);
             if bi < 0 { return fail_cmd(res, "Unknown bossbar"); }
             let prop = lower_copy32(args.tokens[3]);
-            if prop == "value" {
+            if prop == "players" {
+                if nargs >= 4 {
+                    let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[4]);
+                    if !ok_sel { return fail_cmd(res, "No player was found"); }
+                    g_pl9_store.bossbars[bi].player_count = targets.indices.len as i32;
+                    g_pl9_store.bossbars[bi].has_players = targets.indices.len > 0;
+                } else {
+                    g_pl9_store.bossbars[bi].player_count = 0;
+                    g_pl9_store.bossbars[bi].has_players = false;
+                }
+            } else if nargs < 4 {
+                return fail_cmd(res, "Usage: /bossbar <list|add|remove|get|set> ...");
+            } else if prop == "value" {
                 let v, ok = parse_strict_i64(args.tokens[4]);
                 if !ok || v < 0 { return fail_cmd(res, "Invalid bossbar value"); }
                 g_pl9_store.bossbars[bi].value = v as i32;
@@ -458,6 +479,7 @@ fn dispatch_player_meta_audio(
             } else {
                 return fail_cmd(res, "Unknown bossbar property");
             }
+            g_pl9_store.boss_rev++;
             set_out(res, "Updated custom bossbar");
             return true;
         }
@@ -575,6 +597,35 @@ fn dispatch_player_meta_audio(
         }
         if nargs >= 11 {
             copy_m32(ev.viewers, args.tokens[11]);
+        }
+        // Vanilla ServerLevel.sendParticles distance culling: 32.0 (normal) / 512.0 (force).
+        let max_dist_sq: f64 = if ev.force { 512.0 * 512.0 } else { 32.0 * 32.0 };
+        ev.range_filtered = true;
+        if nargs >= 11 {
+            let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[11]);
+            if ok_sel {
+                for pidx in targets.indices {
+                    if pidx >= 0 && pidx < 64 {
+                        let ddx = pmgr.players[pidx].x - ev.x;
+                        let ddy = pmgr.players[pidx].y - ev.y;
+                        let ddz = pmgr.players[pidx].z - ev.z;
+                        if ddx * ddx + ddy * ddy + ddz * ddz <= max_dist_sq {
+                            ev.viewer_mask = ev.viewer_mask | ((1 as u64) << (pidx as u64));
+                        }
+                    }
+                }
+            }
+        } else {
+            for pidx in pmgr.players.len {
+                if pidx < 64 {
+                    let ddx = pmgr.players[pidx].x - ev.x;
+                    let ddy = pmgr.players[pidx].y - ev.y;
+                    let ddz = pmgr.players[pidx].z - ev.z;
+                    if ddx * ddx + ddy * ddy + ddz * ddz <= max_dist_sq {
+                        ev.viewer_mask = ev.viewer_mask | ((1 as u64) << (pidx as u64));
+                    }
+                }
+            }
         }
         g_pl9_store.particle_events.push(ev);
         res.arg_i32 = ev.count;

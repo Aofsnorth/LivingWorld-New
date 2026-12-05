@@ -533,26 +533,42 @@ fn handle_java_chat_cmd(
                     0.0,
                     ev.count,
                 );
+                let max_dist: f64 = if ev.force { 512.0 } else { 32.0 };
+                let max_dist_sq = max_dist * max_dist;
                 if ev.viewers.len > 0 {
                     if ev.viewers == "@s" {
-                        send_conn(c, ppkt);
+                        if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
+                            let vp .= pmgr.players[c.player_idx];
+                            let dx = vp.x - ev.x;
+                            let dy = vp.y - ev.y;
+                            let dz = vp.z - ev.z;
+                            if dx * dx + dy * dy + dz * dz < max_dist_sq {
+                                send_conn(c, ppkt);
+                            }
+                        }
                     } else if ev.viewers == "@a" {
-                        broadcast_play(s, ppkt);
+                        broadcast_play_nearby(s, pmgr, -1, ev.x, ev.y, ev.z, max_dist_sq, ppkt);
                     } else {
                         let tidx = player::find_by_name(pmgr, ev.viewers);
                         if tidx >= 0 && pmgr.players[tidx].online {
-                            for &tc in s.conns {
-                                if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
-                                    send_conn(tc, ppkt);
-                                    break;
+                            let vp .= pmgr.players[tidx];
+                            let dx = vp.x - ev.x;
+                            let dy = vp.y - ev.y;
+                            let dz = vp.z - ev.z;
+                            if dx * dx + dy * dy + dz * dz < max_dist_sq {
+                                for &tc in s.conns {
+                                    if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
+                                        send_conn(tc, ppkt);
+                                        break;
+                                    }
                                 }
                             }
                         } else {
-                            broadcast_play(s, ppkt);
+                            broadcast_play_nearby(s, pmgr, -1, ev.x, ev.y, ev.z, max_dist_sq, ppkt);
                         }
                     }
                 } else {
-                    broadcast_play(s, ppkt);
+                    broadcast_play_nearby(s, pmgr, -1, ev.x, ev.y, ev.z, max_dist_sq, ppkt);
                 }
             }
         }
