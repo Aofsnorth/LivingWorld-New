@@ -278,8 +278,9 @@ fn is_valid_bedrock_chest_slot(s: Server&, peer_idx: i64, islot: i64, containers
 
 fn open_bedrock_furnace_idx(s: Server&, peer_idx: i64, containers: container::Store&) -> i64 {
     if s.peers[peer_idx].open_window_id != WINDOW_ID_FURNACE { return -1; }
-    return container::find_furnace(
+    return container::find_furnace_dim(
         containers,
+        s.peers[peer_idx].current_dim,
         s.peers[peer_idx].open_bx,
         s.peers[peer_idx].open_by,
         s.peers[peer_idx].open_bz,

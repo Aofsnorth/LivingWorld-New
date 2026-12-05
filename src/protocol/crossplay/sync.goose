@@ -37,32 +37,7 @@ const JAVA_BLOCK_EVENT_BELL_RING: u8  = 1;
 const BEDROCK_BOAT_LINK_RIDER:    u8  = 1;
 const BEDROCK_BOAT_LINK_REMOVE:   u8  = 0;
 
-// Resolve a boat's dimension from `boat::g_boats` (alive slots first, then recently
-// removed slots whose `entity_id` has not yet been overwritten, so EV_REMOVE still filters).
-fn resolve_boat_event_dim(entity_id: i32) -> i32, bool {
-    if entity_id <= 0 { return 0, false; }
-    for b in boat::g_boats {
-        if b.alive && b.entity_id == entity_id {
-            return b.dim, true;
-        }
-    }
-    for b in boat::g_boats {
-        if b.entity_id == entity_id {
-            return b.dim, true;
-        }
-    }
-    return 0, false;
-}
-
-fn send_bedrock_boat_pkt(bsrv: bedrock_proto::Server&, bdim: i32, has_dim: bool, pkt: const u8[:]) {
-    if has_dim {
-        bedrock_proto::broadcast_game_packet_dim(bsrv, bdim, pkt);
-    } else {
-        bedrock_proto::broadcast_game_packet(bsrv, pkt);
-    }
-}
-
-fn relay_boat_event_to_bedrock(bsrv: bedrock_proto::Server&, ev: boat::SyncEvent, bdim: i32, has_dim: bool) {
+fn relay_boat_event_to_bedrock(bsrv: bedrock_proto::Server&, ev: boat::SyncEvent) {
     g_sync_bpkt.clear();
     if ev.kind == boat::EV_SPAWN {
         bedrock_packets::encode_add_actor_boat(
@@ -92,22 +67,22 @@ fn relay_boat_event_to_bedrock(bsrv: bedrock_proto::Server&, ev: boat::SyncEvent
         );
     } else if ev.kind == boat::EV_HURT {
         bedrock_packets::encode_actor_event(g_sync_bpkt, ev.entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
-        send_bedrock_boat_pkt(bsrv, bdim, has_dim, g_sync_bpkt);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, ev.dim, g_sync_bpkt);
         g_sync_bpkt.clear();
         bedrock_packets::encode_play_sound(g_sync_bpkt, "hit.wood", ev.x as f32, ev.y as f32, ev.z as f32, 0.8, 1.0);
     } else if ev.kind == boat::EV_REMOVE {
         if ev.passenger_id > 0 {
             bedrock_packets::encode_set_actor_link(g_sync_bpkt, ev.entity_id, ev.passenger_id, BEDROCK_BOAT_LINK_REMOVE);
-            send_bedrock_boat_pkt(bsrv, bdim, has_dim, g_sync_bpkt);
+            bedrock_proto::broadcast_game_packet_dim(bsrv, ev.dim, g_sync_bpkt);
             g_sync_bpkt.clear();
         }
         bedrock_packets::encode_remove_actor(g_sync_bpkt, ev.entity_id);
-        send_bedrock_boat_pkt(bsrv, bdim, has_dim, g_sync_bpkt);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, ev.dim, g_sync_bpkt);
         g_sync_bpkt.clear();
         bedrock_packets::encode_play_sound(g_sync_bpkt, "dig.wood", ev.x as f32, ev.y as f32, ev.z as f32, 0.8, 1.0);
     }
     if g_sync_bpkt.len > 0 {
-        send_bedrock_boat_pkt(bsrv, bdim, has_dim, g_sync_bpkt);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, ev.dim, g_sync_bpkt);
     }
 }
 
@@ -147,21 +122,16 @@ fn flush_cross_edition_events_dim(
         let j_active = has_active_java(jsrv);
         let b_active = has_active_bedrock(bsrv);
         for ev in boat::g_sync_events {
-            let bdim, has_dim = resolve_boat_event_dim(ev.entity_id);
             if ev.origin == boat::ORIGIN_JAVA {
                 if b_active {
-                    relay_boat_event_to_bedrock(bsrv, ev, bdim, has_dim);
+                    relay_boat_event_to_bedrock(bsrv, ev);
                     relayed++;
                 }
             } else if ev.origin == boat::ORIGIN_BEDROCK {
                 if j_active {
                     encode_boat_event_to_java(ev);
                     if g_sync_jpkt.len > 0 {
-                        if has_dim {
-                            java_proto::broadcast_play_dim(jsrv, pmgr, bdim, g_sync_jpkt);
-                        } else {
-                            java_proto::broadcast_play(jsrv, g_sync_jpkt);
-                        }
+                        java_proto::broadcast_play_dim(jsrv, pmgr, ev.dim, g_sync_jpkt);
                     }
                     relayed++;
                 }
@@ -371,10 +341,9 @@ fn flush_cross_edition_events(
     // Relay Java <-> Bedrock boat lifecycle events (spawn, mount, dismount, move, hurt, remove)
     if boat::g_sync_events.len > 0 {
         for ev in boat::g_sync_events {
-            let bdim, has_dim = resolve_boat_event_dim(ev.entity_id);
             if ev.origin == boat::ORIGIN_JAVA {
                 if b_active {
-                    relay_boat_event_to_bedrock(bsrv, ev, bdim, has_dim);
+                    relay_boat_event_to_bedrock(bsrv, ev);
                     relayed++;
                 }
             } else if ev.origin == boat::ORIGIN_BEDROCK {

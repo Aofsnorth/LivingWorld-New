@@ -104,6 +104,7 @@ fn handle_java_entity_interact(
     if bidx >= 0 && bidx < boat::g_boats.len {
         if p.alive && p.health > 0.0 && p.gamemode != GM_SPECTATOR {
             let bt .= boat::g_boats[bidx];
+            if bt.dim != p.dim { return; }
             let bdx = bt.x - p.x;
             let bdy = bt.y - p.y;
             let bdz = bt.z - p.z;

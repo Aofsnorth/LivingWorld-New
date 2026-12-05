@@ -49,6 +49,17 @@ fn broadcast_block_update(s: Server&, x: i32, y: i32, z: i32, state: u16) {
     }
 }
 
+fn broadcast_block_update_dim(s: Server&, pmgr: player::Manager&, dim: i32, x: i32, y: i32, z: i32, state: u16) {
+    if s.conns.len > 0 {
+        g_transport_pkt.clear();
+        java_packets::encode_block_update(g_transport_pkt, x, y, z, state);
+        broadcast_play_dim(s, pmgr, dim, g_transport_pkt);
+    }
+    if dim == world::DIM_OVERWORLD && s.pending_blocks.len < MAX_PENDING_RELAYS {
+        s.pending_blocks.push(JavaBlockRelay { x: x, y: y, z: z, state: state });
+    }
+}
+
 fn trigger_redstone_and_tnt_dim(s: Server&, w: world::World&, pmgr: player::Manager&, dim: i32, x: i32, y: i32, z: i32) {
     g_rs_changed.clear();
     g_rs_tnt.clear();

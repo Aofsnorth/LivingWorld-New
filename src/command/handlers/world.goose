@@ -559,12 +559,20 @@ fn dispatch_world(
             let sx, _, sz = sender_pos(pmgr, sender);
             let scx = world::floor_div16(sx as i32);
             let scz = world::floor_div16(sz as i32);
+            let loc_idx = find_player_ci(pmgr, sender);
+            let loc_dim = if g_exec_override.active {
+                g_exec_override.dim
+            } else if loc_idx >= 0 {
+                pmgr.players[loc_idx].dim
+            } else {
+                world::DIM_OVERWORLD
+            };
             var found = false;
             var fx: i32 = sx as i32;
             var fz: i32 = sz as i32;
             for i in w.chunks.len {
                 let c .= w.chunks[i];
-                if c.dim != world::DIM_OVERWORLD { continue; }
+                if c.dim != loc_dim { continue; }
                 let dx = c.cx - scx;
                 let dz = c.cz - scz;
                 if dx * dx + dz * dz > 256 { continue; }

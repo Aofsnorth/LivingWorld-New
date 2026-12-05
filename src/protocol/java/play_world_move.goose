@@ -600,7 +600,7 @@ fn finish_java_move(
         if ncx != c.last_cx || ncz != c.last_cz {
             c.last_cx = ncx;
             c.last_cz = ncz;
-            prune_stale_async_chunks(s, c, w, ncx, ncz);
+            prune_stale_async_chunks_dim(s, pmgr, c, w, p.dim, ncx, ncz);
             update_chunk_window(s, c, ncx, ncz);
             pump_chunk_queue_dim(c, w, p.dim, 4);
         }

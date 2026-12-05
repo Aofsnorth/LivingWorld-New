@@ -38,6 +38,7 @@ struct ChunkGenRequest {
     cx:       i32 = 0,
     cz:       i32 = 0,
     priority: i32 = 0,
+    dim:      i32 = 0,
 }
 
 // Flat completion metadata returned alongside each polled chunk.
@@ -145,13 +146,17 @@ fn async_gen_stats(q: AsyncChunkGenQueue&) -> AsyncGenStats {
     };
 }
 
-fn async_gen_find_pending(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32) -> i64 {
+fn async_gen_find_pending_dim(q: AsyncChunkGenQueue&, seed: i64, dim: i32, cx: i32, cz: i32) -> i64 {
     for i in q.pending.len {
-        if q.pending[i].seed == seed && q.pending[i].cx == cx && q.pending[i].cz == cz {
+        if q.pending[i].seed == seed && q.pending[i].dim == dim && q.pending[i].cx == cx && q.pending[i].cz == cz {
             return i;
         }
     }
     return -1;
+}
+
+fn async_gen_find_pending(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32) -> i64 {
+    return async_gen_find_pending_dim(q, seed, 0, cx, cz);
 }
 
 fn async_gen_find_completed(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32) -> i64 {
@@ -225,9 +230,9 @@ fn async_gen_enqueue(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32, priori
     return ASYNC_ENQUEUE_OK;
 }
 
-// Cancels a pending chunk generation request (e.g., player moved out of view distance).
-fn async_gen_cancel(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32) -> bool {
-    let idx = async_gen_find_pending(q, seed, cx, cz);
+// Cancels a pending chunk generation request for `(seed, dim, cx, cz)` (e.g., player moved out of view distance).
+fn async_gen_cancel_dim(q: AsyncChunkGenQueue&, seed: i64, dim: i32, cx: i32, cz: i32) -> bool {
+    let idx = async_gen_find_pending_dim(q, seed, dim, cx, cz);
     if idx < 0 { return false; }
     var i = idx;
     while i + 1 < q.pending.len {
@@ -237,6 +242,11 @@ fn async_gen_cancel(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32) -> bool
     let _ = q.pending.pop();
     q.total_cancelled++;
     return true;
+}
+
+// Cancels a pending Overworld (`dim = 0`) chunk generation request (legacy wrapper).
+fn async_gen_cancel(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32) -> bool {
+    return async_gen_cancel_dim(q, seed, 0, cx, cz);
 }
 
 // Removes and returns the highest-priority pending request in deterministic (priority, seq) order.

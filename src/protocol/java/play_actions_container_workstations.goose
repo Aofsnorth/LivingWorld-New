@@ -286,7 +286,7 @@ fn handle_furnace_container_click(
     drop_store: drops::Store&,
     containers: container::Store&,
 ) {
-    let fidx = container::ensure_furnace(containers, c.open_bx, c.open_by, c.open_bz);
+    let fidx = container::ensure_furnace_dim(containers, c.open_dim, c.open_bx, c.open_by, c.open_bz);
     if mode == CLICK_MODE_PICKUP_ALL {
         apply_double_click_player_inv(c, pmgr.players[c.player_idx]);
         sync_open_window_player_inv(c, win_id, 3, 30, pmgr.players[c.player_idx]);

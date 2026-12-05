@@ -245,7 +245,7 @@ fn handle_play_use_item_on_inner(
             c.open_bz = bz;
             c.open_dim = pdim;
             c.state_id++;
-            let fidx = container::ensure_furnace_kind(containers, bx, by, bz, fkind);
+            let fidx = container::ensure_furnace_kind_dim(containers, pdim, bx, by, bz, fkind);
             let f = containers.furnaces[fidx];
             g_pwi_pkt.clear();
             java_packets::encode_open_screen(g_pwi_pkt, wid, wtype, title);
@@ -399,7 +399,7 @@ fn handle_play_use_item_on_inner(
                 }
                 broadcast_block_update(s, bx, by, bz, fres.new_state);
                 if g_pwi_tname == "minecraft:campfire" || g_pwi_tname == "minecraft:soul_campfire" {
-                    let _ = container::campfire_set_lit(containers, bx, by, bz, redstone::get_prop_bool(fres.new_state, "lit"));
+                    let _ = container::campfire_set_lit_dim(containers, pdim, bx, by, bz, redstone::get_prop_bool(fres.new_state, "lit"));
                 }
             }
             if fres.has_second_block {
@@ -568,8 +568,8 @@ fn handle_play_use_item_on_inner(
             return;
         }
         if (g_pwi_tname == "minecraft:campfire" || g_pwi_tname == "minecraft:soul_campfire") && held_id != item::ITEM_AIR {
-            if container::campfire_add_item(containers, bx, by, bz, held_id) {
-                let _ = container::campfire_set_lit(containers, bx, by, bz, redstone::get_prop_bool(target_blk, "lit"));
+            if container::campfire_add_item_dim(containers, pdim, bx, by, bz, held_id) {
+                let _ = container::campfire_set_lit_dim(containers, pdim, bx, by, bz, redstone::get_prop_bool(target_blk, "lit"));
                 if pmgr.players[c.player_idx].gamemode != GM_CREATIVE && fslot >= 0 && fslot < player::HOTBAR_SIZE && pmgr.players[c.player_idx].inventory[fslot].count > 0 {
                     pmgr.players[c.player_idx].inventory[fslot].count--;
                     if pmgr.players[c.player_idx].inventory[fslot].count == 0 {

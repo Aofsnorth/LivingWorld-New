@@ -400,11 +400,11 @@ fn place_java_block(
         world::set_block_dim(w, pdim, px, py, pz, final_id);
         broadcast_block_update(s, px, py, pz, final_id);
         if g_jp_place_bname == "minecraft:furnace" {
-            let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.Regular);
+            let _ = container::ensure_furnace_kind_dim(containers, pdim, px, py, pz, container::FurnaceKind.Regular);
         } else if g_jp_place_bname == "minecraft:blast_furnace" {
-            let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.BlastFurnace);
+            let _ = container::ensure_furnace_kind_dim(containers, pdim, px, py, pz, container::FurnaceKind.BlastFurnace);
         } else if g_jp_place_bname == "minecraft:smoker" {
-            let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.Smoker);
+            let _ = container::ensure_furnace_kind_dim(containers, pdim, px, py, pz, container::FurnaceKind.Smoker);
         } else if g_jp_place_bname == "minecraft:chest" || g_jp_place_bname == "minecraft:trapped_chest" || g_jp_place_bname == "minecraft:barrel" {
             let _ = container::ensure_chest(containers, px, py, pz);
         }

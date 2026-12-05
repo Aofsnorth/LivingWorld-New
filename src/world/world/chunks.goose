@@ -81,8 +81,12 @@ fn request_chunk_async(w: World&, cx: i32, cz: i32, priority: i32) -> u8 {
     return request_chunk_dim_async(w, DIM_OVERWORLD, cx, cz, priority);
 }
 
+fn cancel_chunk_dim_async(w: World&, dim: i32, cx: i32, cz: i32) -> bool {
+    return terrain::async_gen_cancel_dim(g_async_chunk_gen, w.seed, dim, cx, cz);
+}
+
 fn cancel_chunk_async(w: World&, cx: i32, cz: i32) -> bool {
-    return terrain::async_gen_cancel(g_async_chunk_gen, w.seed, cx, cz);
+    return cancel_chunk_dim_async(w, DIM_OVERWORLD, cx, cz);
 }
 
 fn is_chunk_pending_async(w: World&, cx: i32, cz: i32) -> bool {
@@ -222,7 +226,7 @@ fn ensure_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
 
     if w.persistence_on && persistence::load_chunk_file(dim_dir, cx, cz, w.chunks[idx]) {
         if dim == DIM_OVERWORLD {
-            let _ = terrain::async_gen_cancel(g_async_chunk_gen, w.seed, cx, cz);
+            let _ = terrain::async_gen_cancel_dim(g_async_chunk_gen, w.seed, dim, cx, cz);
         }
         w.chunks[idx].dim = dim;
         let _ = relight_chunk_3x3(w, dim, cx, cz);
@@ -238,7 +242,7 @@ fn ensure_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
     } else {
         var ready_meta = terrain::AsyncGenMeta {};
         if !terrain::async_gen_take_completed(g_async_chunk_gen, w.seed, cx, cz, w.chunks[idx], ready_meta) {
-            let _ = terrain::async_gen_cancel(g_async_chunk_gen, w.seed, cx, cz);
+            let _ = terrain::async_gen_cancel_dim(g_async_chunk_gen, w.seed, dim, cx, cz);
             terrain::generate_overworld(w.chunks[idx], w.seed, cx, cz);
         }
     }

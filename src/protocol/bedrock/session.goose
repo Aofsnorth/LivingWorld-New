@@ -291,7 +291,7 @@ fn prune_stale_peer_chunks(s: Server&, peer_idx: i64, w: world::World&) {
                     }
                 }
                 if !needed_elsewhere {
-                    let _ = world::cancel_chunk_async(w, cx, cz);
+                    let _ = world::cancel_chunk_dim_async(w, dim, cx, cz);
                 }
             }
             g_sess_stat_async_pruned++;
@@ -508,7 +508,7 @@ fn sync_open_furnaces(s: Server&, containers: container::Store&) {
     for i in s.peers.len {
         if !s.peers[i].active || !s.peers[i].spawned { continue; }
         if s.peers[i].open_window_id != WINDOW_ID_FURNACE { continue; }
-        let fidx = container::find_furnace(containers, s.peers[i].open_bx, s.peers[i].open_by, s.peers[i].open_bz);
+        let fidx = container::find_furnace_dim(containers, s.peers[i].current_dim, s.peers[i].open_bx, s.peers[i].open_by, s.peers[i].open_bz);
         if fidx < 0 { continue; }
         let f = containers.furnaces[fidx];
         var f_ids: u16[3] = [f.input.item_id, f.fuel.item_id, f.output.item_id];

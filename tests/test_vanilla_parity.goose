@@ -5,6 +5,7 @@ namespace test_vanilla_parity;
 import std;
 import binary;
 import lw.world.world;
+import lw.world.terrain;
 import lw.world.dimension;
 import lw.world.randomticks;
 import lw.world.weather;
@@ -57,6 +58,7 @@ fn run_all() {
     test_wave85b_parity();
     test_wave86_parity();
     test_wave87_parity();
+    test_wave88_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -1741,4 +1743,92 @@ fn test_wave87_parity() {
     assert(randomticks::is_chunk_near_any_player(world::DIM_NETHER, 8, -3, centers, 8));
     assert(!randomticks::is_chunk_near_any_player(world::DIM_OVERWORLD, 4, -3, centers, 8));
     assert(!randomticks::is_chunk_near_any_player(world::DIM_END, 4, -3, centers, 8));
+}
+
+fn test_wave88_parity() {
+    // 1. LWC5 persistence round-trip & LWC4 backward compatibility for multi-dim furnaces/campfires.
+    var cs = container::Store {};
+    let fx: i32 = 41;
+    let fy: i32 = 66;
+    let fz: i32 = -23;
+    let fi_ow = container::ensure_furnace_kind_dim(cs, world::DIM_OVERWORLD, fx, fy, fz, container::FurnaceKind.Regular);
+    let fi_ne = container::ensure_furnace_kind_dim(cs, world::DIM_NETHER, fx, fy, fz, container::FurnaceKind.BlastFurnace);
+    let fi_en = container::ensure_furnace_kind_dim(cs, world::DIM_END, fx, fy, fz, container::FurnaceKind.Smoker);
+    assert(fi_ow >= 0 && fi_ne >= 0 && fi_en >= 0);
+
+    let ci_ow = container::ensure_campfire_dim(cs, world::DIM_OVERWORLD, fx, fy, fz);
+    let ci_ne = container::ensure_campfire_dim(cs, world::DIM_NETHER, fx, fy, fz);
+    let ci_en = container::ensure_campfire_dim(cs, world::DIM_END, fx, fy, fz);
+    assert(ci_ow >= 0 && ci_ne >= 0 && ci_en >= 0);
+    assert(container::campfire_set_lit_dim(cs, world::DIM_NETHER, fx, fy, fz, false));
+
+    var buf5: u8[>..] = [];
+    container::encode_lwc5(cs, buf5);
+    var dec5 = container::Store {};
+    assert(container::decode_lwc(buf5, dec5));
+    assert(dec5.furnaces.len == 3);
+    assert(dec5.campfires.len == 3);
+    let df_ow = container::find_furnace_dim(dec5, world::DIM_OVERWORLD, fx, fy, fz);
+    let df_ne = container::find_furnace_dim(dec5, world::DIM_NETHER, fx, fy, fz);
+    let df_en = container::find_furnace_dim(dec5, world::DIM_END, fx, fy, fz);
+    assert(df_ow >= 0 && df_ne >= 0 && df_en >= 0);
+    assert(dec5.furnaces[df_ow].dim == world::DIM_OVERWORLD && dec5.furnaces[df_ow].kind == container::FurnaceKind.Regular);
+    assert(dec5.furnaces[df_ne].dim == world::DIM_NETHER && dec5.furnaces[df_ne].kind == container::FurnaceKind.BlastFurnace);
+    assert(dec5.furnaces[df_en].dim == world::DIM_END && dec5.furnaces[df_en].kind == container::FurnaceKind.Smoker);
+
+    let dc_ow = container::find_campfire_dim(dec5, world::DIM_OVERWORLD, fx, fy, fz);
+    let dc_ne = container::find_campfire_dim(dec5, world::DIM_NETHER, fx, fy, fz);
+    let dc_en = container::find_campfire_dim(dec5, world::DIM_END, fx, fy, fz);
+    assert(dc_ow >= 0 && dc_ne >= 0 && dc_en >= 0);
+    assert(dec5.campfires[dc_ow].dim == world::DIM_OVERWORLD && dec5.campfires[dc_ow].lit);
+    assert(dec5.campfires[dc_ne].dim == world::DIM_NETHER && !dec5.campfires[dc_ne].lit);
+    assert(dec5.campfires[dc_en].dim == world::DIM_END && dec5.campfires[dc_en].lit);
+
+    var buf4: u8[>..] = [];
+    container::encode_lwc4(cs, buf4);
+    var dec4 = container::Store {};
+    assert(container::decode_lwc(buf4, dec4));
+    assert(dec4.furnaces.len == 3);
+    assert(dec4.campfires.len == 3);
+    for f in dec4.furnaces {
+        assert(f.dim == world::DIM_OVERWORLD);
+    }
+    for cf in dec4.campfires {
+        assert(cf.dim == world::DIM_OVERWORLD);
+    }
+
+    // 2. boat::SyncEvent.dim stamped on EV_SPAWN, EV_HURT, and EV_REMOVE.
+    boat::reset();
+    let oak_boat = item::id_by_name("minecraft:oak_boat");
+    let zero_yaw: f32 = 0.0;
+    let beid = boat::spawn_dim(world::DIM_NETHER, oak_boat, false, 0, 5.0, 64.0, -9.0, zero_yaw, boat::ORIGIN_JAVA);
+    let bidx = boat::find_by_entity_id(beid);
+    assert(bidx >= 0);
+    let broke_hit, _, _, _, _, _ = boat::damage_boat(bidx, 1.0, false, boat::ORIGIN_JAVA);
+    assert(!broke_hit);
+    let broke_rm, _, _, _, _, _ = boat::damage_boat(bidx, 1.0, true, boat::ORIGIN_JAVA);
+    assert(broke_rm);
+    assert(boat::g_sync_events.len == 3);
+    assert(boat::g_sync_events[0].kind == boat::EV_SPAWN && boat::g_sync_events[0].dim == world::DIM_NETHER);
+    assert(boat::g_sync_events[1].kind == boat::EV_HURT && boat::g_sync_events[1].dim == world::DIM_NETHER);
+    assert(boat::g_sync_events[2].kind == boat::EV_REMOVE && boat::g_sync_events[2].dim == world::DIM_NETHER);
+    boat::reset();
+
+    // 3. terrain::async_gen_cancel_dim cancels only the matching dimension.
+    var q = terrain::AsyncChunkGenQueue {};
+    let test_seed: i64 = 123456789;
+    let test_cx:   i32 = 7;
+    let test_cz:   i32 = -4;
+    q.pending.push(terrain::ChunkGenRequest {
+        seq:      1,
+        seed:     test_seed,
+        cx:       test_cx,
+        cz:       test_cz,
+        priority: 0,
+        dim:      world::DIM_OVERWORLD,
+    });
+    assert(!terrain::async_gen_cancel_dim(q, test_seed, world::DIM_NETHER, test_cx, test_cz));
+    assert(q.pending.len == 1);
+    assert(terrain::async_gen_cancel_dim(q, test_seed, world::DIM_OVERWORLD, test_cx, test_cz));
+    assert(q.pending.len == 0);
 }

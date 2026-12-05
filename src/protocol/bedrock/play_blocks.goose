@@ -228,11 +228,11 @@ fn handle_bedrock_click_block(
                 resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py, pz);
             }
             if g_bblk_bname == "minecraft:furnace" {
-                let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.Regular);
+                let _ = container::ensure_furnace_kind_dim(containers, pdim, px, py, pz, container::FurnaceKind.Regular);
             } else if g_bblk_bname == "minecraft:blast_furnace" {
-                let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.BlastFurnace);
+                let _ = container::ensure_furnace_kind_dim(containers, pdim, px, py, pz, container::FurnaceKind.BlastFurnace);
             } else if g_bblk_bname == "minecraft:smoker" {
-                let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.Smoker);
+                let _ = container::ensure_furnace_kind_dim(containers, pdim, px, py, pz, container::FurnaceKind.Smoker);
             } else if g_bblk_bname == "minecraft:chest" || g_bblk_bname == "minecraft:trapped_chest" || g_bblk_bname == "minecraft:barrel" {
                 let _ = container::ensure_chest(containers, px, py, pz);
                 if g_bblk_bname == "minecraft:chest" || g_bblk_bname == "minecraft:trapped_chest" {

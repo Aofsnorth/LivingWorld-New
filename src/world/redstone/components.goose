@@ -104,7 +104,7 @@ fn comparator_container_signal_dim(cstore: container::Store&, w: world::World&, 
         return comparator_fullness_signal(sum, total_slots, has_any);
     }
 
-    let fid = container::find_furnace(cstore, x, y, z);
+    let fid = container::find_furnace_dim(cstore, dim, x, y, z);
     if fid >= 0 {
         var sum: f64 = 0.0;
         var has_any = false;

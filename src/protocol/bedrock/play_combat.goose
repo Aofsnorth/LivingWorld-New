@@ -249,6 +249,7 @@ fn handle_inventory_transaction(
             let p_int = pmgr.players[pidx];
             if p_int.alive && p_int.health > 0.0 && p_int.gamemode != 3 {
                 let bt = boat::g_boats[bidx];
+                if bt.dim != p_int.dim { return; }
                 let bdx = bt.x - p_int.x;
                 let bdy = bt.y - p_int.y;
                 let bdz = bt.z - p_int.z;

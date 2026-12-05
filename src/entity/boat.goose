@@ -52,6 +52,7 @@ struct SyncEvent {
     y:             f64  = 0.0,
     z:             f64  = 0.0,
     yaw:           f32  = 0.0,
+    dim:           i32  = 0,
 }
 
 var g_next_eid:    i32             = BOAT_EID_START;
@@ -72,6 +73,7 @@ fn push_event(ev: SyncEvent) {
                 cur.y = ev.y;
                 cur.z = ev.z;
                 cur.yaw = ev.yaw;
+                cur.dim = ev.dim;
                 return;
             }
         }
@@ -150,6 +152,7 @@ fn spawn_dim(
         y:             y,
         z:             z,
         yaw:           yaw,
+        dim:           dim,
     });
     return eid;
 }
@@ -180,6 +183,7 @@ fn mount(bidx: i64, player_eid: i32, origin: u8) -> bool {
         y:            g_boats[bidx].y,
         z:            g_boats[bidx].z,
         yaw:          g_boats[bidx].yaw,
+        dim:          g_boats[bidx].dim,
     });
     return true;
 }
@@ -197,6 +201,7 @@ fn dismount(bidx: i64, player_eid: i32, origin: u8) -> bool {
             y:            g_boats[bidx].y,
             z:            g_boats[bidx].z,
             yaw:          g_boats[bidx].yaw,
+            dim:          g_boats[bidx].dim,
         });
         return true;
     }
@@ -212,6 +217,7 @@ fn dismount(bidx: i64, player_eid: i32, origin: u8) -> bool {
         y:            g_boats[bidx].y,
         z:            g_boats[bidx].z,
         yaw:          g_boats[bidx].yaw,
+        dim:          g_boats[bidx].dim,
     });
     return true;
 }
@@ -238,6 +244,7 @@ fn move_to(bidx: i64, x: f64, y: f64, z: f64, yaw: f32, origin: u8) {
         y:         y,
         z:         z,
         yaw:       yaw,
+        dim:       g_boats[bidx].dim,
     });
 }
 
@@ -251,6 +258,7 @@ fn damage_boat(bidx: i64, amount: f32, instant_break: bool, origin: u8) -> bool,
     let by = g_boats[bidx].y;
     let bz = g_boats[bidx].z;
     let eid = g_boats[bidx].entity_id;
+    let bdim = g_boats[bidx].dim;
     let hit_amt: f32 = if amount > 0.0 { amount } else { 1.0 };
     g_boats[bidx].damage += hit_amt * 10.0;
     if !instant_break && g_boats[bidx].damage < BOAT_BREAK_THRESHOLD {
@@ -261,6 +269,7 @@ fn damage_boat(bidx: i64, amount: f32, instant_break: bool, origin: u8) -> bool,
             x:         bx,
             y:         by,
             z:         bz,
+            dim:       bdim,
         });
         return false, -1, item::ITEM_AIR, bx, by, bz;
     }
@@ -278,6 +287,7 @@ fn damage_boat(bidx: i64, amount: f32, instant_break: bool, origin: u8) -> bool,
         x:            bx,
         y:            by,
         z:            bz,
+        dim:          bdim,
     });
     return true, old_rider, drop_item, bx, by, bz;
 }
@@ -327,6 +337,7 @@ fn mount_passenger(bidx: i64, entity_eid: i32, origin: u8) -> bool {
         y:            g_boats[bidx].y,
         z:            g_boats[bidx].z,
         yaw:          g_boats[bidx].yaw,
+        dim:          g_boats[bidx].dim,
     });
     return true;
 }

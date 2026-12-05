@@ -41,7 +41,7 @@ fn sync_open_furnaces(s: Server&, containers: container::Store&) {
         if c.fd < 0 || c.open_window_id <= 0 || !is_furn_win { continue; }
         match c.state {
             Play => {
-                let fidx = container::find_furnace(containers, c.open_bx, c.open_by, c.open_bz);
+                let fidx = container::find_furnace_dim(containers, c.open_dim, c.open_bx, c.open_by, c.open_bz);
                 if fidx >= 0 {
                     let wid = c.open_window_id;
                     g_poll_pkt.clear();

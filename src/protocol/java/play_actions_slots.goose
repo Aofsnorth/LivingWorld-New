@@ -222,7 +222,7 @@ fn handle_quick_craft_drag(
                     }
                 }
             } else if is_furnace {
-                let fidx = container::ensure_furnace(containers, c.open_bx, c.open_by, c.open_bz);
+                let fidx = container::ensure_furnace_dim(containers, c.open_dim, c.open_bx, c.open_by, c.open_bz);
                 if sl == 0 {
                     if apply_drag_add(containers.furnaces[fidx].input, c.cursor, per_slot) {
                         containers.dirty = true;

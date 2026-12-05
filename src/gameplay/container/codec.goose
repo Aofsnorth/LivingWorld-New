@@ -98,6 +98,9 @@ fn encode_lwc2(s: Store&, out: u8[>..]&) {
 }
 
 fn decode_lwc(data: const u8[:], s: Store&) -> bool {
+    if data.len >= 4 && data[0..4] == "LWC5" {
+        return decode_lwc5(data, s);
+    }
     if data.len >= 4 && data[0..4] == "LWC4" {
         return decode_lwc4(data, s);
     }
@@ -164,6 +167,7 @@ fn decode_lwc(data: const u8[:], s: Store&) -> bool {
             burn_ticks: bt,
             burn_max:   bm,
             cook_ticks: ct,
+            dim:        0,
         });
     }
     if off != payload.len { return false; }
@@ -192,7 +196,7 @@ fn save_file(dir: const u8[:], s: Store&) -> bool {
     var path: u8[>..] = [];
     format(path, dir, "/containers.lwc1");
     var buf: u8[>..] = [];
-    encode_lwc4(s, buf);
+    encode_lwc5(s, buf);
     let ok = write_file_atomic(path, buf);
     if ok { s.dirty = false; }
     return ok;

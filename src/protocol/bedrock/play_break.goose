@@ -323,8 +323,8 @@ fn break_block_bedrock_with_sync(
             }
             let _ = container::remove_chest(containers, bx, by, bz);
         }
-    } else if cur_blk == blocks::FURNACE || cur_blk == blocks::FURNACE_LIT || container::find_furnace(containers, bx, by, bz) >= 0 {
-        let fidx = container::find_furnace(containers, bx, by, bz);
+    } else if cur_blk == blocks::FURNACE || cur_blk == blocks::FURNACE_LIT || container::find_furnace_dim(containers, pdim, bx, by, bz) >= 0 {
+        let fidx = container::find_furnace_dim(containers, pdim, bx, by, bz);
         if fidx >= 0 {
             if !item::is_empty(containers.furnaces[fidx].input) {
                 let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].input);
@@ -350,17 +350,17 @@ fn break_block_bedrock_with_sync(
                 bedrock_packets::encode_play_sound(g_bbrk_pkt, sname, xp_p.x as f32, xp_p.y as f32, xp_p.z as f32, svol, 1.0);
                 sync_player_xp_packet(s, xp_p.entity_id, g_bbrk_pkt);
             }
-            let _ = container::remove_furnace(containers, bx, by, bz);
+            let _ = container::remove_furnace_dim(containers, pdim, bx, by, bz);
         }
-    } else if container::find_campfire(containers, bx, by, bz) >= 0 {
+    } else if container::find_campfire_dim(containers, pdim, bx, by, bz) >= 0 {
         g_bbrk_campfire_drops.clear();
-        let _ = container::campfire_pop_all(containers, bx, by, bz, g_bbrk_campfire_drops);
+        let _ = container::campfire_pop_all_dim(containers, pdim, bx, by, bz, g_bbrk_campfire_drops);
         for &cd in g_bbrk_campfire_drops {
             if !item::is_empty(cd.item) {
                 let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, cd.item);
             }
         }
-        let _ = container::remove_campfire(containers, bx, by, bz);
+        let _ = container::remove_campfire_dim(containers, pdim, bx, by, bz);
     } else if container::find_hopper(containers, bx, by, bz) >= 0 {
         let hidx = container::find_hopper(containers, bx, by, bz);
         if hidx >= 0 && hidx < containers.hoppers.len {

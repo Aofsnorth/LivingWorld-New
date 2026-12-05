@@ -230,7 +230,7 @@ fn try_open_bedrock_container_or_bed(
         } else {
             CONTAINER_TYPE_FURNACE
         };
-        let fidx = container::ensure_furnace_kind(containers, bx, by, bz, fkind);
+        let fidx = container::ensure_furnace_kind_dim(containers, pmgr.players[pidx].dim, bx, by, bz, fkind);
         s.peers[peer_idx].open_window_id = WINDOW_ID_FURNACE;
         s.peers[peer_idx].open_container_type = ctype;
         s.peers[peer_idx].open_is_ender_chest = false;
@@ -371,7 +371,7 @@ fn try_interact_bedrock_block(
         if fres.block_changed {
             emit_block_change(s, bx, by, bz, fres.new_state);
             if g_bint_name == "minecraft:campfire" || g_bint_name == "minecraft:soul_campfire" {
-                let _ = container::campfire_set_lit(containers, bx, by, bz, redstone::get_prop_bool(fres.new_state, "lit"));
+                let _ = container::campfire_set_lit_dim(containers, pdim, bx, by, bz, redstone::get_prop_bool(fres.new_state, "lit"));
             }
         }
         if fres.has_second_block {
@@ -509,8 +509,8 @@ fn try_interact_bedrock_block(
     }
 
     if (g_bint_name == "minecraft:campfire" || g_bint_name == "minecraft:soul_campfire") && held_id != item::ITEM_AIR {
-        if container::campfire_add_item(containers, bx, by, bz, held_id) {
-            let _ = container::campfire_set_lit(containers, bx, by, bz, redstone::get_prop_bool(target_blk, "lit"));
+        if container::campfire_add_item_dim(containers, pdim, bx, by, bz, held_id) {
+            let _ = container::campfire_set_lit_dim(containers, pdim, bx, by, bz, redstone::get_prop_bool(target_blk, "lit"));
             if pmgr.players[pidx].gamemode != 1 && hslot >= 0 && hslot < 9 && pmgr.players[pidx].inventory[hslot].count > 0 {
                 pmgr.players[pidx].inventory[hslot].count--;
                 if pmgr.players[pidx].inventory[hslot].count == 0 {
