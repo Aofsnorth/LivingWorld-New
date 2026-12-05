@@ -37,6 +37,7 @@ import protocol.resourcepack_http;
 import protocol.java.types;
 import protocol.java.transport;
 import protocol.java.chunks;
+import protocol.java.respawn;
 
 // Hoisted non-aliasing module-level scratch buffers for transient Java handshake/login/config/join packets.
 var g_jhs_skin_tval:   u8[>..] = [];
@@ -53,6 +54,103 @@ var g_jhs_json_buf:    u8[>..] = [];
 var g_jhs_body_buf:    u8[>..] = [];
 var g_jhs_pkt_buf:     u8[>..] = [];
 var g_jhs_text_buf:    u8[>..] = [];
+
+struct PendingMandatoryPack {
+    fd:   i64    = -1,
+    uuid: u8[16] = [0; 16],
+}
+
+// Per-connection mandatory Java resource pack UUIDs awaiting RP_STATUS_SUCCESSFULLY_LOADED before CB_CFG_FINISH.
+var g_jhs_pending_mandatory_packs: PendingMandatoryPack[>..] = [];
+
+fn jhs_uuid_eq(a: const u8[16], b: const u8[16]) -> bool {
+    for i in 16 {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+fn jhs_clear_pending_mandatory_packs(fd: i64) {
+    if fd < 0 { return; }
+    var i: i64 = 0;
+    while i < g_jhs_pending_mandatory_packs.len {
+        if g_jhs_pending_mandatory_packs[i].fd == fd {
+            let last = g_jhs_pending_mandatory_packs.len - 1;
+            if i != last {
+                g_jhs_pending_mandatory_packs[i] = g_jhs_pending_mandatory_packs[last];
+            }
+            let _ = g_jhs_pending_mandatory_packs.pop();
+        } else {
+            i++;
+        }
+    }
+}
+
+fn jhs_prune_stale_mandatory_packs(s: Server&) {
+    var i: i64 = 0;
+    while i < g_jhs_pending_mandatory_packs.len {
+        let pfd = g_jhs_pending_mandatory_packs[i].fd;
+        var active = false;
+        for ci in s.conns.len {
+            if s.conns[ci].fd == pfd && s.conns[ci].state == ConnState.Configuration {
+                active = true;
+                break;
+            }
+        }
+        if !active {
+            let last = g_jhs_pending_mandatory_packs.len - 1;
+            if i != last {
+                g_jhs_pending_mandatory_packs[i] = g_jhs_pending_mandatory_packs[last];
+            }
+            let _ = g_jhs_pending_mandatory_packs.pop();
+        } else {
+            i++;
+        }
+    }
+}
+
+fn jhs_add_pending_mandatory_pack(fd: i64, uuid: const u8[16]) {
+    if fd < 0 { return; }
+    for i in g_jhs_pending_mandatory_packs.len {
+        if g_jhs_pending_mandatory_packs[i].fd == fd && jhs_uuid_eq(g_jhs_pending_mandatory_packs[i].uuid, uuid) {
+            return;
+        }
+    }
+    g_jhs_pending_mandatory_packs.push(PendingMandatoryPack { fd: fd, uuid: uuid });
+}
+
+fn jhs_has_pending_mandatory_packs(fd: i64) -> bool {
+    if fd < 0 { return false; }
+    for i in g_jhs_pending_mandatory_packs.len {
+        if g_jhs_pending_mandatory_packs[i].fd == fd { return true; }
+    }
+    return false;
+}
+
+fn jhs_is_pending_mandatory_pack(fd: i64, uuid: const u8[16]) -> bool {
+    if fd < 0 { return false; }
+    for i in g_jhs_pending_mandatory_packs.len {
+        if g_jhs_pending_mandatory_packs[i].fd == fd && jhs_uuid_eq(g_jhs_pending_mandatory_packs[i].uuid, uuid) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn jhs_resolve_pending_mandatory_pack(fd: i64, uuid: const u8[16]) -> bool {
+    if fd < 0 { return false; }
+    for i in g_jhs_pending_mandatory_packs.len {
+        if g_jhs_pending_mandatory_packs[i].fd == fd && jhs_uuid_eq(g_jhs_pending_mandatory_packs[i].uuid, uuid) {
+            let last = g_jhs_pending_mandatory_packs.len - 1;
+            if i != last {
+                g_jhs_pending_mandatory_packs[i] = g_jhs_pending_mandatory_packs[last];
+            }
+            let _ = g_jhs_pending_mandatory_packs.pop();
+            return true;
+        }
+    }
+    return false;
+}
 
 fn try_apply_cached_java_skin(s: Server&, pmgr: player::Manager&, pidx: i64, uname: const u8[:]) -> bool {
     g_jhs_skin_tval.clear();
@@ -102,7 +200,8 @@ fn send_initial_play(
     c.last_cz = scz;
 
     g_jhs_play_wire.clear();
-    java_packets::encode_login_play(g_jhs_play_wire, p.entity_id, s.max_p, s.view_dist, s.sim_dist, p.gamemode as u8, w.seed, s.online_mode);
+    let hashed_seed = respawn_seed_hash(w.seed);
+    java_packets::encode_login_play(g_jhs_play_wire, p.entity_id, s.max_p, s.view_dist, s.sim_dist, p.gamemode as u8, hashed_seed, s.online_mode);
     java_packets::encode_change_difficulty(g_jhs_play_wire, s.difficulty, false);
     java_packets::encode_player_abilities(g_jhs_play_wire, p.gamemode);
     java_packets::encode_set_chunk_cache_radius(g_jhs_play_wire, s.view_dist);
@@ -142,7 +241,7 @@ fn send_initial_play(
     pmgr.players[c.player_idx].adv_mask_lo = merged_adv_lo;
     pmgr.players[c.player_idx].adv_mask_hi = merged_adv_hi;
     java_packets::encode_update_advancements_initial(g_jhs_play_wire, merged_adv_lo, merged_adv_hi, clock_ns() / 1000000);
-    java_packets::encode_player_info_add(g_jhs_play_wire, pmgr.players[c.player_idx]);
+    java_packets::encode_player_info_add_pooled(g_jhs_play_wire, pmgr, c.player_idx);
     java_packets::encode_player_metadata(g_jhs_play_wire, pmgr.players[c.player_idx]);
     send_conn(c, g_jhs_play_wire);
 
@@ -152,7 +251,7 @@ fn send_initial_play(
 
     // Introduce existing online players to the newcomer, and broadcast newcomer to others
     g_jhs_play_wire.clear();
-    java_packets::encode_player_info_add(g_jhs_play_wire, pmgr.players[c.player_idx]);
+    java_packets::encode_player_info_add_pooled(g_jhs_play_wire, pmgr, c.player_idx);
     java_packets::encode_spawn_player_entity(g_jhs_play_wire, pmgr.players[c.player_idx]);
     java_packets::encode_player_metadata(g_jhs_play_wire, pmgr.players[c.player_idx]);
     broadcast_play_except(s, c.fd, g_jhs_play_wire);
@@ -160,7 +259,7 @@ fn send_initial_play(
     g_jhs_play_wire.clear();
     for i in pmgr.players.len {
         if i != c.player_idx && pmgr.players[i].online {
-            java_packets::encode_player_info_add(g_jhs_play_wire, pmgr.players[i]);
+            java_packets::encode_player_info_add_pooled(g_jhs_play_wire, pmgr, i);
             java_packets::encode_spawn_player_entity(g_jhs_play_wire, pmgr.players[i]);
             java_packets::encode_player_metadata(g_jhs_play_wire, pmgr.players[i]);
         }
@@ -205,6 +304,7 @@ fn send_configuration_registries(c: JavaConn&) {
     let _ = auth::poll_skin_async_jobs();
     if c.cfg_registries_sent { return; }
     c.cfg_registries_sent = true;
+    jhs_clear_pending_mandatory_packs(c.fd);
     g_jhs_cfg_wire.clear();
     java_registries::encode_all_registries(g_jhs_cfg_wire);
     java_registries::encode_update_tags(g_jhs_cfg_wire);
@@ -219,14 +319,21 @@ fn send_configuration_registries(c: JavaConn&) {
                 pk.mandatory,
                 pk.prompt,
             );
+            if pk.mandatory && c.fd >= 0 {
+                jhs_add_pending_mandatory_pack(c.fd, pk.uuid_bytes);
+            }
         }
     }
-    java_packets::encode_finish_configuration(g_jhs_cfg_wire);
+    // Defer CB_CFG_FINISH until every pushed mandatory pack reports RP_STATUS_SUCCESSFULLY_LOADED.
+    if !jhs_has_pending_mandatory_packs(c.fd) {
+        java_packets::encode_finish_configuration(g_jhs_cfg_wire);
+    }
     send_conn(c, g_jhs_cfg_wire);
 }
 
 fn close_pre_play_conn(c: JavaConn&) {
     if c.fd >= 0 {
+        jhs_clear_pending_mandatory_packs(c.fd);
         net::close(c.fd);
     }
     c.fd = -1;
@@ -333,6 +440,7 @@ fn handle_pre_play(
                 let cur_fd = c.fd;
                 for &other in s.conns {
                     if other.fd >= 0 && other.fd != cur_fd && config::eq_ignore_case(other.username, uname) {
+                        jhs_clear_pending_mandatory_packs(other.fd);
                         net::close(other.fd);
                         other.fd = -1;
                         other.state = ConnState.Closed;
@@ -409,6 +517,8 @@ fn handle_pre_play(
                 c.cfg_known_packs_ack = false;
                 c.cfg_registries_sent = false;
                 c.cfg_wait_polls = 0;
+                jhs_clear_pending_mandatory_packs(c.fd);
+                jhs_prune_stale_mandatory_packs(s);
                 g_jhs_cfg_wire.clear();
                 java_packets::encode_config_brand(g_jhs_cfg_wire, "LivingWorld");
                 java_packets::encode_config_feature_flags(g_jhs_cfg_wire);
@@ -423,6 +533,13 @@ fn handle_pre_play(
                 if !c.cfg_registries_sent {
                     g_jhs_disc_pkt.clear();
                     java_packets::encode_config_disconnect(g_jhs_disc_pkt, "Unexpected finish_configuration before registries");
+                    send_conn(c, g_jhs_disc_pkt);
+                    close_pre_play_conn(c);
+                    return;
+                }
+                if jhs_has_pending_mandatory_packs(c.fd) {
+                    g_jhs_disc_pkt.clear();
+                    java_packets::encode_config_disconnect(g_jhs_disc_pkt, "Mandatory server resource pack must finish loading before finish_configuration");
                     send_conn(c, g_jhs_disc_pkt);
                     close_pre_play_conn(c);
                     return;
@@ -462,12 +579,27 @@ fn handle_pre_play(
                 let rp_uuid, rp_status, ok_rp = java_packets::decode_config_resource_pack_response(payload);
                 if ok_rp {
                     let pidx_rp = resourcepack::find_by_uuid_bytes(resourcepack::g_packs, rp_uuid);
-                    let failed = rp_status == java_packets::RP_STATUS_DECLINED || rp_status == java_packets::RP_STATUS_FAILED_DOWNLOAD || rp_status == java_packets::RP_STATUS_INVALID_URL || rp_status == java_packets::RP_STATUS_FAILED_RELOAD;
-                    if failed && pidx_rp >= 0 && resourcepack::g_packs.packs[pidx_rp].mandatory {
+                    let is_mandatory = jhs_is_pending_mandatory_pack(c.fd, rp_uuid)
+                        || (pidx_rp >= 0 && resourcepack::g_packs.packs[pidx_rp].mandatory);
+                    let failed = rp_status == java_packets::RP_STATUS_DECLINED
+                        || rp_status == java_packets::RP_STATUS_FAILED_DOWNLOAD
+                        || rp_status == java_packets::RP_STATUS_INVALID_URL
+                        || rp_status == java_packets::RP_STATUS_FAILED_RELOAD
+                        || rp_status == java_packets::RP_STATUS_DISCARDED;
+                    if failed && is_mandatory {
                         g_jhs_disc_pkt.clear();
                         java_packets::encode_config_disconnect(g_jhs_disc_pkt, "Mandatory server resource pack was declined or failed to load");
                         send_conn(c, g_jhs_disc_pkt);
                         close_pre_play_conn(c);
+                    } else if rp_status == java_packets::RP_STATUS_SUCCESSFULLY_LOADED {
+                        if jhs_resolve_pending_mandatory_pack(c.fd, rp_uuid)
+                            && c.cfg_registries_sent
+                            && !jhs_has_pending_mandatory_packs(c.fd)
+                        {
+                            g_jhs_cfg_wire.clear();
+                            java_packets::encode_finish_configuration(g_jhs_cfg_wire);
+                            send_conn(c, g_jhs_cfg_wire);
+                        }
                     }
                 }
             } else if pid == java_packets::SB_CFG_PONG {

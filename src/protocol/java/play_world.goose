@@ -21,6 +21,17 @@ import protocol.java.play_world_interact;
 import protocol.java.play_world_place;
 import protocol.java.play_actions_quickmove;
 
+// Java 26.3 (Protocol 777) ServerboundPlayerCommandPacket.Action ordinals not in play_actions_quickmove.
+const PLAYER_CMD_STOP_SLEEPING:     i32 = 0;
+const PLAYER_CMD_STOP_RIDING_JUMP:  i32 = 4;
+const PLAYER_CMD_OPEN_INVENTORY:    i32 = 5;
+const PLAYER_CMD_START_FALL_FLYING: i32 = 6;
+const JAVA_ANIM_WAKE_UP:            u8  = 2;
+
+// Vanilla ServerGamePacketListenerImpl.containsInvalidValues coordinate bounds.
+const MAX_ACCEPT_TP_XZ: f64 = 30000000.0;
+const MAX_ACCEPT_TP_Y:  f64 = 20000000.0;
+
 fn handle_play_world(
     s:          Server&,
     c:          JavaConn&,
@@ -100,18 +111,28 @@ fn handle_play_world(
         }
     } else if pid == java_packets::SB_PLAY_ACCEPT_TELEPORT {
         // SB 0x00: minecraft:accept_teleportation (Java 26.3 Protocol 777:
-        // VarInt id, f64 x, f64 y, f64 z, f32 yRot, f32 xRot)
-        let _, n1, ok1 = codec::read_i32(payload, 0);
-        if ok1 && n1 + 32 <= payload.len {
-            let _, ok_x = binary::read_f64be(payload, n1);
-            let _, ok_y = binary::read_f64be(payload, n1 + 8);
-            let _, ok_z = binary::read_f64be(payload, n1 + 16);
-            let _, ok_yr = binary::read_f32be(payload, n1 + 24);
-            let _, ok_xr = binary::read_f32be(payload, n1 + 28);
-            if ok_x && ok_y && ok_z && ok_yr && ok_xr {
+        // VarInt id, f64 x, f64 y, f64 z, f32 yRot, f32 xRot).
+        // JavaConn/Player do not track a per-teleport pending_teleport_id yet; enforce
+        // positive server-issued ids (> 0) and Vanilla containsInvalidValues bounds/finiteness,
+        // and only clear/stamp last_move_ns when a teleport is actually pending.
+        let tp_id, n1, ok1 = codec::read_i32(payload, 0);
+        if ok1 && tp_id > 0 && n1 + 32 <= payload.len {
+            let tx, ok_x = binary::read_f64be(payload, n1);
+            let ty, ok_y = binary::read_f64be(payload, n1 + 8);
+            let tz, ok_z = binary::read_f64be(payload, n1 + 16);
+            let tyr, ok_yr = binary::read_f32be(payload, n1 + 24);
+            let txr, ok_xr = binary::read_f32be(payload, n1 + 28);
+            let coords_valid = ok_x && ok_y && ok_z && ok_yr && ok_xr
+                && tx >= -MAX_ACCEPT_TP_XZ && tx <= MAX_ACCEPT_TP_XZ
+                && ty >= -MAX_ACCEPT_TP_Y && ty <= MAX_ACCEPT_TP_Y
+                && tz >= -MAX_ACCEPT_TP_XZ && tz <= MAX_ACCEPT_TP_XZ
+                && (tyr - tyr) == 0.0 && (txr - txr) == 0.0;
+            if coords_valid {
                 let p .= pmgr.players[pidx];
-                p.tp_pending = false;
-                p.last_move_ns = clock_ns();
+                if p.tp_pending {
+                    p.tp_pending = false;
+                    p.last_move_ns = clock_ns();
+                }
             }
         }
     } else if pid == java_packets::SB_PLAY_MOVE_STATUS {
@@ -142,18 +163,47 @@ fn handle_play_world(
             }
         }
     } else if pid == java_packets::SB_PLAY_PLAYER_COMMAND {
-        // Exact Java 26.3 ServerboundPlayerCommandPacket.Action ordinals:
-        // 0=STOP_SLEEPING, 1=START_SPRINTING, 2=STOP_SPRINTING, 3=START_RIDING_JUMP, 4=STOP_RIDING_JUMP, 5=OPEN_INVENTORY, 6=START_FALL_FLYING
+        // Exact Java 26.3 (Protocol 777) ServerboundPlayerCommandPacket.Action ordinals
+        // (sneaking moved to SB_PLAY_PLAYER_INPUT in 1.21.6+):
+        // 0=STOP_SLEEPING, 1=START_SPRINTING, 2=STOP_SPRINTING,
+        // 3=START_RIDING_JUMP, 4=STOP_RIDING_JUMP, 5=OPEN_INVENTORY, 6=START_FALL_FLYING
         let _, action, _, ok = java_packets::decode_player_command(payload);
         if ok {
+            if action == PLAYER_CMD_START_RIDING_JUMP
+                || action == PLAYER_CMD_STOP_RIDING_JUMP
+                || action == PLAYER_CMD_OPEN_INVENTORY
+            {
+                // Fall through to handle_play_actions for downstream vehicle jump / inventory handling.
+                return false;
+            }
             let p .= pmgr.players[pidx];
             var changed = false;
-            if action == PLAYER_CMD_START_SPRINTING && !p.sprinting {
-                p.sprinting = true;
-                changed = true;
-            } else if action == PLAYER_CMD_STOP_SPRINTING && p.sprinting {
-                p.sprinting = false;
-                changed = true;
+            if action == PLAYER_CMD_STOP_SLEEPING {
+                if p.sleeping {
+                    player::wake_up(p);
+                    g_pw_pkt.clear();
+                    java_packets::encode_animate_effect(g_pw_pkt, p.entity_id, JAVA_ANIM_WAKE_UP);
+                    broadcast_play(s, g_pw_pkt);
+                    changed = true;
+                }
+            } else if action == PLAYER_CMD_START_SPRINTING {
+                if !p.sprinting {
+                    p.sprinting = true;
+                    changed = true;
+                }
+            } else if action == PLAYER_CMD_STOP_SPRINTING {
+                if p.sprinting {
+                    p.sprinting = false;
+                    changed = true;
+                }
+            } else if action == PLAYER_CMD_START_FALL_FLYING {
+                if !p.elytra_flying && player::can_start_elytra_glide(p, w) {
+                    p.elytra_flying = true;
+                    changed = true;
+                }
+            } else {
+                // Unhandled ordinal: let handle_play_actions inspect instead of swallowing silently.
+                return false;
             }
             if changed {
                 p.meta_dirty = true;

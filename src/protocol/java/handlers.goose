@@ -18,9 +18,10 @@ import protocol.java.types;
 import protocol.java.handshake;
 import protocol.java.play_world;
 import protocol.java.play_actions;
+import protocol.java.play_actions_quickmove;
 
-// Hot-path no-op Play packet IDs (26.3: 0x0D minecraft:client_tick_end).
-const SB_PLAY_CLIENT_TICK_END_ID: i32 = 13;
+// Hoisted non-aliasing scratch buffer for SB_PLAY_SEEN_ADVANCEMENTS tab decoding.
+var g_jh_adv_tab_buf: u8[>..] = [];
 
 fn handle_packet(
     s:          Server&,
@@ -36,18 +37,21 @@ fn handle_packet(
 ) {
     match c.state {
         Play => {
-            if pid == SB_PLAY_CLIENT_TICK_END_ID { return; }
+            if pid == SB_PLAY_CLIENT_TICK_END { return; }
             if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
             if handle_play_world(s, c, pid, payload, w, pmgr, drop_store, mobs, containers) {
                 return;
             }
-            if pid == java_packets::SB_PLAY_SEEN_ADVANCEMENTS {
-                var adv_tab: u8[>..] = [];
-                let _, _ = java_packets::decode_seen_advancements(payload, adv_tab);
+            if pid == SB_PLAY_PLAYER_LOADED {
+                // Protocol 777 (0x2C minecraft:player_loaded): empty payload signals client terrain load complete.
+                if payload.len == 0 && c.loaded_chunks.len > 0 {
+                    c.initial_chunk_sent = true;
+                }
                 return;
             }
-            if pid == java_packets::SB_PLAY_PICK_ITEM_FROM_BLOCK {
-                handle_java_pick_block(s, c, payload, w, pmgr);
+            if pid == java_packets::SB_PLAY_SEEN_ADVANCEMENTS {
+                g_jh_adv_tab_buf.clear();
+                let _, _ = java_packets::decode_seen_advancements(payload, g_jh_adv_tab_buf);
                 return;
             }
             handle_play_actions(s, c, pid, payload, w, pmgr, perms, drop_store, mobs, containers);
