@@ -286,12 +286,12 @@ fn tick_all(store: Store&, w: world::World&, pmgr: player::Manager&) {
             || abs(m.z - old_z) > 0.0001
             || abs(m.yaw - old_yaw) > 0.1;
 
-        // Sync mounted rider position or dismount if rider left/died
+        // Sync mounted rider position or dismount if rider left, died, or changed dimension
         if m.rider_entity_id > 0 {
             var found_rider = false;
             for &p in pmgr.players {
                 if p.entity_id == m.rider_entity_id {
-                    if !p.online || !p.alive || p.riding_entity_id != m.id || !m.alive {
+                    if !p.online || !p.alive || p.dim != m.dim || p.riding_entity_id != m.id || !m.alive {
                         if p.riding_entity_id == m.id {
                             p.riding_entity_id = -1;
                         }

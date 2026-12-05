@@ -93,6 +93,16 @@ fn find_by_entity_id(eid: i32) -> i64 {
     return -1;
 }
 
+fn find_by_entity_id_dim(dim: i32, eid: i32) -> i64 {
+    if eid <= 0 { return -1; }
+    for i in g_boats.len {
+        if g_boats[i].alive && g_boats[i].dim == dim && g_boats[i].entity_id == eid {
+            return i;
+        }
+    }
+    return -1;
+}
+
 fn find_by_passenger(player_eid: i32) -> i64 {
     if player_eid <= 0 { return -1; }
     for i in g_boats.len {
@@ -188,6 +198,13 @@ fn mount(bidx: i64, player_eid: i32, origin: u8) -> bool {
     return true;
 }
 
+fn mount_dim(bidx: i64, dim: i32, player_eid: i32, origin: u8) -> bool {
+    if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive || g_boats[bidx].dim != dim {
+        return false;
+    }
+    return mount(bidx, player_eid, origin);
+}
+
 fn dismount(bidx: i64, player_eid: i32, origin: u8) -> bool {
     if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive { return false; }
     if player_eid > 0 && g_boats[bidx].second_passenger_id == player_eid {
@@ -248,6 +265,13 @@ fn move_to(bidx: i64, x: f64, y: f64, z: f64, yaw: f32, origin: u8) {
     });
 }
 
+fn move_to_dim(bidx: i64, dim: i32, x: f64, y: f64, z: f64, yaw: f32, origin: u8) {
+    if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive || g_boats[bidx].dim != dim {
+        return;
+    }
+    move_to(bidx, x, y, z, yaw, origin);
+}
+
 // Apply melee damage to a boat. Vanilla threshold: 40.0 damage (amount * 10.0 per hit, or instant in Creative).
 // Returns (broken, old_passenger_id, drop_item_id, x, y, z).
 fn damage_boat(bidx: i64, amount: f32, instant_break: bool, origin: u8) -> bool, i32, u16, f64, f64, f64 {
@@ -290,6 +314,13 @@ fn damage_boat(bidx: i64, amount: f32, instant_break: bool, origin: u8) -> bool,
         dim:          bdim,
     });
     return true, old_rider, drop_item, bx, by, bz;
+}
+
+fn damage_boat_dim(bidx: i64, dim: i32, amount: f32, instant_break: bool, origin: u8) -> bool, i32, u16, f64, f64, f64 {
+    if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive || g_boats[bidx].dim != dim {
+        return false, -1, item::ITEM_AIR, 0.0, 0.0, 0.0;
+    }
+    return damage_boat(bidx, amount, instant_break, origin);
 }
 
 // --- MB13: 2-Passenger Boats, Surface Friction (Ice/Blue Ice/Water/Land) & Bubble Column Sink ---
@@ -340,6 +371,13 @@ fn mount_passenger(bidx: i64, entity_eid: i32, origin: u8) -> bool {
         dim:          g_boats[bidx].dim,
     });
     return true;
+}
+
+fn mount_passenger_dim(bidx: i64, dim: i32, entity_eid: i32, origin: u8) -> bool {
+    if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive || g_boats[bidx].dim != dim {
+        return false;
+    }
+    return mount_passenger(bidx, entity_eid, origin);
 }
 
 // Vanilla bubble column sink: after 60 ticks in a bubble column, boat ejects all passengers and sinks.

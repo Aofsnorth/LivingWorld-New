@@ -254,7 +254,13 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
         if p.kb_grace_ticks > 0 { p.kb_grace_ticks--; }
         if p.shield_disable_ticks > 0 { p.shield_disable_ticks--; }
         if p.gamemode != 3 && p.attack_ticks < 1000 { p.attack_ticks++; }
-        if p.sleeping { p.sleep_ticks++; }
+        if p.sleeping {
+            if p.dim != world::DIM_OVERWORLD {
+                wake_up(p);
+            } else {
+                p.sleep_ticks++;
+            }
+        }
 
         let can_hunger = p.gamemode == 0 || p.gamemode == 2;
         var any_expired = false;

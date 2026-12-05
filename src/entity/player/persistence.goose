@@ -164,6 +164,10 @@ fn write_player_json(p: player::Player&, out: u8[>..]&) {
         json::format_key(out, "respawn_x"); json::format_number(out, p.respawn_x); out.push(',');
         json::format_key(out, "respawn_y"); json::format_number(out, p.respawn_y); out.push(',');
         json::format_key(out, "respawn_z"); json::format_number(out, p.respawn_z);
+        if p.respawn_dim != 0 {
+            out.push(',');
+            json::format_key(out, "respawn_dim"); json::format_int(out, p.respawn_dim);
+        }
     }
     if p.times_slept_in_straw_bed > 0 {
         out.push(',');
@@ -457,6 +461,11 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
             p.respawn_x = rx;
             p.respawn_y = ry;
             p.respawn_z = rz;
+            p.respawn_dim = 0;
+            let rdim_val, rdim_ok = json::as_i64(json::member(root, "respawn_dim"));
+            if rdim_ok && (rdim_val == -1 || rdim_val == 0 || rdim_val == 1) {
+                p.respawn_dim = rdim_val as i32;
+            }
         }
     }
     let straw_sleeps = read_i64_field(root, "times_slept_in_straw_bed", p.times_slept_in_straw_bed);

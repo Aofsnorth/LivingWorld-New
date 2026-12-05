@@ -82,7 +82,7 @@ fn apply_console_command_result(
             SummonMob => {
                 if res.target_name == "falling_block" {
                     let bstate = if res.block_id != blocks::AIR { res.block_id } else { blocks::SAND };
-                    let _ = falling::spawn(g_falling, floor(res.fx) as i32, floor(res.fy) as i32, floor(res.fz) as i32, bstate);
+                    let _ = falling::spawn_dim(g_falling, res.dim, floor(res.fx) as i32, floor(res.fy) as i32, floor(res.fz) as i32, bstate);
                     crossplay::sync_new_falling_blocks_dim(java_srv, rt.bedrock_srv, players, g_falling);
                 } else if res.target_name == "wither" || res.target_name == "minecraft:wither" {
                     start_wither_summoned_dim(g_boss_raid, res.fx, res.fy, res.fz, res.dim);
@@ -125,7 +125,14 @@ fn tick_command_instant_health(java_srv: java_proto::Server&, players: player::M
         var pending: java_proto::PendingFallingSummon[>..] = [];
         java_proto::drain_pending_falling_summons(pending);
         for pf in pending {
-            let _ = falling::spawn(g_falling, pf.x, pf.y, pf.z, pf.block_state);
+            let _ = falling::spawn_dim(g_falling, pf.dim, pf.x, pf.y, pf.z, pf.block_state);
+        }
+    }
+    if bedrock_proto::has_pending_falling_summons() {
+        var pending_be: bedrock_proto::PendingFallingSummon[>..] = [];
+        bedrock_proto::drain_pending_falling_summons(pending_be);
+        for pf in pending_be {
+            let _ = falling::spawn_dim(g_falling, pf.dim, pf.x, pf.y, pf.z, pf.block_state);
         }
     }
     if boss::has_pending_boss_summons() {
@@ -248,7 +255,7 @@ fn tick_players_phase(
         if env.died {
             let fatal_cause: const u8[:] = if env.damage_cause.len > 0 {
                 env.damage_cause
-            } else if p.y < player::VOID_DAMAGE_Y {
+            } else if p.y < player::void_damage_y_for_dim(p.dim) {
                 "void"
             } else {
                 "generic"

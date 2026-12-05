@@ -146,15 +146,28 @@ fn mob_matches_filter(m: mob::MobEntity&, f: SelectorFilter&, ox: f64, oy: f64, 
     return true;
 }
 
-// Resolve an @e[...] or @n[...] target selector against living mobs in mob::Store at an explicit origin.
-fn resolve_mob_targets_at(
-    mobs:   mob::Store&,
-    pmgr:   player::Manager&,
-    sender: const u8[:],
-    token:  const u8[:],
-    base_x: f64,
-    base_y: f64,
-    base_z: f64,
+fn mob_matches_filter_dim(
+    m:        mob::MobEntity&,
+    f:        SelectorFilter&,
+    ox:       f64,
+    oy:       f64,
+    oz:       f64,
+    exec_dim: i32,
+) -> bool {
+    if selector_is_world_limited(f) && m.dim != exec_dim { return false; }
+    return mob_matches_filter(m, f, ox, oy, oz);
+}
+
+// Resolve an @e[...] or @n[...] target selector against living mobs in mob::Store at an explicit origin & dimension.
+fn resolve_mob_targets_at_dim(
+    mobs:     mob::Store&,
+    pmgr:     player::Manager&,
+    sender:   const u8[:],
+    token:    const u8[:],
+    base_x:   f64,
+    base_y:   f64,
+    base_z:   f64,
+    exec_dim: i32,
 ) -> TargetList, bool {
     let _ = pmgr.players.len;
     var out = TargetList {};
@@ -175,7 +188,7 @@ fn resolve_mob_targets_at(
     var cand_idx:   i64[..64] = [];
     var cand_dist2: f64[..64] = [];
     for i in mobs.mobs.len {
-        if !mob_matches_filter(mobs.mobs[i], f, ox, oy, oz) { continue; }
+        if !mob_matches_filter_dim(mobs.mobs[i], f, ox, oy, oz, exec_dim) { continue; }
         if cand_idx.len >= 64 { break; }
         let dx = mobs.mobs[i].x - ox;
         let dy = mobs.mobs[i].y - oy;
@@ -185,14 +198,7 @@ fn resolve_mob_targets_at(
     }
     if cand_idx.len == 0 { return out, true; }
 
-    var sort_m = f.sort_mode;
-    if sort_m == SELECTOR_SORT_DEFAULT {
-        if f.kind == 'n' {
-            sort_m = SELECTOR_SORT_NEAREST;
-        } else {
-            sort_m = SELECTOR_SORT_ARBITRARY;
-        }
-    }
+    let sort_m = selector_effective_sort(f);
     if sort_m == SELECTOR_SORT_NEAREST || sort_m == SELECTOR_SORT_FURTHEST {
         var i: i64 = 1;
         while i < cand_idx.len {
@@ -235,6 +241,20 @@ fn resolve_mob_targets_at(
     return out, true;
 }
 
+// Resolve an @e[...] or @n[...] target selector against living mobs in mob::Store at an explicit origin.
+fn resolve_mob_targets_at(
+    mobs:   mob::Store&,
+    pmgr:   player::Manager&,
+    sender: const u8[:],
+    token:  const u8[:],
+    base_x: f64,
+    base_y: f64,
+    base_z: f64,
+) -> TargetList, bool {
+    let sdim = sender_dim(pmgr, sender);
+    return resolve_mob_targets_at_dim(mobs, pmgr, sender, token, base_x, base_y, base_z, sdim);
+}
+
 // Resolve an @e[...] or @n[...] target selector against living mobs in mob::Store from sender_pos.
 fn resolve_mob_targets(
     mobs:   mob::Store&,
@@ -243,7 +263,8 @@ fn resolve_mob_targets(
     token:  const u8[:],
 ) -> TargetList, bool {
     let sx, sy, sz = sender_pos(pmgr, sender);
-    return resolve_mob_targets_at(mobs, pmgr, sender, token, sx, sy, sz);
+    let sdim = sender_dim(pmgr, sender);
+    return resolve_mob_targets_at_dim(mobs, pmgr, sender, token, sx, sy, sz, sdim);
 }
 
 struct ParsedDamageCmd {

@@ -51,7 +51,7 @@ fn begin_player_respawn(
 
     var owner: u8[>..] = [];
     java_packets::encode_player_abilities(owner, p.gamemode);
-    java_packets::encode_respawn(owner, java_packets::RespawnInfo {
+    java_packets::encode_respawn_dim(owner, java_packets::RespawnInfo {
         hashed_seed:       respawn_seed_hash(w.seed),
         gamemode:          p.gamemode,
         previous_gamemode: p.previous_gamemode,
@@ -59,7 +59,7 @@ fn begin_player_respawn(
         has_death_pos:     p.has_last_death,
         death_pos:         p.last_death_pos,
         sea_level:         if w.is_superflat { chunk::MIN_Y + 1 } else { terrain::SEA_LEVEL },
-    });
+    }, p.dim);
     java_packets::encode_sync_player_pos(owner, p.x, p.y, p.z, p.yaw, p.pitch, 3);
     let spawn_y = floor(sy) as i32;
     java_packets::encode_set_default_spawn(owner, sx, spawn_y, sz, 0.0);

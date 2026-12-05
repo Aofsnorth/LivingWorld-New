@@ -62,7 +62,7 @@ fn dispatch_execute_impl(
     init_ctx.z = sz;
     init_ctx.yaw = syaw;
     init_ctx.pitch = spitch;
-    init_ctx.dim = if g_exec_override.active { g_exec_override.dim } else { world::DIM_OVERWORLD };
+    init_ctx.dim = sender_dim(pmgr, sender);
     ctxs.push(init_ctx);
 
     var idx: i64 = 1;
@@ -92,7 +92,7 @@ fn dispatch_execute_impl(
             let tok = args.tokens[idx + 1];
             var next: ExecuteContext[..64] = [];
             for c in ctxs {
-                let tgts, ok = resolve_targets_at(pmgr, c.sender, tok, c.x, c.y, c.z);
+                let tgts, ok = resolve_targets_at_dim(pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
                 if !ok { return fail_cmd(res, "Invalid entity selector in /execute as"); }
                 if tgts.indices.len == 0 && c.store_mode != EXEC_STORE_NONE {
                     set_score(c.store_tgt, c.store_obj, 0);
@@ -115,7 +115,7 @@ fn dispatch_execute_impl(
             let tok = args.tokens[idx + 1];
             var next: ExecuteContext[..64] = [];
             for c in ctxs {
-                let tgts, ok = resolve_targets_at(pmgr, c.sender, tok, c.x, c.y, c.z);
+                let tgts, ok = resolve_targets_at_dim(pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
                 if !ok { return fail_cmd(res, "Invalid entity selector in /execute at"); }
                 if tgts.indices.len == 0 && c.store_mode != EXEC_STORE_NONE {
                     set_score(c.store_tgt, c.store_obj, 0);
@@ -128,6 +128,7 @@ fn dispatch_execute_impl(
                     nc.z = pmgr.players[ti].z;
                     nc.yaw = pmgr.players[ti].yaw;
                     nc.pitch = pmgr.players[ti].pitch;
+                    nc.dim = pmgr.players[ti].dim;
                     next.push(nc);
                 }
             }
@@ -143,7 +144,7 @@ fn dispatch_execute_impl(
                 let tok = args.tokens[idx + 2];
                 var next: ExecuteContext[..64] = [];
                 for c in ctxs {
-                    let tgts, ok = resolve_targets_at(pmgr, c.sender, tok, c.x, c.y, c.z);
+                    let tgts, ok = resolve_targets_at_dim(pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
                     if !ok { return fail_cmd(res, "Invalid entity selector in /execute positioned as"); }
                     if tgts.indices.len == 0 && c.store_mode != EXEC_STORE_NONE {
                         set_score(c.store_tgt, c.store_obj, 0);
@@ -191,7 +192,7 @@ fn dispatch_execute_impl(
                 let tok = args.tokens[idx + 2];
                 var next: ExecuteContext[..64] = [];
                 for c in ctxs {
-                    let tgts, ok = resolve_targets_at(pmgr, c.sender, tok, c.x, c.y, c.z);
+                    let tgts, ok = resolve_targets_at_dim(pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
                     if !ok { return fail_cmd(res, "Invalid entity selector in /execute rotated as"); }
                     if tgts.indices.len == 0 && c.store_mode != EXEC_STORE_NONE {
                         set_score(c.store_tgt, c.store_obj, 0);
@@ -230,7 +231,7 @@ fn dispatch_execute_impl(
                 let tgt_eye: f64 = if anc == "eyes" { 1.62 } else { 0.0 };
                 var next: ExecuteContext[..64] = [];
                 for c in ctxs {
-                    let tgts, ok = resolve_targets_at(pmgr, c.sender, tok, c.x, c.y, c.z);
+                    let tgts, ok = resolve_targets_at_dim(pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
                     if !ok { return fail_cmd(res, "Invalid entity selector in /execute facing entity"); }
                     if tgts.indices.len == 0 && c.store_mode != EXEC_STORE_NONE {
                         set_score(c.store_tgt, c.store_obj, 0);

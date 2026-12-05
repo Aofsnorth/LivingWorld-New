@@ -109,8 +109,8 @@ fn store_projectile_slot(s: ProjectileStore&, pr: Projectile) -> i64 {
     return idx;
 }
 
-// Backwards-compatible arrow projectile spawner.
-fn spawn_projectile(s: ProjectileStore&, shooter: i32, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, damage: f64) -> i32 {
+// Dimension-aware arrow projectile spawner.
+fn spawn_projectile_dim(s: ProjectileStore&, shooter: i32, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, damage: f64, dim: i32) -> i32 {
     let id = s.next_id;
     s.next_id++;
     let _ = store_projectile_slot(s, Projectile {
@@ -124,6 +124,53 @@ fn spawn_projectile(s: ProjectileStore&, shooter: i32, x: f64, y: f64, z: f64, v
         vy:      vy,
         vz:      vz,
         damage:  damage,
+        dim:     dim,
+    });
+    return id;
+}
+
+// Backwards-compatible arrow projectile spawner.
+fn spawn_projectile(s: ProjectileStore&, shooter: i32, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, damage: f64) -> i32 {
+    return spawn_projectile_dim(s, shooter, x, y, z, vx, vy, vz, damage, 0);
+}
+
+fn spawn_projectile_kind_dim(
+    s:              ProjectileStore&,
+    shooter:        i32,
+    shooter_is_mob: bool,
+    kind:           u8,
+    x:              f64,
+    y:              f64,
+    z:              f64,
+    vx:             f64,
+    vy:             f64,
+    vz:             f64,
+    damage:         f64,
+    blast_power:    f32,
+    effect_id:      u8,
+    effect_amp:     u8,
+    effect_ticks:   i32,
+    dim:            i32,
+) -> i32 {
+    let id = s.next_id;
+    s.next_id++;
+    let _ = store_projectile_slot(s, Projectile {
+        id:             id,
+        shooter:        shooter,
+        shooter_is_mob: shooter_is_mob,
+        kind:           kind,
+        x:              x,
+        y:              y,
+        z:              z,
+        vx:             vx,
+        vy:             vy,
+        vz:             vz,
+        damage:         damage,
+        blast_power:    blast_power,
+        effect_id:      effect_id,
+        effect_amp:     effect_amp,
+        effect_ticks:   effect_ticks,
+        dim:            dim,
     });
     return id;
 }
@@ -145,29 +192,15 @@ fn spawn_projectile_kind(
     effect_amp:     u8,
     effect_ticks:   i32,
 ) -> i32 {
-    let id = s.next_id;
-    s.next_id++;
-    let _ = store_projectile_slot(s, Projectile {
-        id:             id,
-        shooter:        shooter,
-        shooter_is_mob: shooter_is_mob,
-        kind:           kind,
-        x:              x,
-        y:              y,
-        z:              z,
-        vx:             vx,
-        vy:             vy,
-        vz:             vz,
-        damage:         damage,
-        blast_power:    blast_power,
-        effect_id:      effect_id,
-        effect_amp:     effect_amp,
-        effect_ticks:   effect_ticks,
-    });
-    return id;
+    return spawn_projectile_kind_dim(
+        s, shooter, shooter_is_mob, kind,
+        x, y, z, vx, vy, vz,
+        damage, blast_power, effect_id, effect_amp, effect_ticks,
+        0,
+    );
 }
 
-fn spawn_projectile_aimed(
+fn spawn_projectile_aimed_dim(
     s:              ProjectileStore&,
     shooter:        i32,
     shooter_is_mob: bool,
@@ -182,6 +215,7 @@ fn spawn_projectile_aimed(
     effect_id:      u8,
     effect_amp:     u8,
     effect_ticks:   i32,
+    dim:            i32,
 ) -> i32 {
     let spd = default_speed_for_kind(kind, blast_power);
     let yr = yaw_deg * DEG_TO_RAD;
@@ -209,12 +243,37 @@ fn spawn_projectile_aimed(
         effect_id:      effect_id,
         effect_amp:     effect_amp,
         effect_ticks:   effect_ticks,
+        dim:            dim,
     });
     return id;
 }
 
-// Spawn a thrown splash or lingering potion carrying a structured Java 26.3 potion_id (0..45).
-fn spawn_thrown_potion(
+fn spawn_projectile_aimed(
+    s:              ProjectileStore&,
+    shooter:        i32,
+    shooter_is_mob: bool,
+    kind:           u8,
+    x:              f64,
+    y:              f64,
+    z:              f64,
+    yaw_deg:        f64,
+    pitch_deg:      f64,
+    damage:         f64,
+    blast_power:    f32,
+    effect_id:      u8,
+    effect_amp:     u8,
+    effect_ticks:   i32,
+) -> i32 {
+    return spawn_projectile_aimed_dim(
+        s, shooter, shooter_is_mob, kind,
+        x, y, z, yaw_deg, pitch_deg,
+        damage, blast_power, effect_id, effect_amp, effect_ticks,
+        0,
+    );
+}
+
+// Spawn a thrown splash or lingering potion in `dim` carrying a structured Java 26.3 potion_id (0..45).
+fn spawn_thrown_potion_dim(
     s:            ProjectileStore&,
     shooter:      i32,
     x:            f64,
@@ -224,6 +283,7 @@ fn spawn_thrown_potion(
     pitch_deg:    f64,
     potion_id:    i16,
     is_lingering: bool,
+    dim:          i32,
 ) -> i32 {
     let spd = default_speed_for_kind(PROJ_SPLASH_POTION, 0.0);
     let yr = yaw_deg * DEG_TO_RAD;
@@ -248,6 +308,55 @@ fn spawn_thrown_potion(
         damage:       0.0,
         potion_id:    potion_id,
         is_lingering: is_lingering,
+        dim:          dim,
+    });
+    return id;
+}
+
+// Spawn a thrown splash or lingering potion carrying a structured Java 26.3 potion_id (0..45).
+fn spawn_thrown_potion(
+    s:            ProjectileStore&,
+    shooter:      i32,
+    x:            f64,
+    y:            f64,
+    z:            f64,
+    yaw_deg:      f64,
+    pitch_deg:    f64,
+    potion_id:    i16,
+    is_lingering: bool,
+) -> i32 {
+    return spawn_thrown_potion_dim(s, shooter, x, y, z, yaw_deg, pitch_deg, potion_id, is_lingering, 0);
+}
+
+// Spawn a tipped arrow in `dim` carrying a structured Java 26.3 potion_id (0..45, 1/8 duration scaling on hit).
+fn spawn_tipped_arrow_dim(
+    s:         ProjectileStore&,
+    shooter:   i32,
+    x:         f64,
+    y:         f64,
+    z:         f64,
+    vx:        f64,
+    vy:        f64,
+    vz:        f64,
+    damage:    f64,
+    potion_id: i16,
+    dim:       i32,
+) -> i32 {
+    let id = s.next_id;
+    s.next_id++;
+    let _ = store_projectile_slot(s, Projectile {
+        id:        id,
+        shooter:   shooter,
+        kind:      PROJ_ARROW,
+        x:         x,
+        y:         y,
+        z:         z,
+        vx:        vx,
+        vy:        vy,
+        vz:        vz,
+        damage:    damage,
+        potion_id: potion_id,
+        dim:       dim,
     });
     return id;
 }
@@ -265,22 +374,7 @@ fn spawn_tipped_arrow(
     damage:    f64,
     potion_id: i16,
 ) -> i32 {
-    let id = s.next_id;
-    s.next_id++;
-    let _ = store_projectile_slot(s, Projectile {
-        id:        id,
-        shooter:   shooter,
-        kind:      PROJ_ARROW,
-        x:         x,
-        y:         y,
-        z:         z,
-        vx:        vx,
-        vy:        vy,
-        vz:        vz,
-        damage:    damage,
-        potion_id: potion_id,
-    });
-    return id;
+    return spawn_tipped_arrow_dim(s, shooter, x, y, z, vx, vy, vz, damage, potion_id, 0);
 }
 
 // Drains ranged shots queued by mob AI into live combat_sim projectiles.
@@ -297,18 +391,13 @@ fn drain_mob_projectiles(mstore: mob::Store&, pstore: ProjectileStore&) -> i32 {
             mob::RANGED_SPLASH_POTION => PROJ_SPLASH_POTION,
             _ => PROJ_ARROW,
         };
-        let pid = spawn_projectile_aimed(
+        let _ = spawn_projectile_aimed_dim(
             pstore, q.shooter_id, true, pkind,
             q.x, q.y, q.z, q.yaw, q.pitch,
             q.damage, q.blast_power,
             q.effect_id, q.effect_amp, q.effect_ticks,
+            q.dim,
         );
-        for i in pstore.items.len {
-            if pstore.items[i].id == pid {
-                pstore.items[i].dim = q.dim;
-                break;
-            }
-        }
         spawned++;
     }
     mstore.pending_projectiles.clear();

@@ -69,8 +69,28 @@ fn encode_finish_configuration(out: u8[>..]&) {
     codec::frame_java_packet(out, CB_CFG_FINISH, g_play_state_empty);
 }
 
-// Exact Protocol 777 (26.3) ClientboundGameLogin wire layout.
-fn encode_login_play(
+// Maps internal dimension ID (world::DIM_OVERWORLD=0, DIM_NETHER=-1, DIM_END=1)
+// to the Protocol 777 (26.3) synchronized `minecraft:dimension_type` registry index
+// in `k_lw_java26_registries_wire` (slot 18, packet ID 7, sorted alphabetically):
+//   [0] minecraft:overworld
+//   [1] minecraft:overworld_caves
+//   [2] minecraft:the_end
+//   [3] minecraft:the_nether
+fn java_dimension_type_id(dim: i32) -> i32 {
+    if dim == -1 { return 3; }
+    if dim == 1 { return 2; }
+    return 0;
+}
+
+// Maps internal dimension ID (0, -1, 1) to its Vanilla Java dimension resource name.
+fn java_dimension_name(dim: i32) -> const u8[:] {
+    if dim == -1 { return "minecraft:the_nether"; }
+    if dim == 1 { return "minecraft:the_end"; }
+    return "minecraft:overworld";
+}
+
+// Exact Protocol 777 (26.3) ClientboundGameLogin wire layout for the target dimension.
+fn encode_login_play_dim(
     out:         u8[>..]&,
     entity_id:   i32,
     max_players: i32,
@@ -79,12 +99,17 @@ fn encode_login_play(
     gamemode:    u8,
     hashed_seed: i64,
     online_mode: bool,
+    dim:         i32,
 ) {
+    let dim_type_id = java_dimension_type_id(dim);
+    let dim_name = java_dimension_name(dim);
     g_play_state_body.clear();
     binary::write_i32be(g_play_state_body, entity_id);
     g_play_state_body.push(0); // isHardcore
-    codec::write_i32(g_play_state_body, 1); // worldNames count
+    codec::write_i32(g_play_state_body, 3); // worldNames count
     codec::write_string(g_play_state_body, "minecraft:overworld");
+    codec::write_string(g_play_state_body, "minecraft:the_nether");
+    codec::write_string(g_play_state_body, "minecraft:the_end");
     codec::write_i32(g_play_state_body, max_players);
     codec::write_i32(g_play_state_body, view_dist);
     codec::write_i32(g_play_state_body, sim_dist);
@@ -92,8 +117,8 @@ fn encode_login_play(
     g_play_state_body.push(1); // enableRespawnScreen
     g_play_state_body.push(0); // doLimitedCrafting
     // SpawnInfo
-    codec::write_i32(g_play_state_body, 0); // dimension type ID in registry
-    codec::write_string(g_play_state_body, "minecraft:overworld");
+    codec::write_i32(g_play_state_body, dim_type_id); // dimension type ID in registry
+    codec::write_string(g_play_state_body, dim_name);
     binary::write_i64be(g_play_state_body, hashed_seed);
     codec::write_i32(g_play_state_body, gamemode); // GameType.STREAM_CODEC = VarInt
     codec::write_i32(g_play_state_body, 0); // previousGamemode (OPTIONAL_VAR_INT: 0 = empty)
@@ -105,6 +130,20 @@ fn encode_login_play(
     g_play_state_body.push(if online_mode { 1 } else { 0 }); // onlineMode (26.3)
     g_play_state_body.push(0); // enforcesSecureChat
     codec::frame_java_packet(out, CB_PLAY_LOGIN, g_play_state_body);
+}
+
+// Legacy Overworld wrapper for Protocol 777 (26.3) ClientboundGameLogin.
+fn encode_login_play(
+    out:         u8[>..]&,
+    entity_id:   i32,
+    max_players: i32,
+    view_dist:   i32,
+    sim_dist:    i32,
+    gamemode:    u8,
+    hashed_seed: i64,
+    online_mode: bool,
+) {
+    encode_login_play_dim(out, entity_id, max_players, view_dist, sim_dist, gamemode, hashed_seed, online_mode, 0);
 }
 
 fn encode_player_abilities(out: u8[>..]&, gamemode: i32) {

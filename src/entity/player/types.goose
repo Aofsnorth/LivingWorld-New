@@ -89,11 +89,12 @@ const ITEM_GOLD_LEGGINGS:   u16 = 1090;
 const ITEM_GOLD_BOOTS:      u16 = 1091;
 
 // Critical hit & environment constants.
-const MIN_CRIT_FALL_DISTANCE:  f64 = 0.08;
-const CRIT_GRACE_NS:           i64 = 150000000; // 150 ms
-const MAX_AIR_SUPPLY:          i16 = 300;
-const VOID_DAMAGE_Y:           f64 = -64.0;
-const STEP_DISTANCE_THRESHOLD: f64 = 1.67;
+const MIN_CRIT_FALL_DISTANCE:      f64 = 0.08;
+const CRIT_GRACE_NS:               i64 = 150000000; // 150 ms
+const MAX_AIR_SUPPLY:              i16 = 300;
+const VOID_DAMAGE_Y:               f64 = -64.0;
+const VOID_DAMAGE_Y_NON_OVERWORLD: f64 = 0.0;
+const STEP_DISTANCE_THRESHOLD:     f64 = 1.67;
 
 const EFFECT_DURATION_INFINITE: i32 = -1;
 
@@ -301,6 +302,7 @@ struct Player {
     last_move_vy:              f64                 = 0.0,
     last_move_vz:              f64                 = 0.0,
     last_move_tick:            u64                 = 0,
+    respawn_dim:               i32                 = 0,
 }
 
 root struct Manager {

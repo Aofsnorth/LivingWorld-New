@@ -57,6 +57,14 @@ fn tick_player_motion_and_environment(p: Player&, w: world::World&) -> EnvTickOu
     return tick_player_environment_cached_chunk(p, w, false, 0, 0, 0, 0, 0, 0, false, -1, 0, 0);
 }
 
+// Per-dimension void damage threshold (min_y): Overworld -64.0, Nether/End 0.0.
+fn void_damage_y_for_dim(dim: i32) -> f64 {
+    if dim == world::DIM_OVERWORLD {
+        return VOID_DAMAGE_Y;
+    }
+    return VOID_DAMAGE_Y_NON_OVERWORLD;
+}
+
 // Per-player environment tick: swimming AABB, air supply/drowning, fire/lava, cactus/magma, and void damage.
 // Mirrors internal/player/effects.go TickEnvironment + vanilla void damage.
 fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
@@ -117,10 +125,11 @@ fn tick_player_environment_cached_chunk(
     var out = EnvTickOutcome {};
     if !p.online || !p.alive || p.health <= 0.0 { return out; }
 
-    // 0. Void damage (below y = -64, 4 HP every 10 ticks; even affects survival/adventure/creative except spectator).
-    if p.y < VOID_DAMAGE_Y && p.gamemode != 3 {
+    // 0. Void damage (below dimension min_y: -64 Overworld, 0 Nether/End; 4 HP every 10 ticks except spectator).
+    if p.y < void_damage_y_for_dim(p.dim) && p.gamemode != 3 {
         if p.void_tick_cooldown <= 0 {
             out.damage += 4.0;
+            copy_cause(out.damage_cause, "void");
             p.void_tick_cooldown = 10;
             out.died = apply_env_damage(p, 4.0, "void", true);
             out.meta_changed = true;
@@ -162,7 +171,7 @@ fn tick_player_environment_cached_chunk(
     let cx = if has_chunk_cache { cached_cx } else { world::floor_div16(bx) };
     let cz = if has_chunk_cache { cached_cz } else { world::floor_div16(bz) };
     let cidx = if has_chunk_cache { cached_cidx } else { world::find_chunk_dim(w, p.dim, cx, cz) };
-    let has_chunk = cidx >= 0 && cidx < w.chunks.len;
+    let has_chunk = cidx >= 0 && cidx < w.chunks.len && w.chunks[cidx].dim == p.dim;
     let cx0 = cx * 16;
     let cx1 = cx0 + 15;
     let cz0 = cz * 16;

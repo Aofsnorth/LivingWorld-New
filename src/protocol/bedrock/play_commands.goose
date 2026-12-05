@@ -24,6 +24,7 @@ struct PendingFallingSummon {
     y:           i32,
     z:           i32,
     block_state: u16,
+    dim:         i32 = 0,
 }
 
 var g_pending_falling_summons: PendingFallingSummon[>..] = [];
@@ -165,6 +166,7 @@ fn handle_bedrock_command_request(
                             y:           floor(res.fy) as i32,
                             z:           floor(res.fz) as i32,
                             block_state: bstate,
+                            dim:         res.dim,
                         });
                     }
                 } else if res.target_name == "wither" || res.target_name == "minecraft:wither" {

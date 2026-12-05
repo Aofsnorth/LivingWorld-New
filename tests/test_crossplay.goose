@@ -15,6 +15,7 @@ import lw.gameplay.item;
 import lw.entity.drops;
 import lw.entity.falling;
 import lw.gameplay.container;
+import lw.gameplay.crafting;
 import lw.gameplay.permission;
 import lw.gameplay.anticheat;
 import lw.plugin.plugin;
@@ -74,6 +75,7 @@ fn run_all() {
     test_wave98_crossplay_dim();
     test_wave99_crossplay_dim();
     test_wave100_crossplay_dim();
+    test_wave101_crossplay_dim();
     print("[PASS] test_crossplay");
 }
 
@@ -4600,4 +4602,161 @@ fn test_wave100_crossplay_dim() {
     net::close(ow_cli); net::close(ow_srv);
     net::close(ne_cli); net::close(ne_srv);
     net::close(lfd); net::close(udp_fd);
+}
+
+fn w101_bytes_contain(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 { return true; }
+    if hay.len < needle.len { return false; }
+    var i: i64 = 0;
+    while i + needle.len <= hay.len {
+        var ok = true;
+        var j: i64 = 0;
+        while j < needle.len {
+            if hay[i + j] != needle[j] {
+                ok = false;
+                break;
+            }
+            j++;
+        }
+        if ok { return true; }
+        i++;
+    }
+    return false;
+}
+
+fn test_wave101_crossplay_dim() {
+    // 1. Java 26.3 (Protocol 777) dimension_type registry order & names + LoginPlay/Respawn wire encoding.
+    assert(java_packets::java_dimension_type_id(world::DIM_OVERWORLD) == 0);
+    assert(java_packets::java_dimension_type_id(world::DIM_END) == 2);
+    assert(java_packets::java_dimension_type_id(world::DIM_NETHER) == 3);
+    assert(java_packets::java_dimension_name(world::DIM_OVERWORLD) == "minecraft:overworld");
+    assert(java_packets::java_dimension_name(world::DIM_END) == "minecraft:the_end");
+    assert(java_packets::java_dimension_name(world::DIM_NETHER) == "minecraft:the_nether");
+
+    var login_ne: u8[>..] = [];
+    java_packets::encode_login_play_dim(login_ne, 42, 20, 8, 8, 0, 123456789, false, world::DIM_NETHER);
+    assert(w101_bytes_contain(login_ne, "minecraft:overworld"));
+    assert(w101_bytes_contain(login_ne, "minecraft:the_nether"));
+    assert(w101_bytes_contain(login_ne, "minecraft:the_end"));
+
+    // Verify exact dimension_type_id (3) and dim_name ("minecraft:the_nether") in Respawn wire packet too.
+    var resp_end: u8[>..] = [];
+    java_packets::encode_respawn_dim(resp_end, java_packets::RespawnInfo {
+        hashed_seed:       987654321,
+        gamemode:          0,
+        previous_gamemode: -1,
+        is_flat:           false,
+        has_death_pos:     true,
+        death_pos:         [10, 64, -20],
+        sea_level:         63,
+        death_dim:         world::DIM_NETHER,
+    }, world::DIM_END);
+    assert(w101_bytes_contain(resp_end, "minecraft:the_end"));
+    assert(w101_bytes_contain(resp_end, "minecraft:the_nether"));
+
+    // Send both framed packets over loopback TCP (port 27839) and verify byte-for-byte framing.
+    let lfd = net::tcp_listen("127.0.0.1", 27839);
+    assert(lfd >= 0);
+    let cli = net::tcp_connect("127.0.0.1", 27839);
+    assert(cli >= 0);
+    var srv:   i64 = -1;
+    var tries: i32 = 0;
+    while srv < 0 && tries < 500 {
+        srv = net::tcp_accept(lfd);
+        if srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(srv >= 0);
+    let _ = net::tcp_send(srv, resp_end);
+    var recv_buf: u8[>..] = [];
+    tries = 0;
+    while recv_buf.len < resp_end.len && tries < 500 {
+        let n = net::tcp_recv(cli, recv_buf, 512);
+        if n <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(recv_buf.len == resp_end.len);
+    // Decode framed Respawn body: [frame_len: varint][pkt_id: varint][dim_type_id: varint][dim_name: string]...
+    var rpos: i64 = 0;
+    let flen, fn_b, ok_f = codec::read_i32(recv_buf, rpos);
+    assert(ok_f && flen > 0);
+    rpos += fn_b;
+    let pid, pn_b, ok_p = codec::read_i32(recv_buf, rpos);
+    assert(ok_p && pid == java_packets::CB_PLAY_RESPAWN);
+    rpos += pn_b;
+    let dt_id, dn_b, ok_dt = codec::read_i32(recv_buf, rpos);
+    assert(ok_dt && dt_id == 2);
+    rpos += dn_b;
+    let dname, _, ok_dn = codec::read_string(recv_buf, rpos, 64);
+    assert(ok_dn && dname == "minecraft:the_end");
+    net::close(cli);
+    net::close(srv);
+    net::close(lfd);
+
+    // 2. PendingFallingSummon.dim trailing field + drain parity (Java & Bedrock).
+    var j_flush: java_proto::PendingFallingSummon[>..] = [];
+    java_proto::drain_pending_falling_summons(j_flush);
+    var b_flush: bedrock_proto::PendingFallingSummon[>..] = [];
+    bedrock_proto::drain_pending_falling_summons(b_flush);
+
+    let jf_def = java_proto::PendingFallingSummon { x: 1, y: 70, z: 2, block_state: blocks::SAND };
+    assert(jf_def.dim == world::DIM_OVERWORLD);
+    java_proto::g_pending_falling_summons.push(java_proto::PendingFallingSummon { x: 3, y: 71, z: 4, block_state: blocks::SAND, dim: world::DIM_NETHER });
+    var j_out: java_proto::PendingFallingSummon[>..] = [];
+    java_proto::drain_pending_falling_summons(j_out);
+    assert(j_out.len == 1 && j_out[0].dim == world::DIM_NETHER && j_out[0].x == 3);
+
+    let bf_def = bedrock_proto::PendingFallingSummon { x: 5, y: 72, z: 6, block_state: blocks::SAND };
+    assert(bf_def.dim == world::DIM_OVERWORLD);
+    bedrock_proto::g_pending_falling_summons.push(bedrock_proto::PendingFallingSummon { x: 7, y: 73, z: 8, block_state: blocks::SAND, dim: world::DIM_END });
+    var b_out: bedrock_proto::PendingFallingSummon[>..] = [];
+    bedrock_proto::drain_pending_falling_summons(b_out);
+    assert(b_out.len == 1 && b_out[0].dim == world::DIM_END && b_out[0].x == 7);
+
+    // 3. Double chest cross-dimension isolation & loot_rng_seed_dim uniqueness.
+    var cstore = container::Store {};
+    let c_ow = container::ensure_chest_dim(cstore, world::DIM_OVERWORLD, 10, 64, 10);
+    let c_ne = container::ensure_chest_dim(cstore, world::DIM_NETHER, 11, 64, 10);
+    let c_ow2 = container::ensure_chest_dim(cstore, world::DIM_OVERWORLD, 11, 64, 10);
+    let log_id = item::id_by_name("minecraft:oak_log");
+    let test_stk = item::ItemStack { item_id: log_id, count: 4 };
+    assert(!container::double_chest_set_slot(cstore, c_ow, c_ne, 27, test_stk));
+    cstore.chests[c_ne].slots[0] = test_stk;
+    assert(container::double_chest_get_slot(cstore, c_ow, c_ne, 27).count == 0);
+    assert(container::double_chest_set_slot(cstore, c_ow, c_ow2, 27, test_stk));
+    assert(container::double_chest_get_slot(cstore, c_ow, c_ow2, 27).count == 4);
+
+    let s_ow = container::loot_rng_seed_dim(7777, world::DIM_OVERWORLD, 12, 64, -8);
+    let s_ne = container::loot_rng_seed_dim(7777, world::DIM_NETHER, 12, 64, -8);
+    let s_en = container::loot_rng_seed_dim(7777, world::DIM_END, 12, 64, -8);
+    assert(s_ow != s_ne && s_ne != s_en && s_ow != s_en);
+
+    // 4. Hopper <-> Crafter cross-dim guards + crafter_pulse_eject_dim.
+    var hop = container::HopperData { x: 0, y: 65, z: 0, dim: world::DIM_OVERWORLD };
+    hop.slots[0] = item::ItemStack { item_id: log_id, count: 2 };
+    var craf_ne = crafting::CrafterData { dim: world::DIM_NETHER };
+    assert(!container::hopper_push_to_crafter(hop, craf_ne));
+    craf_ne.slots[0] = item::ItemStack { item_id: log_id, count: 1 };
+    assert(!container::hopper_pull_from_crafter(hop, craf_ne));
+
+    var craf_ow = crafting::CrafterData { dim: world::DIM_OVERWORLD };
+    assert(container::hopper_push_to_crafter(hop, craf_ow));
+    assert(craf_ow.slots[0].item_id == log_id && craf_ow.slots[0].count == 1);
+    var dst_slots: item::ItemStack[1] = [item::ItemStack {}; 1];
+    let bad_ej = crafting::crafter_pulse_eject_dim(craf_ow, true, world::DIM_NETHER, 0, 64, 0, 0, true, dst_slots);
+    assert(!bad_ej.crafted && bad_ej.dim == world::DIM_NETHER);
+    let ok_ej = crafting::crafter_pulse_eject_dim(craf_ow, true, world::DIM_OVERWORLD, 0, 64, 0, 0, true, dst_slots);
+    assert(ok_ej.crafted && ok_ej.dim == world::DIM_OVERWORLD);
+
+    // 5. Anticheat *_dim cross-dim reach block & portal speed exemption.
+    let prev_ac_enabled = anticheat::g_engine.cfg.enabled;
+    anticheat::g_engine.cfg.enabled = true;
+    var prof = anticheat::Profile {};
+    assert(!anticheat::check_reach_dim(world::DIM_OVERWORLD, 0.0, 65.62, 0.0, world::DIM_NETHER, 0.0, 65.0, 0.0, false, prof));
+    assert(prof.violations > 0);
+    assert(anticheat::check_reach_dim(world::DIM_NETHER, 0.0, 65.62, 0.0, world::DIM_NETHER, 1.0, 65.0, 0.0, false, prof));
+    assert(!anticheat::check_player_block_reach_dim(world::DIM_OVERWORLD, 0.0, 64.0, 0.0, world::DIM_END, 0, 64, 0, false, prof));
+    assert(!anticheat::check_player_attack_dim("w101_ac_user", world::DIM_OVERWORLD, 0.0, 64.0, 0.0, 0.0, 0.0, world::DIM_NETHER, 1.0, 64.0, 0.0, false));
+    assert(anticheat::check_player_move_dim("w101_ac_portal", world::DIM_OVERWORLD, 0.0, 64.0, 0.0, world::DIM_NETHER, 5000.0, 80.0, -5000.0, 0.0, 0.0, false, true, false));
+    anticheat::g_engine.cfg.enabled = prev_ac_enabled;
 }

@@ -32,10 +32,12 @@ fn start_sleep(
     block_id:          u16,
     is_night_or_storm: bool,
 ) -> bool {
+    if p.dim != world::DIM_OVERWORLD { return false; }
     if !is_bed_block(block_id) { return false; }
     let is_straw = is_straw_bed_block(block_id);
     if !is_straw {
         p.has_respawn_point = true;
+        p.respawn_dim = world::DIM_OVERWORLD;
         p.respawn_x = bed_x + 0.5;
         p.respawn_y = bed_y + 1.0;
         p.respawn_z = bed_z + 0.5;
@@ -157,6 +159,13 @@ fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     p.last_attacker.clear();
     p.pending_death_msg.clear();
     mark_server_teleport(p, sx, sy, sz, 1000000000);
+}
+
+fn respawn_target_dim(p: Player&) -> i32 {
+    if p.has_respawn_point {
+        return p.respawn_dim;
+    }
+    return world::DIM_OVERWORLD;
 }
 
 fn respawn_at_spawn_or_bed(p: Player&, world_sx: f64, world_sy: f64, world_sz: f64) {

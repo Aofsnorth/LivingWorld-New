@@ -518,10 +518,8 @@ fn handle_play_use_item_on_inner(
                 let exp_power: f32 = if fres.explosion_power > 0.0 { fres.explosion_power } else { 5.0 };
                 let exp_bc_before = w.block_changes.len;
                 let eres = combat_sim::explode_detailed_dim(w, pdim, pmgr, mobs, exp_x, exp_y, exp_z, exp_power, true);
-                if pdim == world::DIM_OVERWORLD {
-                    for tnt_hit in eres.tnt_ignitions {
-                        let _ = combat_sim::spawn_primed_tnt_chain(combat_sim::g_primed_tnt, w, tnt_hit.x, tnt_hit.y, tnt_hit.z);
-                    }
+                for tnt_hit in eres.tnt_ignitions {
+                    let _ = combat_sim::spawn_primed_tnt_chain_dim(combat_sim::g_primed_tnt, w, pdim, tnt_hit.x, tnt_hit.y, tnt_hit.z);
                 }
                 if s.conns.len > 0 && eres.blocks.len > 0 {
                     g_pwi_pkt.clear();

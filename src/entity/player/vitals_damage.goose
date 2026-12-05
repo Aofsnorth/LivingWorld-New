@@ -96,15 +96,15 @@ fn str_contains_bytes(hay: const u8[:], needle: const u8[:]) -> bool {
     return false;
 }
 
-// Returns true if placing a collidable block occupying [by + min_y_off, by + max_y_off]
-// at (bx, by, bz) overlaps any online, alive, non-spectator player's AABB (half-width 0.3).
-fn block_intersects_any_player(
-    mgr:       Manager&,
-    bx:        i32,
-    by:        i32,
-    bz:        i32,
-    min_y_off: f64,
-    max_y_off: f64,
+fn block_intersects_any_player_impl(
+    mgr:        Manager&,
+    filter_dim: bool,
+    dim:        i32,
+    bx:         i32,
+    by:         i32,
+    bz:         i32,
+    min_y_off:  f64,
+    max_y_off:  f64,
 ) -> bool {
     let eps: f64 = 0.001;
     let bmin_x = bx + eps;
@@ -115,6 +115,7 @@ fn block_intersects_any_player(
     let bmax_z = bz + 1.0 - eps;
     for &p in mgr.players {
         if !p.online || !p.alive || p.gamemode == 3 { continue; }
+        if filter_dim && p.dim != dim { continue; }
         let ph: f64 = if p.swimming { 0.6 } else if p.sneaking { 1.5 } else { 1.8 };
         if (p.x + 0.3) > bmin_x && (p.x - 0.3) < bmax_x
             && (p.y + ph) > bmin_y && p.y < bmax_y
@@ -125,10 +126,32 @@ fn block_intersects_any_player(
     return false;
 }
 
-// Vanilla block-placement collision guard: rejects solid block placements overlapping
-// any player's hitbox (e.g., standing on a pillar and clicking below without jumping).
-fn can_place_block_at(mgr: Manager&, bx: i32, by: i32, bz: i32, place_state: u16) -> bool {
-    if !blocks::is_solid(place_state) { return true; }
+// Dimension-scoped block-placement overlap check (only tests players in `dim`).
+fn block_intersects_any_player_dim(
+    mgr:       Manager&,
+    dim:       i32,
+    bx:        i32,
+    by:        i32,
+    bz:        i32,
+    min_y_off: f64,
+    max_y_off: f64,
+) -> bool {
+    return block_intersects_any_player_impl(mgr, true, dim, bx, by, bz, min_y_off, max_y_off);
+}
+
+// Legacy unscoped overload kept until protocol callers migrate to `block_intersects_any_player_dim`.
+fn block_intersects_any_player(
+    mgr:       Manager&,
+    bx:        i32,
+    by:        i32,
+    bz:        i32,
+    min_y_off: f64,
+    max_y_off: f64,
+) -> bool {
+    return block_intersects_any_player_impl(mgr, false, world::DIM_OVERWORLD, bx, by, bz, min_y_off, max_y_off);
+}
+
+fn place_block_y_bounds(place_state: u16) -> f64, f64 {
     var min_y_off: f64 = 0.0;
     var max_y_off: f64 = 1.0;
     g_place_name_buf.clear();
@@ -142,6 +165,21 @@ fn can_place_block_at(mgr: Manager&, bx: i32, by: i32, bz: i32, place_state: u16
             min_y_off = 0.5;
         }
     }
+    return min_y_off, max_y_off;
+}
+
+// Dimension-scoped vanilla block-placement collision guard: rejects solid block placements
+// overlapping any player's hitbox in `dim`.
+fn can_place_block_at_dim(mgr: Manager&, dim: i32, bx: i32, by: i32, bz: i32, place_state: u16) -> bool {
+    if !blocks::is_solid(place_state) { return true; }
+    let min_y_off, max_y_off = place_block_y_bounds(place_state);
+    return !block_intersects_any_player_dim(mgr, dim, bx, by, bz, min_y_off, max_y_off);
+}
+
+// Vanilla block-placement collision guard (legacy unscoped overload; prefer `can_place_block_at_dim`).
+fn can_place_block_at(mgr: Manager&, bx: i32, by: i32, bz: i32, place_state: u16) -> bool {
+    if !blocks::is_solid(place_state) { return true; }
+    let min_y_off, max_y_off = place_block_y_bounds(place_state);
     return !block_intersects_any_player(mgr, bx, by, bz, min_y_off, max_y_off);
 }
 

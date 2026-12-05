@@ -545,7 +545,7 @@ fn try_eat_bedrock_food(
     }
     if held.item_id == splash_item || held.item_id == linger_item {
         let p = pmgr.players[pidx];
-        let _ = combat_sim::spawn_thrown_potion(
+        let _ = combat_sim::spawn_thrown_potion_dim(
             combat_sim::g_projectiles,
             p.entity_id,
             p.x,
@@ -555,6 +555,7 @@ fn try_eat_bedrock_food(
             p.pitch,
             held.potion_id,
             held.item_id == linger_item,
+            p.dim,
         );
         if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
             pmgr.players[pidx].inventory[hslot].count--;

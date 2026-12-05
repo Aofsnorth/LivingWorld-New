@@ -117,23 +117,76 @@ fn append_chunk_biomes_section(sec_data: u8[>..]&, c: chunk::Chunk&, sec: i32) {
     }
 }
 
-// Broadcast ClientboundChunksBiomesPacket (CB 13) for chunks mutated by /fillbiome.
+fn is_fillbiome_token(tok: const u8[:]) -> bool {
+    let name = command::canonical_command(tok);
+    return name == "fillbiome" || name == "minecraft:fillbiome" || name == "/fillbiome" || name == "/minecraft:fillbiome";
+}
+
+fn is_execute_token(tok: const u8[:]) -> bool {
+    let name = command::canonical_command(tok);
+    return name == "execute" || name == "minecraft:execute" || name == "/execute" || name == "/minecraft:execute";
+}
+
+// Broadcast ClientboundChunksBiomesPacket (CB 13) for chunks mutated by /fillbiome
+// (including /execute ... run fillbiome ...).
 fn broadcast_fillbiome_chunks(
     s:       Server&,
     c:       JavaConn&,
     w:       world::World&,
     pmgr:    player::Manager&,
     cmd_str: const u8[:],
+    pdim:    i32,
 ) {
     let args = command::tokenize_args(cmd_str);
     if args.tokens.len < 8 { return; }
-    let pdim = pmgr.players[c.player_idx].dim;
-    let sx = pmgr.players[c.player_idx].x;
-    let sz = pmgr.players[c.player_idx].z;
-    let x1, ox1 = command::parse_coord_int(args.tokens[1], sx);
-    let z1, oz1 = command::parse_coord_int(args.tokens[3], sz);
-    let x2, ox2 = command::parse_coord_int(args.tokens[4], sx);
-    let z2, oz2 = command::parse_coord_int(args.tokens[6], sz);
+    var sx = pmgr.players[c.player_idx].x;
+    var sz = pmgr.players[c.player_idx].z;
+    var fb_idx: i64 = -1;
+    if is_fillbiome_token(args.tokens[0]) {
+        fb_idx = 0;
+    } else if is_execute_token(args.tokens[0]) {
+        var i: i64 = 1;
+        while i + 1 < args.tokens.len {
+            let sub = command::canonical_command(args.tokens[i]);
+            if sub == "run" {
+                let next_idx = i + 1;
+                if is_fillbiome_token(args.tokens[next_idx]) {
+                    fb_idx = next_idx;
+                    break;
+                }
+                if is_execute_token(args.tokens[next_idx]) {
+                    i = next_idx + 1;
+                    continue;
+                }
+                return;
+            }
+            if sub == "positioned" && i + 3 < args.tokens.len && command::canonical_command(args.tokens[i + 1]) != "as" {
+                let nx, ox = command::parse_coord_f64(args.tokens[i + 1], sx);
+                let nz, oz = command::parse_coord_f64(args.tokens[i + 3], sz);
+                if ox && oz {
+                    sx = nx;
+                    sz = nz;
+                    i += 4;
+                    continue;
+                }
+            }
+            if sub == "at" && i + 1 < args.tokens.len {
+                let tidx = player::find_by_name(pmgr, args.tokens[i + 1]);
+                if tidx >= 0 && pmgr.players[tidx].online {
+                    sx = pmgr.players[tidx].x;
+                    sz = pmgr.players[tidx].z;
+                }
+                i += 2;
+                continue;
+            }
+            i++;
+        }
+    }
+    if fb_idx < 0 || fb_idx + 7 >= args.tokens.len { return; }
+    let x1, ox1 = command::parse_coord_int(args.tokens[fb_idx + 1], sx);
+    let z1, oz1 = command::parse_coord_int(args.tokens[fb_idx + 3], sz);
+    let x2, ox2 = command::parse_coord_int(args.tokens[fb_idx + 4], sx);
+    let z2, oz2 = command::parse_coord_int(args.tokens[fb_idx + 6], sz);
     if !ox1 || !oz1 || !ox2 || !oz2 { return; }
     let min_cx = world::floor_div16(min(x1, x2));
     let max_cx = world::floor_div16(max(x1, x2));
@@ -184,6 +237,7 @@ struct PendingFallingSummon {
     y:           i32,
     z:           i32,
     block_state: u16,
+    dim:         i32 = 0,
 }
 
 var g_pending_falling_summons: PendingFallingSummon[>..] = [];
@@ -312,6 +366,7 @@ fn handle_java_chat_cmd(
                             y:           floor(res.fy) as i32,
                             z:           floor(res.fz) as i32,
                             block_state: bstate,
+                            dim:         res.dim,
                         });
                     }
                 } else if res.target_name == "wither" || res.target_name == "minecraft:wither" {
@@ -446,8 +501,8 @@ fn handle_java_chat_cmd(
             },
             _ => {},
         }
-        if res.arg_i32 > 0 && cmd_str.len >= 10 && cmd_str[..10] == "fillbiome " {
-            broadcast_fillbiome_chunks(s, c, w, pmgr, cmd_str);
+        if res.arg_i32 > 0 {
+            broadcast_fillbiome_chunks(s, c, w, pmgr, cmd_str, res.dim);
         }
     }
     if command::g_pl9_store.sound_events.len > 0 {

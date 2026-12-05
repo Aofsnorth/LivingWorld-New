@@ -457,7 +457,7 @@ fn tick_entities_phase(
     if combat_sim::g_projectiles.items.len > 0 {
         let _ = combat_sim::tick_projectiles_full(combat_sim::g_projectiles, w, players, mobs);
     }
-    if mobs.mobs.len > 0 && mobs.pending_explosions.len > 0 {
+    if mobs.pending_explosions.len > 0 {
         g_detonated.clear();
         let _ = combat_sim::process_mob_explosions_collect(
             mobs, w, players, command::g_gamerules.mob_griefing, g_detonated);

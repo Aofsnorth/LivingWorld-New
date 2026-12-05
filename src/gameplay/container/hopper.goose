@@ -457,6 +457,7 @@ fn hopper_pull_from_furnace(s: Store&, h: HopperData&, furnace_idx: i64) -> bool
 // Vanilla Java 26.3 Crafter hopper push: respects `disabled_mask`, preferring the first empty
 // enabled slot (0..8), otherwise the enabled slot with the smallest non-full matching stack.
 fn hopper_push_to_crafter(h: HopperData&, c: crafting::CrafterData&) -> bool {
+    if c.dim != h.dim { return false; }
     for hi in HOPPER_SLOTS {
         let st = h.slots[hi];
         if item::is_empty(st) { continue; }
@@ -504,6 +505,7 @@ fn hopper_push_to_crafter(h: HopperData&, c: crafting::CrafterData&) -> bool {
 
 // Vanilla Java 26.3 Crafter hopper pull: extracts 1 item from crafting slots `0..8` in order.
 fn hopper_pull_from_crafter(h: HopperData&, c: crafting::CrafterData&) -> bool {
+    if c.dim != h.dim { return false; }
     for ci in 9 {
         let st = c.slots[ci];
         if item::is_empty(st) { continue; }

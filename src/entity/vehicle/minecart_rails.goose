@@ -232,6 +232,15 @@ fn find_by_id(store: Store&, entity_id: i32) -> i64 {
     return -1;
 }
 
+fn find_by_id_dim(store: Store&, dim: i32, entity_id: i32) -> i64 {
+    for i in store.items.len {
+        if store.items[i].alive && store.items[i].dim == dim && store.items[i].id == entity_id {
+            return i;
+        }
+    }
+    return -1;
+}
+
 fn active_count(store: Store&) -> i64 {
     var cnt: i64 = 0;
     for &m in store.items {
@@ -290,11 +299,12 @@ fn place_on_rail(
     return place_on_rail_dim(store, w, world::DIM_OVERWORLD, bx, by, bz, item_name);
 }
 
-// Mount a player into a regular minecart. Returns true on success.
+// Mount a player into a regular minecart in the same dimension. Returns true on success.
 fn mount_player(store: Store&, cart_id: i32, p: player::Player&) -> bool {
     let idx = find_by_id(store, cart_id);
     if idx < 0 || idx >= store.items.len { return false; }
     let cart .= store.items[idx];
+    if cart.dim != p.dim { return false; }
     let is_regular = match cart.kind {
         Regular => true,
         _ => false,
@@ -324,8 +334,10 @@ fn dismount_player(store: Store&, p: player::Player&) -> i32 {
         cart.rider_dirty = true;
     }
     p.riding_entity_id = -1;
-    p.y = cart.y + 0.5;
-    p.fall_distance = 0.0;
+    if cart.dim == p.dim {
+        p.y = cart.y + 0.5;
+        p.fall_distance = 0.0;
+    }
     return vid;
 }
 
@@ -341,6 +353,12 @@ fn nudge_from_rider(store: Store&, cart_id: i32, yaw_deg: f32, forward: bool, ba
     let az = cos(rad) * 0.015 * dir;
     cart.vx += ax;
     cart.vz += az;
+}
+
+// Dimension-guarded variant of nudge_from_rider: ignores carts in other dimensions.
+fn nudge_from_rider_dim(store: Store&, dim: i32, cart_id: i32, yaw_deg: f32, forward: bool, backward: bool) {
+    if find_by_id_dim(store, dim, cart_id) < 0 { return; }
+    nudge_from_rider(store, cart_id, yaw_deg, forward, backward);
 }
 
 // Attack a minecart (left-click). Returns (matched, broken).
@@ -367,7 +385,9 @@ fn attack_minecart(
             for &p in pmgr.players {
                 if p.entity_id == rider_id && p.riding_entity_id == cart_id {
                     p.riding_entity_id = -1;
-                    p.y = cart.y + 0.5;
+                    if p.dim == cart.dim {
+                        p.y = cart.y + 0.5;
+                    }
                 }
             }
             cart.rider_entity_id = -1;
@@ -391,4 +411,18 @@ fn attack_minecart(
         return true, true;
     }
     return true, false;
+}
+
+// Dimension-guarded variant of attack_minecart: ignores carts in other dimensions.
+fn attack_minecart_dim(
+    store:      Store&,
+    dim:        i32,
+    cart_id:    i32,
+    damage:     f32,
+    creative:   bool,
+    drop_store: drops::Store&,
+    pmgr:       player::Manager&,
+) -> bool, bool {
+    if find_by_id_dim(store, dim, cart_id) < 0 { return false, false; }
+    return attack_minecart(store, cart_id, damage, creative, drop_store, pmgr);
 }

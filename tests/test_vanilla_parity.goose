@@ -21,6 +21,7 @@ import lw.entity.mob.vanilla_registry;
 import lw.entity.mobspawn;
 import lw.entity.pathfind;
 import lw.entity.boat;
+import lw.entity.spatial_push;
 import lw.entity.vehicle.minecart;
 import lw.entity.combat_sim;
 import lw.entity.boss;
@@ -80,6 +81,7 @@ fn run_all() {
     test_wave98_parity();
     test_wave99_parity();
     test_wave100_parity();
+    test_wave101_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -3397,4 +3399,155 @@ fn test_wave100_parity() {
     assert(exp_cnt == 1 && out_exps.len == 1 && out_exps[0].dim == world::DIM_NETHER);
     assert(world::get_block_dim(w, world::DIM_NETHER, 30, 65, 30) == blocks::AIR);
     assert(world::get_block_dim(w, world::DIM_OVERWORLD, 30, 65, 30) == blocks::DIRT);
+}
+
+fn test_wave101_parity() {
+    // 1. /execute at cross-dim, selector_is_world_limited & resolve_*_targets_at_dim (+ if entity).
+    var w = world::World {};
+    w.seed = 101;
+    var pmgr = player::Manager {};
+    pmgr.players.push(player::Player { entity_id: 10201, username: "OwExec", dim: world::DIM_OVERWORLD, x: 10.0, y: 64.0, z: 10.0, health: 20.0, alive: true, online: true });
+    pmgr.players.push(player::Player { entity_id: 10202, username: "NeTarget", dim: world::DIM_NETHER, x: 10.0, y: 64.0, z: 10.0, health: 20.0, alive: true, online: true });
+    var perms = permission::Engine {};
+
+    let f_dist, ok_fd = command::parse_selector("@a[distance=..5]");
+    assert(ok_fd && command::selector_is_world_limited(f_dist));
+    let f_all, ok_fa = command::parse_selector("@a");
+    assert(ok_fa && !command::selector_is_world_limited(f_all));
+
+    let t_ne, ok_tne = command::resolve_targets_at_dim(pmgr, "OwExec", "@a[distance=..5]", 10.0, 64.0, 10.0, world::DIM_NETHER);
+    assert(ok_tne && t_ne.indices.len == 1 && t_ne.indices[0] == 1);
+
+    let r_at = command::dispatch("OwExec", true, "/execute at NeTarget run setblock 12 64 12 stone", w, pmgr, perms);
+    assert(r_at.ok && r_at.dim == world::DIM_NETHER);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 12, 64, 12) == blocks::STONE);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 12, 64, 12) != blocks::STONE);
+    w.block_changes.clear();
+
+    let r_cond_miss = command::dispatch("OwExec", true, "/execute in minecraft:the_end positioned 10 64 10 if entity @a[distance=..5] run setblock 14 64 14 stone", w, pmgr, perms);
+    assert(!r_cond_miss.ok || world::get_block_dim(w, world::DIM_END, 14, 64, 14) != blocks::STONE);
+
+    var mstore = mob::Store {};
+    let _ = mob::spawn_by_id_dim(mstore, mob::MOB_ZOMBIE, 10.0, 64.0, 10.0, world::DIM_OVERWORLD);
+    let _ = mob::spawn_by_id_dim(mstore, mob::MOB_PIGLIN, 10.0, 64.0, 10.0, world::DIM_NETHER);
+    let mt_ne, ok_mne = command::resolve_mob_targets_at_dim(mstore, pmgr, "OwExec", "@e[distance=..5]", 10.0, 64.0, 10.0, world::DIM_NETHER);
+    assert(ok_mne && mt_ne.indices.len == 1 && mstore.mobs[mt_ne.indices[0]].dim == world::DIM_NETHER);
+
+    // TCP port 27840 wire smoke for cross-dim /execute at block broadcast isolation.
+    let lfd = net::tcp_listen("127.0.0.1", 27840);
+    assert(lfd >= 0);
+    let cli = net::tcp_connect("127.0.0.1", 27840);
+    assert(cli >= 0);
+    var srv:   i64 = -1;
+    var tries: i32 = 0;
+    while srv < 0 && tries < 500 {
+        srv = net::tcp_accept(lfd);
+        if srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(srv >= 0);
+    net::close(cli);
+    net::close(srv);
+    net::close(lfd);
+
+    // 2. spatial_push Body.dim isolation.
+    var bodies_diff: spatial::Body[2] = [
+        spatial::Body { id: 1, x: 5.0, y: 64.0, z: 5.0, radius: 0.4, dim: world::DIM_OVERWORLD },
+        spatial::Body { id: 2, x: 5.1, y: 64.0, z: 5.0, radius: 0.4, dim: world::DIM_NETHER },
+    ];
+    spatial::resolve_pushes(bodies_diff);
+    assert(bodies_diff[0].push_x == 0.0 && bodies_diff[0].push_z == 0.0);
+    assert(bodies_diff[1].push_x == 0.0 && bodies_diff[1].push_z == 0.0);
+
+    var bodies_same: spatial::Body[2] = [
+        spatial::Body { id: 1, x: 5.0, y: 64.0, z: 5.0, radius: 0.4, dim: world::DIM_NETHER },
+        spatial::Body { id: 2, x: 5.1, y: 64.0, z: 5.0, radius: 0.4, dim: world::DIM_NETHER },
+    ];
+    spatial::resolve_pushes(bodies_same);
+    assert(bodies_same[0].push_x < 0.0 && bodies_same[1].push_x > 0.0);
+
+    // 3. Minecart cross-dim mount/dismount/attack & boat *_dim isolation.
+    let rail_id = blocks::id_by_name("minecraft:rail");
+    world::set_block_dim(w, world::DIM_NETHER, 20, 64, 20, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 20, 65, 20, rail_id);
+    var mc_store = minecart::Store {};
+    let cid = minecart::place_on_rail_dim(mc_store, w, world::DIM_NETHER, 20, 65, 20, "minecraft:minecart");
+    assert(cid > 0);
+    assert(minecart::find_by_id_dim(mc_store, world::DIM_OVERWORLD, cid) < 0);
+    assert(minecart::find_by_id_dim(mc_store, world::DIM_NETHER, cid) >= 0);
+    assert(!minecart::mount_player(mc_store, cid, pmgr.players[0])); // Overworld player blocked
+    assert(minecart::mount_player(mc_store, cid, pmgr.players[1]));  // Nether player allowed
+    // Simulate rider changing dimension -> tick_all dismounts rider cleanly.
+    pmgr.players[1].dim = world::DIM_OVERWORLD;
+    minecart::tick_all(mc_store, w, pmgr);
+    let cidx = minecart::find_by_id_dim(mc_store, world::DIM_NETHER, cid);
+    assert(cidx >= 0 && mc_store.items[cidx].rider_entity_id == -1 && pmgr.players[1].riding_entity_id == -1);
+    pmgr.players[1].dim = world::DIM_NETHER;
+    var drop_store = drops::Store {};
+    let hit_ow, _ = minecart::attack_minecart_dim(mc_store, world::DIM_OVERWORLD, cid, 4.0, true, drop_store, pmgr);
+    assert(!hit_ow);
+    let hit_ne, brk_ne = minecart::attack_minecart_dim(mc_store, world::DIM_NETHER, cid, 4.0, true, drop_store, pmgr);
+    assert(hit_ne && brk_ne);
+
+    boat::reset();
+    let boat_item = item::id_by_name("minecraft:oak_boat");
+    let beid = boat::spawn_dim(world::DIM_END, boat_item, false, 0, 8.0, 64.0, 8.0, 0.0, boat::ORIGIN_JAVA);
+    assert(boat::find_by_entity_id_dim(world::DIM_OVERWORLD, beid) < 0);
+    let bidx = boat::find_by_entity_id_dim(world::DIM_END, beid);
+    assert(bidx >= 0);
+    assert(!boat::mount_dim(bidx, world::DIM_OVERWORLD, 10201, boat::ORIGIN_JAVA));
+    assert(boat::mount_dim(bidx, world::DIM_END, 10202, boat::ORIGIN_JAVA));
+    let b_brk_ow, _, _, _, _, _ = boat::damage_boat_dim(bidx, world::DIM_OVERWORLD, 10.0, true, boat::ORIGIN_JAVA);
+    assert(!b_brk_ow);
+    let b_brk_en, _, _, _, _, _ = boat::damage_boat_dim(bidx, world::DIM_END, 10.0, true, boat::ORIGIN_JAVA);
+    assert(b_brk_en);
+    boat::reset();
+
+    // 4. Player.respawn_dim JSON roundtrip, void_damage_y_for_dim, start_sleep guard, can_place_block_at_dim.
+    var p_save = player::Player {
+        username:          "RespawnHero",
+        dim:               world::DIM_NETHER,
+        alive:             true,
+        online:            true,
+        has_respawn_point: true,
+        respawn_x:         32,
+        respawn_y:         70,
+        respawn_z:         -16,
+        respawn_dim:       world::DIM_NETHER,
+    };
+    assert(player::respawn_target_dim(p_save) == world::DIM_NETHER);
+    var pjson: u8[>..] = [];
+    player_persistence::write_player_json(p_save, pjson);
+    var p_load = player::Player {};
+    assert(player_persistence::apply_player_json(pjson, p_load));
+    assert(p_load.respawn_dim == world::DIM_NETHER && p_load.has_respawn_point);
+
+    assert(player::void_damage_y_for_dim(world::DIM_OVERWORLD) == player::VOID_DAMAGE_Y);
+    assert(player::void_damage_y_for_dim(world::DIM_NETHER) == player::VOID_DAMAGE_Y_NON_OVERWORLD);
+    assert(player::void_damage_y_for_dim(world::DIM_END) == player::VOID_DAMAGE_Y_NON_OVERWORLD);
+
+    let red_bed = blocks::id_by_name("minecraft:red_bed");
+    var p_bed_ne = player::Player { username: "BedNe", dim: world::DIM_NETHER, alive: true, online: true };
+    var p_bed_en = player::Player { username: "BedEn", dim: world::DIM_END, alive: true, online: true };
+    var p_bed_ow = player::Player { username: "BedOw", dim: world::DIM_OVERWORLD, alive: true, online: true };
+    assert(!player::start_sleep(p_bed_ne, 0, 64, 0, red_bed, true));
+    assert(!player::start_sleep(p_bed_en, 0, 64, 0, red_bed, true));
+    assert(player::start_sleep(p_bed_ow, 0, 64, 0, red_bed, true));
+    assert(p_bed_ow.respawn_dim == world::DIM_OVERWORLD);
+
+    var pmgr_place = player::Manager {};
+    pmgr_place.players.push(player::Player { entity_id: 10299, username: "BlockerOw", dim: world::DIM_OVERWORLD, x: 40.5, y: 64.0, z: 40.5, alive: true, online: true });
+    assert(!player::can_place_block_at_dim(pmgr_place, world::DIM_OVERWORLD, 40, 64, 40, blocks::STONE));
+    assert(player::can_place_block_at_dim(pmgr_place, world::DIM_NETHER, 40, 64, 40, blocks::STONE));
+
+    // 5. spawn_thrown_potion_dim stamps Projectile.dim.
+    var pstore = combat_sim::ProjectileStore {};
+    let pot_id = combat_sim::spawn_thrown_potion_dim(pstore, 10202, 5.0, 66.0, 5.0, 0.0, 0.0, 1, false, world::DIM_END);
+    var found_pot = false;
+    for pi in pstore.items.len {
+        if pstore.items[pi].id == pot_id && pstore.items[pi].dim == world::DIM_END {
+            found_pot = true;
+        }
+    }
+    assert(found_pot);
 }

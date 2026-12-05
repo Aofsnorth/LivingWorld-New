@@ -280,6 +280,17 @@ fn loot_rng_seed(seed: u64, x: i32, y: i32, z: i32) -> u64 {
     return if h == 0 { 0xCAFEBABE12345678 } else { h };
 }
 
+// Dimension-aware loot seed: identical to `loot_rng_seed` in Overworld (dim == 0),
+// distinct deterministic stream for Nether/End chests sharing the same (x, y, z).
+fn loot_rng_seed_dim(seed: u64, dim: i32, x: i32, y: i32, z: i32) -> u64 {
+    if dim == 0 {
+        return loot_rng_seed(seed, x, y, z);
+    }
+    let ud = dim as! u64;
+    let mixed: u64 = (seed ^ (ud * 0x517CC1B727220A95)) * 0x9E3779B97F4A7C15;
+    return loot_rng_seed(mixed, x, y, z);
+}
+
 fn loot_rng_next(state: u64&) -> u64 {
     state += 0x9E3779B97F4A7C15;
     var z: u64 = state;
@@ -640,7 +651,7 @@ fn roll_structure_loot_item(kind: i32, state: u64&) -> item::ItemStack {
 
 // Deterministically populate 4-9 vanilla loot stacks into random distinct slots of a structure chest.
 fn populate_structure_chest_loot(c: ChestData&, kind: i32, seed: u64) {
-    var rng_state = loot_rng_seed(seed, c.x, c.y, c.z);
+    var rng_state = loot_rng_seed_dim(seed, c.dim, c.x, c.y, c.z);
     let num_stacks = loot_rng_range(rng_state, 4, 9);
     var slot_order: i32[27] = [
         0, 1, 2, 3, 4, 5, 6, 7, 8,

@@ -115,6 +115,7 @@ struct PlayerCtx {
     latency_ms: i32      = 0,
     tps:        f64      = 20.0,
     exempt:     bool     = false,
+    dim:        i32      = 0,
 }
 
 struct MoveEvent {
@@ -123,12 +124,15 @@ struct MoveEvent {
     dt:        f64  = 0.05,
     real_dt:   f64  = 0.05,
     cancelled: bool = false,
+    from_dim:  i32  = 0,
+    to_dim:    i32  = 0,
 }
 
 struct AttackEvent {
     target_pos: Vec3 = Vec3 {},
     interval:   f64  = 0.0,
     cancelled:  bool = false,
+    target_dim: i32  = 0,
 }
 
 struct CheckResult {

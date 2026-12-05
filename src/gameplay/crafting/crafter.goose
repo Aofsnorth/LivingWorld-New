@@ -14,6 +14,7 @@ struct CrafterData {
     slots:         item::ItemStack[9] = [item::ItemStack {}; 9],
     disabled_mask: u16                = 0, // bits 0..8
     powered:       bool               = false,
+    dim:           i32                = 0,
 }
 
 fn crafter_is_slot_disabled(c: CrafterData&, slot: i32) -> bool {
@@ -141,6 +142,7 @@ struct CrafterEjectResult {
     ejected_x:        i32                = 0,
     ejected_y:        i32                = 0,
     ejected_z:        i32                = 0,
+    dim:              i32                = 0,
 }
 
 // Insert stack into a facing container's slots (merging existing stacks first, then empty slots).
@@ -255,7 +257,7 @@ fn crafter_pulse_eject(
     has_container:    bool,
     dst:              item::ItemStack[:],
 ) -> CrafterEjectResult {
-    var res = CrafterEjectResult {};
+    var res = CrafterEjectResult { dim: c.dim };
     let rising = redstone_powered && !c.powered;
     c.powered = redstone_powered;
     if !rising { return res; }
@@ -277,6 +279,7 @@ fn crafter_pulse_eject(
     res.ejected_x = cx + dx;
     res.ejected_y = cy + dy;
     res.ejected_z = cz + dz;
+    res.dim = c.dim;
 
     let ins, drop = crafter_eject_stack(has_container, dst, out);
     res.inserted_count = ins;
@@ -317,4 +320,20 @@ fn crafter_pulse_eject(
         ri++;
     }
     return res;
+}
+
+// Dimension-guarded sibling of `crafter_pulse_eject`. Rejects cross-dimension pulses (`c.dim != dim`).
+fn crafter_pulse_eject_dim(
+    c:                CrafterData&,
+    redstone_powered: bool,
+    dim:              i32,
+    cx:               i32,
+    cy:               i32,
+    cz:               i32,
+    facing:           i32,
+    has_container:    bool,
+    dst:              item::ItemStack[:],
+) -> CrafterEjectResult {
+    if c.dim != dim { return CrafterEjectResult { dim: dim }; }
+    return crafter_pulse_eject(c, redstone_powered, cx, cy, cz, facing, has_container, dst);
 }

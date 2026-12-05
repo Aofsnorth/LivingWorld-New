@@ -155,7 +155,7 @@ fn resolve_score_holder(pmgr: player::Manager&, ctx: ExecuteContext&, tok: const
     var out: u8[..32] = "";
     if tok.len == 0 { return out, false; }
     if tok[0] == '@' {
-        let tgts, ok = resolve_targets_at(pmgr, ctx.sender, tok, ctx.x, ctx.y, ctx.z);
+        let tgts, ok = resolve_targets_at_dim(pmgr, ctx.sender, tok, ctx.x, ctx.y, ctx.z, ctx.dim);
         if !ok || tgts.indices.len != 1 { return out, false; }
         copy_u8_32(out, pmgr.players[tgts.indices[0]].username);
         return out, true;
@@ -466,11 +466,11 @@ fn eval_execute_if_unless(
         let tok = args.tokens[idx + 2];
         var next: ExecuteContext[..64] = [];
         for c in ctxs {
-            let tgts, ok = resolve_targets_at(pmgr, c.sender, tok, c.x, c.y, c.z);
+            let tgts, ok = resolve_targets_at_dim(pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
             if !ok { let _ = fail_cmd(res, "Invalid entity selector in /execute if entity"); return false; }
             var found_any = tgts.indices.len > 0;
             if !found_any && has_mobs {
-                let m_tgts, ok_m = resolve_mob_targets_at(mobs, pmgr, c.sender, tok, c.x, c.y, c.z);
+                let m_tgts, ok_m = resolve_mob_targets_at_dim(mobs, pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
                 if !ok_m { let _ = fail_cmd(res, "Invalid entity selector in /execute if entity"); return false; }
                 if m_tgts.indices.len > 0 { found_any = true; }
             }
@@ -585,7 +585,7 @@ fn eval_execute_if_unless(
         let item_tok = args.tokens[idx + 5];
         var next: ExecuteContext[..64] = [];
         for c in ctxs {
-            let tgts, ok_t = resolve_targets_at(pmgr, c.sender, tgt_tok, c.x, c.y, c.z);
+            let tgts, ok_t = resolve_targets_at_dim(pmgr, c.sender, tgt_tok, c.x, c.y, c.z, c.dim);
             if !ok_t { let _ = fail_cmd(res, "Invalid entity selector in /execute if|unless slots"); return false; }
             var matched = false;
             for ti in tgts.indices {

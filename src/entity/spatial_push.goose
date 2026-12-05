@@ -34,6 +34,7 @@ struct Body {
     radius: f64 = 0.3,
     push_x: f64 = 0.0,
     push_z: f64 = 0.0,
+    dim:    i32 = 0,
 }
 
 struct PlayerPush {
@@ -157,6 +158,7 @@ checkfree fn resolve_pushes_csr(bodies: Body[:], sorted: i32[:]) {
         let bx = bodies[i].x;
         let by = bodies[i].y;
         let bz = bodies[i].z;
+        let bdim = bodies[i].dim;
         let br = bodies[i].radius;
         let bid = bodies[i].id;
         var px = bodies[i].push_x;
@@ -179,8 +181,7 @@ checkfree fn resolve_pushes_csr(bodies: Body[:], sorted: i32[:]) {
                     for k in lo..hi {
                         let j = sorted[k] as i64;
                         if j > i && j < n {
-                            let oy = abs(by - bodies[j].y);
-                            if oy < 1.8 {
+                            if bodies[j].dim == bdim && abs(by - bodies[j].y) < 1.8 {
                                 let ox = bx - bodies[j].x;
                                 let oz = bz - bodies[j].z;
                                 let min_d = br + bodies[j].radius;

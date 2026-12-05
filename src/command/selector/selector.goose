@@ -59,6 +59,30 @@ fn entity_matches_tags_and_team(entity: const u8[:], f: SelectorFilter&) -> bool
     return true;
 }
 
+fn selector_effective_sort(f: SelectorFilter&) -> u8 {
+    if f.sort_mode != SELECTOR_SORT_DEFAULT {
+        return f.sort_mode;
+    }
+    if f.kind == 'p' || f.kind == 'n' {
+        return SELECTOR_SORT_NEAREST;
+    }
+    if f.kind == 'r' {
+        return SELECTOR_SORT_RANDOM;
+    }
+    return SELECTOR_SORT_ARBITRARY;
+}
+
+// Vanilla Java EntitySelector.isWorldLimited(): coordinate (x/y/z), volume (dx/dy/dz),
+// distance, or distance-based sort (nearest/furthest, including default @p/@n) restrict
+// selection to the execution dimension; plain @a/@r/@e remain cross-dimensional.
+fn selector_is_world_limited(f: SelectorFilter&) -> bool {
+    if f.has_dist_min || f.has_dist_max { return true; }
+    if f.has_dx || f.has_dy || f.has_dz { return true; }
+    if f.has_x || f.has_y || f.has_z { return true; }
+    let sort_m = selector_effective_sort(f);
+    return sort_m == SELECTOR_SORT_NEAREST || sort_m == SELECTOR_SORT_FURTHEST;
+}
+
 fn player_matches_filter(p: player::Player&, f: SelectorFilter&, ox: f64, oy: f64, oz: f64) -> bool {
     if !p.online { return false; }
     if f.has_type {
@@ -101,6 +125,18 @@ fn player_matches_filter(p: player::Player&, f: SelectorFilter&, ox: f64, oy: f6
     return true;
 }
 
+fn player_matches_filter_dim(
+    p:        player::Player&,
+    f:        SelectorFilter&,
+    ox:       f64,
+    oy:       f64,
+    oz:       f64,
+    exec_dim: i32,
+) -> bool {
+    if selector_is_world_limited(f) && p.dim != exec_dim { return false; }
+    return player_matches_filter(p, f, ox, oy, oz);
+}
+
 fn deterministic_pick_index(sender: const u8[:], count: i64) -> i64 {
     if count <= 1 { return 0; }
     var h: u64 = 1469598103934665603;
@@ -110,14 +146,15 @@ fn deterministic_pick_index(sender: const u8[:], count: i64) -> i64 {
     return (h % (count as u64)) as i64;
 }
 
-// Resolve a selector (@p, @a, @r, @s, @e, @n with optional args) or username using explicit origin.
-fn resolve_targets_at(
-    pmgr:   player::Manager&,
-    sender: const u8[:],
-    token:  const u8[:],
-    base_x: f64,
-    base_y: f64,
-    base_z: f64,
+// Resolve a selector (@p, @a, @r, @s, @e, @n with optional args) or username using explicit origin & dimension.
+fn resolve_targets_at_dim(
+    pmgr:     player::Manager&,
+    sender:   const u8[:],
+    token:    const u8[:],
+    base_x:   f64,
+    base_y:   f64,
+    base_z:   f64,
+    exec_dim: i32,
 ) -> TargetList, bool {
     var out = TargetList {};
     if token.len == 0 { return out, false; }
@@ -140,7 +177,7 @@ fn resolve_targets_at(
 
     if f.kind == 's' {
         let sidx = find_player_ci(pmgr, sender);
-        if sidx >= 0 && player_matches_filter(pmgr.players[sidx], f, ox, oy, oz) {
+        if sidx >= 0 && player_matches_filter_dim(pmgr.players[sidx], f, ox, oy, oz, exec_dim) {
             out.indices.push(sidx);
         }
         return out, true;
@@ -150,7 +187,7 @@ fn resolve_targets_at(
     var cand_idx:   i64[..64] = [];
     var cand_dist2: f64[..64] = [];
     for i in pmgr.players.len {
-        if !player_matches_filter(pmgr.players[i], f, ox, oy, oz) { continue; }
+        if !player_matches_filter_dim(pmgr.players[i], f, ox, oy, oz, exec_dim) { continue; }
         if cand_idx.len >= 64 { break; }
         let dx = pmgr.players[i].x - ox;
         let dy = pmgr.players[i].y - oy;
@@ -162,16 +199,7 @@ fn resolve_targets_at(
     if cand_idx.len == 0 { return out, true; }
 
     // Determine effective sort mode & limit.
-    var sort_m = f.sort_mode;
-    if sort_m == SELECTOR_SORT_DEFAULT {
-        if f.kind == 'p' || f.kind == 'n' {
-            sort_m = SELECTOR_SORT_NEAREST;
-        } else if f.kind == 'r' {
-            sort_m = SELECTOR_SORT_RANDOM;
-        } else {
-            sort_m = SELECTOR_SORT_ARBITRARY;
-        }
-    }
+    let sort_m = selector_effective_sort(f);
 
     if sort_m == SELECTOR_SORT_NEAREST || sort_m == SELECTOR_SORT_FURTHEST {
         var i: i64 = 1;
@@ -216,9 +244,23 @@ fn resolve_targets_at(
     return out, true;
 }
 
+// Resolve a selector (@p, @a, @r, @s, @e, @n with optional args) or username using explicit origin.
+fn resolve_targets_at(
+    pmgr:   player::Manager&,
+    sender: const u8[:],
+    token:  const u8[:],
+    base_x: f64,
+    base_y: f64,
+    base_z: f64,
+) -> TargetList, bool {
+    let sdim = sender_dim(pmgr, sender);
+    return resolve_targets_at_dim(pmgr, sender, token, base_x, base_y, base_z, sdim);
+}
+
 // Resolve a selector (@p, @a, @r, @s, @e, @n with optional args) or username into 0..N player indices.
 // Returns (TargetList, selector_valid). selector_valid is false only on malformed @selector syntax.
 fn resolve_targets(pmgr: player::Manager&, sender: const u8[:], token: const u8[:]) -> TargetList, bool {
     let sx, sy, sz = sender_pos(pmgr, sender);
-    return resolve_targets_at(pmgr, sender, token, sx, sy, sz);
+    let sdim = sender_dim(pmgr, sender);
+    return resolve_targets_at_dim(pmgr, sender, token, sx, sy, sz, sdim);
 }

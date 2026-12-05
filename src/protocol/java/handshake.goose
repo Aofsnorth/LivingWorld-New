@@ -202,7 +202,7 @@ fn send_initial_play(
 
     g_jhs_play_wire.clear();
     let hashed_seed = respawn_seed_hash(w.seed);
-    java_packets::encode_login_play(g_jhs_play_wire, p.entity_id, s.max_p, s.view_dist, s.sim_dist, p.gamemode as u8, hashed_seed, s.online_mode);
+    java_packets::encode_login_play_dim(g_jhs_play_wire, p.entity_id, s.max_p, s.view_dist, s.sim_dist, p.gamemode as u8, hashed_seed, s.online_mode, pdim);
     java_packets::encode_change_difficulty(g_jhs_play_wire, s.difficulty, false);
     java_packets::encode_player_abilities(g_jhs_play_wire, p.gamemode);
     java_packets::encode_set_chunk_cache_radius(g_jhs_play_wire, s.view_dist);

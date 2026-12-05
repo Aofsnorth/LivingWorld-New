@@ -11,7 +11,7 @@ import math;
 import gameplay.anticheat.types;
 
 fn inspect_speed_scaled(ctx: PlayerCtx, ev: MoveEvent, speed_mult: f64) -> CheckResult {
-    if ev.dt <= 0.0 { return CheckResult {}; }
+    if ev.dt <= 0.0 || ev.from_dim != ev.to_dim { return CheckResult {}; }
     let dx = ev.to.x - ev.from.x;
     let dz = ev.to.z - ev.from.z;
     let dy = ev.to.y - ev.from.y;
@@ -35,6 +35,11 @@ fn inspect_speed(ctx: PlayerCtx, ev: MoveEvent) -> CheckResult {
 }
 
 fn inspect_reach(ctx: PlayerCtx, ev: AttackEvent) -> CheckResult {
+    if ctx.dim != ev.target_dim {
+        var xres = CheckResult { vio: REACH_MAX + REACH_TOL, mitigate: Mitigation.Cancel };
+        copy64(xres.reason, "cross-dim reach");
+        return xres;
+    }
     let dx = ev.target_pos.x - ctx.pos.x;
     let dy = ev.target_pos.y - (ctx.pos.y + ctx.eye_height);
     let dz = ev.target_pos.z - ctx.pos.z;
@@ -71,6 +76,7 @@ fn inspect_autoclicker(ev: AttackEvent) -> CheckResult {
 }
 
 fn inspect_killaura(ctx: PlayerCtx, ev: AttackEvent) -> CheckResult {
+    if ctx.dim != ev.target_dim { return CheckResult {}; }
     let dx = ev.target_pos.x - ctx.pos.x;
     let dy = ev.target_pos.y - (ctx.pos.y + ctx.eye_height);
     let dz = ev.target_pos.z - ctx.pos.z;

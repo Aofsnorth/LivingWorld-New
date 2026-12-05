@@ -9,6 +9,7 @@ import protocol.nbt;
 import protocol.java_packets.constants;
 import protocol.java_packets.entity_meta;
 import protocol.java_packets.entity_spawn;
+import protocol.java_packets.play_state;
 
 var g_jp_ent_body: u8[>..] = [];
 
@@ -58,15 +59,18 @@ struct RespawnInfo {
     is_flat:           bool   = false,
     has_death_pos:     bool   = false,
     death_pos:         i32[3] = [0; 3],
+    death_dim:         i32    = 0,
     sea_level:         i32    = 63,
     data_kept:         u8     = 0,
 }
 
-// Protocol 777 respawn in the Java adapter's Overworld.
-fn encode_respawn(out: u8[>..]&, info: RespawnInfo) {
+// Protocol 777 (26.3) respawn in the target dimension (`0`=Overworld, `-1`=Nether, `1`=End).
+fn encode_respawn_dim(out: u8[>..]&, info: RespawnInfo, dim: i32) {
+    let dim_type_id = java_dimension_type_id(dim);
+    let dim_name = java_dimension_name(dim);
     g_jp_ent_body.clear();
-    codec::write_i32(g_jp_ent_body, 0); // dimension type ID 0 (overworld)
-    codec::write_string(g_jp_ent_body, "minecraft:overworld");
+    codec::write_i32(g_jp_ent_body, dim_type_id); // dimension_type registry ID (0=overworld, 2=the_end, 3=the_nether)
+    codec::write_string(g_jp_ent_body, dim_name);
     binary::write_i64be(g_jp_ent_body, info.hashed_seed);
     codec::write_i32(g_jp_ent_body, info.gamemode);
     codec::write_i32(g_jp_ent_body, info.previous_gamemode + 1); // 0 = absent
@@ -74,13 +78,18 @@ fn encode_respawn(out: u8[>..]&, info: RespawnInfo) {
     g_jp_ent_body.push(if info.is_flat { 1 } else { 0 });
     g_jp_ent_body.push(if info.has_death_pos { 1 } else { 0 });
     if info.has_death_pos {
-        codec::write_string(g_jp_ent_body, "minecraft:overworld");
+        codec::write_string(g_jp_ent_body, java_dimension_name(info.death_dim));
         binary::write_u64be(g_jp_ent_body, codec::pack_pos(info.death_pos[0], info.death_pos[1], info.death_pos[2]));
     }
     codec::write_i32(g_jp_ent_body, 0); // portal cooldown
     codec::write_i32(g_jp_ent_body, info.sea_level);
     g_jp_ent_body.push(info.data_kept);
     codec::frame_java_packet(out, CB_PLAY_RESPAWN, g_jp_ent_body);
+}
+
+// Legacy Overworld wrapper for Protocol 777 (26.3) respawn.
+fn encode_respawn(out: u8[>..]&, info: RespawnInfo) {
+    encode_respawn_dim(out, info, 0);
 }
 
 // Smooth interpolated position+rotation sync (Java 26.3 ClientboundEntityPositionSyncPacket, ID 35).

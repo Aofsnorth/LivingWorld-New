@@ -259,10 +259,18 @@ fn is_double_chest(s: Store&, x: i32, y: i32, z: i32) -> bool {
 fn double_chest_get_slot(s: Store&, primary_idx: i64, partner_idx: i64, slot: i32) -> item::ItemStack {
     if slot < 0 || slot >= 54 { return item::empty_stack(); }
     if slot < 27 {
-        if primary_idx < 0 || primary_idx >= s.chests.len { return item::empty_stack(); }
+        if primary_idx < 0 || primary_idx >= s.chests.len || !s.chests[primary_idx].active {
+            return item::empty_stack();
+        }
         return s.chests[primary_idx].slots[slot];
     }
-    if partner_idx < 0 || partner_idx >= s.chests.len { return item::empty_stack(); }
+    if partner_idx < 0 || partner_idx >= s.chests.len || !s.chests[partner_idx].active {
+        return item::empty_stack();
+    }
+    if primary_idx >= 0 && primary_idx < s.chests.len
+        && s.chests[primary_idx].dim != s.chests[partner_idx].dim {
+        return item::empty_stack();
+    }
     return s.chests[partner_idx].slots[slot - 27];
 }
 
@@ -276,12 +284,20 @@ fn double_chest_set_slot(
 ) -> bool {
     if slot < 0 || slot >= 54 { return false; }
     if slot < 27 {
-        if primary_idx < 0 || primary_idx >= s.chests.len { return false; }
+        if primary_idx < 0 || primary_idx >= s.chests.len || !s.chests[primary_idx].active {
+            return false;
+        }
         s.chests[primary_idx].slots[slot] = stack;
         s.dirty = true;
         return true;
     }
-    if partner_idx < 0 || partner_idx >= s.chests.len { return false; }
+    if partner_idx < 0 || partner_idx >= s.chests.len || !s.chests[partner_idx].active {
+        return false;
+    }
+    if primary_idx >= 0 && primary_idx < s.chests.len
+        && s.chests[primary_idx].dim != s.chests[partner_idx].dim {
+        return false;
+    }
     s.chests[partner_idx].slots[slot - 27] = stack;
     s.dirty = true;
     return true;

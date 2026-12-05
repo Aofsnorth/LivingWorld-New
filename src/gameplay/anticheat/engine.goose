@@ -208,6 +208,26 @@ fn check_reach(px: f64, py: f64, pz: f64, tx: f64, ty: f64, tz: f64, creative: b
     return true;
 }
 
+fn check_reach_dim(
+    p_dim:    i32,
+    px:       f64,
+    py:       f64,
+    pz:       f64,
+    t_dim:    i32,
+    tx:       f64,
+    ty:       f64,
+    tz:       f64,
+    creative: bool,
+    prof:     Profile&,
+) -> bool {
+    if prof.exempt { return true; }
+    if p_dim != t_dim {
+        prof.violations++;
+        return false;
+    }
+    return check_reach(px, py, pz, tx, ty, tz, creative, prof);
+}
+
 fn check_movement(dx: f64, dy: f64, dz: f64, on_ground: bool, creative: bool, prof: Profile&) -> bool {
     if creative || prof.exempt {
         prof.air_ticks = 0;
@@ -269,6 +289,23 @@ fn make_ctx(
     return ctx;
 }
 
+fn make_ctx_dim(
+    key:       const u8[:],
+    x:         f64,
+    y:         f64,
+    z:         f64,
+    yaw:       f64,
+    pitch:     f64,
+    sprinting: bool,
+    on_ground: bool,
+    exempt:    bool,
+    dim:       i32,
+) -> PlayerCtx {
+    var ctx = make_ctx(key, x, y, z, yaw, pitch, sprinting, on_ground, exempt);
+    ctx.dim = dim;
+    return ctx;
+}
+
 // Returns true if movement is allowed, false if cancelled/setback by anticheat.
 // Uses actual elapsed dt (clamped to [0.05, 1.00]s) and speed_mult (Speed effect/ice/knockback),
 // and resets the Speed violation score when issuing a setback to prevent rollback death spirals.
@@ -321,6 +358,28 @@ fn check_player_move_dt(
     return true;
 }
 
+fn check_player_move_dt_dim(
+    key:        const u8[:],
+    from_dim:   i32,
+    fx:         f64,
+    fy:         f64,
+    fz:         f64,
+    to_dim:     i32,
+    tx:         f64,
+    ty:         f64,
+    tz:         f64,
+    yaw:        f64,
+    pitch:      f64,
+    sprinting:  bool,
+    on_ground:  bool,
+    exempt:     bool,
+    dt:         f64,
+    speed_mult: f64,
+) -> bool {
+    if !g_engine.cfg.enabled || exempt || from_dim != to_dim { return true; }
+    return check_player_move_dt(key, fx, fy, fz, tx, ty, tz, yaw, pitch, sprinting, on_ground, exempt, dt, speed_mult);
+}
+
 fn check_player_move(
     key:       const u8[:],
     fx:        f64,
@@ -338,6 +397,53 @@ fn check_player_move(
     return check_player_move_dt(key, fx, fy, fz, tx, ty, tz, yaw, pitch, sprinting, on_ground, exempt, 0.05, 1.0);
 }
 
+fn check_player_move_dim(
+    key:       const u8[:],
+    from_dim:  i32,
+    fx:        f64,
+    fy:        f64,
+    fz:        f64,
+    to_dim:    i32,
+    tx:        f64,
+    ty:        f64,
+    tz:        f64,
+    yaw:       f64,
+    pitch:     f64,
+    sprinting: bool,
+    on_ground: bool,
+    exempt:    bool,
+) -> bool {
+    return check_player_move_dt_dim(key, from_dim, fx, fy, fz, to_dim, tx, ty, tz, yaw, pitch, sprinting, on_ground, exempt, 0.05, 1.0);
+}
+
+// Dimension-aware sibling of `check_player_attack`; always rejects cross-dimension targets.
+fn check_player_attack_dim(
+    key:    const u8[:],
+    p_dim:  i32,
+    px:     f64,
+    py:     f64,
+    pz:     f64,
+    yaw:    f64,
+    pitch:  f64,
+    t_dim:  i32,
+    tx:     f64,
+    ty:     f64,
+    tz:     f64,
+    exempt: bool,
+) -> bool {
+    if !g_engine.cfg.enabled || exempt { return true; }
+    let ctx = make_ctx_dim(key, px, py, pz, yaw, pitch, false, true, exempt, p_dim);
+    var ev = AttackEvent {
+        target_pos: Vec3 { x: tx, y: ty, z: tz },
+        interval:   0.25,
+        target_dim: t_dim,
+    };
+    g_ac_outs.clear();
+    let _ = handle_attack(g_engine, ctx, ev, g_ac_outs);
+    if p_dim != t_dim { return false; }
+    return !ev.cancelled;
+}
+
 // Returns true if attack is allowed, false if cancelled by anticheat (Reach / KillAura / Autoclicker).
 fn check_player_attack(
     key:    const u8[:],
@@ -351,15 +457,7 @@ fn check_player_attack(
     tz:     f64,
     exempt: bool,
 ) -> bool {
-    if !g_engine.cfg.enabled || exempt { return true; }
-    let ctx = make_ctx(key, px, py, pz, yaw, pitch, false, true, exempt);
-    var ev = AttackEvent {
-        target_pos: Vec3 { x: tx, y: ty, z: tz },
-        interval:   0.25,
-    };
-    g_ac_outs.clear();
-    let _ = handle_attack(g_engine, ctx, ev, g_ac_outs);
-    return !ev.cancelled;
+    return check_player_attack_dim(key, 0, px, py, pz, yaw, pitch, 0, tx, ty, tz, exempt);
 }
 
 // Returns true if block break/place reach is within allowed range.
@@ -375,4 +473,21 @@ fn check_player_block_reach(
 ) -> bool {
     if !g_engine.cfg.enabled || prof.exempt { return true; }
     return check_reach(px, py + 1.62, pz, bx + 0.5, by + 0.5, bz + 0.5, creative, prof);
+}
+
+// Dimension-aware sibling of `check_player_block_reach`; rejects cross-dimension block actions.
+fn check_player_block_reach_dim(
+    p_dim:    i32,
+    px:       f64,
+    py:       f64,
+    pz:       f64,
+    b_dim:    i32,
+    bx:       i32,
+    by:       i32,
+    bz:       i32,
+    creative: bool,
+    prof:     Profile&,
+) -> bool {
+    if !g_engine.cfg.enabled || prof.exempt { return true; }
+    return check_reach_dim(p_dim, px, py + 1.62, pz, b_dim, bx + 0.5, by + 0.5, bz + 0.5, creative, prof);
 }
