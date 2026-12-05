@@ -385,8 +385,11 @@ fn tick_maintenance_phase(
                     let _ = crossplay::kick_player(java_srv, rt.bedrock_srv, players, a.target, a.text);
                 },
                 SetBlock => {
-                    world::set_block(w, a.x, a.y, a.z, a.block_id);
-                    crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, a.x, a.y, a.z, a.block_id);
+                    world::set_block_dim(w, a.dim, a.x, a.y, a.z, a.block_id);
+                    if w.block_changes.len > 0 {
+                        crossplay::broadcast_block_changes_dim(java_srv, rt.bedrock_srv, players, w.block_changes);
+                        w.block_changes.clear();
+                    }
                 },
                 RunCommand => {
                     let pres = command::dispatch("plugin", true, a.text, w, players, perms);

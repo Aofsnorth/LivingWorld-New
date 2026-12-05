@@ -18,6 +18,7 @@ import protocol.crossplay.sync_containers;
 import protocol.crossplay.sync_player_state;
 import protocol.crossplay.chat_pl9;
 import entity.boat;
+import entity.player;
 import entity.sound;
 import gameplay.blocks;
 import gameplay.item;
@@ -35,6 +36,141 @@ const JAVA_SOUND_CAT_PLAYER:      i32 = 7;
 const JAVA_BLOCK_EVENT_BELL_RING: u8  = 1;
 const BEDROCK_BOAT_LINK_RIDER:    u8  = 1;
 const BEDROCK_BOAT_LINK_REMOVE:   u8  = 0;
+
+// Resolve a boat's dimension from `boat::g_boats` (alive slots first, then recently
+// removed slots whose `entity_id` has not yet been overwritten, so EV_REMOVE still filters).
+fn resolve_boat_event_dim(entity_id: i32) -> i32, bool {
+    if entity_id <= 0 { return 0, false; }
+    for b in boat::g_boats {
+        if b.alive && b.entity_id == entity_id {
+            return b.dim, true;
+        }
+    }
+    for b in boat::g_boats {
+        if b.entity_id == entity_id {
+            return b.dim, true;
+        }
+    }
+    return 0, false;
+}
+
+fn send_bedrock_boat_pkt(bsrv: bedrock_proto::Server&, bdim: i32, has_dim: bool, pkt: const u8[:]) {
+    if has_dim {
+        bedrock_proto::broadcast_game_packet_dim(bsrv, bdim, pkt);
+    } else {
+        bedrock_proto::broadcast_game_packet(bsrv, pkt);
+    }
+}
+
+fn relay_boat_event_to_bedrock(bsrv: bedrock_proto::Server&, ev: boat::SyncEvent, bdim: i32, has_dim: bool) {
+    g_sync_bpkt.clear();
+    if ev.kind == boat::EV_SPAWN {
+        bedrock_packets::encode_add_actor_boat(
+            g_sync_bpkt,
+            ev.entity_id,
+            ev.is_chest_boat,
+            ev.wood_variant,
+            ev.x as f32,
+            ev.y as f32,
+            ev.z as f32,
+            ev.yaw,
+        );
+    } else if ev.kind == boat::EV_MOUNT {
+        bedrock_packets::encode_set_actor_link(g_sync_bpkt, ev.entity_id, ev.passenger_id, BEDROCK_BOAT_LINK_RIDER);
+    } else if ev.kind == boat::EV_DISMOUNT {
+        bedrock_packets::encode_set_actor_link(g_sync_bpkt, ev.entity_id, ev.passenger_id, BEDROCK_BOAT_LINK_REMOVE);
+    } else if ev.kind == boat::EV_MOVE {
+        bedrock_packets::encode_move_actor_absolute(
+            g_sync_bpkt,
+            ev.entity_id as! u64,
+            ev.x as f32,
+            ev.y as f32,
+            ev.z as f32,
+            0.0,
+            ev.yaw,
+            true,
+        );
+    } else if ev.kind == boat::EV_HURT {
+        bedrock_packets::encode_actor_event(g_sync_bpkt, ev.entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
+        send_bedrock_boat_pkt(bsrv, bdim, has_dim, g_sync_bpkt);
+        g_sync_bpkt.clear();
+        bedrock_packets::encode_play_sound(g_sync_bpkt, "hit.wood", ev.x as f32, ev.y as f32, ev.z as f32, 0.8, 1.0);
+    } else if ev.kind == boat::EV_REMOVE {
+        if ev.passenger_id > 0 {
+            bedrock_packets::encode_set_actor_link(g_sync_bpkt, ev.entity_id, ev.passenger_id, BEDROCK_BOAT_LINK_REMOVE);
+            send_bedrock_boat_pkt(bsrv, bdim, has_dim, g_sync_bpkt);
+            g_sync_bpkt.clear();
+        }
+        bedrock_packets::encode_remove_actor(g_sync_bpkt, ev.entity_id);
+        send_bedrock_boat_pkt(bsrv, bdim, has_dim, g_sync_bpkt);
+        g_sync_bpkt.clear();
+        bedrock_packets::encode_play_sound(g_sync_bpkt, "dig.wood", ev.x as f32, ev.y as f32, ev.z as f32, 0.8, 1.0);
+    }
+    if g_sync_bpkt.len > 0 {
+        send_bedrock_boat_pkt(bsrv, bdim, has_dim, g_sync_bpkt);
+    }
+}
+
+fn encode_boat_event_to_java(ev: boat::SyncEvent) {
+    g_sync_jpkt.clear();
+    if ev.kind == boat::EV_SPAWN {
+        g_sync_iname.clear();
+        item::append_name(ev.item_id, g_sync_iname);
+        let etype = java_packets::java_boat_entity_type(g_sync_iname);
+        java_packets::encode_spawn_java_boat(g_sync_jpkt, ev.entity_id, etype, ev.x, ev.y, ev.z, ev.yaw);
+    } else if ev.kind == boat::EV_MOUNT {
+        java_packets::encode_set_passengers(g_sync_jpkt, ev.entity_id, ev.passenger_id);
+    } else if ev.kind == boat::EV_DISMOUNT {
+        java_packets::encode_set_passengers(g_sync_jpkt, ev.entity_id, 0);
+    } else if ev.kind == boat::EV_MOVE {
+        java_packets::encode_entity_teleport(g_sync_jpkt, ev.entity_id, ev.x, ev.y, ev.z, ev.yaw, 0.0, true);
+    } else if ev.kind == boat::EV_HURT {
+        java_packets::encode_hurt_animation(g_sync_jpkt, ev.entity_id, 0.0);
+        java_packets::encode_sound(g_sync_jpkt, "minecraft:block.wood.hit", JAVA_SOUND_CAT_PLAYER, ev.x, ev.y, ev.z, 0.8, 1.0, 0);
+    } else if ev.kind == boat::EV_REMOVE {
+        if ev.passenger_id > 0 {
+            java_packets::encode_set_passengers(g_sync_jpkt, ev.entity_id, 0);
+        }
+        java_packets::encode_remove_entity(g_sync_jpkt, ev.entity_id);
+        java_packets::encode_sound(g_sync_jpkt, "minecraft:block.wood.break", JAVA_SOUND_CAT_PLAYER, ev.x, ev.y, ev.z, 0.8, 1.0, 0);
+    }
+}
+
+// Dimension-filtered cross-edition event flush (filters boat lifecycle relay for both Java and Bedrock viewers).
+fn flush_cross_edition_events_dim(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+    pmgr: player::Manager&,
+) -> i32 {
+    var relayed: i32 = 0;
+    if boat::g_sync_events.len > 0 {
+        let j_active = has_active_java(jsrv);
+        let b_active = has_active_bedrock(bsrv);
+        for ev in boat::g_sync_events {
+            let bdim, has_dim = resolve_boat_event_dim(ev.entity_id);
+            if ev.origin == boat::ORIGIN_JAVA {
+                if b_active {
+                    relay_boat_event_to_bedrock(bsrv, ev, bdim, has_dim);
+                    relayed++;
+                }
+            } else if ev.origin == boat::ORIGIN_BEDROCK {
+                if j_active {
+                    encode_boat_event_to_java(ev);
+                    if g_sync_jpkt.len > 0 {
+                        if has_dim {
+                            java_proto::broadcast_play_dim(jsrv, pmgr, bdim, g_sync_jpkt);
+                        } else {
+                            java_proto::broadcast_play(jsrv, g_sync_jpkt);
+                        }
+                    }
+                    relayed++;
+                }
+            }
+        }
+        boat::g_sync_events.clear();
+    }
+    return relayed + flush_cross_edition_events(jsrv, bsrv);
+}
 
 // Drain pending Java <-> Bedrock block updates, chat, effects, boats, containers, and PL9 state.
 fn flush_cross_edition_events(
@@ -235,80 +371,15 @@ fn flush_cross_edition_events(
     // Relay Java <-> Bedrock boat lifecycle events (spawn, mount, dismount, move, hurt, remove)
     if boat::g_sync_events.len > 0 {
         for ev in boat::g_sync_events {
+            let bdim, has_dim = resolve_boat_event_dim(ev.entity_id);
             if ev.origin == boat::ORIGIN_JAVA {
                 if b_active {
-                    g_sync_bpkt.clear();
-                    if ev.kind == boat::EV_SPAWN {
-                        bedrock_packets::encode_add_actor_boat(
-                            g_sync_bpkt,
-                            ev.entity_id,
-                            ev.is_chest_boat,
-                            ev.wood_variant,
-                            ev.x as f32,
-                            ev.y as f32,
-                            ev.z as f32,
-                            ev.yaw,
-                        );
-                    } else if ev.kind == boat::EV_MOUNT {
-                        bedrock_packets::encode_set_actor_link(g_sync_bpkt, ev.entity_id, ev.passenger_id, BEDROCK_BOAT_LINK_RIDER);
-                    } else if ev.kind == boat::EV_DISMOUNT {
-                        bedrock_packets::encode_set_actor_link(g_sync_bpkt, ev.entity_id, ev.passenger_id, BEDROCK_BOAT_LINK_REMOVE);
-                    } else if ev.kind == boat::EV_MOVE {
-                        bedrock_packets::encode_move_actor_absolute(
-                            g_sync_bpkt,
-                            ev.entity_id as! u64,
-                            ev.x as f32,
-                            ev.y as f32,
-                            ev.z as f32,
-                            0.0,
-                            ev.yaw,
-                            true,
-                        );
-                    } else if ev.kind == boat::EV_HURT {
-                        bedrock_packets::encode_actor_event(g_sync_bpkt, ev.entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
-                        bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
-                        g_sync_bpkt.clear();
-                        bedrock_packets::encode_play_sound(g_sync_bpkt, "hit.wood", ev.x as f32, ev.y as f32, ev.z as f32, 0.8, 1.0);
-                    } else if ev.kind == boat::EV_REMOVE {
-                        if ev.passenger_id > 0 {
-                            bedrock_packets::encode_set_actor_link(g_sync_bpkt, ev.entity_id, ev.passenger_id, BEDROCK_BOAT_LINK_REMOVE);
-                            bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
-                            g_sync_bpkt.clear();
-                        }
-                        bedrock_packets::encode_remove_actor(g_sync_bpkt, ev.entity_id);
-                        bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
-                        g_sync_bpkt.clear();
-                        bedrock_packets::encode_play_sound(g_sync_bpkt, "dig.wood", ev.x as f32, ev.y as f32, ev.z as f32, 0.8, 1.0);
-                    }
-                    if g_sync_bpkt.len > 0 {
-                        bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
-                    }
+                    relay_boat_event_to_bedrock(bsrv, ev, bdim, has_dim);
                     relayed++;
                 }
             } else if ev.origin == boat::ORIGIN_BEDROCK {
                 if j_active {
-                    g_sync_jpkt.clear();
-                    if ev.kind == boat::EV_SPAWN {
-                        g_sync_iname.clear();
-                        item::append_name(ev.item_id, g_sync_iname);
-                        let etype = java_packets::java_boat_entity_type(g_sync_iname);
-                        java_packets::encode_spawn_java_boat(g_sync_jpkt, ev.entity_id, etype, ev.x, ev.y, ev.z, ev.yaw);
-                    } else if ev.kind == boat::EV_MOUNT {
-                        java_packets::encode_set_passengers(g_sync_jpkt, ev.entity_id, ev.passenger_id);
-                    } else if ev.kind == boat::EV_DISMOUNT {
-                        java_packets::encode_set_passengers(g_sync_jpkt, ev.entity_id, 0);
-                    } else if ev.kind == boat::EV_MOVE {
-                        java_packets::encode_entity_teleport(g_sync_jpkt, ev.entity_id, ev.x, ev.y, ev.z, ev.yaw, 0.0, true);
-                    } else if ev.kind == boat::EV_HURT {
-                        java_packets::encode_hurt_animation(g_sync_jpkt, ev.entity_id, 0.0);
-                        java_packets::encode_sound(g_sync_jpkt, "minecraft:block.wood.hit", JAVA_SOUND_CAT_PLAYER, ev.x, ev.y, ev.z, 0.8, 1.0, 0);
-                    } else if ev.kind == boat::EV_REMOVE {
-                        if ev.passenger_id > 0 {
-                            java_packets::encode_set_passengers(g_sync_jpkt, ev.entity_id, 0);
-                        }
-                        java_packets::encode_remove_entity(g_sync_jpkt, ev.entity_id);
-                        java_packets::encode_sound(g_sync_jpkt, "minecraft:block.wood.break", JAVA_SOUND_CAT_PLAYER, ev.x, ev.y, ev.z, 0.8, 1.0, 0);
-                    }
+                    encode_boat_event_to_java(ev);
                     if g_sync_jpkt.len > 0 {
                         java_proto::broadcast_play(jsrv, g_sync_jpkt);
                     }

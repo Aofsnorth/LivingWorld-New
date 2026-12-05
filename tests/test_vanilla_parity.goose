@@ -19,11 +19,13 @@ import lw.entity.mob;
 import lw.entity.mob.vanilla_registry;
 import lw.entity.mobspawn;
 import lw.entity.pathfind;
+import lw.entity.boat;
 import lw.entity.vehicle.minecart;
 import lw.entity.combat_sim;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.container;
+import lw.plugin.plugin;
 import lw.command.data.advancement_data;
 import lw.command.state.advancement;
 import lw.command.state.gamerule;
@@ -54,6 +56,7 @@ fn run_all() {
     test_wave85a_parity();
     test_wave85b_parity();
     test_wave86_parity();
+    test_wave87_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -1657,4 +1660,85 @@ fn test_wave86_parity() {
 
     let _, unl_ok = world::get_block_if_loaded_dim(w, world::DIM_END, (cx + 1) * 16, by, bz);
     assert(!unl_ok);
+}
+
+fn test_wave87_parity() {
+    // 1. plugin::host_set_block_dim stamps HostAction.dim for Nether vs Overworld.
+    var bus = plugin::Bus {};
+    plugin::host_set_block_dim(bus, world::DIM_NETHER, 10, 64, -5, blocks::STONE);
+    plugin::host_set_block_dim(bus, world::DIM_OVERWORLD, 10, 64, -5, blocks::STONE);
+    assert(bus.host_actions.len == 2);
+    var actions: plugin::HostAction[>..] = [];
+    plugin::drain_host_actions(bus, actions);
+    assert(actions.len == 2);
+    assert(actions[0].dim == world::DIM_NETHER);
+    assert(actions[0].x == 10 && actions[0].y == 64 && actions[0].z == -5 && actions[0].block_id == blocks::STONE);
+    assert(actions[1].dim == world::DIM_OVERWORLD);
+    assert(bus.host_actions.len == 0);
+
+    // 2. boat::spawn_dim records Boat.dim for Nether vs Overworld and cleans up global table.
+    boat::reset();
+    let oak_boat = item::id_by_name("minecraft:oak_boat");
+    let zero_yaw: f32 = 0.0;
+    let eid_ne = boat::spawn_dim(world::DIM_NETHER, oak_boat, false, 0, 12.0, 64.0, -8.0, zero_yaw, boat::ORIGIN_JAVA);
+    let eid_ow = boat::spawn_dim(world::DIM_OVERWORLD, oak_boat, false, 0, 12.0, 64.0, -8.0, zero_yaw, boat::ORIGIN_BEDROCK);
+    let bidx_ne = boat::find_by_entity_id(eid_ne);
+    let bidx_ow = boat::find_by_entity_id(eid_ow);
+    assert(bidx_ne >= 0 && bidx_ow >= 0 && bidx_ne != bidx_ow);
+    assert(boat::g_boats[bidx_ne].dim == world::DIM_NETHER);
+    assert(boat::g_boats[bidx_ow].dim == world::DIM_OVERWORLD);
+    boat::reset();
+
+    // 3. Furnace & campfire dim isolation at identical (x, y, z) + CampfireCookDrop.dim propagation.
+    var cs = container::Store {};
+    let fx: i32 = 33;
+    let fy: i32 = 65;
+    let fz: i32 = -17;
+    let fi_ow = container::ensure_furnace_kind_dim(cs, world::DIM_OVERWORLD, fx, fy, fz, container::FurnaceKind.Regular);
+    let fi_ne = container::ensure_furnace_kind_dim(cs, world::DIM_NETHER, fx, fy, fz, container::FurnaceKind.BlastFurnace);
+    let fi_en = container::ensure_furnace_kind_dim(cs, world::DIM_END, fx, fy, fz, container::FurnaceKind.Smoker);
+    assert(fi_ow >= 0 && fi_ne >= 0 && fi_en >= 0);
+    assert(fi_ow != fi_ne && fi_ow != fi_en && fi_ne != fi_en);
+    assert(cs.furnaces[fi_ow].dim == world::DIM_OVERWORLD);
+    assert(cs.furnaces[fi_ne].dim == world::DIM_NETHER);
+    assert(cs.furnaces[fi_en].dim == world::DIM_END);
+    assert(container::find_furnace_dim(cs, world::DIM_OVERWORLD, fx, fy, fz) == fi_ow);
+    assert(container::find_furnace_dim(cs, world::DIM_NETHER, fx, fy, fz) == fi_ne);
+    assert(container::find_furnace_dim(cs, world::DIM_END, fx, fy, fz) == fi_en);
+
+    let ci_ow = container::ensure_campfire_dim(cs, world::DIM_OVERWORLD, fx, fy, fz);
+    let ci_ne = container::ensure_campfire_dim(cs, world::DIM_NETHER, fx, fy, fz);
+    assert(ci_ow >= 0 && ci_ne >= 0 && ci_ow != ci_ne);
+    assert(cs.campfires[ci_ow].dim == world::DIM_OVERWORLD);
+    assert(cs.campfires[ci_ne].dim == world::DIM_NETHER);
+    let raw_beef = item::id_by_name("minecraft:beef");
+    assert(raw_beef != item::ITEM_AIR);
+    assert(container::campfire_add_item_dim(cs, world::DIM_NETHER, fx, fy, fz, raw_beef));
+    assert(container::campfire_add_item_dim(cs, world::DIM_OVERWORLD, fx, fy, fz, raw_beef));
+
+    var cf_drops_ne: container::CampfireCookDrop[>..] = [];
+    let popped_ne = container::campfire_pop_all_dim(cs, world::DIM_NETHER, fx, fy, fz, cf_drops_ne);
+    assert(popped_ne == 1 && cf_drops_ne.len == 1);
+    assert(cf_drops_ne[0].dim == world::DIM_NETHER);
+    assert(cf_drops_ne[0].item.item_id == raw_beef);
+
+    var cf_drops_ow: container::CampfireCookDrop[>..] = [];
+    let popped_ow = container::campfire_pop_all_dim(cs, world::DIM_OVERWORLD, fx, fy, fz, cf_drops_ow);
+    assert(popped_ow == 1 && cf_drops_ow.len == 1);
+    assert(cf_drops_ow[0].dim == world::DIM_OVERWORLD);
+    assert(cf_drops_ow[0].item.item_id == raw_beef);
+
+    // 4. randomticks::LeafDrop & PlayerChunk .dim fields + cross-dim proximity isolation.
+    let ld_def = randomticks::LeafDrop { x: 1, y: 70, z: 2, item_id: raw_beef, count: 1 };
+    let ld_ne = randomticks::LeafDrop { x: 1, y: 70, z: 2, item_id: raw_beef, count: 1, dim: world::DIM_NETHER };
+    assert(ld_def.dim == world::DIM_OVERWORLD);
+    assert(ld_ne.dim == world::DIM_NETHER);
+
+    var centers: randomticks::PlayerChunk[>..] = [];
+    centers.push(randomticks::PlayerChunk { cx: 4, cz: -3, dim: world::DIM_NETHER });
+    assert(centers[0].dim == world::DIM_NETHER);
+    assert(randomticks::is_chunk_near_any_player(world::DIM_NETHER, 4, -3, centers, 8));
+    assert(randomticks::is_chunk_near_any_player(world::DIM_NETHER, 8, -3, centers, 8));
+    assert(!randomticks::is_chunk_near_any_player(world::DIM_OVERWORLD, 4, -3, centers, 8));
+    assert(!randomticks::is_chunk_near_any_player(world::DIM_END, 4, -3, centers, 8));
 }

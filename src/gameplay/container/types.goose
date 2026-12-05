@@ -74,6 +74,7 @@ struct FurnaceData {
     stored_xp:   f32             = 0.0,
     was_lit:     bool            = false,
     lit_changed: bool            = false,
+    dim:         i32             = 0,
 }
 
 struct HopperData {
@@ -104,6 +105,7 @@ struct CampfireData {
     cook_ticks: i32[4]             = [0; 4],
     lit:        bool               = true,
     signal:     bool               = false, // true when hay_block underneath
+    dim:        i32                = 0,
 }
 
 struct JukeboxData {

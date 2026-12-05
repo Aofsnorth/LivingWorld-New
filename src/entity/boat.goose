@@ -37,6 +37,7 @@ struct Boat {
     bubble_ticks:        i32  = 0,
     damage:              f32  = 0.0,
     alive:               bool = false,
+    dim:                 i32  = 0,
 }
 
 struct SyncEvent {
@@ -100,7 +101,8 @@ fn find_by_passenger(player_eid: i32) -> i64 {
     return -1;
 }
 
-fn spawn(
+fn spawn_dim(
+    dim:           i32,
     item_id:       u16,
     is_chest_boat: bool,
     wood_variant:  i32,
@@ -124,6 +126,7 @@ fn spawn(
         passenger_id:  -1,
         damage:        0.0,
         alive:         true,
+        dim:           dim,
     };
     var placed = false;
     for i in g_boats.len {
@@ -149,6 +152,19 @@ fn spawn(
         yaw:           yaw,
     });
     return eid;
+}
+
+fn spawn(
+    item_id:       u16,
+    is_chest_boat: bool,
+    wood_variant:  i32,
+    x:             f64,
+    y:             f64,
+    z:             f64,
+    yaw:           f32,
+    origin:        u8,
+) -> i32 {
+    return spawn_dim(0, item_id, is_chest_boat, wood_variant, x, y, z, yaw, origin);
 }
 
 fn mount(bidx: i64, player_eid: i32, origin: u8) -> bool {

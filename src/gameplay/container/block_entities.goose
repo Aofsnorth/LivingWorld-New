@@ -128,37 +128,49 @@ const CAMPFIRE_COOK_TICKS: i32 = 600; // 30 seconds at 20 Hz
 
 // CampfireData and misc block entity structs live in gameplay.container.types so container::Store owns them.
 
-fn find_campfire(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+fn find_campfire_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> i64 {
     for i in s.campfires.len {
-        if s.campfires[i].active && s.campfires[i].x == x && s.campfires[i].y == y && s.campfires[i].z == z {
+        if s.campfires[i].active && s.campfires[i].dim == dim && s.campfires[i].x == x && s.campfires[i].y == y && s.campfires[i].z == z {
             return i;
         }
     }
     return -1;
 }
 
-fn ensure_campfire(s: Store&, x: i32, y: i32, z: i32) -> i64 {
-    let idx = find_campfire(s, x, y, z);
+fn find_campfire(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    return find_campfire_dim(s, 0, x, y, z);
+}
+
+fn ensure_campfire_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> i64 {
+    let idx = find_campfire_dim(s, dim, x, y, z);
     if idx >= 0 { return idx; }
     for i in s.campfires.len {
         if !s.campfires[i].active {
-            s.campfires[i] = CampfireData { x: x, y: y, z: z };
+            s.campfires[i] = CampfireData { x: x, y: y, z: z, dim: dim };
             s.dirty = true;
             return i;
         }
     }
     let nidx = s.campfires.len;
-    s.campfires.push(CampfireData { x: x, y: y, z: z });
+    s.campfires.push(CampfireData { x: x, y: y, z: z, dim: dim });
     s.dirty = true;
     return nidx;
 }
 
-fn remove_campfire(s: Store&, x: i32, y: i32, z: i32) -> bool {
-    let idx = find_campfire(s, x, y, z);
+fn ensure_campfire(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    return ensure_campfire_dim(s, 0, x, y, z);
+}
+
+fn remove_campfire_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let idx = find_campfire_dim(s, dim, x, y, z);
     if idx < 0 { return false; }
     s.campfires[idx].active = false;
     s.dirty = true;
     return true;
+}
+
+fn remove_campfire(s: Store&, x: i32, y: i32, z: i32) -> bool {
+    return remove_campfire_dim(s, 0, x, y, z);
 }
 
 const CAMPFIRE_COOLDOWN_STEP: i32 = 2; // Vanilla CampfireBlockEntity.cooldownTick decrement per tick
@@ -168,6 +180,7 @@ struct CampfireCookDrop {
     y:    i32             = 0,
     z:    i32             = 0,
     item: item::ItemStack = item::ItemStack {},
+    dim:  i32             = 0,
 }
 
 // Vanilla Java 26.3 campfire cooking recipes (same 9 foods as smoker: beef, porkchop, chicken,
@@ -176,11 +189,11 @@ fn campfire_cook_result(input_id: u16) -> u16 {
     return smelt_food_result(input_id);
 }
 
-// Places 1 cookable food item into the first empty slot of the campfire at (x, y, z).
+// Places 1 cookable food item into the first empty slot of the campfire at (dim, x, y, z).
 // Returns false if the item is not campfire-cookable or all 4 slots are occupied.
-fn campfire_add_item(s: Store&, x: i32, y: i32, z: i32, item_id: u16) -> bool {
+fn campfire_add_item_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32, item_id: u16) -> bool {
     if campfire_cook_result(item_id) == item::ITEM_AIR { return false; }
-    let idx = ensure_campfire(s, x, y, z);
+    let idx = ensure_campfire_dim(s, dim, x, y, z);
     for slot in CAMPFIRE_SLOTS {
         if item::is_empty(s.campfires[idx].items[slot]) {
             s.campfires[idx].items[slot] = item::ItemStack { item_id: item_id, count: 1 };
@@ -192,9 +205,15 @@ fn campfire_add_item(s: Store&, x: i32, y: i32, z: i32, item_id: u16) -> bool {
     return false;
 }
 
+// Places 1 cookable food item into the first empty slot of the campfire at (x, y, z).
+// Returns false if the item is not campfire-cookable or all 4 slots are occupied.
+fn campfire_add_item(s: Store&, x: i32, y: i32, z: i32, item_id: u16) -> bool {
+    return campfire_add_item_dim(s, 0, x, y, z, item_id);
+}
+
 // Updates a campfire's lit state (true = cooking, false = cooling down).
-fn campfire_set_lit(s: Store&, x: i32, y: i32, z: i32, lit: bool) -> bool {
-    let idx = find_campfire(s, x, y, z);
+fn campfire_set_lit_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32, lit: bool) -> bool {
+    let idx = find_campfire_dim(s, dim, x, y, z);
     if idx < 0 { return false; }
     if s.campfires[idx].lit != lit {
         s.campfires[idx].lit = lit;
@@ -203,15 +222,21 @@ fn campfire_set_lit(s: Store&, x: i32, y: i32, z: i32, lit: bool) -> bool {
     return true;
 }
 
-// Pops all items currently on the campfire at (x, y, z) into `out_drops` and clears slots.
-fn campfire_pop_all(s: Store&, x: i32, y: i32, z: i32, out_drops: CampfireCookDrop[>..]&) -> i32 {
-    let idx = find_campfire(s, x, y, z);
+// Updates a campfire's lit state (true = cooking, false = cooling down).
+fn campfire_set_lit(s: Store&, x: i32, y: i32, z: i32, lit: bool) -> bool {
+    return campfire_set_lit_dim(s, 0, x, y, z, lit);
+}
+
+// Pops all items currently on the campfire at (dim, x, y, z) into `out_drops` and clears slots.
+fn campfire_pop_all_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32, out_drops: CampfireCookDrop[>..]&) -> i32 {
+    let idx = find_campfire_dim(s, dim, x, y, z);
     if idx < 0 { return 0; }
+    let cdim = s.campfires[idx].dim;
     var popped: i32 = 0;
     for slot in CAMPFIRE_SLOTS {
         let st = s.campfires[idx].items[slot];
         if !item::is_empty(st) {
-            out_drops.push(CampfireCookDrop { x: x, y: y, z: z, item: st });
+            out_drops.push(CampfireCookDrop { x: x, y: y, z: z, item: st, dim: cdim });
             s.campfires[idx].items[slot] = item::ItemStack {};
             s.campfires[idx].cook_ticks[slot] = 0;
             popped++;
@@ -219,6 +244,11 @@ fn campfire_pop_all(s: Store&, x: i32, y: i32, z: i32, out_drops: CampfireCookDr
     }
     if popped > 0 { s.dirty = true; }
     return popped;
+}
+
+// Pops all items currently on the campfire at (x, y, z) into `out_drops` and clears slots.
+fn campfire_pop_all(s: Store&, x: i32, y: i32, z: i32, out_drops: CampfireCookDrop[>..]&) -> i32 {
+    return campfire_pop_all_dim(s, 0, x, y, z, out_drops);
 }
 
 // Advances one 20 Hz tick for every active campfire in `s`.
@@ -229,6 +259,7 @@ fn tick_campfires(s: Store&, out_drops: CampfireCookDrop[>..]&) -> i32 {
     for i in s.campfires.len {
         if !s.campfires[i].active { continue; }
         let lit = s.campfires[i].lit;
+        let cdim = s.campfires[i].dim;
         let cx = s.campfires[i].x;
         let cy = s.campfires[i].y;
         let cz = s.campfires[i].z;
@@ -245,6 +276,7 @@ fn tick_campfires(s: Store&, out_drops: CampfireCookDrop[>..]&) -> i32 {
                         y:    cy,
                         z:    cz,
                         item: item::ItemStack { item_id: drop_id, count: 1 },
+                        dim:  cdim,
                     });
                     s.campfires[i].items[slot] = item::ItemStack {};
                     s.campfires[i].cook_ticks[slot] = 0;

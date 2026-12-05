@@ -135,6 +135,7 @@ struct HostAction {
     y:        i32       = 0,
     z:        i32       = 0,
     block_id: u16       = 0,
+    dim:      i32       = 0,
 }
 
 struct PluginInfo {
@@ -191,12 +192,17 @@ fn host_kick(bus: Bus&, player_name: const u8[:], reason: const u8[:]) {
 }
 
 fn host_set_block(bus: Bus&, x: i32, y: i32, z: i32, block_id: u16) {
+    host_set_block_dim(bus, 0, x, y, z, block_id);
+}
+
+fn host_set_block_dim(bus: Bus&, dim: i32, x: i32, y: i32, z: i32, block_id: u16) {
     bus.host_actions.push(HostAction {
         kind:     HostActionKind.SetBlock,
         x:        x,
         y:        y,
         z:        z,
         block_id: block_id,
+        dim:      dim,
     });
 }
 

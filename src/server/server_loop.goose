@@ -72,7 +72,7 @@ fn tick_once(
         tick_command_instant_health(java_srv, players, true);
     }
     if crossplay_on {
-        let _ = crossplay::flush_cross_edition_events(java_srv, rt.bedrock_srv);
+        let _ = crossplay::flush_cross_edition_events_dim(java_srv, rt.bedrock_srv, players);
     }
     let online_cnt, has_bedrock_player, has_pending_combat = scan_player_presence(players);
     rt.last_online_count = online_cnt;

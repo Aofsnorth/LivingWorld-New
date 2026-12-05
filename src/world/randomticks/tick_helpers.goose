@@ -22,8 +22,9 @@ const RANDOM_TICK_WORK_BUDGET_NS: i64 = 4000000; // 4ms hard cap per tick
 const DEFAULT_SIM_DISTANCE:       i32 = 8;       // 8-chunk Chebyshev radius around online players
 
 struct PlayerChunk {
-    cx: i32 = 0,
-    cz: i32 = 0,
+    cx:  i32 = 0,
+    cz:  i32 = 0,
+    dim: i32 = 0,
 }
 
 var g_pending_leaves: PendingLeaf[>..]     = [];
@@ -64,7 +65,7 @@ fn try_decay_leaf_dim(
     loot::eval_leaf_decay_loot(id, r, g_rt_leaf_loot);
     for &ds in g_rt_leaf_loot {
         if !item::is_empty(ds) {
-            out_drops.push(LeafDrop { x: x, y: y, z: z, item_id: ds.item_id, count: ds.count });
+            out_drops.push(LeafDrop { x: x, y: y, z: z, item_id: ds.item_id, count: ds.count, dim: dim });
         }
     }
     world::set_block_dim(w, dim, x, y, z, blocks::AIR);

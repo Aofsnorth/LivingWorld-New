@@ -22,6 +22,7 @@ struct LeafDrop {
     z:       i32,
     item_id: u16,
     count:   u8,
+    dim:     i32 = 0,
 }
 
 struct LeafNode {

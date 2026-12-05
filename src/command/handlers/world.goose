@@ -498,6 +498,14 @@ fn dispatch_world(
             set_out(res, "Too many blocks in the specified area (max 32768)");
             return true;
         }
+        let fb_idx = find_player_ci(pmgr, sender);
+        let dim = if g_exec_override.active {
+            g_exec_override.dim
+        } else if fb_idx >= 0 {
+            pmgr.players[fb_idx].dim
+        } else {
+            world::DIM_OVERWORLD
+        };
         var changed: i32 = 0;
         var bz = min_z;
         while bz <= max_z {
@@ -507,7 +515,7 @@ fn dispatch_world(
             while bx <= max_x {
                 let cx = world::floor_div16(bx);
                 let lx = bx - cx * 16;
-                let cidx = world::ensure_chunk(w, cx, cz);
+                let cidx = world::ensure_chunk_dim(w, dim, cx, cz);
                 var by = min_y;
                 while by <= max_y {
                     chunk::set_biome_3d(w.chunks[cidx], lx, by, lz, biome_id);

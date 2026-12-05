@@ -180,6 +180,10 @@ fn handle_bedrock_attack_entity(
     }
     let bidx = boat::find_by_entity_id(target_id);
     if bidx >= 0 {
+        let bdim = boat::g_boats[bidx].dim;
+        if bdim != pmgr.players[pidx].dim {
+            return;
+        }
         let bdx = boat::g_boats[bidx].x - atk_x;
         let bdy = boat::g_boats[bidx].y - atk_y;
         let bdz = boat::g_boats[bidx].z - atk_z;
@@ -204,7 +208,7 @@ fn handle_bedrock_attack_entity(
             bedrock_packets::encode_play_sound(g_bmelee_pkt, "dig.wood", bx as f32, by as f32, bz as f32, 0.8, 1.0);
             broadcast_game_packet(s, g_bmelee_pkt);
             if atk_gm != 1 && drop_item != item::ITEM_AIR {
-                let _ = drops::spawn_dim(drop_store, pmgr.players[pidx].dim, bx, by + 0.3, bz, item::ItemStack { item_id: drop_item, count: 1 });
+                let _ = drops::spawn_dim(drop_store, bdim, bx, by + 0.3, bz, item::ItemStack { item_id: drop_item, count: 1 });
             }
         } else {
             g_bmelee_pkt.clear();

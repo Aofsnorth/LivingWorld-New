@@ -96,7 +96,7 @@ fn try_place_bedrock_boat(
 
     let is_chest = item::is_chest_boat_item(held.item_id);
     let variant = item::boat_wood_variant(held.item_id);
-    let eid = boat::spawn(held.item_id, is_chest, variant, sx, sy, sz, p.yaw, boat::ORIGIN_BEDROCK);
+    let eid = boat::spawn_dim(p.dim, held.item_id, is_chest, variant, sx, sy, sz, p.yaw, boat::ORIGIN_BEDROCK);
 
     var pkt: u8[>..] = [];
     bedrock_packets::encode_add_actor_boat(pkt, eid, is_chest, variant, sx as f32, sy as f32, sz as f32, p.yaw);

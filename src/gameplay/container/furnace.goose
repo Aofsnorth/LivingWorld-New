@@ -2,7 +2,7 @@
 // lit block-state transitions, and 20 Hz tick loop.
 //
 // Public invariants:
-// - Furnaces are uniquely keyed by `(x, y, z)` in `Store.furnaces`; `ensure_furnace*` recycles inactive slots and marks `s.dirty`.
+// - Furnaces are uniquely keyed by `(dim, x, y, z)` in `Store.furnaces`; `ensure_furnace*` recycles inactive slots and marks `s.dirty`.
 // - Smelting durations follow `FurnaceKind` (`200` ticks Regular, `100` ticks BlastFurnace/Smoker at 20 Hz).
 namespace container;
 
@@ -15,46 +15,62 @@ var g_furnace_ore_name:  u8[>..] = [];
 var g_furnace_log_name:  u8[>..] = [];
 var g_furnace_fuel_name: u8[>..] = [];
 
-fn find_furnace(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+fn find_furnace_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> i64 {
     for i in s.furnaces.len {
-        if s.furnaces[i].active && s.furnaces[i].x == x && s.furnaces[i].y == y && s.furnaces[i].z == z {
+        if s.furnaces[i].active && s.furnaces[i].dim == dim && s.furnaces[i].x == x && s.furnaces[i].y == y && s.furnaces[i].z == z {
             return i;
         }
     }
     return -1;
 }
 
-fn ensure_furnace(s: Store&, x: i32, y: i32, z: i32) -> i64 {
-    let idx = find_furnace(s, x, y, z);
-    if idx >= 0 { return idx; }
-    return ensure_furnace_kind(s, x, y, z, FurnaceKind.Regular);
+fn find_furnace(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    return find_furnace_dim(s, 0, x, y, z);
 }
 
-fn ensure_furnace_kind(s: Store&, x: i32, y: i32, z: i32, kind: FurnaceKind) -> i64 {
-    let idx = find_furnace(s, x, y, z);
+fn ensure_furnace_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> i64 {
+    let idx = find_furnace_dim(s, dim, x, y, z);
+    if idx >= 0 { return idx; }
+    return ensure_furnace_kind_dim(s, dim, x, y, z, FurnaceKind.Regular);
+}
+
+fn ensure_furnace(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    return ensure_furnace_dim(s, 0, x, y, z);
+}
+
+fn ensure_furnace_kind_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32, kind: FurnaceKind) -> i64 {
+    let idx = find_furnace_dim(s, dim, x, y, z);
     if idx >= 0 {
         s.furnaces[idx].kind = kind;
         return idx;
     }
     for i in s.furnaces.len {
         if !s.furnaces[i].active {
-            s.furnaces[i] = FurnaceData { x: x, y: y, z: z, kind: kind };
+            s.furnaces[i] = FurnaceData { x: x, y: y, z: z, kind: kind, dim: dim };
             s.dirty = true;
             return i;
         }
     }
     let nidx = s.furnaces.len;
-    s.furnaces.push(FurnaceData { x: x, y: y, z: z, kind: kind });
+    s.furnaces.push(FurnaceData { x: x, y: y, z: z, kind: kind, dim: dim });
     s.dirty = true;
     return nidx;
 }
 
-fn remove_furnace(s: Store&, x: i32, y: i32, z: i32) -> bool {
-    let idx = find_furnace(s, x, y, z);
+fn ensure_furnace_kind(s: Store&, x: i32, y: i32, z: i32, kind: FurnaceKind) -> i64 {
+    return ensure_furnace_kind_dim(s, 0, x, y, z, kind);
+}
+
+fn remove_furnace_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let idx = find_furnace_dim(s, dim, x, y, z);
     if idx < 0 { return false; }
     s.furnaces[idx].active = false;
     s.dirty = true;
     return true;
+}
+
+fn remove_furnace(s: Store&, x: i32, y: i32, z: i32) -> bool {
+    return remove_furnace_dim(s, 0, x, y, z);
 }
 
 // Blast-furnace-eligible ore/metal smelting recipes.

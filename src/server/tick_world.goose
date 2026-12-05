@@ -157,8 +157,9 @@ fn flush_pending_redstone_dispenses(drop_store: drops::Store&) {
 fn flush_pending_campfire_drops(drop_store: drops::Store&) {
     if g_campfire_drops.len == 0 { return; }
     for &cd in g_campfire_drops {
-        let _ = drops::spawn_with_vel(
+        let _ = drops::spawn_with_vel_dim(
             drop_store,
+            cd.dim,
             cd.x + 0.5,
             cd.y + 0.5,
             cd.z + 0.5,
@@ -283,15 +284,16 @@ fn tick_random_ticks_phase(
             let pcz = world::floor_div16(p.z as i32);
             var dup = false;
             for &c in g_rt_centers {
-                if c.cx == pcx && c.cz == pcz {
+                if c.cx == pcx && c.cz == pcz && c.dim == p.dim {
                     dup = true;
                     break;
                 }
             }
             if !dup {
                 g_rt_centers.push(randomticks::PlayerChunk {
-                    cx: pcx,
-                    cz: pcz,
+                    cx:  pcx,
+                    cz:  pcz,
+                    dim: p.dim,
                 });
             }
         }
@@ -300,7 +302,7 @@ fn tick_random_ticks_phase(
         randomticks::tick_world_near_players_collect_drops(w, w.rng_state, w.random_tick_speed, g_rt_centers, randomticks::DEFAULT_SIM_DISTANCE, g_rt_drops);
     }
     for &rd in g_rt_drops {
-        let _ = drops::spawn(drop_store, rd.x + 0.5, rd.y + 0.25, rd.z + 0.5, item::ItemStack { item_id: rd.item_id, count: rd.count });
+        let _ = drops::spawn_dim(drop_store, rd.dim, rd.x + 0.5, rd.y + 0.25, rd.z + 0.5, item::ItemStack { item_id: rd.item_id, count: rd.count });
     }
 }
 

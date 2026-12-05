@@ -142,8 +142,9 @@ fn tick_block(w: world::World&, r: rng&, x: i32, y: i32, z: i32) {
     tick_block_collect_drops(w, r, x, y, z, g_rt_unused_drops);
 }
 
-fn is_chunk_near_any_player(cx: i32, cz: i32, centers: const PlayerChunk[:], sim_dist: i32) -> bool {
+fn is_chunk_near_any_player(dim: i32, cx: i32, cz: i32, centers: const PlayerChunk[:], sim_dist: i32) -> bool {
     for i in centers.len {
+        if centers[i].dim != dim { continue; }
         let dx = cx - centers[i].cx;
         let dz = cz - centers[i].cz;
         let adx = if dx < 0 { -dx } else { dx };
@@ -227,6 +228,7 @@ fn tick_world_near_players_collect_drops(
     let radius = if sim_dist > 0 { sim_dist } else { DEFAULT_SIM_DISTANCE };
 
     // Deduplicate player chunk centers and compute an O(1) bounding box once per tick.
+    var uniq_dim: i32[64] = [0; 64];
     var uniq_cx:  i32[64] = [0; 64];
     var uniq_cz:  i32[64] = [0; 64];
     var uniq_len: i32     = 0;
@@ -236,6 +238,7 @@ fn tick_world_near_players_collect_drops(
     var min_cz = centers[0].cz;
     var max_cz = min_cz;
     for i in centers.len {
+        let pdim = centers[i].dim;
         let pcx = centers[i].cx;
         let pcz = centers[i].cz;
         if pcx < min_cx { min_cx = pcx; }
@@ -245,13 +248,14 @@ fn tick_world_near_players_collect_drops(
         if !uniq_overflow {
             var seen = false;
             for ui in uniq_len {
-                if uniq_cx[ui] == pcx && uniq_cz[ui] == pcz {
+                if uniq_dim[ui] == pdim && uniq_cx[ui] == pcx && uniq_cz[ui] == pcz {
                     seen = true;
                     break;
                 }
             }
             if !seen {
                 if uniq_len < 64 {
+                    uniq_dim[uniq_len] = pdim;
                     uniq_cx[uniq_len] = pcx;
                     uniq_cz[uniq_len] = pcz;
                     uniq_len++;
@@ -276,14 +280,16 @@ fn tick_world_near_players_collect_drops(
         if ci < 0 || ci >= w.chunks.len { break; }
         let tick_mask = w.chunks[ci].tickable_mask;
         if tick_mask != 0 {
+            let dim = w.chunks[ci].dim;
             let cx = w.chunks[ci].cx;
             let cz = w.chunks[ci].cz;
             if cx >= bb_min_cx && cx <= bb_max_cx && cz >= bb_min_cz && cz <= bb_max_cz {
                 var near = false;
                 if uniq_len == 1 && !uniq_overflow {
-                    near = true;
+                    near = dim == uniq_dim[0];
                 } else if !uniq_overflow {
                     for ui in uniq_len {
+                        if uniq_dim[ui] != dim { continue; }
                         let dx = cx - uniq_cx[ui];
                         let dz = cz - uniq_cz[ui];
                         let adx = if dx < 0 { -dx } else { dx };
@@ -294,10 +300,9 @@ fn tick_world_near_players_collect_drops(
                         }
                     }
                 } else {
-                    near = is_chunk_near_any_player(cx, cz, centers, radius);
+                    near = is_chunk_near_any_player(dim, cx, cz, centers, radius);
                 }
                 if near {
-                    let dim = w.chunks[ci].dim;
                     tick_chunk_sections_collect_drops(w, r, ci, dim, cx, cz, tick_mask, speed, t_start, out_drops);
                 }
             }

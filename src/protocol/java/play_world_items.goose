@@ -145,7 +145,7 @@ fn try_place_java_boat(
     let etype = java_packets::java_boat_entity_type(iname);
     let is_chest = item::is_chest_boat_item(held.item_id);
     let variant = item::boat_wood_variant(held.item_id);
-    let eid = boat::spawn(held.item_id, is_chest, variant, sx, sy, sz, p.yaw, boat::ORIGIN_JAVA);
+    let eid = boat::spawn_dim(p.dim, held.item_id, is_chest, variant, sx, sy, sz, p.yaw, boat::ORIGIN_JAVA);
 
     var pkt: u8[>..] = [];
     java_packets::encode_spawn_java_boat(pkt, eid, etype, sx, sy, sz, p.yaw);

@@ -142,6 +142,10 @@ fn handle_java_attack(
     let bidx = boat::find_by_entity_id(target_id);
     if bidx >= 0 {
         let bt = boat::g_boats[bidx];
+        let bdim = bt.dim;
+        if bdim != p_atk.dim {
+            return;
+        }
         let bdx = bt.x - p_atk.x;
         let bdy = bt.y - p_atk.y;
         let bdz = bt.z - p_atk.z;
@@ -170,7 +174,7 @@ fn handle_java_attack(
             java_packets::encode_sound(bpkt, "minecraft:block.wood.break", SOUND_CAT_PLAYERS, bx, by, bz, 0.8, 1.0, 0);
             broadcast_play(s, bpkt);
             if p_atk.gamemode != GM_CREATIVE && drop_item != item::ITEM_AIR {
-                let _ = drops::spawn_dim(drop_store, p_atk.dim, bx, by + 0.3, bz, item::ItemStack { item_id: drop_item, count: 1 });
+                let _ = drops::spawn_dim(drop_store, bdim, bx, by + 0.3, bz, item::ItemStack { item_id: drop_item, count: 1 });
             }
         } else {
             java_packets::encode_hurt_animation(bpkt, target_id, 0.0);

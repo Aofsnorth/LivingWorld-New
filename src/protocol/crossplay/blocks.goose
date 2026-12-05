@@ -43,6 +43,22 @@ fn broadcast_block_change(
     bedrock_proto::broadcast_game_packet(bsrv, g_blk_update_bpkt);
 }
 
+fn broadcast_block_change_dim(
+    jsrv:            java_proto::Server&,
+    bsrv:            bedrock_proto::Server&,
+    dim:             i32,
+    x:               i32,
+    y:               i32,
+    z:               i32,
+    canonical_state: u16,
+) {
+    // Note: java_proto::broadcast_block_update is dimension-unfiltered (broadcast_play_dim needs player::Manager).
+    java_proto::broadcast_block_update(jsrv, x, y, z, canonical_state);
+    g_blk_update_bpkt.clear();
+    bedrock_packets::encode_update_block(g_blk_update_bpkt, x, y, z, canonical_state);
+    bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_blk_update_bpkt);
+}
+
 // Drain relit chunks from Starlight 3x3 lighting and push refreshed chunks to Java clients
 // (bounded to 2 chunks/tick so cascading fluid/explosion relights never stall 20 Hz MSPT).
 fn sync_relit_chunks(jsrv: java_proto::Server&, w: world::World&) -> i32 {
@@ -184,19 +200,19 @@ fn sync_furnace_block_states(
     var transitions: i32 = 0;
     for f in containers.furnaces {
         if !f.active { continue; }
-        let cur = world::get_block(w, f.x, f.y, f.z);
+        let cur = world::get_block_dim(w, f.dim, f.x, f.y, f.z);
         let lit_base = furnace_lit_base(cur);
         if lit_base == 0 { continue; }
         let is_unlit = ((cur - lit_base) & 1) == 1;
         if f.burn_ticks > 0 && is_unlit {
             let next_lit = cur - 1;
-            world::set_block(w, f.x, f.y, f.z, next_lit);
-            broadcast_block_change(jsrv, bsrv, f.x, f.y, f.z, next_lit);
+            world::set_block_dim(w, f.dim, f.x, f.y, f.z, next_lit);
+            broadcast_block_change_dim(jsrv, bsrv, f.dim, f.x, f.y, f.z, next_lit);
             transitions++;
         } else if f.burn_ticks == 0 && !is_unlit {
             let next_unlit = cur + 1;
-            world::set_block(w, f.x, f.y, f.z, next_unlit);
-            broadcast_block_change(jsrv, bsrv, f.x, f.y, f.z, next_unlit);
+            world::set_block_dim(w, f.dim, f.x, f.y, f.z, next_unlit);
+            broadcast_block_change_dim(jsrv, bsrv, f.dim, f.x, f.y, f.z, next_unlit);
             transitions++;
         }
     }
