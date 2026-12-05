@@ -4,7 +4,9 @@
 // cross-edition routing, pack translation, per-extension KV isolation, and telemetry budgets.
 import std;
 import lw from "../src";
+import lw.core.config;
 import lw.plugin.types;
+import lw.plugin.lifecycle;
 import lw.plugin.coexistence;
 import lw.plugin.cross_edition;
 import lw.plugin.pack_translator;
@@ -14,6 +16,7 @@ import lw.plugin.bridge;
 import lw.plugin.bedrock_script_runtime;
 import lw.plugin.persistence;
 import lw.plugin.telemetry;
+import lw.server.extension_host;
 
 fn bytes_eq(a: const u8[:], b: const u8[:]) -> bool {
     if a.len != b.len { return false; }
@@ -61,6 +64,92 @@ fn test_coexistence_priority_and_commands(failures: i32&) {
     check(plugin::resolve_cmd_route(arb, "spawn", out_owner, out_prov) && out_owner == 2 && out_prov == plugin::PROVIDER_BUKKIT, "resolve bare spawn", failures);
     check(plugin::resolve_cmd_route(arb, "native:spawn", out_owner, out_prov) && out_owner == 0 && out_prov == plugin::PROVIDER_NATIVE, "resolve native:spawn", failures);
     check(plugin::resolve_cmd_route(arb, "warp", out_owner, out_prov) && out_owner == 4 && out_prov == plugin::PROVIDER_FABRIC, "resolve warp", failures);
+
+    // Unregistering primary owner promotes fallback route and leaves zero stale routes
+    check(plugin::unregister_cmd_routes_for_owner(arb, 2) == 1, "unregister bukkit cmd route", failures);
+    check(!plugin::resolve_cmd_route(arb, "bukkit:spawn", out_owner, out_prov), "bukkit:spawn removed", failures);
+    check(plugin::resolve_cmd_route(arb, "spawn", out_owner, out_prov) && out_owner == 0 && out_prov == plugin::PROVIDER_NATIVE, "native promoted to primary spawn", failures);
+    check(plugin::unregister_cmd_routes_for_owner(arb, 0) == 1, "unregister native cmd route", failures);
+    check(!plugin::resolve_cmd_route(arb, "spawn", out_owner, out_prov), "bare spawn removed after all owners unload", failures);
+    check(arb.route_count == 1, "only fabric warp route remains", failures);
+}
+
+fn test_ignore_cancelled_monitor_and_host_unload(failures: i32&) {
+    var cfg = config::default_config();
+    cfg.extensions.enabled = true;
+    var rt = server::ExtensionRuntime {};
+    check(server::ext_runtime_init(rt, cfg), "ext_runtime_init enabled", failures);
+
+    // Register 4 extensions in manager with CAP_COMMANDS so host unload & dispatch can be tested E2E.
+    var m0 = plugin::ExtensionManifest { provider: plugin::PROVIDER_FABRIC };
+    plugin::copy_ext_64(m0.id, "fabric_cancel");
+    var m1 = plugin::ExtensionManifest { provider: plugin::PROVIDER_BEDROCK_ADDON };
+    plugin::copy_ext_64(m1.id, "bedrock_ign");
+    var m2 = plugin::ExtensionManifest { provider: plugin::PROVIDER_BUKKIT };
+    plugin::copy_ext_64(m2.id, "bukkit_see");
+    var m3 = plugin::ExtensionManifest { provider: plugin::PROVIDER_NATIVE };
+    plugin::copy_ext_64(m3.id, "native_mon");
+
+    let o0 = plugin::register_discovered(rt.manager, m0) as u16;
+    let o1 = plugin::register_discovered(rt.manager, m1) as u16;
+    let o2 = plugin::register_discovered(rt.manager, m2) as u16;
+    let o3 = plugin::register_discovered(rt.manager, m3) as u16;
+    for idx in 4 {
+        rt.manager.records[idx].state = plugin::EXT_STATE_ENABLED;
+        rt.manager.records[idx].granted_caps = plugin::CAP_COMMANDS;
+    }
+
+    // Register command routes via host and verify unload cleanup
+    check(server::ext_host_register_cmd(rt, o2, plugin::PROVIDER_BUKKIT, "home") == plugin::CMD_ROUTE_OK_PRIMARY, "host cmd primary home", failures);
+    check(server::ext_host_register_cmd(rt, o3, plugin::PROVIDER_NATIVE, "home") == plugin::CMD_ROUTE_OK_FALLBACK, "host cmd fallback home", failures);
+
+    // Subscribe to event_kind=9:
+    // o0: LOWEST (cancels), o1: NORMAL + ignore_cancelled=true (skipped),
+    // o2: HIGH + ignore_cancelled=false (runs), o3: MONITOR + ignore_cancelled=false (runs last, read-only)
+    check(plugin::subscribe_event(rt.coexistence, o3, plugin::PROVIDER_NATIVE, 9, plugin::PRIO_MONITOR, false), "sub monitor", failures);
+    check(plugin::subscribe_event(rt.coexistence, o2, plugin::PROVIDER_BUKKIT, 9, plugin::PRIO_HIGH, false), "sub high", failures);
+    check(plugin::subscribe_event(rt.coexistence, o1, plugin::PROVIDER_BEDROCK_ADDON, 9, plugin::PRIO_NORMAL, true), "sub normal ignore_cancelled", failures);
+    check(plugin::subscribe_event(rt.coexistence, o0, plugin::PROVIDER_FABRIC, 9, plugin::PRIO_LOWEST, false), "sub lowest", failures);
+
+    var steps: plugin::DispatchStep[..64] = [];
+    let nsteps = server::ext_host_plan_event(rt, 9, steps);
+    check(nsteps == 4, "host plan_event count == 4", failures);
+    check(steps[0].owner_idx == o0 && steps[0].priority == plugin::PRIO_LOWEST && !steps[0].read_only, "step 0 LOWEST", failures);
+    check(steps[1].owner_idx == o1 && steps[1].priority == plugin::PRIO_NORMAL && steps[1].ignore_cancelled, "step 1 NORMAL ignore_cancelled", failures);
+    check(steps[2].owner_idx == o2 && steps[2].priority == plugin::PRIO_HIGH && !steps[2].ignore_cancelled, "step 2 HIGH", failures);
+    check(steps[3].owner_idx == o3 && steps[3].priority == plugin::PRIO_MONITOR && steps[3].read_only, "step 3 MONITOR last + read_only", failures);
+
+    // Dispatch pass 1: o0 cancels -> o1 skipped (ignore_cancelled) -> o2 runs -> o3 MONITOR runs last & cannot uncancel
+    var cancelled = false;
+    let inv0, c0 = server::ext_host_step_event_cancel(steps[0], cancelled, true);
+    check(inv0 && c0, "o0 invoked and cancels event", failures);
+    cancelled = c0;
+
+    let inv1, c1 = server::ext_host_step_event_cancel(steps[1], cancelled, false);
+    check(!inv1 && c1, "o1 skipped due to ignore_cancelled=true", failures);
+    cancelled = c1;
+
+    let inv2, c2 = server::ext_host_step_event_cancel(steps[2], cancelled, true);
+    check(inv2 && c2, "o2 invoked despite cancelled (ignore_cancelled=false)", failures);
+    cancelled = c2;
+
+    let inv3, c3 = server::ext_host_step_event_cancel(steps[3], cancelled, false);
+    check(inv3 && c3, "o3 PRIO_MONITOR runs last and cannot uncancel", failures);
+
+    // Dispatch pass 2: uncancelled event -> PRIO_MONITOR attempting to cancel cannot mutate cancelled=false
+    let inv3_unc, c3_unc = server::ext_host_step_event_cancel(steps[3], false, true);
+    check(inv3_unc && !c3_unc, "o3 PRIO_MONITOR cannot cancel uncancelled event", failures);
+
+    // Host unload of o2 cleans up both its event subscription and primary `home` command route
+    let cleaned = server::ext_host_unload_owner(rt, o2);
+    check(cleaned == 2, "ext_host_unload_owner removed 1 sub + 1 cmd route", failures);
+    var out_owner: u16 = 99;
+    var out_prov:  u8  = 255;
+    check(!plugin::resolve_cmd_route(rt.coexistence, "bukkit:home", out_owner, out_prov), "bukkit:home cleaned on unload", failures);
+    check(plugin::resolve_cmd_route(rt.coexistence, "home", out_owner, out_prov) && out_owner == o3, "native:home promoted on unload", failures);
+    check(server::ext_host_plan_event(rt, 9, steps) == 3, "o2 removed from event dispatch after unload", failures);
+
+    server::ext_runtime_shutdown(rt);
 }
 
 fn test_cross_edition_and_pack_translation(failures: i32&) {
@@ -160,6 +249,7 @@ fn test_kv_isolation_and_telemetry(failures: i32&) {
 fn main() {
     var failures: i32 = 0;
     test_coexistence_priority_and_commands(failures);
+    test_ignore_cancelled_monitor_and_host_unload(failures);
     test_cross_edition_and_pack_translation(failures);
     test_datapack_and_bedrock_runtimes(failures);
     test_kv_isolation_and_telemetry(failures);

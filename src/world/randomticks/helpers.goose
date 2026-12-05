@@ -38,6 +38,15 @@ struct PendingLeaf {
     z:   i32,
 }
 
+// Hoisted module-level scratch buffers reused across random ticks to eliminate per-tick heap allocations.
+var g_rt_dispatch_name: u8[>..]       = [];
+var g_rt_name_buf:      u8[>..]       = [];
+var g_rt_state_buf:     u8[>..]       = [];
+var g_rt_aux_buf:       u8[>..]       = [];
+var g_rt_out_buf:       u8[>..]       = [];
+var g_rt_bamboo_st:     u8[>..]       = [];
+var g_rt_leaf_bfs_q:    LeafNode[>..] = [];
+
 fn has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
     if needle.len == 0 || hay.len < needle.len { return false; }
     var i: i64 = 0;
@@ -70,17 +79,17 @@ fn leaf_sapling_item_id(leaf_name: const u8[:]) -> u16 {
 }
 
 fn is_persistent_leaf(id: u16) -> bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    return has_sub(st, "persistent=true");
+    g_rt_state_buf.clear();
+    blocks::append_canonical_state(id, g_rt_state_buf);
+    return has_sub(g_rt_state_buf, "persistent=true");
 }
 
 fn is_log_block(id: u16) -> bool {
     if id == blocks::OAK_LOG { return true; }
     if blocks::is_air_like(id) || !blocks::is_solid(id) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return has_sub(name, "_log") || has_sub(name, "_wood") || has_sub(name, "_stem") || has_sub(name, "_hyphae");
+    g_rt_name_buf.clear();
+    blocks::append_name(id, g_rt_name_buf);
+    return has_sub(g_rt_name_buf, "_log") || has_sub(g_rt_name_buf, "_wood") || has_sub(g_rt_name_buf, "_stem") || has_sub(g_rt_name_buf, "_hyphae");
 }
 
 fn is_flammable(name: const u8[:]) -> bool {
@@ -100,16 +109,16 @@ fn is_flammable(name: const u8[:]) -> bool {
 
 fn is_infiniburn_block(id: u16) -> bool {
     if id == blocks::NETHERRACK { return true; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:netherrack" || name == "minecraft:magma_block";
+    g_rt_name_buf.clear();
+    blocks::append_name(id, g_rt_name_buf);
+    return g_rt_name_buf == "minecraft:netherrack" || g_rt_name_buf == "minecraft:magma_block";
 }
 
 fn is_soul_fire_base(id: u16) -> bool {
     if id == blocks::SOUL_SAND { return true; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:soul_sand" || name == "minecraft:soul_soil";
+    g_rt_name_buf.clear();
+    blocks::append_name(id, g_rt_name_buf);
+    return g_rt_name_buf == "minecraft:soul_sand" || g_rt_name_buf == "minecraft:soul_soil";
 }
 
 fn is_exposed_to_sky(w: world::World&, x: i32, y: i32, z: i32) -> bool {
@@ -122,11 +131,11 @@ fn is_exposed_to_sky(w: world::World&, x: i32, y: i32, z: i32) -> bool {
 }
 
 fn is_cold_biome(biome_id: u8) -> bool {
-    var bname: u8[>..] = [];
-    blocks::append_biome_name(biome_id, bname);
-    return has_sub(bname, "snowy_") || has_sub(bname, "frozen_") ||
-           has_sub(bname, "ice_spikes") || has_sub(bname, "grove") ||
-           has_sub(bname, "jagged_peaks");
+    g_rt_name_buf.clear();
+    blocks::append_biome_name(biome_id, g_rt_name_buf);
+    return has_sub(g_rt_name_buf, "snowy_") || has_sub(g_rt_name_buf, "frozen_") ||
+           has_sub(g_rt_name_buf, "ice_spikes") || has_sub(g_rt_name_buf, "grove") ||
+           has_sub(g_rt_name_buf, "jagged_peaks");
 }
 
 fn is_crop_name(name: const u8[:]) -> bool {
@@ -167,14 +176,14 @@ fn is_mushroom_soil(name: const u8[:]) -> bool {
 
 // Bounded 6-block BFS checking whether a leaf block is connected to a log within 6 blocks.
 fn has_nearby_log_dim(w: world::World&, dim: i32, sx: i32, sy: i32, sz: i32) -> bool {
-    var q: LeafNode[>..] = [];
-    q.push(LeafNode { x: sx, y: sy, z: sz, dist: 0 });
+    g_rt_leaf_bfs_q.clear();
+    g_rt_leaf_bfs_q.push(LeafNode { x: sx, y: sy, z: sz, dist: 0 });
     let dx6: i32[6] = [1, -1, 0, 0, 0, 0];
     let dy6: i32[6] = [0, 0, 1, -1, 0, 0];
     let dz6: i32[6] = [0, 0, 0, 0, 1, -1];
     var head: i64 = 0;
-    while head < q.len && head < 512 {
-        let cur = q[head];
+    while head < g_rt_leaf_bfs_q.len && head < 512 {
+        let cur = g_rt_leaf_bfs_q[head];
         head++;
         if cur.dist >= 6 { continue; }
         for d in 6 {
@@ -184,16 +193,16 @@ fn has_nearby_log_dim(w: world::World&, dim: i32, sx: i32, sy: i32, sz: i32) -> 
             let nb, ok = world::get_block_if_loaded_dim(w, dim, nx, ny, nz);
             if !ok { return true; } // unloaded neighbor: assume supported to avoid false decay
             if is_log_block(nb) { return true; }
-            if blocks::is_leaves(nb) && cur.dist + 1 < 6 && q.len < 512 {
+            if blocks::is_leaves(nb) && cur.dist + 1 < 6 && g_rt_leaf_bfs_q.len < 512 {
                 var seen = false;
-                for &prev in q {
+                for &prev in g_rt_leaf_bfs_q {
                     if prev.x == nx && prev.y == ny && prev.z == nz {
                         seen = true;
                         break;
                     }
                 }
                 if !seen {
-                    q.push(LeafNode { x: nx, y: ny, z: nz, dist: cur.dist + 1 });
+                    g_rt_leaf_bfs_q.push(LeafNode { x: nx, y: ny, z: nz, dist: cur.dist + 1 });
                 }
             }
         }
@@ -288,22 +297,22 @@ fn replace_state_prop(st: const u8[:], key_eq: const u8[:], new_val: const u8[:]
 }
 
 fn leaf_distance(id: u16) -> i32 {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    let d, ok = parse_uint_after(st, "distance=");
+    g_rt_state_buf.clear();
+    blocks::append_canonical_state(id, g_rt_state_buf);
+    let d, ok = parse_uint_after(g_rt_state_buf, "distance=");
     if ok && d >= 1 && d <= 7 { return d; }
     return 7;
 }
 
 fn with_leaf_distance(id: u16, dist: i32) -> u16 {
     let clamped = if dist < 1 { 1 } else if dist > 7 { 7 } else { dist };
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    var dstr: u8[>..] = [];
-    format(dstr, clamped);
-    var next: u8[>..] = [];
-    if !replace_state_prop(st, "distance=", dstr, next) { return id; }
-    let nid = blocks::id_by_state_str(next);
+    g_rt_state_buf.clear();
+    blocks::append_canonical_state(id, g_rt_state_buf);
+    g_rt_aux_buf.clear();
+    format(g_rt_aux_buf, clamped);
+    g_rt_out_buf.clear();
+    if !replace_state_prop(g_rt_state_buf, "distance=", g_rt_aux_buf, g_rt_out_buf) { return id; }
+    let nid = blocks::id_by_state_str(g_rt_out_buf);
     if nid >= 0 { return nid as u16; }
     return id;
 }
@@ -352,9 +361,9 @@ fn snow_layers(id: u16) -> i32 {
 
 fn is_snowy_top(id: u16) -> bool {
     if is_snow_layer(id) || id == blocks::SNOW_BLOCK { return true; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:powder_snow";
+    g_rt_name_buf.clear();
+    blocks::append_name(id, g_rt_name_buf);
+    return g_rt_name_buf == "minecraft:powder_snow";
 }
 
 // Synchronizes grass_block/mycelium/podzol snowy property against the block directly above.
@@ -382,9 +391,9 @@ fn sync_snowy_dirt_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bo
         }
         return false;
     }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    if name == "minecraft:podzol" {
+    g_rt_name_buf.clear();
+    blocks::append_name(id, g_rt_name_buf);
+    if g_rt_name_buf == "minecraft:podzol" {
         let target_id = blocks::id_by_state_str(
             if want_snowy { "minecraft:podzol[snowy=true]" } else { "minecraft:podzol[snowy=false]" },
         );
@@ -433,41 +442,41 @@ fn copper_oxidation_stage(name: const u8[:]) -> i32 {
 fn next_copper_state(id: u16, name: const u8[:]) -> u16, bool {
     let stage = copper_oxidation_stage(name);
     if stage < 0 || stage >= 3 { return id, false; }
-    var next_name: u8[>..] = [];
+    g_rt_aux_buf.clear();
     if name == "minecraft:copper_block" {
-        next_name.append("minecraft:exposed_copper");
+        g_rt_aux_buf.append("minecraft:exposed_copper");
     } else if stage == 0 {
         // minecraft:<base> -> minecraft:exposed_<base>
-        next_name.append("minecraft:exposed_");
-        next_name.append(name[10..]);
+        g_rt_aux_buf.append("minecraft:exposed_");
+        g_rt_aux_buf.append(name[10..]);
     } else if stage == 1 {
         // minecraft:exposed_<base> -> minecraft:weathered_<base>
-        next_name.append("minecraft:weathered_");
-        next_name.append(name[18..]);
+        g_rt_aux_buf.append("minecraft:weathered_");
+        g_rt_aux_buf.append(name[18..]);
     } else {
         // minecraft:weathered_<base> -> minecraft:oxidized_<base>
-        next_name.append("minecraft:oxidized_");
-        next_name.append(name[20..]);
+        g_rt_aux_buf.append("minecraft:oxidized_");
+        g_rt_aux_buf.append(name[20..]);
     }
 
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
+    g_rt_state_buf.clear();
+    blocks::append_canonical_state(id, g_rt_state_buf);
     var bracket_pos: i64 = -1;
-    for i in st.len {
-        if st[i] == '[' {
+    for i in g_rt_state_buf.len {
+        if g_rt_state_buf[i] == '[' {
             bracket_pos = i;
             break;
         }
     }
     if bracket_pos >= 0 {
-        var full: u8[>..] = [];
-        full.append(next_name);
-        full.append(st[bracket_pos..]);
-        let nid = blocks::id_by_state_str(full);
+        g_rt_out_buf.clear();
+        g_rt_out_buf.append(g_rt_aux_buf);
+        g_rt_out_buf.append(g_rt_state_buf[bracket_pos..]);
+        let nid = blocks::id_by_state_str(g_rt_out_buf);
         if nid >= 0 { return nid as u16, true; }
         return id, false;
     }
-    let nid = blocks::id_by_name(next_name);
+    let nid = blocks::id_by_name(g_rt_aux_buf);
     if nid != blocks::AIR { return nid, true; }
     return id, false;
 }

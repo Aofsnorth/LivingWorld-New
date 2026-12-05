@@ -139,6 +139,7 @@ fn ext_host_record_fault(rt: ExtensionRuntime&, owner_idx: u16, current_tick: u6
             let _ = plugin::telemetry_record_cb_trip(rt.telemetry, rt.manager.records[idx].manifest.id, true);
         }
         let _ = plugin::unsubscribe_owner(rt.coexistence, owner_idx);
+        let _ = plugin::unregister_cmd_routes_for_owner(rt.coexistence, owner_idx);
         return true;
     }
     return false;
@@ -192,6 +193,51 @@ fn ext_host_register_cmd(rt: ExtensionRuntime&, owner_idx: u16, provider: u8, cm
         rt.conflict_blocks++;
     }
     return res;
+}
+
+// Unloads/disables `owner_idx`, removing all event subscriptions and command routes
+// owned by it so no stale listeners or command routes survive disable/reload.
+fn ext_host_unload_owner(rt: ExtensionRuntime&, owner_idx: u16) -> u32 {
+    if !rt.enabled || !rt.initialized { return 0; }
+    let removed_subs = plugin::unsubscribe_owner(rt.coexistence, owner_idx);
+    let removed_cmds = plugin::unregister_cmd_routes_for_owner(rt.coexistence, owner_idx);
+    let idx = owner_idx as i64;
+    if plugin::valid_ext_idx(rt.manager, idx) {
+        rt.manager.records[idx].state = plugin::EXT_STATE_DISABLED;
+        rt.manager.records[idx].granted_caps = 0;
+    }
+    return removed_subs + removed_cmds;
+}
+
+// Plans priority-ordered event dispatch for `event_kind`, excluding tripped or non-enabled owners.
+fn ext_host_plan_event(rt: ExtensionRuntime&, event_kind: u8, out_steps: plugin::DispatchStep[..64]&) -> u16 {
+    out_steps.clear();
+    if !rt.enabled || !rt.initialized { return 0; }
+    var raw: plugin::DispatchStep[..64] = [];
+    let _ = plugin::plan_event_dispatch_full(rt.coexistence, event_kind, raw);
+    for i in raw.len {
+        let idx = raw[i].owner_idx as i64;
+        if ext_is_breaker_tripped(rt, idx) { continue; }
+        if plugin::valid_ext_idx(rt.manager, idx) {
+            if rt.manager.records[idx].state != plugin::EXT_STATE_ENABLED { continue; }
+        }
+        out_steps.push(raw[i]);
+    }
+    return out_steps.len as u16;
+}
+
+// Evaluates a single dispatch step with strict `ignore_cancelled` skipping and
+// `PRIO_MONITOR` cancellation immutability. Returns `(invoked, next_cancelled)`.
+fn ext_host_step_event_cancel(
+    step:             plugin::DispatchStep,
+    is_cancelled:     bool,
+    requested_cancel: bool,
+) -> bool, bool {
+    if !plugin::should_invoke_sub(step, is_cancelled) {
+        return false, is_cancelled;
+    }
+    let next_cancelled = plugin::apply_sub_cancel_decision(step, is_cancelled, requested_cancel);
+    return true, next_cancelled;
 }
 
 // Initializes `rt` only when `cfg.extensions.enabled` is true.

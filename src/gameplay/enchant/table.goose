@@ -53,7 +53,40 @@ fn java_random_next_float(jr: JavaRandom&) -> f32 {
     return (java_random_next(jr, 24) / JAVA_RANDOM_FLOAT_DIVISOR) as f32;
 }
 
-// Official Java 26.3 item enchantability table (0 = non-enchantable).
+// Official Java 26.3 item enchantability table (0 = not enchanting-table enchantable;
+// anvil-only items such as shears, shield, elytra, flint_and_steel, brush, sticks, compass,
+// carved_pumpkin, and mob heads have enchantability 0 and are enchanted via anvil books).
+fn is_head_or_skull_item(name: const u8[:]) -> bool {
+    return name == "minecraft:carved_pumpkin"
+        || name == "minecraft:player_head"
+        || name == "minecraft:creeper_head"
+        || name == "minecraft:zombie_head"
+        || name == "minecraft:skeleton_skull"
+        || name == "minecraft:wither_skeleton_skull"
+        || name == "minecraft:dragon_head"
+        || name == "minecraft:piglin_head";
+}
+
+fn is_anvil_only_durability_item(name: const u8[:]) -> bool {
+    return name == "minecraft:shears"
+        || name == "minecraft:flint_and_steel"
+        || name == "minecraft:shield"
+        || name == "minecraft:elytra"
+        || name == "minecraft:brush"
+        || name == "minecraft:carrot_on_a_stick"
+        || name == "minecraft:warped_fungus_on_a_stick";
+}
+
+fn is_treasure_enchant(ench_id: u8) -> bool {
+    return ench_id == ENCH_MENDING
+        || ench_id == ENCH_FROST_WALKER
+        || ench_id == ENCH_SOUL_SPEED
+        || ench_id == ENCH_SWIFT_SNEAK
+        || ench_id == ENCH_WIND_BURST
+        || ench_id == ENCH_BINDING_CURSE
+        || ench_id == ENCH_VANISHING_CURSE;
+}
+
 fn item_enchantability(item_id: u16) -> i32 {
     if item_id == item::ITEM_AIR { return 0; }
     var name: u8[>..] = [];
@@ -92,6 +125,192 @@ fn item_enchantability(item_id: u16) -> i32 {
     return 0;
 }
 
+fn is_table_enchantable(item_id: u16) -> bool {
+    return item_enchantability(item_id) > 0;
+}
+
+fn is_anvil_enchantable(item_id: u16) -> bool {
+    if item_id == item::ITEM_AIR { return false; }
+    if item_enchantability(item_id) > 0 { return true; }
+    var name: u8[>..] = [];
+    item::append_name(item_id, name);
+    return name == "minecraft:enchanted_book"
+        || name == "minecraft:compass"
+        || name == "minecraft:recovery_compass"
+        || is_anvil_only_durability_item(name)
+        || is_head_or_skull_item(name);
+}
+
+// Java 26.3 enchantment eligibility matrix for both Enchanting Table (`via_anvil = false`)
+// and Anvil (`via_anvil = true`), covering all tools, weapons, armor, mace, spears, shears,
+// anvil-only durability items, compasses, carved_pumpkin, and mob heads.
+fn is_enchant_eligible(ench_id: u8, item_id: u16, via_anvil: bool) -> bool {
+    if max_level(ench_id) == 0 || item_id == item::ITEM_AIR { return false; }
+    if !via_anvil && is_treasure_enchant(ench_id) { return false; }
+
+    var name: u8[>..] = [];
+    item::append_name(item_id, name);
+
+    if name == "minecraft:book" {
+        return true;
+    }
+    if name == "minecraft:enchanted_book" {
+        return via_anvil;
+    }
+    if name == "minecraft:compass" || name == "minecraft:recovery_compass" {
+        return via_anvil && ench_id == ENCH_VANISHING_CURSE;
+    }
+    if is_head_or_skull_item(name) {
+        return via_anvil && (ench_id == ENCH_BINDING_CURSE || ench_id == ENCH_VANISHING_CURSE);
+    }
+    if name == "minecraft:shears" {
+        return via_anvil
+            && (ench_id == ENCH_EFFICIENCY
+                || ench_id == ENCH_SILK_TOUCH
+                || ench_id == ENCH_UNBREAKING
+                || ench_id == ENCH_MENDING
+                || ench_id == ENCH_VANISHING_CURSE);
+    }
+    if name == "minecraft:elytra" {
+        return via_anvil
+            && (ench_id == ENCH_UNBREAKING
+                || ench_id == ENCH_MENDING
+                || ench_id == ENCH_BINDING_CURSE
+                || ench_id == ENCH_VANISHING_CURSE);
+    }
+    if is_anvil_only_durability_item(name) {
+        return via_anvil
+            && (ench_id == ENCH_UNBREAKING
+                || ench_id == ENCH_MENDING
+                || ench_id == ENCH_VANISHING_CURSE);
+    }
+    if name == "minecraft:mace" {
+        return ench_id == ENCH_DENSITY
+            || ench_id == ENCH_BREACH
+            || ench_id == ENCH_WIND_BURST
+            || ench_id == ENCH_SMITE
+            || ench_id == ENCH_BANE_OF_ARTHROPODS
+            || ench_id == ENCH_FIRE_ASPECT
+            || ench_id == ENCH_UNBREAKING
+            || ench_id == ENCH_MENDING
+            || ench_id == ENCH_VANISHING_CURSE;
+    }
+    if name == "minecraft:bow" {
+        return ench_id == ENCH_POWER
+            || ench_id == ENCH_PUNCH
+            || ench_id == ENCH_FLAME
+            || ench_id == ENCH_INFINITY
+            || ench_id == ENCH_UNBREAKING
+            || ench_id == ENCH_MENDING
+            || ench_id == ENCH_VANISHING_CURSE;
+    }
+    if name == "minecraft:crossbow" {
+        return ench_id == ENCH_QUICK_CHARGE
+            || ench_id == ENCH_MULTISHOT
+            || ench_id == ENCH_PIERCING
+            || ench_id == ENCH_UNBREAKING
+            || ench_id == ENCH_MENDING
+            || ench_id == ENCH_VANISHING_CURSE;
+    }
+    if name == "minecraft:trident" {
+        return ench_id == ENCH_IMPALING
+            || ench_id == ENCH_LOYALTY
+            || ench_id == ENCH_RIPTIDE
+            || ench_id == ENCH_CHANNELING
+            || ench_id == ENCH_UNBREAKING
+            || ench_id == ENCH_MENDING
+            || ench_id == ENCH_VANISHING_CURSE;
+    }
+    if name == "minecraft:fishing_rod" {
+        return ench_id == ENCH_LUCK_OF_THE_SEA
+            || ench_id == ENCH_LURE
+            || ench_id == ENCH_UNBREAKING
+            || ench_id == ENCH_MENDING
+            || ench_id == ENCH_VANISHING_CURSE;
+    }
+
+    let is_sword = item::has_suffix(name, "_sword");
+    let is_spear = item::has_suffix(name, "_spear");
+    let is_axe = item::has_suffix(name, "_axe");
+    let is_mining_tool = item::has_suffix(name, "_pickaxe")
+        || item::has_suffix(name, "_shovel")
+        || item::has_suffix(name, "_hoe");
+    if is_sword {
+        return ench_id == ENCH_SHARPNESS
+            || ench_id == ENCH_SMITE
+            || ench_id == ENCH_BANE_OF_ARTHROPODS
+            || ench_id == ENCH_KNOCKBACK
+            || ench_id == ENCH_FIRE_ASPECT
+            || ench_id == ENCH_LOOTING
+            || ench_id == ENCH_SWEEPING_EDGE
+            || ench_id == ENCH_UNBREAKING
+            || ench_id == ENCH_MENDING
+            || ench_id == ENCH_VANISHING_CURSE;
+    }
+    if is_spear {
+        return ench_id == ENCH_SHARPNESS
+            || ench_id == ENCH_SMITE
+            || ench_id == ENCH_BANE_OF_ARTHROPODS
+            || ench_id == ENCH_KNOCKBACK
+            || ench_id == ENCH_FIRE_ASPECT
+            || ench_id == ENCH_LOOTING
+            || ench_id == ENCH_LUNGE
+            || ench_id == ENCH_UNBREAKING
+            || ench_id == ENCH_MENDING
+            || ench_id == ENCH_VANISHING_CURSE;
+    }
+    if is_axe {
+        if ench_id == ENCH_EFFICIENCY || ench_id == ENCH_SILK_TOUCH || ench_id == ENCH_FORTUNE
+            || ench_id == ENCH_UNBREAKING || ench_id == ENCH_MENDING || ench_id == ENCH_VANISHING_CURSE {
+            return true;
+        }
+        return via_anvil
+            && (ench_id == ENCH_SHARPNESS
+                || ench_id == ENCH_SMITE
+                || ench_id == ENCH_BANE_OF_ARTHROPODS);
+    }
+    if is_mining_tool {
+        return ench_id == ENCH_EFFICIENCY
+            || ench_id == ENCH_SILK_TOUCH
+            || ench_id == ENCH_FORTUNE
+            || ench_id == ENCH_UNBREAKING
+            || ench_id == ENCH_MENDING
+            || ench_id == ENCH_VANISHING_CURSE;
+    }
+
+    let is_armor = item::armor_slot(item_id) > 0;
+    if is_armor {
+        let is_head = item::has_suffix(name, "_helmet") || name == "minecraft:turtle_helmet";
+        let is_chest = item::has_suffix(name, "_chestplate");
+        let is_legs = item::has_suffix(name, "_leggings");
+        let is_boots = item::has_suffix(name, "_boots");
+        if is_protection_ench(ench_id)
+            || ench_id == ENCH_UNBREAKING
+            || ench_id == ENCH_MENDING
+            || ench_id == ENCH_BINDING_CURSE
+            || ench_id == ENCH_VANISHING_CURSE {
+            return true;
+        }
+        if ench_id == ENCH_THORNS {
+            return is_chest || via_anvil;
+        }
+        if is_head && (ench_id == ENCH_RESPIRATION || ench_id == ENCH_AQUA_AFFINITY) {
+            return true;
+        }
+        if is_legs && ench_id == ENCH_SWIFT_SNEAK {
+            return true;
+        }
+        if is_boots
+            && (ench_id == ENCH_FEATHER_FALLING
+                || ench_id == ENCH_DEPTH_STRIDER
+                || ench_id == ENCH_FROST_WALKER
+                || ench_id == ENCH_SOUL_SPEED) {
+                return true;
+            }
+    }
+    return false;
+}
+
 // Exact Java 26.3 EnchantmentMenu 3-slot XP level cost formula using JavaRandom(enchantmentSeed).
 fn enchant_table_costs_java(enchantment_seed: i64, bookshelves: i32, item_id: u16) -> i32[3] {
     if item_enchantability(item_id) <= 0 { return [0, 0, 0]; }
@@ -127,35 +346,23 @@ fn enchant_table_costs(bookshelves: i32, r: rng&) -> i32[3] {
     return [top, mid, bot];
 }
 
-// Rolls an appropriate (enchantment_id, level) for the given item and table tier (0..2).
+// Rolls an appropriate (enchantment_id, level) for any table-enchantable item and tier (0..2).
 fn roll_enchant(item_id: u16, tier: i32, r: rng&) -> u8, u8 {
-    let pr = item::props(item_id);
-    var ench: u8 = ENCH_NONE;
-    if pr.tool_kind == blocks::ToolKind.Sword {
-        let pick = r.rand_int(3);
-        ench = if pick == 0 { ENCH_SHARPNESS } else if pick == 1 { ENCH_KNOCKBACK } else { ENCH_UNBREAKING };
-    } else if pr.tool_kind == blocks::ToolKind.Pickaxe
-        || pr.tool_kind == blocks::ToolKind.Axe
-        || pr.tool_kind == blocks::ToolKind.Shovel {
-        let pick = r.rand_int(4);
-        ench = if pick == 0 {
-            ENCH_EFFICIENCY
-        } else if pick == 1 {
-            ENCH_FORTUNE
-        } else if pick == 2 {
-            ENCH_SILK_TOUCH
-        } else {
-            ENCH_UNBREAKING
-        };
-    } else if pr.armor_points > 0.0 {
-        if item_id == item::ITEM_DIAMOND_BOOTS && r.rand_int(3) == 0 {
-            ench = ENCH_FEATHER_FALLING;
-        } else {
-            ench = if r.rand_int(2) == 0 { ENCH_PROTECTION } else { ENCH_UNBREAKING };
+    if item_enchantability(item_id) <= 0 { return ENCH_NONE, 0; }
+    var pool:     u8[43] = [0; 43];
+    var pool_len: i64    = 0;
+    var eid:      i32    = 1;
+    while eid <= ENCH_COUNT {
+        let id = eid as u8;
+        if is_enchant_eligible(id, item_id, false) {
+            pool[pool_len] = id;
+            pool_len++;
         }
-    } else {
-        return ENCH_NONE, 0;
+        eid++;
     }
+    if pool_len == 0 { return ENCH_NONE, 0; }
+    let pick = r.rand_int(pool_len);
+    let ench = pool[pick];
 
     let cap = max_level(ench) as i32;
     if cap <= 1 { return ench, 1; }

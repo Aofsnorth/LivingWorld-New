@@ -41,6 +41,14 @@ struct EventSub {
     active:           bool = false,
 }
 
+struct DispatchStep {
+    owner_idx:        u16  = 0,
+    provider:         u8   = PROVIDER_NATIVE,
+    priority:         u8   = PRIO_NORMAL,
+    ignore_cancelled: bool = false,
+    read_only:        bool = false,
+}
+
 struct CmdRoute {
     cmd:        u8[..64] = "",
     namespaced: u8[..96] = "",
@@ -211,6 +219,67 @@ fn plan_event_dispatch(
     return chosen.len as u16;
 }
 
+// Builds a full priority-ordered dispatch plan preserving `ignore_cancelled` and
+// marking `PRIO_MONITOR` steps `read_only` so callers enforce cancellation immutability.
+fn plan_event_dispatch_full(
+    arb:        CoexistenceArbiter&,
+    event_kind: u8,
+    out_steps:  DispatchStep[..64]&,
+) -> u16 {
+    out_steps.clear();
+
+    var chosen: EventSub[..64] = [];
+    for i in arb.subs.len {
+        let s = arb.subs[i];
+        if !s.active || s.event_kind != event_kind { continue; }
+
+        if chosen.len < MAX_DISPATCH_PLAN {
+            chosen.push(s);
+            var j = chosen.len - 1;
+            while j > 0 && coex_sub_less(chosen[j], chosen[j - 1]) {
+                let tmp = chosen[j - 1];
+                chosen[j - 1] = chosen[j];
+                chosen[j] = tmp;
+                j--;
+            }
+        } else if coex_sub_less(s, chosen[chosen.len - 1]) {
+            chosen[chosen.len - 1] = s;
+            var j = chosen.len - 1;
+            while j > 0 && coex_sub_less(chosen[j], chosen[j - 1]) {
+                let tmp = chosen[j - 1];
+                chosen[j - 1] = chosen[j];
+                chosen[j] = tmp;
+                j--;
+            }
+        }
+    }
+
+    for i in chosen.len {
+        let s = chosen[i];
+        out_steps.push(DispatchStep {
+            owner_idx:        s.owner_idx,
+            provider:         s.provider,
+            priority:         s.priority,
+            ignore_cancelled: s.ignore_cancelled,
+            read_only:        s.priority == PRIO_MONITOR,
+        });
+    }
+    return chosen.len as u16;
+}
+
+// Returns false when a listener opted into `ignore_cancelled` and the event is already cancelled.
+fn should_invoke_sub(step: DispatchStep, is_cancelled: bool) -> bool {
+    return !(is_cancelled && step.ignore_cancelled);
+}
+
+// Applies a listener's cancellation decision while strictly preventing `PRIO_MONITOR`
+// (or skipped `ignore_cancelled`) listeners from mutating cancellation state.
+fn apply_sub_cancel_decision(step: DispatchStep, current_cancelled: bool, requested_cancelled: bool) -> bool {
+    if !should_invoke_sub(step, current_cancelled) { return current_cancelled; }
+    if step.priority == PRIO_MONITOR || step.read_only { return current_cancelled; }
+    return requested_cancelled;
+}
+
 // ==================== Command Routing & Collision Arbitration ====================
 
 fn register_cmd_route(
@@ -302,4 +371,30 @@ fn resolve_cmd_route(
         }
     }
     return false;
+}
+
+// Removes all active command routes owned by `owner_idx` (e.g. on plugin disable/unload/fault).
+// If a removed route held primary status for a command, promotes the earliest remaining active
+// fallback route for that command to primary so bare `/cmd` dispatch stays live.
+fn unregister_cmd_routes_for_owner(arb: CoexistenceArbiter&, owner_idx: u16) -> u32 {
+    var removed: u32 = 0;
+    for i in arb.routes.len {
+        if arb.routes[i].active && arb.routes[i].owner_idx == owner_idx {
+            let was_primary = arb.routes[i].is_primary;
+            arb.routes[i].active = false;
+            arb.routes[i].is_primary = false;
+            if arb.route_count > 0 { arb.route_count--; }
+            removed++;
+
+            if was_primary {
+                for j in arb.routes.len {
+                    if arb.routes[j].active && coex_eq(arb.routes[j].cmd, arb.routes[i].cmd) {
+                        arb.routes[j].is_primary = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    return removed;
 }

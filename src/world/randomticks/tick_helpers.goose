@@ -26,9 +26,11 @@ struct PlayerChunk {
     cz: i32 = 0,
 }
 
-var g_pending_leaves: PendingLeaf[>..] = [];
-var g_rt_cursor:      i64              = 0;
-var g_lcg_rand_value: u32              = 0x12345678;
+var g_pending_leaves: PendingLeaf[>..]     = [];
+var g_rt_log_break_q: LeafNode[>..]        = [];
+var g_rt_leaf_loot:   item::ItemStack[>..] = [];
+var g_rt_cursor:      i64                  = 0;
+var g_lcg_rand_value: u32                  = 0x12345678;
 
 fn seed_section_lcg(seed: u32) {
     g_lcg_rand_value = seed;
@@ -58,9 +60,9 @@ fn try_decay_leaf_dim(
         return false;
     }
 
-    var rolled: item::ItemStack[>..] = [];
-    loot::eval_leaf_decay_loot(id, r, rolled);
-    for &ds in rolled {
+    g_rt_leaf_loot.clear();
+    loot::eval_leaf_decay_loot(id, r, g_rt_leaf_loot);
+    for &ds in g_rt_leaf_loot {
         if !item::is_empty(ds) {
             out_drops.push(LeafDrop { x: x, y: y, z: z, item_id: ds.item_id, count: ds.count });
         }
@@ -75,24 +77,24 @@ fn notify_log_broken(w: world::World&, dim: i32, sx: i32, sy: i32, sz: i32) {
     let dx6: i32[6] = [1, -1, 0, 0, 0, 0];
     let dy6: i32[6] = [0, 0, 1, -1, 0, 0];
     let dz6: i32[6] = [0, 0, 0, 0, 1, -1];
-    var q: LeafNode[>..] = [];
+    g_rt_log_break_q.clear();
     for d in 6 {
         let nx = sx + dx6[d];
         let ny = sy + dy6[d];
         let nz = sz + dz6[d];
         let nb, ok = world::get_block_if_loaded_dim(w, dim, nx, ny, nz);
         if ok && blocks::is_leaves(nb) {
-            q.push(LeafNode { x: nx, y: ny, z: nz, dist: 1 });
+            g_rt_log_break_q.push(LeafNode { x: nx, y: ny, z: nz, dist: 1 });
         }
     }
     var head: i64 = 0;
-    while head < q.len && head < 512 {
-        let cur = q[head];
+    while head < g_rt_log_break_q.len && head < 512 {
+        let cur = g_rt_log_break_q[head];
         head++;
         let old_id, ok = world::get_block_if_loaded_dim(w, dim, cur.x, cur.y, cur.z);
         if !ok || !blocks::is_leaves(old_id) { continue; }
         let new_id = update_leaf_distance_dim(w, dim, cur.x, cur.y, cur.z);
-        if new_id != old_id && cur.dist < 7 && q.len < 512 {
+        if new_id != old_id && cur.dist < 7 && g_rt_log_break_q.len < 512 {
             for d in 6 {
                 let nx = cur.x + dx6[d];
                 let ny = cur.y + dy6[d];
@@ -100,14 +102,14 @@ fn notify_log_broken(w: world::World&, dim: i32, sx: i32, sy: i32, sz: i32) {
                 let nb, nok = world::get_block_if_loaded_dim(w, dim, nx, ny, nz);
                 if nok && blocks::is_leaves(nb) {
                     var seen = false;
-                    for &prev in q {
+                    for &prev in g_rt_log_break_q {
                         if prev.x == nx && prev.y == ny && prev.z == nz {
                             seen = true;
                             break;
                         }
                     }
                     if !seen {
-                        q.push(LeafNode { x: nx, y: ny, z: nz, dist: cur.dist + 1 });
+                        g_rt_log_break_q.push(LeafNode { x: nx, y: ny, z: nz, dist: cur.dist + 1 });
                     }
                 }
             }
@@ -158,9 +160,9 @@ fn try_oxidize_copper_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z
                     if manh > 0 && manh <= 4 {
                         let nb, ok = world::get_block_if_loaded_dim(w, dim, x + dx, y + dy, z + dz);
                         if ok && !blocks::is_air_like(nb) {
-                            var nb_name: u8[>..] = [];
-                            blocks::append_name(nb, nb_name);
-                            let nb_stage = copper_oxidation_stage(nb_name);
+                            g_rt_name_buf.clear();
+                            blocks::append_name(nb, g_rt_name_buf);
+                            let nb_stage = copper_oxidation_stage(g_rt_name_buf);
                             if nb_stage >= 0 {
                                 if nb_stage < stage { return false; }
                                 if nb_stage > stage {
@@ -194,9 +196,9 @@ fn try_oxidize_copper_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z
 // Vanilla GrowingPlantHeadBlock (weeping_vines, twisting_vines, cave_vines):
 // age < 25, 10% chance per random tick, grows into air (down for weeping/cave, up for twisting).
 fn try_grow_vine_head_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z: i32, id: u16, name: const u8[:]) -> bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    let age, aok = parse_uint_after(st, "age=");
+    g_rt_state_buf.clear();
+    blocks::append_canonical_state(id, g_rt_state_buf);
+    let age, aok = parse_uint_after(g_rt_state_buf, "age=");
     if !aok || age >= 25 { return false; }
     if r.rand_int(10) != 0 { return false; }
 
@@ -212,7 +214,7 @@ fn try_grow_vine_head_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z
     if is_twisting {
         plant_id = blocks::id_by_name("minecraft:twisting_vines_plant");
     } else if is_cave {
-        let has_berries = has_sub(st, "berries=true");
+        let has_berries = has_sub(g_rt_state_buf, "berries=true");
         let pstr = if has_berries { "minecraft:cave_vines_plant[berries=true]" } else { "minecraft:cave_vines_plant[berries=false]" };
         let pid = blocks::id_by_state_str(pstr);
         if pid >= 0 { plant_id = pid as u16; }
@@ -222,14 +224,14 @@ fn try_grow_vine_head_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z
     if plant_id == blocks::AIR { return false; }
 
     // Construct new head at target with age + 1
-    var next_head: u8[>..] = [];
+    g_rt_out_buf.clear();
     if is_cave {
         let next_berries = r.rand_int(9) == 0;
-        format(next_head, "minecraft:cave_vines[age=", age + 1, ",berries=", if next_berries { "true" } else { "false" }, "]");
+        format(g_rt_out_buf, "minecraft:cave_vines[age=", age + 1, ",berries=", if next_berries { "true" } else { "false" }, "]");
     } else {
-        format(next_head, name, "[age=", age + 1, "]");
+        format(g_rt_out_buf, name, "[age=", age + 1, "]");
     }
-    let head_id = blocks::id_by_state_str(next_head);
+    let head_id = blocks::id_by_state_str(g_rt_out_buf);
     if head_id < 0 { return false; }
 
     world::set_block_dim(w, dim, x, y, z, plant_id);
@@ -253,9 +255,9 @@ fn try_spread_vine_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z: i
             while dx <= 4 {
                 let nb, ok = world::get_block_if_loaded_dim(w, dim, x + dx, y + dy, z + dz);
                 if ok && !blocks::is_air_like(nb) {
-                    var nname: u8[>..] = [];
-                    blocks::append_name(nb, nname);
-                    if nname == "minecraft:vine" {
+                    g_rt_name_buf.clear();
+                    blocks::append_name(nb, g_rt_name_buf);
+                    if g_rt_name_buf == "minecraft:vine" {
                         count++;
                         if count >= 5 { return false; }
                     }
@@ -267,12 +269,12 @@ fn try_spread_vine_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z: i
         dy++;
     }
 
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    let has_e = has_sub(st, "east=true");
-    let has_n = has_sub(st, "north=true");
-    let has_s = has_sub(st, "south=true");
-    let has_w = has_sub(st, "west=true");
+    g_rt_state_buf.clear();
+    blocks::append_canonical_state(id, g_rt_state_buf);
+    let has_e = has_sub(g_rt_state_buf, "east=true");
+    let has_n = has_sub(g_rt_state_buf, "north=true");
+    let has_s = has_sub(g_rt_state_buf, "south=true");
+    let has_w = has_sub(g_rt_state_buf, "west=true");
 
     let dir = r.rand_int(6) as i32; // 0=down, 1=up, 2=north, 3=south, 4=east, 5=west
     if dir == 0 && y > chunk::MIN_Y {
@@ -283,15 +285,15 @@ fn try_spread_vine_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z: i
         let ns = has_s && r.rand_int(2) == 0;
         let nw = has_w && r.rand_int(2) == 0;
         if !ne && !nn && !ns && !nw { return false; }
-        var nst: u8[>..] = [];
+        g_rt_out_buf.clear();
         format(
-            nst,
+            g_rt_out_buf,
             "minecraft:vine[east=", if ne { "true" } else { "false" },
             ",north=", if nn { "true" } else { "false" },
             ",south=", if ns { "true" } else { "false" },
             ",up=false,west=", if nw { "true" } else { "false" }, "]",
         );
-        let nid = blocks::id_by_state_str(nst);
+        let nid = blocks::id_by_state_str(g_rt_out_buf);
         if nid >= 0 {
             world::set_block_dim(w, dim, x, y - 1, z, nid as u16);
             return true;
@@ -316,15 +318,15 @@ fn try_spread_vine_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z: i
         let as_ = sok && blocks::is_solid(s_s);
         let aw = wok && blocks::is_solid(s_w);
         if !ae && !an && !as_ && !aw { return false; }
-        var nst: u8[>..] = [];
+        g_rt_out_buf.clear();
         format(
-            nst,
+            g_rt_out_buf,
             "minecraft:vine[east=", if ae { "true" } else { "false" },
             ",north=", if an { "true" } else { "false" },
             ",south=", if as_ { "true" } else { "false" },
             ",up=false,west=", if aw { "true" } else { "false" }, "]",
         );
-        let nid = blocks::id_by_state_str(nst);
+        let nid = blocks::id_by_state_str(g_rt_out_buf);
         if nid >= 0 {
             world::set_block_dim(w, dim, nx, y, nz, nid as u16);
             return true;
@@ -351,9 +353,9 @@ fn try_grow_amethyst_bud_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32
     let fname = dir_name_6(d);
     if blocks::is_air_like(nb) || nb == blocks::WATER {
         let wl = if nb == blocks::WATER { "true" } else { "false" };
-        var nst: u8[>..] = [];
-        format(nst, "minecraft:small_amethyst_bud[facing=", fname, ",waterlogged=", wl, "]");
-        let nid = blocks::id_by_state_str(nst);
+        g_rt_out_buf.clear();
+        format(g_rt_out_buf, "minecraft:small_amethyst_bud[facing=", fname, ",waterlogged=", wl, "]");
+        let nid = blocks::id_by_state_str(g_rt_out_buf);
         if nid >= 0 {
             world::set_block_dim(w, dim, nx, ny, nz, nid as u16);
             return true;
@@ -361,19 +363,19 @@ fn try_grow_amethyst_bud_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32
         return false;
     }
 
-    var nb_name: u8[>..] = [];
-    blocks::append_name(nb, nb_name);
-    let next_stage = amethyst_next_stage_name(nb_name);
+    g_rt_name_buf.clear();
+    blocks::append_name(nb, g_rt_name_buf);
+    let next_stage = amethyst_next_stage_name(g_rt_name_buf);
     if next_stage.len == 0 { return false; }
-    var nb_st: u8[>..] = [];
-    blocks::append_canonical_state(nb, nb_st);
-    var expected_facing: u8[>..] = [];
-    format(expected_facing, "facing=", fname);
-    if !has_sub(nb_st, expected_facing) { return false; }
-    let wl = if has_sub(nb_st, "waterlogged=true") { "true" } else { "false" };
-    var nst: u8[>..] = [];
-    format(nst, next_stage, "[facing=", fname, ",waterlogged=", wl, "]");
-    let nid = blocks::id_by_state_str(nst);
+    g_rt_state_buf.clear();
+    blocks::append_canonical_state(nb, g_rt_state_buf);
+    g_rt_aux_buf.clear();
+    format(g_rt_aux_buf, "facing=", fname);
+    if !has_sub(g_rt_state_buf, g_rt_aux_buf) { return false; }
+    let wl = if has_sub(g_rt_state_buf, "waterlogged=true") { "true" } else { "false" };
+    g_rt_out_buf.clear();
+    format(g_rt_out_buf, next_stage, "[facing=", fname, ",waterlogged=", wl, "]");
+    let nid = blocks::id_by_state_str(g_rt_out_buf);
     if nid >= 0 {
         world::set_block_dim(w, dim, nx, ny, nz, nid as u16);
         return true;

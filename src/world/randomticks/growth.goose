@@ -30,9 +30,9 @@ fn tick_sugar_cane_or_cactus(w: world::World&, x: i32, y: i32, z: i32, id: u16) 
     }
     if h >= 3 { return false; }
 
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    let cur_age = parse_int_prop(st, "age=", 0);
+    g_rt_state_buf.clear();
+    blocks::append_canonical_state(id, g_rt_state_buf);
+    let cur_age = parse_int_prop(g_rt_state_buf, "age=", 0);
     if cur_age >= 15 {
         if is_cane || !is_cactus_crowded_at(w, x, y + 1, z) {
             world::set_block(w, x, y + 1, z, base_id);
@@ -50,15 +50,15 @@ fn tick_sugar_cane_or_cactus(w: world::World&, x: i32, y: i32, z: i32, id: u16) 
 
 fn is_bamboo_state(id: u16) -> bool {
     if blocks::is_air_like(id) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:bamboo";
+    g_rt_name_buf.clear();
+    blocks::append_name(id, g_rt_name_buf);
+    return g_rt_name_buf == "minecraft:bamboo";
 }
 
 fn make_bamboo_state(age: i32, leaves: const u8[:], stage: i32) -> i32 {
-    var st: u8[>..] = [];
-    format(st, "minecraft:bamboo[age=", age, ",leaves=", leaves, ",stage=", stage, "]");
-    return blocks::id_by_state_str(st);
+    g_rt_out_buf.clear();
+    format(g_rt_out_buf, "minecraft:bamboo[age=", age, ",leaves=", leaves, ",stage=", stage, "]");
+    return blocks::id_by_state_str(g_rt_out_buf);
 }
 
 // Vanilla BambooSaplingBlock.randomTick.
@@ -83,9 +83,9 @@ fn bamboo_leaves_from_state(st: const u8[:]) -> const u8[:] {
 
 // Vanilla BambooStalkBlock.randomTick: stage=0, 1/3 chance, light>=9, max height 12..16, leaf/age progression.
 fn tick_bamboo(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16) -> bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    let cur_stage = parse_int_prop(st, "stage=", 0);
+    g_rt_bamboo_st.clear();
+    blocks::append_canonical_state(id, g_rt_bamboo_st);
+    let cur_stage = parse_int_prop(g_rt_bamboo_st, "stage=", 0);
     if cur_stage != 0 { return false; }
     if r.rand_int(3) != 0 { return false; }
     let above, aok = world::get_block_if_loaded(w, x, y + 1, z);
@@ -101,7 +101,7 @@ fn tick_bamboo(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16) -> bo
     let total_h = below_cnt + 1;
     if total_h >= 16 { return false; }
 
-    var new_age = parse_int_prop(st, "age=", 0);
+    var new_age = parse_int_prop(g_rt_bamboo_st, "age=", 0);
     if new_age == 0 && total_h >= 3 {
         new_age = 1;
     }
@@ -110,21 +110,21 @@ fn tick_bamboo(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16) -> bo
     if below_cnt >= 1 {
         let b1, b1ok = world::get_block_if_loaded(w, x, y - 1, z);
         if b1ok && is_bamboo_state(b1) {
-            var st1: u8[>..] = [];
-            blocks::append_canonical_state(b1, st1);
-            if !has_sub(st1, "leaves=none") {
+            g_rt_aux_buf.clear();
+            blocks::append_canonical_state(b1, g_rt_aux_buf);
+            if !has_sub(g_rt_aux_buf, "leaves=none") {
                 top_leaves_kind = 2;
                 if below_cnt >= 2 {
                     let b2, b2ok = world::get_block_if_loaded(w, x, y - 2, z);
                     if b2ok && is_bamboo_state(b2) {
-                        let b1_age = if new_age == 1 { 1 } else { parse_int_prop(st1, "age=", 0) };
+                        let b1_age = if new_age == 1 { 1 } else { parse_int_prop(g_rt_aux_buf, "age=", 0) };
                         let b1_upd = make_bamboo_state(b1_age, "small", 0);
                         if b1_upd >= 0 {
                             world::set_block(w, x, y - 1, z, b1_upd as u16);
                         }
-                        var st2: u8[>..] = [];
-                        blocks::append_canonical_state(b2, st2);
-                        let b2_age = if new_age == 1 { 1 } else { parse_int_prop(st2, "age=", 0) };
+                        g_rt_aux_buf.clear();
+                        blocks::append_canonical_state(b2, g_rt_aux_buf);
+                        let b2_age = if new_age == 1 { 1 } else { parse_int_prop(g_rt_aux_buf, "age=", 0) };
                         let b2_upd = make_bamboo_state(b2_age, "none", 0);
                         if b2_upd >= 0 {
                             world::set_block(w, x, y - 2, z, b2_upd as u16);
@@ -152,11 +152,11 @@ fn tick_bamboo(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16) -> bo
             let cy = y - k;
             let cb, cok = world::get_block_if_loaded(w, x, cy, z);
             if !cok || !is_bamboo_state(cb) { break; }
-            var cst: u8[>..] = [];
-            blocks::append_canonical_state(cb, cst);
-            if parse_int_prop(cst, "age=", 0) == 0 {
-                let c_leaves = bamboo_leaves_from_state(cst);
-                let c_stage = parse_int_prop(cst, "stage=", 0);
+            g_rt_aux_buf.clear();
+            blocks::append_canonical_state(cb, g_rt_aux_buf);
+            if parse_int_prop(g_rt_aux_buf, "age=", 0) == 0 {
+                let c_leaves = bamboo_leaves_from_state(g_rt_aux_buf);
+                let c_stage = parse_int_prop(g_rt_aux_buf, "stage=", 0);
                 let thick_id = make_bamboo_state(1, c_leaves, c_stage);
                 if thick_id >= 0 && thick_id as u16 != cb {
                     world::set_block(w, x, cy, z, thick_id as u16);
@@ -170,9 +170,9 @@ fn tick_bamboo(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16) -> bo
 
 // Vanilla NetherWartBlock.randomTick: age 0..3, 1/10 chance, no light check.
 fn tick_nether_wart(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16) -> bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    let cur_age = parse_int_prop(st, "age=", 0);
+    g_rt_state_buf.clear();
+    blocks::append_canonical_state(id, g_rt_state_buf);
+    let cur_age = parse_int_prop(g_rt_state_buf, "age=", 0);
     if cur_age >= 3 { return false; }
     if r.rand_int(10) != 0 { return false; }
     let next_id, ok = advance_crop_age(id, 3);
@@ -185,9 +185,9 @@ fn tick_nether_wart(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16) 
 
 // Vanilla CocoaBlock.randomTick: age 0..2, 1/5 chance, preserves facing.
 fn tick_cocoa(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16) -> bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    let cur_age = parse_int_prop(st, "age=", 0);
+    g_rt_state_buf.clear();
+    blocks::append_canonical_state(id, g_rt_state_buf);
+    let cur_age = parse_int_prop(g_rt_state_buf, "age=", 0);
     if cur_age >= 2 { return false; }
     if r.rand_int(5) != 0 { return false; }
     let next_id, ok = advance_crop_age(id, 2);
@@ -200,9 +200,9 @@ fn tick_cocoa(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16) -> boo
 
 // Vanilla SweetBerryBushBlock.randomTick: age 0..3, 1/5 chance, light >= 9 above.
 fn tick_sweet_berry_bush(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16) -> bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    let cur_age = parse_int_prop(st, "age=", 0);
+    g_rt_state_buf.clear();
+    blocks::append_canonical_state(id, g_rt_state_buf);
+    let cur_age = parse_int_prop(g_rt_state_buf, "age=", 0);
     if cur_age >= 3 { return false; }
     if r.rand_int(5) != 0 { return false; }
     if effective_light(w, x, y + 1, z) < 9 { return false; }
@@ -216,36 +216,36 @@ fn tick_sweet_berry_bush(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: 
 
 // Maps any unwaxed weathering copper state to its next oxidation stage while preserving blockstate properties.
 fn next_copper_oxidation_state(id: u16) -> u16, bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    let stage = copper_oxidation_stage(name);
+    g_rt_name_buf.clear();
+    blocks::append_name(id, g_rt_name_buf);
+    let stage = copper_oxidation_stage(g_rt_name_buf);
     if stage < 0 || stage >= 3 { return id, false; }
 
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    let br = find_sub(st, "[");
+    g_rt_state_buf.clear();
+    blocks::append_canonical_state(id, g_rt_state_buf);
+    let br = find_sub(g_rt_state_buf, "[");
 
-    var next_st: u8[>..] = [];
-    if name == "minecraft:copper_block" {
-        next_st.append("minecraft:exposed_copper");
-    } else if name == "minecraft:exposed_copper" {
-        next_st.append("minecraft:weathered_copper");
-    } else if name == "minecraft:weathered_copper" {
-        next_st.append("minecraft:oxidized_copper");
+    g_rt_out_buf.clear();
+    if g_rt_name_buf == "minecraft:copper_block" {
+        g_rt_out_buf.append("minecraft:exposed_copper");
+    } else if g_rt_name_buf == "minecraft:exposed_copper" {
+        g_rt_out_buf.append("minecraft:weathered_copper");
+    } else if g_rt_name_buf == "minecraft:weathered_copper" {
+        g_rt_out_buf.append("minecraft:oxidized_copper");
     } else if stage == 0 {
-        next_st.append("minecraft:exposed_");
-        next_st.append(name[10..]);
+        g_rt_out_buf.append("minecraft:exposed_");
+        g_rt_out_buf.append(g_rt_name_buf[10..]);
     } else if stage == 1 {
-        next_st.append("minecraft:weathered_");
-        next_st.append(name[18..]);
+        g_rt_out_buf.append("minecraft:weathered_");
+        g_rt_out_buf.append(g_rt_name_buf[18..]);
     } else {
-        next_st.append("minecraft:oxidized_");
-        next_st.append(name[20..]);
+        g_rt_out_buf.append("minecraft:oxidized_");
+        g_rt_out_buf.append(g_rt_name_buf[20..]);
     }
     if br >= 0 {
-        next_st.append(st[br..]);
+        g_rt_out_buf.append(g_rt_state_buf[br..]);
     }
-    let nid = blocks::id_by_state_str(next_st);
+    let nid = blocks::id_by_state_str(g_rt_out_buf);
     if nid >= 0 { return nid as u16, true; }
     return id, false;
 }
@@ -270,9 +270,9 @@ fn copper_oxidation_chance(w: world::World&, x: i32, y: i32, z: i32, my_stage: i
                 if dx != 0 || dy != 0 || dz != 0 {
                     let nb, ok = world::get_block_if_loaded(w, x + dx, y + dy, z + dz);
                     if ok && !blocks::is_air_like(nb) {
-                        var nb_name: u8[>..] = [];
-                        blocks::append_name(nb, nb_name);
-                        let ns = copper_oxidation_stage(nb_name);
+                        g_rt_name_buf.clear();
+                        blocks::append_name(nb, g_rt_name_buf);
+                        let ns = copper_oxidation_stage(g_rt_name_buf);
                         if ns >= 0 {
                             if ns < my_stage { return 0.0; }
                             if ns > my_stage {
@@ -327,39 +327,39 @@ fn tick_growth_block(w: world::World&, r: rng&, x: i32, y: i32, z: i32) -> bool 
         return true;
     }
 
-    var bname: u8[>..] = [];
-    blocks::append_name(id, bname);
+    g_rt_dispatch_name.clear();
+    blocks::append_name(id, g_rt_dispatch_name);
 
-    if is_crop_name(bname) || is_stem_name(bname) {
-        let _ = tick_crop(w, r, x, y, z, bname, id);
+    if is_crop_name(g_rt_dispatch_name) || is_stem_name(g_rt_dispatch_name) {
+        let _ = tick_crop(w, r, x, y, z, g_rt_dispatch_name, id);
         return true;
     }
-    if bname == "minecraft:bamboo_sapling" {
+    if g_rt_dispatch_name == "minecraft:bamboo_sapling" {
         let _ = tick_bamboo_sapling(w, r, x, y, z);
         return true;
     }
-    if bname == "minecraft:bamboo" {
+    if g_rt_dispatch_name == "minecraft:bamboo" {
         let _ = tick_bamboo(w, r, x, y, z, id);
         return true;
     }
-    if bname == "minecraft:nether_wart" {
+    if g_rt_dispatch_name == "minecraft:nether_wart" {
         let _ = tick_nether_wart(w, r, x, y, z, id);
         return true;
     }
-    if bname == "minecraft:cocoa" {
+    if g_rt_dispatch_name == "minecraft:cocoa" {
         let _ = tick_cocoa(w, r, x, y, z, id);
         return true;
     }
-    if bname == "minecraft:sweet_berry_bush" {
+    if g_rt_dispatch_name == "minecraft:sweet_berry_bush" {
         let _ = tick_sweet_berry_bush(w, r, x, y, z, id);
         return true;
     }
-    if is_growable_sapling(bname) {
-        let _ = tick_sapling(w, r, x, y, z, bname, id);
+    if is_growable_sapling(g_rt_dispatch_name) {
+        let _ = tick_sapling(w, r, x, y, z, g_rt_dispatch_name, id);
         return true;
     }
-    if copper_oxidation_stage(bname) >= 0 {
-        let _ = tick_copper_oxidation(w, r, x, y, z, bname, id);
+    if copper_oxidation_stage(g_rt_dispatch_name) >= 0 {
+        let _ = tick_copper_oxidation(w, r, x, y, z, g_rt_dispatch_name, id);
         return true;
     }
     return false;

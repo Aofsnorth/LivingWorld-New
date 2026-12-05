@@ -17,6 +17,8 @@ import world.randomticks.growth;
 
 import world.randomticks.tick_helpers;
 
+var g_rt_unused_drops: LeafDrop[>..] = [];
+
 fn tick_block_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, out_drops: LeafDrop[>..]&) {
     let id, ok = world::get_block_if_loaded(w, x, y, z);
     if !ok { return; }
@@ -76,12 +78,12 @@ fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: 
     } else if tick_growth_block(w, r, x, y, z) {
         return;
     } else {
-        var bname: u8[>..] = [];
-        blocks::append_name(id, bname);
-        if bname == "minecraft:fire" || bname == "minecraft:soul_fire" {
+        g_rt_dispatch_name.clear();
+        blocks::append_name(id, g_rt_dispatch_name);
+        if g_rt_dispatch_name == "minecraft:fire" || g_rt_dispatch_name == "minecraft:soul_fire" {
             // Vanilla Java 26.3: fire ticks exclusively via scheduled TICK_KIND_FIRE ticks (30 + nextInt(10)).
             return;
-        } else if bname == "minecraft:brown_mushroom" || bname == "minecraft:red_mushroom" {
+        } else if g_rt_dispatch_name == "minecraft:brown_mushroom" || g_rt_dispatch_name == "minecraft:red_mushroom" {
             if effective_light(w, x, y + 1, z) >= 13 { return; }
             if r.rand_int(25) != 0 { return; }
             let nx = x + (r.rand_int(5) as i32) - 2;
@@ -91,20 +93,20 @@ fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: 
             if !nb_ok || !blocks::is_air_like(nb) { return; }
             let below, bok = world::get_block_if_loaded(w, nx, ny - 1, nz);
             if !bok { return; }
-            var below_name: u8[>..] = [];
-            blocks::append_name(below, below_name);
-            if is_mushroom_soil(below_name) {
+            g_rt_name_buf.clear();
+            blocks::append_name(below, g_rt_name_buf);
+            if is_mushroom_soil(g_rt_name_buf) {
                 world::set_block(w, nx, ny, nz, id);
             }
-        } else if is_sculk_block(bname) {
+        } else if is_sculk_block(g_rt_dispatch_name) {
             // Vanilla 26.3: sculk blocks do not random-tick (spread occurs only via sculk_catalyst charges).
             return;
-        } else if bname == "minecraft:budding_amethyst" {
+        } else if g_rt_dispatch_name == "minecraft:budding_amethyst" {
             let _ = try_grow_amethyst_bud_dim(w, world::DIM_OVERWORLD, r, x, y, z);
-        } else if bname == "minecraft:vine" {
+        } else if g_rt_dispatch_name == "minecraft:vine" {
             let _ = try_spread_vine_dim(w, world::DIM_OVERWORLD, r, x, y, z, id);
-        } else if bname == "minecraft:weeping_vines" || bname == "minecraft:twisting_vines" || bname == "minecraft:cave_vines" {
-            let _ = try_grow_vine_head_dim(w, world::DIM_OVERWORLD, r, x, y, z, id, bname);
+        } else if g_rt_dispatch_name == "minecraft:weeping_vines" || g_rt_dispatch_name == "minecraft:twisting_vines" || g_rt_dispatch_name == "minecraft:cave_vines" {
+            let _ = try_grow_vine_head_dim(w, world::DIM_OVERWORLD, r, x, y, z, id, g_rt_dispatch_name);
         }
     }
 }
@@ -142,35 +144,35 @@ fn tick_block_dim_collect_drops(
             let _ = sync_snowy_dirt_dim(w, dim, x, y - 1, z);
         }
     } else {
-        var bname: u8[>..] = [];
-        blocks::append_name(id, bname);
-        if is_sculk_block(bname) {
+        g_rt_dispatch_name.clear();
+        blocks::append_name(id, g_rt_dispatch_name);
+        if is_sculk_block(g_rt_dispatch_name) {
             return;
-        } else if bname == "minecraft:nether_wart" {
-            var st: u8[>..] = [];
-            blocks::append_canonical_state(id, st);
-            let cur_age = parse_int_prop(st, "age=", 0);
+        } else if g_rt_dispatch_name == "minecraft:nether_wart" {
+            g_rt_state_buf.clear();
+            blocks::append_canonical_state(id, g_rt_state_buf);
+            let cur_age = parse_int_prop(g_rt_state_buf, "age=", 0);
             if cur_age < 3 && r.rand_int(10) == 0 {
                 let next_id, ok_nw = advance_crop_age(id, 3);
                 if ok_nw && next_id != id {
                     world::set_block_dim(w, dim, x, y, z, next_id);
                 }
             }
-        } else if bname == "minecraft:budding_amethyst" {
+        } else if g_rt_dispatch_name == "minecraft:budding_amethyst" {
             let _ = try_grow_amethyst_bud_dim(w, dim, r, x, y, z);
-        } else if bname == "minecraft:vine" {
+        } else if g_rt_dispatch_name == "minecraft:vine" {
             let _ = try_spread_vine_dim(w, dim, r, x, y, z, id);
-        } else if bname == "minecraft:weeping_vines" || bname == "minecraft:twisting_vines" || bname == "minecraft:cave_vines" {
-            let _ = try_grow_vine_head_dim(w, dim, r, x, y, z, id, bname);
-        } else if copper_oxidation_stage(bname) >= 0 {
-            let _ = try_oxidize_copper_dim(w, dim, r, x, y, z, id, bname);
+        } else if g_rt_dispatch_name == "minecraft:weeping_vines" || g_rt_dispatch_name == "minecraft:twisting_vines" || g_rt_dispatch_name == "minecraft:cave_vines" {
+            let _ = try_grow_vine_head_dim(w, dim, r, x, y, z, id, g_rt_dispatch_name);
+        } else if copper_oxidation_stage(g_rt_dispatch_name) >= 0 {
+            let _ = try_oxidize_copper_dim(w, dim, r, x, y, z, id, g_rt_dispatch_name);
         }
     }
 }
 
 fn tick_block(w: world::World&, r: rng&, x: i32, y: i32, z: i32) {
-    var unused: LeafDrop[>..] = [];
-    tick_block_collect_drops(w, r, x, y, z, unused);
+    g_rt_unused_drops.clear();
+    tick_block_collect_drops(w, r, x, y, z, g_rt_unused_drops);
 }
 
 fn is_chunk_near_any_player(cx: i32, cz: i32, centers: const PlayerChunk[:], sim_dist: i32) -> bool {
