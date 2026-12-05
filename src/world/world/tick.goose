@@ -13,6 +13,32 @@ import world.world.types;
 import world.world.scheduler;
 import world.world.lighting;
 import world.world.blocks;
+import world.world.support;
+
+const SUPPORT_CHECK_TICK_BUDGET: i64 = 128;
+var g_deferred_support_checks: PendingSupportCheck[>..] = [];
+
+fn process_pending_support_checks_budgeted(w: World&, max_checks: i64) -> i32 {
+    if max_checks <= 0 || g_pending_support_checks.len == 0 { return 0; }
+    if g_pending_support_checks.len <= max_checks {
+        return process_pending_support_checks(w);
+    }
+    g_deferred_support_checks.clear();
+    for i in max_checks..g_pending_support_checks.len {
+        g_deferred_support_checks.push(g_pending_support_checks[i]);
+    }
+    while g_pending_support_checks.len > max_checks {
+        let _ = g_pending_support_checks.pop();
+    }
+    let broken = process_pending_support_checks(w);
+    for c in g_deferred_support_checks {
+        if g_pending_support_checks.len < 4096 {
+            g_pending_support_checks.push(c);
+        }
+    }
+    g_deferred_support_checks.clear();
+    return broken;
+}
 
 fn set_daytime(w: World&, t: i64) {
     let m = t % DAY_LENGTH_TICKS;
@@ -33,7 +59,7 @@ fn set_do_weather_cycle(w: World&, enabled: bool) {
 // - Clear: ticks 12542..23459
 fn can_sleep(w: World&) -> bool {
     if w.weather_state.phase == weather::Phase.Thunder { return true; }
-    let tod = w.daytime % DAY_LENGTH_TICKS;
+    let tod = ((w.daytime % DAY_LENGTH_TICKS) + DAY_LENGTH_TICKS) % DAY_LENGTH_TICKS;
     if w.weather_state.phase == weather::Phase.Rain {
         return tod >= 12010 && tod <= 23991;
     }
@@ -111,8 +137,8 @@ fn tick_budgeted(w: World&, max_scheduled: i32, max_light_chunks: i32) {
         w.weather_changed = true;
     }
 
-    // Process pending neighbor support cascades queued by set_block_dim.
-    let _ = process_pending_support_checks(w);
+    // Process pending neighbor support cascades queued by set_block_dim with a per-tick budget cap.
+    let _ = process_pending_support_checks_budgeted(w, SUPPORT_CHECK_TICK_BUDGET);
 
     // Process due scheduled ticks from min-heap (O(1) skip when empty or none due)
     var budget: i32 = if max_scheduled > 0 { max_scheduled } else { 0 };
@@ -126,10 +152,17 @@ fn tick_budgeted(w: World&, max_scheduled: i32, max_light_chunks: i32) {
             } else {
                 let cur = get_block_dim(w, st.dim, st.x, st.y, st.z);
                 if blocks::has_gravity(cur) && st.y > chunk::MIN_Y {
-                    let below = get_block_dim(w, st.dim, st.x, st.y - 1, st.z);
+                    let ny = st.y - 1;
+                    let below = get_block_dim(w, st.dim, st.x, ny, st.z);
                     if blocks::is_air_like(below) || blocks::is_fluid(below) {
                         set_block_dim(w, st.dim, st.x, st.y, st.z, blocks::AIR);
-                        set_block_dim(w, st.dim, st.x, st.y - 1, st.z, cur);
+                        set_block_dim(w, st.dim, st.x, ny, st.z, cur);
+                        if ny > chunk::MIN_Y {
+                            let next_below = get_block_dim(w, st.dim, st.x, ny - 1, st.z);
+                            if blocks::is_air_like(next_below) || blocks::is_fluid(next_below) {
+                                schedule_tick(w, st.dim, st.x, ny, st.z, 2, TICK_KIND_GRAVITY, TICK_PRIORITY_NORMAL);
+                            }
+                        }
                     }
                 }
             }

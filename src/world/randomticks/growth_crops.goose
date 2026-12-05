@@ -13,6 +13,14 @@ import world.weather;
 import world.world;
 import world.randomticks.helpers;
 
+// Hoisted non-aliasing module-level scratch buffers reused across crop/farmland/sapling ticks.
+var g_crop_name_buf:      u8[>..] = [];
+var g_crop_state_buf:     u8[>..] = [];
+var g_crop_age_state_buf: u8[>..] = [];
+var g_crop_old_prop_buf:  u8[>..] = [];
+var g_crop_new_prop_buf:  u8[>..] = [];
+var g_crop_next_buf:      u8[>..] = [];
+
 fn str_starts_with(hay: const u8[:], pre: const u8[:]) -> bool {
     if pre.len == 0 || hay.len < pre.len { return false; }
     return hay[0..pre.len] == pre;
@@ -73,9 +81,9 @@ fn is_farmland_maintaining_crop(name: const u8[:]) -> bool {
 // Vanilla FarmBlock.canSurvive: solid blocks above turn farmland to dirt, except fence gates and moving pistons.
 fn is_farmland_solid_blocker(id: u16) -> bool {
     if !blocks::is_solid(id) { return false; }
-    var aname: u8[>..] = [];
-    blocks::append_name(id, aname);
-    if ends_with(aname, "_fence_gate") || aname == "minecraft:moving_piston" {
+    g_crop_name_buf.clear();
+    blocks::append_name(id, g_crop_name_buf);
+    if ends_with(g_crop_name_buf, "_fence_gate") || g_crop_name_buf == "minecraft:moving_piston" {
         return false;
     }
     return true;
@@ -93,9 +101,9 @@ fn is_fruit_soil(name: const u8[:]) -> bool {
 fn block_matches_name(w: world::World&, x: i32, y: i32, z: i32, expected: const u8[:]) -> bool {
     let nb, ok = world::get_block_if_loaded(w, x, y, z);
     if !ok || blocks::is_air_like(nb) { return false; }
-    var nname: u8[>..] = [];
-    blocks::append_name(nb, nname);
-    return nname == expected;
+    g_crop_name_buf.clear();
+    blocks::append_name(nb, g_crop_name_buf);
+    return g_crop_name_buf == expected;
 }
 
 // Vanilla CropBlock.getGrowthSpeed(Block, BlockGetter, BlockPos):
@@ -200,39 +208,46 @@ fn tick_farmland(w: world::World&, x: i32, y: i32, z: i32) -> bool {
         return true;
     }
     if aok {
-        var aname: u8[>..] = [];
-        blocks::append_name(above, aname);
-        if !is_farmland_maintaining_crop(aname) {
+        g_crop_name_buf.clear();
+        blocks::append_name(above, g_crop_name_buf);
+        if !is_farmland_maintaining_crop(g_crop_name_buf) {
             world::set_block(w, x, y, z, blocks::DIRT);
         }
     }
     return true;
 }
 
+fn resolve_leaf_state(state_str: const u8[:], fallback_name: const u8[:]) -> u16 {
+    let lid = blocks::id_by_state_str(state_str);
+    if lid >= 0 { return lid as u16; }
+    let fb = blocks::id_by_name(fallback_name);
+    return if fb != blocks::AIR { fb } else { blocks::OAK_LEAVES };
+}
+
 fn sapling_wood_blocks(sapling_name: const u8[:]) -> u16, u16 {
     if sapling_name == "minecraft:birch_sapling" {
-        return blocks::id_by_name("minecraft:birch_log"), blocks::id_by_state_str("minecraft:birch_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+        return blocks::id_by_name("minecraft:birch_log"), resolve_leaf_state("minecraft:birch_leaves[distance=1,persistent=false,waterlogged=false]", "minecraft:birch_leaves");
     }
     if sapling_name == "minecraft:spruce_sapling" {
-        return blocks::id_by_name("minecraft:spruce_log"), blocks::id_by_state_str("minecraft:spruce_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+        return blocks::id_by_name("minecraft:spruce_log"), resolve_leaf_state("minecraft:spruce_leaves[distance=1,persistent=false,waterlogged=false]", "minecraft:spruce_leaves");
     }
     if sapling_name == "minecraft:jungle_sapling" {
-        return blocks::id_by_name("minecraft:jungle_log"), blocks::id_by_state_str("minecraft:jungle_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+        return blocks::id_by_name("minecraft:jungle_log"), resolve_leaf_state("minecraft:jungle_leaves[distance=1,persistent=false,waterlogged=false]", "minecraft:jungle_leaves");
     }
     if sapling_name == "minecraft:acacia_sapling" {
-        return blocks::id_by_name("minecraft:acacia_log"), blocks::id_by_state_str("minecraft:acacia_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+        return blocks::id_by_name("minecraft:acacia_log"), resolve_leaf_state("minecraft:acacia_leaves[distance=1,persistent=false,waterlogged=false]", "minecraft:acacia_leaves");
     }
     if sapling_name == "minecraft:dark_oak_sapling" {
-        return blocks::id_by_name("minecraft:dark_oak_log"), blocks::id_by_state_str("minecraft:dark_oak_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+        return blocks::id_by_name("minecraft:dark_oak_log"), resolve_leaf_state("minecraft:dark_oak_leaves[distance=1,persistent=false,waterlogged=false]", "minecraft:dark_oak_leaves");
     }
     if sapling_name == "minecraft:cherry_sapling" {
-        return blocks::id_by_name("minecraft:cherry_log"), blocks::id_by_state_str("minecraft:cherry_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+        return blocks::id_by_name("minecraft:cherry_log"), resolve_leaf_state("minecraft:cherry_leaves[distance=1,persistent=false,waterlogged=false]", "minecraft:cherry_leaves");
     }
     if sapling_name == "minecraft:poplar_sapling" {
-        return blocks::id_by_name("minecraft:poplar_log"), blocks::id_by_state_str("minecraft:orange_poplar_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+        return blocks::id_by_name("minecraft:poplar_log"), resolve_leaf_state("minecraft:orange_poplar_leaves[distance=1,persistent=false,waterlogged=false]", "minecraft:orange_poplar_leaves");
     }
     if sapling_name == "minecraft:pale_oak_sapling" {
-        return blocks::id_by_name("minecraft:pale_oak_log"), blocks::id_by_state_str("minecraft:pale_oak_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+        return blocks::id_by_name("minecraft:pale_oak_log"), resolve_leaf_state("minecraft:pale_oak_leaves[distance=1,persistent=false,waterlogged=false]", "minecraft:pale_oak_leaves");
     }
     let oak_l = blocks::id_by_state_str("minecraft:oak_leaves[distance=1,persistent=false,waterlogged=false]");
     return blocks::OAK_LOG, if oak_l >= 0 { oak_l as u16 } else { blocks::OAK_LEAVES };
@@ -288,12 +303,12 @@ fn try_grow_sapling_tree(w: world::World&, r: rng&, x: i32, y: i32, z: i32, sapl
 fn tick_sapling(w: world::World&, r: rng&, x: i32, y: i32, z: i32, sapling_name: const u8[:], id: u16) -> bool {
     if effective_light(w, x, y + 1, z) < 9 { return false; }
     if r.rand_int(7) != 0 { return false; }
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    if has_sub(st, "stage=0") {
-        var next_st: u8[>..] = [];
-        format(next_st, sapling_name, "[stage=1]");
-        let nid = blocks::id_by_state_str(next_st);
+    g_crop_state_buf.clear();
+    blocks::append_canonical_state(id, g_crop_state_buf);
+    if has_sub(g_crop_state_buf, "stage=0") {
+        g_crop_next_buf.clear();
+        format(g_crop_next_buf, sapling_name, "[stage=1]");
+        let nid = blocks::id_by_state_str(g_crop_next_buf);
         if nid >= 0 {
             world::set_block(w, x, y, z, nid as u16);
             return true;
@@ -304,24 +319,24 @@ fn tick_sapling(w: world::World&, r: rng&, x: i32, y: i32, z: i32, sapling_name:
 }
 
 fn advance_crop_age(id: u16, max_age: i32) -> u16, bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
+    g_crop_age_state_buf.clear();
+    blocks::append_canonical_state(id, g_crop_age_state_buf);
     var cur_age: i32 = 0;
     while cur_age < max_age {
-        var old_p: u8[>..] = [];
-        format(old_p, "age=", cur_age);
-        let pos = find_sub(st, old_p);
+        g_crop_old_prop_buf.clear();
+        format(g_crop_old_prop_buf, "age=", cur_age);
+        let pos = find_sub(g_crop_age_state_buf, g_crop_old_prop_buf);
         if pos >= 0 {
-            let after_idx = pos + old_p.len;
-            let is_exact = after_idx >= st.len || st[after_idx] < 48 || st[after_idx] > 57;
+            let after_idx = pos + g_crop_old_prop_buf.len;
+            let is_exact = after_idx >= g_crop_age_state_buf.len || g_crop_age_state_buf[after_idx] < 48 || g_crop_age_state_buf[after_idx] > 57;
             if is_exact {
-                var new_p: u8[>..] = [];
-                format(new_p, "age=", cur_age + 1);
-                var next: u8[>..] = [];
-                next.append(st[..pos]);
-                next.append(new_p);
-                next.append(st[after_idx..]);
-                let nid = blocks::id_by_state_str(next);
+                g_crop_new_prop_buf.clear();
+                format(g_crop_new_prop_buf, "age=", cur_age + 1);
+                g_crop_next_buf.clear();
+                g_crop_next_buf.append(g_crop_age_state_buf[..pos]);
+                g_crop_next_buf.append(g_crop_new_prop_buf);
+                g_crop_next_buf.append(g_crop_age_state_buf[after_idx..]);
+                let nid = blocks::id_by_state_str(g_crop_next_buf);
                 if nid >= 0 { return nid as u16, true; }
                 return id, false;
             }
@@ -333,17 +348,19 @@ fn advance_crop_age(id: u16, max_age: i32) -> u16, bool {
 
 // Vanilla CropBlock / BeetrootBlock / StemBlock randomTick.
 fn tick_crop(w: world::World&, r: rng&, x: i32, y: i32, z: i32, bname: const u8[:], id: u16) -> bool {
-    if effective_light(w, x, y, z) < 9 { return false; }
     let is_beet = bname == "minecraft:beetroots";
-    let is_stem = is_stem_name(bname);
     if is_beet && r.rand_int(3) == 0 { return false; }
-
-    let speed = crop_growth_speed(w, x, y, z, bname);
-    let bound = crop_growth_bound(speed);
-    if r.rand_int(bound) != 0 { return false; }
+    if effective_light(w, x, y, z) < 9 { return false; }
+    let is_stem = is_stem_name(bname);
 
     if !is_stem {
         let max_age: i32 = if is_beet { 3 } else { 7 };
+        g_crop_state_buf.clear();
+        blocks::append_canonical_state(id, g_crop_state_buf);
+        if parse_int_prop(g_crop_state_buf, "age=", 0) >= max_age { return false; }
+        let speed = crop_growth_speed(w, x, y, z, bname);
+        let bound = crop_growth_bound(speed);
+        if r.rand_int(bound) != 0 { return false; }
         let next_id, ok = advance_crop_age(id, max_age);
         if ok && next_id != id {
             world::set_block(w, x, y, z, next_id);
@@ -352,9 +369,13 @@ fn tick_crop(w: world::World&, r: rng&, x: i32, y: i32, z: i32, bname: const u8[
         return false;
     }
 
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    let cur_age = parse_int_prop(st, "age=", 0);
+    let speed = crop_growth_speed(w, x, y, z, bname);
+    let bound = crop_growth_bound(speed);
+    if r.rand_int(bound) != 0 { return false; }
+
+    g_crop_state_buf.clear();
+    blocks::append_canonical_state(id, g_crop_state_buf);
+    let cur_age = parse_int_prop(g_crop_state_buf, "age=", 0);
     if cur_age < 7 {
         let next_id, ok = advance_crop_age(id, 7);
         if ok && next_id != id {
@@ -374,26 +395,26 @@ fn tick_crop(w: world::World&, r: rng&, x: i32, y: i32, z: i32, bname: const u8[
     if !tok || !blocks::is_air_like(target) { return false; }
     let soil, sok = world::get_block_if_loaded(w, tx, y - 1, tz);
     if !sok { return false; }
-    var soil_name: u8[>..] = [];
-    blocks::append_name(soil, soil_name);
-    if !is_fruit_soil(soil_name) { return false; }
+    g_crop_name_buf.clear();
+    blocks::append_name(soil, g_crop_name_buf);
+    if !is_fruit_soil(g_crop_name_buf) { return false; }
 
     let is_melon = bname == "minecraft:melon_stem";
     let fruit_id = blocks::id_by_name(if is_melon { "minecraft:melon" } else { "minecraft:pumpkin" });
     if fruit_id == blocks::AIR { return false; }
 
-    var attached_st: u8[>..] = [];
+    g_crop_next_buf.clear();
     let attached_base = if is_melon { "minecraft:attached_melon_stem[facing=" } else { "minecraft:attached_pumpkin_stem[facing=" };
     if dir == 0 {
-        format(attached_st, attached_base, "north]");
+        format(g_crop_next_buf, attached_base, "north]");
     } else if dir == 1 {
-        format(attached_st, attached_base, "south]");
+        format(g_crop_next_buf, attached_base, "south]");
     } else if dir == 2 {
-        format(attached_st, attached_base, "west]");
+        format(g_crop_next_buf, attached_base, "west]");
     } else {
-        format(attached_st, attached_base, "east]");
+        format(g_crop_next_buf, attached_base, "east]");
     }
-    let attached_id = blocks::id_by_state_str(attached_st);
+    let attached_id = blocks::id_by_state_str(g_crop_next_buf);
     if attached_id < 0 { return false; }
 
     world::set_block(w, tx, y, tz, fruit_id);
@@ -403,5 +424,3 @@ fn tick_crop(w: world::World&, r: rng&, x: i32, y: i32, z: i32, bname: const u8[
     world::set_block(w, x, y, z, attached_id as u16);
     return true;
 }
-
-// Vanilla SugarCaneBlock & CactusBlock: 16-tick age (0..15) counter + max height 3.

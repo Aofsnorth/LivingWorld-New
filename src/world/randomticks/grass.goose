@@ -18,18 +18,50 @@ import world.randomticks.helpers;
 const GRASS_SPREAD_ATTEMPTS:  i32 = 4;
 const GRASS_SPREAD_MIN_LIGHT: u8  = 9;
 
+// Per-tick cache for `world::sky_darkness(w)` keyed by its exact inputs (daytime, rain, thunder)
+// to avoid redundant trigonometric recomputation across grass/mycelium random ticks.
+var g_sky_dark_valid:   bool = false;
+var g_sky_dark_daytime: i64  = 0;
+var g_sky_dark_rain:    f32  = 0.0;
+var g_sky_dark_thunder: f32  = 0.0;
+var g_sky_dark_val:     i32  = 0;
+
+fn cached_sky_darkness(w: world::World&) -> i32 {
+    let dt = w.daytime;
+    let rl = w.weather_state.rain_level;
+    let tl = w.weather_state.thunder_level;
+    if g_sky_dark_valid && g_sky_dark_daytime == dt && g_sky_dark_rain == rl && g_sky_dark_thunder == tl {
+        return g_sky_dark_val;
+    }
+    let d = world::sky_darkness(w);
+    g_sky_dark_valid = true;
+    g_sky_dark_daytime = dt;
+    g_sky_dark_rain = rl;
+    g_sky_dark_thunder = tl;
+    g_sky_dark_val = d;
+    return d;
+}
+
 // Vanilla Level.getMaxLocalRawBrightness(pos):
-// Overworld: max(max(0, sky_light - sky_darkness), block_light).
+// Overworld: max(max(0, sky_light - sky_darkness), block_light); above world top (y > MAX_Y), sky_light = 15.
 // Nether/End: block_light only (no sky light).
 // Used by SpreadingSnowyDirtBlock (grass/mycelium spread), which stops spreading at night
 // unless block light >= 9 (unlike crops which use raw brightness with skyDarken = 0).
 fn max_local_raw_brightness_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
+    if y > chunk::MAX_Y {
+        if dim != world::DIM_OVERWORLD { return 0; }
+        let darken = cached_sky_darkness(w);
+        return (if 15 > darken { 15 - darken } else { 0 }) as u8;
+    }
     let bl = world::get_block_light_if_loaded_dim(w, dim, x, y, z) as i32;
     if dim != world::DIM_OVERWORLD {
         return bl as u8;
     }
     let sl_raw = world::get_sky_light_if_loaded_dim(w, dim, x, y, z) as i32;
-    let darken = world::sky_darkness(w);
+    if sl_raw <= bl {
+        return bl as u8;
+    }
+    let darken = cached_sky_darkness(w);
     let sl = if sl_raw > darken { sl_raw - darken } else { 0 };
     return (if sl > bl { sl } else { bl }) as u8;
 }
@@ -171,6 +203,9 @@ fn tick_spreading_snowy_dirt_world_in_chunk_dim(
     }
     let lx = x - base_x;
     let lz = z - base_z;
+    if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 {
+        return tick_spreading_snowy_dirt_world_dim(w, dim, x, y, z, id);
+    }
     if y < chunk::MAX_Y {
         let above = chunk::get_block(w.chunks[cidx], lx, y + 1, lz);
         if !can_be_grass_above(above) {
@@ -179,18 +214,30 @@ fn tick_spreading_snowy_dirt_world_in_chunk_dim(
         }
         let ab_idx = chunk::block_index(lx, y + 1, lz);
         let bl = chunk::get_block_light_idx(w.chunks[cidx], ab_idx) as i32;
-        var bright = bl;
-        if dim == world::DIM_OVERWORLD {
+        if bl < GRASS_SPREAD_MIN_LIGHT {
+            if dim != world::DIM_OVERWORLD {
+                return 0;
+            }
             let sl_raw = chunk::get_sky_light_idx(w.chunks[cidx], ab_idx) as i32;
-            let darken = world::sky_darkness(w);
+            if sl_raw < GRASS_SPREAD_MIN_LIGHT {
+                return 0;
+            }
+            let darken = cached_sky_darkness(w);
             let sl = if sl_raw > darken { sl_raw - darken } else { 0 };
-            if sl > bright { bright = sl; }
+            if sl < GRASS_SPREAD_MIN_LIGHT {
+                return 0;
+            }
         }
-        if bright < GRASS_SPREAD_MIN_LIGHT {
+    } else {
+        // Above world top (y == MAX_Y): void air above always survives; sky light = 15 in Overworld.
+        if dim != world::DIM_OVERWORLD {
             return 0;
         }
-    } else if max_local_raw_brightness_dim(w, dim, x, y + 1, z) < GRASS_SPREAD_MIN_LIGHT {
-        return 0;
+        let darken = cached_sky_darkness(w);
+        let sl = if 15 > darken { 15 - darken } else { 0 };
+        if sl < GRASS_SPREAD_MIN_LIGHT {
+            return 0;
+        }
     }
 
     let is_mycel = id == blocks::MYCELIUM || id == blocks::MYCELIUM - 1;

@@ -9,6 +9,7 @@ import lw.world.chunk;
 import lw.world.weather;
 import lw.world.world;
 import lw.world.terrain;
+import lw.world.worldgen.carver;
 import lw.world.fire;
 import lw.world.fluid;
 import lw.world.randomticks;
@@ -818,6 +819,153 @@ fn test_fire_target_humidity_border_parity() {
     assert(jungle_to_plains > plains_to_jungle);
 }
 
+fn test_can_sleep_negative_daytime_regression() {
+    var w = world::World {};
+    init_superflat_world(w, 50001);
+
+    // Clear weather sleep window: tod in [12542..23459], including negative daytime wrap.
+    w.weather_state.phase = weather::Phase.Clear;
+    w.daytime = -6000; // tod = 18000 (midnight)
+    assert(world::can_sleep(w));
+    w.daytime = -11458; // tod = 12542 (exact clear start)
+    assert(world::can_sleep(w));
+    w.daytime = -541; // tod = 23459 (exact clear end)
+    assert(world::can_sleep(w));
+    w.daytime = -11459; // tod = 12541 (1 tick before clear start)
+    assert(!world::can_sleep(w));
+    w.daytime = -18000; // tod = 6000 (noon)
+    assert(!world::can_sleep(w));
+    w.daytime = -30000; // multi-day negative wrap -> tod = 18000
+    assert(world::can_sleep(w));
+
+    // Rain sleep window: tod in [12010..23991].
+    w.weather_state.phase = weather::Phase.Rain;
+    w.daytime = -11990; // tod = 12010 (exact rain start)
+    assert(world::can_sleep(w));
+    w.daytime = -9; // tod = 23991 (exact rain end)
+    assert(world::can_sleep(w));
+    w.daytime = -11991; // tod = 12009 (1 tick before rain start)
+    assert(!world::can_sleep(w));
+
+    // Thunderstorm is always sleepable even with negative daytime at noon.
+    w.weather_state.phase = weather::Phase.Thunder;
+    w.daytime = -18000;
+    assert(world::can_sleep(w));
+}
+
+fn test_aquifer_select_block_subzero_regression() {
+    // Below y = 0: solid density and aquifer barriers yield DEEPSLATE; dry pockets yield CAVE_AIR.
+    assert(worldgen::aquifer_select_block(-1, 0.2, 63, 0.0, 63, false) == blocks::DEEPSLATE);
+    assert(worldgen::aquifer_select_block(-20, -0.5, 63, 0.9, -30, false) == blocks::DEEPSLATE);
+    assert(worldgen::aquifer_select_block(-10, -0.5, 63, 0.0, -20, false) == blocks::CAVE_AIR);
+
+    // At/above y = 0: solid density and barriers yield STONE; above sea level yields AIR.
+    assert(worldgen::aquifer_select_block(0, 0.2, 63, 0.0, 63, false) == blocks::STONE);
+    assert(worldgen::aquifer_select_block(20, -0.5, 63, 0.9, 10, false) == blocks::STONE);
+    assert(worldgen::aquifer_select_block(70, -0.5, 63, 0.0, 63, false) == blocks::AIR);
+
+    // Fluid bands below y = 0 remain LAVA at/below lava level and WATER/LAVA below fluid_level.
+    assert(worldgen::aquifer_select_block(-54, -0.5, 63, 0.0, -20, false) == blocks::LAVA);
+    assert(worldgen::aquifer_select_block(-30, -0.5, 63, 0.0, -20, false) == blocks::WATER);
+    assert(worldgen::aquifer_select_block(-30, -0.5, 63, 0.0, -20, true) == blocks::LAVA);
+}
+
+fn test_y319_grass_spread_and_world_scheduler_isolation() {
+    // 1. Y = 319 (chunk::MAX_Y) grass spread under daytime sky light and night-time gating.
+    var w1 = world::World {};
+    init_superflat_world(w1, 50002);
+    w1.weather_state.phase = weather::Phase.Clear;
+    world::set_daytime(w1, 6000);
+    let cidx = world::find_chunk(w1, 0, 0);
+    assert(cidx >= 0);
+
+    assert(randomticks::max_local_raw_brightness(w1, 4, chunk::MAX_Y + 1, 4) == 15);
+    for dx in -1..2 {
+        for dz in -1..2 {
+            let ox = dx as i32;
+            let oz = dz as i32;
+            world::set_block(w1, 4 + ox, chunk::MAX_Y, 4 + oz, blocks::DIRT);
+            world::set_block(w1, 8 + ox, chunk::MAX_Y, 8 + oz, blocks::DIRT);
+        }
+    }
+    world::set_block(w1, 4, chunk::MAX_Y, 4, blocks::GRASS_BLOCK);
+    world::set_block(w1, 8, chunk::MAX_Y, 8, blocks::GRASS_BLOCK);
+
+    var spread_world: i32 = 0;
+    var spread_fast:  i32 = 0;
+    for _ in 24 {
+        spread_world += randomticks::tick_spreading_snowy_dirt_world_dim(
+            w1,
+            world::DIM_OVERWORLD,
+            4,
+            chunk::MAX_Y,
+            4,
+            blocks::GRASS_BLOCK,
+        );
+        spread_fast += randomticks::tick_spreading_snowy_dirt_world_in_chunk_dim(
+            w1,
+            world::DIM_OVERWORLD,
+            cidx,
+            0,
+            0,
+            8,
+            chunk::MAX_Y,
+            8,
+            blocks::GRASS_BLOCK,
+        );
+    }
+    assert(world::get_block(w1, 4, chunk::MAX_Y, 4) == blocks::GRASS_BLOCK);
+    assert(world::get_block(w1, 8, chunk::MAX_Y, 8) == blocks::GRASS_BLOCK);
+    assert(spread_world > 0);
+    assert(spread_fast > 0);
+
+    // At midnight (sky_darkness = 11 -> brightness 4 < 9), Y=319 grass survives without spreading.
+    world::set_daytime(w1, 18000);
+    assert(randomticks::max_local_raw_brightness(w1, 12, chunk::MAX_Y + 1, 12) == 4);
+    for dx in -1..2 {
+        for dz in -1..2 {
+            world::set_block(w1, 12 + (dx as i32), chunk::MAX_Y, 12 + (dz as i32), blocks::DIRT);
+        }
+    }
+    world::set_block(w1, 12, chunk::MAX_Y, 12, blocks::GRASS_BLOCK);
+    let night_res = randomticks::tick_spreading_snowy_dirt_world_dim(
+        w1,
+        world::DIM_OVERWORLD,
+        12,
+        chunk::MAX_Y,
+        12,
+        blocks::GRASS_BLOCK,
+    );
+    assert(night_res == 0);
+    assert(world::get_block(w1, 12, chunk::MAX_Y, 12) == blocks::GRASS_BLOCK);
+
+    // 2. World scheduler isolation: due fire/fluid ticks on w1 must not leak into w2.
+    var w2 = world::World {};
+    init_superflat_world(w2, 50003);
+    world::schedule_tick(w1, world::DIM_OVERWORLD, 1, 64, 1, 1, world::TICK_KIND_FIRE, world::TICK_PRIORITY_NORMAL);
+    world::schedule_tick(w1, world::DIM_OVERWORLD, 2, 64, 2, 1, world::TICK_KIND_FLUID, world::TICK_PRIORITY_NORMAL);
+    assert(world::scheduled_tick_count(w2) == 0);
+    assert(!world::has_scheduled_tick(w2, world::DIM_OVERWORLD, 1, 64, 1, world::TICK_KIND_FIRE));
+
+    world::tick(w1);
+
+    var fire_w2: world::ScheduledTick[>..] = [];
+    world::drain_due_fire(w2, fire_w2);
+    assert(fire_w2.len == 0);
+
+    var fluid_w2: world::ScheduledTick[>..] = [];
+    world::drain_due_fluids(w2, fluid_w2);
+    assert(fluid_w2.len == 0);
+
+    var fire_w1: world::ScheduledTick[>..] = [];
+    world::drain_due_fire(w1, fire_w1);
+    assert(fire_w1.len == 1 && fire_w1[0].x == 1 && fire_w1[0].y == 64 && fire_w1[0].z == 1);
+
+    var fluid_w1: world::ScheduledTick[>..] = [];
+    world::drain_due_fluids(w1, fluid_w1);
+    assert(fluid_w1.len == 1 && fluid_w1[0].x == 2 && fluid_w1[0].y == 64 && fluid_w1[0].z == 2);
+}
+
 fn run_all() {
     test_falling_blocks_parity();
     test_anvil_fall_damage_and_degrade_parity();
@@ -825,6 +973,9 @@ fn run_all() {
     test_fire_and_random_ticks();
     test_wilderness_bound_26_3_blocks_and_support();
     test_fire_target_humidity_border_parity();
+    test_can_sleep_negative_daytime_regression();
+    test_aquifer_select_block_subzero_regression();
+    test_y319_grass_spread_and_world_scheduler_isolation();
     print("[PASS] test_area04_block_physics");
 }
 

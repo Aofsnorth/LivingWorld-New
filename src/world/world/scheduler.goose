@@ -7,6 +7,7 @@
 namespace world;
 
 import std;
+import dictionary;
 import world.world.types;
 
 // Java 26.3 net.minecraft.world.ticks.TickPriority values (-3..3, lower runs first).
@@ -115,66 +116,163 @@ fn drain_due_fluids(w: World&, out: ScheduledTick[>..]&) {
     w.due_fluids.clear();
 }
 
-var g_due_fire: ScheduledTick[>..<] = [];
+// Sentinel key in World.chunk_index (top nibble 0xF, disjoint from pack_chunk_key's 0x1..0x3)
+// used to assign a stable per-World scheduler ID without altering World's struct layout.
+const WORLD_SCHED_ID_SENTINEL: i64 = -1152921504606846976;
+
+var g_next_world_sched_id: i64 = 1;
+
+fn world_sched_id(w: World&) -> i64 {
+    let slot = dict_probe(w.chunk_index, WORLD_SCHED_ID_SENTINEL);
+    if slot >= 0 && slot < w.chunk_index.slots.len {
+        return w.chunk_index.slots[slot].val;
+    }
+    let id = g_next_world_sched_id;
+    g_next_world_sched_id++;
+    let _ = insert(w.chunk_index, WORLD_SCHED_ID_SENTINEL, id);
+    return id;
+}
+
+struct WorldDueFire {
+    world_id: i64 = 0,
+    tick:     ScheduledTick,
+}
+
+var g_due_fire:                  WorldDueFire[>..<] = [];
+var g_last_popped_fire_world_id: i64                = 0;
 
 fn push_due_fire(st: ScheduledTick) {
-    g_due_fire.push(st);
+    g_due_fire.push(WorldDueFire { world_id: g_last_popped_fire_world_id, tick: st });
 }
 
 fn drain_due_fire(w: World&, out: ScheduledTick[>..]&) {
-    let _ = w.age;
-    for st in g_due_fire { out.push(st); }
-    g_due_fire.clear();
-}
-
-// ============================================================================
-// World.scheduled: Stable Priority Queue with Deterministic FIFO Tie-Breaking
-// ============================================================================
-// Keeps w.scheduled[0] as the earliest (due_tick, priority, insertion_order)
-// entry so tick.goose can peek w.scheduled[0].due_tick in O(1).
-
-fn sched_less(a: ScheduledTick, b: ScheduledTick) -> bool {
-    if a.due_tick != b.due_tick { return a.due_tick < b.due_tick; }
-    return a.priority < b.priority;
-}
-
-fn sched_remove_at(w: World&, idx: i64) {
-    var i = idx;
-    while i + 1 < w.scheduled.len {
-        w.scheduled[i] = w.scheduled[i + 1];
-        i++;
-    }
-    let _ = w.scheduled.pop();
-}
-
-// Inserts st at the first index where existing > st, preserving FIFO order for
-// equal (due_tick, priority).
-fn sched_insert_stable(w: World&, st: ScheduledTick) {
-    var lo: i64 = 0;
-    var hi: i64 = w.scheduled.len;
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        // Advance past elements <= st so equal (due_tick, priority) stay ahead (FIFO).
-        if sched_less(st, w.scheduled[mid]) {
-            hi = mid;
+    if g_due_fire.len == 0 { return; }
+    let wid = world_sched_id(w);
+    var keep: i64 = 0;
+    for i in g_due_fire.len {
+        let entry = g_due_fire[i];
+        if entry.world_id == wid {
+            out.push(entry.tick);
         } else {
-            lo = mid + 1;
+            if keep != i {
+                g_due_fire[keep] = entry;
+            }
+            keep++;
         }
     }
-    w.scheduled.push(st);
-    var i = w.scheduled.len - 1;
-    while i > lo {
-        w.scheduled[i] = w.scheduled[i - 1];
-        i--;
+    while g_due_fire.len > keep {
+        let _ = g_due_fire.pop();
     }
-    w.scheduled[lo] = st;
+}
+
+// ============================================================================
+// World.scheduled: O(log N) Binary Min-Heap with Deterministic FIFO Tie-Breaking
+// and O(1) (dim, x, y, z, kind) Deduplication
+// ============================================================================
+// Keeps w.scheduled[0] as the earliest (due_tick, priority, seq) entry so
+// tick.goose can peek w.scheduled[0].due_tick in O(1) with zero O(N^2) shifts.
+
+struct WorldSchedKey {
+    world_id: i64 = 0,
+    dim:      i32 = 0,
+    x:        i32 = 0,
+    y:        i32 = 0,
+    z:        i32 = 0,
+    kind:     u8  = 0,
+}
+
+fn sched_mix64(x: u64) -> u64 {
+    var z = x + 0x9E3779B97F4A7C15;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB;
+    return z ^ (z >> 31);
+}
+
+fn hash(k: WorldSchedKey) -> u64 {
+    var h = sched_mix64((k.world_id as! u64) ^ ((k.dim as! u64) << 16) ^ k.kind);
+    h = sched_mix64(h ^ (k.x as! u64));
+    h = sched_mix64(h ^ ((k.y as! u64) << 32) ^ (k.z as! u64));
+    return h;
+}
+
+struct SchedMetaVal {
+    idx: i64 = 0,
+    seq: i64 = 0,
+}
+
+var g_next_sched_seq: i64                                     = 1;
+var g_sched_index:    dictionary<WorldSchedKey, SchedMetaVal> = dictionary<WorldSchedKey, SchedMetaVal> {};
+
+fn sched_key_of(wid: i64, st: ScheduledTick) -> WorldSchedKey {
+    return WorldSchedKey { world_id: wid, dim: st.dim, x: st.x, y: st.y, z: st.z, kind: st.kind };
+}
+
+fn sched_seq_of(wid: i64, st: ScheduledTick) -> i64 {
+    let slot = dict_probe(g_sched_index, sched_key_of(wid, st));
+    if slot >= 0 && slot < g_sched_index.slots.len {
+        return g_sched_index.slots[slot].val.seq;
+    }
+    return 0;
+}
+
+fn sched_heap_less(wid: i64, a: ScheduledTick, b: ScheduledTick) -> bool {
+    if a.due_tick != b.due_tick { return a.due_tick < b.due_tick; }
+    if a.priority != b.priority { return a.priority < b.priority; }
+    return sched_seq_of(wid, a) < sched_seq_of(wid, b);
+}
+
+fn sched_swap(w: World&, wid: i64, a: i64, b: i64) {
+    let ka = sched_key_of(wid, w.scheduled[a]);
+    let kb = sched_key_of(wid, w.scheduled[b]);
+    let seq_a = sched_seq_of(wid, w.scheduled[a]);
+    let seq_b = sched_seq_of(wid, w.scheduled[b]);
+    let tmp_t = w.scheduled[a];
+    w.scheduled[a] = w.scheduled[b];
+    w.scheduled[b] = tmp_t;
+    let _ = insert(g_sched_index, kb, SchedMetaVal { idx: a, seq: seq_b });
+    let _ = insert(g_sched_index, ka, SchedMetaVal { idx: b, seq: seq_a });
+}
+
+fn sched_sift_up(w: World&, wid: i64, start: i64) {
+    var i = start;
+    while i > 0 {
+        let p = (i - 1) / 2;
+        if sched_heap_less(wid, w.scheduled[i], w.scheduled[p]) {
+            sched_swap(w, wid, i, p);
+            i = p;
+        } else {
+            break;
+        }
+    }
+}
+
+fn sched_sift_down(w: World&, wid: i64, start: i64) {
+    var i = start;
+    while true {
+        let l = i * 2 + 1;
+        let r = i * 2 + 2;
+        var smallest = i;
+        if l < w.scheduled.len && sched_heap_less(wid, w.scheduled[l], w.scheduled[smallest]) {
+            smallest = l;
+        }
+        if r < w.scheduled.len && sched_heap_less(wid, w.scheduled[r], w.scheduled[smallest]) {
+            smallest = r;
+        }
+        if smallest == i { break; }
+        sched_swap(w, wid, i, smallest);
+        i = smallest;
+    }
 }
 
 fn has_scheduled_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, kind: u8) -> bool {
-    for idx in w.scheduled.len {
-        let cur = w.scheduled[idx];
-        if cur.dim == dim && cur.x == x && cur.y == y && cur.z == z && cur.kind == kind {
-            return true;
+    if w.scheduled.len == 0 { return false; }
+    let wid = world_sched_id(w);
+    let slot = dict_probe(g_sched_index, WorldSchedKey { world_id: wid, dim: dim, x: x, y: y, z: z, kind: kind });
+    if slot >= 0 && slot < g_sched_index.slots.len {
+        let idx = g_sched_index.slots[slot].val.idx;
+        if idx >= 0 && idx < w.scheduled.len {
+            let cur = w.scheduled[idx];
+            return cur.dim == dim && cur.x == x && cur.y == y && cur.z == z && cur.kind == kind;
         }
     }
     return false;
@@ -187,24 +285,25 @@ fn scheduled_tick_count(w: World&) -> i64 {
 fn schedule_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, delay_ticks: i64, kind: u8, priority: i8) {
     let prio = tick_priority_clamp(priority);
     let due = w.age + (if delay_ticks > 0 { delay_ticks } else { 1 });
-    // Deduplicate identical (dim, x, y, z, kind)
-    for idx in w.scheduled.len {
-        let cur = w.scheduled[idx];
-        if cur.dim == dim && cur.x == x && cur.y == y && cur.z == z && cur.kind == kind {
-            if due < cur.due_tick || (due == cur.due_tick && prio < cur.priority) {
-                sched_remove_at(w, idx);
-                let updated = ScheduledTick {
-                    dim:      dim,
-                    x:        x,
-                    y:        y,
-                    z:        z,
-                    due_tick: due,
-                    kind:     kind,
-                    priority: prio,
-                };
-                sched_insert_stable(w, updated);
+    let wid = world_sched_id(w);
+    let key = WorldSchedKey { world_id: wid, dim: dim, x: x, y: y, z: z, kind: kind };
+    // O(1) deduplication by (world_id, dim, x, y, z, kind)
+    let slot = dict_probe(g_sched_index, key);
+    if slot >= 0 && slot < g_sched_index.slots.len {
+        let idx = g_sched_index.slots[slot].val.idx;
+        if idx >= 0 && idx < w.scheduled.len {
+            let cur = w.scheduled[idx];
+            if cur.dim == dim && cur.x == x && cur.y == y && cur.z == z && cur.kind == kind {
+                if due < cur.due_tick || (due == cur.due_tick && prio < cur.priority) {
+                    w.scheduled[idx].due_tick = due;
+                    w.scheduled[idx].priority = prio;
+                    let seq = g_next_sched_seq;
+                    g_next_sched_seq++;
+                    let _ = insert(g_sched_index, key, SchedMetaVal { idx: idx, seq: seq });
+                    sched_sift_up(w, wid, idx);
+                }
+                return;
             }
-            return;
         }
     }
     if w.scheduled.len >= 4096 { return; }
@@ -217,7 +316,12 @@ fn schedule_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, delay_ticks: i64, 
         kind:     kind,
         priority: prio,
     };
-    sched_insert_stable(w, entry);
+    let idx = w.scheduled.len;
+    let seq = g_next_sched_seq;
+    g_next_sched_seq++;
+    w.scheduled.push(entry);
+    let _ = insert(g_sched_index, key, SchedMetaVal { idx: idx, seq: seq });
+    sched_sift_up(w, wid, idx);
 }
 
 fn schedule_tick_priority(
@@ -235,8 +339,19 @@ fn schedule_tick_priority(
 
 fn pop_scheduled_tick(w: World&) -> ScheduledTick, bool {
     if w.scheduled.len == 0 { return ScheduledTick {}, false; }
+    let wid = world_sched_id(w);
     let top = w.scheduled[0];
-    sched_remove_at(w, 0);
+    if top.kind == TICK_KIND_FIRE {
+        g_last_popped_fire_world_id = wid;
+    }
+    let _ = remove(g_sched_index, sched_key_of(wid, top));
+    let last = w.scheduled.pop();
+    if w.scheduled.len > 0 {
+        let last_seq = sched_seq_of(wid, last);
+        w.scheduled[0] = last;
+        let _ = insert(g_sched_index, sched_key_of(wid, last), SchedMetaVal { idx: 0, seq: last_seq });
+        sched_sift_down(w, wid, 0);
+    }
     return top, true;
 }
 
@@ -256,8 +371,24 @@ struct OrderedScheduledTick {
     sub_tick_order: i64 = 0,
 }
 
+struct PqKey {
+    dim:        i32 = 0,
+    x:          i32 = 0,
+    y:          i32 = 0,
+    z:          i32 = 0,
+    block_kind: u16 = 0,
+}
+
+fn hash(k: PqKey) -> u64 {
+    var h = sched_mix64(((k.dim as! u64) << 16) ^ k.block_kind);
+    h = sched_mix64(h ^ (k.x as! u64));
+    h = sched_mix64(h ^ ((k.y as! u64) << 32) ^ (k.z as! u64));
+    return h;
+}
+
 root struct PriorityTickQueue {
     ticks:          OrderedScheduledTick[>..<] = [],
+    pending:        dictionary<PqKey, bool>    = dictionary<PqKey, bool> {},
     next_sub_order: i64                        = 0,
     max_capacity:   i64                        = 65536,
 }
@@ -301,6 +432,7 @@ fn pq_sift_down(q: PriorityTickQueue&, start: i64) {
 
 fn pq_clear(q: PriorityTickQueue&) {
     q.ticks.clear();
+    q.pending.clear();
     q.next_sub_order = 0;
 }
 
@@ -309,13 +441,9 @@ fn pq_len(q: PriorityTickQueue&) -> i64 {
 }
 
 fn pq_has_pending(q: PriorityTickQueue&, dim: i32, x: i32, y: i32, z: i32, block_kind: u16) -> bool {
-    for idx in q.ticks.len {
-        let cur = q.ticks[idx];
-        if cur.dim == dim && cur.x == x && cur.y == y && cur.z == z && cur.block_kind == block_kind {
-            return true;
-        }
-    }
-    return false;
+    if q.ticks.len == 0 { return false; }
+    let slot = dict_probe(q.pending, PqKey { dim: dim, x: x, y: y, z: z, block_kind: block_kind });
+    return slot >= 0;
 }
 
 // Schedules a tick in Java 26.3 LevelChunkTicks semantics:
@@ -332,7 +460,8 @@ fn pq_schedule(
     block_kind:   u16,
     priority:     TickPriority,
 ) -> bool {
-    if pq_has_pending(q, dim, x, y, z, block_kind) {
+    let key = PqKey { dim: dim, x: x, y: y, z: z, block_kind: block_kind };
+    if dict_probe(q.pending, key) >= 0 {
         return false;
     }
     if q.ticks.len >= q.max_capacity {
@@ -351,6 +480,7 @@ fn pq_schedule(
         priority:       tick_priority_value(priority),
         sub_tick_order: order,
     });
+    let _ = insert(q.pending, key, true);
     pq_sift_up(q, q.ticks.len - 1);
     return true;
 }
@@ -358,6 +488,7 @@ fn pq_schedule(
 fn pq_pop(q: PriorityTickQueue&) -> OrderedScheduledTick, bool {
     if q.ticks.len == 0 { return OrderedScheduledTick {}, false; }
     let top = q.ticks[0];
+    let _ = remove(q.pending, PqKey { dim: top.dim, x: top.x, y: top.y, z: top.z, block_kind: top.block_kind });
     let last = q.ticks.pop();
     if q.ticks.len > 0 {
         q.ticks[0] = last;
