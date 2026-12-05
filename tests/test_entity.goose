@@ -757,6 +757,44 @@ fn test_spatial_negative_coords_and_player_push() {
         }
     }
     assert(saw_p0 && saw_p1);
+
+    // Isolate P0/P1 pair for cross-dim, hurt/KB/grace, sleeping, riding, and exact-overlap checks
+    pmgr.players[p2].online = false;
+
+    // Cross-dimension players must never push each other
+    pmgr.players[p1].dim = 1;
+    assert(spatial::resolve_player_pushes(pmgr).len == 0);
+    pmgr.players[p1].dim = 0;
+
+    // Hurt / knockback / grace / sleeping / riding players must be excluded from push
+    pmgr.players[p1].hurt_time = 10;
+    assert(spatial::resolve_player_pushes(pmgr).len == 0);
+    pmgr.players[p1].hurt_time = 0;
+    pmgr.players[p1].pending_kb = true;
+    assert(spatial::resolve_player_pushes(pmgr).len == 0);
+    pmgr.players[p1].pending_kb = false;
+    pmgr.players[p1].kb_grace_ticks = 5;
+    assert(spatial::resolve_player_pushes(pmgr).len == 0);
+    pmgr.players[p1].kb_grace_ticks = 0;
+    pmgr.players[p1].sleeping = true;
+    assert(spatial::resolve_player_pushes(pmgr).len == 0);
+    pmgr.players[p1].sleeping = false;
+    pmgr.players[p1].riding_entity_id = 999;
+    assert(spatial::resolve_player_pushes(pmgr).len == 0);
+    pmgr.players[p1].riding_entity_id = -1;
+
+    // Exact overlap (dx=0, dz=0) must separate deterministically along X by entity_id
+    pmgr.players[p1].x = -10.0;
+    pmgr.players[p1].z = -10.0;
+    let exact_pushes = spatial::resolve_player_pushes(pmgr);
+    assert(exact_pushes.len == 2);
+    var ex0 = 0.0;
+    var ex1 = 0.0;
+    for pu in exact_pushes {
+        if pu.entity_id == pmgr.players[p0].entity_id { ex0 = pu.vx; }
+        if pu.entity_id == pmgr.players[p1].entity_id { ex1 = pu.vx; }
+    }
+    assert(ex0 < 0.0 && ex1 > 0.0);
 }
 
 fn test_astar_pathfinding_smoothing_and_profiles() {

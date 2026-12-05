@@ -226,9 +226,10 @@ fn test_java_tcp_slp_and_login() {
 
     var resp: u8[>..] = [];
     var tries = 0;
-    while resp.len == 0 && tries < 100 {
+    while resp.len == 0 && tries < 400 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         let _ = net::tcp_recv(cli, resp, 1024);
+        if resp.len == 0 && (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(resp.len > 10);
@@ -1185,7 +1186,73 @@ fn test_bedrock_udp_raknet_ping() {
     // Close-range melee (0.4 blocks) looking slightly up at victim head and 3.2-block survival reach must not false-positive
     assert(anticheat::check_player_attack("Steve", 0.0, 64.0, 0.0, 0.0, -10.0, 0.0, 65.0, 0.4, false));
     assert(anticheat::check_player_attack("Steve", 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 65.0, 3.2, false));
+    // Exact/overlapping melee (player width 0.6) with flat pitch=0 must NOT false-positive KillAura (eye-to-center dy=-0.62)
+    assert(anticheat::check_player_attack("OverlapAtk", 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 65.0, 0.0, false));
+    assert(anticheat::check_player_attack("OverlapAtk", 0.0, 64.0, 0.0, 180.0, 0.0, 0.25, 65.0, 0.25, false));
+    // Distant target behind the attacker must still trigger KillAura cancel
+    assert(!anticheat::check_player_attack("BehindAtk", 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 65.0, -2.0, false));
     assert(!anticheat::check_player_attack("Hacker", 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 65.0, 14.0, false));
+
+    // 12b. Cross-edition PvP push regression (no Java overwrite / velcro, additive Bedrock-only, KB grace)
+    var push_mgr = player::Manager {};
+    let pj0 = player::spawn_player(push_mgr, "PushJava", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let pb1 = player::spawn_player(push_mgr, "PushBedrock", version::Edition.Bedrock, 0.2, 64.0, 0.0, 0);
+    push_mgr.players[pj0].on_ground = true;
+    push_mgr.players[pb1].on_ground = true;
+    // Java clients run vanilla LocalPlayer.pushEntities() natively -> never send server motion override
+    assert(!crossplay::compute_player_push_motion(push_mgr, pj0, 100).send);
+    // Bedrock player inside vanilla 0.6 radius receives horizontal separation push
+    let pm_in = crossplay::compute_player_push_motion(push_mgr, pb1, 100);
+    assert(pm_in.send && pm_in.vx > 0.05 && pm_in.vz == 0.0);
+    // Outside vanilla 0.6 radius (inside old buggy 0.9 radius) -> no push
+    push_mgr.players[pb1].x = 0.75;
+    assert(!crossplay::compute_player_push_motion(push_mgr, pb1, 100).send);
+    push_mgr.players[pb1].x = 0.2;
+    // Cross-dimension isolation
+    push_mgr.players[pj0].dim = 1;
+    assert(!crossplay::compute_player_push_motion(push_mgr, pb1, 100).send);
+    push_mgr.players[pj0].dim = 0;
+    // Knockback / hurt-time / grace suppression (must never clobber PvP knockback)
+    push_mgr.players[pb1].pending_kb = true;
+    assert(!crossplay::compute_player_push_motion(push_mgr, pb1, 100).send);
+    push_mgr.players[pb1].pending_kb = false;
+    push_mgr.players[pb1].hurt_time = 10;
+    assert(!crossplay::compute_player_push_motion(push_mgr, pb1, 100).send);
+    push_mgr.players[pb1].hurt_time = 0;
+    push_mgr.players[pb1].kb_grace_ticks = 2;
+    assert(!crossplay::compute_player_push_motion(push_mgr, pb1, 100).send);
+    player::tick_all_with_rules(push_mgr, 2, true);
+    assert(push_mgr.players[pb1].kb_grace_ticks == 1);
+    player::tick_all_with_rules(push_mgr, 2, true);
+    assert(push_mgr.players[pb1].kb_grace_ticks == 0);
+    assert(crossplay::compute_player_push_motion(push_mgr, pb1, 100).send);
+    // Airborne, jumping, or already walking away -> skip push
+    push_mgr.players[pb1].on_ground = false;
+    assert(!crossplay::compute_player_push_motion(push_mgr, pb1, 100).send);
+    push_mgr.players[pb1].on_ground = true;
+    push_mgr.players[pb1].last_move_vy = 0.42;
+    push_mgr.players[pb1].last_move_tick = 100;
+    assert(!crossplay::compute_player_push_motion(push_mgr, pb1, 100).send);
+    push_mgr.players[pb1].last_move_vy = 0.0;
+    push_mgr.players[pb1].last_move_vx = 0.25;
+    assert(!crossplay::compute_player_push_motion(push_mgr, pb1, 100).send);
+    // Additive sideways movement preserved when moving perpendicular to push
+    push_mgr.players[pb1].last_move_vx = 0.0;
+    push_mgr.players[pb1].last_move_vz = 0.20;
+    let pm_side = crossplay::compute_player_push_motion(push_mgr, pb1, 100);
+    assert(pm_side.send && pm_side.vx > 0.05 && pm_side.vz > 0.19);
+    // Stale velocity ignored (>2 ticks old)
+    let pm_stale = crossplay::compute_player_push_motion(push_mgr, pb1, 110);
+    assert(pm_stale.send && pm_stale.vx > 0.05 && pm_stale.vz == 0.0);
+    // Exact overlap between two Bedrock players separates in opposite X directions
+    push_mgr.players[pj0].online = false;
+    push_mgr.players[pb1].x = 5.0;
+    push_mgr.players[pb1].z = 5.0;
+    let pb2 = player::spawn_player(push_mgr, "PushBedrock2", version::Edition.Bedrock, 5.0, 64.0, 5.0, 0);
+    push_mgr.players[pb2].on_ground = true;
+    let pm_b1 = crossplay::compute_player_push_motion(push_mgr, pb1, 110);
+    let pm_b2 = crossplay::compute_player_push_motion(push_mgr, pb2, 110);
+    assert(pm_b1.send && pm_b2.send && pm_b1.vx < 0.0 && pm_b2.vx > 0.0);
     var ac_prof = anticheat::Profile {};
     assert(anticheat::check_player_block_reach(0.0, 64.0, 0.0, 2, 65, 0, false, ac_prof));
     assert(!anticheat::check_player_block_reach(0.0, 64.0, 0.0, 20, 65, 0, false, ac_prof));

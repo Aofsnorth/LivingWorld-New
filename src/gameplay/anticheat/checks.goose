@@ -74,7 +74,11 @@ fn inspect_killaura(ctx: PlayerCtx, ev: AttackEvent) -> CheckResult {
     let dx = ev.target_pos.x - ctx.pos.x;
     let dy = ev.target_pos.y - (ctx.pos.y + ctx.eye_height);
     let dz = ev.target_pos.z - ctx.pos.z;
-    let dist = sqrt(dx * dx + dy * dy + dz * dz);
+    // Allow overlapping close-range melee (player width 0.6): eye-to-center dy (-0.62)
+    // produces a ~90 deg vertical angle even when looking straight ahead at pitch=0.
+    let horiz_sq = dx * dx + dz * dz;
+    if horiz_sq <= 0.4225 && dy >= -2.0 && dy <= 2.0 { return CheckResult {}; }
+    let dist = sqrt(horiz_sq + dy * dy);
     if dist == 0.0 { return CheckResult {}; }
 
     let yaw = ctx.yaw * DEG2RAD;

@@ -315,6 +315,7 @@ fn handle_bedrock_attack_entity(
                     }
                     // Queue PvP hurt/crit/knockback/vitals for unified single-delivery broadcast in crossplay::sync_player_combat
                     pmgr.players[ti].pending_kb = true;
+                    pmgr.players[ti].kb_grace_ticks = 10;
                     pmgr.players[ti].pending_kb_x = kb.x;
                     pmgr.players[ti].pending_kb_y = kb.y;
                     pmgr.players[ti].pending_kb_z = kb.z;

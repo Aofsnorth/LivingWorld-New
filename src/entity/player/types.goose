@@ -296,6 +296,11 @@ struct Player {
     respawn_z:                 f64                 = 0.0,
     times_slept_in_straw_bed:  i32                 = 0,
     riding_entity_id:          i32                 = -1,
+    kb_grace_ticks:            i32                 = 0,
+    last_move_vx:              f64                 = 0.0,
+    last_move_vy:              f64                 = 0.0,
+    last_move_vz:              f64                 = 0.0,
+    last_move_tick:            u64                 = 0,
 }
 
 root struct Manager {

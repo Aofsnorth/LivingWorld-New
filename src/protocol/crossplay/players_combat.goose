@@ -213,6 +213,7 @@ fn sync_player_combat(
             bedrock_proto::broadcast_game_packet(bsrv, g_combat_bpkt);
         }
         if p.pending_kb {
+            if p.kb_grace_ticks < 10 { p.kb_grace_ticks = 10; }
             g_combat_jpkt.clear();
             java_packets::encode_set_entity_motion(g_combat_jpkt, p.entity_id, p.pending_kb_x, p.pending_kb_y, p.pending_kb_z);
             java_proto::broadcast_play(jsrv, g_combat_jpkt);

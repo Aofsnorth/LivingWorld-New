@@ -185,6 +185,20 @@ fn handle_player_auth_input(
         return;
     }
     pmgr.players[pidx].last_move_ns = now_ns;
+    if just_acked_tp {
+        pmgr.players[pidx].last_move_vx = 0.0;
+        pmgr.players[pidx].last_move_vy = 0.0;
+        pmgr.players[pidx].last_move_vz = 0.0;
+    } else {
+        let td = if tick_delta > 0 { tick_delta as f64 } else { 1.0 };
+        pmgr.players[pidx].last_move_vx = (ai.x - prev_x) / td;
+        pmgr.players[pidx].last_move_vy = (feet_y - prev_y) / td;
+        pmgr.players[pidx].last_move_vz = (ai.z - prev_z) / td;
+        if flag_start_jump && pmgr.players[pidx].last_move_vy < 0.05 {
+            pmgr.players[pidx].last_move_vy = 0.42;
+        }
+    }
+    pmgr.players[pidx].last_move_tick = w.age as! u64;
     let moved = pmgr.players[pidx].x != ai.x
         || pmgr.players[pidx].y != feet_y
         || pmgr.players[pidx].z != ai.z

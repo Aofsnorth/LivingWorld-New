@@ -299,6 +299,7 @@ fn handle_java_attack(
                             let motion = combat::Vec3 { x: vt_mx, y: vt_my, z: vt_mz };
                             combat::knockback(motion, HIT_KNOCKBACK, dx, dz, 0.0, true)
                         } else { kb };
+                        pmgr.players[ti].kb_grace_ticks = 10;
                         sync_player_melee_hit(
                             s,
                             pmgr,
@@ -321,6 +322,7 @@ fn handle_java_attack(
                     } else {
                         broadcast_player_attack_sound(s, pmgr, pidx, true, is_crit, is_knockback, is_sweep, cd_strength);
                         pmgr.players[ti].pending_kb = true;
+                        pmgr.players[ti].kb_grace_ticks = 10;
                         pmgr.players[ti].pending_kb_x = kb.x;
                         pmgr.players[ti].pending_kb_y = kb.y;
                         pmgr.players[ti].pending_kb_z = kb.z;

@@ -60,6 +60,7 @@ struct PushPlayerCompact {
     x:         f64,
     y:         f64,
     z:         f64,
+    dim:       i32 = 0,
 }
 
 // Reusable zero-allocation scratch state for hot-path player-to-player push resolution.
@@ -277,6 +278,8 @@ checkfree fn resolve_player_pushes_csr(
         let ay = compact[i].y;
         let az = compact[i].z;
         let a_ground = compact[i].on_ground;
+        let a_dim = compact[i].dim;
+        let a_eid = compact[i].entity_id;
         var lx = acc_x[i];
         var lz = acc_z[i];
         var lt = touched[i];
@@ -298,11 +301,22 @@ checkfree fn resolve_player_pushes_csr(
                     for k in lo..hi {
                         let j = sorted[k] as i64;
                         if j > i && j < m {
-                            if abs(compact[j].y - ay) < PUSH_VERTICAL {
+                            if compact[j].dim == a_dim && abs(compact[j].y - ay) < PUSH_VERTICAL {
                                 let pdx = compact[j].x - ax;
                                 let pdz = compact[j].z - az;
                                 let dist_sq = pdx * pdx + pdz * pdz;
-                                if dist_sq < rad2 && dist_sq >= 0.000001 {
+                                if dist_sq < 0.000001 {
+                                    let dir = if a_eid < compact[j].entity_id { 1.0 } else { -1.0 };
+                                    let vx = clamp_f64(dir * PUSH_STRENGTH, -PUSH_MAX_PER_TICK, PUSH_MAX_PER_TICK);
+                                    if a_ground {
+                                        lx -= vx;
+                                        lt = true;
+                                    }
+                                    if compact[j].on_ground {
+                                        acc_x[j] += vx;
+                                        touched[j] = true;
+                                    }
+                                } else if dist_sq < rad2 {
                                     let dist = sqrt(dist_sq);
                                     let f = PUSH_STRENGTH * (1.0 - dist / PUSH_RADIUS);
                                     if f > 0.0 {
@@ -347,7 +361,8 @@ fn resolve_player_pushes_with_scratch(
     scratch.compact.clear();
     for i in n {
         let p .= pmgr.players[i];
-        if !p.online || !p.alive || p.entity_id == 0 || p.health <= 0.0 || p.gamemode == 3 {
+        if !p.online || !p.alive || p.entity_id == 0 || p.health <= 0.0 || p.gamemode == 3
+            || p.sleeping || p.riding_entity_id > 0 || p.pending_kb || p.hurt_time > 0 || p.kb_grace_ticks > 0 {
             continue;
         }
         scratch.compact.push(PushPlayerCompact {
@@ -357,6 +372,7 @@ fn resolve_player_pushes_with_scratch(
             x:         p.x,
             y:         p.y,
             z:         p.z,
+            dim:       p.dim,
         });
     }
 

@@ -17,88 +17,141 @@ import command.handlers.player_meta;
 import command.state.gamerule;
 
 const GAMEMODE_SPECTATOR:        u8  = 3;
-const PLAYER_PUSH_RADIUS:        f64 = 0.9;
+const PLAYER_PUSH_RADIUS:        f64 = 0.6;
 const PLAYER_PUSH_VERT_RANGE:    f64 = 1.8;
 const PLAYER_PUSH_STRENGTH:      f64 = 0.14;
-const PLAYER_PUSH_MAX_SPEED:     f64 = 0.15;
+const PLAYER_PUSH_MIN_EPS:       f64 = 0.01;
+const PLAYER_PUSH_MAX_SPEED:     f64 = 0.14;
+const PLAYER_PUSH_TOTAL_MAX:     f64 = 0.45;
 const PLAYER_PUSH_DIST_SQ_EPS:   f64 = 0.000001;
+const PLAYER_PUSH_MOVE_STALE:    u64 = 2;
+const PLAYER_PUSH_JUMP_VY_EPS:   f64 = 0.02;
 const TICKS_PER_SECOND:          i32 = 20;
 const NS_PER_MS:                 i64 = 1000000;
 const BEDROCK_EFFECT_ACT_ADD:    u8  = 1;
 const BEDROCK_EFFECT_ACT_REMOVE: u8  = 3;
 
+struct PlayerPushMotion {
+    send: bool = false,
+    vx:   f64  = 0.0,
+    vz:   f64  = 0.0,
+}
+
 var g_sync_recipe_advs: command::RecipeAdvEvent[>..] = [];
 
-// Server-authoritative cross-edition player-vs-player horizontal push
-// (20Hz, radius=0.9, vertical=1.8, strength=0.14, max=0.15, grounded players only).
+fn is_push_participant_at(pmgr: player::Manager&, i: i64) -> bool {
+    let p .= pmgr.players[i];
+    return p.online && p.alive && p.gamemode != GAMEMODE_SPECTATOR && !p.sleeping && p.riding_entity_id <= 0;
+}
+
+// Compute additive horizontal push velocity for `pmgr.players[idx]` against active same-dimension peers.
+// Java 26.3 clients run vanilla additive LocalPlayer.pushEntities() (0.6x1.8) natively against all spawned
+// players (Java and Bedrock) and must never receive SetEntityMotion push overrides (which cause velcro sticking
+// and overwrite same-tick PvP knockback). Bedrock 1.26.66 lacks client-side player-player push (Geyser #3702),
+// so the server synthesizes an additive horizontal separation velocity when grounded and outside KB/hurt grace.
+fn compute_player_push_motion(pmgr: player::Manager&, idx: i64, tick: u64) -> PlayerPushMotion {
+    let n = pmgr.players.len;
+    if idx < 0 || idx >= n || n < 2 { return PlayerPushMotion {}; }
+    if !is_push_participant_at(pmgr, idx) { return PlayerPushMotion {}; }
+    let pi .= pmgr.players[idx];
+    match pi.edition {
+        Java => { return PlayerPushMotion {}; },
+        Bedrock => {},
+    }
+    if !pi.on_ground || pi.pending_kb || pi.hurt_time > 0 || pi.kb_grace_ticks > 0 { return PlayerPushMotion {}; }
+
+    let pi_x = pi.x;
+    let pi_y = pi.y;
+    let pi_z = pi.z;
+    let pi_dim = pi.dim;
+    let pi_eid = pi.entity_id;
+    let pi_lm_tick = pi.last_move_tick;
+    let pi_lm_vx = pi.last_move_vx;
+    let pi_lm_vy = pi.last_move_vy;
+    let pi_lm_vz = pi.last_move_vz;
+
+    let push_rad_sq: f64 = PLAYER_PUSH_RADIUS * PLAYER_PUSH_RADIUS;
+    var acc_x: f64 = 0.0;
+    var acc_z: f64 = 0.0;
+    var touched = false;
+    for j in n {
+        if j == idx { continue; }
+        let pj .= pmgr.players[j];
+        if !pj.online || !pj.alive || pj.gamemode == GAMEMODE_SPECTATOR || pj.sleeping || pj.riding_entity_id > 0 { continue; }
+        if pj.dim != pi_dim { continue; }
+        if abs(pj.y - pi_y) >= PLAYER_PUSH_VERT_RANGE { continue; }
+        let dx = pi_x - pj.x;
+        let dz = pi_z - pj.z;
+        if abs(dx) >= PLAYER_PUSH_RADIUS || abs(dz) >= PLAYER_PUSH_RADIUS { continue; }
+        let dsq = dx * dx + dz * dz;
+        if dsq >= push_rad_sq { continue; }
+        if dsq < PLAYER_PUSH_DIST_SQ_EPS {
+            let dir = if pi_eid < pj.entity_id { -1.0 } else { 1.0 };
+            acc_x += dir * PLAYER_PUSH_STRENGTH;
+            touched = true;
+        } else {
+            let dist = sqrt(dsq);
+            let f = PLAYER_PUSH_STRENGTH * (1.0 - dist / PLAYER_PUSH_RADIUS);
+            if f >= PLAYER_PUSH_MIN_EPS {
+                acc_x += (dx / dist) * f;
+                acc_z += (dz / dist) * f;
+                touched = true;
+            }
+        }
+    }
+    if !touched { return PlayerPushMotion {}; }
+
+    var push_mag = sqrt(acc_x * acc_x + acc_z * acc_z);
+    if push_mag < PLAYER_PUSH_MIN_EPS { return PlayerPushMotion {}; }
+    if push_mag > PLAYER_PUSH_MAX_SPEED {
+        let scale = PLAYER_PUSH_MAX_SPEED / push_mag;
+        acc_x *= scale;
+        acc_z *= scale;
+        push_mag = PLAYER_PUSH_MAX_SPEED;
+    }
+
+    var cur_vx: f64 = 0.0;
+    var cur_vy: f64 = 0.0;
+    var cur_vz: f64 = 0.0;
+    if tick >= pi_lm_tick && (tick - pi_lm_tick) <= PLAYER_PUSH_MOVE_STALE {
+        cur_vx = pi_lm_vx;
+        cur_vy = pi_lm_vy;
+        cur_vz = pi_lm_vz;
+    }
+    // Never stomp upward jump velocity on jump initiation ticks.
+    if cur_vy > PLAYER_PUSH_JUMP_VY_EPS { return PlayerPushMotion {}; }
+
+    // Skip sending if the client is already separating faster than the push impulse.
+    let away_speed = (cur_vx * acc_x + cur_vz * acc_z) / push_mag;
+    if away_speed >= push_mag { return PlayerPushMotion {}; }
+
+    var out_vx = cur_vx + acc_x;
+    var out_vz = cur_vz + acc_z;
+    let out_mag = sqrt(out_vx * out_vx + out_vz * out_vz);
+    if out_mag > PLAYER_PUSH_TOTAL_MAX {
+        let clamp_s = PLAYER_PUSH_TOTAL_MAX / out_mag;
+        out_vx *= clamp_s;
+        out_vz *= clamp_s;
+    }
+    return PlayerPushMotion { send: true, vx: out_vx, vz: out_vz };
+}
+
+// Server-authoritative cross-edition player-vs-player horizontal push (10Hz, vanilla width 0.6,
+// additive Bedrock-only separation, never overwrites Java movement or PvP knockback).
 fn tick_player_push(
     jsrv: java_proto::Server&,
     bsrv: bedrock_proto::Server&,
     pmgr: player::Manager&,
     tick: u64,
 ) {
+    let _ = jsrv.conns.len;
+    if (tick & 1) != 0 { return; }
     let n = pmgr.players.len;
     if n < 2 { return; }
-    var active_cnt: i32 = 0;
     for i in n {
-        if pmgr.players[i].online && pmgr.players[i].alive && pmgr.players[i].gamemode != GAMEMODE_SPECTATOR {
-            active_cnt++;
-            if active_cnt >= 2 { break; }
-        }
-    }
-    if active_cnt < 2 { return; }
-    let push_rad_sq: f64 = PLAYER_PUSH_RADIUS * PLAYER_PUSH_RADIUS;
-    for i in n {
-        let pi .= pmgr.players[i];
-        if !pi.online || !pi.alive || pi.gamemode == GAMEMODE_SPECTATOR { continue; }
-        let pi_ground = pi.on_ground;
-        let pi_x = pi.x;
-        let pi_y = pi.y;
-        let pi_z = pi.z;
-        let pi_eid = pi.entity_id;
-        let pi_ed = pi.edition;
-        var j = i + 1;
-        while j < n {
-            let pj .= pmgr.players[j];
-            if !pj.online || !pj.alive || pj.gamemode == GAMEMODE_SPECTATOR {
-                j++;
-                continue;
-            }
-            if !pi_ground && !pj.on_ground {
-                j++;
-                continue;
-            }
-            let dy = abs(pj.y - pi_y);
-            if dy < PLAYER_PUSH_VERT_RANGE {
-                let dx = pj.x - pi_x;
-                let dz = pj.z - pi_z;
-                if abs(dx) < PLAYER_PUSH_RADIUS && abs(dz) < PLAYER_PUSH_RADIUS {
-                    let dsq = dx * dx + dz * dz;
-                    if dsq < push_rad_sq && dsq >= PLAYER_PUSH_DIST_SQ_EPS {
-                        let dist = sqrt(dsq);
-                        let f = PLAYER_PUSH_STRENGTH * (1.0 - dist / PLAYER_PUSH_RADIUS);
-                        if f > 0.0 {
-                            var vx = (dx / dist) * f;
-                            var vz = (dz / dist) * f;
-                            if vx > PLAYER_PUSH_MAX_SPEED { vx = PLAYER_PUSH_MAX_SPEED; } else if vx < -PLAYER_PUSH_MAX_SPEED { vx = -PLAYER_PUSH_MAX_SPEED; }
-                            if vz > PLAYER_PUSH_MAX_SPEED { vz = PLAYER_PUSH_MAX_SPEED; } else if vz < -PLAYER_PUSH_MAX_SPEED { vz = -PLAYER_PUSH_MAX_SPEED; }
-                            if pi_ground {
-                                match pi_ed {
-                                    Java => { java_proto::send_player_motion(jsrv, pi_eid, -vx, 0.0, -vz); },
-                                    Bedrock => { bedrock_proto::send_player_motion(bsrv, pi_eid, (-vx) as f32, 0.0, (-vz) as f32, tick); },
-                                }
-                            }
-                            if pj.on_ground {
-                                match pj.edition {
-                                    Java => { java_proto::send_player_motion(jsrv, pj.entity_id, vx, 0.0, vz); },
-                                    Bedrock => { bedrock_proto::send_player_motion(bsrv, pj.entity_id, vx as f32, 0.0, vz as f32, tick); },
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            j++;
+        let res = compute_player_push_motion(pmgr, i, tick);
+        if res.send {
+            bedrock_proto::send_player_motion(bsrv, pmgr.players[i].entity_id, res.vx as f32, 0.0, res.vz as f32, tick);
         }
     }
 }
