@@ -15,6 +15,12 @@ import command.selector.selector;
 import command.state.gamerule;
 import command.handlers.world_blocks;
 
+var g_cmd_world_lower: u8[>..] = [];
+var g_cmd_world_check: u8[>..] = [];
+var g_cmd_world_canon: u8[>..] = [];
+var g_cmd_world_buf:   u8[>..] = [];
+var g_cmd_world_p0:    u8[>..] = [];
+
 fn world_is_resloc_char(ch: u8) -> bool {
     return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '/' || ch == '-';
 }
@@ -28,22 +34,22 @@ fn normalize_world_resloc(raw: const u8[:], out: u8[>..]&) -> bool {
         start = 1;
         if start >= raw.len { return false; }
     }
-    var lower:     u8[>..] = [];
-    var colon_idx: i64     = -1;
+    g_cmd_world_lower.clear();
+    var colon_idx: i64 = -1;
     for i in start..raw.len {
         var c = raw[i];
         if c >= 'A' && c <= 'Z' { c += 32; }
         if c == ':' {
             if colon_idx >= 0 { return false; }
-            colon_idx = lower.len;
+            colon_idx = g_cmd_world_lower.len;
         }
-        lower.push(c);
+        g_cmd_world_lower.push(c);
     }
     var path_start: i64 = 0;
     if colon_idx >= 0 {
-        if colon_idx == 0 || colon_idx + 1 >= lower.len { return false; }
+        if colon_idx == 0 || colon_idx + 1 >= g_cmd_world_lower.len { return false; }
         for i in colon_idx {
-            let c = lower[i];
+            let c = g_cmd_world_lower[i];
             if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') {
                 return false;
             }
@@ -51,8 +57,8 @@ fn normalize_world_resloc(raw: const u8[:], out: u8[>..]&) -> bool {
         path_start = colon_idx + 1;
     }
     var prev_dot = false;
-    for i in path_start..lower.len {
-        let c = lower[i];
+    for i in path_start..g_cmd_world_lower.len {
+        let c = g_cmd_world_lower[i];
         if !world_is_resloc_char(c) { return false; }
         if c == '.' && prev_dot { return false; }
         prev_dot = c == '.';
@@ -60,16 +66,16 @@ fn normalize_world_resloc(raw: const u8[:], out: u8[>..]&) -> bool {
     if colon_idx < 0 {
         out.append("minecraft:");
     }
-    out.append(lower);
+    out.append(g_cmd_world_lower);
     return out.len <= 128;
 }
 
 fn resolve_world_biome_id(tok: const u8[:], out_name: u8[>..]&) -> u8, bool {
     if !normalize_world_resloc(tok, out_name) { return 0, false; }
     let bid = blocks::biome_id_by_name(out_name);
-    var check: u8[>..] = [];
-    blocks::append_biome_name(bid, check);
-    if check != out_name { return 0, false; }
+    g_cmd_world_check.clear();
+    blocks::append_biome_name(bid, g_cmd_world_check);
+    if g_cmd_world_check != out_name { return 0, false; }
     return bid, true;
 }
 
@@ -88,39 +94,39 @@ fn dispatch_world(
     if cmd == "time" {
         if !check_perm_level(sender, is_console, perms, "time", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "time"); return true; }
         if nargs == 0 {
-            var buf: u8[>..] = [];
-            format(buf, "Current daytime: ", w.daytime);
+            g_cmd_world_buf.clear();
+            format(g_cmd_world_buf, "Current daytime: ", w.daytime);
             res.arg_i64 = w.daytime;
-            set_out(res, buf);
-            var p0: u8[>..] = [];
-            format(p0, w.daytime);
-            set_i18n1(res, "commands.time.query.daytime", p0);
+            set_out(res, g_cmd_world_buf);
+            g_cmd_world_p0.clear();
+            format(g_cmd_world_p0, w.daytime);
+            set_i18n1(res, "commands.time.query.daytime", g_cmd_world_p0);
             return true;
         }
         let sub = lower_copy32(args.tokens[1]);
         if sub == "query" {
             var qmode: u8[..32] = "daytime";
             if nargs >= 2 { qmode = lower_copy32(args.tokens[2]); }
-            var buf: u8[>..] = [];
-            var p0:  u8[>..] = [];
+            g_cmd_world_buf.clear();
+            g_cmd_world_p0.clear();
             if qmode == "gametime" {
                 res.arg_i64 = w.age;
-                format(buf, "Current gametime: ", w.age);
-                format(p0, w.age);
-                set_i18n1(res, "commands.time.query.gametime", p0);
+                format(g_cmd_world_buf, "Current gametime: ", w.age);
+                format(g_cmd_world_p0, w.age);
+                set_i18n1(res, "commands.time.query.gametime", g_cmd_world_p0);
             } else if qmode == "day" {
                 let day_num = w.age / 24000;
                 res.arg_i64 = day_num;
-                format(buf, "Current day: ", day_num);
-                format(p0, day_num);
-                set_i18n1(res, "commands.time.query.day", p0);
+                format(g_cmd_world_buf, "Current day: ", day_num);
+                format(g_cmd_world_p0, day_num);
+                set_i18n1(res, "commands.time.query.day", g_cmd_world_p0);
             } else {
                 res.arg_i64 = w.daytime;
-                format(buf, "Current daytime: ", w.daytime);
-                format(p0, w.daytime);
-                set_i18n1(res, "commands.time.query.daytime", p0);
+                format(g_cmd_world_buf, "Current daytime: ", w.daytime);
+                format(g_cmd_world_p0, w.daytime);
+                set_i18n1(res, "commands.time.query.daytime", g_cmd_world_p0);
             }
-            set_out(res, buf);
+            set_out(res, g_cmd_world_buf);
             return true;
         }
         if sub == "add" {
@@ -140,12 +146,12 @@ fn dispatch_world(
             w.daytime = next;
             res.action = CommandActionKind.SetTime;
             res.arg_i64 = w.daytime;
-            var buf: u8[>..] = [];
-            format(buf, "Time is now ", w.daytime);
-            set_out(res, buf);
-            var p0: u8[>..] = [];
-            format(p0, delta);
-            set_i18n1(res, "commands.time.added", p0);
+            g_cmd_world_buf.clear();
+            format(g_cmd_world_buf, "Time is now ", w.daytime);
+            set_out(res, g_cmd_world_buf);
+            g_cmd_world_p0.clear();
+            format(g_cmd_world_p0, delta);
+            set_i18n1(res, "commands.time.added", g_cmd_world_p0);
             return true;
         }
         // Accept both "/time set <val>" and shorthand "/time <val>".
@@ -167,12 +173,12 @@ fn dispatch_world(
         w.daytime = ticks;
         res.action = CommandActionKind.SetTime;
         res.arg_i64 = w.daytime;
-        var buf: u8[>..] = [];
-        format(buf, "Set time to ", w.daytime);
-        set_out(res, buf);
-        var p0: u8[>..] = [];
-        format(p0, w.daytime);
-        set_i18n1(res, "commands.time.set", p0);
+        g_cmd_world_buf.clear();
+        format(g_cmd_world_buf, "Set time to ", w.daytime);
+        set_out(res, g_cmd_world_buf);
+        g_cmd_world_p0.clear();
+        format(g_cmd_world_p0, w.daytime);
+        set_i18n1(res, "commands.time.set", g_cmd_world_p0);
         return true;
     }
 
@@ -227,13 +233,13 @@ fn dispatch_world(
     if cmd == "gamerule" {
         if !check_perm_level(sender, is_console, perms, "gamerule", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "gamerule"); return true; }
         if nargs == 0 {
-            var buf: u8[>..] = [];
-            buf.append("Gamerules: ");
+            g_cmd_world_buf.clear();
+            g_cmd_world_buf.append("Gamerules: ");
             for i in GAMERULE_COUNT {
-                if i > 0 { buf.append(", "); }
-                buf.append(gamerule_name_at(i));
+                if i > 0 { g_cmd_world_buf.append(", "); }
+                g_cmd_world_buf.append(gamerule_name_at(i));
             }
-            set_out(res, buf);
+            set_out(res, g_cmd_world_buf);
             return true;
         }
         let ridx = find_gamerule_index(args.tokens[1]);
@@ -244,8 +250,8 @@ fn dispatch_world(
         }
         let canon_name = gamerule_name_at(ridx);
         if nargs == 1 {
-            var val_s: u8[>..] = [];
-            format_gamerule_value(g_gamerules, ridx, val_s);
+            g_cmd_world_p0.clear();
+            format_gamerule_value(g_gamerules, ridx, g_cmd_world_p0);
             res.arg_i32 = if gamerule_is_int(ridx) {
                 gamerule_get_int(g_gamerules, ridx)
             } else if gamerule_get_bool(g_gamerules, ridx) {
@@ -253,9 +259,9 @@ fn dispatch_world(
             } else {
                 0
             };
-            var buf: u8[>..] = [];
-            format(buf, "Gamerule ", canon_name, " is currently set to: ", val_s);
-            set_out(res, buf);
+            g_cmd_world_buf.clear();
+            format(g_cmd_world_buf, "Gamerule ", canon_name, " is currently set to: ", g_cmd_world_p0);
+            set_out(res, g_cmd_world_buf);
             return true;
         }
         if gamerule_is_int(ridx) {
@@ -312,12 +318,12 @@ fn dispatch_world(
         }
         res.action = CommandActionKind.GameRuleChange;
         set_extra(res, canon_name);
-        var val_s: u8[>..] = [];
-        format_gamerule_value(g_gamerules, ridx, val_s);
-        var buf: u8[>..] = [];
-        format(buf, "Gamerule ", canon_name, " is now set to: ", val_s);
-        set_out(res, buf);
-        set_i18n2(res, "commands.gamerule.success", canon_name, val_s);
+        g_cmd_world_p0.clear();
+        format_gamerule_value(g_gamerules, ridx, g_cmd_world_p0);
+        g_cmd_world_buf.clear();
+        format(g_cmd_world_buf, "Gamerule ", canon_name, " is now set to: ", g_cmd_world_p0);
+        set_out(res, g_cmd_world_buf);
+        set_i18n2(res, "commands.gamerule.success", canon_name, g_cmd_world_p0);
         return true;
     }
 
@@ -325,12 +331,12 @@ fn dispatch_world(
     if cmd == "seed" {
         if !check_perm_level(sender, is_console, perms, "seed", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "seed"); return true; }
         res.arg_i64 = w.seed;
-        var buf: u8[>..] = [];
-        format(buf, "Seed: [", w.seed, "]");
-        set_out(res, buf);
-        var p0: u8[>..] = [];
-        format(p0, w.seed);
-        set_i18n1(res, "commands.seed.success", p0);
+        g_cmd_world_buf.clear();
+        format(g_cmd_world_buf, "Seed: [", w.seed, "]");
+        set_out(res, g_cmd_world_buf);
+        g_cmd_world_p0.clear();
+        format(g_cmd_world_p0, w.seed);
+        set_i18n1(res, "commands.seed.success", g_cmd_world_p0);
         return true;
     }
 
@@ -339,9 +345,9 @@ fn dispatch_world(
         if !check_perm_level(sender, is_console, perms, "difficulty", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "difficulty"); return true; }
         if nargs == 0 {
             res.arg_i32 = w.difficulty;
-            var buf: u8[>..] = [];
-            format(buf, "The difficulty is ", difficulty_name(w.difficulty));
-            set_out(res, buf);
+            g_cmd_world_buf.clear();
+            format(g_cmd_world_buf, "The difficulty is ", difficulty_name(w.difficulty));
+            set_out(res, g_cmd_world_buf);
             return true;
         }
         let d, ok_d = parse_difficulty(args.tokens[1]);
@@ -353,9 +359,9 @@ fn dispatch_world(
         w.difficulty = d;
         res.action = CommandActionKind.DifficultyChange;
         res.arg_i32 = d;
-        var buf: u8[>..] = [];
-        format(buf, "The difficulty has been set to ", difficulty_name(d));
-        set_out(res, buf);
+        g_cmd_world_buf.clear();
+        format(g_cmd_world_buf, "The difficulty has been set to ", difficulty_name(d));
+        set_out(res, g_cmd_world_buf);
         set_i18n1(res, "commands.difficulty.success", difficulty_name(d));
         return true;
     }
@@ -399,9 +405,9 @@ fn dispatch_world(
         let vid, ok_ent = mob::resolve_vanilla_entity_id(args.tokens[1]);
         if !ok_ent {
             res.ok = false;
-            var err_buf: u8[>..] = [];
-            format(err_buf, "Unknown entity '", args.tokens[1], "'");
-            set_out(res, err_buf);
+            g_cmd_world_buf.clear();
+            format(g_cmd_world_buf, "Unknown entity '", args.tokens[1], "'");
+            set_out(res, g_cmd_world_buf);
             return true;
         }
         if !mob::is_vanilla_entity_summonable(vid) {
@@ -413,9 +419,9 @@ fn dispatch_world(
         let short_name = mob::vanilla_entity_short_name(vid);
         if w.difficulty <= 0 && mob::is_vanilla_entity_hostile(vid) {
             res.ok = false;
-            var pbuf: u8[>..] = [];
-            format(pbuf, "Cannot summon hostile mob '", short_name, "' in Peaceful difficulty");
-            set_out(res, pbuf);
+            g_cmd_world_buf.clear();
+            format(g_cmd_world_buf, "Cannot summon hostile mob '", short_name, "' in Peaceful difficulty");
+            set_out(res, g_cmd_world_buf);
             return true;
         }
         var sx, sy, sz = sender_pos(pmgr, sender);
@@ -438,12 +444,12 @@ fn dispatch_world(
         res.fy = sy;
         res.fz = sz;
         set_target(res, short_name);
-        var mob_id: u8[>..] = [];
-        format(mob_id, "minecraft:", short_name);
-        set_extra(res, mob_id);
-        var buf: u8[>..] = [];
-        format(buf, "Summoned ", short_name);
-        set_out(res, buf);
+        g_cmd_world_p0.clear();
+        format(g_cmd_world_p0, "minecraft:", short_name);
+        set_extra(res, g_cmd_world_p0);
+        g_cmd_world_buf.clear();
+        format(g_cmd_world_buf, "Summoned ", short_name);
+        set_out(res, g_cmd_world_buf);
         set_i18n0(res, "commands.summon.success");
         return true;
     }
@@ -468,8 +474,8 @@ fn dispatch_world(
             set_out(res, "Invalid coordinates for /fillbiome");
             return true;
         }
-        var canon_biome: u8[>..] = [];
-        let biome_id, ok_b = resolve_world_biome_id(args.tokens[7], canon_biome);
+        g_cmd_world_canon.clear();
+        let biome_id, ok_b = resolve_world_biome_id(args.tokens[7], g_cmd_world_canon);
         if !ok_b {
             res.ok = false;
             set_out(res, "Unknown biome");
@@ -513,10 +519,10 @@ fn dispatch_world(
             bz += 4;
         }
         res.arg_i32 = changed;
-        set_extra(res, canon_biome);
-        var buf: u8[>..] = [];
-        format(buf, "Changed ", changed, " biome entries to ", canon_biome);
-        set_out(res, buf);
+        set_extra(res, g_cmd_world_canon);
+        g_cmd_world_buf.clear();
+        format(g_cmd_world_buf, "Changed ", changed, " biome entries to ", g_cmd_world_canon);
+        set_out(res, g_cmd_world_buf);
         return true;
     }
 
@@ -534,9 +540,9 @@ fn dispatch_world(
             set_out(res, "Usage: /locate <structure|biome|poi> <id>");
             return true;
         }
-        var canon_id: u8[>..] = [];
+        g_cmd_world_canon.clear();
         if kind == "biome" {
-            let target_bid, ok_b = resolve_world_biome_id(args.tokens[2], canon_id);
+            let target_bid, ok_b = resolve_world_biome_id(args.tokens[2], g_cmd_world_canon);
             if !ok_b {
                 res.ok = false;
                 set_out(res, "Unknown biome");
@@ -561,27 +567,27 @@ fn dispatch_world(
                     break;
                 }
             }
-            set_extra(res, canon_id);
-            var buf: u8[>..] = [];
+            set_extra(res, g_cmd_world_canon);
+            g_cmd_world_buf.clear();
             if found {
-                format(buf, "The nearest ", canon_id, " is at [", fx, ", ~, ", fz, "]");
+                format(g_cmd_world_buf, "The nearest ", g_cmd_world_canon, " is at [", fx, ", ~, ", fz, "]");
             } else {
                 res.ok = false;
-                format(buf, "Could not find a biome of type \"", canon_id, "\" within reasonable distance");
+                format(g_cmd_world_buf, "Could not find a biome of type \"", g_cmd_world_canon, "\" within reasonable distance");
             }
-            set_out(res, buf);
+            set_out(res, g_cmd_world_buf);
             return true;
         }
-        if !normalize_world_resloc(args.tokens[2], canon_id) {
+        if !normalize_world_resloc(args.tokens[2], g_cmd_world_canon) {
             res.ok = false;
             set_out(res, "Invalid resource location");
             return true;
         }
         let sx, _, sz = sender_pos(pmgr, sender);
-        set_extra(res, canon_id);
-        var buf: u8[>..] = [];
-        format(buf, "The nearest ", canon_id, " is at [", sx as i32, ", ~, ", sz as i32, "] (0 blocks away)");
-        set_out(res, buf);
+        set_extra(res, g_cmd_world_canon);
+        g_cmd_world_buf.clear();
+        format(g_cmd_world_buf, "The nearest ", g_cmd_world_canon, " is at [", sx as i32, ", ~, ", sz as i32, "] (0 blocks away)");
+        set_out(res, g_cmd_world_buf);
         return true;
     }
 
@@ -614,8 +620,8 @@ fn dispatch_world(
             set_out(res, "Missing loot table source");
             return true;
         }
-        var canon_table: u8[>..] = [];
-        if !normalize_world_resloc(args.tokens[table_idx], canon_table) {
+        g_cmd_world_canon.clear();
+        if !normalize_world_resloc(args.tokens[table_idx], g_cmd_world_canon) {
             res.ok = false;
             set_out(res, "Invalid loot table ID");
             return true;
@@ -630,10 +636,10 @@ fn dispatch_world(
             let first_p = targets.indices[0];
             set_target(res, pmgr.players[first_p].username);
         }
-        set_extra(res, canon_table);
-        var buf: u8[>..] = [];
-        format(buf, "Dropped 0 item(s) from ", canon_table);
-        set_out(res, buf);
+        set_extra(res, g_cmd_world_canon);
+        g_cmd_world_buf.clear();
+        format(g_cmd_world_buf, "Dropped 0 item(s) from ", g_cmd_world_canon);
+        set_out(res, g_cmd_world_buf);
         return true;
     }
 

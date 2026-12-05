@@ -14,6 +14,10 @@ import command.state.registry;
 
 import command.handlers.admin_bans;
 
+// Module-level non-aliasing reusable scratch buffers for admin command formatting.
+var g_cmd_admin_out: u8[>..] = [];
+var g_cmd_admin_arg: u8[>..] = [];
+
 fn dispatch_admin(
     cmd:        const u8[:],
     args:       ArgList&,
@@ -28,26 +32,26 @@ fn dispatch_admin(
     // --- /help [command] ------------------------------------------------------------
     if cmd == "help" {
         if !check_perm_level(sender, is_console, perms, "help", permission::OP_LEVEL_NONE, true) { res = deny(res, "help"); return true; }
-        var buf: u8[>..] = [];
+        g_cmd_admin_out.clear();
         if nargs >= 1 {
-            if !format_help_detail(args.tokens[1], buf) {
+            if !format_help_detail(args.tokens[1], g_cmd_admin_out) {
                 return fail_cmd(res, "Unknown command. Try /help");
             }
-            set_out(res, buf);
+            set_out(res, g_cmd_admin_out);
             return true;
         }
-        format_help_list(sender, is_console, perms, buf);
-        set_out(res, buf);
+        format_help_list(sender, is_console, perms, g_cmd_admin_out);
+        set_out(res, g_cmd_admin_out);
         return true;
     }
 
     // --- /lwversion (alias: /ver) ---------------------------------------------------
     if cmd == "lwversion" {
         if !check_perm_level(sender, is_console, perms, "lwversion", permission::OP_LEVEL_NONE, true) { res = deny(res, "lwversion"); return true; }
+        g_cmd_admin_out.clear();
         let cur = version::current();
-        var buf: u8[>..] = [];
         format(
-            buf,
+            g_cmd_admin_out,
             "LivingWorld ",
             cur.label,
             " (Java ",
@@ -60,7 +64,7 @@ fn dispatch_admin(
             cur.bedrock_builds,
             "])",
         );
-        set_out(res, buf);
+        set_out(res, g_cmd_admin_out);
         return true;
     }
 
@@ -70,20 +74,20 @@ fn dispatch_admin(
         let show_uuids = nargs >= 1 && lower_copy32(args.tokens[1]) == "uuids";
         let cnt = player::online_count(pmgr);
         res.arg_i32 = cnt;
-        var buf: u8[>..] = [];
-        format(buf, cnt, " player(s) online: ");
+        g_cmd_admin_out.clear();
+        format(g_cmd_admin_out, cnt, " player(s) online: ");
         var first = true;
         for p in pmgr.players {
             if !p.online { continue; }
-            if !first { buf.append(", "); }
-            buf.append(p.username);
+            if !first { g_cmd_admin_out.append(", "); }
+            g_cmd_admin_out.append(p.username);
             if show_uuids {
-                format(buf, " (eid=", p.entity_id, ")");
+                format(g_cmd_admin_out, " (eid=", p.entity_id, ")");
             }
             first = false;
         }
-        if first { buf.append("none"); }
-        set_out(res, buf);
+        if first { g_cmd_admin_out.append("none"); }
+        set_out(res, g_cmd_admin_out);
         return true;
     }
 
@@ -132,9 +136,9 @@ fn dispatch_admin(
             set_extra(res, "You are now a server operator");
             set_extra_i18n(res, "commands.op.message");
             res.arg_i32 = level;
-            var buf: u8[>..] = [];
-            format(buf, "Opped ", target_name, " (level ", level, ")");
-            set_out(res, buf);
+            g_cmd_admin_out.clear();
+            format(g_cmd_admin_out, "Opped ", target_name, " (level ", level, ")");
+            set_out(res, g_cmd_admin_out);
             set_i18n1(res, "commands.op.success", target_name);
             return true;
         }
@@ -145,9 +149,9 @@ fn dispatch_admin(
         set_extra(res, "You are no longer a server operator");
         set_extra_i18n(res, "commands.deop.message");
         res.arg_i32 = 0;
-        var buf: u8[>..] = [];
-        format(buf, "De-opped ", target_name);
-        set_out(res, buf);
+        g_cmd_admin_out.clear();
+        format(g_cmd_admin_out, "De-opped ", target_name);
+        set_out(res, g_cmd_admin_out);
         set_i18n1(res, "commands.deop.success", target_name);
         return true;
     }
@@ -155,18 +159,18 @@ fn dispatch_admin(
     // --- /ops -----------------------------------------------------------------------
     if cmd == "ops" {
         if !check_perm_level(sender, is_console, perms, "op", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "op"); return true; }
-        var buf: u8[>..] = [];
-        buf.append("Operators: ");
+        g_cmd_admin_out.clear();
+        g_cmd_admin_out.append("Operators: ");
         var count: i32 = 0;
         for u in perms.users {
             if u.is_op || u.op_level > 0 {
-                if count > 0 { buf.append(", "); }
-                buf.append(u.username);
+                if count > 0 { g_cmd_admin_out.append(", "); }
+                g_cmd_admin_out.append(u.username);
                 count++;
             }
         }
-        if count == 0 { buf.append("none"); }
-        set_out(res, buf);
+        if count == 0 { g_cmd_admin_out.append("none"); }
+        set_out(res, g_cmd_admin_out);
         return true;
     }
 
@@ -184,24 +188,24 @@ fn dispatch_admin(
             set_out(res, "Player not found");
             return true;
         }
-        var reason: u8[>..] = [];
+        g_cmd_admin_arg.clear();
         if nargs >= 2 {
-            join_args(args, 2, reason);
+            join_args(args, 2, g_cmd_admin_arg);
         } else {
-            reason.append("Kicked by an operator");
+            g_cmd_admin_arg.append("Kicked by an operator");
         }
         let first_idx = targets.indices[0];
         res.action = CommandActionKind.KickPlayer;
         set_target(res, pmgr.players[first_idx].username);
-        set_extra(res, reason);
+        set_extra(res, g_cmd_admin_arg);
         res.arg_i32 = targets.indices.len as i32;
-        var buf: u8[>..] = [];
+        g_cmd_admin_out.clear();
         if targets.indices.len == 1 {
-            format(buf, "Kicked ", pmgr.players[first_idx].username, ": ", reason);
+            format(g_cmd_admin_out, "Kicked ", pmgr.players[first_idx].username, ": ", g_cmd_admin_arg);
         } else {
-            format(buf, "Kicked ", targets.indices.len, " player(s): ", reason);
+            format(g_cmd_admin_out, "Kicked ", targets.indices.len, " player(s): ", g_cmd_admin_arg);
         }
-        set_out(res, buf);
+        set_out(res, g_cmd_admin_out);
         return true;
     }
 
@@ -227,19 +231,19 @@ fn dispatch_admin(
             set_out(res, "Player not found");
             return true;
         }
-        var reason: u8[>..] = [];
+        g_cmd_admin_arg.clear();
         if nargs >= 2 {
-            join_args(args, 2, reason);
+            join_args(args, 2, g_cmd_admin_arg);
         } else {
-            reason.append("Banned by an operator");
+            g_cmd_admin_arg.append("Banned by an operator");
         }
-        let _ = ban_player(g_bans, target_name, reason);
+        let _ = ban_player(g_bans, target_name, g_cmd_admin_arg);
         res.action = CommandActionKind.BanPlayer;
         set_target(res, target_name);
-        set_extra(res, reason);
-        var buf: u8[>..] = [];
-        format(buf, "Banned ", target_name, ": ", reason);
-        set_out(res, buf);
+        set_extra(res, g_cmd_admin_arg);
+        g_cmd_admin_out.clear();
+        format(g_cmd_admin_out, "Banned ", target_name, ": ", g_cmd_admin_arg);
+        set_out(res, g_cmd_admin_out);
         return true;
     }
 
@@ -258,9 +262,9 @@ fn dispatch_admin(
             return true;
         }
         set_target(res, args.tokens[1]);
-        var buf: u8[>..] = [];
-        format(buf, "Unbanned ", args.tokens[1]);
-        set_out(res, buf);
+        g_cmd_admin_out.clear();
+        format(g_cmd_admin_out, "Unbanned ", args.tokens[1]);
+        set_out(res, g_cmd_admin_out);
         return true;
     }
 
@@ -279,17 +283,17 @@ fn dispatch_admin(
             return true;
         }
         let pidx = targets.indices[0];
-        var body: u8[>..] = [];
-        join_args(args, 2, body);
+        g_cmd_admin_arg.clear();
+        join_args(args, 2, g_cmd_admin_arg);
         res.action = CommandActionKind.PrivateMessage;
         set_target(res, pmgr.players[pidx].username);
         res.arg_i32 = targets.indices.len as i32;
-        var to_target: u8[>..] = [];
-        format(to_target, "[", sender, " -> you] ", body);
-        set_extra(res, to_target);
-        var to_sender: u8[>..] = [];
-        format(to_sender, "[you -> ", pmgr.players[pidx].username, "] ", body);
-        set_out(res, to_sender);
+        g_cmd_admin_out.clear();
+        format(g_cmd_admin_out, "[", sender, " -> you] ", g_cmd_admin_arg);
+        set_extra(res, g_cmd_admin_out);
+        g_cmd_admin_out.clear();
+        format(g_cmd_admin_out, "[you -> ", pmgr.players[pidx].username, "] ", g_cmd_admin_arg);
+        set_out(res, g_cmd_admin_out);
         return true;
     }
 
@@ -301,13 +305,13 @@ fn dispatch_admin(
             set_out(res, "Usage: /me <action>");
             return true;
         }
-        var body: u8[>..] = [];
-        join_args(args, 1, body);
-        var msg: u8[>..] = [];
-        format(msg, "* ", sender, " ", body);
+        g_cmd_admin_arg.clear();
+        join_args(args, 1, g_cmd_admin_arg);
+        g_cmd_admin_out.clear();
+        format(g_cmd_admin_out, "* ", sender, " ", g_cmd_admin_arg);
         res.action = CommandActionKind.BroadcastChat;
-        set_extra(res, msg);
-        set_out(res, msg);
+        set_extra(res, g_cmd_admin_out);
+        set_out(res, g_cmd_admin_out);
         return true;
     }
 
@@ -319,6 +323,7 @@ fn dispatch_admin(
             set_out(res, "Usage: /perm <check|group|set|grant|revoke|unset|oplevel|bypass> <player> <node|group|level|bool> [true|false]");
             return true;
         }
+        g_cmd_admin_out.clear();
         let sub = lower_copy32(args.tokens[1]);
         let target = args.tokens[2];
         let val = args.tokens[3];
@@ -326,17 +331,15 @@ fn dispatch_admin(
         if sub == "check" {
             let ok_allow = permission::allowed(perms, target, val, false, false);
             let pref = permission::prefix_for(perms, target);
-            var buf: u8[>..] = [];
-            format(buf, "RBAC check ", target, " (prefix=", pref, ") ", val, ": allowed=", if ok_allow { "true" } else { "false" });
-            set_out(res, buf);
+            format(g_cmd_admin_out, "RBAC check ", target, " (prefix=", pref, ") ", val, ": allowed=", if ok_allow { "true" } else { "false" });
+            set_out(res, g_cmd_admin_out);
             return true;
         }
         if sub == "group" {
             permission::add_user_group(perms, target, val);
             let pref = permission::prefix_for(perms, target);
-            var buf: u8[>..] = [];
-            format(buf, "Assigned ", target, " to group ", val, " (prefix=", pref, ")");
-            set_out(res, buf);
+            format(g_cmd_admin_out, "Assigned ", target, " to group ", val, " (prefix=", pref, ")");
+            set_out(res, g_cmd_admin_out);
             return true;
         }
         if sub == "grant" {
@@ -380,9 +383,8 @@ fn dispatch_admin(
             res.arg_i32 = lvl64 as i32;
             set_extra(res, if lvl64 > 0 { "You are now a server operator" } else { "You are no longer a server operator" });
             set_extra_i18n(res, if lvl64 > 0 { "commands.op.message" } else { "commands.deop.message" });
-            var buf: u8[>..] = [];
-            format(buf, "Set op level of ", target_name, " to ", lvl64);
-            set_out(res, buf);
+            format(g_cmd_admin_out, "Set op level of ", target_name, " to ", lvl64);
+            set_out(res, g_cmd_admin_out);
             return true;
         }
         if sub == "bypass" {
@@ -392,9 +394,8 @@ fn dispatch_admin(
             }
             let allow_bypass = btok == "true";
             permission::set_bypasses_player_limit(perms, target, allow_bypass);
-            var buf: u8[>..] = [];
-            format(buf, "Set bypasses_player_limit=", if allow_bypass { "true" } else { "false" }, " for ", target);
-            set_out(res, buf);
+            format(g_cmd_admin_out, "Set bypasses_player_limit=", if allow_bypass { "true" } else { "false" }, " for ", target);
+            set_out(res, g_cmd_admin_out);
             return true;
         }
         if sub == "set" {
@@ -412,9 +413,8 @@ fn dispatch_admin(
                 }
             }
             permission::set_user_permission(perms, target, val, allow);
-            var buf: u8[>..] = [];
-            format(buf, "Set permission ", val, "=", if allow { "true" } else { "false" }, " for ", target);
-            set_out(res, buf);
+            format(g_cmd_admin_out, "Set permission ", val, "=", if allow { "true" } else { "false" }, " for ", target);
+            set_out(res, g_cmd_admin_out);
             return true;
         }
         res.ok = false;

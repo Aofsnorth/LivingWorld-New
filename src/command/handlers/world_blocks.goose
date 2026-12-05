@@ -11,6 +11,20 @@ import command.parser.parser;
 
 import command.handlers.world_border;
 
+// Reusable non-aliasing scratch buffers (cleared before reuse).
+var g_wb_state_buf:      u8[>..]   = [];
+var g_wb_state_canon:    u8[>..]   = [];
+var g_wb_state_props_lc: u8[>..]   = [];
+var g_wb_req_keys_start: i64[>..]  = [];
+var g_wb_req_keys_end:   i64[>..]  = [];
+var g_wb_req_vals_start: i64[>..]  = [];
+var g_wb_req_vals_end:   i64[>..]  = [];
+var g_wb_req_matched:    bool[>..] = [];
+var g_wb_resloc_lower:   u8[>..]   = [];
+var g_wb_leaf_state:     u8[>..]   = [];
+var g_wb_place_canon_id: u8[>..]   = [];
+var g_wb_out_buf:        u8[>..]   = [];
+
 // Resolve a Vanilla block argument supporting optional `[k=v,...]` state properties
 // (full, partial, or out-of-order) and optional `{...}` block-entity NBT suffix.
 fn resolve_block_state(raw: const u8[:]) -> u16, bool {
@@ -45,7 +59,7 @@ fn resolve_block_state(raw: const u8[:]) -> u16, bool {
     if props_raw.len == 0 { return base_bid, true; }
 
     // Lowercase and normalize with minecraft: prefix for direct canonical lookup.
-    var full: u8[>..] = [];
+    g_wb_state_buf.clear();
     var has_colon = false;
     for i in base_raw.len {
         if base_raw[i] == ':' {
@@ -55,96 +69,96 @@ fn resolve_block_state(raw: const u8[:]) -> u16, bool {
     }
     if !has_colon {
         let pfx: const u8[:] = "minecraft:";
-        for i in pfx.len { full.push(pfx[i]); }
+        for i in pfx.len { g_wb_state_buf.push(pfx[i]); }
     }
     for i in spec.len {
         let c = spec[i];
-        full.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c });
+        g_wb_state_buf.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c });
     }
-    let direct = blocks::id_by_state_str(full);
+    let direct = blocks::id_by_state_str(g_wb_state_buf);
     if direct >= 0 {
         return direct as u16, true;
     }
 
     // Partial or out-of-order properties: merge into the block's canonical state string.
-    var canon: u8[>..] = [];
-    blocks::append_canonical_state(base_bid, canon);
+    g_wb_state_canon.clear();
+    blocks::append_canonical_state(base_bid, g_wb_state_canon);
     var clb: i64 = -1;
-    for i in canon.len {
-        if canon[i] == '[' {
+    for i in g_wb_state_canon.len {
+        if g_wb_state_canon[i] == '[' {
             clb = i;
             break;
         }
     }
-    if clb < 0 || canon[canon.len - 1] != ']' {
+    if clb < 0 || g_wb_state_canon[g_wb_state_canon.len - 1] != ']' {
         return blocks::AIR, false;
     }
 
-    var props_lc: u8[>..] = [];
+    g_wb_state_props_lc.clear();
     for i in props_raw.len {
         let c = props_raw[i];
         if c == ' ' || c == '\t' { continue; }
-        props_lc.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c });
+        g_wb_state_props_lc.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c });
     }
 
     // Validate every requested key exists in canon and build merged canonical string.
-    var req_keys_start: i64[>..]  = [];
-    var req_keys_end:   i64[>..]  = [];
-    var req_vals_start: i64[>..]  = [];
-    var req_vals_end:   i64[>..]  = [];
-    var req_matched:    bool[>..] = [];
-    var p:              i64       = 0;
-    while p < props_lc.len {
+    g_wb_req_keys_start.clear();
+    g_wb_req_keys_end.clear();
+    g_wb_req_vals_start.clear();
+    g_wb_req_vals_end.clear();
+    g_wb_req_matched.clear();
+    var p: i64 = 0;
+    while p < g_wb_state_props_lc.len {
         var comma = p;
-        while comma < props_lc.len && props_lc[comma] != ',' { comma++; }
+        while comma < g_wb_state_props_lc.len && g_wb_state_props_lc[comma] != ',' { comma++; }
         var eq = p;
-        while eq < comma && props_lc[eq] != '=' { eq++; }
+        while eq < comma && g_wb_state_props_lc[eq] != '=' { eq++; }
         if eq <= p || eq + 1 >= comma { return blocks::AIR, false; }
-        req_keys_start.push(p);
-        req_keys_end.push(eq);
-        req_vals_start.push(eq + 1);
-        req_vals_end.push(comma);
-        req_matched.push(false);
+        g_wb_req_keys_start.push(p);
+        g_wb_req_keys_end.push(eq);
+        g_wb_req_vals_start.push(eq + 1);
+        g_wb_req_vals_end.push(comma);
+        g_wb_req_matched.push(false);
         p = comma + 1;
     }
 
-    var merged: u8[>..] = [];
-    for i in clb + 1 { merged.push(canon[i]); }
+    g_wb_state_buf.clear();
+    for i in clb + 1 { g_wb_state_buf.push(g_wb_state_canon[i]); }
     var cp: i64 = clb + 1;
-    let cend = canon.len - 1;
+    let cend = g_wb_state_canon.len - 1;
     var first = true;
     while cp < cend {
         var ccomma = cp;
-        while ccomma < cend && canon[ccomma] != ',' { ccomma++; }
+        while ccomma < cend && g_wb_state_canon[ccomma] != ',' { ccomma++; }
         var ceq = cp;
-        while ceq < ccomma && canon[ceq] != '=' { ceq++; }
-        if !first { merged.push(','); }
+        while ceq < ccomma && g_wb_state_canon[ceq] != '=' { ceq++; }
+        if !first { g_wb_state_buf.push(','); }
         first = false;
-        let ckey = canon[cp..ceq];
+        let ckey = g_wb_state_canon[cp..ceq];
         var override_idx: i64 = -1;
-        for r in req_keys_start.len {
-            let rkey = props_lc[req_keys_start[r]..req_keys_end[r]];
+        for r in g_wb_req_keys_start.len {
+            let rkey = g_wb_state_props_lc[g_wb_req_keys_start[r]..g_wb_req_keys_end[r]];
             if rkey == ckey {
                 override_idx = r;
-                req_matched[r] = true;
+                g_wb_req_matched[r] = true;
             }
         }
-        for i in ckey.len { merged.push(ckey[i]); }
-        merged.push('=');
+        for i in ckey.len { g_wb_state_buf.push(ckey[i]); }
+        g_wb_state_buf.push('=');
         if override_idx >= 0 {
-            let rval = props_lc[req_vals_start[override_idx]..req_vals_end[override_idx]];
-            for i in rval.len { merged.push(rval[i]); }
+            let rval = g_wb_state_props_lc[g_wb_req_vals_start[override_idx]..g_wb_req_vals_end[override_idx]];
+            for i in rval.len { g_wb_state_buf.push(rval[i]); }
         } else {
-            for i in ceq + 1..ccomma { merged.push(canon[i]); }
+            for i in ceq + 1..ccomma { g_wb_state_buf.push(g_wb_state_canon[i]); }
         }
         cp = ccomma + 1;
     }
-    merged.push(']');
+    g_wb_state_buf.push(']');
 
-    for r in req_matched.len {
-        if !req_matched[r] { return blocks::AIR, false; }
+    for r in g_wb_req_matched.len {
+        if !g_wb_req_matched[r] { return blocks::AIR, false; }
     }
-    let sid = blocks::id_by_state_str(merged);
+    let sid = blocks::id_by_state_str(g_wb_state_buf);
     if sid < 0 { return blocks::AIR, false; }
     return sid as u16, true;
 }
@@ -156,22 +170,22 @@ fn place_is_resloc_char(ch: u8) -> bool {
 fn place_normalize_resloc(raw: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
     if raw.len == 0 || raw.len > 118 { return false; }
-    var lower:     u8[>..] = [];
-    var colon_idx: i64     = -1;
+    g_wb_resloc_lower.clear();
+    var colon_idx: i64 = -1;
     for i in raw.len {
         var c = raw[i];
         if c >= 'A' && c <= 'Z' { c += 32; }
         if c == ':' {
             if colon_idx >= 0 { return false; }
-            colon_idx = lower.len;
+            colon_idx = g_wb_resloc_lower.len;
         }
-        lower.push(c);
+        g_wb_resloc_lower.push(c);
     }
     var path_start: i64 = 0;
     if colon_idx >= 0 {
-        if colon_idx == 0 || colon_idx + 1 >= lower.len { return false; }
+        if colon_idx == 0 || colon_idx + 1 >= g_wb_resloc_lower.len { return false; }
         for i in colon_idx {
-            let c = lower[i];
+            let c = g_wb_resloc_lower[i];
             if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') {
                 return false;
             }
@@ -179,8 +193,8 @@ fn place_normalize_resloc(raw: const u8[:], out: u8[>..]&) -> bool {
         path_start = colon_idx + 1;
     }
     var prev_dot = false;
-    for i in path_start..lower.len {
-        let c = lower[i];
+    for i in path_start..g_wb_resloc_lower.len {
+        let c = g_wb_resloc_lower[i];
         if !place_is_resloc_char(c) { return false; }
         if c == '.' && prev_dot { return false; }
         prev_dot = c == '.';
@@ -188,15 +202,15 @@ fn place_normalize_resloc(raw: const u8[:], out: u8[>..]&) -> bool {
     if colon_idx < 0 {
         out.append("minecraft:");
     }
-    out.append(lower);
+    out.append(g_wb_resloc_lower);
     return out.len <= 128;
 }
 
 fn place_oak_leaf_state(dist: i32) -> u16 {
     let clamped = if dist < 1 { 1 } else if dist > 7 { 7 } else { dist };
-    var st: u8[>..] = [];
-    format(st, "minecraft:oak_leaves[distance=", clamped, ",persistent=false,waterlogged=false]");
-    let sid = blocks::id_by_state_str(st);
+    g_wb_leaf_state.clear();
+    format(g_wb_leaf_state, "minecraft:oak_leaves[distance=", clamped, ",persistent=false,waterlogged=false]");
+    let sid = blocks::id_by_state_str(g_wb_leaf_state);
     if sid >= 0 { return sid as u16; }
     return blocks::OAK_LEAVES;
 }
@@ -325,9 +339,9 @@ fn dispatch_world_blocks(
         res.y1 = y;
         res.z1 = z;
         res.block_id = bid;
-        var buf: u8[>..] = [];
-        format(buf, "Set block at ", x, " ", y, " ", z);
-        set_out(res, buf);
+        g_wb_out_buf.clear();
+        format(g_wb_out_buf, "Set block at ", x, " ", y, " ", z);
+        set_out(res, g_wb_out_buf);
         return true;
     }
 
@@ -391,9 +405,9 @@ fn dispatch_world_blocks(
         let dz64 = (z2 as i64) - z1 + 1;
         if dx64 > MAX_FILL_VOLUME || dy64 > MAX_FILL_VOLUME || dz64 > MAX_FILL_VOLUME || dx64 * dy64 > MAX_FILL_VOLUME || dx64 * dy64 * dz64 > MAX_FILL_VOLUME {
             res.ok = false;
-            var buf: u8[>..] = [];
-            format(buf, "Too many blocks (> ", MAX_FILL_VOLUME, ")");
-            set_out(res, buf);
+            g_wb_out_buf.clear();
+            format(g_wb_out_buf, "Too many blocks (> ", MAX_FILL_VOLUME, ")");
+            set_out(res, g_wb_out_buf);
             return true;
         }
         let filter_def = if has_filter { blocks::default_state_id(filter_bid) } else { blocks::AIR };
@@ -444,9 +458,9 @@ fn dispatch_world_blocks(
         res.z2 = z2;
         res.block_id = bid;
         res.arg_i32 = placed as i32;
-        var buf: u8[>..] = [];
-        format(buf, "Filled ", placed, " block(s)");
-        set_out(res, buf);
+        g_wb_out_buf.clear();
+        format(g_wb_out_buf, "Filled ", placed, " block(s)");
+        set_out(res, g_wb_out_buf);
         return true;
     }
 
@@ -462,13 +476,13 @@ fn dispatch_world_blocks(
         }
         let sub = lower_copy32(args.tokens[1]);
         if sub == "query" {
-            var buf: u8[>..] = [];
+            g_wb_out_buf.clear();
             if w.tick_frozen {
-                format(buf, "The game is frozen (target tick rate: ", w.tick_rate, " per second)");
+                format(g_wb_out_buf, "The game is frozen (target tick rate: ", w.tick_rate, " per second)");
             } else {
-                format(buf, "The game is running normally (target tick rate: ", w.tick_rate, " per second)");
+                format(g_wb_out_buf, "The game is running normally (target tick rate: ", w.tick_rate, " per second)");
             }
-            set_out(res, buf);
+            set_out(res, g_wb_out_buf);
             return true;
         }
         if sub == "freeze" {
@@ -526,9 +540,9 @@ fn dispatch_world_blocks(
             w.tick_state_dirty = true;
             res.action = CommandActionKind.TickChange;
             res.arg_i32 = step_ticks;
-            var buf: u8[>..] = [];
-            format(buf, "Stepping ", step_ticks, " tick(s)");
-            set_out(res, buf);
+            g_wb_out_buf.clear();
+            format(g_wb_out_buf, "Stepping ", step_ticks, " tick(s)");
+            set_out(res, g_wb_out_buf);
             return true;
         }
         if sub == "rate" {
@@ -547,9 +561,9 @@ fn dispatch_world_blocks(
             w.tick_state_dirty = true;
             res.action = CommandActionKind.TickChange;
             res.arg_i32 = w.tick_step_remaining;
-            var buf: u8[>..] = [];
-            format(buf, "Set target tick rate to ", w.tick_rate, " per second.");
-            set_out(res, buf);
+            g_wb_out_buf.clear();
+            format(g_wb_out_buf, "Set target tick rate to ", w.tick_rate, " per second.");
+            set_out(res, g_wb_out_buf);
             return true;
         }
         if sub == "sprint" {
@@ -581,9 +595,9 @@ fn dispatch_world_blocks(
             w.tick_state_dirty = true;
             res.action = CommandActionKind.TickChange;
             res.arg_i32 = 0;
-            var buf: u8[>..] = [];
-            format(buf, "Sprinting for ", sprint_ticks, " tick(s)");
-            set_out(res, buf);
+            g_wb_out_buf.clear();
+            format(g_wb_out_buf, "Sprinting for ", sprint_ticks, " tick(s)");
+            set_out(res, g_wb_out_buf);
             return true;
         }
         res.ok = false;
@@ -605,8 +619,8 @@ fn dispatch_world_blocks(
             set_out(res, "Usage: /place <feature|structure|jigsaw|template> <id> [x y z]");
             return true;
         }
-        var canon_id: u8[>..] = [];
-        if !place_normalize_resloc(args.tokens[2], canon_id) {
+        g_wb_place_canon_id.clear();
+        if !place_normalize_resloc(args.tokens[2], g_wb_place_canon_id) {
             res.ok = false;
             set_out(res, "Invalid resource location for /place");
             return true;
@@ -629,7 +643,7 @@ fn dispatch_world_blocks(
             pz = nz;
         }
         var placed: i32 = 0;
-        if kind == "feature" && (canon_id == "minecraft:oak" || canon_id == "minecraft:fancy_oak") {
+        if kind == "feature" && (g_wb_place_canon_id == "minecraft:oak" || g_wb_place_canon_id == "minecraft:fancy_oak") {
             placed = place_oak_feature(w, px, py, pz);
             res.action = CommandActionKind.FillRegion;
             res.x1 = px - 2;
@@ -640,10 +654,10 @@ fn dispatch_world_blocks(
             res.z2 = pz + 2;
         }
         res.arg_i32 = placed;
-        set_extra(res, canon_id);
-        var buf: u8[>..] = [];
-        format(buf, "Placed ", canon_id, " at ", px, ", ", py, ", ", pz);
-        set_out(res, buf);
+        set_extra(res, g_wb_place_canon_id);
+        g_wb_out_buf.clear();
+        format(g_wb_out_buf, "Placed ", g_wb_place_canon_id, " at ", px, ", ", py, ", ", pz);
+        set_out(res, g_wb_out_buf);
         return true;
     }
 
