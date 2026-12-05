@@ -38,6 +38,7 @@ fn run_all() {
     test_wave77_parity();
     test_wave78_parity();
     test_wave79_parity();
+    test_wave80_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -869,4 +870,88 @@ fn test_wave79_parity() {
     world::set_block_dim(w, world::DIM_NETHER, 26, 64, 26, stone_id);
     assert(world::can_place_block_support_dim(w, world::DIM_NETHER, 26, 65, 26, torch_id, 1));
     assert(!world::can_place_block_support_dim(w, world::DIM_OVERWORLD, 26, 65, 26, torch_id, 1));
+}
+
+fn test_wave80_parity() {
+    var w = world::World {};
+    let stone_id = blocks::id_by_state_str("minecraft:stone") as u16;
+    let water_id = blocks::id_by_state_str("minecraft:water[level=0]") as u16;
+    let fire_id = blocks::id_by_name("minecraft:fire") as u16;
+    let cactus_id = blocks::id_by_name("minecraft:cactus") as u16;
+    let psnow_id = blocks::id_by_name("minecraft:powder_snow") as u16;
+    assert(stone_id != blocks::AIR && water_id != blocks::AIR && fire_id != blocks::AIR && cactus_id != blocks::AIR && psnow_id != blocks::AIR);
+
+    // 1. get_block_or_air_dim returns AIR on unloaded chunks without generating them, and isolates dimensions.
+    assert(world::get_block_or_air_dim(w, world::DIM_END, 800, 64, 800) == blocks::AIR);
+    assert(world::find_chunk_dim(w, world::DIM_END, 50, 50) < 0);
+    world::set_block_dim(w, world::DIM_NETHER, 32, 64, 32, stone_id);
+    assert(world::get_block_or_air_dim(w, world::DIM_NETHER, 32, 64, 32) == stone_id);
+    assert(world::get_block_or_air_dim(w, world::DIM_OVERWORLD, 32, 64, 32) == blocks::AIR);
+
+    // 2. Player water, swim, and step block predicates use explicit dimension.
+    world::set_block_dim(w, world::DIM_END, 34, 64, 34, water_id);
+    world::set_block_dim(w, world::DIM_END, 34, 65, 34, water_id);
+    assert(player::is_player_in_water_dim(w, world::DIM_END, 34.5, 64.0, 34.5));
+    assert(!player::is_player_in_water_dim(w, world::DIM_OVERWORLD, 34.5, 64.0, 34.5));
+    assert(player::resolve_swim_state_dim(w, world::DIM_END, 34.5, 64.0, 34.5, true, false));
+    assert(!player::resolve_swim_state_dim(w, world::DIM_OVERWORLD, 34.5, 64.0, 34.5, true, false));
+    assert(player::step_block_under_feet_dim(w, world::DIM_NETHER, 32.5, 65.0, 32.5) == stone_id);
+    assert(player::step_block_under_feet_dim(w, world::DIM_OVERWORLD, 32.5, 65.0, 32.5) == blocks::AIR);
+
+    // 3. Fire, cactus, and fall-reset block predicates isolate Nether from Overworld.
+    world::set_block_dim(w, world::DIM_NETHER, 36, 65, 36, fire_id);
+    assert(player::is_player_touching_fire_dim(w, world::DIM_NETHER, 36.5, 65.0, 36.5));
+    assert(!player::is_player_touching_fire_dim(w, world::DIM_OVERWORLD, 36.5, 65.0, 36.5));
+    world::set_block_dim(w, world::DIM_NETHER, 38, 65, 38, cactus_id);
+    assert(player::is_player_touching_cactus_dim(w, world::DIM_NETHER, 38.5, 65.0, 38.5));
+    assert(!player::is_player_touching_cactus_dim(w, world::DIM_OVERWORLD, 38.5, 65.0, 38.5));
+    assert(player::touches_fall_reset_along_dim(w, world::DIM_END, 34.5, 70.0, 64.5, 34.5));
+    assert(!player::touches_fall_reset_along_dim(w, world::DIM_OVERWORLD, 34.5, 70.0, 64.5, 34.5));
+
+    // 4. update_movement_in_world resets fall distance on End water while preserving Overworld fall damage.
+    var pe = player::Player {};
+    pe.dim = world::DIM_END;
+    pe.x = 34.5;
+    pe.y = 70.0;
+    pe.z = 34.5;
+    pe.on_ground = false;
+    pe.alive = true;
+    pe.online = true;
+    pe.fall_distance = 8.0;
+    let dmg_end = player::update_movement_in_world(pe, w, 34.5, 64.5, 34.5, true);
+    assert(dmg_end == 0.0 && pe.fall_distance == 0.0);
+    var po = player::Player {};
+    po.dim = world::DIM_OVERWORLD;
+    po.x = 34.5;
+    po.y = 70.0;
+    po.z = 34.5;
+    po.on_ground = false;
+    po.alive = true;
+    po.online = true;
+    po.fall_distance = 8.0;
+    let dmg_ow = player::update_movement_in_world(po, w, 34.5, 64.5, 34.5, true);
+    assert(dmg_ow > 0.0);
+
+    // 5. tick_player_powder_snow_freeze reads p.dim.
+    world::set_block_dim(w, world::DIM_NETHER, 40, 65, 40, psnow_id);
+    var pn_ps = player::Player {};
+    pn_ps.dim = world::DIM_NETHER;
+    pn_ps.x = 40.5;
+    pn_ps.y = 65.0;
+    pn_ps.z = 40.5;
+    pn_ps.alive = true;
+    pn_ps.online = true;
+    pn_ps.gamemode = 0;
+    let _ = player::tick_player_powder_snow_freeze(pn_ps, w, true);
+    assert(pn_ps.in_powder_snow && pn_ps.frozen_ticks == 1);
+    var po_ps = player::Player {};
+    po_ps.dim = world::DIM_OVERWORLD;
+    po_ps.x = 40.5;
+    po_ps.y = 65.0;
+    po_ps.z = 40.5;
+    po_ps.alive = true;
+    po_ps.online = true;
+    po_ps.gamemode = 0;
+    let _ = player::tick_player_powder_snow_freeze(po_ps, w, true);
+    assert(!po_ps.in_powder_snow && po_ps.frozen_ticks == 0);
 }

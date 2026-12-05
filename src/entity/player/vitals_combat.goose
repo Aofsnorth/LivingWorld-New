@@ -367,7 +367,7 @@ fn apply_env_damage(p: Player&, amount: f32, cause: const u8[:], allow_creative:
 }
 
 // Water footprint helpers (1:1 with internal/player/state.go, deduplicated by unique block cell).
-fn is_water_at_offset(w: world::World&, x: f64, y: f64, z: f64, y_offset: f64) -> bool {
+fn is_water_at_offset_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64, y_offset: f64) -> bool {
     let by = floor(y + y_offset) as i32;
     let min_x = floor(x - 0.29) as i32;
     let max_x = floor(x + 0.29) as i32;
@@ -377,7 +377,7 @@ fn is_water_at_offset(w: world::World&, x: f64, y: f64, z: f64, y_offset: f64) -
     while bx <= max_x {
         var bz = min_z;
         while bz <= max_z {
-            if blocks::is_water(world::get_block_or_air(w, bx, by, bz)) {
+            if blocks::is_water(world::get_block_or_air_dim(w, dim, bx, by, bz)) {
                 return true;
             }
             bz++;
@@ -387,7 +387,11 @@ fn is_water_at_offset(w: world::World&, x: f64, y: f64, z: f64, y_offset: f64) -
     return false;
 }
 
-fn is_player_in_water(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+fn is_water_at_offset(w: world::World&, x: f64, y: f64, z: f64, y_offset: f64) -> bool {
+    return is_water_at_offset_dim(w, world::DIM_OVERWORLD, x, y, z, y_offset);
+}
+
+fn is_player_in_water_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
     let min_x = floor(x - 0.29) as i32;
     let max_x = floor(x + 0.29) as i32;
     let min_z = floor(z - 0.29) as i32;
@@ -400,10 +404,10 @@ fn is_player_in_water(w: world::World&, x: f64, y: f64, z: f64) -> bool {
     while bx <= max_x {
         var bz = min_z;
         while bz <= max_z {
-            if blocks::is_water(world::get_block_or_air(w, bx, y0, bz)) { return true; }
-            if y1 != y0 && blocks::is_water(world::get_block_or_air(w, bx, y1, bz)) { return true; }
-            if y2 != y1 && y2 != y0 && blocks::is_water(world::get_block_or_air(w, bx, y2, bz)) { return true; }
-            if y3 != y2 && y3 != y1 && y3 != y0 && blocks::is_water(world::get_block_or_air(w, bx, y3, bz)) { return true; }
+            if blocks::is_water(world::get_block_or_air_dim(w, dim, bx, y0, bz)) { return true; }
+            if y1 != y0 && blocks::is_water(world::get_block_or_air_dim(w, dim, bx, y1, bz)) { return true; }
+            if y2 != y1 && y2 != y0 && blocks::is_water(world::get_block_or_air_dim(w, dim, bx, y2, bz)) { return true; }
+            if y3 != y2 && y3 != y1 && y3 != y0 && blocks::is_water(world::get_block_or_air_dim(w, dim, bx, y3, bz)) { return true; }
             bz++;
         }
         bx++;
@@ -411,18 +415,34 @@ fn is_player_in_water(w: world::World&, x: f64, y: f64, z: f64) -> bool {
     return false;
 }
 
+fn is_player_in_water(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+    return is_player_in_water_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
+fn can_start_swimming_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
+    return is_water_at_offset_dim(w, dim, x, y, z, 0.4) && is_water_at_offset_dim(w, dim, x, y, z, 1.62);
+}
+
 fn can_start_swimming(w: world::World&, x: f64, y: f64, z: f64) -> bool {
-    return is_water_at_offset(w, x, y, z, 0.4) && is_water_at_offset(w, x, y, z, 1.62);
+    return can_start_swimming_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
+fn can_keep_swimming_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
+    return is_water_at_offset_dim(w, dim, x, y, z, 0.4);
 }
 
 fn can_keep_swimming(w: world::World&, x: f64, y: f64, z: f64) -> bool {
-    return is_water_at_offset(w, x, y, z, 0.4);
+    return can_keep_swimming_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
+fn resolve_swim_state_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64, sprinting: bool, currently_swimming: bool) -> bool {
+    if !sprinting { return false; }
+    if currently_swimming { return can_keep_swimming_dim(w, dim, x, y, z); }
+    return can_start_swimming_dim(w, dim, x, y, z);
 }
 
 fn resolve_swim_state(w: world::World&, x: f64, y: f64, z: f64, sprinting: bool, currently_swimming: bool) -> bool {
-    if !sprinting { return false; }
-    if currently_swimming { return can_keep_swimming(w, x, y, z); }
-    return can_start_swimming(w, x, y, z);
+    return resolve_swim_state_dim(w, world::DIM_OVERWORLD, x, y, z, sprinting, currently_swimming);
 }
 
 fn is_crit_blocking_block(id: u16) -> bool {
@@ -461,10 +481,10 @@ fn can_crit_at_ns(p: Player&, w: world::World&, now_ns: i64) -> bool {
     if !airborne_crit && !recent_landing_crit {
         return false;
     }
-    if is_player_in_water(w, p.x, p.y, p.z) {
+    if is_player_in_water_dim(w, p.dim, p.x, p.y, p.z) {
         return false;
     }
-    let feet = world::get_block_or_air(w, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32);
+    let feet = world::get_block_or_air_dim(w, p.dim, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32);
     if is_crit_blocking_block(feet) {
         return false;
     }
@@ -569,7 +589,7 @@ fn is_fall_cushioned_block(id: u16) -> bool {
 // water, waterlogged, or fall-reset block at feet, directly below feet, or along
 // the vertical fall segment (prev_y -> ny) so 1-block-deep water / MLG buckets
 // always cancel fall damage on both Java and Bedrock.
-fn touches_fall_reset_along(w: world::World&, x: f64, prev_y: f64, ny: f64, z: f64) -> bool {
+fn touches_fall_reset_along_dim(w: world::World&, dim: i32, x: f64, prev_y: f64, ny: f64, z: f64) -> bool {
     let min_bx = floor(x - 0.3) as i32;
     let max_bx = floor(x + 0.3) as i32;
     let min_bz = floor(z - 0.3) as i32;
@@ -583,7 +603,7 @@ fn touches_fall_reset_along(w: world::World&, x: f64, prev_y: f64, ny: f64, z: f
         while bx <= max_bx {
             var bz = min_bz;
             while bz <= max_bz {
-                if is_fall_cushioned_block(world::get_block_or_air(w, bx, by, bz)) {
+                if is_fall_cushioned_block(world::get_block_or_air_dim(w, dim, bx, by, bz)) {
                     return true;
                 }
                 bz++;
@@ -593,6 +613,10 @@ fn touches_fall_reset_along(w: world::World&, x: f64, prev_y: f64, ny: f64, z: f
         by++;
     }
     return false;
+}
+
+fn touches_fall_reset_along(w: world::World&, x: f64, prev_y: f64, ny: f64, z: f64) -> bool {
+    return touches_fall_reset_along_dim(w, world::DIM_OVERWORLD, x, prev_y, ny, z);
 }
 
 fn update_movement_in_world(p: Player&, w: world::World&, nx: f64, ny: f64, nz: f64, on_ground: bool) -> f64 {
@@ -605,7 +629,7 @@ fn update_movement_in_world(p: Player&, w: world::World&, nx: f64, ny: f64, nz: 
         p.on_ground = true;
         return 0.0;
     }
-    if touches_fall_reset_along(w, nx, p.y, ny, nz) {
+    if touches_fall_reset_along_dim(w, p.dim, nx, p.y, ny, nz) {
         p.fall_distance = 0.0;
         p.last_fall_distance = 0.0;
         p.last_airborne_ns = 0;

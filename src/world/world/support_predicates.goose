@@ -126,6 +126,12 @@ fn get_block_if_loaded_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) -> u16, 
     return chunk::get_block(w.chunks[idx], x - cx * 16, y, z - cz * 16), true;
 }
 
+// Non-loading multi-dimension block read returning AIR when the target chunk is not yet loaded.
+fn get_block_or_air_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) -> u16 {
+    let b, _ = get_block_if_loaded_dim(w, dim, x, y, z);
+    return b;
+}
+
 fn get_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) -> u16 {
     if y < chunk::MIN_Y || y > chunk::MAX_Y { return blocks::AIR; }
     let cx = floor_div16(x);

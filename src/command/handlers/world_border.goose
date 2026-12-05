@@ -118,6 +118,14 @@ fn dispatch_world_border_data(
         if sx_len > MAX_FILL_VOLUME || sy_len > MAX_FILL_VOLUME || sz_len > MAX_FILL_VOLUME || sx_len * sy_len > MAX_FILL_VOLUME || sx_len * sy_len * sz_len > MAX_FILL_VOLUME {
             return fail_cmd(res, "Too many blocks to clone");
         }
+        let cdim_idx = find_player_ci(pmgr, sender);
+        let cdim = if g_exec_override.active {
+            g_exec_override.dim
+        } else if cdim_idx >= 0 {
+            pmgr.players[cdim_idx].dim
+        } else {
+            world::DIM_OVERWORLD
+        };
         var snap: u16[>..] = [];
         var x = x1;
         while x <= x2 {
@@ -125,9 +133,9 @@ fn dispatch_world_border_data(
             while y <= y2 {
                 var z = z1;
                 while z <= z2 {
-                    snap.push(world::get_block(w, x, y, z));
+                    snap.push(world::get_block_dim(w, cdim, x, y, z));
                     if move_mode {
-                        world::set_block(w, x, y, z, blocks::AIR);
+                        world::set_block_dim(w, cdim, x, y, z, blocks::AIR);
                     }
                     z++;
                 }
@@ -149,12 +157,12 @@ fn dispatch_world_border_data(
                         let tx = dx + (x - x1);
                         let ty = dy + (y - y1);
                         let tz = dz + (z - z1);
-                        let prev = world::get_block(w, tx, ty, tz);
-                        world::set_block(w, tx, ty, tz, bid);
+                        let prev = world::get_block_dim(w, cdim, tx, ty, tz);
+                        world::set_block_dim(w, cdim, tx, ty, tz, bid);
                         if prev == bid {
                             // Match Vanilla /clone barrier+state broadcast even when dest already held bid.
                             w.block_changes.push(world::BlockChange {
-                                dim:       world::DIM_OVERWORLD,
+                                dim:       cdim,
                                 x:         tx,
                                 y:         ty,
                                 z:         tz,

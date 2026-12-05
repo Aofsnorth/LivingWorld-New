@@ -99,7 +99,7 @@ fn handle_play_world(
                 let pz = p.z;
                 let fdmg = player::update_movement_in_world(p, w, px, py, pz, on_ground);
                 if fdmg > 0.0 {
-                    let fall_blk = player::step_block_under_feet(w, px, py, pz);
+                    let fall_blk = player::step_block_under_feet_dim(w, p.dim, px, py, pz);
                     sync_player_fall_damage(s, pmgr, pidx, fdmg, fall_blk);
                 }
             } else {
@@ -145,7 +145,7 @@ fn handle_play_world(
                 let pz = p.z;
                 let fdmg = player::update_movement_in_world(p, w, px, py, pz, og);
                 if fdmg > 0.0 {
-                    let fall_blk = player::step_block_under_feet(w, px, py, pz);
+                    let fall_blk = player::step_block_under_feet_dim(w, p.dim, px, py, pz);
                     sync_player_fall_damage(s, pmgr, pidx, fdmg, fall_blk);
                 }
             } else {

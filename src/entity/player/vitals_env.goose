@@ -22,7 +22,7 @@ fn tick_player_motion_and_environment(p: Player&, w: world::World&) -> EnvTickOu
         let head_y = floor(p.y + 1.62) as i32;
         let cx = world::floor_div16(bx);
         let cz = world::floor_div16(bz);
-        let cidx = world::find_chunk(w, cx, cz);
+        let cidx = world::find_chunk_dim(w, p.dim, cx, cz);
         var feet_id: u16 = blocks::AIR;
         var mid_id:  u16 = blocks::AIR;
         var head_id: u16 = blocks::AIR;
@@ -65,6 +65,7 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
 
 fn env_get_block_fast(
     w:         world::World&,
+    dim:       i32,
     has_chunk: bool,
     cidx:      i64,
     cx0:       i32,
@@ -79,7 +80,7 @@ fn env_get_block_fast(
     if has_chunk && sx >= cx0 && sx <= cx1 && sz >= cz0 && sz <= cz1 {
         return chunk::get_block(w.chunks[cidx], sx - cx0, sy, sz - cz0);
     }
-    return world::get_block_or_air(w, sx, sy, sz);
+    return world::get_block_or_air_dim(w, dim, sx, sy, sz);
 }
 
 fn tick_player_environment_cached(
@@ -142,7 +143,7 @@ fn tick_player_environment_cached_chunk(
             p.lava_tick_cooldown = 0;
             out.meta_changed = true;
         }
-        let want_swim = resolve_swim_state(w, p.x, p.y, p.z, p.sprinting, p.swimming);
+        let want_swim = resolve_swim_state_dim(w, p.dim, p.x, p.y, p.z, p.sprinting, p.swimming);
         if p.swimming != want_swim {
             p.swimming = want_swim;
             out.meta_changed = true;
@@ -160,7 +161,7 @@ fn tick_player_environment_cached_chunk(
     let bz = floor(p.z) as i32;
     let cx = if has_chunk_cache { cached_cx } else { world::floor_div16(bx) };
     let cz = if has_chunk_cache { cached_cz } else { world::floor_div16(bz) };
-    let cidx = if has_chunk_cache { cached_cidx } else { world::find_chunk(w, cx, cz) };
+    let cidx = if has_chunk_cache { cached_cidx } else { world::find_chunk_dim(w, p.dim, cx, cz) };
     let has_chunk = cidx >= 0 && cidx < w.chunks.len;
     let cx0 = cx * 16;
     let cx1 = cx0 + 15;
@@ -175,7 +176,7 @@ fn tick_player_environment_cached_chunk(
     let feet_id = if has_col_cache && feet_y == cached_feet_y {
         cached_feet_id
     } else {
-        env_get_block_fast(w, has_chunk, cidx, cx0, cx1, cz0, cz1, bx, feet_y, bz)
+        env_get_block_fast(w, p.dim, has_chunk, cidx, cx0, cx1, cz0, cz1, bx, feet_y, bz)
     };
     let body_id = if body_y == feet_y {
         feet_id
@@ -184,7 +185,7 @@ fn tick_player_environment_cached_chunk(
     } else if has_col_cache && body_y == cached_head_y {
         cached_head_id
     } else {
-        env_get_block_fast(w, has_chunk, cidx, cx0, cx1, cz0, cz1, bx, body_y, bz)
+        env_get_block_fast(w, p.dim, has_chunk, cidx, cx0, cx1, cz0, cz1, bx, body_y, bz)
     };
     let eye_id = if eye_y == body_y {
         body_id
@@ -195,7 +196,7 @@ fn tick_player_environment_cached_chunk(
     } else if has_col_cache && eye_y == cached_mid_y {
         cached_mid_id
     } else {
-        env_get_block_fast(w, has_chunk, cidx, cx0, cx1, cz0, cz1, bx, eye_y, bz)
+        env_get_block_fast(w, p.dim, has_chunk, cidx, cx0, cx1, cz0, cz1, bx, eye_y, bz)
     };
 
     let in_lava = blocks::is_lava(feet_id) || blocks::is_lava(body_id) || blocks::is_lava(eye_id);
@@ -264,10 +265,10 @@ fn tick_player_environment_cached_chunk(
                             } else if has_col_cache && sy == cached_head_y {
                                 blk = cached_head_id;
                             } else {
-                                blk = env_get_block_fast(w, has_chunk, cidx, cx0, cx1, cz0, cz1, sx, sy, sz);
+                                blk = env_get_block_fast(w, p.dim, has_chunk, cidx, cx0, cx1, cz0, cz1, sx, sy, sz);
                             }
                         } else {
-                            blk = env_get_block_fast(w, has_chunk, cidx, cx0, cx1, cz0, cz1, sx, sy, sz);
+                            blk = env_get_block_fast(w, p.dim, has_chunk, cidx, cx0, cx1, cz0, cz1, sx, sy, sz);
                         }
                         if blk != blocks::AIR {
                             if need_w && blocks::is_water(blk) { in_water = true; }
@@ -290,7 +291,7 @@ fn tick_player_environment_cached_chunk(
 
     // 1. Water swimming state transition (skip world lookups when not in water)
     let want_swim = if in_water {
-        resolve_swim_state(w, p.x, p.y, p.z, p.sprinting, p.swimming)
+        resolve_swim_state_dim(w, p.dim, p.x, p.y, p.z, p.sprinting, p.swimming)
     } else {
         false
     };
@@ -459,7 +460,7 @@ fn tick_player_environment_cached_chunk(
         let under_blk = if under_y == feet_y {
             feet_id
         } else {
-            env_get_block_fast(w, has_chunk, cidx, cx0, cx1, cz0, cz1, bx, under_y, bz)
+            env_get_block_fast(w, p.dim, has_chunk, cidx, cx0, cx1, cz0, cz1, bx, under_y, bz)
         };
         if under_blk == blocks::MAGMA_BLOCK {
             dmg += 1.0;

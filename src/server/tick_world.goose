@@ -434,8 +434,8 @@ fn tick_entities_phase(
                 }
                 if (w.age % mob::SNOW_GOLEM_MELT_INTERVAL) == 0 {
                     sg.melt_ticks = mob::SNOW_GOLEM_MELT_INTERVAL - 1;
-                    let in_rain = fire::is_raining_at(w, world::DIM_OVERWORLD, bx, by + 1, bz);
-                    let in_water = blocks::is_water(world::get_block_or_air(w, bx, by, bz));
+                    let in_rain = fire::is_raining_at(w, m.dim, bx, by + 1, bz);
+                    let in_water = blocks::is_water(world::get_block_or_air_dim(w, m.dim, bx, by, bz));
                     mob::tick_snow_golem_environment(sg, btemp, in_rain, in_water);
                     m.health = sg.health;
                     m.alive = sg.alive;

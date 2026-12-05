@@ -224,7 +224,7 @@ fn handle_player_auth_input(
         broadcast_game_packet_except(s, peer_idx, g_bmv_pkt);
     }
     if player::advance_step_distance(pmgr.players[pidx], prev_x, prev_z, ai.x, ai.z, on_ground) {
-        let step_blk = player::step_block_under_feet(w, ai.x, feet_y, ai.z);
+        let step_blk = player::step_block_under_feet_dim(w, pmgr.players[pidx].dim, ai.x, feet_y, ai.z);
         if step_blk != blocks::AIR {
             g_bmv_str.clear();
             blocks::append_name(step_blk, g_bmv_str);

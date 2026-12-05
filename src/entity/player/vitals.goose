@@ -63,7 +63,7 @@ fn can_start_elytra_glide(p: Player&, w: world::World&) -> bool {
     }
     if has_effect(p, EFFECT_LEVITATION) { return false; }
     if !is_wearing_usable_elytra(p) { return false; }
-    if is_player_in_water(w, p.x, p.y, p.z) { return false; }
+    if is_player_in_water_dim(w, p.dim, p.x, p.y, p.z) { return false; }
     return true;
 }
 
@@ -128,20 +128,20 @@ fn tick_player_motion(p: Player&, w: world::World&) {
     let bx = floor(p.x) as i32;
     let by = floor(p.y) as i32;
     let bz = floor(p.z) as i32;
-    let feet_id = world::get_block_or_air(w, bx, by, bz);
+    let feet_id = world::get_block_or_air_dim(w, p.dim, bx, by, bz);
     let body_y = floor(p.y + 0.9) as i32;
-    let body_id = if body_y == by { feet_id } else { world::get_block_or_air(w, bx, body_y, bz) };
+    let body_id = if body_y == by { feet_id } else { world::get_block_or_air_dim(w, p.dim, bx, body_y, bz) };
     let eye_y = floor(p.y + 1.62) as i32;
     let eye_id = if eye_y == body_y {
         body_id
     } else if eye_y == by {
         feet_id
     } else {
-        world::get_block_or_air(w, bx, eye_y, bz)
+        world::get_block_or_air_dim(w, p.dim, bx, eye_y, bz)
     };
 
     if p.elytra_flying {
-        if p.on_ground || p.flying || is_player_in_water(w, p.x, p.y, p.z) || !is_wearing_usable_elytra(p) {
+        if p.on_ground || p.flying || is_player_in_water_dim(w, p.dim, p.x, p.y, p.z) || !is_wearing_usable_elytra(p) {
             p.elytra_flying = false;
         } else {
             tick_elytra_motion(p);
@@ -184,7 +184,7 @@ fn tick_player_motion(p: Player&, w: world::World&) {
         let drag:     f64 = drag_f32;
         let gravity:  f64 = if has_effect(p, EFFECT_SLOW_FALLING) && p.motion_y <= 0.0 { 0.01 } else { 0.08 };
         if p.on_ground {
-            let under_id = world::get_block_or_air(w, bx, floor(p.y - 0.500001) as i32, bz);
+            let under_id = world::get_block_or_air_dim(w, p.dim, bx, floor(p.y - 0.500001) as i32, bz);
             let slip: f64 = block_slipperiness(under_id);
             let hdrag = slip * 0.91;
             p.motion_x *= hdrag;

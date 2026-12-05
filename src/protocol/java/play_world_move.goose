@@ -370,10 +370,10 @@ fn validate_java_move(
     return true;
 }
 
-fn count_java_players_on_plate(pmgr: player::Manager&, bx: i32, by: i32, bz: i32) -> i32 {
+fn count_java_players_on_plate(pmgr: player::Manager&, dim: i32, bx: i32, by: i32, bz: i32) -> i32 {
     var count: i32 = 0;
     for &p in pmgr.players {
-        if !p.online || !p.alive || p.health <= 0.0 || p.gamemode == GM_SPECTATOR { continue; }
+        if !p.online || !p.alive || p.health <= 0.0 || p.gamemode == GM_SPECTATOR || p.dim != dim { continue; }
         let px = floor(p.x) as i32;
         let py = floor(p.y + 0.05) as i32;
         let pz = floor(p.z) as i32;
@@ -420,9 +420,9 @@ fn check_java_pressure_plate(
         let oz = floor(old_z) as i32;
         let old_touch = (old_y - oy) < 0.25;
         if old_touch && (!new_touch || ox != px || oy != py || oz != pz) {
-            let old_blk = world::get_block_or_air(w, ox, oy, oz);
+            let old_blk = world::get_block_or_air_dim(w, dim, ox, oy, oz);
             if old_blk != blocks::AIR && redstone::is_pressure_plate(old_blk) {
-                let rem = count_java_players_on_plate(pmgr, ox, oy, oz);
+                let rem = count_java_players_on_plate(pmgr, dim, ox, oy, oz);
                 if redstone::release_pressure_plate(w, ox, oy, oz, rem, true) {
                     broadcast_block_update(s, ox, oy, oz, world::get_block_dim(w, dim, ox, oy, oz));
                     trigger_redstone_and_tnt(s, w, pmgr, ox, oy, oz);
@@ -434,7 +434,7 @@ fn check_java_pressure_plate(
     // Step-on check: spectators/dead players do not depress pressure plates.
     if !new_touch || !can_trigger || feet_blk == blocks::AIR || !redstone::is_pressure_plate(feet_blk) { return; }
 
-    let cnt = count_java_players_on_plate(pmgr, px, py, pz);
+    let cnt = count_java_players_on_plate(pmgr, dim, px, py, pz);
     let eff_cnt: i32 = if cnt > 0 { cnt } else { 1 };
     if redstone::press_pressure_plate(w, px, py, pz, eff_cnt, true) {
         let new_st = world::get_block_dim(w, dim, px, py, pz);
@@ -447,10 +447,10 @@ fn check_java_pressure_plate(
     }
 }
 
-fn count_java_players_on_dripleaf(pmgr: player::Manager&, bx: i32, by: i32, bz: i32) -> i32 {
+fn count_java_players_on_dripleaf(pmgr: player::Manager&, dim: i32, bx: i32, by: i32, bz: i32) -> i32 {
     var count: i32 = 0;
     for &p in pmgr.players {
-        if !p.online || !p.alive || p.health <= 0.0 || p.gamemode == GM_SPECTATOR { continue; }
+        if !p.online || !p.alive || p.health <= 0.0 || p.gamemode == GM_SPECTATOR || p.dim != dim { continue; }
         let px = floor(p.x) as i32;
         let py = floor(p.y - 0.1) as i32;
         let py2 = floor(p.y + 0.05) as i32;
@@ -464,6 +464,7 @@ fn count_java_players_on_dripleaf(pmgr: player::Manager&, bx: i32, by: i32, bz: 
 
 fn check_java_big_dripleaf(
     s:           Server&,
+    dim:         i32,
     old_x:       f64,
     old_y:       f64,
     old_z:       f64,
@@ -485,9 +486,9 @@ fn check_java_big_dripleaf(
         let oy = floor(old_y - 0.1) as i32;
         let oz = floor(old_z) as i32;
         if ox != px || oy != py || oz != pz {
-            let ob = world::get_block_or_air(w, ox, oy, oz);
-            if ob != blocks::AIR && interact::is_big_dripleaf(ob) && count_java_players_on_dripleaf(pmgr, ox, oy, oz) == 0 {
-                let _ = interact::step_big_dripleaf(w, ox, oy, oz, false, g_pw_dripleaf_evs);
+            let ob = world::get_block_or_air_dim(w, dim, ox, oy, oz);
+            if ob != blocks::AIR && interact::is_big_dripleaf(ob) && count_java_players_on_dripleaf(pmgr, dim, ox, oy, oz) == 0 {
+                let _ = interact::step_big_dripleaf_dim(w, dim, ox, oy, oz, false, g_pw_dripleaf_evs);
             }
         }
     }
@@ -495,9 +496,9 @@ fn check_java_big_dripleaf(
     // Step-on check (skip spectators / dead players); reuse already-fetched below_blk and feet_blk.
     if can_trigger {
         if below_blk != blocks::AIR && interact::is_big_dripleaf(below_blk) {
-            let _ = interact::step_big_dripleaf(w, px, py, pz, true, g_pw_dripleaf_evs);
+            let _ = interact::step_big_dripleaf_dim(w, dim, px, py, pz, true, g_pw_dripleaf_evs);
         } else if py2 != py && feet_blk != blocks::AIR && interact::is_big_dripleaf(feet_blk) {
-            let _ = interact::step_big_dripleaf(w, px, py2, pz, true, g_pw_dripleaf_evs);
+            let _ = interact::step_big_dripleaf_dim(w, dim, px, py2, pz, true, g_pw_dripleaf_evs);
         }
     }
 
@@ -546,7 +547,7 @@ fn finish_java_move(
     let feet_y = floor(ny + 0.05) as i32;
     let below_y = floor(ny - 0.1) as i32;
     let can_trigger = p.gamemode != GM_SPECTATOR && p.alive && p.health > 0.0;
-    let col_cidx = if can_trigger { world::find_chunk(w, ncx, ncz) } else { -1 };
+    let col_cidx = if can_trigger { world::find_chunk_dim(w, p.dim, ncx, ncz) } else { -1 };
     let col_lx = px - ncx * 16;
     let col_lz = pz - ncz * 16;
     let feet_blk = if col_cidx >= 0 && col_cidx < w.chunks.len && feet_y >= chunk::MIN_Y && feet_y <= chunk::MAX_Y {
@@ -564,13 +565,13 @@ fn finish_java_move(
         blocks::AIR
     };
     check_java_pressure_plate(s, p.dim, old_x, old_y, old_z, ny, px, feet_y, pz, feet_blk, can_trigger, pos_changed, w, pmgr);
-    check_java_big_dripleaf(s, old_x, old_y, old_z, px, below_y, feet_y, pz, feet_blk, below_blk, can_trigger, pos_changed, w, pmgr);
+    check_java_big_dripleaf(s, p.dim, old_x, old_y, old_z, px, below_y, feet_y, pz, feet_blk, below_blk, can_trigger, pos_changed, w, pmgr);
     if player::advance_step_distance(p, old_x, old_z, nx, nz, on_ground) {
         let step_y = floor(ny - 0.2) as i32;
         let step_blk = if can_trigger && step_y == below_y && below_blk != blocks::AIR {
             below_blk
         } else {
-            player::step_block_under_feet(w, nx, ny, nz)
+            player::step_block_under_feet_dim(w, p.dim, nx, ny, nz)
         };
         if step_blk != blocks::AIR {
             g_pw_str.clear();
@@ -592,7 +593,7 @@ fn finish_java_move(
         }
     }
     if fdmg > 0.0 {
-        let fall_blk = player::step_block_under_feet(w, nx, ny, nz);
+        let fall_blk = player::step_block_under_feet_dim(w, p.dim, nx, ny, nz);
         sync_player_fall_damage(s, pmgr, pidx, fdmg, fall_blk);
     }
     if nx != old_x || nz != old_z {

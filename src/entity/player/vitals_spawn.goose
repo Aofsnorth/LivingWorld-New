@@ -171,7 +171,7 @@ fn is_cactus_state(id: u16) -> bool {
     return id >= blocks::CACTUS && id < blocks::CACTUS + 16;
 }
 
-fn is_player_touching_cactus(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+fn is_player_touching_cactus_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
     let min_x = floor(x - 0.35) as i32;
     let max_x = floor(x + 0.35) as i32;
     let min_y = floor(y - 0.08) as i32;
@@ -184,7 +184,7 @@ fn is_player_touching_cactus(w: world::World&, x: f64, y: f64, z: f64) -> bool {
         while by <= max_y {
             var bz = min_z;
             while bz <= max_z {
-                if is_cactus_state(world::get_block_or_air(w, bx, by, bz)) {
+                if is_cactus_state(world::get_block_or_air_dim(w, dim, bx, by, bz)) {
                     return true;
                 }
                 bz++;
@@ -194,6 +194,10 @@ fn is_player_touching_cactus(w: world::World&, x: f64, y: f64, z: f64) -> bool {
         bx++;
     }
     return false;
+}
+
+fn is_player_touching_cactus(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+    return is_player_touching_cactus_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 var g_fire_default_state: u16 = 0;
@@ -209,7 +213,7 @@ fn is_fire_state(id: u16) -> bool {
 // Fire's inside-block effect uses the player's actual body AABB, not only the
 // supporting block. This scans the occupied block cells and leaves soul fire,
 // campfires and other hot blocks out until their own oracle fixtures exist.
-fn is_player_touching_fire(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+fn is_player_touching_fire_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
     let min_x = floor(x - 0.3) as i32;
     let max_x = floor(x + 0.3) as i32;
     let min_y = floor(y) as i32;
@@ -222,7 +226,7 @@ fn is_player_touching_fire(w: world::World&, x: f64, y: f64, z: f64) -> bool {
         while by <= max_y {
             var bz = min_z;
             while bz <= max_z {
-                if is_fire_state(world::get_block_or_air(w, bx, by, bz)) { return true; }
+                if is_fire_state(world::get_block_or_air_dim(w, dim, bx, by, bz)) { return true; }
                 bz++;
             }
             by++;
@@ -230,6 +234,10 @@ fn is_player_touching_fire(w: world::World&, x: f64, y: f64, z: f64) -> bool {
         bx++;
     }
     return false;
+}
+
+fn is_player_touching_fire(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+    return is_player_touching_fire_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 // Java ServerPlayer keeps deltaMovement separately from accepted position

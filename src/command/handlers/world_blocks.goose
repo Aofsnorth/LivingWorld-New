@@ -216,18 +216,18 @@ fn place_oak_leaf_state(dist: i32) -> u16 {
 }
 
 // Places a standard Vanilla 26.3 oak tree feature (dirt base, 6-tall oak_log trunk,
-// and distance-accurate oak_leaves BlobFoliagePlacer canopy) at (x, y, z).
-fn place_oak_feature(w: world::World&, x: i32, y: i32, z: i32) -> i32 {
+// and distance-accurate oak_leaves BlobFoliagePlacer canopy) at (x, y, z) in `dim`.
+fn place_oak_feature_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> i32 {
     var placed: i32 = 0;
     if y > -64 {
-        world::set_block(w, x, y - 1, z, blocks::DIRT);
+        world::set_block_dim(w, dim, x, y - 1, z, blocks::DIRT);
         placed++;
     }
     for dy in 6 {
         let ty = y + (dy as i32);
-        let cur = world::get_block(w, x, ty, z);
+        let cur = world::get_block_dim(w, dim, x, ty, z);
         if blocks::is_air_like(cur) || blocks::is_replaceable(cur) || blocks::is_leaves(cur) {
-            world::set_block(w, x, ty, z, blocks::OAK_LOG);
+            world::set_block_dim(w, dim, x, ty, z, blocks::OAK_LOG);
             placed++;
         }
     }
@@ -252,10 +252,10 @@ fn place_oak_feature(w: world::World&, x: i32, y: i32, z: i32) -> i32 {
                     dx++;
                     continue;
                 }
-                let cur = world::get_block(w, x + dx, y + ly, z + dz);
+                let cur = world::get_block_dim(w, dim, x + dx, y + ly, z + dz);
                 if blocks::is_air_like(cur) || blocks::is_replaceable(cur) {
                     let dist = if ly == 6 { 1 + adx + adz } else { adx + adz };
-                    world::set_block(w, x + dx, y + ly, z + dz, place_oak_leaf_state(dist));
+                    world::set_block_dim(w, dim, x + dx, y + ly, z + dz, place_oak_leaf_state(dist));
                     placed++;
                 }
                 dx++;
@@ -265,6 +265,10 @@ fn place_oak_feature(w: world::World&, x: i32, y: i32, z: i32) -> i32 {
         ly++;
     }
     return placed;
+}
+
+fn place_oak_feature(w: world::World&, x: i32, y: i32, z: i32) -> i32 {
+    return place_oak_feature_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 fn token_has_block_state(raw: const u8[:]) -> bool {
@@ -660,7 +664,15 @@ fn dispatch_world_blocks(
         }
         var placed: i32 = 0;
         if kind == "feature" && (g_wb_place_canon_id == "minecraft:oak" || g_wb_place_canon_id == "minecraft:fancy_oak") {
-            placed = place_oak_feature(w, px, py, pz);
+            let pdim_idx = find_player_ci(pmgr, sender);
+            let pdim = if g_exec_override.active {
+                g_exec_override.dim
+            } else if pdim_idx >= 0 {
+                pmgr.players[pdim_idx].dim
+            } else {
+                world::DIM_OVERWORLD
+            };
+            placed = place_oak_feature_dim(w, pdim, px, py, pz);
             res.action = CommandActionKind.FillRegion;
             res.x1 = px - 2;
             res.y1 = py - 1;

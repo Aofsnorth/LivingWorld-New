@@ -57,22 +57,26 @@ fn advance_step_distance(p: Player&, old_x: f64, old_z: f64, nx: f64, nz: f64, o
 }
 
 // Resolve the supporting block state beneath the player's feet for footstep sound selection.
-fn step_block_under_feet(w: world::World&, x: f64, feet_y: f64, z: f64) -> u16 {
+fn step_block_under_feet_dim(w: world::World&, dim: i32, x: f64, feet_y: f64, z: f64) -> u16 {
     let bx = floor(x) as i32;
     let bz = floor(z) as i32;
     let by = floor(feet_y - 0.2) as i32;
-    let blk = world::get_block_or_air(w, bx, by, bz);
+    let blk = world::get_block_or_air_dim(w, dim, bx, by, bz);
     if blk != blocks::AIR && !blocks::is_fluid(blk) {
         return blk;
     }
     let by2 = floor(feet_y - 0.5) as i32;
     if by2 != by {
-        let blk2 = world::get_block_or_air(w, bx, by2, bz);
+        let blk2 = world::get_block_or_air_dim(w, dim, bx, by2, bz);
         if blk2 != blocks::AIR && !blocks::is_fluid(blk2) {
             return blk2;
         }
     }
     return blocks::AIR;
+}
+
+fn step_block_under_feet(w: world::World&, x: f64, feet_y: f64, z: f64) -> u16 {
+    return step_block_under_feet_dim(w, world::DIM_OVERWORLD, x, feet_y, z);
 }
 
 fn str_contains_bytes(hay: const u8[:], needle: const u8[:]) -> bool {
@@ -237,7 +241,7 @@ fn resolve_step_up(w: world::World&, p: Player&, target_x: f64, target_z: f64) -
     let bx = floor(target_x) as i32;
     let by = floor(p.y) as i32;
     let bz = floor(target_z) as i32;
-    let blk = world::get_block_or_air(w, bx, by, bz);
+    let blk = world::get_block_or_air_dim(w, p.dim, bx, by, bz);
     let h = block_collision_height(blk, p.y, by, p.sneaking, wearing_leather_boots(p));
     if h <= 0.0 { return true, p.y; }
     let top_y = by + h;
@@ -249,7 +253,7 @@ fn resolve_step_up(w: world::World&, p: Player&, target_x: f64, target_z: f64) -
     let head_by = floor(top_y + ph - 0.001) as i32;
     var cy = floor(top_y + 0.001) as i32;
     while cy <= head_by {
-        let cb = world::get_block_or_air(w, bx, cy, bz);
+        let cb = world::get_block_or_air_dim(w, p.dim, bx, cy, bz);
         let cbh = block_collision_height(cb, top_y, cy, p.sneaking, wearing_leather_boots(p));
         if cbh > 0.0 && cy + cbh > top_y + 0.001 {
             return false, p.y;
@@ -302,7 +306,7 @@ fn tick_player_suffocation(p: Player&, w: world::World&) -> f64 {
     while bx <= max_x && !occluded {
         var bz = min_z;
         while bz <= max_z {
-            if is_suffocating_block(world::get_block_or_air(w, bx, by, bz)) {
+            if is_suffocating_block(world::get_block_or_air_dim(w, p.dim, bx, by, bz)) {
                 occluded = true;
                 break;
             }
@@ -336,8 +340,8 @@ fn tick_player_powder_snow_freeze(p: Player&, w: world::World&, freeze_damage_en
     let bx = floor(p.x) as i32;
     let by = floor(p.y) as i32;
     let bz = floor(p.z) as i32;
-    let feet = world::get_block_or_air(w, bx, by, bz);
-    let body = world::get_block_or_air(w, bx, floor(p.y + 0.9) as i32, bz);
+    let feet = world::get_block_or_air_dim(w, p.dim, bx, by, bz);
+    let body = world::get_block_or_air_dim(w, p.dim, bx, floor(p.y + 0.9) as i32, bz);
     let in_ps = is_powder_snow_block(feet) || is_powder_snow_block(body);
     p.in_powder_snow = in_ps;
     if in_ps && !wearing_any_leather_armor(p) && !p.on_fire {
