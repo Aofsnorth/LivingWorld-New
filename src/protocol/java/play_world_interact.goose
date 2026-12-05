@@ -125,7 +125,7 @@ fn handle_play_use_item_on_inner(
         g_pwi_tname.clear();
         blocks::append_name(target_blk, g_pwi_tname);
         if target_blk == blocks::CRAFTING_TABLE || g_pwi_tname == "minecraft:crafting_table" {
-            close_open_barrel_for_conn(s, c, w);
+            close_open_barrel_for_conn(s, c, w, pmgr);
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = MENU_TYPE_CRAFTING;
@@ -150,7 +150,7 @@ fn handle_play_use_item_on_inner(
             }
             let same_open_barrel = is_barrel && c.open_window_id > 0 && c.open_dim == pdim && c.open_bx == bx && c.open_by == by && c.open_bz == bz;
             if !same_open_barrel {
-                close_open_barrel_for_conn(s, c, w);
+                close_open_barrel_for_conn(s, c, w, pmgr);
             }
             let is_ender = g_pwi_tname == "minecraft:ender_chest";
             let wtype: i32 = if is_shulker { MENU_TYPE_SHULKER_BOX } else { MENU_TYPE_GENERIC_9X3 };
@@ -204,7 +204,7 @@ fn handle_play_use_item_on_inner(
                 containers.dirty = true;
             }
             if is_barrel {
-                let _ = set_barrel_open_state_dim(s, w, pdim, bx, by, bz, true);
+                let _ = set_barrel_open_state_dim(s, w, pmgr, pdim, bx, by, bz, true);
             }
             g_pwi_pkt.clear();
             java_packets::encode_open_screen(g_pwi_pkt, wid, wtype, title);
@@ -214,7 +214,7 @@ fn handle_play_use_item_on_inner(
             return;
         }
         if target_blk == blocks::FURNACE || target_blk == blocks::FURNACE_LIT || g_pwi_tname == "minecraft:furnace" || g_pwi_tname == "minecraft:blast_furnace" || g_pwi_tname == "minecraft:smoker" {
-            close_open_barrel_for_conn(s, c, w);
+            close_open_barrel_for_conn(s, c, w, pmgr);
             let wtype: i32 = if g_pwi_tname == "minecraft:blast_furnace" {
                 MENU_TYPE_BLAST_FURNACE
             } else if g_pwi_tname == "minecraft:smoker" {
@@ -259,7 +259,7 @@ fn handle_play_use_item_on_inner(
             return;
         }
         if g_pwi_tname == "minecraft:enchanting_table" {
-            close_open_barrel_for_conn(s, c, w);
+            close_open_barrel_for_conn(s, c, w, pmgr);
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = MENU_TYPE_ENCHANTMENT;
@@ -336,7 +336,7 @@ fn handle_play_use_item_on_inner(
             return;
         }
         if g_pwi_tname == "minecraft:brewing_stand" {
-            close_open_barrel_for_conn(s, c, w);
+            close_open_barrel_for_conn(s, c, w, pmgr);
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = MENU_TYPE_BREWING_STAND;
@@ -358,7 +358,7 @@ fn handle_play_use_item_on_inner(
         }
         let ws_jtype, _, ws_title, is_ws = interact::workstation_menu_info(g_pwi_tname);
         if is_ws {
-            close_open_barrel_for_conn(s, c, w);
+            close_open_barrel_for_conn(s, c, w, pmgr);
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = ws_jtype;

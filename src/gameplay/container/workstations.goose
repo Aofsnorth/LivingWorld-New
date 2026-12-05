@@ -297,6 +297,7 @@ struct BeaconData {
     secondary:     BeaconEffect = BeaconEffect.None,
     primary_amp:   u8           = 0, // 0 = level I, 1 = level II
     secondary_amp: u8           = 0,
+    dim:           i32          = 0,
 }
 
 fn is_beacon_base_block(block_id: u16) -> bool {

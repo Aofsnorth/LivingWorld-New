@@ -256,7 +256,8 @@ fn tick_primed_tnt(
             let ey = t.y + TNT_HEIGHT * 0.0625;
             let ez = t.z;
             t.alive = false;
-            let res = explode_detailed_dim(w, t_dim, pmgr, mstore, ex, ey, ez, TNT_POWER, true);
+            var res = explode_detailed_dim(w, t_dim, pmgr, mstore, ex, ey, ez, TNT_POWER, true);
+            res.dim = t_dim;
             for tnt_hit in res.tnt_ignitions {
                 let _ = spawn_primed_tnt_chain_dim(store, w, t_dim, tnt_hit.x, tnt_hit.y, tnt_hit.z);
             }

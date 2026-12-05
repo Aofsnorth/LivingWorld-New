@@ -264,3 +264,16 @@ fn broadcast_explosion(
 ) {
     broadcast_tnt_explosion(jsrv, bsrv, x, y, z, radius);
 }
+
+fn broadcast_explosion_dim(
+    jsrv:   java_proto::Server&,
+    bsrv:   bedrock_proto::Server&,
+    pmgr:   player::Manager&,
+    dim:    i32,
+    x:      f64,
+    y:      f64,
+    z:      f64,
+    radius: f32,
+) {
+    broadcast_tnt_explosion_dim(jsrv, bsrv, pmgr, dim, x, y, z, radius);
+}

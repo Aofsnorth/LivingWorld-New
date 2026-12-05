@@ -23,6 +23,7 @@ import protocol.java.play_actions_container_workstations;
 fn set_barrel_open_state_dim(
     s:    Server&,
     w:    world::World&,
+    pmgr: player::Manager&,
     dim:  i32,
     bx:   i32,
     by:   i32,
@@ -37,31 +38,21 @@ fn set_barrel_open_state_dim(
     let next_sid, changed = redstone::set_prop_str(cur, "open", target_val);
     if !changed { return false; }
     world::set_block_dim(w, dim, bx, by, bz, next_sid);
-    broadcast_block_update(s, bx, by, bz, next_sid);
+    broadcast_block_update_dim(s, pmgr, dim, bx, by, bz, next_sid);
     var snd_pkt: u8[>..] = [];
     let snd_name: const u8[:] = if open { "minecraft:block.barrel.open" } else { "minecraft:block.barrel.close" };
     java_packets::encode_sound(snd_pkt, snd_name, SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, 0.5, 0.95, 0);
-    broadcast_play(s, snd_pkt);
+    broadcast_play_dim(s, pmgr, dim, snd_pkt);
     return true;
-}
-
-fn set_barrel_open_state(
-    s:    Server&,
-    w:    world::World&,
-    bx:   i32,
-    by:   i32,
-    bz:   i32,
-    open: bool,
-) -> bool {
-    return set_barrel_open_state_dim(s, w, world::DIM_OVERWORLD, bx, by, bz, open);
 }
 
 // Close a previously opened minecraft:barrel for `c` (setting open=false) if no other
 // active Java connection currently has that same barrel open.
 fn close_open_barrel_for_conn(
-    s: Server&,
-    c: JavaConn&,
-    w: world::World&,
+    s:    Server&,
+    c:    JavaConn&,
+    w:    world::World&,
+    pmgr: player::Manager&,
 ) {
     if c.open_window_id <= 0 { return; }
     if c.open_window_type != MENU_TYPE_GENERIC_9X3 || c.open_is_ender_chest { return; }
@@ -77,7 +68,7 @@ fn close_open_barrel_for_conn(
             return;
         }
     }
-    let _ = set_barrel_open_state_dim(s, w, bdim, bx, by, bz, false);
+    let _ = set_barrel_open_state_dim(s, w, pmgr, bdim, bx, by, bz, false);
 }
 
 // Deliver crafting container remainders (e.g. empty buckets, glass bottles) to player inventory,

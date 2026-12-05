@@ -98,6 +98,9 @@ fn encode_lwc2(s: Store&, out: u8[>..]&) {
 }
 
 fn decode_lwc(data: const u8[:], s: Store&) -> bool {
+    if data.len >= 4 && data[0..4] == "LWC6" {
+        return decode_lwc6(data, s);
+    }
     if data.len >= 4 && data[0..4] == "LWC5" {
         return decode_lwc5(data, s);
     }
@@ -127,7 +130,7 @@ fn decode_lwc(data: const u8[:], s: Store&) -> bool {
         let z, oz = binary::read_i32le(payload, off + 8);
         if !ox || !oy || !oz { return false; }
         off += 12;
-        var ch = ChestData { x: x, y: y, z: z };
+        var ch = ChestData { x: x, y: y, z: z, dim: 0 };
         for i in CHEST_SLOTS {
             let st, ok = read_stack(payload, off);
             if !ok { return false; }
@@ -196,7 +199,7 @@ fn save_file(dir: const u8[:], s: Store&) -> bool {
     var path: u8[>..] = [];
     format(path, dir, "/containers.lwc1");
     var buf: u8[>..] = [];
-    encode_lwc5(s, buf);
+    encode_lwc6(s, buf);
     let ok = write_file_atomic(path, buf);
     if ok { s.dirty = false; }
     return ok;

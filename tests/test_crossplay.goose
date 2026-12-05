@@ -60,6 +60,7 @@ fn run_all() {
     test_unified_resourcepack_wire_and_quarantine();
     test_xt3_crossplay_inventory_and_ui_wire();
     test_wave89_multidim_relay_and_entity_sync();
+    test_wave90_bedrock_relay_dim();
     print("[PASS] test_crossplay");
 }
 
@@ -3133,6 +3134,126 @@ fn test_wave89_multidim_relay_and_entity_sync() {
     let _ = net::tcp_recv(neth_cli, neth_rx, 2048);
     assert(ow_rx.len > 0);
     assert(neth_rx.len == 0);
+
+    net::close(ow_cli);
+    net::close(ow_srv);
+    net::close(neth_cli);
+    net::close(neth_srv);
+    net::close(lfd);
+}
+
+fn test_wave90_bedrock_relay_dim() {
+    // 1. BedrockBlockRelay.dim defaults to Overworld (0).
+    let def_bb = bedrock_proto::BedrockBlockRelay { x: 1, y: 64, z: 2, state: blocks::STONE };
+    assert(def_bb.dim == world::DIM_OVERWORLD);
+
+    // 2. flush_cross_edition_events_dim routes Bedrock->Java block relays only to same-dim Java clients.
+    var jsrv = java_proto::Server {};
+    var bsrv = bedrock_proto::Server {};
+    var pmgr = player::Manager {};
+
+    let lfd = net::tcp_listen("127.0.0.1", 27820);
+    assert(lfd >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", 27820);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    var tries:  i32 = 0;
+    while ow_srv < 0 && tries < 500 {
+        ow_srv = net::tcp_accept(lfd);
+        if ow_srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(ow_srv >= 0);
+
+    let neth_cli = net::tcp_connect("127.0.0.1", 27820);
+    assert(neth_cli >= 0);
+    var neth_srv: i64 = -1;
+    tries = 0;
+    while neth_srv < 0 && tries < 500 {
+        neth_srv = net::tcp_accept(lfd);
+        if neth_srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(neth_srv >= 0);
+
+    pmgr.players.push(player::Player { dim: world::DIM_OVERWORLD, online: true });
+    pmgr.players.push(player::Player { dim: world::DIM_NETHER, online: true });
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    ow_srv,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            0,
+        compression_threshold: -1,
+    });
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    neth_srv,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            1,
+        compression_threshold: -1,
+    });
+
+    // Nether block relay must reach Nether Java client and NOT leak to Overworld client.
+    bsrv.pending_blocks.push(bedrock_proto::BedrockBlockRelay {
+        x:     12,
+        y:     70,
+        z:     -4,
+        state: blocks::COBBLESTONE,
+        dim:   world::DIM_NETHER,
+    });
+    let r_neth = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+    assert(r_neth == 1 && bsrv.pending_blocks.len == 0);
+
+    var ow_rx:   u8[>..] = [];
+    var neth_rx: u8[>..] = [];
+    tries = 0;
+    while neth_rx.len == 0 && tries < 500 {
+        let g = net::tcp_recv(neth_cli, neth_rx, 2048);
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        if g <= 0 && neth_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    assert(neth_rx.len > 0);
+    assert(ow_rx.len == 0);
+
+    // Overworld block relay must reach Overworld Java client and NOT leak to Nether client.
+    neth_rx.clear();
+    bsrv.pending_blocks.push(bedrock_proto::BedrockBlockRelay {
+        x:     -3,
+        y:     64,
+        z:     9,
+        state: blocks::DIRT,
+        dim:   world::DIM_OVERWORLD,
+    });
+    let r_ow = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+    assert(r_ow == 1 && bsrv.pending_blocks.len == 0);
+
+    tries = 0;
+    while ow_rx.len == 0 && tries < 500 {
+        let g = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(neth_cli, neth_rx, 2048);
+        if g <= 0 && ow_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    let _ = net::tcp_recv(neth_cli, neth_rx, 2048);
+    assert(ow_rx.len > 0);
+    assert(neth_rx.len == 0);
+
+    // End block relay must reach neither Overworld nor Nether Java clients.
+    ow_rx.clear();
+    neth_rx.clear();
+    bsrv.pending_blocks.push(bedrock_proto::BedrockBlockRelay {
+        x:     0,
+        y:     60,
+        z:     0,
+        state: blocks::STONE,
+        dim:   world::DIM_END,
+    });
+    let r_end = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+    assert(r_end == 1 && bsrv.pending_blocks.len == 0);
+    sleep_ms(5);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    let _ = net::tcp_recv(neth_cli, neth_rx, 2048);
+    assert(ow_rx.len == 0 && neth_rx.len == 0);
 
     net::close(ow_cli);
     net::close(ow_srv);

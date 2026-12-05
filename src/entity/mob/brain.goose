@@ -299,7 +299,7 @@ fn tick_single_mob_with_scratch(
                     m.fuse_progress++;
                     if m.fuse_progress >= def.fuse_ticks {
                         if s.pending_explosions.len >= MAX_QUEUE_LEN { s.pending_explosions.clear(); }
-                        s.pending_explosions.push(QueuedExplosion { mob_id: m.entity_id, x: m.x, y: m.y + 1.0, z: m.z, power: def.explosion_power });
+                        s.pending_explosions.push(QueuedExplosion { mob_id: m.entity_id, x: m.x, y: m.y + 1.0, z: m.z, power: def.explosion_power, dim: m.dim });
                         m.alive = false;
                         m.despawn = true;
                         release_mob_path(s, idx);

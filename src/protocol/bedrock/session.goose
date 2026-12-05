@@ -700,7 +700,7 @@ fn emit_block_change(s: Server&, x: i32, y: i32, z: i32, state: u16) {
         broadcast_game_packet(s, g_sess_pkt);
     }
     if s.pending_blocks.len < 32 {
-        s.pending_blocks.push(BedrockBlockRelay { x: x, y: y, z: z, state: state });
+        s.pending_blocks.push(BedrockBlockRelay { x: x, y: y, z: z, state: state, dim: world::DIM_OVERWORLD });
     }
 }
 
@@ -719,7 +719,7 @@ fn trigger_redstone_and_tnt_dim(s: Server&, w: world::World&, pmgr: player::Mana
             sess_batch_push_broadcast(s, g_sess_pkt);
         }
         if s.pending_blocks.len < 32 {
-            s.pending_blocks.push(BedrockBlockRelay { x: ch.x, y: ch.y, z: ch.z, state: ch.state });
+            s.pending_blocks.push(BedrockBlockRelay { x: ch.x, y: ch.y, z: ch.z, state: ch.state, dim: dim });
         }
         if redstone::is_bell(ch.state) && redstone::get_prop_bool(ch.state, "powered") {
             if can_broadcast {
@@ -746,7 +746,7 @@ fn trigger_redstone_and_tnt_dim(s: Server&, w: world::World&, pmgr: player::Mana
             sess_batch_push_broadcast(s, g_sess_pkt);
         }
         if s.pending_blocks.len < 32 {
-            s.pending_blocks.push(BedrockBlockRelay { x: tnt.x, y: tnt.y, z: tnt.z, state: blocks::AIR });
+            s.pending_blocks.push(BedrockBlockRelay { x: tnt.x, y: tnt.y, z: tnt.z, state: blocks::AIR, dim: dim });
         }
     }
     if can_broadcast {

@@ -194,6 +194,7 @@ fn explode_internal_dim(
         z:      cz,
         power:  power,
         radius: radius,
+        dim:    dim,
     };
     if power <= 0.0 { return res; }
 
@@ -482,7 +483,9 @@ fn process_mob_explosions_collect(
     for q in pending {
         let q_dim = queued_explosion_dim(mstore, q.mob_id);
         let _ = explode_detailed_dim(w, q_dim, pmgr, mstore, q.x, q.y, q.z, q.power, break_blocks);
-        out.push(q);
+        var q_out = q;
+        q_out.dim = q_dim;
+        out.push(q_out);
         count++;
     }
     return count;

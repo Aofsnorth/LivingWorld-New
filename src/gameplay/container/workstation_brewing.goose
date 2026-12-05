@@ -291,6 +291,7 @@ struct BrewingStandData {
     fuel:       item::ItemStack = item::ItemStack {},
     fuel_uses:  i32             = 0,
     brew_ticks: i32             = 0,
+    dim:        i32             = 0,
 }
 
 fn brew_potion_slot(slot: PotionSlot, ingredient_id: u16) -> PotionSlot, bool {

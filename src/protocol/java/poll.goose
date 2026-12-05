@@ -73,7 +73,7 @@ fn disconnect_java_conn(
     }
     c.fd = -1;
     c.state = ConnState.Closed;
-    close_open_barrel_for_conn(s, c, w);
+    close_open_barrel_for_conn(s, c, w, pmgr);
     c.open_window_id = 0;
     c.open_window_type = 0;
     c.open_is_ender_chest = false;

@@ -161,6 +161,7 @@ struct ExplosionResult {
     tnt_ignitions: BlockHit[..64]           = [],
     players:       PlayerExplosionHit[..32] = [],
     mobs:          MobExplosionHit[..64]    = [],
+    dim:           i32                      = 0,
 }
 
 struct PrimedTnt {

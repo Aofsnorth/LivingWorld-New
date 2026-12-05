@@ -111,7 +111,7 @@ fn encode_boat_event_to_java(ev: boat::SyncEvent) {
     }
 }
 
-// Dimension-filtered cross-edition event flush (filters boat lifecycle relay for both Java and Bedrock viewers).
+// Dimension-filtered cross-edition event flush (filters boat lifecycle and Bedrock->Java block relays by dim).
 fn flush_cross_edition_events_dim(
     jsrv: java_proto::Server&,
     bsrv: bedrock_proto::Server&,
@@ -138,6 +138,21 @@ fn flush_cross_edition_events_dim(
             }
         }
         boat::g_sync_events.clear();
+    }
+    if bsrv.pending_blocks.len > 0 {
+        if has_active_java(jsrv) {
+            for bb in bsrv.pending_blocks {
+                g_sync_jpkt.clear();
+                java_packets::encode_block_update(g_sync_jpkt, bb.x, bb.y, bb.z, bb.state);
+                if g_sync_jpkt.len > 0 {
+                    java_proto::broadcast_play_dim(jsrv, pmgr, bb.dim, g_sync_jpkt);
+                }
+                relayed++;
+            }
+        } else {
+            relayed += bsrv.pending_blocks.len as i32;
+        }
+        bsrv.pending_blocks.clear();
     }
     return relayed + flush_cross_edition_events(jsrv, bsrv);
 }

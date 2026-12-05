@@ -35,6 +35,7 @@ struct DripleafEvent {
     bedrock_sound: u8[..48] = "",
     volume:        f32      = 1.0,
     pitch:         f32      = 1.0,
+    dim:           i32      = 0,
 }
 
 struct DripleafEntry {
@@ -126,6 +127,7 @@ fn copy_sound_str48(src: const u8[:]) -> u8[..48] {
 
 fn push_dripleaf_event(
     out_events: DripleafEvent[>..]&,
+    dim:        i32,
     x:          i32,
     y:          i32,
     z:          i32,
@@ -144,6 +146,7 @@ fn push_dripleaf_event(
         bedrock_sound: copy_sound_str48(bsnd),
         volume:        1.0,
         pitch:         1.0,
+        dim:           dim,
     });
 }
 
@@ -171,7 +174,7 @@ fn on_dripleaf_redstone_change(
         let next, ok = redstone::set_prop_str(cur, "tilt", "none");
         if ok {
             world::set_block_dim(w, dim, x, y, z, next);
-            push_dripleaf_event(out_events, x, y, z, next, false);
+            push_dripleaf_event(out_events, dim, x, y, z, next, false);
             return true;
         }
     }
@@ -205,7 +208,7 @@ fn step_big_dripleaf_dim(
             let next, ok = redstone::set_prop_str(cur, "tilt", "none");
             if ok {
                 world::set_block_dim(w, dim, x, y, z, next);
-                push_dripleaf_event(out_events, x, y, z, next, false);
+                push_dripleaf_event(out_events, dim, x, y, z, next, false);
                 return true;
             }
         }
@@ -233,7 +236,7 @@ fn step_big_dripleaf_dim(
             } else {
                 g_dripleafs[0] = entry;
             }
-            push_dripleaf_event(out_events, x, y, z, next, true);
+            push_dripleaf_event(out_events, dim, x, y, z, next, true);
             return true;
         }
         if idx >= 0 {
@@ -274,7 +277,7 @@ fn step_big_dripleaf_dim(
         let next, ok = redstone::set_prop_str(cur, "tilt", "none");
         if ok {
             world::set_block_dim(w, dim, x, y, z, next);
-            push_dripleaf_event(out_events, x, y, z, next, false);
+            push_dripleaf_event(out_events, dim, x, y, z, next, false);
             return true;
         }
     }
@@ -313,7 +316,7 @@ fn tick_big_dripleaf(w: world::World&, out_events: DripleafEvent[>..]&) -> i32 {
                 let next, ok = redstone::set_prop_str(cur, "tilt", "none");
                 if ok {
                     world::set_block_dim(w, e.dim, e.x, e.y, e.z, next);
-                    push_dripleaf_event(out_events, e.x, e.y, e.z, next, false);
+                    push_dripleaf_event(out_events, e.dim, e.x, e.y, e.z, next, false);
                     count++;
                 }
             }
@@ -330,7 +333,7 @@ fn tick_big_dripleaf(w: world::World&, out_events: DripleafEvent[>..]&) -> i32 {
                 let next, ok = redstone::set_prop_str(cur, "tilt", "none");
                 if ok {
                     world::set_block_dim(w, e.dim, e.x, e.y, e.z, next);
-                    push_dripleaf_event(out_events, e.x, e.y, e.z, next, false);
+                    push_dripleaf_event(out_events, e.dim, e.x, e.y, e.z, next, false);
                     count++;
                 }
                 remove_dripleaf_entry(i);
@@ -340,7 +343,7 @@ fn tick_big_dripleaf(w: world::World&, out_events: DripleafEvent[>..]&) -> i32 {
                     world::set_block_dim(w, e.dim, e.x, e.y, e.z, next);
                     g_dripleafs[i].stage = DRIPLEAF_PARTIAL;
                     g_dripleafs[i].next_tick = w.age + DRIPLEAF_PARTIAL_TICKS;
-                    push_dripleaf_event(out_events, e.x, e.y, e.z, next, true);
+                    push_dripleaf_event(out_events, e.dim, e.x, e.y, e.z, next, true);
                     count++;
                 } else {
                     remove_dripleaf_entry(i);
@@ -351,7 +354,7 @@ fn tick_big_dripleaf(w: world::World&, out_events: DripleafEvent[>..]&) -> i32 {
                 let next, ok = redstone::set_prop_str(cur, "tilt", "none");
                 if ok {
                     world::set_block_dim(w, e.dim, e.x, e.y, e.z, next);
-                    push_dripleaf_event(out_events, e.x, e.y, e.z, next, false);
+                    push_dripleaf_event(out_events, e.dim, e.x, e.y, e.z, next, false);
                     count++;
                 }
                 remove_dripleaf_entry(i);
@@ -362,7 +365,7 @@ fn tick_big_dripleaf(w: world::World&, out_events: DripleafEvent[>..]&) -> i32 {
                     g_dripleafs[i].stage = DRIPLEAF_FULL;
                     g_dripleafs[i].next_tick = w.age + DRIPLEAF_FULL_TICKS;
                     g_dripleafs[i].occupied = false;
-                    push_dripleaf_event(out_events, e.x, e.y, e.z, next, true);
+                    push_dripleaf_event(out_events, e.dim, e.x, e.y, e.z, next, true);
                     count++;
                 } else {
                     remove_dripleaf_entry(i);
@@ -372,7 +375,7 @@ fn tick_big_dripleaf(w: world::World&, out_events: DripleafEvent[>..]&) -> i32 {
             let next, ok = redstone::set_prop_str(cur, "tilt", "none");
             if ok {
                 world::set_block_dim(w, e.dim, e.x, e.y, e.z, next);
-                push_dripleaf_event(out_events, e.x, e.y, e.z, next, false);
+                push_dripleaf_event(out_events, e.dim, e.x, e.y, e.z, next, false);
                 count++;
             }
             remove_dripleaf_entry(i);

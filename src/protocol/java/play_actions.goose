@@ -56,7 +56,7 @@ fn handle_play_actions(
             broadcast_play_except(s, c.fd, g_pa_pkt);
         }
     } else if pid == java_packets::SB_PLAY_CONTAINER_CLOSE {
-        close_open_barrel_for_conn(s, c, w);
+        close_open_barrel_for_conn(s, c, w, pmgr);
         handle_container_close(c, pmgr, drop_store);
     } else if pid == java_packets::SB_PLAY_CONTAINER_BTN_CLICK {
         handle_container_btn_click(c, payload, w, pmgr);

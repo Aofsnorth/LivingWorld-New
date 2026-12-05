@@ -157,6 +157,7 @@ struct BedrockBlockRelay {
     y:     i32 = 0,
     z:     i32 = 0,
     state: u16 = 0,
+    dim:   i32 = 0,
 }
 
 struct BedrockContainerSlotRelay {

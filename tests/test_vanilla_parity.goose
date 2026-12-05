@@ -60,6 +60,7 @@ fn run_all() {
     test_wave87_parity();
     test_wave88_parity();
     test_wave89_parity();
+    test_wave90_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -1861,4 +1862,154 @@ fn test_wave89_parity() {
     cs.dispensers.push(container::DispenserData { x: 5, y: 64, z: 6, dim: world::DIM_END });
     assert(cs.dispensers.len == 3);
     assert(cs.dispensers[0].dim == 0 && cs.dispensers[1].dim == world::DIM_NETHER && cs.dispensers[2].dim == world::DIM_END);
+}
+
+fn test_wave90_parity() {
+    // 1. LWC6 round-trip preserves .dim for all 5 container types at identical (x, y, z);
+    //    LWC5 backward compatibility defaults chest/hopper/dispenser .dim to 0 while keeping furnace/campfire .dim.
+    var cs = container::Store {};
+    let px: i32 = 22;
+    let py: i32 = 65;
+    let pz: i32 = -17;
+    let sample_item = item::id_by_name("minecraft:beef");
+    assert(sample_item != item::ITEM_AIR);
+
+    let ch_ow = container::ensure_chest_dim(cs, world::DIM_OVERWORLD, px, py, pz);
+    let ch_ne = container::ensure_chest_dim(cs, world::DIM_NETHER, px, py, pz);
+    let ch_en = container::ensure_chest_dim(cs, world::DIM_END, px, py, pz);
+    assert(ch_ow >= 0 && ch_ne >= 0 && ch_en >= 0);
+    assert(ch_ow != ch_ne && ch_ne != ch_en && ch_ow != ch_en);
+    assert(container::chest_insert_stack(cs, ch_ne, item::ItemStack { item_id: sample_item, count: 3 }) == 0);
+
+    let hp_ow = container::ensure_hopper_dim(cs, world::DIM_OVERWORLD, px, py, pz);
+    let hp_ne = container::ensure_hopper_dim(cs, world::DIM_NETHER, px, py, pz);
+    let hp_en = container::ensure_hopper_dim(cs, world::DIM_END, px, py, pz);
+    assert(hp_ow >= 0 && hp_ne >= 0 && hp_en >= 0);
+
+    let dp_ow = container::ensure_dispenser_dim(cs, world::DIM_OVERWORLD, px, py, pz, false);
+    let dp_ne = container::ensure_dispenser_dim(cs, world::DIM_NETHER, px, py, pz, true);
+    let dp_en = container::ensure_dispenser_dim(cs, world::DIM_END, px, py, pz, false);
+    assert(dp_ow >= 0 && dp_ne >= 0 && dp_en >= 0);
+
+    assert(container::ensure_furnace_kind_dim(cs, world::DIM_OVERWORLD, px, py, pz, container::FurnaceKind.Regular) >= 0);
+    assert(container::ensure_furnace_kind_dim(cs, world::DIM_NETHER, px, py, pz, container::FurnaceKind.BlastFurnace) >= 0);
+    assert(container::ensure_furnace_kind_dim(cs, world::DIM_END, px, py, pz, container::FurnaceKind.Smoker) >= 0);
+
+    assert(container::ensure_campfire_dim(cs, world::DIM_OVERWORLD, px, py, pz) >= 0);
+    assert(container::ensure_campfire_dim(cs, world::DIM_NETHER, px, py, pz) >= 0);
+    assert(container::ensure_campfire_dim(cs, world::DIM_END, px, py, pz) >= 0);
+
+    var buf6: u8[>..] = [];
+    container::encode_lwc6(cs, buf6);
+    assert(buf6.len >= 4 && buf6[0..4] == "LWC6");
+    var dec6 = container::Store {};
+    assert(container::decode_lwc(buf6, dec6));
+    assert(dec6.chests.len == 3 && dec6.hoppers.len == 3 && dec6.dispensers.len == 3);
+    assert(dec6.furnaces.len == 3 && dec6.campfires.len == 3);
+
+    let dch_ow = container::find_chest_dim(dec6, world::DIM_OVERWORLD, px, py, pz);
+    let dch_ne = container::find_chest_dim(dec6, world::DIM_NETHER, px, py, pz);
+    let dch_en = container::find_chest_dim(dec6, world::DIM_END, px, py, pz);
+    assert(dch_ow >= 0 && dch_ne >= 0 && dch_en >= 0);
+    assert(dec6.chests[dch_ow].dim == world::DIM_OVERWORLD);
+    assert(dec6.chests[dch_ne].dim == world::DIM_NETHER && dec6.chests[dch_ne].slots[0].count == 3);
+    assert(dec6.chests[dch_en].dim == world::DIM_END);
+
+    let dhp_ow = container::find_hopper_dim(dec6, world::DIM_OVERWORLD, px, py, pz);
+    let dhp_ne = container::find_hopper_dim(dec6, world::DIM_NETHER, px, py, pz);
+    let dhp_en = container::find_hopper_dim(dec6, world::DIM_END, px, py, pz);
+    assert(dhp_ow >= 0 && dhp_ne >= 0 && dhp_en >= 0);
+    assert(dec6.hoppers[dhp_ow].dim == world::DIM_OVERWORLD && dec6.hoppers[dhp_ne].dim == world::DIM_NETHER && dec6.hoppers[dhp_en].dim == world::DIM_END);
+
+    let ddp_ow = container::find_dispenser_dim(dec6, world::DIM_OVERWORLD, px, py, pz);
+    let ddp_ne = container::find_dispenser_dim(dec6, world::DIM_NETHER, px, py, pz);
+    let ddp_en = container::find_dispenser_dim(dec6, world::DIM_END, px, py, pz);
+    assert(ddp_ow >= 0 && ddp_ne >= 0 && ddp_en >= 0);
+    assert(dec6.dispensers[ddp_ow].dim == world::DIM_OVERWORLD && dec6.dispensers[ddp_ne].dim == world::DIM_NETHER && dec6.dispensers[ddp_ne].is_dropper && dec6.dispensers[ddp_en].dim == world::DIM_END);
+
+    assert(container::find_furnace_dim(dec6, world::DIM_OVERWORLD, px, py, pz) >= 0);
+    assert(container::find_furnace_dim(dec6, world::DIM_NETHER, px, py, pz) >= 0);
+    assert(container::find_furnace_dim(dec6, world::DIM_END, px, py, pz) >= 0);
+    assert(container::find_campfire_dim(dec6, world::DIM_OVERWORLD, px, py, pz) >= 0);
+    assert(container::find_campfire_dim(dec6, world::DIM_NETHER, px, py, pz) >= 0);
+    assert(container::find_campfire_dim(dec6, world::DIM_END, px, py, pz) >= 0);
+
+    var buf5: u8[>..] = [];
+    container::encode_lwc5(cs, buf5);
+    assert(buf5.len >= 4 && buf5[0..4] == "LWC5");
+    var dec5 = container::Store {};
+    assert(container::decode_lwc(buf5, dec5));
+    assert(dec5.chests.len == 3 && dec5.hoppers.len == 3 && dec5.dispensers.len == 3);
+    for c in dec5.chests { assert(c.dim == world::DIM_OVERWORLD); }
+    for h in dec5.hoppers { assert(h.dim == world::DIM_OVERWORLD); }
+    for d in dec5.dispensers { assert(d.dim == world::DIM_OVERWORLD); }
+    assert(container::find_furnace_dim(dec5, world::DIM_NETHER, px, py, pz) >= 0);
+    assert(container::find_furnace_dim(dec5, world::DIM_END, px, py, pz) >= 0);
+    assert(container::find_campfire_dim(dec5, world::DIM_NETHER, px, py, pz) >= 0);
+    assert(container::find_campfire_dim(dec5, world::DIM_END, px, py, pz) >= 0);
+
+    // 2. Chest/Hopper/Dispenser _dim isolation & double-chest guard.
+    var iso = container::Store {};
+    let ic_ow = container::ensure_chest_dim(iso, world::DIM_OVERWORLD, 10, 64, 10);
+    let ic_ne = container::ensure_chest_dim(iso, world::DIM_NETHER, 10, 64, 10);
+    let ic_ne2 = container::ensure_chest_dim(iso, world::DIM_NETHER, 11, 64, 10);
+    assert(ic_ow >= 0 && ic_ne >= 0 && ic_ne2 >= 0);
+    assert(container::find_chest_dim(iso, world::DIM_OVERWORLD, 10, 64, 10) == ic_ow);
+    assert(container::find_chest_dim(iso, world::DIM_NETHER, 10, 64, 10) == ic_ne);
+    assert(container::find_chest_dim(iso, world::DIM_END, 10, 64, 10) < 0);
+    assert(!container::is_double_chest_dim(iso, world::DIM_OVERWORLD, 10, 64, 10));
+    assert(container::is_double_chest_dim(iso, world::DIM_NETHER, 10, 64, 10));
+
+    let ih_ow = container::ensure_hopper_dim(iso, world::DIM_OVERWORLD, 10, 63, 10);
+    let ih_ne = container::ensure_hopper_dim(iso, world::DIM_NETHER, 10, 63, 10);
+    assert(ih_ow >= 0 && ih_ne >= 0 && ih_ow != ih_ne);
+    assert(container::find_hopper_dim(iso, world::DIM_OVERWORLD, 10, 63, 10) == ih_ow);
+    assert(container::find_hopper_dim(iso, world::DIM_NETHER, 10, 63, 10) == ih_ne);
+
+    let id_ow = container::ensure_dispenser_dim(iso, world::DIM_OVERWORLD, 12, 64, 10, false);
+    let id_ne = container::ensure_dispenser_dim(iso, world::DIM_NETHER, 12, 64, 10, true);
+    assert(id_ow >= 0 && id_ne >= 0 && id_ow != id_ne);
+    assert(container::remove_dispenser_dim(iso, world::DIM_OVERWORLD, 12, 64, 10));
+    assert(container::find_dispenser_dim(iso, world::DIM_OVERWORLD, 12, 64, 10) < 0);
+    assert(container::find_dispenser_dim(iso, world::DIM_NETHER, 12, 64, 10) == id_ne);
+
+    // 3. Cross-dim hopper transfer rejection (no cross-dim item teleportation).
+    assert(container::chest_insert_stack(iso, ic_ne, item::ItemStack { item_id: sample_item, count: 2 }) == 0);
+    var h_ow = container::HopperData { active: true, dim: world::DIM_OVERWORLD };
+    assert(container::hopper_insert_one_ex(h_ow, sample_item, 0, 0));
+    assert(!container::hopper_push_to_chest(iso, h_ow, ic_ne));
+    assert(!container::hopper_pull_from_chest(iso, h_ow, ic_ne));
+    assert(container::hopper_insert_one_ex(iso.hoppers[ih_ow], sample_item, 0, 0));
+    assert(!container::hopper_push_to_hopper(iso, ih_ow, ih_ne, false));
+    // Same-dim transfer still succeeds.
+    assert(container::hopper_push_to_chest(iso, h_ow, ic_ow));
+    assert(container::hopper_pull_from_chest(iso, h_ow, ic_ow));
+
+    assert(container::remove_chest_dim(iso, world::DIM_NETHER, 11, 64, 10));
+    assert(!container::is_double_chest_dim(iso, world::DIM_NETHER, 10, 64, 10));
+    assert(container::find_chest_dim(iso, world::DIM_OVERWORLD, 10, 64, 10) == ic_ow);
+    assert(container::remove_hopper_dim(iso, world::DIM_OVERWORLD, 10, 63, 10));
+    assert(container::find_hopper_dim(iso, world::DIM_OVERWORLD, 10, 63, 10) < 0);
+    assert(container::find_hopper_dim(iso, world::DIM_NETHER, 10, 63, 10) == ih_ne);
+
+    // 4. BrewingStandData, BeaconData, ExplosionResult, QueuedExplosion, DripleafEvent .dim defaults & explicit values.
+    let bs_def = container::BrewingStandData {};
+    let bs_ne = container::BrewingStandData { x: 1, y: 64, z: 2, dim: world::DIM_NETHER };
+    assert(bs_def.dim == world::DIM_OVERWORLD && bs_ne.dim == world::DIM_NETHER);
+
+    let bc_def = container::BeaconData {};
+    let bc_en = container::BeaconData { x: 3, y: 64, z: 4, dim: world::DIM_END };
+    assert(bc_def.dim == world::DIM_OVERWORLD && bc_en.dim == world::DIM_END);
+
+    let ex_def = combat_sim::ExplosionResult {};
+    let ex_ne = combat_sim::ExplosionResult { x: 1.0, y: 64.0, z: 2.0, power: 4.0, radius: 8.0, dim: world::DIM_NETHER };
+    assert(ex_def.dim == world::DIM_OVERWORLD && ex_ne.dim == world::DIM_NETHER);
+
+    let qe_def = mob::QueuedExplosion { mob_id: 7, x: 1.0, y: 65.0, z: 2.0, power: 3.0 };
+    let qe_en = mob::QueuedExplosion { mob_id: 8, x: 1.0, y: 65.0, z: 2.0, power: 3.0, dim: world::DIM_END };
+    assert(qe_def.dim == world::DIM_OVERWORLD && qe_en.dim == world::DIM_END);
+
+    let dl_def = interact::DripleafEvent {};
+    let dl_ne = interact::DripleafEvent { x: 5, y: 64, z: 6, dim: world::DIM_NETHER };
+    assert(dl_def.dim == world::DIM_OVERWORLD && dl_ne.dim == world::DIM_NETHER);
 }

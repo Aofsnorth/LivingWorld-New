@@ -2,7 +2,7 @@
 // crafter & brewing stand routing + redstone lock).
 //
 // Public invariants:
-// - Hoppers (`5` slots) and dispensers/droppers (`9` slots) are keyed by `(x, y, z)` with inactive-slot reuse and `s.dirty` tracking.
+// - Hoppers (`5` slots) and dispensers/droppers (`9` slots) are keyed by `(dim, x, y, z)` with inactive-slot reuse and `s.dirty` tracking.
 // - Transfer cadence is bounded by `HOPPER_TRANSFER_COOLDOWN = 8` ticks (2.5 items/sec); redstone-locked hoppers perform no transfers.
 // - `hopper_insert_one` / `hopper_insert_one_ex` reject `ITEM_AIR` and merge matching `(item_id, durability, potion_id)` stacks before filling empty slots.
 // - Pushing into an empty hopper propagates vanilla cooldown (`8` if destination has not ticked yet this tick, `7` if it has).
@@ -26,70 +26,94 @@ enum HopperFace {
 
 // HopperData is defined in gameplay.container.types so container::Store owns persistent hoppers.
 
-fn find_hopper(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+fn find_hopper_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> i64 {
     for i in s.hoppers.len {
-        if s.hoppers[i].active && s.hoppers[i].x == x && s.hoppers[i].y == y && s.hoppers[i].z == z {
+        if s.hoppers[i].active && s.hoppers[i].dim == dim && s.hoppers[i].x == x && s.hoppers[i].y == y && s.hoppers[i].z == z {
             return i;
         }
     }
     return -1;
 }
 
-fn ensure_hopper(s: Store&, x: i32, y: i32, z: i32) -> i64 {
-    let idx = find_hopper(s, x, y, z);
+fn find_hopper(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    return find_hopper_dim(s, 0, x, y, z);
+}
+
+fn ensure_hopper_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> i64 {
+    let idx = find_hopper_dim(s, dim, x, y, z);
     if idx >= 0 { return idx; }
     for i in s.hoppers.len {
         if !s.hoppers[i].active {
-            s.hoppers[i] = HopperData { x: x, y: y, z: z };
+            s.hoppers[i] = HopperData { x: x, y: y, z: z, dim: dim };
             s.dirty = true;
             return i;
         }
     }
     let nidx = s.hoppers.len;
-    s.hoppers.push(HopperData { x: x, y: y, z: z });
+    s.hoppers.push(HopperData { x: x, y: y, z: z, dim: dim });
     s.dirty = true;
     return nidx;
 }
 
-fn remove_hopper(s: Store&, x: i32, y: i32, z: i32) -> bool {
-    let idx = find_hopper(s, x, y, z);
+fn ensure_hopper(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    return ensure_hopper_dim(s, 0, x, y, z);
+}
+
+fn remove_hopper_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let idx = find_hopper_dim(s, dim, x, y, z);
     if idx < 0 { return false; }
     s.hoppers[idx].active = false;
     s.dirty = true;
     return true;
 }
 
-fn find_dispenser(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+fn remove_hopper(s: Store&, x: i32, y: i32, z: i32) -> bool {
+    return remove_hopper_dim(s, 0, x, y, z);
+}
+
+fn find_dispenser_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> i64 {
     for i in s.dispensers.len {
-        if s.dispensers[i].active && s.dispensers[i].x == x && s.dispensers[i].y == y && s.dispensers[i].z == z {
+        if s.dispensers[i].active && s.dispensers[i].dim == dim && s.dispensers[i].x == x && s.dispensers[i].y == y && s.dispensers[i].z == z {
             return i;
         }
     }
     return -1;
 }
 
-fn ensure_dispenser(s: Store&, x: i32, y: i32, z: i32, is_dropper: bool) -> i64 {
-    let idx = find_dispenser(s, x, y, z);
+fn find_dispenser(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    return find_dispenser_dim(s, 0, x, y, z);
+}
+
+fn ensure_dispenser_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32, is_dropper: bool) -> i64 {
+    let idx = find_dispenser_dim(s, dim, x, y, z);
     if idx >= 0 { return idx; }
     for i in s.dispensers.len {
         if !s.dispensers[i].active {
-            s.dispensers[i] = DispenserData { x: x, y: y, z: z, is_dropper: is_dropper };
+            s.dispensers[i] = DispenserData { x: x, y: y, z: z, is_dropper: is_dropper, dim: dim };
             s.dirty = true;
             return i;
         }
     }
     let nidx = s.dispensers.len;
-    s.dispensers.push(DispenserData { x: x, y: y, z: z, is_dropper: is_dropper });
+    s.dispensers.push(DispenserData { x: x, y: y, z: z, is_dropper: is_dropper, dim: dim });
     s.dirty = true;
     return nidx;
 }
 
-fn remove_dispenser(s: Store&, x: i32, y: i32, z: i32) -> bool {
-    let idx = find_dispenser(s, x, y, z);
+fn ensure_dispenser(s: Store&, x: i32, y: i32, z: i32, is_dropper: bool) -> i64 {
+    return ensure_dispenser_dim(s, 0, x, y, z, is_dropper);
+}
+
+fn remove_dispenser_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let idx = find_dispenser_dim(s, dim, x, y, z);
     if idx < 0 { return false; }
     s.dispensers[idx].active = false;
     s.dirty = true;
     return true;
+}
+
+fn remove_dispenser(s: Store&, x: i32, y: i32, z: i32) -> bool {
+    return remove_dispenser_dim(s, 0, x, y, z);
 }
 
 // Insert a single item into a hopper preserving `durability` and `potion_id`
@@ -156,7 +180,7 @@ fn hopper_propagate_empty_cooldown(dst: HopperData&, dst_was_empty: bool, dst_al
 fn hopper_push_to_hopper(s: Store&, src_idx: i64, dst_idx: i64, dst_already_ticked: bool) -> bool {
     if src_idx < 0 || src_idx >= s.hoppers.len || !s.hoppers[src_idx].active { return false; }
     if dst_idx < 0 || dst_idx >= s.hoppers.len || !s.hoppers[dst_idx].active { return false; }
-    if src_idx == dst_idx { return false; }
+    if src_idx == dst_idx || s.hoppers[src_idx].dim != s.hoppers[dst_idx].dim { return false; }
 
     let dst_was_empty = hopper_is_empty(s.hoppers[dst_idx]);
     for i in HOPPER_SLOTS {
@@ -179,6 +203,7 @@ fn hopper_push_to_hopper(s: Store&, src_idx: i64, dst_idx: i64, dst_already_tick
 // Push 1 item from a hopper reference into destination hopper (`dst_idx`) in `Store`.
 fn hopper_push_to_hopper_ref(s: Store&, h: HopperData&, dst_idx: i64, dst_already_ticked: bool) -> bool {
     if dst_idx < 0 || dst_idx >= s.hoppers.len || !s.hoppers[dst_idx].active { return false; }
+    if h.dim != s.hoppers[dst_idx].dim { return false; }
     if h.x == s.hoppers[dst_idx].x && h.y == s.hoppers[dst_idx].y && h.z == s.hoppers[dst_idx].z {
         return false;
     }
@@ -205,7 +230,7 @@ fn hopper_push_to_hopper_ref(s: Store&, h: HopperData&, dst_idx: i64, dst_alread
 fn hopper_pull_from_hopper(s: Store&, dst_idx: i64, src_idx: i64) -> bool {
     if dst_idx < 0 || dst_idx >= s.hoppers.len || !s.hoppers[dst_idx].active { return false; }
     if src_idx < 0 || src_idx >= s.hoppers.len || !s.hoppers[src_idx].active { return false; }
-    if src_idx == dst_idx { return false; }
+    if src_idx == dst_idx || s.hoppers[dst_idx].dim != s.hoppers[src_idx].dim { return false; }
 
     for i in HOPPER_SLOTS {
         let st = s.hoppers[src_idx].slots[i];
@@ -226,6 +251,7 @@ fn hopper_pull_from_hopper(s: Store&, dst_idx: i64, src_idx: i64) -> bool {
 // Pull 1 item from source hopper (`src_idx`) into a hopper reference.
 fn hopper_pull_from_hopper_ref(s: Store&, h: HopperData&, src_idx: i64) -> bool {
     if src_idx < 0 || src_idx >= s.hoppers.len || !s.hoppers[src_idx].active { return false; }
+    if h.dim != s.hoppers[src_idx].dim { return false; }
     if h.x == s.hoppers[src_idx].x && h.y == s.hoppers[src_idx].y && h.z == s.hoppers[src_idx].z {
         return false;
     }
@@ -249,6 +275,7 @@ fn hopper_pull_from_hopper_ref(s: Store&, h: HopperData&, src_idx: i64) -> bool 
 // Pull 1 item from a chest into this hopper (ignores cooldown; caller enforces cooldown).
 fn hopper_pull_from_chest(s: Store&, h: HopperData&, chest_idx: i64) -> bool {
     if chest_idx < 0 || chest_idx >= s.chests.len || !s.chests[chest_idx].active { return false; }
+    if s.chests[chest_idx].dim != h.dim { return false; }
     for i in 27 {
         let st = s.chests[chest_idx].slots[i];
         if item::is_empty(st) { continue; }
@@ -268,6 +295,7 @@ fn hopper_pull_from_chest(s: Store&, h: HopperData&, chest_idx: i64) -> bool {
 // Push 1 item from this hopper into a chest.
 fn hopper_push_to_chest(s: Store&, h: HopperData&, chest_idx: i64) -> bool {
     if chest_idx < 0 || chest_idx >= s.chests.len || !s.chests[chest_idx].active { return false; }
+    if s.chests[chest_idx].dim != h.dim { return false; }
     for i in 5 {
         let st = h.slots[i];
         if item::is_empty(st) { continue; }
@@ -302,6 +330,7 @@ fn hopper_push_to_barrel(s: Store&, h: HopperData&, barrel_idx: i64) -> bool {
 // Pull 1 item from a persistent dispenser/dropper into this hopper.
 fn hopper_pull_from_dispenser(s: Store&, h: HopperData&, disp_idx: i64) -> bool {
     if disp_idx < 0 || disp_idx >= s.dispensers.len || !s.dispensers[disp_idx].active { return false; }
+    if s.dispensers[disp_idx].dim != h.dim { return false; }
     for i in DISPENSER_SLOTS {
         let st = s.dispensers[disp_idx].slots[i];
         if item::is_empty(st) { continue; }
@@ -321,6 +350,7 @@ fn hopper_pull_from_dispenser(s: Store&, h: HopperData&, disp_idx: i64) -> bool 
 // Push 1 item from this hopper into a persistent dispenser/dropper.
 fn hopper_push_to_dispenser(s: Store&, h: HopperData&, disp_idx: i64) -> bool {
     if disp_idx < 0 || disp_idx >= s.dispensers.len || !s.dispensers[disp_idx].active { return false; }
+    if s.dispensers[disp_idx].dim != h.dim { return false; }
     for i in HOPPER_SLOTS {
         let st = h.slots[i];
         if item::is_empty(st) { continue; }
@@ -345,6 +375,7 @@ fn hopper_push_to_dispenser(s: Store&, h: HopperData&, disp_idx: i64) -> bool {
 // Push 1 item from hopper into a furnace (top -> input slot; side -> fuel slot).
 fn hopper_push_to_furnace(s: Store&, h: HopperData&, furnace_idx: i64, from_side: bool) -> bool {
     if furnace_idx < 0 || furnace_idx >= s.furnaces.len || !s.furnaces[furnace_idx].active { return false; }
+    if s.furnaces[furnace_idx].dim != h.dim { return false; }
     for i in 5 {
         let st = h.slots[i];
         if item::is_empty(st) { continue; }
@@ -398,6 +429,7 @@ fn hopper_push_to_furnace(s: Store&, h: HopperData&, furnace_idx: i64, from_side
 // Pull 1 item from a furnace output slot (or an empty bucket left in the fuel slot) into this hopper.
 fn hopper_pull_from_furnace(s: Store&, h: HopperData&, furnace_idx: i64) -> bool {
     if furnace_idx < 0 || furnace_idx >= s.furnaces.len || !s.furnaces[furnace_idx].active { return false; }
+    if s.furnaces[furnace_idx].dim != h.dim { return false; }
     let out = s.furnaces[furnace_idx].output;
     if !item::is_empty(out) && hopper_insert_one_ex(h, out.item_id, out.durability, out.potion_id) {
         if out.count <= 1 {
@@ -554,7 +586,7 @@ fn hopper_potion_slot_to_item(ps: PotionSlot) -> u16, i16 {
 // - `HopperFace.Side`: inserts `minecraft:blaze_powder` into slot 4 (`b.fuel`) or potion bottles into empty slots 0..2 (`b.bottles`).
 // - `HopperFace.Bottom`: no insertion (hoppers cannot push upward into brewing stands).
 fn hopper_push_to_brewing_stand(h: HopperData&, b: BrewingStandData&, face: HopperFace) -> bool {
-    if !b.active { return false; }
+    if !b.active || b.dim != h.dim { return false; }
     if face == HopperFace.Bottom { return false; }
 
     for hi in HOPPER_SLOTS {
@@ -637,7 +669,7 @@ fn hopper_push_to_brewing_stand(h: HopperData&, b: BrewingStandData&, face: Hopp
 // Vanilla Java 26.3 Brewing Stand bottom pull: extracts bottles from slots 0..2 in order
 // (and any empty `minecraft:glass_bottle` remainder left in ingredient slot 3).
 fn hopper_pull_from_brewing_stand(h: HopperData&, b: BrewingStandData&) -> bool {
-    if !b.active { return false; }
+    if !b.active || b.dim != h.dim { return false; }
 
     for bi in 3 {
         if b.bottles[bi].kind == PotionKind.Empty { continue; }

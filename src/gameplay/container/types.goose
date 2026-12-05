@@ -182,52 +182,72 @@ fn named_or(name: const u8[:], fallback: u16) -> u16 {
 
 // --- Chest & double-chest helpers --------------------------------------------------
 
-fn find_chest(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+fn find_chest_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> i64 {
     for i in s.chests.len {
-        if s.chests[i].active && s.chests[i].x == x && s.chests[i].y == y && s.chests[i].z == z {
+        if s.chests[i].active && s.chests[i].dim == dim && s.chests[i].x == x && s.chests[i].y == y && s.chests[i].z == z {
             return i;
         }
     }
     return -1;
 }
 
-fn ensure_chest(s: Store&, x: i32, y: i32, z: i32) -> i64 {
-    let idx = find_chest(s, x, y, z);
+fn find_chest(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    return find_chest_dim(s, 0, x, y, z);
+}
+
+fn ensure_chest_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> i64 {
+    let idx = find_chest_dim(s, dim, x, y, z);
     if idx >= 0 { return idx; }
     for i in s.chests.len {
         if !s.chests[i].active {
-            s.chests[i] = ChestData { x: x, y: y, z: z };
+            s.chests[i] = ChestData { x: x, y: y, z: z, dim: dim };
             s.dirty = true;
             return i;
         }
     }
     let nidx = s.chests.len;
-    s.chests.push(ChestData { x: x, y: y, z: z });
+    s.chests.push(ChestData { x: x, y: y, z: z, dim: dim });
     s.dirty = true;
     return nidx;
 }
 
-fn remove_chest(s: Store&, x: i32, y: i32, z: i32) -> bool {
-    let idx = find_chest(s, x, y, z);
+fn ensure_chest(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    return ensure_chest_dim(s, 0, x, y, z);
+}
+
+fn remove_chest_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let idx = find_chest_dim(s, dim, x, y, z);
     if idx < 0 { return false; }
     s.chests[idx].active = false;
     s.dirty = true;
     return true;
 }
 
-// Find horizontally adjacent chest for double-chest pairing, or -1 if single chest.
-fn find_adjacent_chest(s: Store&, x: i32, y: i32, z: i32) -> i64 {
-    let e = find_chest(s, x + 1, y, z);
+fn remove_chest(s: Store&, x: i32, y: i32, z: i32) -> bool {
+    return remove_chest_dim(s, 0, x, y, z);
+}
+
+// Find horizontally adjacent chest in the same dimension for double-chest pairing, or -1 if single chest.
+fn find_adjacent_chest_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> i64 {
+    let e = find_chest_dim(s, dim, x + 1, y, z);
     if e >= 0 { return e; }
-    let w = find_chest(s, x - 1, y, z);
+    let w = find_chest_dim(s, dim, x - 1, y, z);
     if w >= 0 { return w; }
-    let so = find_chest(s, x, y, z + 1);
+    let so = find_chest_dim(s, dim, x, y, z + 1);
     if so >= 0 { return so; }
-    return find_chest(s, x, y, z - 1);
+    return find_chest_dim(s, dim, x, y, z - 1);
+}
+
+fn find_adjacent_chest(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    return find_adjacent_chest_dim(s, 0, x, y, z);
+}
+
+fn is_double_chest_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    return find_chest_dim(s, dim, x, y, z) >= 0 && find_adjacent_chest_dim(s, dim, x, y, z) >= 0;
 }
 
 fn is_double_chest(s: Store&, x: i32, y: i32, z: i32) -> bool {
-    return find_chest(s, x, y, z) >= 0 && find_adjacent_chest(s, x, y, z) >= 0;
+    return is_double_chest_dim(s, 0, x, y, z);
 }
 
 // Read slot 0..53 across a paired double chest (0..26 primary, 27..53 partner).

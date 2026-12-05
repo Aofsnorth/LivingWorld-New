@@ -298,6 +298,7 @@ struct QueuedExplosion {
     y:      f64,
     z:      f64,
     power:  f32,
+    dim:    i32 = 0,
 }
 
 struct QueuedHitEffect {
