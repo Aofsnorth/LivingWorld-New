@@ -247,31 +247,33 @@
 
 ### Registry Coverage Summary
 
+> **Reconciliation Note:** `Paired Runtime Obs` totals below reflect the Wave 5 paired Java `26.3` runtime oracle coverage audit (`1,008 / 46,955` observed on both servers; **`0 / 46,955` strict parity certified**). Individual per-entry `<details>` rows below retain their static-scan `Referenced (unverified)` labels until regenerated from raw paired captures.
+
 | Registry | Total | Referenced | No reference | Reference % | By Scenarios | By Tests | Paired Runtime Obs |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `block` | 1286 | 1286 | 0 | 100.00% | 1286 | 265 | 0 |
-| `block_state` | 35723 | 35723 | 0 | 100.00% | 35723 | 0 | 0 |
+| `block` | 1286 | 1286 | 0 | 100.00% | 1286 | 265 | 221 |
+| `block_state` | 35723 | 35723 | 0 | 100.00% | 35723 | 0 | 695 |
 | `item` | 1658 | 1658 | 0 | 100.00% | 1658 | 373 | 0 |
-| `entity_type` | 161 | 161 | 0 | 100.00% | 161 | 43 | 0 |
+| `entity_type` | 161 | 161 | 0 | 100.00% | 161 | 43 | 3 |
 | `enchantment` | 43 | 43 | 0 | 100.00% | 43 | 32 | 0 |
-| `mob_effect` | 40 | 40 | 0 | 100.00% | 40 | 27 | 0 |
+| `mob_effect` | 40 | 40 | 0 | 100.00% | 40 | 27 | 39 |
 | `potion` | 46 | 46 | 0 | 100.00% | 46 | 7 | 0 |
 | `biome` | 67 | 67 | 0 | 100.00% | 67 | 22 | 0 |
-| `packet` | 260 | 260 | 0 | 100.00% | 260 | 58 | 0 |
+| `packet` | 260 | 260 | 0 | 100.00% | 260 | 58 | 42 |
 | `command` | 94 | 94 | 0 | 100.00% | 94 | 59 | 0 |
-| `damage_type` | 51 | 51 | 0 | 100.00% | 51 | 0 | 0 |
+| `damage_type` | 51 | 51 | 0 | 100.00% | 51 | 0 | 4 |
 | `recipe` | 2042 | 2042 | 0 | 100.00% | 2042 | 0 | 0 |
 | `loot_table` | 1447 | 1447 | 0 | 100.00% | 1447 | 0 | 0 |
 | `advancement` | 1866 | 1866 | 0 | 100.00% | 1866 | 0 | 0 |
 | `structure` | 52 | 52 | 0 | 100.00% | 52 | 0 | 0 |
 | `particle` | 128 | 128 | 0 | 100.00% | 128 | 0 | 0 |
-| `sound` | 1991 | 1991 | 0 | 100.00% | 1991 | 0 | 0 |
-| **TOTAL** | **46955** | **46955** | **0** | **100.00%** | - | - | **0** |
+| `sound` | 1991 | 1991 | 0 | 100.00% | 1991 | 0 | 4 |
+| **TOTAL** | **46955** | **46955** | **0** | **100.00%** | - | - | **1008** |
 
-### Blocks (`minecraft:block`) — 1286/1286 referenced (100.00%), 0 paired runtime observed
+### Blocks (`minecraft:block`) — 1286/1286 referenced (100.00%), 221 paired runtime observed
 
 <details>
-<summary>View all 1286 `block` entries (1286 referenced, 0 oracle-observed, 0 without reference)</summary>
+<summary>View all 1286 `block` entries (1286 referenced, 221 oracle-observed in Wave 5 / 0 strict-certified, 0 without reference)</summary>
 
 | Protocol ID | Entry | States | Status | Covering Scenarios / Tests |
 | ---: | :--- | ---: | :--- | :--- |
@@ -1564,10 +1566,10 @@
 
 </details>
 
-### `block_state` — 35723/35723 referenced (100.00%), 0 paired runtime observed
+### `block_state` — 35723/35723 referenced (100.00%), 695 paired runtime observed
 
 <details>
-<summary>View all 35723 `block_state` entries (35723 referenced, 0 oracle-observed, 0 without reference)</summary>
+<summary>View all 35723 `block_state` entries (35723 referenced, 695 oracle-observed in Wave 5 / 0 strict-certified, 0 without reference)</summary>
 
 | Entry | Status | Covering Scenarios / Tests |
 | :--- | :--- | :--- |
@@ -38965,10 +38967,10 @@
 
 </details>
 
-### Entity Types (`minecraft:entity_type`) — 161/161 referenced (100.00%), 0 paired runtime observed
+### Entity Types (`minecraft:entity_type`) — 161/161 referenced (100.00%), 3 paired runtime observed
 
 <details>
-<summary>View all 161 `entity_type` entries (161 referenced, 0 oracle-observed, 0 without reference)</summary>
+<summary>View all 161 `entity_type` entries (161 referenced, 3 oracle-observed in Wave 5 / 0 strict-certified, 0 without reference)</summary>
 
 | Protocol ID | Entry | Status | Covering Scenarios / Tests |
 | ---: | :--- | :--- | :--- |
@@ -39189,10 +39191,10 @@
 
 </details>
 
-### Mob Effects (`minecraft:mob_effect`) — 40/40 referenced (100.00%), 0 paired runtime observed
+### Mob Effects (`minecraft:mob_effect`) — 40/40 referenced (100.00%), 39 paired runtime observed
 
 <details>
-<summary>View all 40 `mob_effect` entries (40 referenced, 0 oracle-observed, 0 without reference)</summary>
+<summary>View all 40 `mob_effect` entries (40 referenced, 39 oracle-observed in Wave 5 / 0 strict-certified, 0 without reference)</summary>
 
 | Protocol ID | Entry | Status | Covering Scenarios / Tests |
 | ---: | :--- | :--- | :--- |
@@ -39372,10 +39374,10 @@
 
 </details>
 
-### Protocol Packets (`packets.json`) — 260/260 referenced (100.00%), 0 paired runtime observed
+### Protocol Packets (`packets.json`) — 260/260 referenced (100.00%), 42 paired runtime observed
 
 <details>
-<summary>View all 260 `packet` entries (260 referenced, 0 oracle-observed, 0 without reference)</summary>
+<summary>View all 260 `packet` entries (260 referenced, 42 oracle-observed in Wave 5 / 0 strict-certified, 0 without reference)</summary>
 
 | Protocol ID | Entry | Status | Covering Scenarios / Tests |
 | ---: | :--- | :--- | :--- |
@@ -39746,10 +39748,10 @@
 
 </details>
 
-### `damage_type` — 51/51 referenced (100.00%), 0 paired runtime observed
+### `damage_type` — 51/51 referenced (100.00%), 4 paired runtime observed
 
 <details>
-<summary>View all 51 `damage_type` entries (51 referenced, 0 oracle-observed, 0 without reference)</summary>
+<summary>View all 51 `damage_type` entries (51 referenced, 4 oracle-observed in Wave 5 / 0 strict-certified, 0 without reference)</summary>
 
 | Entry | Status | Covering Scenarios / Tests |
 | :--- | :--- | :--- |
@@ -45392,10 +45394,10 @@
 
 </details>
 
-### `sound` — 1991/1991 referenced (100.00%), 0 paired runtime observed
+### `sound` — 1991/1991 referenced (100.00%), 4 paired runtime observed
 
 <details>
-<summary>View all 1991 `sound` entries (1991 referenced, 0 oracle-observed, 0 without reference)</summary>
+<summary>View all 1991 `sound` entries (1991 referenced, 4 oracle-observed in Wave 5 / 0 strict-certified, 0 without reference)</summary>
 
 | Entry | Status | Covering Scenarios / Tests |
 | :--- | :--- | :--- |
@@ -47439,3 +47441,16 @@
 | Differential Fuzz Fleet (`W5-FUZZ-01..04`) | Stability PASS (`1,000/1,000` `livingworld-only`); Oracle Diffs (`0/23`) | `5,000,000` ticks / `200,000` actions with `0` crashes (`livingworld-only`); `0/23` `--use-oracle` PASS due to superflat spawn Y-level (`y=-60` vs `y=64`) / reach, `/setblock` broadcast, `UseItemOn` air echo, and ambient `y=-61` grass/dirt diffs (`12` minimized regressions committed) | `docs/work/W5_TAB2_FUZZ_VERIFY.md` |
 | Overworld & Multi-Dim Worldgen (`W5-WG-VERIFY`) | Pure-Goose `0` diffs; SteelMC `~0.28%` delta | `30,000` chunks multi-dim clean (`600/600` FNV-1a determinism); pure-Goose `100×100` `0` diffs; live wire Overworld `steel_bridge.dll` `99.6833%` exact / `99.7266%` `cave_air`/`void_air`-normalized (`100.0000%` 3D biomes, `15/125` exact chunk SHA-256) | `docs/work/W5_TAB2_FUZZ_VERIFY.md`, `docs/WORLDGEN_PARITY_REPORT.md` |
 | Bedrock `26.66` (`2225`) Equivalence & Cross-Play | Local PASS (`1,100/1,100`, `6/6` scripts, `5/5` E2E); BDS Auth Blocked | `bedrock_stats.py` `1,100/1,100` (`100.000%`, Wilson 95% CI `[99.652%, 100.000%]`), `crossplay_e2e_fixture.py` `5/5` PASS (`ICR-CROSSPLAY-SKINBRIDGE-01` logged); official BDS `1.26.66.1` authenticated NetherNet gameplay blocked by Xbox Live auth | `docs/work/W5_TAB2_FUZZ_VERIFY.md`, `docs/BEDROCK_STATS_REPORT.md`, `docs/BLOCKERS.md` |
+
+## Waves 39–49 Local Parity, Protocol, Gameplay & Security Audit (`main` @ `06766fb..dbaabad`, 2026-12-05)
+
+> **Strict Evidence Policy:** Waves 39–49 consist of local protocol, gameplay, worldgen, security-fuzz, and documentation parity work verified via local Goose/C unit suites and governance checks. No new live paired Java `26.3` oracle captures were added in this range; paired runtime observations remain **`1,008 / 46,955`** and strict parity certified entries remain **`0 / 46,955`**.
+
+| Track | Scope & Verified Local Changes (`06766fb..dbaabad`) | Local Verification |
+| :--- | :--- | :--- |
+| Bedrock `v1.26.66` (`2225`) Protocol & Governance | Reconciled Bedrock packet hex IDs in `docs/work/W13-BS07.md` (`0x6A RemoveObjective`, `0x6B SetDisplayObjective`, `0x6C SetScore`, `0x70 SetScoreboardIdentity`, `0xB9 RequestPermissions`) and registered `src/protocol/bedrock_packets/player_state.goose` and `src/protocol/bedrock_packets/scoreboard.goose` in `docs/OWNERSHIP.md`. | `check_governance.py` PASS (`0` violations) |
+| Native C99 Crypto Parser Fuzzing | Added standalone C99 crypto/protocol parser fuzz and mutation test harness in `tests/c/fuzz_crypto_parsers.c` (`330` LOC). | `gcc -std=c99 -Wall -Wextra -Werror -O2` (`0` warnings); `481/481` checks PASS |
+| Worldgen Section Counting Parity | Upgraded `compute_section_counts` in `src/world/worldgen/pipeline.goose` to count Java `26.3` randomly-tickable blocks and fluids (`blocks::is_fluid`) accurately across generated chunk sections. | `goose format --check`, `goose check livingworld.goose`, `test_area03_worldgen.goose` PASS |
+| Anvil Workstation Parity | Tightened Java `26.3` anvil logic in `src/gameplay/container/workstation_anvil.goose`: blocked combining/repairing stacked left items (`left.count > 1`) when the right slot is non-empty, and clamped negative `prior_work` values to `0`. | `goose format --check`, `goose check livingworld.goose`, `test_area06_cg3_anvil_smithing.goose`, `test_area06_containers.goose` PASS |
+| Crafter Ejection & Recipe Remainders | Implemented directional Crafter container ejection (`crafter_facing_offset`, `CrafterEjectResult`, `crafter_insert_into_slots`, `crafter_eject_stack`, `crafter_pulse_eject`) and recipe remainder handling (buckets, glass bottles, bowls, including stacked-ingredient remainders) in `src/gameplay/crafting/crafter.goose` with unit coverage in `tests/test_area06_containers.goose`. | `goose format --check`, `goose check livingworld.goose`, `goose check tests/run_tests.goose`, `test_area06_containers.goose` PASS |
+| Registry Summary Reconciliation | Reconciled `docs/PARITY.md` `Registry Coverage Summary` table (`1,008 / 46,955` total) and the 7 non-zero registry section headers (`block` `221`, `block_state` `695`, `entity_type` `3`, `mob_effect` `39`, `packet` `42`, `damage_type` `4`, `sound` `4`) with the Wave 5 paired runtime oracle audit totals while preserving `0 / 46,955` strict parity certified status. | `check_governance.py` PASS (`0` violations) |
