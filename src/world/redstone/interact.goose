@@ -46,7 +46,7 @@ fn update_comparator_with_containers_dim(
             let bsig2 = copper_bulb_comparator_signal(world::get_block_dim(w, dim, bx2, y, bz2));
             if bsig2 > sig { sig = bsig2; }
         }
-        csig = sig as i32;
+        csig = sig;
     }
     let out_p = compute_comparator_output_dim(w, dim, x, y, z, cur, csig);
     set_comparator_output(dim, x, y, z, out_p);

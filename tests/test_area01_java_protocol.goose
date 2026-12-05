@@ -291,7 +291,7 @@ fn test_config_known_packs_handshake_and_keep_alive() {
     cfg.world.world_type = "superflat";
     cfg.world.persistence = false;
     cfg.java.bind = "127.0.0.1";
-    cfg.java.port = 39255;
+    cfg.java.port = 39257;
 
     var w = world::World {};
     world::init(w, cfg.world, 42);
@@ -304,14 +304,14 @@ fn test_config_known_packs_handshake_and_keep_alive() {
     assert(java_proto::start(jsrv, cfg));
     jsrv.enable_compression = false;
 
-    let cli = net::tcp_connect("127.0.0.1", 39255);
+    let cli = net::tcp_connect("127.0.0.1", 39257);
     assert(cli >= 0);
 
     // Handshake (proto 777, next_state = 2 Login) + Login Start ("Aofsnorth")
     var hs: u8[>..] = [];
     codec::write_i32(hs, 777);
     codec::write_string(hs, "127.0.0.1");
-    binary::write_u16be(hs, 39255);
+    binary::write_u16be(hs, 39257);
     codec::write_i32(hs, 2);
     var ls: u8[>..] = [];
     codec::write_string(ls, "Aofsnorth");
@@ -324,7 +324,8 @@ fn test_config_known_packs_handshake_and_keep_alive() {
     var tries = 0;
     while lresp.len <= 16 && tries < 500 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
-        let _ = net::tcp_recv(cli, lresp, 1024);
+        let got = net::tcp_recv(cli, lresp, 1024);
+        if got <= 0 && lresp.len <= 16 { sleep_ms(1); }
         tries++;
     }
     assert(lresp.len > 16 && jsrv.conns.len == 1);
@@ -338,12 +339,26 @@ fn test_config_known_packs_handshake_and_keep_alive() {
 
     var kp_resp: u8[>..] = [];
     var kp_tries = 0;
-    while kp_resp.len == 0 && kp_tries < 500 {
+    var kp_complete = false;
+    while !kp_complete && kp_tries < 500 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
-        let _ = net::tcp_recv(cli, kp_resp, 4096);
+        let got = net::tcp_recv(cli, kp_resp, 4096);
+        var kchk: i64 = 0;
+        var kcnt: i32 = 0;
+        while kcnt < 3 && kchk < kp_resp.len {
+            let flen_k, fn0_k, fok_k = codec::read_i32(kp_resp, kchk);
+            if !fok_k || flen_k <= 0 || kchk + fn0_k + flen_k > kp_resp.len { break; }
+            kchk += fn0_k + flen_k;
+            kcnt++;
+        }
+        if kcnt >= 3 {
+            kp_complete = true;
+        } else if got <= 0 {
+            sleep_ms(1);
+        }
         kp_tries++;
     }
-    assert(kp_resp.len > 0);
+    assert(kp_complete);
     assert(!jsrv.conns[0].cfg_known_packs_ack);
     assert(!jsrv.conns[0].cfg_registries_sent);
 
@@ -390,12 +405,25 @@ fn test_config_known_packs_handshake_and_keep_alive() {
 
     var ka_resp: u8[>..] = [];
     var ka_tries = 0;
-    while ka_resp.len == 0 && ka_tries < 500 {
-        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
-        let _ = net::tcp_recv(cli, ka_resp, 1024);
+    var ka_complete = false;
+    while !ka_complete && ka_tries < 500 {
+        if jsrv.conns[0].last_keep_alive_id != 72623859790382856
+            || jsrv.conns[0].tx_buf.len > jsrv.conns[0].tx_head {
+            java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        }
+        let got = net::tcp_recv(cli, ka_resp, 1024);
+        if ka_resp.len > 0 {
+            let flen_ka, fn0_ka, fok_ka = codec::read_i32(ka_resp, 0);
+            if fok_ka && flen_ka > 0 && fn0_ka + flen_ka <= ka_resp.len {
+                ka_complete = true;
+            }
+        }
+        if !ka_complete && got <= 0 {
+            sleep_ms(1);
+        }
         ka_tries++;
     }
-    assert(ka_resp.len > 0);
+    assert(ka_complete);
     let rlen, rn0, rok0 = codec::read_i32(ka_resp, 0);
     assert(rok0 && rn0 + rlen == ka_resp.len);
     let rbody = ka_resp[rn0..(rn0 + rlen)];
