@@ -34,7 +34,7 @@ fn ensure_java_brewing_stand_dim(dim: i32, x: i32, y: i32, z: i32) -> i64 {
     let idx = g_java_brewing_stands.len;
     g_java_brewing_stands.push(JavaBrewingStandState {
         dim:  dim,
-        data: container::BrewingStandData { x: x, y: y, z: z, active: true },
+        data: container::BrewingStandData { x: x, y: y, z: z, active: true, dim: dim },
     });
     return idx;
 }

@@ -150,7 +150,7 @@ fn handle_chest_container_click(
             return;
         }
     }
-    let cidx: i64 = if c.open_is_ender_chest { -1 } else { container::ensure_chest(containers, c.open_bx, c.open_by, c.open_bz) };
+    let cidx: i64 = if c.open_is_ender_chest { -1 } else { container::ensure_chest_dim(containers, c.open_dim, c.open_bx, c.open_by, c.open_bz) };
     if mode == CLICK_MODE_PICKUP_ALL {
         // Double-click PICKUP_ALL: gather from chest slots then player inventory
         if !item::is_empty(c.cursor) {

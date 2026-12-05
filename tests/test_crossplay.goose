@@ -61,6 +61,7 @@ fn run_all() {
     test_xt3_crossplay_inventory_and_ui_wire();
     test_wave89_multidim_relay_and_entity_sync();
     test_wave90_bedrock_relay_dim();
+    test_wave91_emit_block_change_dim();
     print("[PASS] test_crossplay");
 }
 
@@ -3260,4 +3261,15 @@ fn test_wave90_bedrock_relay_dim() {
     net::close(neth_cli);
     net::close(neth_srv);
     net::close(lfd);
+}
+
+fn test_wave91_emit_block_change_dim() {
+    var bsrv = bedrock_proto::Server {};
+    bedrock_proto::emit_block_change_dim(bsrv, world::DIM_NETHER, 5, 70, 6, 1);
+    bedrock_proto::emit_block_change_dim(bsrv, world::DIM_END, 7, 71, 8, 2);
+    bedrock_proto::emit_block_change(bsrv, 9, 72, 10, 3);
+    assert(bsrv.pending_blocks.len == 3);
+    assert(bsrv.pending_blocks[0].dim == world::DIM_NETHER && bsrv.pending_blocks[0].x == 5 && bsrv.pending_blocks[0].y == 70 && bsrv.pending_blocks[0].z == 6 && bsrv.pending_blocks[0].state == 1);
+    assert(bsrv.pending_blocks[1].dim == world::DIM_END && bsrv.pending_blocks[1].x == 7 && bsrv.pending_blocks[1].y == 71 && bsrv.pending_blocks[1].z == 8 && bsrv.pending_blocks[1].state == 2);
+    assert(bsrv.pending_blocks[2].dim == world::DIM_OVERWORLD && bsrv.pending_blocks[2].x == 9 && bsrv.pending_blocks[2].y == 72 && bsrv.pending_blocks[2].z == 10 && bsrv.pending_blocks[2].state == 3);
 }

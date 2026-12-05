@@ -75,9 +75,9 @@ fn comparator_fullness_signal(fill_sum: f64, total_slots: i32, has_any: bool) ->
 // Vanilla Java 26.3 container fullness formula:
 //   empty -> 0; otherwise floor((sum(count / max_stack) / total_slots) * 14) + 1  (1..15).
 fn comparator_container_signal_dim(cstore: container::Store&, w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
-    let cid = container::find_chest(cstore, x, y, z);
+    let cid = container::find_chest_dim(cstore, dim, x, y, z);
     if cid >= 0 {
-        let partner = container::find_adjacent_chest(cstore, x, y, z);
+        let partner = container::find_adjacent_chest_dim(cstore, dim, x, y, z);
         var sum: f64 = 0.0;
         var has_any = false;
         let total_slots: i32 = if partner >= 0 { 54 } else { 27 };
@@ -124,13 +124,13 @@ fn comparator_container_signal_dim(cstore: container::Store&, w: world::World&, 
         return comparator_fullness_signal(sum, 3, has_any);
     }
 
-    let hid = container::find_hopper(cstore, x, y, z);
+    let hid = container::find_hopper_dim(cstore, dim, x, y, z);
     if hid >= 0 {
         let sig = container::container_comparator_signal(cstore.hoppers[hid].slots);
         return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
     }
 
-    let did = container::find_dispenser(cstore, x, y, z);
+    let did = container::find_dispenser_dim(cstore, dim, x, y, z);
     if did >= 0 {
         let sig = container::container_comparator_signal(cstore.dispensers[did].slots);
         return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };

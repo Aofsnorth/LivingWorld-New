@@ -42,7 +42,7 @@ fn find_matching_bedrock_chest_partner_dim(
     for di in 4 {
         let nx = bx + dxs[di];
         let nz = bz + dzs[di];
-        let pidx = container::find_chest(containers, nx, by, nz);
+        let pidx = container::find_chest_dim(containers, dim, nx, by, nz);
         if pidx < 0 { continue; }
         let nb = world::get_block_dim(w, dim, nx, by, nz);
         g_bint_state.clear();
@@ -115,8 +115,8 @@ fn try_open_bedrock_container_or_bed(
             send_reliable(s, peer_idx, g_bint_pkt);
             return true;
         }
-        let existed = container::find_chest(containers, bx, by, bz) >= 0;
-        let cidx = container::ensure_chest(containers, bx, by, bz);
+        let existed = container::find_chest_dim(containers, pmgr.players[pidx].dim, bx, by, bz) >= 0;
+        let cidx = container::ensure_chest_dim(containers, pmgr.players[pidx].dim, bx, by, bz);
         if !existed && !is_shulker {
             g_bint_near_blks.clear();
             var dy: i32 = -2;

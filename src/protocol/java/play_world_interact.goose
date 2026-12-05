@@ -180,8 +180,8 @@ fn handle_play_use_item_on_inner(
                 send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
                 return;
             }
-            let existed = container::find_chest(containers, bx, by, bz) >= 0;
-            let cidx = container::ensure_chest(containers, bx, by, bz);
+            let existed = container::find_chest_dim(containers, pdim, bx, by, bz) >= 0;
+            let cidx = container::ensure_chest_dim(containers, pdim, bx, by, bz);
             if !existed && !is_shulker {
                 g_pwi_near_blks.clear();
                 var dy: i32 = -2;

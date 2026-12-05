@@ -61,6 +61,7 @@ fn run_all() {
     test_wave88_parity();
     test_wave89_parity();
     test_wave90_parity();
+    test_wave91_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -2012,4 +2013,97 @@ fn test_wave90_parity() {
     let dl_def = interact::DripleafEvent {};
     let dl_ne = interact::DripleafEvent { x: 5, y: 64, z: 6, dim: world::DIM_NETHER };
     assert(dl_def.dim == world::DIM_OVERWORLD && dl_ne.dim == world::DIM_NETHER);
+}
+
+fn test_wave91_parity() {
+    // 1. Default .dim == Overworld (0) on final 5 positional block-entity structs.
+    assert((container::JukeboxData {}).dim == world::DIM_OVERWORLD);
+    assert((container::LecternData {}).dim == world::DIM_OVERWORLD);
+    assert((container::ChiseledBookshelfData {}).dim == world::DIM_OVERWORLD);
+    assert((container::DecoratedPotData {}).dim == world::DIM_OVERWORLD);
+    assert((container::ShulkerBoxData {}).dim == world::DIM_OVERWORLD);
+    // 2. All 5 block-entity _dim helper suites isolate identical (20, 64, 20) across OW/Nether/End.
+    var st = container::Store {};
+    let jb_ow = container::ensure_jukebox_dim(st, world::DIM_OVERWORLD, 20, 64, 20);
+    let jb_ne = container::ensure_jukebox_dim(st, world::DIM_NETHER, 20, 64, 20);
+    let jb_en = container::ensure_jukebox_dim(st, world::DIM_END, 20, 64, 20);
+    assert(jb_ow >= 0 && jb_ne >= 0 && jb_en >= 0 && jb_ow != jb_ne && jb_ow != jb_en && jb_ne != jb_en);
+    assert(st.jukeboxes[jb_ow].dim == world::DIM_OVERWORLD && st.jukeboxes[jb_ne].dim == world::DIM_NETHER && st.jukeboxes[jb_en].dim == world::DIM_END);
+    assert(container::find_jukebox_dim(st, world::DIM_OVERWORLD, 20, 64, 20) == jb_ow);
+    assert(container::find_jukebox_dim(st, world::DIM_NETHER, 20, 64, 20) == jb_ne);
+    assert(container::find_jukebox_dim(st, world::DIM_END, 20, 64, 20) == jb_en);
+    assert(container::find_jukebox(st, 20, 64, 20) == jb_ow && container::ensure_jukebox(st, 20, 64, 20) == jb_ow);
+    assert(container::remove_jukebox_dim(st, world::DIM_NETHER, 20, 64, 20));
+    assert(container::find_jukebox_dim(st, world::DIM_NETHER, 20, 64, 20) < 0);
+    assert(container::find_jukebox_dim(st, world::DIM_OVERWORLD, 20, 64, 20) == jb_ow && container::find_jukebox_dim(st, world::DIM_END, 20, 64, 20) == jb_en);
+    let lc_ow = container::ensure_lectern_dim(st, world::DIM_OVERWORLD, 20, 64, 20);
+    let lc_ne = container::ensure_lectern_dim(st, world::DIM_NETHER, 20, 64, 20);
+    let lc_en = container::ensure_lectern_dim(st, world::DIM_END, 20, 64, 20);
+    assert(lc_ow >= 0 && lc_ne >= 0 && lc_en >= 0 && lc_ow != lc_ne && lc_ow != lc_en && lc_ne != lc_en);
+    assert(st.lecterns[lc_ow].dim == world::DIM_OVERWORLD && st.lecterns[lc_ne].dim == world::DIM_NETHER && st.lecterns[lc_en].dim == world::DIM_END);
+    assert(container::find_lectern_dim(st, world::DIM_OVERWORLD, 20, 64, 20) == lc_ow);
+    assert(container::find_lectern_dim(st, world::DIM_NETHER, 20, 64, 20) == lc_ne);
+    assert(container::find_lectern_dim(st, world::DIM_END, 20, 64, 20) == lc_en);
+    assert(container::find_lectern(st, 20, 64, 20) == lc_ow && container::ensure_lectern(st, 20, 64, 20) == lc_ow);
+    assert(container::remove_lectern_dim(st, world::DIM_NETHER, 20, 64, 20));
+    assert(container::find_lectern_dim(st, world::DIM_NETHER, 20, 64, 20) < 0);
+    assert(container::find_lectern_dim(st, world::DIM_OVERWORLD, 20, 64, 20) == lc_ow && container::find_lectern_dim(st, world::DIM_END, 20, 64, 20) == lc_en);
+    let bs_ow = container::ensure_bookshelf_dim(st, world::DIM_OVERWORLD, 20, 64, 20);
+    let bs_ne = container::ensure_bookshelf_dim(st, world::DIM_NETHER, 20, 64, 20);
+    let bs_en = container::ensure_bookshelf_dim(st, world::DIM_END, 20, 64, 20);
+    assert(bs_ow >= 0 && bs_ne >= 0 && bs_en >= 0 && bs_ow != bs_ne && bs_ow != bs_en && bs_ne != bs_en);
+    assert(st.bookshelves[bs_ow].dim == world::DIM_OVERWORLD && st.bookshelves[bs_ne].dim == world::DIM_NETHER && st.bookshelves[bs_en].dim == world::DIM_END);
+    assert(container::find_bookshelf_dim(st, world::DIM_OVERWORLD, 20, 64, 20) == bs_ow);
+    assert(container::find_bookshelf_dim(st, world::DIM_NETHER, 20, 64, 20) == bs_ne);
+    assert(container::find_bookshelf_dim(st, world::DIM_END, 20, 64, 20) == bs_en);
+    assert(container::find_bookshelf(st, 20, 64, 20) == bs_ow && container::ensure_bookshelf(st, 20, 64, 20) == bs_ow);
+    assert(container::remove_bookshelf_dim(st, world::DIM_NETHER, 20, 64, 20));
+    assert(container::find_bookshelf_dim(st, world::DIM_NETHER, 20, 64, 20) < 0);
+    assert(container::find_bookshelf_dim(st, world::DIM_OVERWORLD, 20, 64, 20) == bs_ow && container::find_bookshelf_dim(st, world::DIM_END, 20, 64, 20) == bs_en);
+    let pt_ow = container::ensure_decorated_pot_dim(st, world::DIM_OVERWORLD, 20, 64, 20);
+    let pt_ne = container::ensure_decorated_pot_dim(st, world::DIM_NETHER, 20, 64, 20);
+    let pt_en = container::ensure_decorated_pot_dim(st, world::DIM_END, 20, 64, 20);
+    assert(pt_ow >= 0 && pt_ne >= 0 && pt_en >= 0 && pt_ow != pt_ne && pt_ow != pt_en && pt_ne != pt_en);
+    assert(st.pots[pt_ow].dim == world::DIM_OVERWORLD && st.pots[pt_ne].dim == world::DIM_NETHER && st.pots[pt_en].dim == world::DIM_END);
+    assert(container::find_decorated_pot_dim(st, world::DIM_OVERWORLD, 20, 64, 20) == pt_ow);
+    assert(container::find_decorated_pot_dim(st, world::DIM_NETHER, 20, 64, 20) == pt_ne);
+    assert(container::find_decorated_pot_dim(st, world::DIM_END, 20, 64, 20) == pt_en);
+    assert(container::find_decorated_pot(st, 20, 64, 20) == pt_ow && container::ensure_decorated_pot(st, 20, 64, 20) == pt_ow);
+    assert(container::remove_decorated_pot_dim(st, world::DIM_NETHER, 20, 64, 20));
+    assert(container::find_decorated_pot_dim(st, world::DIM_NETHER, 20, 64, 20) < 0);
+    assert(container::find_decorated_pot_dim(st, world::DIM_OVERWORLD, 20, 64, 20) == pt_ow && container::find_decorated_pot_dim(st, world::DIM_END, 20, 64, 20) == pt_en);
+    let sb_ow = container::ensure_shulker_box_dim(st, world::DIM_OVERWORLD, 20, 64, 20, 0);
+    let sb_ne = container::ensure_shulker_box_dim(st, world::DIM_NETHER, 20, 64, 20, 14);
+    let sb_en = container::ensure_shulker_box_dim(st, world::DIM_END, 20, 64, 20, 10);
+    assert(sb_ow >= 0 && sb_ne >= 0 && sb_en >= 0 && sb_ow != sb_ne && sb_ow != sb_en && sb_ne != sb_en);
+    assert(st.shulker_boxes[sb_ow].dim == world::DIM_OVERWORLD && st.shulker_boxes[sb_ne].dim == world::DIM_NETHER && st.shulker_boxes[sb_en].dim == world::DIM_END);
+    assert(container::find_shulker_box_dim(st, world::DIM_OVERWORLD, 20, 64, 20) == sb_ow);
+    assert(container::find_shulker_box_dim(st, world::DIM_NETHER, 20, 64, 20) == sb_ne);
+    assert(container::find_shulker_box_dim(st, world::DIM_END, 20, 64, 20) == sb_en);
+    assert(container::find_shulker_box(st, 20, 64, 20) == sb_ow && container::ensure_shulker_box(st, 20, 64, 20, 3) == sb_ow);
+    assert(container::remove_shulker_box_dim(st, world::DIM_NETHER, 20, 64, 20));
+    assert(container::find_shulker_box_dim(st, world::DIM_NETHER, 20, 64, 20) < 0);
+    assert(container::find_shulker_box_dim(st, world::DIM_OVERWORLD, 20, 64, 20) == sb_ow && container::find_shulker_box_dim(st, world::DIM_END, 20, 64, 20) == sb_en);
+    // 3. Redstone comparator_store_{hopper,dispenser}_signal_dim isolation.
+    let s_item = if item::id_by_name("stone") != item::ITEM_AIR { item::id_by_name("stone") } else { 1 as u16 };
+    let h_ow = container::ensure_hopper_dim(st, world::DIM_OVERWORLD, 22, 64, 22);
+    let h_ne = container::ensure_hopper_dim(st, world::DIM_NETHER, 22, 64, 22);
+    let h_en = container::ensure_hopper_dim(st, world::DIM_END, 22, 64, 22);
+    st.hoppers[h_ne].slots[0] = item::ItemStack { item_id: s_item, count: 64 };
+    var hi: i32 = 0; while hi < 5 { st.hoppers[h_en].slots[hi] = item::ItemStack { item_id: s_item, count: 64 }; hi++; }
+    assert(h_ow >= 0 && redstone::comparator_store_hopper_signal_dim(st, world::DIM_OVERWORLD, 22, 64, 22) == 0);
+    assert(redstone::comparator_store_hopper_signal(st, 22, 64, 22) == 0);
+    let hs_ne = redstone::comparator_store_hopper_signal_dim(st, world::DIM_NETHER, 22, 64, 22);
+    let hs_en = redstone::comparator_store_hopper_signal_dim(st, world::DIM_END, 22, 64, 22);
+    assert(hs_ne > 0 && hs_en == 15 && hs_ne < hs_en);
+    let d_ow = container::ensure_dispenser_dim(st, world::DIM_OVERWORLD, 24, 64, 24, false);
+    let d_ne = container::ensure_dispenser_dim(st, world::DIM_NETHER, 24, 64, 24, false);
+    let d_en = container::ensure_dispenser_dim(st, world::DIM_END, 24, 64, 24, true);
+    st.dispensers[d_ne].slots[0] = item::ItemStack { item_id: s_item, count: 64 };
+    var di: i32 = 0; while di < 9 { st.dispensers[d_en].slots[di] = item::ItemStack { item_id: s_item, count: 64 }; di++; }
+    assert(d_ow >= 0 && redstone::comparator_store_dispenser_signal_dim(st, world::DIM_OVERWORLD, 24, 64, 24) == 0);
+    assert(redstone::comparator_store_dispenser_signal(st, 24, 64, 24) == 0);
+    let ds_ne = redstone::comparator_store_dispenser_signal_dim(st, world::DIM_NETHER, 24, 64, 24);
+    let ds_en = redstone::comparator_store_dispenser_signal_dim(st, world::DIM_END, 24, 64, 24);
+    assert(ds_ne > 0 && ds_en == 15 && ds_ne < ds_en);
 }

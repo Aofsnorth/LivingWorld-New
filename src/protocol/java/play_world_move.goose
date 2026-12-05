@@ -424,7 +424,7 @@ fn check_java_pressure_plate(
             if old_blk != blocks::AIR && redstone::is_pressure_plate(old_blk) {
                 let rem = count_java_players_on_plate(pmgr, dim, ox, oy, oz);
                 if redstone::release_pressure_plate_dim(w, dim, ox, oy, oz, rem, true) {
-                    broadcast_block_update(s, ox, oy, oz, world::get_block_dim(w, dim, ox, oy, oz));
+                    broadcast_block_update_dim(s, pmgr, dim, ox, oy, oz, world::get_block_dim(w, dim, ox, oy, oz));
                     trigger_redstone_and_tnt_dim(s, w, pmgr, dim, ox, oy, oz);
                 }
             }
@@ -438,7 +438,7 @@ fn check_java_pressure_plate(
     let eff_cnt: i32 = if cnt > 0 { cnt } else { 1 };
     if redstone::press_pressure_plate_dim(w, dim, px, py, pz, eff_cnt, true) {
         let new_st = world::get_block_dim(w, dim, px, py, pz);
-        broadcast_block_update(s, px, py, pz, new_st);
+        broadcast_block_update_dim(s, pmgr, dim, px, py, pz, new_st);
         g_pw_pkt.clear();
         let sname = java_plate_sound(new_st, true);
         java_packets::encode_sound(g_pw_pkt, sname, SOUND_CAT_BLOCKS, px + 0.5, py + 0.5, pz + 0.5, 0.3, 1.0, 0);
@@ -503,7 +503,7 @@ fn check_java_big_dripleaf(
     }
 
     for &ev in g_pw_dripleaf_evs {
-        broadcast_block_update(s, ev.x, ev.y, ev.z, ev.new_state);
+        broadcast_block_update_dim(s, pmgr, dim, ev.x, ev.y, ev.z, ev.new_state);
         if ev.has_sound && ev.java_sound.len > 0 {
             g_pw_pkt.clear();
             java_packets::encode_sound(g_pw_pkt, ev.java_sound, SOUND_CAT_BLOCKS, ev.x + 0.5, ev.y + 0.5, ev.z + 0.5, ev.volume, ev.pitch, 0);

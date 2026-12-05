@@ -278,7 +278,7 @@ fn place_java_block(
             return;
         }
         world::set_block_dim(w, pdim, bx, by, bz, merged as u16);
-        broadcast_block_update(s, bx, by, bz, merged as u16);
+        broadcast_block_update_dim(s, pmgr, pdim, bx, by, bz, merged as u16);
         if pmgr.players[c.player_idx].gamemode != GM_CREATIVE && pmgr.players[c.player_idx].inventory[slot].count > 0 {
             pmgr.players[c.player_idx].inventory[slot].count--;
             if pmgr.players[c.player_idx].inventory[slot].count == 0 {
@@ -352,8 +352,8 @@ fn place_java_block(
         }
         world::set_block_dim(w, pdim, px, py, pz, final_id);
         world::set_block_dim(w, pdim, px, py + 1, pz, upper_id);
-        broadcast_block_update(s, px, py, pz, final_id);
-        broadcast_block_update(s, px, py + 1, pz, upper_id);
+        broadcast_block_update_dim(s, pmgr, pdim, px, py, pz, final_id);
+        broadcast_block_update_dim(s, pmgr, pdim, px, py + 1, pz, upper_id);
     } else if is_bed {
         let head_id, hdx, hdz, head_ok = resolve_bed_head_half(final_id);
         let hx = px + hdx;
@@ -372,8 +372,8 @@ fn place_java_block(
         }
         world::set_block_dim(w, pdim, px, py, pz, final_id);
         world::set_block_dim(w, pdim, hx, py, hz, head_id);
-        broadcast_block_update(s, px, py, pz, final_id);
-        broadcast_block_update(s, hx, py, hz, head_id);
+        broadcast_block_update_dim(s, pmgr, pdim, px, py, pz, final_id);
+        broadcast_block_update_dim(s, pmgr, pdim, hx, py, hz, head_id);
     } else if is_double {
         let upper_id, upper_ok = resolve_door_upper_half(final_id);
         if !place_reach_ok
@@ -387,8 +387,8 @@ fn place_java_block(
         }
         world::set_block_dim(w, pdim, px, py, pz, final_id);
         world::set_block_dim(w, pdim, px, py + 1, pz, upper_id);
-        broadcast_block_update(s, px, py, pz, final_id);
-        broadcast_block_update(s, px, py + 1, pz, upper_id);
+        broadcast_block_update_dim(s, pmgr, pdim, px, py, pz, final_id);
+        broadcast_block_update_dim(s, pmgr, pdim, px, py + 1, pz, upper_id);
     } else {
         if !place_reach_ok
             || !support_ok
@@ -398,7 +398,7 @@ fn place_java_block(
             return;
         }
         world::set_block_dim(w, pdim, px, py, pz, final_id);
-        broadcast_block_update(s, px, py, pz, final_id);
+        broadcast_block_update_dim(s, pmgr, pdim, px, py, pz, final_id);
         if g_jp_place_bname == "minecraft:furnace" {
             let _ = container::ensure_furnace_kind_dim(containers, pdim, px, py, pz, container::FurnaceKind.Regular);
         } else if g_jp_place_bname == "minecraft:blast_furnace" {
@@ -406,7 +406,7 @@ fn place_java_block(
         } else if g_jp_place_bname == "minecraft:smoker" {
             let _ = container::ensure_furnace_kind_dim(containers, pdim, px, py, pz, container::FurnaceKind.Smoker);
         } else if g_jp_place_bname == "minecraft:chest" || g_jp_place_bname == "minecraft:trapped_chest" || g_jp_place_bname == "minecraft:barrel" {
-            let _ = container::ensure_chest(containers, px, py, pz);
+            let _ = container::ensure_chest_dim(containers, pdim, px, py, pz);
         }
     }
 

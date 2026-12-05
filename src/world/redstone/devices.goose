@@ -424,7 +424,7 @@ fn tick_crafter_reset_crafting(w: world::World&, dim: i32, x: i32, y: i32, z: i3
 // Synchronizes both hopper blockstate `enabled` and persistent `container::Store.hoppers`
 // `locked` state at (x, y, z). Falls back to blockstate-only update when no HopperData exists.
 fn sync_hopper_store_lock_dim(w: world::World&, dim: i32, cstore: container::Store&, x: i32, y: i32, z: i32) -> bool {
-    let idx = container::find_hopper(cstore, x, y, z);
+    let idx = container::find_hopper_dim(cstore, dim, x, y, z);
     if idx < 0 {
         return update_hopper_blockstate_lock_dim(w, dim, x, y, z);
     }
@@ -447,7 +447,7 @@ fn sync_hopper_store_lock(w: world::World&, cstore: container::Store&, x: i32, y
 fn tick_all_hoppers_with_redstone_dim(w: world::World&, dim: i32, cstore: container::Store&) -> i32 {
     var total_moved: i32 = 0;
     for i in cstore.hoppers.len {
-        if !cstore.hoppers[i].active { continue; }
+        if !cstore.hoppers[i].active || cstore.hoppers[i].dim != dim { continue; }
         let hx = cstore.hoppers[i].x;
         let hy = cstore.hoppers[i].y;
         let hz = cstore.hoppers[i].z;
@@ -482,7 +482,7 @@ fn execute_persistent_dispenser_or_dropper_tick_dim(
 ) -> DispenseResult {
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_dispenser_or_dropper(cur) { return DispenseResult {}; }
-    let idx = container::find_dispenser(cstore, x, y, z);
+    let idx = container::find_dispenser_dim(cstore, dim, x, y, z);
     if idx < 0 { return DispenseResult {}; }
 
     var inv = DispenserInventory {};
@@ -512,16 +512,20 @@ fn execute_persistent_dispenser_or_dropper_tick(
 }
 
 // Comparator analog output (0..15) for a persistent hopper in `container::Store` at (x, y, z).
-fn comparator_store_hopper_signal(cstore: container::Store&, x: i32, y: i32, z: i32) -> u8 {
-    let idx = container::find_hopper(cstore, x, y, z);
+fn comparator_store_hopper_signal_dim(cstore: container::Store&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
+    let idx = container::find_hopper_dim(cstore, dim, x, y, z);
     if idx < 0 { return 0; }
     var h = cstore.hoppers[idx];
     return comparator_hopper_signal(h);
 }
 
+fn comparator_store_hopper_signal(cstore: container::Store&, x: i32, y: i32, z: i32) -> u8 {
+    return comparator_store_hopper_signal_dim(cstore, world::DIM_OVERWORLD, x, y, z);
+}
+
 // Comparator analog output (0..15) for a persistent dispenser/dropper in `container::Store`.
-fn comparator_store_dispenser_signal(cstore: container::Store&, x: i32, y: i32, z: i32) -> u8 {
-    let idx = container::find_dispenser(cstore, x, y, z);
+fn comparator_store_dispenser_signal_dim(cstore: container::Store&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
+    let idx = container::find_dispenser_dim(cstore, dim, x, y, z);
     if idx < 0 { return 0; }
     var sum: f64 = 0.0;
     var has_any = false;
@@ -537,4 +541,8 @@ fn comparator_store_dispenser_signal(cstore: container::Store&, x: i32, y: i32, 
     if !has_any { return 0; }
     let sig = ((sum / 9.0) * 14.0) as i32 + 1;
     return if sig > 15 { 15 } else { sig as u8 };
+}
+
+fn comparator_store_dispenser_signal(cstore: container::Store&, x: i32, y: i32, z: i32) -> u8 {
+    return comparator_store_dispenser_signal_dim(cstore, world::DIM_OVERWORLD, x, y, z);
 }

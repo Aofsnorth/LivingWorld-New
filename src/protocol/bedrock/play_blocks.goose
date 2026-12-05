@@ -234,7 +234,7 @@ fn handle_bedrock_click_block(
             } else if g_bblk_bname == "minecraft:smoker" {
                 let _ = container::ensure_furnace_kind_dim(containers, pdim, px, py, pz, container::FurnaceKind.Smoker);
             } else if g_bblk_bname == "minecraft:chest" || g_bblk_bname == "minecraft:trapped_chest" || g_bblk_bname == "minecraft:barrel" {
-                let _ = container::ensure_chest(containers, px, py, pz);
+                let _ = container::ensure_chest_dim(containers, pdim, px, py, pz);
                 if g_bblk_bname == "minecraft:chest" || g_bblk_bname == "minecraft:trapped_chest" {
                     let pidx_pair = find_matching_bedrock_chest_partner_dim(w, pdim, containers, px, py, pz, g_bblk_bname);
                     if pidx_pair >= 0 {

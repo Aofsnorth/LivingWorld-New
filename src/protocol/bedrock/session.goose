@@ -693,15 +693,19 @@ fn kick_player(s: Server&, pmgr: player::Manager&, username: const u8[:], reason
     return false;
 }
 
-fn emit_block_change(s: Server&, x: i32, y: i32, z: i32, state: u16) {
+fn emit_block_change_dim(s: Server&, dim: i32, x: i32, y: i32, z: i32, state: u16) {
     if s.udp_fd >= 0 && has_spawned_peers(s) {
         g_sess_pkt.clear();
         bedrock_packets::encode_update_block(g_sess_pkt, x, y, z, state);
-        broadcast_game_packet(s, g_sess_pkt);
+        broadcast_game_packet_dim(s, dim, g_sess_pkt);
     }
     if s.pending_blocks.len < 32 {
-        s.pending_blocks.push(BedrockBlockRelay { x: x, y: y, z: z, state: state, dim: world::DIM_OVERWORLD });
+        s.pending_blocks.push(BedrockBlockRelay { x: x, y: y, z: z, state: state, dim: dim });
     }
+}
+
+fn emit_block_change(s: Server&, x: i32, y: i32, z: i32, state: u16) {
+    emit_block_change_dim(s, world::DIM_OVERWORLD, x, y, z, state);
 }
 
 fn trigger_redstone_and_tnt_dim(s: Server&, w: world::World&, pmgr: player::Manager&, dim: i32, x: i32, y: i32, z: i32) {

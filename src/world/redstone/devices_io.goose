@@ -258,7 +258,7 @@ fn execute_dispenser_or_dropper_tick_dim(
     res.target_z = tz;
 
     if is_drop {
-        let cid = container::find_chest(cstore, tx, ty, tz);
+        let cid = container::find_chest_dim(cstore, dim, tx, ty, tz);
         if cid >= 0 {
             let rem = container::chest_insert_stack(cstore, cid, item::ItemStack {
                 item_id:    st.item_id,
@@ -377,9 +377,9 @@ fn tick_hopper_with_redstone_dim(
     if !is_hopper(cur) { return 0; }
 
     let _ = update_hopper_redstone_lock_dim(w, dim, x, y, z, h);
-    let src_chest = container::find_chest(cstore, x, y + 1, z);
+    let src_chest = container::find_chest_dim(cstore, dim, x, y + 1, z);
     let f = get_facing(cur);
-    let dst_chest = container::find_chest(cstore, x + dir_dx(f), y + dir_dy(f), z + dir_dz(f));
+    let dst_chest = container::find_chest_dim(cstore, dim, x + dir_dx(f), y + dir_dy(f), z + dir_dz(f));
     return container::tick_hopper_chests(cstore, h, src_chest, dst_chest);
 }
 

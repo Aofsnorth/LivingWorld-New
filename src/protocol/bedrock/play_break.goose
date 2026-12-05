@@ -312,8 +312,8 @@ fn break_block_bedrock_with_sync(
             mob::queue_bee_hive_anger(bx, by, bz, pmgr.players[pidx].entity_id, 2);
         }
     }
-    if cur_blk == blocks::CHEST || container::find_chest(containers, bx, by, bz) >= 0 {
-        let cidx = container::find_chest(containers, bx, by, bz);
+    if cur_blk == blocks::CHEST || container::find_chest_dim(containers, pdim, bx, by, bz) >= 0 {
+        let cidx = container::find_chest_dim(containers, pdim, bx, by, bz);
         if cidx >= 0 {
             for si in 27 {
                 let st = containers.chests[cidx].slots[si];
@@ -321,7 +321,7 @@ fn break_block_bedrock_with_sync(
                     let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, st);
                 }
             }
-            let _ = container::remove_chest(containers, bx, by, bz);
+            let _ = container::remove_chest_dim(containers, pdim, bx, by, bz);
         }
     } else if cur_blk == blocks::FURNACE || cur_blk == blocks::FURNACE_LIT || container::find_furnace_dim(containers, pdim, bx, by, bz) >= 0 {
         let fidx = container::find_furnace_dim(containers, pdim, bx, by, bz);
@@ -361,8 +361,8 @@ fn break_block_bedrock_with_sync(
             }
         }
         let _ = container::remove_campfire_dim(containers, pdim, bx, by, bz);
-    } else if container::find_hopper(containers, bx, by, bz) >= 0 {
-        let hidx = container::find_hopper(containers, bx, by, bz);
+    } else if container::find_hopper_dim(containers, pdim, bx, by, bz) >= 0 {
+        let hidx = container::find_hopper_dim(containers, pdim, bx, by, bz);
         if hidx >= 0 && hidx < containers.hoppers.len {
             for si in container::HOPPER_SLOTS {
                 let st = containers.hoppers[hidx].slots[si];
@@ -370,10 +370,10 @@ fn break_block_bedrock_with_sync(
                     let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, st);
                 }
             }
-            let _ = container::remove_hopper(containers, bx, by, bz);
+            let _ = container::remove_hopper_dim(containers, pdim, bx, by, bz);
         }
-    } else if container::find_dispenser(containers, bx, by, bz) >= 0 {
-        let didx = container::find_dispenser(containers, bx, by, bz);
+    } else if container::find_dispenser_dim(containers, pdim, bx, by, bz) >= 0 {
+        let didx = container::find_dispenser_dim(containers, pdim, bx, by, bz);
         if didx >= 0 && didx < containers.dispensers.len {
             for si in container::DISPENSER_SLOTS {
                 let st = containers.dispensers[didx].slots[si];
@@ -381,7 +381,7 @@ fn break_block_bedrock_with_sync(
                     let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, st);
                 }
             }
-            let _ = container::remove_dispenser(containers, bx, by, bz);
+            let _ = container::remove_dispenser_dim(containers, pdim, bx, by, bz);
         }
     } else if container::find_bookshelf(containers, bx, by, bz) >= 0 {
         let bsidx = container::find_bookshelf(containers, bx, by, bz);

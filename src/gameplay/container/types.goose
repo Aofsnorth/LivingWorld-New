@@ -117,6 +117,7 @@ struct JukeboxData {
     z:            i32  = 0,
     active:       bool = true,
     disc_item_id: u16  = 0,
+    dim:          i32  = 0,
 }
 
 struct LecternData {
@@ -127,6 +128,7 @@ struct LecternData {
     has_book:    bool = false,
     page:        i32  = 0,
     total_pages: i32  = 0,
+    dim:         i32  = 0,
 }
 
 struct ChiseledBookshelfData {
@@ -136,6 +138,7 @@ struct ChiseledBookshelfData {
     active:               bool               = true,
     slots:                item::ItemStack[6] = [item::ItemStack {}; 6],
     last_interacted_slot: i32                = -1,
+    dim:                  i32                = 0,
 }
 
 struct DecoratedPotData {
@@ -144,6 +147,7 @@ struct DecoratedPotData {
     z:      i32             = 0,
     active: bool            = true,
     item:   item::ItemStack = item::ItemStack {},
+    dim:    i32             = 0,
 }
 
 struct ShulkerBoxData {
@@ -153,6 +157,7 @@ struct ShulkerBoxData {
     active: bool                = true,
     color:  u8                  = 0,
     slots:  item::ItemStack[27] = [item::ItemStack {}; 27],
+    dim:    i32                 = 0,
 }
 
 root struct Store {

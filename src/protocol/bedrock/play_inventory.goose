@@ -237,8 +237,9 @@ fn award_bedrock_furnace_xp(
 fn open_bedrock_chest_idx(s: Server&, peer_idx: i64, containers: container::Store&) -> i64 {
     if s.peers[peer_idx].open_window_id != WINDOW_ID_CHEST { return -1; }
     if s.peers[peer_idx].open_is_ender_chest { return -1; }
-    return container::find_chest(
+    return container::find_chest_dim(
         containers,
+        s.peers[peer_idx].current_dim,
         s.peers[peer_idx].open_bx,
         s.peers[peer_idx].open_by,
         s.peers[peer_idx].open_bz,
@@ -248,10 +249,12 @@ fn open_bedrock_chest_idx(s: Server&, peer_idx: i64, containers: container::Stor
 fn open_bedrock_chest_partner_idx(s: Server&, peer_idx: i64, containers: container::Store&) -> i64 {
     if s.peers[peer_idx].open_window_id != WINDOW_ID_CHEST { return -1; }
     if s.peers[peer_idx].open_is_ender_chest { return -1; }
+    let dim = s.peers[peer_idx].current_dim;
     if s.peers[peer_idx].open_partner_checked {
         if !s.peers[peer_idx].open_has_partner { return -1; }
-        return container::find_chest(
+        return container::find_chest_dim(
             containers,
+            dim,
             s.peers[peer_idx].open_partner_bx,
             s.peers[peer_idx].open_partner_by,
             s.peers[peer_idx].open_partner_bz,
@@ -260,8 +263,8 @@ fn open_bedrock_chest_partner_idx(s: Server&, peer_idx: i64, containers: contain
     let bx = s.peers[peer_idx].open_bx;
     let by = s.peers[peer_idx].open_by;
     let bz = s.peers[peer_idx].open_bz;
-    if !container::is_double_chest(containers, bx, by, bz) { return -1; }
-    return container::find_adjacent_chest(containers, bx, by, bz);
+    if !container::is_double_chest_dim(containers, dim, bx, by, bz) { return -1; }
+    return container::find_adjacent_chest_dim(containers, dim, bx, by, bz);
 }
 
 fn is_valid_bedrock_chest_slot(s: Server&, peer_idx: i64, islot: i64, containers: container::Store&) -> bool {

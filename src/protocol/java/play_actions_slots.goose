@@ -202,7 +202,7 @@ fn handle_quick_craft_drag(
                             java_packets::encode_set_container_slot_stack(g_jslots_drag_pkt, win_id, c.state_id, sl, st);
                         }
                     } else {
-                        let cidx = container::ensure_chest(containers, c.open_bx, c.open_by, c.open_bz);
+                        let cidx = container::ensure_chest_dim(containers, c.open_dim, c.open_bx, c.open_by, c.open_bz);
                         if apply_drag_add(containers.chests[cidx].slots[sl], c.cursor, per_slot) {
                             containers.dirty = true;
                             let st = containers.chests[cidx].slots[sl];

@@ -132,8 +132,8 @@ fn handle_play_player_action(
             if randomticks::is_log_block(cur_blk) {
                 randomticks::notify_log_broken(w, p.dim, bx, by, bz);
             }
-            if cur_blk == blocks::CHEST || container::find_chest(containers, bx, by, bz) >= 0 {
-                let cidx = container::find_chest(containers, bx, by, bz);
+            if cur_blk == blocks::CHEST || container::find_chest_dim(containers, p.dim, bx, by, bz) >= 0 {
+                let cidx = container::find_chest_dim(containers, p.dim, bx, by, bz);
                 if cidx >= 0 && cidx < containers.chests.len {
                     let ch .= containers.chests[cidx];
                     for si in 27 {
@@ -142,7 +142,7 @@ fn handle_play_player_action(
                             let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, st);
                         }
                     }
-                    let _ = container::remove_chest(containers, bx, by, bz);
+                    let _ = container::remove_chest_dim(containers, p.dim, bx, by, bz);
                 }
             } else if cur_blk == blocks::FURNACE || cur_blk == blocks::FURNACE_LIT || container::find_furnace_dim(containers, p.dim, bx, by, bz) >= 0 {
                 let fidx = container::find_furnace_dim(containers, p.dim, bx, by, bz);
@@ -183,8 +183,8 @@ fn handle_play_player_action(
                     }
                 }
                 let _ = container::remove_campfire_dim(containers, p.dim, bx, by, bz);
-            } else if container::find_hopper(containers, bx, by, bz) >= 0 {
-                let hidx = container::find_hopper(containers, bx, by, bz);
+            } else if container::find_hopper_dim(containers, p.dim, bx, by, bz) >= 0 {
+                let hidx = container::find_hopper_dim(containers, p.dim, bx, by, bz);
                 if hidx >= 0 && hidx < containers.hoppers.len {
                     let hp .= containers.hoppers[hidx];
                     for si in container::HOPPER_SLOTS {
@@ -193,10 +193,10 @@ fn handle_play_player_action(
                             let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, st);
                         }
                     }
-                    let _ = container::remove_hopper(containers, bx, by, bz);
+                    let _ = container::remove_hopper_dim(containers, p.dim, bx, by, bz);
                 }
-            } else if container::find_dispenser(containers, bx, by, bz) >= 0 {
-                let didx = container::find_dispenser(containers, bx, by, bz);
+            } else if container::find_dispenser_dim(containers, p.dim, bx, by, bz) >= 0 {
+                let didx = container::find_dispenser_dim(containers, p.dim, bx, by, bz);
                 if didx >= 0 && didx < containers.dispensers.len {
                     let dp .= containers.dispensers[didx];
                     for si in container::DISPENSER_SLOTS {
@@ -205,7 +205,7 @@ fn handle_play_player_action(
                             let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, st);
                         }
                     }
-                    let _ = container::remove_dispenser(containers, bx, by, bz);
+                    let _ = container::remove_dispenser_dim(containers, p.dim, bx, by, bz);
                 }
             } else if container::find_bookshelf(containers, bx, by, bz) >= 0 {
                 let bsidx = container::find_bookshelf(containers, bx, by, bz);
