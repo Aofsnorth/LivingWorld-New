@@ -4,9 +4,12 @@ namespace server;
 import std;
 import core.config;
 import core.version;
+import gameplay.blocks;
 import gameplay.item;
 import gameplay.container;
 import command.command;
+import world.chunk;
+import world.terrain;
 import world.world;
 import world.redstone;
 import world.interact;
@@ -224,6 +227,37 @@ fn tick_falling_blocks_phase(
     crossplay::sync_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
 }
 
+fn snow_golem_biome_temp(w: world::World&, bx: i32, by: i32, bz: i32) -> f32 {
+    let cx = world::floor_div16(bx);
+    let cz = world::floor_div16(bz);
+    let cidx = world::find_chunk(w, cx, cz);
+    if cidx < 0 || cidx >= w.chunks.len { return 0.5; }
+    let biome = chunk::get_biome_3d(w.chunks[cidx], bx - cx * 16, by, bz - cz * 16);
+    // Vanilla Java 26.3 hot biomes (> 1.0 melt, > 0.8 no snow trail).
+    if biome == terrain::BIOME_NETHER_WASTES
+        || biome == terrain::BIOME_SOUL_SAND_VALLEY
+        || biome == terrain::BIOME_CRIMSON_FOREST
+        || biome == terrain::BIOME_WARPED_FOREST
+        || biome == terrain::BIOME_BASALT_DELTAS
+        || biome == terrain::BIOME_DESERT
+        || biome == terrain::BIOME_BADLANDS
+        || biome == terrain::BIOME_ERODED_BADLANDS
+        || biome == terrain::BIOME_WOODED_BADLANDS
+        || biome == terrain::BIOME_SAVANNA
+        || biome == terrain::BIOME_SAVANNA_PLATEAU
+        || biome == terrain::BIOME_WINDSWEPT_SAVANNA
+    {
+        return 2.0;
+    }
+    if biome == terrain::BIOME_JUNGLE
+        || biome == terrain::BIOME_BAMBOO_JUNGLE
+        || biome == terrain::BIOME_SPARSE_JUNGLE
+    {
+        return 0.95;
+    }
+    return 0.5;
+}
+
 fn tick_entities_phase(
     rt:            Runtime&,
     w:             world::World&,
@@ -236,11 +270,25 @@ fn tick_entities_phase(
 ) {
     if mobs.mobs.len > 0 {
         mob::tick_all(mobs, w, players, w.rng_state);
-        if command::g_gamerules.mob_griefing {
-            for &m in mobs.mobs {
-                if m.alive && mob::canonical_short_name(m.species) == "snow_golem" {
-                    var sg = mob::make_snow_golem(m.entity_id, m.x, m.y, m.z);
-                    let _ = mob::tick_snow_golem_trail(sg, w, 0.5, true);
+        for &m in mobs.mobs {
+            if m.alive && m.species == mob::MOB_SNOW_GOLEM {
+                let bx = floor(m.x) as i32;
+                let by = floor(m.y) as i32;
+                let bz = floor(m.z) as i32;
+                let btemp = snow_golem_biome_temp(w, bx, by, bz);
+                var sg = mob::make_snow_golem(m.entity_id, m.x, m.y, m.z);
+                sg.health = m.health;
+                sg.alive = m.alive;
+                if command::g_gamerules.mob_griefing {
+                    let _ = mob::tick_snow_golem_trail(sg, w, btemp, true);
+                }
+                if (w.age % mob::SNOW_GOLEM_MELT_INTERVAL) == 0 {
+                    sg.melt_ticks = mob::SNOW_GOLEM_MELT_INTERVAL - 1;
+                    let in_rain = fire::is_raining_at(w, world::DIM_OVERWORLD, bx, by + 1, bz);
+                    let in_water = blocks::is_water(world::get_block_or_air(w, bx, by, bz));
+                    mob::tick_snow_golem_environment(sg, btemp, in_rain, in_water);
+                    m.health = sg.health;
+                    m.alive = sg.alive;
                 }
             }
         }
@@ -256,7 +304,8 @@ fn tick_entities_phase(
     }
     if mobs.mobs.len > 0 && mobs.pending_explosions.len > 0 {
         g_detonated.clear();
-        let _ = combat_sim::process_mob_explosions_collect(mobs, w, players, true, g_detonated);
+        let _ = combat_sim::process_mob_explosions_collect(
+            mobs, w, players, command::g_gamerules.mob_griefing, g_detonated);
         for &q in g_detonated {
             crossplay::broadcast_explosion(java_srv, rt.bedrock_srv, q.x, q.y, q.z, q.power);
         }
