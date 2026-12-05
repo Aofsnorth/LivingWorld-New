@@ -4,7 +4,7 @@
 // Public invariants:
 // - Bit-exact Java 26.3 `WorldgenRandom` seed derivation (`setDecorationSeed`, `setFeatureSeed`, `setLargeFeatureSeed`,
 //   `setLargeFeatureWithSalt`); `carver_replacement_state` returns `LAVA` for `y <= -54`, `AIR` if sky-exposed, else `CAVE_AIR`.
-// - `aquifer_select_block` returns `DEEPSLATE` below `y = 0` (`STONE` at/above `y = 0`) for solid/barrier cells and `CAVE_AIR` for dry air.
+// - `aquifer_select_block` returns `DEEPSLATE` below `y = 0` (`STONE` at/above `y = 0`) for solid/barrier cells, `AIR` at/above `sea_level`, and `CAVE_AIR` for dry underground air.
 // - Deterministic ellipsoid cave/canyon carver helpers sample neighbor chunks within `CARVER_NEIGHBOR_RADIUS`.
 namespace worldgen;
 
@@ -122,6 +122,9 @@ fn aquifer_select_block(y: i32, density: f64, sea_level: i32, barrier_noise: f64
     }
     if y < sea_level && fluid_level == sea_level {
         return blocks::WATER;
+    }
+    if y >= sea_level {
+        return blocks::AIR;
     }
     return blocks::CAVE_AIR;
 }
