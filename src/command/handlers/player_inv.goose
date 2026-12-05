@@ -211,10 +211,12 @@ fn dispatch_player_inv(
         }
         if cnt < 1 { cnt = 1; }
         if cnt > 2304 { cnt = 2304; }
+        let raw_max: i64 = item::max_stack(iid);
+        let max_st:  i64 = if raw_max < 1 { 1 } else { raw_max };
         for pidx in targets.indices {
             var rem = cnt;
             while rem > 0 {
-                let stack_cnt = if rem > 64 { 64 } else { rem };
+                let stack_cnt = if rem > max_st { max_st } else { rem };
                 let _ = player::give_item(pmgr.players[pidx], item::ItemStack {
                     item_id:   iid,
                     count:     stack_cnt as u8,

@@ -22,6 +22,8 @@ const CREATIVE_CAT_ITEMS:        i32 = 4;
 var g_creative_inited: bool     = false;
 var g_creative_items:  u16[>..] = []; // index (creative_net_id - 1) -> canonical Java item_id
 var g_creative_pkt:    u8[>..]  = []; // cached wrapped PK_CREATIVE_CONTENT game batch
+var g_creative_name:   u8[>..]  = []; // hoisted scratch buffer for item name classification
+var g_creative_body:   u8[>..]  = []; // hoisted scratch buffer for CreativeContent body encoding
 
 fn creative_name_contains(hay: const u8[:], needle: const u8[:]) -> bool {
     if needle.len == 0 || hay.len < needle.len { return false; }
@@ -54,86 +56,87 @@ fn creative_group_for_item(jid: u16) -> u32 {
         return 2;
     }
 
-    var name: u8[>..] = [];
-    item::append_name(jid, name);
+    g_creative_name.clear();
+    item::append_name(jid, g_creative_name);
 
-    if creative_name_contains(name, "_sword")
-        || creative_name_contains(name, "_axe")
-        || creative_name_contains(name, "_pickaxe")
-        || creative_name_contains(name, "_shovel")
-        || creative_name_contains(name, "_hoe")
-        || creative_name_contains(name, "_helmet")
-        || creative_name_contains(name, "_chestplate")
-        || creative_name_contains(name, "_leggings")
-        || creative_name_contains(name, "_boots")
-        || creative_name_contains(name, "_armor")
-        || creative_name_contains(name, "bow")
-        || creative_name_contains(name, "arrow")
-        || creative_name_contains(name, "shield")
-        || creative_name_contains(name, "trident")
-        || creative_name_contains(name, "mace")
-        || creative_name_contains(name, "elytra")
-        || creative_name_contains(name, "flint_and_steel")
-        || creative_name_contains(name, "shears")
-        || creative_name_contains(name, "fishing_rod")
-        || creative_name_contains(name, "spyglass")
-        || creative_name_contains(name, "brush")
-        || creative_name_contains(name, "totem_of_undying")
-        || creative_name_contains(name, "potion")
-        || creative_name_contains(name, "enchanted_book") {
+    if creative_name_contains(g_creative_name, "_sword")
+        || creative_name_contains(g_creative_name, "_spear")
+        || creative_name_contains(g_creative_name, "_axe")
+        || creative_name_contains(g_creative_name, "_pickaxe")
+        || creative_name_contains(g_creative_name, "_shovel")
+        || creative_name_contains(g_creative_name, "_hoe")
+        || creative_name_contains(g_creative_name, "_helmet")
+        || creative_name_contains(g_creative_name, "_chestplate")
+        || creative_name_contains(g_creative_name, "_leggings")
+        || creative_name_contains(g_creative_name, "_boots")
+        || creative_name_contains(g_creative_name, "_armor")
+        || creative_name_contains(g_creative_name, "bow")
+        || creative_name_contains(g_creative_name, "arrow")
+        || creative_name_contains(g_creative_name, "shield")
+        || creative_name_contains(g_creative_name, "trident")
+        || creative_name_contains(g_creative_name, "mace")
+        || creative_name_contains(g_creative_name, "elytra")
+        || creative_name_contains(g_creative_name, "flint_and_steel")
+        || creative_name_contains(g_creative_name, "shears")
+        || creative_name_contains(g_creative_name, "fishing_rod")
+        || creative_name_contains(g_creative_name, "spyglass")
+        || creative_name_contains(g_creative_name, "brush")
+        || creative_name_contains(g_creative_name, "totem_of_undying")
+        || creative_name_contains(g_creative_name, "potion")
+        || creative_name_contains(g_creative_name, "enchanted_book") {
         return 2;
     }
 
     if item::is_food(jid)
-        || creative_name_contains(name, "_sapling")
-        || creative_name_contains(name, "_leaves")
-        || creative_name_contains(name, "_log")
-        || creative_name_contains(name, "_wood")
-        || creative_name_contains(name, "_stem")
-        || creative_name_contains(name, "_hyphae")
-        || creative_name_contains(name, "_ore")
-        || creative_name_contains(name, "_seeds")
-        || creative_name_contains(name, "_egg")
-        || creative_name_contains(name, "grass")
-        || creative_name_contains(name, "dirt")
-        || creative_name_contains(name, "podzol")
-        || creative_name_contains(name, "mycelium")
-        || creative_name_contains(name, "mud")
-        || creative_name_contains(name, "sand")
-        || creative_name_contains(name, "gravel")
-        || creative_name_contains(name, "clay")
-        || creative_name_contains(name, "snow")
-        || creative_name_contains(name, "ice")
-        || creative_name_contains(name, "moss")
-        || creative_name_contains(name, "vine")
-        || creative_name_contains(name, "fern")
-        || creative_name_contains(name, "flower")
-        || creative_name_contains(name, "tulip")
-        || creative_name_contains(name, "orchid")
-        || creative_name_contains(name, "poppy")
-        || creative_name_contains(name, "dandelion")
-        || creative_name_contains(name, "mushroom")
-        || creative_name_contains(name, "fungus")
-        || creative_name_contains(name, "cactus")
-        || creative_name_contains(name, "sugar_cane")
-        || creative_name_contains(name, "bamboo")
-        || creative_name_contains(name, "kelp")
-        || creative_name_contains(name, "coral")
-        || creative_name_contains(name, "sponge")
-        || creative_name_contains(name, "pumpkin")
-        || creative_name_contains(name, "melon")
-        || creative_name_contains(name, "sculk")
-        || creative_name_contains(name, "amethyst")
-        || creative_name_contains(name, "dripstone")
-        || creative_name_contains(name, "azalea")
-        || creative_name_contains(name, "dripleaf")
-        || creative_name_contains(name, "netherrack")
-        || creative_name_contains(name, "basalt")
-        || creative_name_contains(name, "blackstone")
-        || creative_name_contains(name, "end_stone")
-        || creative_name_contains(name, "obsidian")
-        || creative_name_contains(name, "bedrock")
-        || creative_name_contains(name, "deepslate") {
+        || creative_name_contains(g_creative_name, "_sapling")
+        || creative_name_contains(g_creative_name, "_leaves")
+        || creative_name_contains(g_creative_name, "_log")
+        || creative_name_contains(g_creative_name, "_wood")
+        || creative_name_contains(g_creative_name, "_stem")
+        || creative_name_contains(g_creative_name, "_hyphae")
+        || creative_name_contains(g_creative_name, "_ore")
+        || creative_name_contains(g_creative_name, "_seeds")
+        || creative_name_contains(g_creative_name, "_egg")
+        || creative_name_contains(g_creative_name, "grass")
+        || creative_name_contains(g_creative_name, "dirt")
+        || creative_name_contains(g_creative_name, "podzol")
+        || creative_name_contains(g_creative_name, "mycelium")
+        || creative_name_contains(g_creative_name, "mud")
+        || creative_name_contains(g_creative_name, "sand")
+        || creative_name_contains(g_creative_name, "gravel")
+        || creative_name_contains(g_creative_name, "clay")
+        || creative_name_contains(g_creative_name, "snow")
+        || creative_name_contains(g_creative_name, "ice")
+        || creative_name_contains(g_creative_name, "moss")
+        || creative_name_contains(g_creative_name, "vine")
+        || creative_name_contains(g_creative_name, "fern")
+        || creative_name_contains(g_creative_name, "flower")
+        || creative_name_contains(g_creative_name, "tulip")
+        || creative_name_contains(g_creative_name, "orchid")
+        || creative_name_contains(g_creative_name, "poppy")
+        || creative_name_contains(g_creative_name, "dandelion")
+        || creative_name_contains(g_creative_name, "mushroom")
+        || creative_name_contains(g_creative_name, "fungus")
+        || creative_name_contains(g_creative_name, "cactus")
+        || creative_name_contains(g_creative_name, "sugar_cane")
+        || creative_name_contains(g_creative_name, "bamboo")
+        || creative_name_contains(g_creative_name, "kelp")
+        || creative_name_contains(g_creative_name, "coral")
+        || creative_name_contains(g_creative_name, "sponge")
+        || creative_name_contains(g_creative_name, "pumpkin")
+        || creative_name_contains(g_creative_name, "melon")
+        || creative_name_contains(g_creative_name, "sculk")
+        || creative_name_contains(g_creative_name, "amethyst")
+        || creative_name_contains(g_creative_name, "dripstone")
+        || creative_name_contains(g_creative_name, "azalea")
+        || creative_name_contains(g_creative_name, "dripleaf")
+        || creative_name_contains(g_creative_name, "netherrack")
+        || creative_name_contains(g_creative_name, "basalt")
+        || creative_name_contains(g_creative_name, "blackstone")
+        || creative_name_contains(g_creative_name, "end_stone")
+        || creative_name_contains(g_creative_name, "obsidian")
+        || creative_name_contains(g_creative_name, "bedrock")
+        || creative_name_contains(g_creative_name, "deepslate") {
         return 1;
     }
 
@@ -178,7 +181,7 @@ fn ensure_creative_cache() {
     g_creative_pkt.clear();
 
     let shield_jid = item::id_by_name("minecraft:shield");
-    var body: u8[>..] = [];
+    g_creative_body.clear();
 
     // 4 anonymous vanilla creative groups (Construction, Nature, Equipment, Items).
     let cats: u8[4] = [
@@ -187,11 +190,11 @@ fn ensure_creative_cache() {
         CREATIVE_CAT_EQUIPMENT as u8,
         CREATIVE_CAT_ITEMS as u8,
     ];
-    codec::write_u32(body, 4);
+    codec::write_u32(g_creative_body, 4);
     for cat in cats {
-        body.push(cat);                // CreativeCategory (uint8, Protocol 2225)
-        codec::write_string(body, ""); // anonymous group (ungrouped directly inside tab)
-        write_creative_item_stack(body, 0, 0, shield_jid);
+        g_creative_body.push(cat);                // CreativeCategory (uint8, Protocol 2225)
+        codec::write_string(g_creative_body, ""); // anonymous group (ungrouped directly inside tab)
+        write_creative_item_stack(g_creative_body, 0, 0, shield_jid);
     }
 
     // Collect all canonical items that map to a valid Bedrock 26.66 item runtime ID.
@@ -205,17 +208,17 @@ fn ensure_creative_cache() {
         jid++;
     }
 
-    codec::write_u32(body, g_creative_items.len as u32);
+    codec::write_u32(g_creative_body, g_creative_items.len as u32);
     for i in g_creative_items.len {
         let u_jid = g_creative_items[i];
         let creative_net_id: u32 = (i + 1) as u32;
         let group_idx:       u32 = creative_group_for_item(u_jid);
-        codec::write_u32(body, creative_net_id);
-        write_creative_item_stack(body, u_jid, 1, shield_jid);
-        codec::write_u32(body, group_idx);
+        codec::write_u32(g_creative_body, creative_net_id);
+        write_creative_item_stack(g_creative_body, u_jid, 1, shield_jid);
+        codec::write_u32(g_creative_body, group_idx);
     }
 
-    wrap_game_batch(g_creative_pkt, PK_CREATIVE_CONTENT, body);
+    wrap_game_batch(g_creative_pkt, PK_CREATIVE_CONTENT, g_creative_body);
     g_creative_inited = true;
 }
 

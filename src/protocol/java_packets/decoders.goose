@@ -89,10 +89,15 @@ fn decode_use_item_on_full(payload: const u8[:]) -> i32, i32, i32, i32, i32, f32
     let face, n2, ok3 = codec::read_i32(payload, n1 + 8);
     if !ok3 { return 0, 0, 0, 0, 0, 0.5, 0, false; }
     let foff = n1 + 8 + n2;
+    if foff + 14 >= payload.len { return 0, 0, 0, 0, 0, 0.5, 0, false; }
+    let _, cx_ok = binary::read_f32be(payload, foff);
     let cy, cy_ok = binary::read_f32be(payload, foff + 4);
+    let _, cz_ok = binary::read_f32be(payload, foff + 8);
+    if !cx_ok || !cy_ok || !cz_ok { return 0, 0, 0, 0, 0, 0.5, 0, false; }
     let seq, _, ok4 = codec::read_i32(payload, foff + 14);
+    if !ok4 { return 0, 0, 0, 0, 0, 0.5, 0, false; }
     let x, y, z = codec::unpack_pos(packed);
-    return hand, x, y, z, face, if cy_ok { cy } else { 0.5 }, if ok4 { seq } else { 0 }, true;
+    return hand, x, y, z, face, cy, seq, true;
 }
 
 fn decode_player_command(payload: const u8[:]) -> i32, i32, i32, bool {
@@ -101,7 +106,8 @@ fn decode_player_command(payload: const u8[:]) -> i32, i32, i32, bool {
     let action, n2, ok2 = codec::read_i32(payload, n1);
     if !ok2 { return 0, 0, 0, false; }
     let boost, _, ok3 = codec::read_i32(payload, n1 + n2);
-    return eid, action, if ok3 { boost } else { 0 }, true;
+    if !ok3 { return 0, 0, 0, false; }
+    return eid, action, boost, true;
 }
 
 fn decode_player_input(payload: const u8[:]) -> u8, bool {
