@@ -8,6 +8,8 @@ import core.config;
 import gameplay.blocks;
 import gameplay.item;
 import gameplay.permission;
+import plugin.types;
+import plugin.coexistence;
 import world.world;
 import entity.player;
 import entity.mob;
@@ -205,6 +207,50 @@ fn eval_blocks_match(
     return true;
 }
 
+var g_cmd_coexistence = plugin::CoexistenceArbiter {};
+
+fn sync_command_coexistence(arb: plugin::CoexistenceArbiter&) {
+    g_cmd_coexistence = arb;
+}
+
+fn clear_command_coexistence() {
+    g_cmd_coexistence = plugin::CoexistenceArbiter {};
+}
+
+fn dispatch_coexistence_route(cmd: const u8[:], args: ArgList&, res: CommandResult&) -> bool {
+    if g_cmd_coexistence.route_count == 0 { return false; }
+    var owner_idx: u16 = 0;
+    var provider:  u8  = plugin::PROVIDER_NATIVE;
+    var matched = false;
+    var matched_cmd: u8[..96] = "";
+    if args.tokens.len > 0 && args.tokens[0].len > 0 {
+        if plugin::resolve_cmd_route(g_cmd_coexistence, args.tokens[0], owner_idx, provider) {
+            matched = true;
+            let n = if args.tokens[0].len < 96 { args.tokens[0].len } else { 96 };
+            for i in n { matched_cmd.push(args.tokens[0][i]); }
+        }
+    }
+    if !matched && cmd.len > 0 {
+        if plugin::resolve_cmd_route(g_cmd_coexistence, cmd, owner_idx, provider) {
+            matched = true;
+            let n = if cmd.len < 96 { cmd.len } else { 96 };
+            for i in n { matched_cmd.push(cmd[i]); }
+        }
+    }
+    if !matched { return false; }
+
+    res.ok = true;
+    res.arg_i32 = owner_idx;
+    res.arg_i64 = provider;
+    res.extra_text.clear();
+    let en = if matched_cmd.len < 160 { matched_cmd.len } else { 160 };
+    for i in en { res.extra_text.push(matched_cmd[i]); }
+    var out_buf: u8[>..] = [];
+    format(out_buf, "[ext:", plugin::provider_name(provider), "#", owner_idx, "] routed /", matched_cmd);
+    set_out(res, out_buf);
+    return true;
+}
+
 fn dispatch_inner(
     cmd:        const u8[:],
     args:       ArgList&,
@@ -216,6 +262,7 @@ fn dispatch_inner(
     perms:      permission::Engine&,
     res:        CommandResult&,
 ) -> bool {
+    if dispatch_coexistence_route(cmd, args, res) { return true; }
     if dispatch_admin(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
     if dispatch_world(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
     if dispatch_player(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }

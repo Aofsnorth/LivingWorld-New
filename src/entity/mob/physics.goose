@@ -208,9 +208,60 @@ fn cactus_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> b
     return !m.alive;
 }
 
-// Vanilla natural despawn distances: >128 blocks immediate, >32 blocks random after 600 idle ticks.
+// Canonical Java 26.3 mob category caps (per 289 spawnable chunks = 17x17 area).
+const MOB_CAP_MONSTER:        i32 = 70;
+const MOB_CAP_CREATURE:       i32 = 10;
+const MOB_CAP_AMBIENT:        i32 = 15;
+const MOB_CAP_WATER_CREATURE: i32 = 5;
+const MOB_CAP_WATER_AMBIENT:  i32 = 20;
+const MOB_CAP_CHUNK_DIVISOR:  i32 = 289;
+
+// Java 26.3 Overworld monster spawn light thresholds: block_light == 0 and sky_light <= 7.
+const OVERWORLD_MONSTER_MAX_BLOCK_LIGHT: u8 = 0;
+const OVERWORLD_MONSTER_MAX_SKY_LIGHT:   u8 = 7;
+
+// Java 26.3 chunk-scaled mob cap: (category_cap * spawnable_chunks) / 289.
+fn java_mob_cap(base_cap: i32, spawnable_chunks: i32) -> i32 {
+    if spawnable_chunks <= 0 { return 0; }
+    return (base_cap * spawnable_chunks) / MOB_CAP_CHUNK_DIVISOR;
+}
+
+// Canonical base mob cap for a MobDef `spawn_cat`.
+fn mob_cap_for_spawn_cat(spawn_cat: u8) -> i32 {
+    if spawn_cat == SPAWN_CAT_HOSTILE { return MOB_CAP_MONSTER; }
+    if spawn_cat == SPAWN_CAT_CREATURE { return MOB_CAP_CREATURE; }
+    if spawn_cat == SPAWN_CAT_AMBIENT { return MOB_CAP_AMBIENT; }
+    if spawn_cat == SPAWN_CAT_WATER { return MOB_CAP_WATER_CREATURE; }
+    return MOB_CAP_CREATURE;
+}
+
+// Java 26.3 Overworld monster light-level predicate: requires block_light == 0 and sky_light <= 7.
+fn can_overworld_monster_spawn_light(block_light: u8, sky_light: u8) -> bool {
+    return block_light <= OVERWORLD_MONSTER_MAX_BLOCK_LIGHT
+        && sky_light <= OVERWORLD_MONSTER_MAX_SKY_LIGHT;
+}
+
+// World-backed Overworld monster light-level check using loaded-chunk light guards.
+fn can_overworld_monster_spawn_at(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    let bl = world::get_block_light_if_loaded(w, x, y, z);
+    let sl = world::get_sky_light_if_loaded(w, x, y, z);
+    return can_overworld_monster_spawn_light(bl, sl);
+}
+
+// Persistent/nametagged, tamed, or ridden mobs are exempt from natural despawn.
+fn is_mob_persistent(m: MobEntity&) -> bool {
+    return m.persistence_required || m.tamed || m.rider_entity_id >= 0;
+}
+
+// Vanilla Java 26.3 natural despawn eligibility: excludes persistent/nametagged mobs and passive land creatures.
+fn can_mob_naturally_despawn(m: MobEntity&, def: MobDef) -> bool {
+    if def.spawn_cat == SPAWN_CAT_CREATURE { return false; }
+    return !is_mob_persistent(m);
+}
+
+// Vanilla Java 26.3 natural despawn distances: >128 blocks immediate, >32 blocks random (1/800) after 600 idle ticks.
 fn despawn_system_with_dist(m: MobEntity&, def: MobDef, has_online: bool, nearest_sq: f64, r: rng&) -> bool {
-    if def.spawn_cat != SPAWN_CAT_HOSTILE || m.persistence_required || !has_online { return false; }
+    if !can_mob_naturally_despawn(m, def) || !has_online { return false; }
 
     let imm_sq = DESPAWN_IMMEDIATE_DIST * DESPAWN_IMMEDIATE_DIST;
     if nearest_sq > imm_sq {
@@ -235,7 +286,7 @@ fn despawn_system_with_dist(m: MobEntity&, def: MobDef, has_online: bool, neares
 }
 
 fn despawn_system(m: MobEntity&, def: MobDef, pmgr: player::Manager&, r: rng&) -> bool {
-    if def.spawn_cat != SPAWN_CAT_HOSTILE || m.persistence_required { return false; }
+    if !can_mob_naturally_despawn(m, def) { return false; }
     var has_online = false;
     var nearest_sq: f64 = 1.0e18;
     for &p in pmgr.players {

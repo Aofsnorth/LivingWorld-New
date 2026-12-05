@@ -143,7 +143,7 @@ fn tick_repeater(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
         if ok {
             world::set_block_dim(w, dim, x, y, z, next);
             if !want_powered {
-                world::schedule_tick(w, dim, x, y, z, delay_ticks, world::TICK_KIND_REDSTONE, diode_tick_priority(w, x, y, z, cur));
+                world::schedule_tick(w, dim, x, y, z, delay_ticks, world::TICK_KIND_REDSTONE, diode_tick_priority(w, x, y, z, next));
             }
             if dim == world::DIM_OVERWORLD {
                 let out_dir = dir_opposite(f);
@@ -156,10 +156,20 @@ fn tick_repeater(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     return false;
 }
 
-fn tick_comparator(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+fn tick_comparator_core(w: world::World&, dim: i32, x: i32, y: i32, z: i32, container_rear: i32) -> bool {
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_comparator(cur) { return false; }
-    let want_out = compute_comparator_output(w, x, y, z, cur, -1);
+    if !can_survive_dim(w, dim, x, y, z, cur) {
+        world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+        set_comparator_output(dim, x, y, z, 0);
+        if dim == world::DIM_OVERWORLD {
+            let out_dir = dir_opposite(get_facing(cur));
+            let _ = propagate_from(w, x, y, z);
+            let _ = propagate_from(w, x + dir_dx(out_dir), y, z + dir_dz(out_dir));
+        }
+        return true;
+    }
+    let want_out = compute_comparator_output(w, x, y, z, cur, container_rear);
     let cur_out = get_comparator_output(dim, x, y, z);
     let want_powered = want_out > 0;
     let cur_powered = get_prop_bool(cur, "powered");
@@ -181,6 +191,37 @@ fn tick_comparator(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     return true;
 }
 
+fn tick_comparator(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    return tick_comparator_core(w, dim, x, y, z, -1);
+}
+
+fn tick_comparator_with_containers(
+    w:      world::World&,
+    cstore: container::Store&,
+    dim:    i32,
+    x:      i32,
+    y:      i32,
+    z:      i32,
+) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
+    if !is_comparator(cur) { return false; }
+    var cre: i32 = -1;
+    if dim == world::DIM_OVERWORLD {
+        let f = get_facing(cur);
+        let bx = x + dir_dx(f);
+        let bz = z + dir_dz(f);
+        var csig = comparator_container_signal(cstore, w, bx, y, bz);
+        let back = world::get_block(w, bx, y, bz);
+        if csig == 0 && is_opaque_conductor(back) {
+            let bx2 = bx + dir_dx(f);
+            let bz2 = bz + dir_dz(f);
+            csig = comparator_container_signal(cstore, w, bx2, y, bz2);
+        }
+        cre = csig;
+    }
+    return tick_comparator_core(w, dim, x, y, z, cre);
+}
+
 fn tick_observer(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_observer(cur) { return false; }
@@ -194,6 +235,8 @@ fn tick_observer(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
             if dim == world::DIM_OVERWORLD {
                 let _ = propagate_from(w, x, y, z);
                 let _ = propagate_from(w, x + dir_dx(out_dir), y + dir_dy(out_dir), z + dir_dz(out_dir));
+            } else {
+                let _ = notify_observers_dim(w, dim, x, y, z);
             }
             return true;
         }
@@ -204,6 +247,8 @@ fn tick_observer(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
             if dim == world::DIM_OVERWORLD {
                 let _ = propagate_from(w, x, y, z);
                 let _ = propagate_from(w, x + dir_dx(out_dir), y + dir_dy(out_dir), z + dir_dz(out_dir));
+            } else {
+                let _ = notify_observers_dim(w, dim, x, y, z);
             }
             return true;
         }
@@ -330,6 +375,13 @@ fn tick_scheduled_with_containers(w: world::World&, containers: container::Store
     world::drain_due_redstone(w, due);
     var processed: i32 = 0;
     for st in due {
+        let cur = world::get_block_dim(w, st.dim, st.x, st.y, st.z);
+        if is_comparator(cur) {
+            if tick_comparator_with_containers(w, containers, st.dim, st.x, st.y, st.z) {
+                processed++;
+            }
+            continue;
+        }
         let rc = tick_scheduled_one(w, st);
         if rc > 0 {
             processed++;

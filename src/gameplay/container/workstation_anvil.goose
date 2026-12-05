@@ -126,6 +126,7 @@ fn anvil_process(
     let is_right_book = !item::is_empty(right) && is_named(right.item_id, "minecraft:enchanted_book");
 
     if !item::is_empty(right) {
+        if left.count > 1 { return res; }
         if max_dur > 0 && left.durability > 0 && is_repair_material_for(left.item_id, right.item_id) {
             // Material repair: 25% of max durability per unit, +1 level per unit consumed.
             var per_unit = max_dur / 4;
@@ -221,9 +222,11 @@ fn anvil_process(
 
     if !changed { return res; }
 
-    var penalty = anvil_prior_work_penalty(left_prior_work);
+    let safe_left_pw = if left_prior_work < 0 { 0 } else { left_prior_work };
+    let safe_right_pw = if right_prior_work < 0 { 0 } else { right_prior_work };
+    var penalty = anvil_prior_work_penalty(safe_left_pw);
     if used_right {
-        penalty += anvil_prior_work_penalty(right_prior_work);
+        penalty += anvil_prior_work_penalty(safe_right_pw);
     }
     var total_cost = penalty + work_cost;
 
@@ -234,9 +237,9 @@ fn anvil_process(
         total_cost = ANVIL_TOO_EXPENSIVE - 1;
     }
 
-    var next_pw = left_prior_work;
+    var next_pw = safe_left_pw;
     if used_right {
-        let max_pw = if left_prior_work > right_prior_work { left_prior_work } else { right_prior_work };
+        let max_pw = if safe_left_pw > safe_right_pw { safe_left_pw } else { safe_right_pw };
         next_pw = max_pw + 1;
     }
 
