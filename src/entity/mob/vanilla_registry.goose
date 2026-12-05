@@ -541,3 +541,33 @@ fn is_vanilla_entity_living(vanilla_id: i32) -> bool {
         _ => true,
     };
 }
+
+fn vanilla_entity_max_health(vanilla_id: i32) -> f32 {
+    return match vanilla_id {
+        17 => 30.0,
+        43 => 8.0,
+        44 => 200.0,
+        103 => 50.0,
+        104 => 24.0,
+        112 => 100.0,
+        115 => 30.0,
+        145 => 20.0,
+        149 => 300.0,
+        _ => 20.0,
+    };
+}
+
+fn vanilla_entity_move_speed(vanilla_id: i32) -> f64 {
+    return match vanilla_id {
+        17 => 0.6,
+        43 => 0.25,
+        44 => 0.7,
+        103 => 0.35,
+        104 => 0.35,
+        112 => 0.3,
+        115 => 0.0,
+        145 => 0.5,
+        149 => 0.6,
+        _ => 0.25,
+    };
+}

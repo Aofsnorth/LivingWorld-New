@@ -68,6 +68,8 @@ fn test_player_summon_wither_and_dragon_emits_boss_event() {
     codec::write_string(cmd_payload, "summon minecraft:wither 10 66 10");
     java_proto::handle_java_chat_cmd(jsrv, jsrv.conns[0], cmd_payload, w, pmgr, perms, mobs);
     assert(boss::has_pending_boss_summons());
+    assert(mobs.mobs.len == 1 && mobs.mobs[0].alive);
+    assert(mobs.mobs[0].x == 10.5 && mobs.mobs[0].y == 66.0 && mobs.mobs[0].z == 10.5);
 
     // 2. Server tick drains pending boss summon queue -> starts Wither -> syncs boss bar.
     server::tick_command_instant_health(jsrv, pmgr, true);
@@ -107,6 +109,8 @@ fn test_player_summon_wither_and_dragon_emits_boss_event() {
     codec::write_string(drag_payload, "summon minecraft:ender_dragon 0 80 0");
     java_proto::handle_java_chat_cmd(jsrv, jsrv.conns[0], drag_payload, w, pmgr, perms, mobs);
     assert(boss::has_pending_boss_summons());
+    assert(mobs.mobs.len >= 2 && mobs.mobs[mobs.mobs.len - 1].alive);
+    assert(mobs.mobs[mobs.mobs.len - 1].x == 0.5 && mobs.mobs[mobs.mobs.len - 1].y == 80.0 && mobs.mobs[mobs.mobs.len - 1].z == 0.5);
     server::tick_command_instant_health(jsrv, pmgr, true);
     assert(!boss::has_pending_boss_summons());
     assert(server::g_boss_raid.has_dragon && server::g_boss_raid.dragon.alive);

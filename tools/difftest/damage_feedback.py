@@ -288,8 +288,12 @@ def _load_damage_type_names(reports):
     raise ValueError(f"No {prefix}*.json entries found in {jar_path}")
 
 
-def load_feedback_registry(hazard="cactus"):
-    reports = Path(".cache/mc-26.3/generated/reports")
+def load_feedback_registry(hazard="cactus", reports_dir: Path | None = None):
+    reports = (
+        Path(reports_dir)
+        if reports_dir is not None
+        else Path(__file__).resolve().parents[2] / ".cache/mc-26.3/generated/reports"
+    )
     packets = json.loads((reports / "packets.json").read_text(encoding="utf-8"))
     names = {v["protocol_id"]: k for k, v in packets["play"]["clientbound"].items()}
     registries = json.loads((reports / "registries.json").read_text(encoding="utf-8"))

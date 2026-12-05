@@ -1,6 +1,10 @@
 # LivingWorld-New Vanilla & Cross-Play Parity Matrix
 
-> **Current Reconciliation Checkpoint (2026-12-05, `main` @ `678be9b+`, Waves 8–25 + ADR-0006 Modularization & M0–M10 Conformance Integrated, Local CI `18/18` PASS):**
+> **Current Reconciliation Checkpoint (2026-12-05, `main` @ `7a2c2b0+`, Waves 8–29 + ADR-0006 Modularization & M0–M10 Conformance Integrated, Local CI `18/18` PASS):**
+> - **Waves 27–29 Verified Results:**
+>   - **S5 Entity & Boss Parity:** Added canonical Vanilla `26.3` `max_health` & `move_speed` for 7 S5 fallback mobs + Wither/Ender Dragon (`src/entity/mob/vanilla_registry.goose`, `types.goose`, `lifecycle.goose`); `/summon wither` & `/summon ender_dragon` now spawn live `MobEntity` wire entities alongside `boss_event` (`src/protocol/java/play_actions_chat.goose`, `tests/test_boss_summon_event.goose`); wired LivingEntity health (`index 9`, float) in `encode_mob_metadata`, vanilla move speed in `encode_mob_attributes`, and `last_health_net` live health delta syncing in `sync_mobs` (`src/protocol/java_packets/entity_meta.goose`, `src/protocol/crossplay/entities.goose`).
+>   - **Live Official Java `26.3` Oracle Verification:** `s5_mobs_ai_vehicles_oracle.py` (`rc=0`, `oracle_ok=true`, `lw_ok=true`, `boss_event [1,1]`, `add_entity [93,34]`, `set_entity_data [187,62]`, `update_attributes [125,30]`) and `s7_world_systems_fx_oracle.py` (`rc=0`, zero regression, `[0,0]` across `sound`, `set_objective`, `boss_event`, `level_particles`).
+>   - **Difftest Harness Fix:** Anchored `load_feedback_registry` default reports path to repo root (`tools/difftest/damage_feedback.py`, `tools/difftest/test_damage_metadata.py`, `84/84` unit tests PASS).
 > - **Waves 22–25 Verified Results:**
 >   - **`bots300` Scale Benchmark (`678be9b`):** `14.38 ms` mean (`0` ticks `>50 ms`, `19.9843 TPS`, `73.66 MiB` RSS); `idle`: `0.0588 ms` mean (`10.38 MiB` RSS).
 >   - **`respawn_lifecycle_fixture.py --compare`:** **0 divergences PASS (`rc=0`)** (fixed fixture `sync_live_boundary` + removed duplicate Java `minecraft:set_health` on respawn in `src/protocol/java/respawn.goose`).

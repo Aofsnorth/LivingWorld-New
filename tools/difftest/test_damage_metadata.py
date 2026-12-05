@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Regression for the observed Java 26.3 instant-health metadata bodies."""
+import os
 import struct
+import tempfile
 import unittest
 
+from damage_feedback import load_feedback_registry
 from damage_metadata import decode_metadata
 
 
@@ -22,6 +25,20 @@ class DamageMetadataTest(unittest.TestCase):
                     '010a11011cfff82423', '010a1100ff00'):
             with self.subTest(raw=raw), self.assertRaises((ValueError, struct.error)):
                 decode_metadata(bytes.fromhex(raw), 1, 28)
+
+    def test_load_feedback_registry_independent_of_cwd(self):
+        orig_cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            try:
+                os.chdir(tmpdir)
+                names, damage_id, sound_id = load_feedback_registry("cactus")
+            finally:
+                os.chdir(orig_cwd)
+        self.assertIn("minecraft:set_health", names.values())
+        self.assertIsInstance(damage_id, int)
+        self.assertGreaterEqual(damage_id, 0)
+        self.assertIsInstance(sound_id, int)
+        self.assertGreaterEqual(sound_id, 0)
 
 
 if __name__ == '__main__':

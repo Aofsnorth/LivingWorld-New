@@ -77,6 +77,7 @@ fn sync_mobs(
                 m.last_on_fire_net = on_fire;
                 m.last_ignited_net = ignited;
                 m.last_angry_net = angry;
+                m.last_health_net = m.health;
                 m.last_sync_x = m.x;
                 m.last_sync_y = m.y;
                 m.last_sync_z = m.z;
@@ -145,6 +146,7 @@ fn sync_mobs(
                 if on_fire != m.last_on_fire_net || ignited != m.last_ignited_net || angry != m.last_angry_net {
                     if on_fire != m.last_on_fire_net || ignited != m.last_ignited_net {
                         java_packets::encode_mob_metadata(g_sync_jmob_wire, m);
+                        m.last_health_net = m.health;
                     }
                     if m.species == mob::MOB_WOLF && angry != m.last_angry_net {
                         java_packets::encode_wolf_anger_metadata(g_sync_jmob_wire, m.entity_id, angry);
@@ -169,6 +171,10 @@ fn sync_mobs(
                     m.last_on_fire_net = on_fire;
                     m.last_ignited_net = ignited;
                     m.last_angry_net = angry;
+                }
+                if m.is_living && m.health != m.last_health_net {
+                    java_packets::encode_mob_health_metadata(g_sync_jmob_wire, m.entity_id, m.health);
+                    m.last_health_net = m.health;
                 }
             }
         } else if m.spawned_net && !m.despawn_notified {

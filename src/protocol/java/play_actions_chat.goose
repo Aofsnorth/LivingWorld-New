@@ -306,8 +306,10 @@ fn handle_java_chat_cmd(
                     }
                 } else if res.target_name == "wither" || res.target_name == "minecraft:wither" {
                     let _ = boss::enqueue_boss_summon(boss::BOSS_SUMMON_WITHER, res.fx, res.fy, res.fz);
+                    let _ = mob::spawn_by_name(mobs, "wither", res.fx, res.fy, res.fz);
                 } else if res.target_name == "ender_dragon" || res.target_name == "minecraft:ender_dragon" {
                     let _ = boss::enqueue_boss_summon(boss::BOSS_SUMMON_ENDER_DRAGON, res.fx, res.fy, res.fz);
+                    let _ = mob::spawn_by_name(mobs, "ender_dragon", res.fx, res.fy, res.fz);
                 } else {
                     let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
                 }

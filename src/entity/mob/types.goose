@@ -375,6 +375,7 @@ struct MobEntity {
     last_on_fire_net:     bool    = false,
     last_ignited_net:     bool    = false,
     last_angry_net:       bool    = false,
+    last_health_net:      f32     = -1.0,
     last_sync_x:          f64     = 0.0,
     last_sync_y:          f64     = 0.0,
     last_sync_z:          f64     = 0.0,

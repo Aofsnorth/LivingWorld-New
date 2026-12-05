@@ -105,12 +105,15 @@ fn encode_respawn_player_attributes(out: u8[>..]&, p: player::Player&, pairing: 
 
 // Encode Java 26.3 UpdateAttributes (134) on mob spawn with canonical max_health and movement_speed.
 fn encode_mob_attributes(out: u8[>..]&, m: mob::MobEntity&) {
-    let def = mob::def_by_id(m.species);
+    var move_speed = mob::def_by_id(m.species).move_speed;
+    if m.species == mob::MOB_VANILLA_GENERIC && m.vanilla_entity_id >= 0 {
+        move_speed = mob::vanilla_entity_move_speed(m.vanilla_entity_id);
+    }
     var body: u8[>..] = [];
     codec::write_i32(body, m.entity_id);
     codec::write_i32(body, 2);
     write_player_attribute(body, ATTRIBUTE_MAX_HEALTH, m.max_health);
-    write_player_attribute(body, ATTRIBUTE_MOVEMENT_SPEED, def.move_speed);
+    write_player_attribute(body, ATTRIBUTE_MOVEMENT_SPEED, move_speed);
     codec::frame_java_packet(out, CB_PLAY_UPDATE_ATTRIBUTES, body);
 }
 
@@ -144,7 +147,7 @@ fn encode_mob_health_metadata(out: u8[>..]&, entity_id: i32, health: f32) {
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
 }
 
-// Java 26.3 mob metadata update for on_fire (entity flags index 0) and Creeper ignited (index 18).
+// Java 26.3 mob metadata update for on_fire (entity flags index 0), LivingEntity health (index 9), and Creeper ignited (index 18).
 fn encode_mob_metadata(out: u8[>..]&, m: mob::MobEntity&) {
     var body: u8[>..] = [];
     codec::write_i32(body, m.entity_id);
@@ -153,6 +156,11 @@ fn encode_mob_metadata(out: u8[>..]&, m: mob::MobEntity&) {
     body.push(META_INDEX_FLAGS);
     codec::write_i32(body, META_TYPE_BYTE);
     body.push(flags);
+    if m.is_living {
+        body.push(META_INDEX_HEALTH);
+        codec::write_i32(body, META_TYPE_FLOAT);
+        binary::write_f32be(body, m.health);
+    }
     if m.species == mob::MOB_CREEPER {
         body.push(META_INDEX_CREEPER_IGNITED);
         codec::write_i32(body, META_TYPE_BOOL);

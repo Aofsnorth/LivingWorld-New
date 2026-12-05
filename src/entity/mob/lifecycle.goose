@@ -94,6 +94,7 @@ fn spawn_vanilla_entity(s: Store&, vanilla_id: i32, x: f64, y: f64, z: f64) -> i
     let id = s.next_id;
     s.next_id++;
     let living = is_vanilla_entity_living(vanilla_id);
+    let max_hp = vanilla_entity_max_health(vanilla_id);
     let fresh = MobEntity {
         entity_id:         id,
         kind:              MobKind.Cow,
@@ -104,8 +105,9 @@ fn spawn_vanilla_entity(s: Store&, vanilla_id: i32, x: f64, y: f64, z: f64) -> i
         x:                 x,
         y:                 y,
         z:                 z,
-        health:            20.0,
-        max_health:        20.0,
+        health:            max_hp,
+        max_health:        max_hp,
+        last_health_net:   -1.0,
     };
     for i in s.mobs.len {
         if i >= s.mobs.len { break; }
