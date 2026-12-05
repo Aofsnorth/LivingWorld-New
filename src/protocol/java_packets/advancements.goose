@@ -11,6 +11,9 @@ import protocol.codec;
 import protocol.nbt;
 import protocol.java_packets.constants;
 
+// Module-level reusable scratch buffer for Java advancement packet body encoding.
+var g_jadv_body: u8[>..] = [];
+
 fn adv_mask_has(mask_lo: u64, mask_hi: u64, idx: i64) -> bool {
     if idx < 0 || idx >= 128 { return false; }
     if idx < 64 {
@@ -128,50 +131,50 @@ fn adv_write_player_progress_entries(
 // Clientbound UpdateAdvancements (Protocol 777 ID 133): initial full sync on join.
 // Matches MC 26.3 ClientboundUpdateAdvancementsPacket.PositionedAdvancement + DisplayInfo + ItemStackTemplate.
 fn encode_update_advancements_initial(out: u8[>..]&, mask_lo: u64, mask_hi: u64, now_ms: i64) {
-    var body: u8[>..] = [];
-    body.push(1); // shouldReset = true
-    codec::write_i32(body, command::ADV_COUNT as i32); // added PositionedAdvancement list
+    g_jadv_body.clear();
+    g_jadv_body.push(1); // shouldReset = true
+    codec::write_i32(g_jadv_body, command::ADV_COUNT as i32); // added PositionedAdvancement list
     for i in command::ADV_COUNT {
         let sp = command::advancement_spec_at(i);
         // AdvancementHolder: id + Advancement
-        codec::write_string(body, sp.id);
+        codec::write_string(g_jadv_body, sp.id);
         // Optional<Identifier> parent
         let is_root = sp.parent_id < 0 || sp.parent_id >= command::ADV_COUNT;
         if !is_root {
-            body.push(1);
-            codec::write_string(body, command::advancement_spec_at(sp.parent_id).id);
+            g_jadv_body.push(1);
+            codec::write_string(g_jadv_body, command::advancement_spec_at(sp.parent_id).id);
         } else {
-            body.push(0);
+            g_jadv_body.push(0);
         }
         // Optional<DisplayInfo> present (MC 26.3 DisplayInfo has NO x/y floats!)
-        body.push(1);
+        g_jadv_body.push(1);
         let title_str = if sp.title.len > 0 { sp.title } else { sp.id };
         let desc_str = if sp.description.len > 0 { sp.description } else { sp.tree };
-        adv_write_nbt_string(body, title_str);
-        adv_write_nbt_string(body, desc_str);
-        adv_write_icon_template(body, sp.icon_item_id);
-        codec::write_i32(body, sp.frame_type);
+        adv_write_nbt_string(g_jadv_body, title_str);
+        adv_write_nbt_string(g_jadv_body, desc_str);
+        adv_write_icon_template(g_jadv_body, sp.icon_item_id);
+        codec::write_i32(g_jadv_body, sp.frame_type);
         let has_bg = is_root && sp.background.len > 0;
         var flags: i32 = 0;
         if has_bg { flags = flags | ADV_FLAG_HAS_BACKGROUND; }
         if sp.show_toast { flags = flags | ADV_FLAG_SHOW_TOAST; }
         if sp.hidden { flags = flags | ADV_FLAG_HIDDEN; }
-        binary::write_i32be(body, flags);
+        binary::write_i32be(g_jadv_body, flags);
         if has_bg {
-            codec::write_string(body, sp.background);
+            codec::write_string(g_jadv_body, sp.background);
         }
         // AdvancementRequirements: canonical Java 26.3 CNF criteria list
-        adv_write_requirements(body, i);
+        adv_write_requirements(g_jadv_body, i);
         // sendsTelemetryEvent = false
-        body.push(0);
+        g_jadv_body.push(0);
         // PositionedAdvancement trailing x, y floats (MC 26.3)
-        binary::write_f32be(body, sp.x);
-        binary::write_f32be(body, sp.y);
+        binary::write_f32be(g_jadv_body, sp.x);
+        binary::write_f32be(g_jadv_body, sp.y);
     }
-    codec::write_i32(body, 0); // removed count = 0
-    adv_write_progress_entries(body, mask_lo, mask_hi, now_ms);
-    body.push(0); // showAdvancements = false (suppress login toast spam)
-    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, body);
+    codec::write_i32(g_jadv_body, 0); // removed count = 0
+    adv_write_progress_entries(g_jadv_body, mask_lo, mask_hi, now_ms);
+    g_jadv_body.push(0); // showAdvancements = false (suppress login toast spam)
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, g_jadv_body);
 }
 
 // Clientbound UpdateAdvancements (Protocol 777 ID 133): incremental delta progress update.
@@ -182,13 +185,13 @@ fn encode_update_advancements_delta(
     now_ms:     i64,
     show_toast: bool,
 ) {
-    var body: u8[>..] = [];
-    body.push(0); // shouldReset = false
-    codec::write_i32(body, 0); // added count = 0
-    codec::write_i32(body, 0); // removed count = 0
-    adv_write_progress_entries(body, delta_lo, delta_hi, now_ms);
-    body.push(if show_toast { 1 } else { 0 });
-    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, body);
+    g_jadv_body.clear();
+    g_jadv_body.push(0); // shouldReset = false
+    codec::write_i32(g_jadv_body, 0); // added count = 0
+    codec::write_i32(g_jadv_body, 0); // removed count = 0
+    adv_write_progress_entries(g_jadv_body, delta_lo, delta_hi, now_ms);
+    g_jadv_body.push(if show_toast { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, g_jadv_body);
 }
 
 // Clientbound UpdateAdvancements (Protocol 777 ID 133): incremental progress reset for revoked advancements.
@@ -200,19 +203,19 @@ fn encode_update_advancements_revoke(out: u8[>..]&, revoke_lo: u64, revoke_hi: u
         if adv_mask_has(revoke_lo, revoke_hi, i) { count++; }
     }
     if count == 0 { return; }
-    var body: u8[>..] = [];
-    body.push(0); // shouldReset = false
-    codec::write_i32(body, 0); // added count = 0
-    codec::write_i32(body, 0); // removed count = 0 (never delete advancement tree nodes on revoke)
-    codec::write_i32(body, count); // progress count = revoked advancements
+    g_jadv_body.clear();
+    g_jadv_body.push(0); // shouldReset = false
+    codec::write_i32(g_jadv_body, 0); // added count = 0
+    codec::write_i32(g_jadv_body, 0); // removed count = 0 (never delete advancement tree nodes on revoke)
+    codec::write_i32(g_jadv_body, count); // progress count = revoked advancements
     for i in command::ADV_COUNT {
         if !adv_mask_has(revoke_lo, revoke_hi, i) { continue; }
         let sp = command::advancement_spec_at(i);
-        codec::write_string(body, sp.id);
-        codec::write_i32(body, 0); // empty criteria progress map -> all criteria unachieved
+        codec::write_string(g_jadv_body, sp.id);
+        codec::write_i32(g_jadv_body, 0); // empty criteria progress map -> all criteria unachieved
     }
-    body.push(0); // showAdvancements = false (revokes never show toasts)
-    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, body);
+    g_jadv_body.push(0); // showAdvancements = false (revokes never show toasts)
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, g_jadv_body);
 }
 
 // Clientbound UpdateAdvancements (Protocol 777 ID 133): player-aware revoke packet sending remaining
@@ -230,15 +233,15 @@ fn encode_update_advancements_revoke_for_player(
         if adv_mask_has(revoke_lo, revoke_hi, i) { count++; }
     }
     if count == 0 { return; }
-    var body: u8[>..] = [];
-    body.push(0); // shouldReset = false
-    codec::write_i32(body, 0); // added count = 0
-    codec::write_i32(body, 0); // removed count = 0 (never delete advancement tree nodes on revoke)
-    codec::write_i32(body, count); // progress count = revoked advancements
+    g_jadv_body.clear();
+    g_jadv_body.push(0); // shouldReset = false
+    codec::write_i32(g_jadv_body, 0); // added count = 0
+    codec::write_i32(g_jadv_body, 0); // removed count = 0 (never delete advancement tree nodes on revoke)
+    codec::write_i32(g_jadv_body, count); // progress count = revoked advancements
     for i in command::ADV_COUNT {
         if !adv_mask_has(revoke_lo, revoke_hi, i) { continue; }
         let sp = command::advancement_spec_at(i);
-        codec::write_string(body, sp.id);
+        codec::write_string(g_jadv_body, sp.id);
         let cnt = command::adv_criterion_count(i);
         let crit_mask = command::adv_criterion_bitmask(store, username, i);
         var granted: i32 = 0;
@@ -247,17 +250,17 @@ fn encode_update_advancements_revoke_for_player(
                 granted++;
             }
         }
-        codec::write_i32(body, granted);
+        codec::write_i32(g_jadv_body, granted);
         for ci in cnt {
             if (crit_mask & ((1 as u32) << (ci as u32))) != 0 {
-                codec::write_string(body, command::adv_criterion_name(i, ci));
-                body.push(1); // criterion achieved = true
-                binary::write_i64be(body, now_ms);
+                codec::write_string(g_jadv_body, command::adv_criterion_name(i, ci));
+                g_jadv_body.push(1); // criterion achieved = true
+                binary::write_i64be(g_jadv_body, now_ms);
             }
         }
     }
-    body.push(0); // showAdvancements = false (revokes never show toasts)
-    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, body);
+    g_jadv_body.push(0); // showAdvancements = false (revokes never show toasts)
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, g_jadv_body);
 }
 
 // Clientbound UpdateAdvancements (Protocol 777 ID 133): player-aware delta packet including partial
@@ -271,13 +274,13 @@ fn encode_update_advancements_delta_for_player(
     now_ms:     i64,
     show_toast: bool,
 ) {
-    var body: u8[>..] = [];
-    body.push(0); // shouldReset = false
-    codec::write_i32(body, 0); // added count = 0
-    codec::write_i32(body, 0); // removed count = 0
-    adv_write_player_progress_entries(body, store, username, delta_lo, delta_hi, now_ms);
-    body.push(if show_toast { 1 } else { 0 });
-    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, body);
+    g_jadv_body.clear();
+    g_jadv_body.push(0); // shouldReset = false
+    codec::write_i32(g_jadv_body, 0); // added count = 0
+    codec::write_i32(g_jadv_body, 0); // removed count = 0
+    adv_write_player_progress_entries(g_jadv_body, store, username, delta_lo, delta_hi, now_ms);
+    g_jadv_body.push(if show_toast { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, g_jadv_body);
 }
 
 // Clientbound UpdateAdvancements (Protocol 777 ID 133): minimal entry for a recipe advancement
@@ -289,48 +292,48 @@ fn encode_update_advancements_recipe(
     now_ms:  i64,
 ) {
     if adv_id.len == 0 { return; }
-    var body: u8[>..] = [];
-    body.push(0); // shouldReset = false
+    g_jadv_body.clear();
+    g_jadv_body.push(0); // shouldReset = false
     if granted {
-        codec::write_i32(body, 1); // added count = 1
-        codec::write_string(body, adv_id);
-        body.push(0); // has_parent = false
-        body.push(0); // has_display = false
+        codec::write_i32(g_jadv_body, 1); // added count = 1
+        codec::write_string(g_jadv_body, adv_id);
+        g_jadv_body.push(0); // has_parent = false
+        g_jadv_body.push(0); // has_display = false
         // AdvancementRequirements: [[ "done" ]]
-        codec::write_i32(body, 1);
-        codec::write_i32(body, 1);
-        codec::write_string(body, "done");
-        body.push(0); // sendsTelemetryEvent = false
+        codec::write_i32(g_jadv_body, 1);
+        codec::write_i32(g_jadv_body, 1);
+        codec::write_string(g_jadv_body, "done");
+        g_jadv_body.push(0); // sendsTelemetryEvent = false
         // PositionedAdvancement trailing x, y floats (MC 26.3)
-        binary::write_f32be(body, 0.0);
-        binary::write_f32be(body, 0.0);
-        codec::write_i32(body, 0); // removed count = 0
-        codec::write_i32(body, 1); // progress count = 1
-        codec::write_string(body, adv_id);
-        codec::write_i32(body, 1); // criteria map size = 1
-        codec::write_string(body, "done");
-        body.push(1); // criterion achieved = true
-        binary::write_i64be(body, now_ms);
+        binary::write_f32be(g_jadv_body, 0.0);
+        binary::write_f32be(g_jadv_body, 0.0);
+        codec::write_i32(g_jadv_body, 0); // removed count = 0
+        codec::write_i32(g_jadv_body, 1); // progress count = 1
+        codec::write_string(g_jadv_body, adv_id);
+        codec::write_i32(g_jadv_body, 1); // criteria map size = 1
+        codec::write_string(g_jadv_body, "done");
+        g_jadv_body.push(1); // criterion achieved = true
+        binary::write_i64be(g_jadv_body, now_ms);
     } else {
-        codec::write_i32(body, 0); // added count = 0
-        codec::write_i32(body, 1); // removed count = 1
-        codec::write_string(body, adv_id);
-        codec::write_i32(body, 0); // progress count = 0
+        codec::write_i32(g_jadv_body, 0); // added count = 0
+        codec::write_i32(g_jadv_body, 1); // removed count = 1
+        codec::write_string(g_jadv_body, adv_id);
+        codec::write_i32(g_jadv_body, 0); // progress count = 0
     }
-    body.push(0); // showAdvancements = false (recipe advancements never show toasts)
-    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, body);
+    g_jadv_body.push(0); // showAdvancements = false (recipe advancements never show toasts)
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, g_jadv_body);
 }
 
 // Clientbound SelectAdvancementsTab (Protocol 777 ID 87): Optional<Identifier> tab_id.
 fn encode_select_advancements_tab(out: u8[>..]&, tab_id: const u8[:]) {
-    var body: u8[>..] = [];
+    g_jadv_body.clear();
     if tab_id.len > 0 {
-        body.push(1);
-        codec::write_string(body, tab_id);
+        g_jadv_body.push(1);
+        codec::write_string(g_jadv_body, tab_id);
     } else {
-        body.push(0);
+        g_jadv_body.push(0);
     }
-    codec::frame_java_packet(out, CB_PLAY_SELECT_ADVANCEMENTS_TAB, body);
+    codec::frame_java_packet(out, CB_PLAY_SELECT_ADVANCEMENTS_TAB, g_jadv_body);
 }
 
 // Serverbound SeenAdvancements (Protocol 777 ID 51):
