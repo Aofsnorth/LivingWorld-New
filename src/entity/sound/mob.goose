@@ -25,6 +25,7 @@ struct SoundEmit {
     x:        f64       = 0.0,
     y:        f64       = 0.0,
     z:        f64       = 0.0,
+    dim:      i32       = 0,
 }
 
 const SOUND_GENERIC_HURT = "minecraft:entity.generic.hurt";
@@ -43,6 +44,33 @@ fn copy_str32(dst: u8[..32]&, src: const u8[:]) {
     for i in n { dst.push(src[i]); }
 }
 
+fn make_emit_dim(
+    mob_id:   i32,
+    kind:     SoundKind,
+    sound_id: const u8[:],
+    mob_type: const u8[:],
+    volume:   f32,
+    pitch:    f32,
+    x:        f64,
+    y:        f64,
+    z:        f64,
+    dim:      i32,
+) -> SoundEmit {
+    var ev = SoundEmit {
+        mob_id: mob_id,
+        kind:   kind,
+        volume: volume,
+        pitch:  pitch,
+        x:      x,
+        y:      y,
+        z:      z,
+        dim:    dim,
+    };
+    copy_str48(ev.sound_id, sound_id);
+    copy_str32(ev.mob_type, mob_type);
+    return ev;
+}
+
 fn make_emit(
     mob_id:   i32,
     kind:     SoundKind,
@@ -54,18 +82,7 @@ fn make_emit(
     y:        f64,
     z:        f64,
 ) -> SoundEmit {
-    var ev = SoundEmit {
-        mob_id: mob_id,
-        kind:   kind,
-        volume: volume,
-        pitch:  pitch,
-        x:      x,
-        y:      y,
-        z:      z,
-    };
-    copy_str48(ev.sound_id, sound_id);
-    copy_str32(ev.mob_type, mob_type);
-    return ev;
+    return make_emit_dim(mob_id, kind, sound_id, mob_type, volume, pitch, x, y, z, 0);
 }
 
 // Vanilla ambient sound ID per mob species (empty string for silent/creeper/iron_golem idle).

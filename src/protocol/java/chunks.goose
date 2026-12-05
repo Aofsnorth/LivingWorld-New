@@ -400,6 +400,71 @@ fn broadcast_chunk_update_dim(s: Server&, w: world::World&, dim: i32, cx: i32, c
     }
 }
 
+// Dimension-checked sibling of `broadcast_chunk_update_dim`: only sends the
+// chunk update to Play connections whose player is currently in `dim`.
+fn broadcast_chunk_update_for_dim(s: Server&, pmgr: player::Manager&, w: world::World&, dim: i32, cx: i32, cz: i32) {
+    let key = pack_chunk_key(cx, cz);
+    var viewers:       i32 = 0;
+    var shared_thresh: i32 = -1;
+    for &c in s.conns {
+        if c.fd >= 0 && c.state == ConnState.Play
+            && c.player_idx >= 0 && c.player_idx < pmgr.players.len
+            && pmgr.players[c.player_idx].dim == dim
+            && has_loaded_chunk(c, key) {
+            if viewers == 0 {
+                shared_thresh = c.compression_threshold;
+            }
+            viewers++;
+        }
+    }
+    if viewers == 0 { return; }
+    let cidx = world::find_chunk_dim(w, dim, cx, cz);
+    if cidx < 0 { return; }
+    g_chunk_pkt.clear();
+    java_packets::encode_chunk_batch_start(g_chunk_pkt);
+    java_packets::encode_chunk_data_with_light(g_chunk_pkt, w.chunks[cidx]);
+    java_packets::encode_chunk_batch_finished(g_chunk_pkt, 1);
+    if viewers >= 2 && shared_thresh >= 0 {
+        frame_compressed_into(g_bcast_framed, g_chunk_pkt, shared_thresh);
+        for &c in s.conns {
+            if c.fd >= 0 && c.state == ConnState.Play
+                && c.player_idx >= 0 && c.player_idx < pmgr.players.len
+                && pmgr.players[c.player_idx].dim == dim
+                && has_loaded_chunk(c, key) {
+                if c.compression_threshold == shared_thresh {
+                    tx_append(c, g_bcast_framed);
+                } else {
+                    send_conn(c, g_chunk_pkt);
+                }
+            }
+        }
+        return;
+    }
+    if viewers >= 2 && shared_thresh < 0 {
+        for &c in s.conns {
+            if c.fd >= 0 && c.state == ConnState.Play
+                && c.player_idx >= 0 && c.player_idx < pmgr.players.len
+                && pmgr.players[c.player_idx].dim == dim
+                && has_loaded_chunk(c, key) {
+                if c.compression_threshold < 0 {
+                    tx_append(c, g_chunk_pkt);
+                } else {
+                    send_conn(c, g_chunk_pkt);
+                }
+            }
+        }
+        return;
+    }
+    for &c in s.conns {
+        if c.fd >= 0 && c.state == ConnState.Play
+            && c.player_idx >= 0 && c.player_idx < pmgr.players.len
+            && pmgr.players[c.player_idx].dim == dim
+            && has_loaded_chunk(c, key) {
+            send_conn(c, g_chunk_pkt);
+        }
+    }
+}
+
 fn broadcast_chunk_update(s: Server&, w: world::World&, cx: i32, cz: i32) {
     broadcast_chunk_update_dim(s, w, world::DIM_OVERWORLD, cx, cz);
 }

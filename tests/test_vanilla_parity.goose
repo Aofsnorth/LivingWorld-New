@@ -71,6 +71,7 @@ fn run_all() {
     test_wave94_parity();
     test_wave95_parity();
     test_wave96_parity();
+    test_wave97_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -2723,4 +2724,142 @@ fn test_wave96_parity() {
     assert(ne_rx.len > 0 && own_rx.len == 0 && ow_rx.len == 0);
 
     net::close(own_cli); net::close(own_srv); net::close(ow_cli); net::close(ow_srv); net::close(ne_cli); net::close(ne_srv); net::close(lfd); net::close(udp_fd);
+}
+
+fn test_wave97_parity() {
+    let lfd = net::tcp_listen("127.0.0.1", 27832);
+    assert(lfd >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", 27832);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    var tries:  i32 = 0;
+    while ow_srv < 0 && tries < 500 { ow_srv = net::tcp_accept(lfd); if ow_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ow_srv >= 0);
+    let ne_cli = net::tcp_connect("127.0.0.1", 27832);
+    assert(ne_cli >= 0);
+    var ne_srv: i64 = -1;
+    tries = 0;
+    while ne_srv < 0 && tries < 500 { ne_srv = net::tcp_accept(lfd); if ne_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ne_srv >= 0);
+    let far_cli = net::tcp_connect("127.0.0.1", 27832);
+    assert(far_cli >= 0);
+    var far_srv: i64 = -1;
+    tries = 0;
+    while far_srv < 0 && tries < 500 { far_srv = net::tcp_accept(lfd); if far_srv < 0 { sleep_ms(1); } tries++; }
+    assert(far_srv >= 0);
+
+    var pmgr = player::Manager {};
+    pmgr.players.push(player::Player { dim: world::DIM_OVERWORLD, x: 8.0, y: 64.0, z: 8.0, online: true });
+    pmgr.players.push(player::Player { dim: world::DIM_NETHER, x: 8.0, y: 64.0, z: 8.0, online: true });
+    pmgr.players.push(player::Player { dim: world::DIM_OVERWORLD, x: 100.0, y: 64.0, z: 100.0, online: true });
+    var jsrv = java_proto::Server {};
+    jsrv.conns.push(java_proto::JavaConn { fd: ow_srv, state: java_proto::ConnState.Play, player_idx: 0, entity_id: 9701, compression_threshold: -1 });
+    jsrv.conns.push(java_proto::JavaConn { fd: ne_srv, state: java_proto::ConnState.Play, player_idx: 1, entity_id: 9702, compression_threshold: -1 });
+    jsrv.conns.push(java_proto::JavaConn { fd: far_srv, state: java_proto::ConnState.Play, player_idx: 2, entity_id: 9703, compression_threshold: -1 });
+
+    // 1. broadcast_play_nearby_dim isolates same-coord players in different dimensions & enforces radius.
+    var pkt: u8[>..] = [];
+    java_packets::encode_level_event(pkt, java_packets::LEVEL_EVENT_SOUND_ANVIL_LAND, 8, 64, 8, 0, false);
+    java_proto::broadcast_play_nearby_dim(jsrv, pmgr, world::DIM_OVERWORLD, -1, 8.0, 64.0, 8.0, 256.0, pkt);
+    java_proto::flush_tx(jsrv.conns[0]);
+    java_proto::flush_tx(jsrv.conns[1]);
+    java_proto::flush_tx(jsrv.conns[2]);
+    var ow_rx:  u8[>..] = [];
+    var ne_rx:  u8[>..] = [];
+    var far_rx: u8[>..] = [];
+    tries = 0;
+    while ow_rx.len == 0 && tries < 500 {
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+        let _ = net::tcp_recv(far_cli, far_rx, 2048);
+        if ow_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+    let _ = net::tcp_recv(far_cli, far_rx, 2048);
+    assert(ow_rx.len > 0 && ne_rx.len == 0 && far_rx.len == 0);
+
+    ow_rx.clear();
+    java_proto::broadcast_play_nearby_dim(jsrv, pmgr, world::DIM_NETHER, -1, 8.0, 64.0, 8.0, 256.0, pkt);
+    java_proto::flush_tx(jsrv.conns[0]);
+    java_proto::flush_tx(jsrv.conns[1]);
+    java_proto::flush_tx(jsrv.conns[2]);
+    tries = 0;
+    while ne_rx.len == 0 && tries < 500 {
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+        let _ = net::tcp_recv(far_cli, far_rx, 2048);
+        if ne_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    let _ = net::tcp_recv(far_cli, far_rx, 2048);
+    assert(ne_rx.len > 0 && ow_rx.len == 0 && far_rx.len == 0);
+
+    // 2. broadcast_chunk_update_for_dim only delivers chunks to viewers in the target dimension.
+    var w = world::World { is_superflat: true };
+    let _ = world::ensure_chunk_dim(w, world::DIM_OVERWORLD, 0, 0);
+    let _ = world::ensure_chunk_dim(w, world::DIM_NETHER, 0, 0);
+    let key00 = java_proto::pack_chunk_key(0, 0);
+    jsrv.conns[0].loaded_chunks.push(key00);
+    jsrv.conns[1].loaded_chunks.push(key00);
+
+    ow_rx.clear();
+    ne_rx.clear();
+    far_rx.clear();
+    java_proto::broadcast_chunk_update_for_dim(jsrv, pmgr, w, world::DIM_NETHER, 0, 0);
+    java_proto::flush_tx(jsrv.conns[0]);
+    java_proto::flush_tx(jsrv.conns[1]);
+    java_proto::flush_tx(jsrv.conns[2]);
+    tries = 0;
+    while ne_rx.len == 0 && tries < 500 {
+        let _ = net::tcp_recv(ow_cli, ow_rx, 8192);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 8192);
+        let _ = net::tcp_recv(far_cli, far_rx, 8192);
+        if ne_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 8192);
+    let _ = net::tcp_recv(far_cli, far_rx, 8192);
+    assert(ne_rx.len > 0 && ow_rx.len == 0 && far_rx.len == 0);
+
+    // Drain remaining chunk bytes on ne_cli before bossbar check.
+    while net::tcp_recv(ne_cli, ne_rx, 16384) > 0 {}
+    ow_rx.clear();
+    ne_rx.clear();
+    far_rx.clear();
+
+    // 3. send_boss_event_dim and broadcast_bossbar_add_dim cross-dimension isolation.
+    let udp_fd = net::udp_bind("127.0.0.1", 0);
+    assert(udp_fd >= 0);
+    var bsrv = bedrock_proto::Server {};
+    bsrv.udp_fd = udp_fd;
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39831, spawned: true, entity_id: 9711, active: true, current_dim: world::DIM_OVERWORLD });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39832, spawned: true, entity_id: 9712, active: true, current_dim: world::DIM_NETHER });
+
+    bedrock_proto::send_boss_event_dim(bsrv, world::DIM_NETHER, 97001, bedrock_packets::BOSS_EVENT_ADD, "Wither", "Wither", 1.0, 0, 0);
+    assert(bsrv.peers[0].send_seq == 0 && bsrv.peers[1].send_seq == 1);
+
+    let boss_uuid: u8[16] = [151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    crossplay::broadcast_bossbar_add_dim(jsrv, bsrv, pmgr, world::DIM_OVERWORLD, boss_uuid, 97002, "Ender Dragon", 1.0, 0, 0, 0);
+    assert(bsrv.peers[0].send_seq == 1 && bsrv.peers[1].send_seq == 1);
+    java_proto::flush_tx(jsrv.conns[0]);
+    java_proto::flush_tx(jsrv.conns[1]);
+    java_proto::flush_tx(jsrv.conns[2]);
+    tries = 0;
+    while (ow_rx.len == 0 || far_rx.len == 0) && tries < 500 {
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+        let _ = net::tcp_recv(far_cli, far_rx, 2048);
+        if ow_rx.len == 0 || far_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+    assert(ow_rx.len > 0 && far_rx.len > 0 && ne_rx.len == 0);
+
+    net::close(ow_cli); net::close(ow_srv); net::close(ne_cli); net::close(ne_srv); net::close(far_cli); net::close(far_srv); net::close(lfd); net::close(udp_fd);
 }

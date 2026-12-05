@@ -40,7 +40,7 @@ fn push_sound(s: Store&, m: MobEntity&, def: MobDef, skind: sound::SoundKind, vo
     if sid.len == 0 { return; }
     if s.pending_sounds.len >= MAX_QUEUE_LEN { s.pending_sounds.clear(); }
     let eff_pitch = if m.baby { pitch + 0.5 } else { pitch };
-    s.pending_sounds.push(sound::make_emit(m.entity_id, skind, sid, def.name, vol, eff_pitch, m.x, m.y, m.z));
+    s.pending_sounds.push(sound::make_emit_dim(m.entity_id, skind, sid, def.name, vol, eff_pitch, m.x, m.y, m.z, m.dim));
 }
 
 // --- Spawning & Lookup ---

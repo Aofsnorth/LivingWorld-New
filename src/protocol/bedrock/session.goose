@@ -744,6 +744,23 @@ fn send_boss_event(
     broadcast_game_packet(s, g_sess_pkt);
 }
 
+fn send_boss_event_dim(
+    s:               Server&,
+    dim:             i32,
+    target_actor_id: i64,
+    event_type:      u8,
+    name:            const u8[:],
+    filtered_name:   const u8[:],
+    health_percent:  f32,
+    color:           u8,
+    overlay:         u8,
+) {
+    if !has_spawned_peers(s) { return; }
+    g_sess_pkt.clear();
+    bedrock_packets::encode_boss_event(g_sess_pkt, target_actor_id, event_type, name, filtered_name, health_percent, color, overlay);
+    broadcast_game_packet_dim(s, dim, g_sess_pkt);
+}
+
 fn kick_player(s: Server&, pmgr: player::Manager&, username: const u8[:], reason: const u8[:]) -> bool {
     for i in s.peers.len {
         if !s.peers[i].active { continue; }

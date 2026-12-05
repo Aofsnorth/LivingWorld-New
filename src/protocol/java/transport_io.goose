@@ -569,6 +569,63 @@ fn broadcast_play_nearby(
     }
 }
 
+// Broadcast a pre-encoded packet to all Play players in `dim` within radius_sq of (x, y, z),
+// optionally excluding exclude_entity_id (< 0 to include all). Pre-frames once when
+// >= 2 nearby recipients share a compression threshold to avoid O(N) re-encoding.
+fn broadcast_play_nearby_dim(
+    s:                 Server&,
+    pmgr:              player::Manager&,
+    dim:               i32,
+    exclude_entity_id: i32,
+    x:                 f64,
+    y:                 f64,
+    z:                 f64,
+    radius_sq:         f64,
+    pkt:               const u8[:],
+) {
+    if pkt.len == 0 { return; }
+    var sent_cnt:      i32  = 0;
+    var single_idx:    i64  = -1;
+    var framed_ready:  bool = false;
+    var shared_thresh: i32  = -2;
+    let trace_on = g_damage_trace_enabled;
+    for i in s.conns.len {
+        let c .= s.conns[i];
+        if c.fd < 0 || c.state != ConnState.Play
+            || (exclude_entity_id >= 0 && c.entity_id == exclude_entity_id)
+            || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
+        let viewer .= pmgr.players[c.player_idx];
+        if viewer.dim != dim { continue; }
+        let dx = viewer.x - x;
+        let dy = viewer.y - y;
+        let dz = viewer.z - z;
+        if dx * dx + dy * dy + dz * dz >= radius_sq { continue; }
+        if !framed_ready {
+            shared_thresh = c.compression_threshold;
+            if shared_thresh >= 0 {
+                frame_compressed_into(g_bcast_framed, pkt, shared_thresh);
+            }
+            framed_ready = true;
+        }
+        if c.compression_threshold == shared_thresh {
+            if trace_on { damage_trace_frames(c, pkt); }
+            if shared_thresh >= 0 {
+                tx_append(c, g_bcast_framed);
+            } else {
+                tx_append(c, pkt);
+            }
+            if sent_cnt == 0 { single_idx = i; }
+            sent_cnt++;
+        } else {
+            send_conn(c, pkt);
+            sent_cnt += 2;
+        }
+    }
+    if sent_cnt == 1 && single_idx >= 0 && single_idx < s.conns.len {
+        flush_tx(s.conns[single_idx]);
+    }
+}
+
 fn send_owner(s: Server&, entity_id: i32, pkt: const u8[:]) {
     for &c in s.conns {
         if c.fd >= 0 && c.state == ConnState.Play && c.entity_id == entity_id {

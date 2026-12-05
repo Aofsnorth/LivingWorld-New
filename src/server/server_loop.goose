@@ -47,7 +47,7 @@ fn tick_once(
             java_proto::flush_player_air_metadata(java_srv);
         }
         if java_srv.pending_motion.len > 0 {
-            java_proto::flush_player_motion(java_srv);
+            java_proto::flush_player_motion_dim(java_srv, players);
         }
         if java_srv.pending_melee_vitals.len > 0 {
             java_proto::flush_player_melee_vitals(java_srv);
@@ -85,7 +85,7 @@ fn tick_once(
             bedrock_proto::sync_cooldown_hud(rt.bedrock_srv, players, mobs, w);
         }
         if drop_store.has_new_drops {
-            crossplay::sync_new_drops(java_srv, rt.bedrock_srv, drop_store);
+            crossplay::sync_new_drops_dim(java_srv, rt.bedrock_srv, players, drop_store);
         }
     }
     if w.tick_state_dirty {
@@ -158,12 +158,12 @@ fn tick_once(
 
     // Phase 5: Weather, periodic broadcasts, maintenance, console I/O, and TX flush.
     if w.weather_changed {
-        crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state);
+        crossplay::broadcast_weather_dim(java_srv, rt.bedrock_srv, players, world::DIM_OVERWORLD, w.weather_state);
         w.weather_changed = false;
         w.weather_state.rain_level_changed = false;
         w.weather_state.thunder_level_changed = false;
     } else if w.weather_state.rain_level_changed || w.weather_state.thunder_level_changed {
-        crossplay::broadcast_weather_levels(java_srv, w.weather_state);
+        crossplay::broadcast_weather_levels_dim(java_srv, players, world::DIM_OVERWORLD, w.weather_state);
         w.weather_state.rain_level_changed = false;
         w.weather_state.thunder_level_changed = false;
     }

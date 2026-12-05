@@ -265,15 +265,13 @@ fn publish_mob_sounds(
         if ev.sound_id.len == 0 { continue; }
         let radius = if ev.volume > 1.0 { (ev.volume as f64) * 16.0 } else { 16.0 };
         let radius_sq = radius * radius;
-        var mob_cat:     i32  = sound::SOUND_CAT_HOSTILE;
-        var has_mob_dim: bool = false;
-        var mob_dim:     i32  = 0;
+        var mob_cat: i32 = sound::SOUND_CAT_HOSTILE;
+        var mob_dim: i32 = ev.dim;
         for &m in mobs.mobs {
             if m.entity_id == ev.mob_id {
                 let def = mob::def_by_id(m.species);
                 mob_cat = if def.hostile { sound::SOUND_CAT_HOSTILE } else { sound::SOUND_CAT_NEUTRAL };
                 mob_dim = m.dim;
-                has_mob_dim = true;
                 break;
             }
         }
@@ -284,25 +282,21 @@ fn publish_mob_sounds(
         };
         g_sync_jsound.clear();
         java_packets::encode_sound(g_sync_jsound, ev.sound_id, jcat, ev.x, ev.y, ev.z, ev.volume, ev.pitch, random_seed() as! i64);
-        if has_mob_dim {
-            var ci: i64 = 0;
-            while ci < jsrv.conns.len {
-                let c .= jsrv.conns[ci];
-                if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.player_idx >= 0 && c.player_idx < pmgr.players.len {
-                    let viewer .= pmgr.players[c.player_idx];
-                    if viewer.dim == mob_dim {
-                        let dx = viewer.x - ev.x;
-                        let dy = viewer.y - ev.y;
-                        let dz = viewer.z - ev.z;
-                        if dx * dx + dy * dy + dz * dz < radius_sq {
-                            java_proto::send_conn(c, g_sync_jsound);
-                        }
+        var ci: i64 = 0;
+        while ci < jsrv.conns.len {
+            let c .= jsrv.conns[ci];
+            if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.player_idx >= 0 && c.player_idx < pmgr.players.len {
+                let viewer .= pmgr.players[c.player_idx];
+                if viewer.dim == mob_dim {
+                    let dx = viewer.x - ev.x;
+                    let dy = viewer.y - ev.y;
+                    let dz = viewer.z - ev.z;
+                    if dx * dx + dy * dy + dz * dz < radius_sq {
+                        java_proto::send_conn(c, g_sync_jsound);
                     }
                 }
-                ci++;
             }
-        } else {
-            java_proto::broadcast_play_nearby(jsrv, pmgr, -1, ev.x, ev.y, ev.z, radius_sq, g_sync_jsound);
+            ci++;
         }
         if has_bedrock {
             let btype: const u8[:] = match ev.kind {
@@ -327,7 +321,7 @@ fn publish_mob_sounds(
                 let peer .= bsrv.peers[pi];
                 if !peer.active || !peer.spawned || peer.port <= 0 || peer.player_idx < 0 || peer.player_idx >= pmgr.players.len { continue; }
                 let viewer .= pmgr.players[peer.player_idx];
-                if has_mob_dim && viewer.dim != mob_dim { continue; }
+                if viewer.dim != mob_dim { continue; }
                 let dx = viewer.x - ev.x;
                 let dy = viewer.y - ev.y;
                 let dz = viewer.z - ev.z;

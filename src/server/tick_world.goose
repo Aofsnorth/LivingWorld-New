@@ -366,7 +366,7 @@ fn tick_falling_blocks_phase(
     java_srv:   java_proto::Server&,
 ) {
     if falling::active_count(g_falling) == 0 { return; }
-    crossplay::sync_new_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
+    crossplay::sync_new_falling_blocks_dim(java_srv, rt.bedrock_srv, players, g_falling);
     falling::tick_world(g_falling, w, drop_store);
     g_anvil_impacts.clear();
     falling::drain_anvil_impacts(g_falling, g_anvil_impacts);
@@ -377,7 +377,7 @@ fn tick_falling_blocks_phase(
         crossplay::broadcast_block_changes_dim(java_srv, rt.bedrock_srv, players, w.block_changes);
         w.block_changes.clear();
     }
-    crossplay::sync_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
+    crossplay::sync_falling_blocks_dim(java_srv, rt.bedrock_srv, players, g_falling);
 }
 
 fn snow_golem_biome_temp(w: world::World&, dim: i32, bx: i32, by: i32, bz: i32) -> f32 {
@@ -506,7 +506,7 @@ fn tick_entities_phase(
     tick_boss_raid_and_spawners(g_boss_raid, rt, w, players, mobs, java_srv, has_online);
     if drop_store.items.len > 0 || drop_store.orbs.len > 0 {
         if has_online {
-            crossplay::sync_new_drops(java_srv, rt.bedrock_srv, drop_store);
+            crossplay::sync_new_drops_dim(java_srv, rt.bedrock_srv, players, drop_store);
         }
         drops::tick_world(drop_store, w);
     }

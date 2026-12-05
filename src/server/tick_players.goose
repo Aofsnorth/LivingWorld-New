@@ -65,7 +65,7 @@ fn apply_console_command_result(
                 w.tick_state_dirty = false;
             },
             SetWeather => {
-                crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state);
+                crossplay::broadcast_weather_dim(java_srv, rt.bedrock_srv, players, world::DIM_OVERWORLD, w.weather_state);
             },
             SetBlock => {
                 if w.block_changes.len > 0 {
@@ -83,7 +83,7 @@ fn apply_console_command_result(
                 if res.target_name == "falling_block" {
                     let bstate = if res.block_id != blocks::AIR { res.block_id } else { blocks::SAND };
                     let _ = falling::spawn(g_falling, floor(res.fx) as i32, floor(res.fy) as i32, floor(res.fz) as i32, bstate);
-                    crossplay::sync_new_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
+                    crossplay::sync_new_falling_blocks_dim(java_srv, rt.bedrock_srv, players, g_falling);
                 } else if res.target_name == "wither" || res.target_name == "minecraft:wither" {
                     start_wither_summoned(g_boss_raid, res.fx, res.fy, res.fz);
                 } else if res.target_name == "ender_dragon" || res.target_name == "minecraft:ender_dragon" {
@@ -210,7 +210,9 @@ fn tick_players_phase(
             } else if p.death_ticks < DEATH_POOF_TICKS {
                 p.death_ticks++;
                 if p.death_ticks == DEATH_POOF_TICKS && p.edition == version::Edition.Java {
-                    java_proto::sync_player_death_poof(java_srv, p.entity_id);
+                    let pdim = p.dim;
+                    let peid = p.entity_id;
+                    java_proto::sync_player_death_poof_dim(java_srv, players, pdim, peid);
                     java_proto::remove_player_waypoints(java_srv, players, pi);
                 }
             }

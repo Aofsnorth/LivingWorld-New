@@ -22,8 +22,10 @@ import lw.world.chunk;
 import lw.world.terrain;
 import lw.world.world;
 import lw.world.fluid;
+import lw.world.weather;
 import lw.entity.player;
 import lw.entity.mob;
+import lw.entity.sound;
 import lw.entity.boat;
 import lw.protocol.codec;
 import lw.protocol.nbt;
@@ -67,6 +69,7 @@ fn run_all() {
     test_wave94_except_dim();
     test_wave95_java_effect_relay_dim();
     test_wave96_crossplay_dim();
+    test_wave97_crossplay_dim();
     print("[PASS] test_crossplay");
 }
 
@@ -3827,6 +3830,182 @@ fn test_wave96_crossplay_dim() {
     let _ = net::tcp_recv(ne_cli, ne_rx, 4096);
     let _ = net::tcp_recv(en_cli, en_rx, 4096);
     assert(ne_rx.len > ow_rx.len && ow_rx.len > 0 && en_rx.len == 0);
+
+    net::close(ow_cli); net::close(ow_srv); net::close(ne_cli); net::close(ne_srv); net::close(en_cli); net::close(en_srv); net::close(lfd); net::close(udp_fd);
+}
+
+fn test_wave97_crossplay_dim() {
+    let lfd = net::tcp_listen("127.0.0.1", 27831);
+    assert(lfd >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", 27831);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    var tries:  i32 = 0;
+    while ow_srv < 0 && tries < 500 { ow_srv = net::tcp_accept(lfd); if ow_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ow_srv >= 0);
+    let ne_cli = net::tcp_connect("127.0.0.1", 27831);
+    assert(ne_cli >= 0);
+    var ne_srv: i64 = -1;
+    tries = 0;
+    while ne_srv < 0 && tries < 500 { ne_srv = net::tcp_accept(lfd); if ne_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ne_srv >= 0);
+    let en_cli = net::tcp_connect("127.0.0.1", 27831);
+    assert(en_cli >= 0);
+    var en_srv: i64 = -1;
+    tries = 0;
+    while en_srv < 0 && tries < 500 { en_srv = net::tcp_accept(lfd); if en_srv < 0 { sleep_ms(1); } tries++; }
+    assert(en_srv >= 0);
+
+    var pmgr = player::Manager {};
+    pmgr.players.push(player::Player { dim: world::DIM_OVERWORLD, x: 0.0, y: 64.0, z: 0.0, online: true });
+    pmgr.players.push(player::Player { dim: world::DIM_NETHER, x: 0.0, y: 64.0, z: 0.0, online: true });
+    pmgr.players.push(player::Player { dim: world::DIM_END, x: 0.0, y: 64.0, z: 0.0, online: true });
+    var jsrv = java_proto::Server {};
+    jsrv.conns.push(java_proto::JavaConn { fd: ow_srv, state: java_proto::ConnState.Play, player_idx: 0, compression_threshold: -1 });
+    jsrv.conns.push(java_proto::JavaConn { fd: ne_srv, state: java_proto::ConnState.Play, player_idx: 1, compression_threshold: -1 });
+    jsrv.conns.push(java_proto::JavaConn { fd: en_srv, state: java_proto::ConnState.Play, player_idx: 2, compression_threshold: -1 });
+
+    let udp_fd = net::udp_bind("127.0.0.1", 0);
+    assert(udp_fd >= 0);
+    var bsrv = bedrock_proto::Server {};
+    bsrv.udp_fd = udp_fd;
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39751, spawned: true, entity_id: 971, active: true, current_dim: world::DIM_OVERWORLD });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39752, spawned: true, entity_id: 972, active: true, current_dim: world::DIM_NETHER });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39753, spawned: true, entity_id: 973, active: true, current_dim: world::DIM_END });
+    bsrv.peers[0].player_idx = 0;
+    bsrv.peers[1].player_idx = 1;
+    bsrv.peers[2].player_idx = 2;
+
+    // 1. publish_mob_sounds with a dead/removed mob honors ev.dim (no cross-dim leak).
+    var mobs = mob::Store {};
+    mobs.pending_sounds.push(sound::make_emit_dim(88097, sound::SoundKind.Death, "minecraft:entity.zombie.death", "minecraft:zombie", 1.0, 1.0, 2.0, 64.0, 2.0, world::DIM_NETHER));
+    let snd_ne = crossplay::publish_mob_sounds(jsrv, bsrv, mobs, pmgr);
+    assert(snd_ne == 1 && mobs.pending_sounds.len == 0);
+    assert(bsrv.peers[0].send_seq == 0 && bsrv.peers[1].send_seq == 1 && bsrv.peers[2].send_seq == 0);
+
+    java_proto::flush_tx(jsrv.conns[0]);
+    java_proto::flush_tx(jsrv.conns[1]);
+    java_proto::flush_tx(jsrv.conns[2]);
+    var ow_rx: u8[>..] = [];
+    var ne_rx: u8[>..] = [];
+    var en_rx: u8[>..] = [];
+    tries = 0;
+    while ne_rx.len == 0 && tries < 500 {
+        let _ = net::tcp_recv(ow_cli, ow_rx, 4096);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 4096);
+        let _ = net::tcp_recv(en_cli, en_rx, 4096);
+        if ne_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 4096);
+    let _ = net::tcp_recv(en_cli, en_rx, 4096);
+    assert(ne_rx.len > 0 && ow_rx.len == 0 && en_rx.len == 0);
+
+    // 2. broadcast_shared_chest_slot_dim isolates open_dim / current_dim + flush_cross_edition_events early-return guard.
+    var ci: i64 = 0;
+    while ci < 3 {
+        jsrv.conns[ci].open_window_id = 1;
+        jsrv.conns[ci].open_window_type = 2;
+        jsrv.conns[ci].open_bx = 10;
+        jsrv.conns[ci].open_by = 64;
+        jsrv.conns[ci].open_bz = 10;
+        bsrv.peers[ci].open_window_id = 1;
+        bsrv.peers[ci].open_bx = 10;
+        bsrv.peers[ci].open_by = 64;
+        bsrv.peers[ci].open_bz = 10;
+        ci++;
+    }
+    jsrv.conns[0].open_dim = world::DIM_OVERWORLD;
+    jsrv.conns[1].open_dim = world::DIM_NETHER;
+    jsrv.conns[2].open_dim = world::DIM_END;
+
+    ow_rx.clear();
+    ne_rx.clear();
+    en_rx.clear();
+    let synced_ne = crossplay::broadcast_shared_chest_slot_dim(jsrv, bsrv, world::DIM_NETHER, 10, 64, 10, 0, item::ItemStack { item_id: item::ITEM_DIAMOND, count: 4 });
+    assert(synced_ne == 2);
+    assert(bsrv.peers[0].send_seq == 0 && bsrv.peers[1].send_seq == 2 && bsrv.peers[2].send_seq == 0);
+    java_proto::flush_tx(jsrv.conns[0]);
+    java_proto::flush_tx(jsrv.conns[1]);
+    java_proto::flush_tx(jsrv.conns[2]);
+    tries = 0;
+    while ne_rx.len == 0 && tries < 500 {
+        let _ = net::tcp_recv(ow_cli, ow_rx, 4096);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 4096);
+        let _ = net::tcp_recv(en_cli, en_rx, 4096);
+        if ne_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 4096);
+    let _ = net::tcp_recv(en_cli, en_rx, 4096);
+    assert(ne_rx.len > 0 && ow_rx.len == 0 && en_rx.len == 0);
+
+    // Early-return guard: queue containing ONLY chest-slot relay must still flush.
+    ow_rx.clear();
+    ne_rx.clear();
+    en_rx.clear();
+    java_proto::g_java_pending_chest_slots.clear();
+    java_proto::g_java_pending_chest_slots.push(java_proto::JavaContainerSlotRelay { bx: 10, by: 64, bz: 10, slot: 1, stack: item::ItemStack { item_id: item::ITEM_DIAMOND, count: 2 } });
+    let flushed = crossplay::flush_cross_edition_events(jsrv, bsrv);
+    assert(java_proto::g_java_pending_chest_slots.len == 0 && flushed >= 6);
+    java_proto::flush_tx(jsrv.conns[0]);
+    java_proto::flush_tx(jsrv.conns[1]);
+    java_proto::flush_tx(jsrv.conns[2]);
+    tries = 0;
+    while (ow_rx.len == 0 || ne_rx.len == 0 || en_rx.len == 0) && tries < 500 {
+        let _ = net::tcp_recv(ow_cli, ow_rx, 4096);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 4096);
+        let _ = net::tcp_recv(en_cli, en_rx, 4096);
+        if ow_rx.len == 0 || ne_rx.len == 0 || en_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 4096);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 4096);
+    let _ = net::tcp_recv(en_cli, en_rx, 4096);
+    assert(ow_rx.len > 0 && ne_rx.len > 0 && en_rx.len > 0);
+
+    // 3. broadcast_weather_dim & broadcast_weather_levels_dim drop Nether/End and deliver only Overworld.
+    ow_rx.clear();
+    ne_rx.clear();
+    en_rx.clear();
+    let b0 = bsrv.peers[0].send_seq;
+    let b1 = bsrv.peers[1].send_seq;
+    let b2 = bsrv.peers[2].send_seq;
+    var ws = weather::WeatherState { phase: weather::Phase.Rain, rain_level: 1.0, thunder_level: 0.0, rain_level_changed: true };
+    crossplay::broadcast_weather_dim(jsrv, bsrv, pmgr, world::DIM_NETHER, ws);
+    crossplay::broadcast_weather_dim(jsrv, bsrv, pmgr, world::DIM_END, ws);
+    crossplay::broadcast_weather_levels_dim(jsrv, pmgr, world::DIM_NETHER, ws);
+    crossplay::broadcast_weather_levels_dim(jsrv, pmgr, world::DIM_END, ws);
+    assert(bsrv.peers[0].send_seq == b0 && bsrv.peers[1].send_seq == b1 && bsrv.peers[2].send_seq == b2);
+    java_proto::flush_tx(jsrv.conns[0]);
+    java_proto::flush_tx(jsrv.conns[1]);
+    java_proto::flush_tx(jsrv.conns[2]);
+    sleep_ms(2);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 4096);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 4096);
+    let _ = net::tcp_recv(en_cli, en_rx, 4096);
+    assert(ow_rx.len == 0 && ne_rx.len == 0 && en_rx.len == 0);
+
+    crossplay::broadcast_weather_dim(jsrv, bsrv, pmgr, world::DIM_OVERWORLD, ws);
+    assert(bsrv.peers[0].send_seq == b0 + 2 && bsrv.peers[1].send_seq == b1 && bsrv.peers[2].send_seq == b2);
+    java_proto::flush_tx(jsrv.conns[0]);
+    java_proto::flush_tx(jsrv.conns[1]);
+    java_proto::flush_tx(jsrv.conns[2]);
+    tries = 0;
+    while ow_rx.len == 0 && tries < 500 {
+        let _ = net::tcp_recv(ow_cli, ow_rx, 4096);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 4096);
+        let _ = net::tcp_recv(en_cli, en_rx, 4096);
+        if ow_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 4096);
+    let _ = net::tcp_recv(en_cli, en_rx, 4096);
+    assert(ow_rx.len > 0 && ne_rx.len == 0 && en_rx.len == 0);
 
     net::close(ow_cli); net::close(ow_srv); net::close(ne_cli); net::close(ne_srv); net::close(en_cli); net::close(en_srv); net::close(lfd); net::close(udp_fd);
 }

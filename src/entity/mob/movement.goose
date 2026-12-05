@@ -95,7 +95,7 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
             if s.pending_door_breaks.len >= MAX_QUEUE_LEN { s.pending_door_breaks.clear(); }
             s.pending_door_breaks.push(QueuedDoorBreak { mob_id: m.entity_id, x: probe_x, y: base_y, z: probe_z });
             if s.pending_sounds.len >= MAX_QUEUE_LEN { s.pending_sounds.clear(); }
-            s.pending_sounds.push(sound::make_emit(
+            s.pending_sounds.push(sound::make_emit_dim(
                 m.entity_id,
                 sound::SoundKind.Attack,
                 "minecraft:entity.zombie.break_wooden_door",
@@ -105,6 +105,7 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
                 m.x,
                 m.y,
                 m.z,
+                m.dim,
             ));
             m.stuck_ticks = 0;
             m.x = nx;

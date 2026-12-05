@@ -350,21 +350,23 @@ fn bedrock_slot_to_java(java_menu: i32, br_cid: u8, br_slot: u8) -> i32, bool {
     return -1, false;
 }
 
-// Live cross-edition shared chest/barrel/shulker slot broadcast to all open Java & Bedrock viewers.
-fn broadcast_shared_chest_slot(
-    jsrv:     java_proto::Server&,
-    bsrv:     bedrock_proto::Server&,
-    bx:       i32,
-    by:       i32,
-    bz:       i32,
-    slot_idx: i32,
-    stack:    item::ItemStack,
+fn broadcast_shared_chest_slot_inner(
+    jsrv:       java_proto::Server&,
+    bsrv:       bedrock_proto::Server&,
+    filter_dim: bool,
+    dim:        i32,
+    bx:         i32,
+    by:         i32,
+    bz:         i32,
+    slot_idx:   i32,
+    stack:      item::ItemStack,
 ) -> i32 {
     if slot_idx < 0 || slot_idx >= CHEST_SLOT_COUNT { return 0; }
     var synced: i32 = 0;
     for &c in jsrv.conns {
         let is_chest_win = c.open_window_type == 2 || c.open_window_type == 20;
         if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.open_window_id > 0 && is_chest_win
+            && (!filter_dim || c.open_dim == dim)
             && c.open_bx == bx && c.open_by == by && c.open_bz == bz {
             c.state_id++;
             g_sync_jpkt.clear();
@@ -375,6 +377,7 @@ fn broadcast_shared_chest_slot(
     }
     for i in bsrv.peers.len {
         if bsrv.peers[i].active && bsrv.peers[i].spawned && bsrv.peers[i].open_window_id == BEDROCK_WIN_CHEST
+            && (!filter_dim || bsrv.peers[i].current_dim == dim)
             && bsrv.peers[i].open_bx == bx && bsrv.peers[i].open_by == by && bsrv.peers[i].open_bz == bz {
             g_sync_bpkt.clear();
             bedrock_packets::encode_inventory_slot(g_sync_bpkt, BEDROCK_WIN_CHEST, slot_idx as u32, stack.item_id, stack.count);
@@ -385,7 +388,35 @@ fn broadcast_shared_chest_slot(
     return synced;
 }
 
-// Live cross-edition shared furnace/blast_furnace/smoker progress + slot broadcast to all open viewers.
+// Live cross-edition shared chest/barrel/shulker slot broadcast to open Java & Bedrock viewers
+// in `dim` (`JavaConn.open_dim` on Java, `BedrockPeer.current_dim` on Bedrock).
+fn broadcast_shared_chest_slot_dim(
+    jsrv:     java_proto::Server&,
+    bsrv:     bedrock_proto::Server&,
+    dim:      i32,
+    bx:       i32,
+    by:       i32,
+    bz:       i32,
+    slot_idx: i32,
+    stack:    item::ItemStack,
+) -> i32 {
+    return broadcast_shared_chest_slot_inner(jsrv, bsrv, true, dim, bx, by, bz, slot_idx, stack);
+}
+
+// Legacy unfiltered wrapper retained for callers/tests and relay structs pending Wave 98 `.dim`.
+fn broadcast_shared_chest_slot(
+    jsrv:     java_proto::Server&,
+    bsrv:     bedrock_proto::Server&,
+    bx:       i32,
+    by:       i32,
+    bz:       i32,
+    slot_idx: i32,
+    stack:    item::ItemStack,
+) -> i32 {
+    return broadcast_shared_chest_slot_inner(jsrv, bsrv, false, 0, bx, by, bz, slot_idx, stack);
+}
+
+// Live cross-edition shared furnace/blast_furnace/smoker progress + slot broadcast to open viewers in `f.dim`.
 fn broadcast_shared_furnace_state(
     jsrv: java_proto::Server&,
     bsrv: bedrock_proto::Server&,
@@ -396,7 +427,7 @@ fn broadcast_shared_furnace_state(
     for &c in jsrv.conns {
         let is_furn_win = c.open_window_type == 14 || c.open_window_type == 10 || c.open_window_type == 22;
         if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.open_window_id > 0 && is_furn_win
-            && c.open_bx == f.x && c.open_by == f.y && c.open_bz == f.z {
+            && c.open_dim == f.dim && c.open_bx == f.x && c.open_by == f.y && c.open_bz == f.z {
             let wid = c.open_window_id;
             c.state_id++;
             g_sync_jpkt.clear();
@@ -413,7 +444,7 @@ fn broadcast_shared_furnace_state(
     }
     for i in bsrv.peers.len {
         if bsrv.peers[i].active && bsrv.peers[i].spawned && bsrv.peers[i].open_window_id == BEDROCK_WIN_FURNACE
-            && bsrv.peers[i].open_bx == f.x && bsrv.peers[i].open_by == f.y && bsrv.peers[i].open_bz == f.z {
+            && bsrv.peers[i].current_dim == f.dim && bsrv.peers[i].open_bx == f.x && bsrv.peers[i].open_by == f.y && bsrv.peers[i].open_bz == f.z {
             g_sync_bpkt.clear();
             bedrock_packets::encode_container_set_data(g_sync_bpkt, BEDROCK_WIN_FURNACE, java_furnace_prop_to_bedrock(2), f.cook_ticks);
             bedrock_proto::send_reliable(bsrv, i, g_sync_bpkt);
@@ -438,17 +469,19 @@ fn broadcast_shared_furnace_state(
     return synced;
 }
 
-// Force-close shared container UI on all Java & Bedrock viewers when a container block is broken.
-fn broadcast_shared_container_close(
-    jsrv: java_proto::Server&,
-    bsrv: bedrock_proto::Server&,
-    bx:   i32,
-    by:   i32,
-    bz:   i32,
+fn broadcast_shared_container_close_inner(
+    jsrv:       java_proto::Server&,
+    bsrv:       bedrock_proto::Server&,
+    filter_dim: bool,
+    dim:        i32,
+    bx:         i32,
+    by:         i32,
+    bz:         i32,
 ) -> i32 {
     var closed: i32 = 0;
     for &c in jsrv.conns {
         if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.open_window_id > 0
+            && (!filter_dim || c.open_dim == dim)
             && c.open_bx == bx && c.open_by == by && c.open_bz == bz {
             g_sync_jpkt.clear();
             var cbody: u8[>..] = [];
@@ -462,6 +495,7 @@ fn broadcast_shared_container_close(
     }
     for i in bsrv.peers.len {
         if bsrv.peers[i].active && bsrv.peers[i].spawned && bsrv.peers[i].open_window_id > 0
+            && (!filter_dim || bsrv.peers[i].current_dim == dim)
             && bsrv.peers[i].open_bx == bx && bsrv.peers[i].open_by == by && bsrv.peers[i].open_bz == bz {
             let wid = bsrv.peers[i].open_window_id;
             let ctype = bsrv.peers[i].open_container_type;
@@ -474,4 +508,27 @@ fn broadcast_shared_container_close(
         }
     }
     return closed;
+}
+
+// Force-close shared container UI on open Java & Bedrock viewers in `dim` when a container block is broken.
+fn broadcast_shared_container_close_dim(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+    dim:  i32,
+    bx:   i32,
+    by:   i32,
+    bz:   i32,
+) -> i32 {
+    return broadcast_shared_container_close_inner(jsrv, bsrv, true, dim, bx, by, bz);
+}
+
+// Legacy unfiltered wrapper retained for callers/tests without dimension context.
+fn broadcast_shared_container_close(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+    bx:   i32,
+    by:   i32,
+    bz:   i32,
+) -> i32 {
+    return broadcast_shared_container_close_inner(jsrv, bsrv, false, 0, bx, by, bz);
 }

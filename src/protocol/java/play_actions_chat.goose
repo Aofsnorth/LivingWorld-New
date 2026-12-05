@@ -521,6 +521,7 @@ fn handle_java_chat_cmd(
         command::pl9_clear_sound_events();
     }
     if command::g_pl9_store.particle_events.len > 0 {
+        let pdim = if c.player_idx >= 0 && c.player_idx < pmgr.players.len { pmgr.players[c.player_idx].dim } else { world::DIM_OVERWORLD };
         for ev in command::g_pl9_store.particle_events {
             let pid = if ev.particle_id >= 0 { ev.particle_id } else { command::particle_type_protocol_id(ev.name) };
             if pid >= 0 {
@@ -555,7 +556,7 @@ fn handle_java_chat_cmd(
                             }
                         }
                     } else if ev.viewers == "@a" {
-                        broadcast_play_nearby(s, pmgr, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
+                        broadcast_play_nearby_dim(s, pmgr, pdim, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
                     } else {
                         let tidx = player::find_by_name(pmgr, ev.viewers);
                         if tidx >= 0 && pmgr.players[tidx].online {
@@ -572,11 +573,11 @@ fn handle_java_chat_cmd(
                                 }
                             }
                         } else {
-                            broadcast_play_nearby(s, pmgr, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
+                            broadcast_play_nearby_dim(s, pmgr, pdim, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
                         }
                     }
                 } else {
-                    broadcast_play_nearby(s, pmgr, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
+                    broadcast_play_nearby_dim(s, pmgr, pdim, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
                 }
             }
         }

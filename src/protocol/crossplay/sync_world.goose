@@ -144,6 +144,44 @@ fn broadcast_weather(
     }
 }
 
+// Dimension-scoped weather broadcast (Vanilla rain/thunder applies only in Overworld).
+fn broadcast_weather_dim(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+    pmgr: player::Manager&,
+    dim:  i32,
+    ws:   weather::WeatherState&,
+) {
+    if dim != world::DIM_OVERWORLD { return; }
+    let raining = match ws.phase {
+        Clear => false,
+        Rain => true,
+        Thunder => true,
+    };
+    let thundering = match ws.phase {
+        Clear => false,
+        Rain => false,
+        Thunder => true,
+    };
+    if has_active_java(jsrv) {
+        g_sync_jpkt.clear();
+        java_packets::encode_weather(g_sync_jpkt, raining, ws.rain_level, ws.thunder_level);
+        java_proto::broadcast_play_dim(jsrv, pmgr, dim, g_sync_jpkt);
+    }
+    if has_active_bedrock(bsrv) {
+        let rain_ev = if raining { bedrock_packets::LEVEL_EVENT_START_RAIN } else { bedrock_packets::LEVEL_EVENT_STOP_RAIN };
+        let rain_data = if raining { bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA } else { 0 };
+        g_sync_bpkt.clear();
+        bedrock_packets::encode_level_event(g_sync_bpkt, rain_ev, 0.0, 0.0, 0.0, rain_data);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_sync_bpkt);
+        let th_ev = if raining && thundering { bedrock_packets::LEVEL_EVENT_START_THUNDER } else { bedrock_packets::LEVEL_EVENT_STOP_THUNDER };
+        let th_data = if raining && thundering { bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA } else { 0 };
+        g_sync_bpkt.clear();
+        bedrock_packets::encode_level_event(g_sync_bpkt, th_ev, 0.0, 0.0, 0.0, th_data);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_sync_bpkt);
+    }
+}
+
 fn broadcast_weather_levels(
     jsrv: java_proto::Server&,
     ws:   weather::WeatherState&,
@@ -151,6 +189,22 @@ fn broadcast_weather_levels(
     if !ws.rain_level_changed && !ws.thunder_level_changed { return; }
     if has_active_java(jsrv) {
         java_proto::broadcast_weather_levels(jsrv, ws.rain_level_changed, ws.rain_level, ws.thunder_level_changed, ws.thunder_level);
+    }
+}
+
+// Dimension-scoped Java weather level interpolation broadcast (Overworld only).
+fn broadcast_weather_levels_dim(
+    jsrv: java_proto::Server&,
+    pmgr: player::Manager&,
+    dim:  i32,
+    ws:   weather::WeatherState&,
+) {
+    if dim != world::DIM_OVERWORLD { return; }
+    if !ws.rain_level_changed && !ws.thunder_level_changed { return; }
+    if has_active_java(jsrv) {
+        g_sync_jpkt.clear();
+        java_packets::encode_weather_levels(g_sync_jpkt, ws.rain_level_changed, ws.rain_level, ws.thunder_level_changed, ws.thunder_level);
+        java_proto::broadcast_play_dim(jsrv, pmgr, dim, g_sync_jpkt);
     }
 }
 
@@ -173,6 +227,30 @@ fn broadcast_sound(
         g_sync_bpkt.clear();
         bedrock_packets::encode_level_event(g_sync_bpkt, BEDROCK_LEVEL_SOUND_CLICK, x as f32, y as f32, z as f32, 0);
         bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
+    }
+}
+
+fn broadcast_sound_dim(
+    jsrv:       java_proto::Server&,
+    bsrv:       bedrock_proto::Server&,
+    pmgr:       player::Manager&,
+    dim:        i32,
+    sound_name: const u8[:],
+    x:          f64,
+    y:          f64,
+    z:          f64,
+    volume:     f32,
+    pitch:      f32,
+) {
+    if has_active_java(jsrv) {
+        g_sync_jpkt.clear();
+        java_packets::encode_sound(g_sync_jpkt, sound_name, SYNC_SOUND_CAT_MASTER, x, y, z, volume, pitch, 0);
+        java_proto::broadcast_play_dim(jsrv, pmgr, dim, g_sync_jpkt);
+    }
+    if has_active_bedrock(bsrv) {
+        g_sync_bpkt.clear();
+        bedrock_packets::encode_level_event(g_sync_bpkt, BEDROCK_LEVEL_SOUND_CLICK, x as f32, y as f32, z as f32, 0);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_sync_bpkt);
     }
 }
 
