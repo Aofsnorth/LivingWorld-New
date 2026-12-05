@@ -806,17 +806,27 @@ fn test_use_item_on_resync_and_window_id_increment() {
     var p1: u8[>..] = [];
     encode_use_item_on_payload(p1, 3, 64, 4, 1, 1);
     assert(java_proto::handle_play_world(jsrv, c, java_packets::SB_PLAY_USE_ITEM_ON, p1, w, pmgr, drop_store, containers));
-    assert(c.open_window_id == 1 && c.open_window_type == 2);
+    assert(c.open_window_id == 1 && c.open_window_type == 2 && c.open_is_ender_chest);
+    assert(container::find_chest(containers, 3, 64, 4) < 0);
+
+    // Wave 76: clicking into ender chest slot 0 writes to player's personal ender_chest, never world containers.
+    let planks = item::id_by_name("minecraft:oak_planks");
+    assert(planks != item::ITEM_AIR);
+    c.cursor = item::ItemStack { item_id: planks, count: 2 };
+    var ck1: u8[>..] = [];
+    encode_click_payload(ck1, 1, c.state_id, 0, 0, 0);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, ck1, w, pmgr, perms, drop_store, mobs, containers);
+    assert(container::find_chest(containers, 3, 64, 4) < 0);
+    assert(pmgr.players[pidx].ender_chest[0].item_id == planks && pmgr.players[pidx].ender_chest[0].count == 2);
+    assert(item::is_empty(c.cursor));
 
     // Interact 2: barrel (5,64,4) face=1 -> window_id=2 + resync BlockUpdate at (5,64,4) and (5,65,4)
     var p2: u8[>..] = [];
     encode_use_item_on_payload(p2, 5, 64, 4, 1, 2);
     assert(java_proto::handle_play_world(jsrv, c, java_packets::SB_PLAY_USE_ITEM_ON, p2, w, pmgr, drop_store, containers));
-    assert(c.open_window_id == 2 && c.open_window_type == 2);
+    assert(c.open_window_id == 2 && c.open_window_type == 2 && !c.open_is_ender_chest);
 
     // Verify container_click works with incremented window_id=2
-    let planks = item::id_by_name("minecraft:oak_planks");
-    assert(planks != item::ITEM_AIR);
     c.cursor = item::ItemStack { item_id: planks, count: 3 };
     var ck2: u8[>..] = [];
     encode_click_payload(ck2, 2, c.state_id, 0, 0, 0);

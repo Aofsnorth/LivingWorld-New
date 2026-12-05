@@ -52,7 +52,7 @@ fn close_open_barrel_for_conn(
     w: world::World&,
 ) {
     if c.open_window_id <= 0 { return; }
-    if c.open_window_type != MENU_TYPE_GENERIC_9X3 { return; }
+    if c.open_window_type != MENU_TYPE_GENERIC_9X3 || c.open_is_ender_chest { return; }
     let bx = c.open_bx;
     let by = c.open_by;
     let bz = c.open_bz;

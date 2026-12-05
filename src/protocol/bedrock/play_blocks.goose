@@ -96,7 +96,7 @@ fn handle_bedrock_click_block(
     let has_held_item = hslot >= 0 && hslot < 9 && !item::is_empty(pmgr.players[pidx].inventory[hslot]);
     let allow_block_interact = !pmgr.players[pidx].sneaking || !has_held_item;
 
-    if try_interact_bedrock_block(s, peer_idx, pidx, bx, by, bz, face, hslot, has_held_item, allow_block_interact, target_blk, w, pmgr, drop_store) {
+    if try_interact_bedrock_block(s, peer_idx, pidx, bx, by, bz, face, hslot, has_held_item, allow_block_interact, target_blk, w, pmgr, drop_store, containers) {
         return;
     }
 
@@ -232,8 +232,23 @@ fn handle_bedrock_click_block(
                 let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.BlastFurnace);
             } else if g_bblk_bname == "minecraft:smoker" {
                 let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.Smoker);
-            } else if g_bblk_bname == "minecraft:chest" || g_bblk_bname == "minecraft:trapped_chest" || g_bblk_bname == "minecraft:barrel" || g_bblk_bname == "minecraft:ender_chest" {
+            } else if g_bblk_bname == "minecraft:chest" || g_bblk_bname == "minecraft:trapped_chest" || g_bblk_bname == "minecraft:barrel" {
                 let _ = container::ensure_chest(containers, px, py, pz);
+                if g_bblk_bname == "minecraft:chest" || g_bblk_bname == "minecraft:trapped_chest" {
+                    let pidx_pair = find_matching_bedrock_chest_partner(w, containers, px, py, pz, g_bblk_bname);
+                    if pidx_pair >= 0 {
+                        let ptx = containers.chests[pidx_pair].x;
+                        let pty = containers.chests[pidx_pair].y;
+                        let ptz = containers.chests[pidx_pair].z;
+                        let self_lead = px < ptx || (px == ptx && pz < ptz);
+                        g_bblk_psnd.clear();
+                        bedrock_packets::encode_chest_pair_block_actor_data(g_bblk_psnd, px, py, pz, ptx, ptz, self_lead);
+                        broadcast_game_packet(s, g_bblk_psnd);
+                        g_bblk_psnd.clear();
+                        bedrock_packets::encode_chest_pair_block_actor_data(g_bblk_psnd, ptx, pty, ptz, px, pz, !self_lead);
+                        broadcast_game_packet(s, g_bblk_psnd);
+                    }
+                }
             }
             if is_door {
                 world::set_block(w, px, py + 1, pz, door_upper_id);

@@ -26,9 +26,10 @@ import protocol.bedrock.session;
 import protocol.bedrock.play_inventory;
 
 // Module-level reusable scratch buffers for Bedrock cracking and block-breaking paths.
-var g_bbrk_pkt:  u8[>..] = [];
-var g_bbrk_str:  u8[>..] = [];
-var g_bbrk_str2: u8[>..] = [];
+var g_bbrk_pkt:            u8[>..]                          = [];
+var g_bbrk_str:            u8[>..]                          = [];
+var g_bbrk_str2:           u8[>..]                          = [];
+var g_bbrk_campfire_drops: container::CampfireCookDrop[>..] = [];
 
 fn is_double_plant(block_id: u16) -> bool {
     return blocks::is_double_plant(block_id);
@@ -349,6 +350,15 @@ fn break_block_bedrock_with_sync(
             }
             let _ = container::remove_furnace(containers, bx, by, bz);
         }
+    } else if container::find_campfire(containers, bx, by, bz) >= 0 {
+        g_bbrk_campfire_drops.clear();
+        let _ = container::campfire_pop_all(containers, bx, by, bz, g_bbrk_campfire_drops);
+        for &cd in g_bbrk_campfire_drops {
+            if !item::is_empty(cd.item) {
+                let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, cd.item);
+            }
+        }
+        let _ = container::remove_campfire(containers, bx, by, bz);
     }
     if pmgr.players[pidx].gamemode != 1 {
         hunger::exhaust_break_block(pmgr.players[pidx].hunger_state);

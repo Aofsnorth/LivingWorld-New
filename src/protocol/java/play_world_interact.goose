@@ -133,6 +133,7 @@ fn handle_play_use_item_on_inner(
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = MENU_TYPE_CRAFTING;
+            c.open_is_ender_chest = false;
             for i in 9 { c.craft_grid[i] = item::empty_stack(); }
             g_pwi_pkt.clear();
             java_packets::encode_open_screen(g_pwi_pkt, wid, MENU_TYPE_CRAFTING, "Crafting");
@@ -155,10 +156,11 @@ fn handle_play_use_item_on_inner(
             if !same_open_barrel {
                 close_open_barrel_for_conn(s, c, w);
             }
+            let is_ender = g_pwi_tname == "minecraft:ender_chest";
             let wtype: i32 = if is_shulker { MENU_TYPE_SHULKER_BOX } else { MENU_TYPE_GENERIC_9X3 };
             let title: const u8[:] = if is_barrel {
                 "Barrel"
-            } else if g_pwi_tname == "minecraft:ender_chest" {
+            } else if is_ender {
                 "Ender Chest"
             } else if is_shulker {
                 "Shulker Box"
@@ -168,13 +170,22 @@ fn handle_play_use_item_on_inner(
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = wtype;
+            c.open_is_ender_chest = is_ender;
             c.open_bx = bx;
             c.open_by = by;
             c.open_bz = bz;
             c.state_id++;
+            if is_ender {
+                g_pwi_pkt.clear();
+                java_packets::encode_open_screen(g_pwi_pkt, wid, wtype, title);
+                encode_ender_chest_content(g_pwi_pkt, wid, c.state_id, pmgr.players[c.player_idx], c.cursor);
+                send_conn(c, g_pwi_pkt);
+                send_use_item_on_resync(c, w, bx, by, bz, face);
+                return;
+            }
             let existed = container::find_chest(containers, bx, by, bz) >= 0;
             let cidx = container::ensure_chest(containers, bx, by, bz);
-            if !existed && g_pwi_tname != "minecraft:ender_chest" && !is_shulker {
+            if !existed && !is_shulker {
                 g_pwi_near_blks.clear();
                 var dy: i32 = -2;
                 while dy <= 1 {
@@ -231,6 +242,7 @@ fn handle_play_use_item_on_inner(
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = wtype;
+            c.open_is_ender_chest = false;
             c.open_bx = bx;
             c.open_by = by;
             c.open_bz = bz;
@@ -253,6 +265,7 @@ fn handle_play_use_item_on_inner(
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = MENU_TYPE_ENCHANTMENT;
+            c.open_is_ender_chest = false;
             c.open_bx = bx;
             c.open_by = by;
             c.open_bz = bz;
@@ -328,6 +341,7 @@ fn handle_play_use_item_on_inner(
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = MENU_TYPE_BREWING_STAND;
+            c.open_is_ender_chest = false;
             c.open_bx = bx;
             c.open_by = by;
             c.open_bz = bz;
@@ -348,6 +362,7 @@ fn handle_play_use_item_on_inner(
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = ws_jtype;
+            c.open_is_ender_chest = false;
             c.open_bx = bx;
             c.open_by = by;
             c.open_bz = bz;
@@ -382,6 +397,9 @@ fn handle_play_use_item_on_inner(
                     all_relayed = false;
                 }
                 broadcast_block_update(s, bx, by, bz, fres.new_state);
+                if g_pwi_tname == "minecraft:campfire" || g_pwi_tname == "minecraft:soul_campfire" {
+                    let _ = container::campfire_set_lit(containers, bx, by, bz, redstone::get_prop_bool(fres.new_state, "lit"));
+                }
             }
             if fres.has_second_block {
                 if pdim == world::DIM_OVERWORLD && s.pending_blocks.len >= MAX_PENDING_RELAYS {
@@ -547,6 +565,25 @@ fn handle_play_use_item_on_inner(
             pmgr.players[c.player_idx].pending_swing = true;
             send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
             return;
+        }
+        if (g_pwi_tname == "minecraft:campfire" || g_pwi_tname == "minecraft:soul_campfire") && held_id != item::ITEM_AIR {
+            if container::campfire_add_item(containers, bx, by, bz, held_id) {
+                let _ = container::campfire_set_lit(containers, bx, by, bz, redstone::get_prop_bool(target_blk, "lit"));
+                if pmgr.players[c.player_idx].gamemode != GM_CREATIVE && fslot >= 0 && fslot < player::HOTBAR_SIZE && pmgr.players[c.player_idx].inventory[fslot].count > 0 {
+                    pmgr.players[c.player_idx].inventory[fslot].count--;
+                    if pmgr.players[c.player_idx].inventory[fslot].count == 0 {
+                        pmgr.players[c.player_idx].inventory[fslot] = item::empty_stack();
+                    }
+                    c.state_id++;
+                    sync_hotbar(c, pmgr.players[c.player_idx]);
+                }
+                g_pwi_pkt.clear();
+                java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
+                broadcast_play_except(s, c.fd, g_pwi_pkt);
+                pmgr.players[c.player_idx].pending_swing = true;
+                send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
+                return;
+            }
         }
         if redstone::interact_block(w, bx, by, bz) {
             let new_st = world::get_block(w, bx, by, bz);

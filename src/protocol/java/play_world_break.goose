@@ -21,11 +21,12 @@ import protocol.java.types;
 import protocol.java.transport;
 
 // Reusable alias-safe scratch buffers (cleared upfront before reuse).
-var _jbreak_pkt_buf:        u8[>..]                 = [];
-var _jbreak_cur_name_buf:   u8[>..]                 = [];
-var _jbreak_other_name_buf: u8[>..]                 = [];
-var _jbreak_popped_buf:     crack::PoppedBlock[>..] = [];
-var _jbreak_drops_buf:      item::ItemStack[>..]    = [];
+var _jbreak_pkt_buf:        u8[>..]                          = [];
+var _jbreak_cur_name_buf:   u8[>..]                          = [];
+var _jbreak_other_name_buf: u8[>..]                          = [];
+var _jbreak_popped_buf:     crack::PoppedBlock[>..]          = [];
+var _jbreak_drops_buf:      item::ItemStack[>..]             = [];
+var _jbreak_campfire_drops: container::CampfireCookDrop[>..] = [];
 
 fn handle_play_player_action(
     s:          Server&,
@@ -171,6 +172,16 @@ fn handle_play_player_action(
                     }
                     let _ = container::remove_furnace(containers, bx, by, bz);
                 }
+            } else if container::find_campfire(containers, bx, by, bz) >= 0 {
+                _jbreak_campfire_drops.clear();
+                let _ = container::campfire_pop_all(containers, bx, by, bz, _jbreak_campfire_drops);
+                for ci in _jbreak_campfire_drops.len {
+                    let cd = _jbreak_campfire_drops[ci];
+                    if !item::is_empty(cd.item) {
+                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, cd.item);
+                    }
+                }
+                let _ = container::remove_campfire(containers, bx, by, bz);
             }
             if p.gamemode != 1 {
                 let brk_bname = blocks::props(cur_blk).name;

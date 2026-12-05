@@ -180,6 +180,11 @@ fn write_player_json(p: player::Player&, out: u8[>..]&) {
         json::format_key(out, "advancements_hi");
         json::format_int(out, p.adv_mask_hi as! i64);
     }
+    if p.dim != 0 {
+        out.push(',');
+        json::format_key(out, "Dimension");
+        json::format_int(out, p.dim);
+    }
 
     out.push('}');
 }
@@ -253,6 +258,12 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
         _ => false,
     };
     if !is_obj { return false; }
+
+    p.dim = 0;
+    let dim_val, dim_ok = json::as_i64(json::member(root, "Dimension"));
+    if dim_ok && (dim_val == -1 || dim_val == 0 || dim_val == 1) {
+        p.dim = dim_val as i32;
+    }
 
     p.x = read_f64_pair(root, "X", "x", p.x);
     p.y = read_f64_pair(root, "Y", "y", p.y);

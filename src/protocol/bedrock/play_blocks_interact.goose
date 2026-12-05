@@ -27,6 +27,32 @@ var g_bint_name:      u8[>..]  = [];
 var g_bint_state:     u8[>..]  = [];
 var g_bint_near_blks: u16[>..] = [];
 
+fn find_matching_bedrock_chest_partner(
+    w:           world::World&,
+    containers:  container::Store&,
+    bx:          i32,
+    by:          i32,
+    bz:          i32,
+    target_name: const u8[:],
+) -> i64 {
+    if target_name != "minecraft:chest" && target_name != "minecraft:trapped_chest" { return -1; }
+    let dxs: i32[4] = [1, -1, 0, 0];
+    let dzs: i32[4] = [0, 0, 1, -1];
+    for di in 4 {
+        let nx = bx + dxs[di];
+        let nz = bz + dzs[di];
+        let pidx = container::find_chest(containers, nx, by, nz);
+        if pidx < 0 { continue; }
+        let nb = world::get_block(w, nx, by, nz);
+        g_bint_state.clear();
+        blocks::append_name(nb, g_bint_state);
+        if g_bint_state == target_name {
+            return pidx;
+        }
+    }
+    return -1;
+}
+
 fn try_open_bedrock_container_or_bed(
     s:          Server&,
     peer_idx:   i64,
@@ -49,9 +75,37 @@ fn try_open_bedrock_container_or_bed(
         || g_bint_name == "minecraft:barrel"
         || g_bint_name == "minecraft:ender_chest"
         || is_shulker {
+        let is_ender = g_bint_name == "minecraft:ender_chest";
+        if is_ender {
+            s.peers[peer_idx].open_window_id = WINDOW_ID_CHEST;
+            s.peers[peer_idx].open_container_type = CONTAINER_TYPE_CHEST;
+            s.peers[peer_idx].open_is_ender_chest = true;
+            s.peers[peer_idx].open_partner_checked = true;
+            s.peers[peer_idx].open_has_partner = false;
+            s.peers[peer_idx].open_bx = bx;
+            s.peers[peer_idx].open_by = by;
+            s.peers[peer_idx].open_bz = bz;
+            resync_block_to_peer(s, peer_idx, w, bx, by, bz);
+            g_bint_pkt.clear();
+            bedrock_packets::encode_container_open(g_bint_pkt, WINDOW_ID_CHEST, CONTAINER_TYPE_CHEST, bx, by, bz, -1);
+            send_reliable(s, peer_idx, g_bint_pkt);
+            var e_ids: u16[27] = [0; 27];
+            var e_cnt: u8[27]  = [0; 27];
+            var e_dmg: i16[27] = [0; 27];
+            for si in 27 {
+                let st = pmgr.players[pidx].ender_chest[si];
+                e_ids[si] = st.item_id;
+                e_cnt[si] = st.count;
+                e_dmg[si] = st.durability;
+            }
+            g_bint_pkt.clear();
+            bedrock_packets::encode_inventory_content_damaged(g_bint_pkt, WINDOW_ID_CHEST, e_ids, e_cnt, e_dmg, BEDROCK_SLOT_CHEST_BASE as i32);
+            send_reliable(s, peer_idx, g_bint_pkt);
+            return true;
+        }
         let existed = container::find_chest(containers, bx, by, bz) >= 0;
         let cidx = container::ensure_chest(containers, bx, by, bz);
-        if !existed && g_bint_name != "minecraft:ender_chest" && !is_shulker {
+        if !existed && !is_shulker {
             g_bint_near_blks.clear();
             var dy: i32 = -2;
             while dy <= 1 {
@@ -72,25 +126,45 @@ fn try_open_bedrock_container_or_bed(
             container::populate_structure_chest_loot(containers.chests[cidx], skind, w.seed as! u64);
             containers.dirty = true;
         }
-        s.peers[peer_idx].open_window_id = WINDOW_ID_CHEST;
-        // Bedrock ContainerOpen (0x2E) uses CONTAINER_TYPE_CHEST (0) for shulker boxes;
-        // bedrock_packets::CONTAINER_SHULKER_BOX (30) is an ItemStackRequest ContainerEnumName only.
-        s.peers[peer_idx].open_container_type = CONTAINER_TYPE_CHEST;
-        s.peers[peer_idx].open_bx = bx;
-        s.peers[peer_idx].open_by = by;
-        s.peers[peer_idx].open_bz = bz;
-        resync_block_to_peer(s, peer_idx, w, bx, by, bz);
-        g_bint_pkt.clear();
-        bedrock_packets::encode_container_open(g_bint_pkt, WINDOW_ID_CHEST, CONTAINER_TYPE_CHEST, bx, by, bz, -1);
-        send_reliable(s, peer_idx, g_bint_pkt);
         let is_chest_block = target_blk == blocks::CHEST
             || g_bint_name == "minecraft:chest"
             || g_bint_name == "minecraft:trapped_chest";
         let partner_idx: i64 = if is_chest_block {
-            open_bedrock_chest_partner_idx(s, peer_idx, containers)
+            find_matching_bedrock_chest_partner(w, containers, bx, by, bz, g_bint_name)
         } else {
             -1
         };
+        s.peers[peer_idx].open_window_id = WINDOW_ID_CHEST;
+        // Bedrock ContainerOpen (0x2E) uses CONTAINER_TYPE_CHEST (0) for shulker boxes;
+        // bedrock_packets::CONTAINER_SHULKER_BOX (30) is an ItemStackRequest ContainerEnumName only.
+        s.peers[peer_idx].open_container_type = CONTAINER_TYPE_CHEST;
+        s.peers[peer_idx].open_is_ender_chest = false;
+        s.peers[peer_idx].open_partner_checked = true;
+        s.peers[peer_idx].open_has_partner = partner_idx >= 0;
+        if partner_idx >= 0 {
+            s.peers[peer_idx].open_partner_bx = containers.chests[partner_idx].x;
+            s.peers[peer_idx].open_partner_by = containers.chests[partner_idx].y;
+            s.peers[peer_idx].open_partner_bz = containers.chests[partner_idx].z;
+        }
+        s.peers[peer_idx].open_bx = bx;
+        s.peers[peer_idx].open_by = by;
+        s.peers[peer_idx].open_bz = bz;
+        resync_block_to_peer(s, peer_idx, w, bx, by, bz);
+        if partner_idx >= 0 {
+            let ptx = containers.chests[partner_idx].x;
+            let pty = containers.chests[partner_idx].y;
+            let ptz = containers.chests[partner_idx].z;
+            let self_lead = bx < ptx || (bx == ptx && bz < ptz);
+            g_bint_pkt.clear();
+            bedrock_packets::encode_chest_pair_block_actor_data(g_bint_pkt, bx, by, bz, ptx, ptz, self_lead);
+            send_reliable(s, peer_idx, g_bint_pkt);
+            g_bint_pkt.clear();
+            bedrock_packets::encode_chest_pair_block_actor_data(g_bint_pkt, ptx, pty, ptz, bx, bz, !self_lead);
+            send_reliable(s, peer_idx, g_bint_pkt);
+        }
+        g_bint_pkt.clear();
+        bedrock_packets::encode_container_open(g_bint_pkt, WINDOW_ID_CHEST, CONTAINER_TYPE_CHEST, bx, by, bz, -1);
+        send_reliable(s, peer_idx, g_bint_pkt);
         g_bint_pkt.clear();
         if partner_idx >= 0 {
             var d_ids: u16[54] = [0; 54];
@@ -147,6 +221,9 @@ fn try_open_bedrock_container_or_bed(
         let fidx = container::ensure_furnace_kind(containers, bx, by, bz, fkind);
         s.peers[peer_idx].open_window_id = WINDOW_ID_FURNACE;
         s.peers[peer_idx].open_container_type = ctype;
+        s.peers[peer_idx].open_is_ender_chest = false;
+        s.peers[peer_idx].open_partner_checked = false;
+        s.peers[peer_idx].open_has_partner = false;
         s.peers[peer_idx].open_bx = bx;
         s.peers[peer_idx].open_by = by;
         s.peers[peer_idx].open_bz = bz;
@@ -199,6 +276,7 @@ fn try_interact_bedrock_block(
     w:                    world::World&,
     pmgr:                 player::Manager&,
     drop_store:           drops::Store&,
+    containers:           container::Store&,
 ) -> bool {
     if !allow_block_interact { return false; }
     // Ring Bell (BlockEvent + Bell BlockActorData + sound + crossplay relay)
@@ -245,6 +323,8 @@ fn try_interact_bedrock_block(
         return true;
     }
 
+    g_bint_name.clear();
+    blocks::append_name(target_blk, g_bint_name);
     let held_id: u16 = if has_held_item { pmgr.players[pidx].inventory[hslot].item_id } else { item::ITEM_AIR };
     let pdim = pmgr.players[pidx].dim;
     let bc_before = w.block_changes.len;
@@ -262,6 +342,9 @@ fn try_interact_bedrock_block(
     if fres.handled {
         if fres.block_changed {
             emit_block_change(s, bx, by, bz, fres.new_state);
+            if g_bint_name == "minecraft:campfire" || g_bint_name == "minecraft:soul_campfire" {
+                let _ = container::campfire_set_lit(containers, bx, by, bz, redstone::get_prop_bool(fres.new_state, "lit"));
+            }
         }
         if fres.has_second_block {
             emit_block_change(s, fres.second_x, fres.second_y, fres.second_z, fres.second_state);
@@ -395,6 +478,21 @@ fn try_interact_bedrock_block(
         }
         broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
         return true;
+    }
+
+    if (g_bint_name == "minecraft:campfire" || g_bint_name == "minecraft:soul_campfire") && held_id != item::ITEM_AIR {
+        if container::campfire_add_item(containers, bx, by, bz, held_id) {
+            let _ = container::campfire_set_lit(containers, bx, by, bz, redstone::get_prop_bool(target_blk, "lit"));
+            if pmgr.players[pidx].gamemode != 1 && hslot >= 0 && hslot < 9 && pmgr.players[pidx].inventory[hslot].count > 0 {
+                pmgr.players[pidx].inventory[hslot].count--;
+                if pmgr.players[pidx].inventory[hslot].count == 0 {
+                    pmgr.players[pidx].inventory[hslot] = item::empty_stack();
+                }
+                sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
+            }
+            broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
+            return true;
+        }
     }
 
     // Interact with redstone/doors/trapdoors/fence gates/levers when not sneaking with an item

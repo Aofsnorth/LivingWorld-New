@@ -82,6 +82,24 @@ fn encode_chest_content(
     codec::frame_java_packet(out, java_packets::CB_PLAY_SET_CONTENT, g_jp_chest_body);
 }
 
+fn encode_ender_chest_content(
+    out:      u8[>..]&,
+    win_id:   i32,
+    state_id: i32,
+    p:        player::Player&,
+    carried:  item::ItemStack,
+) {
+    g_jp_chest_body.clear();
+    codec::write_i32(g_jp_chest_body, win_id);
+    codec::write_i32(g_jp_chest_body, state_id);
+    codec::write_i32(g_jp_chest_body, CHEST_CONTENT_SLOT_COUNT);
+    for i in CHEST_SLOT_COUNT { java_packets::write_slot_stack(g_jp_chest_body, p.ender_chest[i]); }
+    for i in CHEST_SLOT_COUNT { java_packets::write_slot_stack(g_jp_chest_body, p.inventory[player::HOTBAR_SIZE + i]); }
+    for i in player::HOTBAR_SIZE { java_packets::write_slot_stack(g_jp_chest_body, p.inventory[i]); }
+    java_packets::write_slot_stack(g_jp_chest_body, carried);
+    codec::frame_java_packet(out, java_packets::CB_PLAY_SET_CONTENT, g_jp_chest_body);
+}
+
 fn encode_furnace_content(
     out:      u8[>..]&,
     win_id:   i32,
@@ -385,7 +403,7 @@ fn place_java_block(
             let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.BlastFurnace);
         } else if g_jp_place_bname == "minecraft:smoker" {
             let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.Smoker);
-        } else if g_jp_place_bname == "minecraft:chest" || g_jp_place_bname == "minecraft:trapped_chest" || g_jp_place_bname == "minecraft:barrel" || g_jp_place_bname == "minecraft:ender_chest" {
+        } else if g_jp_place_bname == "minecraft:chest" || g_jp_place_bname == "minecraft:trapped_chest" || g_jp_place_bname == "minecraft:barrel" {
             let _ = container::ensure_chest(containers, px, py, pz);
         }
     }

@@ -75,6 +75,8 @@ fn disconnect_java_conn(
     c.state = ConnState.Closed;
     close_open_barrel_for_conn(s, c, w);
     c.open_window_id = 0;
+    c.open_window_type = 0;
+    c.open_is_ender_chest = false;
     c.tx_error = false;
     c.tx_buf.clear();
     c.tx_head = 0;

@@ -55,6 +55,7 @@ struct JavaConn {
     open_window_id:        i32                = 0,
     next_window_id:        i32                = 1,
     open_window_type:      i32                = 0,
+    open_is_ender_chest:   bool               = false,
     open_bx:               i32                = 0,
     open_by:               i32                = 0,
     open_bz:               i32                = 0,

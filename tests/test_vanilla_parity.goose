@@ -31,6 +31,7 @@ fn run_all() {
     test_wave74_75_lwc4_and_campfire();
     test_wave74_75_mob_iframe_and_multidim();
     test_wave74_75_bedrock_and_player_json();
+    test_wave76_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -480,4 +481,132 @@ fn test_wave74_75_bedrock_and_player_json() {
     assert(p_in.inventory[2].potion_id == 12);
     assert(item::is_empty(p_in.ender_chest[0]));
     assert(p_in.ender_chest[5].item_id == 10 && p_in.ender_chest[5].count == 3 && p_in.ender_chest[5].potion_id == 9);
+}
+
+fn w76_find_bytes(hay: const u8[:], needle: const u8[:]) -> i64 {
+    if needle.len == 0 || needle.len > hay.len {
+        return -1;
+    }
+    var i: i64 = 0;
+    while i <= hay.len - needle.len {
+        var ok = true;
+        var j: i64 = 0;
+        while j < needle.len {
+            if hay[i + j] != needle[j] {
+                ok = false;
+                break;
+            }
+            j++;
+        }
+        if ok {
+            return i;
+        }
+        i++;
+    }
+    return -1;
+}
+
+fn test_wave76_parity() {
+    // 1. Player JSON Dimension persistence: omit default 0, round-trip -1/1, reset stale, reject invalid.
+    var p0 = player::Player {};
+    p0.username = "DimZero";
+    p0.dim = 0;
+    var j0: u8[>..] = [];
+    player_persistence::write_player_json(p0, j0);
+    assert(w76_find_bytes(j0, "\"Dimension\"") < 0);
+
+    var p_stale = player::Player {};
+    p_stale.dim = 1;
+    assert(player_persistence::apply_player_json(j0, p_stale));
+    assert(p_stale.dim == 0);
+
+    var pn = player::Player {};
+    pn.username = "DimNether";
+    pn.dim = -1;
+    var jn: u8[>..] = [];
+    player_persistence::write_player_json(pn, jn);
+    assert(w76_find_bytes(jn, "\"Dimension\":-1") >= 0);
+    var pn_in = player::Player {};
+    assert(player_persistence::apply_player_json(jn, pn_in));
+    assert(pn_in.dim == -1);
+
+    var pe = player::Player {};
+    pe.username = "DimEnd";
+    pe.dim = 1;
+    var je: u8[>..] = [];
+    player_persistence::write_player_json(pe, je);
+    assert(w76_find_bytes(je, "\"Dimension\":1") >= 0);
+    var pe_in = player::Player {};
+    assert(player_persistence::apply_player_json(je, pe_in));
+    assert(pe_in.dim == 1);
+
+    var p_bad = player::Player {};
+    p_bad.dim = -1;
+    assert(player_persistence::apply_player_json("{\"Dimension\":2}", p_bad));
+    assert(p_bad.dim == 0);
+    p_bad.dim = 1;
+    assert(player_persistence::apply_player_json("{\"Dimension\":-2}", p_bad));
+    assert(p_bad.dim == 0);
+    p_bad.dim = 1;
+    assert(player_persistence::apply_player_json("{\"Dimension\":1.5}", p_bad));
+    assert(p_bad.dim == 0);
+    p_bad.dim = -1;
+    assert(player_persistence::apply_player_json("{\"Dimension\":\"nether\"}", p_bad));
+    assert(p_bad.dim == 0);
+
+    // 2. Bedrock BlockActorData (0x38) double-chest pairing NBT encoder (lead & follower).
+    var pkt_lead: u8[>..] = [];
+    bedrock_packets::encode_chest_pair_block_actor_data(pkt_lead, 10, 64, -5, 11, -5, true);
+    var body_lead: u8[>..] = [];
+    let pk_lead, ok_lead = unwrap_bedrock_packet(pkt_lead, body_lead);
+    assert(ok_lead && pk_lead == bedrock_packets::PK_BLOCK_ACTOR_DATA);
+    var hdr: u8[>..] = [];
+    codec::write_zigzag32(hdr, 10);
+    codec::write_zigzag32(hdr, 64);
+    codec::write_zigzag32(hdr, -5);
+    assert(w76_find_bytes(body_lead, hdr) == 0);
+    assert(w76_find_bytes(body_lead, "Chest") >= 0);
+
+    var exp_lead: u8[>..] = [];
+    exp_lead.push(1); // TAG_Byte
+    codec::write_string(exp_lead, "pairlead");
+    exp_lead.push(1);
+    exp_lead.push(3); // TAG_Int
+    codec::write_string(exp_lead, "pairx");
+    codec::write_zigzag32(exp_lead, 11);
+    exp_lead.push(3); // TAG_Int
+    codec::write_string(exp_lead, "pairz");
+    codec::write_zigzag32(exp_lead, -5);
+    assert(w76_find_bytes(body_lead, exp_lead) >= 0);
+
+    var pkt_sub: u8[>..] = [];
+    bedrock_packets::encode_chest_pair_block_actor_data(pkt_sub, 11, 64, -5, 10, -5, false);
+    var body_sub: u8[>..] = [];
+    let pk_sub, ok_sub = unwrap_bedrock_packet(pkt_sub, body_sub);
+    assert(ok_sub && pk_sub == bedrock_packets::PK_BLOCK_ACTOR_DATA);
+    var exp_sub: u8[>..] = [];
+    exp_sub.push(1); // TAG_Byte
+    codec::write_string(exp_sub, "pairlead");
+    exp_sub.push(0);
+    exp_sub.push(3); // TAG_Int
+    codec::write_string(exp_sub, "pairx");
+    codec::write_zigzag32(exp_sub, 10);
+    exp_sub.push(3); // TAG_Int
+    codec::write_string(exp_sub, "pairz");
+    codec::write_zigzag32(exp_sub, -5);
+    assert(w76_find_bytes(body_sub, exp_sub) >= 0);
+
+    // 3. Campfire unlit add + pop_all on break preserves raw food without cooking while unlit.
+    var cs = container::Store {};
+    let beef = item::id_by_name("minecraft:beef");
+    assert(beef != item::ITEM_AIR);
+    assert(container::campfire_add_item(cs, 4, 65, 9, beef));
+    container::campfire_set_lit(cs, 4, 65, 9, false);
+    let cf_idx = container::find_campfire(cs, 4, 65, 9);
+    assert(cf_idx >= 0 && !cs.campfires[cf_idx].lit);
+    var popped: container::CampfireCookDrop[>..] = [];
+    let n_pop = container::campfire_pop_all(cs, 4, 65, 9, popped);
+    assert(n_pop == 1 && popped.len == 1 && popped[0].item.item_id == beef && popped[0].item.count == 1);
+    assert(container::remove_campfire(cs, 4, 65, 9));
+    assert(container::find_campfire(cs, 4, 65, 9) < 0);
 }

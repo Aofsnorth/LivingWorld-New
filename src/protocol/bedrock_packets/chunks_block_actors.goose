@@ -127,6 +127,46 @@ fn encode_bell_block_actor_data(out: u8[>..]&, x: i32, y: i32, z: i32, direction
     wrap_game_batch(out, PK_BLOCK_ACTOR_DATA, g_ba_body);
 }
 
+// Encode Bedrock BlockActorData (0x38) for a paired double Chest (pairlead, pairx, pairz).
+fn encode_chest_pair_block_actor_data(out: u8[>..]&, x: i32, y: i32, z: i32, pair_x: i32, pair_z: i32, is_lead: bool) {
+    g_ba_body.clear();
+    codec::write_zigzag32(g_ba_body, x);
+    codec::write_zigzag32(g_ba_body, y);
+    codec::write_zigzag32(g_ba_body, z);
+    g_ba_body.push(NBT_TAG_COMPOUND);
+    g_ba_body.push(0); // empty root name
+    g_ba_body.push(NBT_TAG_STRING);
+    codec::write_string(g_ba_body, "id");
+    codec::write_string(g_ba_body, "Chest");
+    g_ba_body.push(NBT_TAG_INT);
+    codec::write_string(g_ba_body, "x");
+    codec::write_zigzag32(g_ba_body, x);
+    g_ba_body.push(NBT_TAG_INT);
+    codec::write_string(g_ba_body, "y");
+    codec::write_zigzag32(g_ba_body, y);
+    g_ba_body.push(NBT_TAG_INT);
+    codec::write_string(g_ba_body, "z");
+    codec::write_zigzag32(g_ba_body, z);
+    g_ba_body.push(NBT_TAG_BYTE);
+    codec::write_string(g_ba_body, "isMovable");
+    g_ba_body.push(1);
+    g_ba_body.push(NBT_TAG_BYTE);
+    codec::write_string(g_ba_body, "pairlead");
+    if is_lead {
+        g_ba_body.push(1);
+    } else {
+        g_ba_body.push(0);
+    }
+    g_ba_body.push(NBT_TAG_INT);
+    codec::write_string(g_ba_body, "pairx");
+    codec::write_zigzag32(g_ba_body, pair_x);
+    g_ba_body.push(NBT_TAG_INT);
+    codec::write_string(g_ba_body, "pairz");
+    codec::write_zigzag32(g_ba_body, pair_z);
+    g_ba_body.push(NBT_TAG_END);
+    wrap_game_batch(out, PK_BLOCK_ACTOR_DATA, g_ba_body);
+}
+
 fn encode_update_block(out: u8[>..]&, x: i32, y: i32, z: i32, canonical_state: u16) {
     g_ba_body.clear();
     codec::write_zigzag32(g_ba_body, x);

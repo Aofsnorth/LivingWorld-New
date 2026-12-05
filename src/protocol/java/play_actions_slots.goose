@@ -195,12 +195,19 @@ fn handle_quick_craft_drag(
             if item::is_empty(c.cursor) { break; }
             let sl = s_raw;
             if is_chest {
-                let cidx = container::ensure_chest(containers, c.open_bx, c.open_by, c.open_bz);
                 if sl >= 0 && sl < CHEST_SLOT_COUNT {
-                    if apply_drag_add(containers.chests[cidx].slots[sl], c.cursor, per_slot) {
-                        containers.dirty = true;
-                        let st = containers.chests[cidx].slots[sl];
-                        java_packets::encode_set_container_slot_stack(g_jslots_drag_pkt, win_id, c.state_id, sl, st);
+                    if c.open_is_ender_chest {
+                        if apply_drag_add(pmgr.players[c.player_idx].ender_chest[sl], c.cursor, per_slot) {
+                            let st = pmgr.players[c.player_idx].ender_chest[sl];
+                            java_packets::encode_set_container_slot_stack(g_jslots_drag_pkt, win_id, c.state_id, sl, st);
+                        }
+                    } else {
+                        let cidx = container::ensure_chest(containers, c.open_bx, c.open_by, c.open_bz);
+                        if apply_drag_add(containers.chests[cidx].slots[sl], c.cursor, per_slot) {
+                            containers.dirty = true;
+                            let st = containers.chests[cidx].slots[sl];
+                            java_packets::encode_set_container_slot_stack(g_jslots_drag_pkt, win_id, c.state_id, sl, st);
+                        }
                     }
                 } else {
                     var inv_idx: i64 = -1;
@@ -336,6 +343,7 @@ fn handle_container_close(
     c.drag_slots.clear();
     c.open_window_id = 0;
     c.open_window_type = 0;
+    c.open_is_ender_chest = false;
     c.state_id++;
     g_jslots_close_pkt.clear();
     // Always send SetCursorItem(empty) (Protocol 777 ID 98) and clear crafting slots 0..4 on

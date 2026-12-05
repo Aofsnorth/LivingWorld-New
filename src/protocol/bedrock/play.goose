@@ -287,6 +287,9 @@ fn handle_single_game_packet(
             if wid == s.peers[peer_idx].open_window_id {
                 s.peers[peer_idx].open_window_id = 0;
                 s.peers[peer_idx].open_container_type = 0;
+                s.peers[peer_idx].open_is_ender_chest = false;
+                s.peers[peer_idx].open_partner_checked = false;
+                s.peers[peer_idx].open_has_partner = false;
             }
             var returned_items = false;
             if !item::is_empty(s.peers[peer_idx].cursor_item) {
