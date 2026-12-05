@@ -1564,35 +1564,53 @@ fn test_java_26_3_commands_damage_and_execute_redirects() {
     assert(ok_nc && node_count > 100);
     pos += nc_n;
 
-    var node_flags:         u8[>..]  = [];
-    var node_redir:         i32[>..] = [];
-    var root_children:      i32[>..] = [];
-    var exec_children:      i32[>..] = [];
-    var ret_children:       i32[>..] = [];
-    var playsound_children: i32[>..] = [];
-    var summon_children:    i32[>..] = [];
-    var time_sub_children:  i32[>..] = [];
-    var time_arg_children:  i32[>..] = [];
-    var weather_sub_kids:   i32[>..] = [];
-    var weather_arg_kids:   i32[>..] = [];
-    var wb_sub_children:    i32[>..] = [];
-    var wb_dist_children:   i32[>..] = [];
-    var fl_sub_children:    i32[>..] = [];
-    var fl_col_children:    i32[>..] = [];
-    var damage_idx:         i32      = -1;
-    var execute_idx:        i32      = -1;
-    var ret_idx:            i32      = -1;
-    var exec_run_idx:       i32      = -1;
-    var damage_amt_ok:      bool     = false;
-    var damage_res_ok:      bool     = false;
-    var return_run_ok:      bool     = false;
-    var playsound_sugg_ok:  bool     = false;
-    var summon_sugg_ok:     bool     = false;
-    var time_parser_ok:     i32      = 0;
-    var weather_parser_ok:  bool     = false;
-    var wb_double_ok:       i32      = 0;
-    var fl_col_pos_ok:      i32      = 0;
-    var exec_mod_redirs:    i32      = 0;
+    var node_flags:            u8[>..]  = [];
+    var node_redir:            i32[>..] = [];
+    var node_parser:           i32[>..] = [];
+    var node_str_type:         i32[>..] = [];
+    var node_child_off:        i32[>..] = [];
+    var node_child_cnt:        i32[>..] = [];
+    var all_children:          i32[>..] = [];
+    var batch1_roots:          i32[>..] = [];
+    var title_root_idx:        i32      = -1;
+    var version_root_idx:      i32      = -1;
+    var unpublish_root_idx:    i32      = -1;
+    var spread_root_idx:       i32      = -1;
+    var loot_root_idx:         i32      = -1;
+    var transfer_root_idx:     i32      = -1;
+    var debug_root_idx:        i32      = -1;
+    var jfr_root_idx:          i32      = -1;
+    var publish_root_idx:      i32      = -1;
+    var stopwatch_root_idx:    i32      = -1;
+    var root_children:         i32[>..] = [];
+    var exec_children:         i32[>..] = [];
+    var ret_children:          i32[>..] = [];
+    var playsound_children:    i32[>..] = [];
+    var summon_children:       i32[>..] = [];
+    var time_sub_children:     i32[>..] = [];
+    var time_arg_children:     i32[>..] = [];
+    var weather_sub_kids:      i32[>..] = [];
+    var weather_arg_kids:      i32[>..] = [];
+    var wb_sub_children:       i32[>..] = [];
+    var wb_dist_children:      i32[>..] = [];
+    var fl_sub_children:       i32[>..] = [];
+    var fl_col_children:       i32[>..] = [];
+    var damage_idx:            i32      = -1;
+    var execute_idx:           i32      = -1;
+    var ret_idx:               i32      = -1;
+    var exec_run_idx:          i32      = -1;
+    var damage_amt_ok:         bool     = false;
+    var damage_res_ok:         bool     = false;
+    var return_run_ok:         bool     = false;
+    var playsound_sugg_ok:     bool     = false;
+    var summon_sugg_ok:        bool     = false;
+    var time_parser_ok:        i32      = 0;
+    var weather_parser_ok:     bool     = false;
+    var wb_double_ok:          i32      = 0;
+    var fl_col_pos_ok:         i32      = 0;
+    var exec_mod_redirs:       i32      = 0;
+    var batch2_roots:          i32[>..] = [];
+    var fetchprofile_root_idx: i32      = -1;
 
     for i in node_count {
         assert(pos < pkt.len);
@@ -1604,11 +1622,14 @@ fn test_java_26_3_commands_damage_and_execute_redirects() {
         assert(ok_cc && cc >= 0 && cc <= 128);
         pos += cc_n;
         var this_children: i32[>..] = [];
+        node_child_off.push(all_children.len as i32);
+        node_child_cnt.push(cc);
         for _ in cc {
             let ch, ch_n, ok_ch = codec::read_i32(pkt, pos);
             assert(ok_ch && ch >= 0 && ch < node_count);
             pos += ch_n;
             this_children.push(ch);
+            all_children.push(ch);
             if i == 0 { root_children.push(ch); }
         }
 
@@ -1620,6 +1641,8 @@ fn test_java_26_3_commands_damage_and_execute_redirects() {
             redir = rd;
         }
         node_redir.push(redir);
+        var this_parser:   i32 = -1;
+        var this_str_type: i32 = -1;
 
         let ntype = fl & 0x03;
         if ntype == 1 {
@@ -1653,6 +1676,20 @@ fn test_java_26_3_commands_damage_and_execute_redirects() {
                 }
                 if rc == i && nm == "forceload" {
                     for tc in this_children { fl_sub_children.push(tc); }
+                }
+                if rc == i && nm == "spreadplayers" { spread_root_idx = i; batch1_roots.push(i); }
+                if rc == i && nm == "loot" { loot_root_idx = i; batch1_roots.push(i); }
+                if rc == i && nm == "transfer" { transfer_root_idx = i; batch1_roots.push(i); }
+                if rc == i && nm == "debug" { debug_root_idx = i; batch1_roots.push(i); }
+                if rc == i && nm == "jfr" { jfr_root_idx = i; batch1_roots.push(i); }
+                if rc == i && nm == "version" { version_root_idx = i; batch1_roots.push(i); }
+                if rc == i && nm == "publish" { publish_root_idx = i; batch1_roots.push(i); }
+                if rc == i && nm == "unpublish" { unpublish_root_idx = i; batch1_roots.push(i); }
+                if rc == i && nm == "stopwatch" { stopwatch_root_idx = i; batch1_roots.push(i); }
+                if rc == i && nm == "title" { title_root_idx = i; batch1_roots.push(i); }
+                if rc == i && nm == "fetchprofile" { fetchprofile_root_idx = i; batch2_roots.push(i); }
+                if rc == i && (nm == "waypoint" || nm == "dialog" || nm == "posteffect" || nm == "swing" || nm == "compute" || nm == "test" || nm == "team") {
+                    batch2_roots.push(i);
                 }
             }
             for ec in exec_children {
@@ -1688,6 +1725,7 @@ fn test_java_26_3_commands_damage_and_execute_redirects() {
             let pid_arg, pa_n, ok_pa = codec::read_i32(pkt, pos);
             assert(ok_pa && pid_arg >= 0 && pid_arg <= 61);
             pos += pa_n;
+            this_parser = pid_arg;
 
             if pid_arg == java_packets::JCMD_PARSER_FLOAT {
                 assert(pos < pkt.len);
@@ -1760,6 +1798,7 @@ fn test_java_26_3_commands_damage_and_execute_redirects() {
                 let st, st_n, ok_st = codec::read_i32(pkt, pos);
                 assert(ok_st && st >= 0 && st <= 2);
                 pos += st_n;
+                this_str_type = st;
             } else if pid_arg == java_packets::JCMD_PARSER_ENTITY || pid_arg == java_packets::JCMD_PARSER_SCORE_HOLDER {
                 assert(pos < pkt.len);
                 pos++;
@@ -1792,6 +1831,8 @@ fn test_java_26_3_commands_damage_and_execute_redirects() {
                 }
             }
         }
+        node_parser.push(this_parser);
+        node_str_type.push(this_str_type);
         if execute_idx >= 0 && redir == execute_idx {
             exec_mod_redirs++;
         }
@@ -1815,4 +1856,85 @@ fn test_java_26_3_commands_damage_and_execute_redirects() {
     assert(weather_parser_ok);
     assert(wb_double_ok == 2);
     assert(fl_col_pos_ok == 5);
+
+    // Batch 1: verify all 10 upgraded commands emit typed nodes with zero greedy fallback.
+    assert(batch1_roots.len == 10);
+    assert(version_root_idx > 0 && (node_flags[version_root_idx] & 0x04) != 0 && node_child_cnt[version_root_idx] == 0);
+    assert(unpublish_root_idx > 0 && (node_flags[unpublish_root_idx] & 0x04) != 0 && node_child_cnt[unpublish_root_idx] == 0);
+    assert(spread_root_idx > 0 && node_child_cnt[spread_root_idx] == 1);
+    assert(node_parser[all_children[node_child_off[spread_root_idx]]] == java_packets::JCMD_PARSER_VEC2);
+    assert(loot_root_idx > 0 && node_child_cnt[loot_root_idx] == 4);
+    assert(transfer_root_idx > 0 && node_child_cnt[transfer_root_idx] == 1);
+    let tr_host = all_children[node_child_off[transfer_root_idx]];
+    assert(node_parser[tr_host] == java_packets::JCMD_PARSER_STRING && node_str_type[tr_host] == 1);
+    assert(debug_root_idx > 0 && node_child_cnt[debug_root_idx] == 3);
+    assert(jfr_root_idx > 0 && node_child_cnt[jfr_root_idx] == 2);
+    assert(publish_root_idx > 0 && (node_flags[publish_root_idx] & 0x04) != 0 && node_child_cnt[publish_root_idx] == 1);
+    assert(node_parser[all_children[node_child_off[publish_root_idx]]] == java_packets::JCMD_PARSER_BOOL);
+    assert(stopwatch_root_idx > 0 && node_child_cnt[stopwatch_root_idx] == 4);
+    assert(title_root_idx > 0 && node_child_cnt[title_root_idx] == 1);
+
+    // Walk every reachable node under all 10 Batch-1 roots: zero GREEDY_PHRASE (st == 2),
+    // and confirm title's component leaf uses JCMD_PARSER_COMPONENT (ID 18).
+    var title_has_component: bool = false;
+    for r in batch1_roots {
+        var stack:   i32[>..]  = [r];
+        var visited: bool[>..] = [];
+        for _ in node_count { visited.push(false); }
+        while stack.len > 0 {
+            let cur = stack[stack.len - 1];
+            stack.pop();
+            if visited[cur] { continue; }
+            visited[cur] = true;
+            assert(!(node_parser[cur] == java_packets::JCMD_PARSER_STRING && node_str_type[cur] == 2));
+            if r == title_root_idx && node_parser[cur] == java_packets::JCMD_PARSER_COMPONENT {
+                title_has_component = true;
+            }
+            let off = node_child_off[cur];
+            let cnt = node_child_cnt[cur];
+            for ci in cnt {
+                stack.push(all_children[off + ci]);
+            }
+        }
+    }
+    assert(title_has_component);
+
+    // Batch 2 (Wave 41): verify all 8 remaining commands (waypoint, fetchprofile, dialog,
+    // posteffect, swing, compute, test, team) emit typed Protocol 777 nodes & all 7 new parser IDs.
+    assert(batch2_roots.len == 8);
+    assert(fetchprofile_root_idx > 0 && node_child_cnt[fetchprofile_root_idx] == 3);
+    var seen_team_color: bool = false;
+    var seen_hex_color:  bool = false;
+    var seen_cfp:        bool = false;
+    var seen_cip:        bool = false;
+    var seen_dialog:     bool = false;
+    var seen_swing_anim: bool = false;
+    var seen_uuid:       bool = false;
+    for r in batch2_roots {
+        var stack:   i32[>..]  = [r];
+        var visited: bool[>..] = [];
+        for _ in node_count { visited.push(false); }
+        while stack.len > 0 {
+            let cur = stack[stack.len - 1];
+            stack.pop();
+            if visited[cur] { continue; }
+            visited[cur] = true;
+            if r != fetchprofile_root_idx {
+                assert(!(node_parser[cur] == java_packets::JCMD_PARSER_STRING && node_str_type[cur] == 2));
+            }
+            if node_parser[cur] == java_packets::JCMD_PARSER_TEAM_COLOR { seen_team_color = true; }
+            if node_parser[cur] == java_packets::JCMD_PARSER_HEX_COLOR { seen_hex_color = true; }
+            if node_parser[cur] == java_packets::JCMD_PARSER_CONTEXT_FLOAT_PROVIDER { seen_cfp = true; }
+            if node_parser[cur] == java_packets::JCMD_PARSER_CONTEXT_INT_PROVIDER { seen_cip = true; }
+            if node_parser[cur] == java_packets::JCMD_PARSER_DIALOG { seen_dialog = true; }
+            if node_parser[cur] == java_packets::JCMD_PARSER_SWING_ANIMATION { seen_swing_anim = true; }
+            if node_parser[cur] == java_packets::JCMD_PARSER_UUID { seen_uuid = true; }
+            let off = node_child_off[cur];
+            let cnt = node_child_cnt[cur];
+            for ci in cnt {
+                stack.push(all_children[off + ci]);
+            }
+        }
+    }
+    assert(seen_team_color && seen_hex_color && seen_cfp && seen_cip && seen_dialog && seen_swing_anim && seen_uuid);
 }

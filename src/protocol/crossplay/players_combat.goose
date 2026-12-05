@@ -115,9 +115,45 @@ fn sync_player_contact_damage(
     bedrock_packets::encode_actor_event(bhurt, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
     bedrock_proto::broadcast_game_packet(bsrv, bhurt);
     if p.edition == version::Edition.Bedrock {
+        if !p.alive || p.health <= 0.0 {
+            send_bedrock_death_info(bsrv, p, cause);
+        }
         bedrock_proto::sync_player_vitals(bsrv, p, tick, false, true);
     }
     p.pending_hurt = false;
+}
+
+// Emit Bedrock DeathInfo (0xBD) to the dying Bedrock peer with canonical attack name and message list.
+fn send_bedrock_death_info(bsrv: bedrock_proto::Server&, p: player::Player&, cause: const u8[:]) {
+    let attack_name: const u8[:] = if cause.len > 0 {
+        cause
+    } else if p.last_damage_cause.len > 0 {
+        p.last_damage_cause
+    } else {
+        "death.attack.generic"
+    };
+    var msg_list: u8[..64][..2] = [];
+    if p.username.len > 0 {
+        var name_buf: u8[..64] = "";
+        let nlen = if p.username.len > 64 { 64 } else { p.username.len };
+        for i in nlen { name_buf.push(p.username[i]); }
+        msg_list.push(name_buf);
+    }
+    if p.pending_death_msg.len > 0 {
+        var msg_buf: u8[..64] = "";
+        let mlen = if p.pending_death_msg.len > 64 { 64 } else { p.pending_death_msg.len };
+        for i in mlen { msg_buf.push(p.pending_death_msg[i]); }
+        msg_list.push(msg_buf);
+    }
+    var bdeath: u8[>..] = [];
+    bedrock_packets::encode_death_info(bdeath, attack_name, msg_list);
+    for bi in bsrv.peers.len {
+        if !bsrv.peers[bi].active || !bsrv.peers[bi].spawned { continue; }
+        if bsrv.peers[bi].entity_id == p.entity_id {
+            bedrock_proto::send_reliable(bsrv, bi, bdeath);
+            return;
+        }
+    }
 }
 
 // Relay pending PvP hurt animations, knockback velocity, and updated health across both Java and Bedrock.
@@ -144,6 +180,9 @@ fn sync_player_combat(
                 var bdie: u8[>..] = [];
                 bedrock_packets::encode_actor_event(bdie, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
                 bedrock_proto::broadcast_game_packet(bsrv, bdie);
+                if p.edition == version::Edition.Bedrock {
+                    send_bedrock_death_info(bsrv, p, p.last_damage_cause);
+                }
             }
         }
         if p.pending_crit {

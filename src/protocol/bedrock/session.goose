@@ -60,9 +60,11 @@ var g_sess_batch_pkts:   i32                         = 0;
 var g_bed_rs_changed:    redstone::ChangedBlock[>..] = [];
 var g_bed_rs_tnt:        redstone::ChangedBlock[>..] = [];
 
-// Per-peer last chunk pump timestamp & entity ID to coalesce redundant 2ms sub-tick poll pumps (0 allocs).
+// Per-peer last chunk pump timestamp, entity ID & chunk center to coalesce 2ms poll pumps and detect peer movement (0 allocs).
 var g_sess_last_pump_ns:  i64[32] = [0; 32];
 var g_sess_last_pump_eid: i32[32] = [0; 32];
+var g_sess_last_cx:       i32[32] = [0; 32];
+var g_sess_last_cz:       i32[32] = [0; 32];
 
 // Deterministic TX & poll-coalescing telemetry counters (0 allocs).
 var g_sess_stat_tx_flushes:        u64 = 0;
@@ -75,6 +77,7 @@ var g_sess_stat_pump_coalesced:    u64 = 0;
 var g_sess_stat_async_prefetched:  u64 = 0;
 var g_sess_stat_async_drained:     u64 = 0;
 var g_sess_stat_async_deferred:    u64 = 0;
+var g_sess_stat_async_pruned:      u64 = 0;
 
 fn reset_session_tx_state() {
     g_sess_batch_framed.clear();
@@ -84,6 +87,8 @@ fn reset_session_tx_state() {
     for i in 32 {
         g_sess_last_pump_ns[i] = 0;
         g_sess_last_pump_eid[i] = 0;
+        g_sess_last_cx[i] = 0;
+        g_sess_last_cz[i] = 0;
     }
     g_sess_stat_tx_flushes = 0;
     g_sess_stat_tx_pkts_in = 0;
@@ -95,6 +100,7 @@ fn reset_session_tx_state() {
     g_sess_stat_async_prefetched = 0;
     g_sess_stat_async_drained = 0;
     g_sess_stat_async_deferred = 0;
+    g_sess_stat_async_pruned = 0;
 }
 
 fn sess_batch_begin() {
@@ -251,12 +257,88 @@ fn prefetch_peer_chunks_async(s: Server&, peer_idx: i64, w: world::World&) {
     }
 }
 
+// Prune stale queued chunks outside the peer's view distance + 1 after movement and cancel
+// unneeded pending async Overworld worldgen requests (equivalent to Java prune_stale_async_chunks, 0 allocs).
+fn prune_stale_peer_chunks(s: Server&, peer_idx: i64, w: world::World&) {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
+    let head = s.peers[peer_idx].chunk_q_head;
+    let orig_len = s.peers[peer_idx].chunk_q_cx.len;
+    if head >= orig_len { return; }
+    let dim = s.peers[peer_idx].current_dim;
+    let ref_cx = s.peers[peer_idx].last_cx;
+    let ref_cz = s.peers[peer_idx].last_cz;
+    let raw_r = s.peers[peer_idx].view_dist;
+    let r = if raw_r > 10 { 10 } else if raw_r < 2 { 2 } else { raw_r };
+    let max_dist = r + 1;
+    let cancel_async = dim == world::DIM_OVERWORLD && !w.is_superflat;
+    var dst = head;
+    var i = head;
+    while i < orig_len {
+        let cx = s.peers[peer_idx].chunk_q_cx[i];
+        let cz = s.peers[peer_idx].chunk_q_cz[i];
+        if sess_chebyshev_dist(cx, cz, ref_cx, ref_cz) > max_dist {
+            if cancel_async {
+                var needed_elsewhere = false;
+                for o_idx in s.peers.len {
+                    if o_idx == peer_idx { continue; }
+                    if !s.peers[o_idx].active || !s.peers[o_idx].spawned { continue; }
+                    if s.peers[o_idx].current_dim != dim { continue; }
+                    let o_raw = s.peers[o_idx].view_dist;
+                    let o_r = if o_raw > 10 { 10 } else if o_raw < 2 { 2 } else { o_raw };
+                    if sess_chebyshev_dist(cx, cz, s.peers[o_idx].last_cx, s.peers[o_idx].last_cz) <= o_r + 1 {
+                        needed_elsewhere = true;
+                        break;
+                    }
+                }
+                if !needed_elsewhere {
+                    let _ = world::cancel_chunk_async(w, cx, cz);
+                }
+            }
+            g_sess_stat_async_pruned++;
+        } else {
+            if dst != i {
+                s.peers[peer_idx].chunk_q_cx[dst] = cx;
+                s.peers[peer_idx].chunk_q_cz[dst] = cz;
+            }
+            dst++;
+        }
+        i++;
+    }
+    var to_pop = orig_len - dst;
+    while to_pop > 0 {
+        let _ = s.peers[peer_idx].chunk_q_cx.pop();
+        let _ = s.peers[peer_idx].chunk_q_cz.pop();
+        to_pop--;
+    }
+    if s.peers[peer_idx].chunk_q_head >= s.peers[peer_idx].chunk_q_cx.len && s.peers[peer_idx].chunk_q_cx.len > 0 {
+        s.peers[peer_idx].chunk_q_cx.clear();
+        s.peers[peer_idx].chunk_q_cz.clear();
+        s.peers[peer_idx].chunk_q_head = 0;
+    }
+}
+
 fn pump_peer_chunks(s: Server&, peer_idx: i64, w: world::World&, max_send: i32) {
     if peer_idx < 0 || peer_idx >= s.peers.len { return; }
     if !s.peers[peer_idx].active || !s.peers[peer_idx].spawned { return; }
     if s.peers[peer_idx].chunk_q_head >= s.peers[peer_idx].chunk_q_cx.len { return; }
     g_sess_stat_pump_calls++;
     let t_start = clock_ns();
+    // Prune stale queued chunks & cancel unneeded async requests whenever a peer moves across chunks.
+    let cur_cx = s.peers[peer_idx].last_cx;
+    let cur_cz = s.peers[peer_idx].last_cz;
+    if peer_idx < 32 {
+        if g_sess_last_pump_eid[peer_idx] == s.peers[peer_idx].entity_id
+            && (g_sess_last_cx[peer_idx] != cur_cx || g_sess_last_cz[peer_idx] != cur_cz)
+        {
+            prune_stale_peer_chunks(s, peer_idx, w);
+            g_sess_last_cx[peer_idx] = cur_cx;
+            g_sess_last_cz[peer_idx] = cur_cz;
+            if s.peers[peer_idx].chunk_q_head >= s.peers[peer_idx].chunk_q_cx.len { return; }
+        }
+    } else {
+        prune_stale_peer_chunks(s, peer_idx, w);
+        if s.peers[peer_idx].chunk_q_head >= s.peers[peer_idx].chunk_q_cx.len { return; }
+    }
     // Coalesce redundant sub-tick 2ms poll pumps into ~1 paced pump per 20 Hz tick (bypassed for initial spawn burst >= 25).
     if max_send < 25 && peer_idx < 32 {
         let last_ns = g_sess_last_pump_ns[peer_idx];
@@ -270,7 +352,7 @@ fn pump_peer_chunks(s: Server&, peer_idx: i64, w: world::World&, max_send: i32) 
         }
     }
     let dim = s.peers[peer_idx].current_dim;
-    let use_async_overworld = max_send < 25 && dim == world::DIM_OVERWORLD && !w.is_superflat;
+    let use_async_overworld = dim == world::DIM_OVERWORLD && !w.is_superflat;
     if dim == world::DIM_OVERWORLD && !w.is_superflat && world::async_chunk_gen_has_work() {
         let drained = world::drain_async_chunks_budgeted(
             w,
@@ -352,6 +434,8 @@ fn pump_peer_chunks(s: Server&, peer_idx: i64, w: world::World&, max_send: i32) 
     if (sent > 0 || deferred > 0) && peer_idx < 32 {
         g_sess_last_pump_ns[peer_idx] = clock_ns();
         g_sess_last_pump_eid[peer_idx] = s.peers[peer_idx].entity_id;
+        g_sess_last_cx[peer_idx] = ref_cx;
+        g_sess_last_cz[peer_idx] = ref_cz;
     }
     if s.peers[peer_idx].chunk_q_head >= s.peers[peer_idx].chunk_q_cx.len && s.peers[peer_idx].chunk_q_cx.len > 0 {
         s.peers[peer_idx].chunk_q_cx.clear();

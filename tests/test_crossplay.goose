@@ -2314,8 +2314,9 @@ fn test_boats_board_steer_dismount_break_crossplay() {
     bedrock_proto::handle_player_auth_input(bsrv, 0, pai, w, pmgr, perms, drop_store, mobs, containers);
     assert(boat::g_boats[bidx1].z > 11.5);
 
-    // Dismount via PK_INTERACT(INTERACT_LEAVE_VEHICLE = 3)
+    // Dismount via PK_INTERACT(INTERACT_LEAVE_VEHICLE = 3, TargetEntityRuntimeID = b_boat_eid)
     var bi_leave: u8[>..] = [bedrock_packets::INTERACT_LEAVE_VEHICLE];
+    codec::write_i64(bi_leave, b_boat_eid);
     bedrock_proto::handle_single_game_packet(bsrv, 0, bedrock_packets::PK_INTERACT, bi_leave, w, pmgr, perms, drop_store, mobs, containers);
     assert(pmgr.players[bp_idx].riding_entity_id == -1);
     assert(boat::g_boats[bidx1].passenger_id == -1);

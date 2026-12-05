@@ -96,6 +96,14 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     bedrock_packets::encode_update_abilities(g_spawn_pkt, p.entity_id, p.gamemode, is_op);
     send_reliable(s, peer_idx, g_spawn_pkt);
 
+    // Pair UpdateAbilities (0xBB) with UpdateAdventureSettings (0xBC) matching gamemode/permissions.
+    let adv_no_pvm = p.gamemode == 3;
+    let adv_no_mvp = p.gamemode == 1 || p.gamemode == 3;
+    let adv_immutable = p.gamemode == 3 || (p.gamemode == 2 && !is_op);
+    g_spawn_pkt.clear();
+    bedrock_packets::encode_update_adventure_settings(g_spawn_pkt, adv_no_pvm, adv_no_mvp, adv_immutable, true, true);
+    send_reliable(s, peer_idx, g_spawn_pkt);
+
     g_spawn_pkt.clear();
     let cmd_op_lvl: u8 = if is_op { 4 } else { 0 };
     bedrock_packets::encode_available_commands_for_level(g_spawn_pkt, cmd_op_lvl);

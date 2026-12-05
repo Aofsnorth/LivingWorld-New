@@ -163,8 +163,40 @@ fn encode_animate(out: u8[>..]&, action_type: u8, runtime_id: u64, swing_source:
     wrap_game_batch(out, PK_ANIMATE, body);
 }
 
-// Decode Bedrock Animate (0x2C): returns (action_type, ok).
+const ANIMATE_MAX_SWING_SOURCE_LEN: i32 = 64;
+
+fn is_valid_animate_action(action: u8) -> bool {
+    return action == 1 || action == 3 || action == 4 || action == 5 || action == 128 || action == 129;
+}
+
+// Decode Bedrock Animate (0x2C): validates ActionType, EntityRuntimeID(VarUInt64), and—when
+// full Protocol 2225 fields follow—Data(f32le), Optional[SwingSource] (bounded <= 64B),
+// non-optional HandSlot (0=Mainhand, 1=Offhand), and exact EOF. Returns (action_type, ok).
 fn decode_animate_action(payload: const u8[:]) -> u8, bool {
     if payload.len < 2 { return 0, false; }
-    return payload[0], true;
+    let action = payload[0];
+    if !is_valid_animate_action(action) { return 0, false; }
+    let _, n_rid, ok_rid = codec::read_i64(payload, 1);
+    if !ok_rid { return 0, false; }
+    var off: i64 = 1 + n_rid;
+    if off == payload.len { return action, true; }
+
+    // Full Protocol 2225 AnimatePacketPayload: Data(f32le), Optional[SwingSource], Hand(u8)
+    let _, ok_data = binary::read_f32le(payload, off);
+    if !ok_data { return 0, false; }
+    off += 4;
+    if off >= payload.len { return 0, false; }
+    let has_swing = payload[off];
+    if has_swing > 1 { return 0, false; }
+    off++;
+    if has_swing == 1 {
+        let slen, n_sl, ok_sl = codec::read_i32(payload, off);
+        if !ok_sl || slen < 0 || slen > ANIMATE_MAX_SWING_SOURCE_LEN { return 0, false; }
+        let next_off = off + n_sl + slen;
+        if next_off > payload.len { return 0, false; }
+        off = next_off;
+    }
+    if off + 1 != payload.len { return 0, false; }
+    if payload[off] > 1 { return 0, false; }
+    return action, true;
 }

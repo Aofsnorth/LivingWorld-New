@@ -129,24 +129,65 @@ fn encode_set_actor_motion(out: u8[>..]&, runtime_id: u64, vx: f32, vy: f32, vz:
     wrap_game_batch(out, PK_SET_ACTOR_MOTION, body);
 }
 
-// Decode Bedrock PlayerAction (0x24):
-//   EntityRuntimeID(VarUInt64), ActionType(ZigZag32), BlockPosition(3x ZigZag32), ...
-fn decode_player_action(payload: const u8[:]) -> i32, i32, i32, i32, bool {
-    let _, n1, ok1 = codec::read_i64(payload, 0);
-    if !ok1 { return 0, 0, 0, 0, false; }
+struct PlayerAction {
+    runtime_id: u64 = 0,
+    action:     i32 = 0,
+    bx:         i32 = 0,
+    by:         i32 = 0,
+    bz:         i32 = 0,
+    result_x:   i32 = 0,
+    result_y:   i32 = 0,
+    result_z:   i32 = 0,
+    face:       i32 = 0,
+}
+
+// Decode Bedrock Protocol 2225 (v1.26.66) PlayerAction (0x24):
+//   PlayerRuntimeID(VarUInt64), Action(ZigZag32),
+//   BlockPosition(3x ZigZag32), ResultPos(3x ZigZag32), Face(ZigZag32).
+fn decode_player_action_full(payload: const u8[:]) -> PlayerAction, bool {
+    var pa = PlayerAction {};
+    let rid, n1, ok1 = codec::read_i64(payload, 0);
+    if !ok1 { return pa, false; }
+    pa.runtime_id = rid as! u64;
     var p = n1;
     let action_type, n2, ok2 = codec::read_zigzag32(payload, p);
-    if !ok2 { return 0, 0, 0, 0, false; }
+    if !ok2 { return pa, false; }
+    pa.action = action_type;
     p += n2;
     let bx, n3, ok3 = codec::read_zigzag32(payload, p);
-    if !ok3 { return action_type, 0, 0, 0, true; }
+    if !ok3 { return pa, false; }
+    pa.bx = bx;
     p += n3;
     let by, n4, ok4 = codec::read_zigzag32(payload, p);
-    if !ok4 { return action_type, bx, 0, 0, true; }
+    if !ok4 { return pa, false; }
+    pa.by = by;
     p += n4;
-    let bz, _, ok5 = codec::read_zigzag32(payload, p);
-    if !ok5 { return action_type, bx, by, 0, true; }
-    return action_type, bx, by, bz, true;
+    let bz, n5, ok5 = codec::read_zigzag32(payload, p);
+    if !ok5 { return pa, false; }
+    pa.bz = bz;
+    p += n5;
+    let rx, n6, ok6 = codec::read_zigzag32(payload, p);
+    if !ok6 { return pa, false; }
+    pa.result_x = rx;
+    p += n6;
+    let ry, n7, ok7 = codec::read_zigzag32(payload, p);
+    if !ok7 { return pa, false; }
+    pa.result_y = ry;
+    p += n7;
+    let rz, n8, ok8 = codec::read_zigzag32(payload, p);
+    if !ok8 { return pa, false; }
+    pa.result_z = rz;
+    p += n8;
+    let face, n9, ok9 = codec::read_zigzag32(payload, p);
+    if !ok9 || p + n9 != payload.len { return pa, false; }
+    pa.face = face;
+    return pa, true;
+}
+
+fn decode_player_action(payload: const u8[:]) -> i32, i32, i32, i32, bool {
+    let pa, ok = decode_player_action_full(payload);
+    if !ok { return 0, 0, 0, 0, false; }
+    return pa.action, pa.bx, pa.by, pa.bz, true;
 }
 
 struct BlockAction {

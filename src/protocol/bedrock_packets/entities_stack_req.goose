@@ -7,6 +7,13 @@ import protocol.codec;
 import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
 
+const STACK_REQ_MAX_REQUESTS: i32 = 16;
+const STACK_REQ_MAX_ACTIONS:  i32 = 32;
+const STACK_REQ_MAX_INGRED:   i32 = 32;
+const STACK_REQ_MAX_RESULTS:  i32 = 16;
+const STACK_REQ_MAX_FILTERS:  i32 = 32;
+const STACK_REQ_MAX_USERDATA: i32 = 65536;
+
 struct StackSlotRef {
     container_id: u8  = 0,
     slot:         u8  = 0,
@@ -40,7 +47,7 @@ struct StackRespSlot {
 
 fn read_stack_slot_ref(payload: const u8[:], pos: i64) -> StackSlotRef, i64, bool {
     var sr = StackSlotRef {};
-    if pos + 2 > payload.len { return sr, pos, false; }
+    if pos < 0 || pos + 2 > payload.len { return sr, pos, false; }
     sr.container_id = payload[pos];
     var p = pos + 1;
     let has_dyn = payload[p];
@@ -52,15 +59,18 @@ fn read_stack_slot_ref(payload: const u8[:], pos: i64) -> StackSlotRef, i64, boo
     if p + 5 > payload.len { return sr, p, false; }
     sr.slot = payload[p];
     p++;
-    sr.stack_net_id = binary::read_i32le(payload, p);
+    let snid, oksn = binary::read_i32le(payload, p);
+    if !oksn { return sr, p, false; }
+    sr.stack_net_id = snid;
     p += 4;
     return sr, p, true;
 }
 
 fn skip_stack_req_item_descriptor_count(payload: const u8[:], pos: i64) -> i64, bool {
+    if pos < 0 || pos >= payload.len { return pos, false; }
     var p = pos;
     let variant, nv, okv = codec::read_i32(payload, p);
-    if !okv || p + nv >= payload.len { return p, false; }
+    if !okv || variant < 0 || p + nv >= payload.len { return p, false; }
     p += nv + 1; // variant + legacyID byte
     if variant == 0 {
         // InvalidItemDescriptor: empty
@@ -91,9 +101,10 @@ fn skip_stack_req_item_descriptor_count(payload: const u8[:], pos: i64) -> i64, 
 }
 
 fn skip_stack_request_item(payload: const u8[:], pos: i64) -> i64, bool {
+    if pos < 0 || pos >= payload.len { return pos, false; }
     var p = pos;
     let variant, nv, okv = codec::read_i32(payload, p);
-    if !okv || p + nv >= payload.len { return p, false; }
+    if !okv || variant < 0 || p + nv >= payload.len { return p, false; }
     p += nv + 1; // variant + legacyVariant byte
     if variant != 0 {
         let _, ns, oks = codec::read_string(payload, p, 256);
@@ -109,7 +120,7 @@ fn skip_stack_request_item(payload: const u8[:], pos: i64) -> i64, bool {
     if !okb { return p, false; }
     p += nb;
     let ulen, nu, oku = codec::read_i32(payload, p); // itemUserData ByteSlice
-    if !oku || ulen < 0 || p + nu + ulen > payload.len { return p, false; }
+    if !oku || ulen < 0 || ulen > STACK_REQ_MAX_USERDATA || p + nu + ulen > payload.len { return p, false; }
     p += nu + ulen;
     return p, true;
 }
@@ -119,18 +130,23 @@ fn skip_stack_request_item(payload: const u8[:], pos: i64) -> i64, bool {
 //   FilterStrings(Slice[string]), FilterCause(i32le).
 fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackRequest, i64, bool {
     var req = StackRequest {};
+    if at < 0 || at >= payload.len { return req, at, false; }
     var p = at;
     let rid, n1, ok1 = codec::read_zigzag32(payload, p);
     if !ok1 { return req, p, false; }
     req.request_id = rid;
     p += n1;
     let act_cnt, n2, ok2 = codec::read_i32(payload, p);
-    if !ok2 || act_cnt < 0 || act_cnt > 32 { return req, p, false; }
+    if !ok2 || act_cnt < 0 || act_cnt > STACK_REQ_MAX_ACTIONS { return req, p, false; }
     p += n2;
     var parsed_all = true;
     for _ in act_cnt {
+        if p < 0 || p >= payload.len {
+            parsed_all = false;
+            break;
+        }
         let variant, na, oka = codec::read_i32(payload, p);
-        if !oka || p + na >= payload.len {
+        if !oka || variant < 0 || variant > 253 || p + na >= payload.len {
             parsed_all = false;
             break;
         }
@@ -282,7 +298,7 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
             let times = payload[p];
             p++;
             let icnt, ni, oki = codec::read_i32(payload, p);
-            if !oki || icnt < 0 || icnt > 32 {
+            if !oki || icnt < 0 || icnt > STACK_REQ_MAX_INGRED {
                 parsed_all = false;
                 break;
             }
@@ -342,7 +358,7 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
             // CraftNonImplementedDeprecated (19): empty body in Protocol 2225.
         } else if aid == STACK_ACT_CRAFT_RESULTS_DEPRECATED {
             let rcnt, nr, okr = codec::read_i32(payload, p);
-            if !okr || rcnt < 0 || rcnt > 16 {
+            if !okr || rcnt < 0 || rcnt > STACK_REQ_MAX_RESULTS {
                 parsed_all = false;
                 break;
             }
@@ -365,8 +381,9 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
     }
     if !parsed_all { return req, p, false; }
     // Skip FilterStrings slice + FilterCause(i32le)
+    if p < 0 || p >= payload.len { return req, p, false; }
     let fcnt, nf, okf = codec::read_i32(payload, p);
-    if !okf || fcnt < 0 || fcnt > 32 { return req, p, false; }
+    if !okf || fcnt < 0 || fcnt > STACK_REQ_MAX_FILTERS { return req, p, false; }
     p += nf;
     for _ in fcnt {
         let _, ns, oks = codec::read_string(payload, p, 256);
@@ -379,15 +396,17 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
 }
 
 fn decode_item_stack_requests(payload: const u8[:], out: StackRequest[>..]&) -> bool {
+    if payload.len == 0 { return false; }
     let req_cnt, n0, ok0 = codec::read_i32(payload, 0);
-    if !ok0 || req_cnt <= 0 || req_cnt > 16 { return false; }
+    if !ok0 || req_cnt <= 0 || req_cnt > STACK_REQ_MAX_REQUESTS { return false; }
     var p = n0;
     for _ in req_cnt {
+        if p < 0 || p >= payload.len { break; }
         let req, next_p, ok_r = decode_single_item_stack_request(payload, p);
-        if req.actions.len > 0 || ok_r {
+        if (req.actions.len > 0 || ok_r) && out.len < STACK_REQ_MAX_REQUESTS {
             out.push(req);
         }
-        if !ok_r { break; }
+        if !ok_r || next_p <= p { break; }
         p = next_p;
     }
     return out.len > 0;

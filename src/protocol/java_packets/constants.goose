@@ -17,8 +17,13 @@ const META_INDEX_HEALTH:              u8 = 9;
 const META_INDEX_EFFECT_PARTICLES:    u8 = 10;
 const META_INDEX_MAIN_HAND:           u8 = 15;
 const META_INDEX_SKIN_PARTS:          u8 = 16;
+const META_INDEX_AGEABLE_BABY:        u8 = 16;
+const META_INDEX_SLIME_SIZE:          u8 = 16;
+const META_INDEX_CREEPER_SWELL_DIR:   u8 = 16;
 const META_INDEX_ABSORPTION:          u8 = 17;
 const META_INDEX_HORSE_FLAGS:         u8 = 17;
+const META_INDEX_SHEEP_WOOL:          u8 = 17;
+const META_INDEX_TAMEABLE_FLAGS:      u8 = 17;
 const META_INDEX_CREEPER_IGNITED:     u8 = 18;
 const META_INDEX_WOLF_ANGER_END_TIME: u8 = 22;
 const META_TERMINATOR:                u8 = 0xFF;
@@ -38,8 +43,11 @@ const ENTITY_FLAG_SNEAKING:  u8 = 0x02;
 const ENTITY_FLAG_SPRINTING: u8 = 0x08;
 const ENTITY_FLAG_SWIMMING:  u8 = 0x10;
 
-const HORSE_FLAG_TAMED:   u8 = 0x02;
-const HORSE_FLAG_SADDLED: u8 = 0x04;
+const HORSE_FLAG_TAMED:      u8 = 0x02;
+const HORSE_FLAG_SADDLED:    u8 = 0x04;
+const SHEEP_FLAG_SHEARED:    u8 = 0x10;
+const TAMEABLE_FLAG_SITTING: u8 = 0x01;
+const TAMEABLE_FLAG_TAMED:   u8 = 0x04;
 
 const POSE_STANDING:  i32 = 0;
 const POSE_SWIMMING:  i32 = 3;

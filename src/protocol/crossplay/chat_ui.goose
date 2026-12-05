@@ -19,14 +19,8 @@ const JAVA_CB_PLAY_SET_SUBTITLE_TEXT:     i32 = 114;
 const JAVA_CB_PLAY_SET_TITLE_TEXT:        i32 = 116;
 const JAVA_CB_PLAY_SET_TITLES_ANIMATION:  i32 = 117;
 
-// Bedrock 26.66 (Protocol 2225) Cereal packet IDs & enum values for XT4
-const BEDROCK_PK_REMOVE_OBJECTIVE:      i32 = 0x6A; // 106
-const BEDROCK_PK_SET_DISPLAY_OBJECTIVE: i32 = 0x6B; // 107
-const BEDROCK_PK_SET_SCORE:             i32 = 0x6C; // 108
-
-const BEDROCK_TEXT_SYSTEM:              u8 = 6;
-const BEDROCK_SCORE_REMOVE:             u8 = 0;
-const BEDROCK_SCORE_CHANGE_FAKE_PLAYER: u8 = 3;
+// Bedrock 26.66 (Protocol 2225) enum values for XT4
+const BEDROCK_TEXT_SYSTEM: u8 = 6;
 
 const NBT_TAG_STRING:       u8  = 0x08;
 const NBT_MAX_STRING_LEN:   i64 = 32767;
@@ -262,19 +256,11 @@ fn encode_bedrock_set_display_objective(
     display_name: const u8[:],
     sort_order:   i32,
 ) {
-    var body: u8[>..] = [];
-    codec::write_string(body, display_slot);
-    codec::write_string(body, objective);
-    codec::write_string(body, display_name);
-    codec::write_string(body, "dummy");
-    codec::write_zigzag32(body, sort_order);
-    bedrock_packets::wrap_game_batch(out, BEDROCK_PK_SET_DISPLAY_OBJECTIVE, body);
+    bedrock_packets::encode_set_display_objective(out, display_slot, objective, display_name, "dummy", sort_order);
 }
 
 fn encode_bedrock_remove_objective(out: u8[>..]&, objective: const u8[:]) {
-    var body: u8[>..] = [];
-    codec::write_string(body, objective);
-    bedrock_packets::wrap_game_batch(out, BEDROCK_PK_REMOVE_OBJECTIVE, body);
+    bedrock_packets::encode_remove_objective(out, objective);
 }
 
 fn encode_bedrock_set_score_fake_player(
@@ -284,23 +270,11 @@ fn encode_bedrock_set_score_fake_player(
     holder:        const u8[:],
     score:         i32,
 ) {
-    var body: u8[>..] = [];
-    codec::write_u32(body, 1); // Score Info count = 1
-    body.push(BEDROCK_SCORE_CHANGE_FAKE_PLAYER);
-    codec::write_zigzag64(body, scoreboard_id);
-    codec::write_string(body, objective);
-    binary::write_i32le(body, score);
-    codec::write_string(body, holder);
-    bedrock_packets::wrap_game_batch(out, BEDROCK_PK_SET_SCORE, body);
+    bedrock_packets::encode_set_score_fake_player(out, scoreboard_id, objective, score, holder);
 }
 
 fn encode_bedrock_remove_score(out: u8[>..]&, scoreboard_id: i64, objective: const u8[:]) {
-    var body: u8[>..] = [];
-    codec::write_u32(body, 1); // Score Info count = 1
-    body.push(BEDROCK_SCORE_REMOVE);
-    codec::write_zigzag64(body, scoreboard_id);
-    codec::write_string(body, objective);
-    bedrock_packets::wrap_game_batch(out, BEDROCK_PK_SET_SCORE, body);
+    bedrock_packets::encode_set_score_remove(out, scoreboard_id, objective);
 }
 
 fn broadcast_scoreboard_objective(

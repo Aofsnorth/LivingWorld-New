@@ -2553,6 +2553,7 @@ fn run_all() {
     test_w13b_02_bs07_wire_drift_fixes();
     test_w17_t05_icr_bs07_04_fixes();
     test_bedrock_swing_then_attack_full_damage_and_crit();
+    test_crypto04_bedrock_es384_fail_closed_login();
     print("[PASS] test_area02_bedrock_protocol");
 }
 
@@ -2650,7 +2651,7 @@ fn test_w17_t05_icr_bs07_04_fixes() {
         srv,
         0,
         pidx,
-        bedrock_packets::PLAYER_ACTION_DROP_ITEM,
+        4, // obsolete wire action 4
         0,
         64,
         0,
@@ -2739,6 +2740,116 @@ fn test_bedrock_swing_then_attack_full_damage_and_crit() {
     assert(pmgr.players[vic_idx].health == 9.5);
     assert(pmgr.players[vic_idx].pending_crit);
     assert(pmgr.players[atk_idx].attack_ticks == 0);
+}
+
+fn crypto04_build_signed_jwt(priv48: const u8[:], hdr_json: const u8[:], pay_json: const u8[:], out: u8[>..]&) {
+    out.clear();
+    auth::base64url_encode(hdr_json, out);
+    out.push('.');
+    auth::base64url_encode(pay_json, out);
+    var sig96: u8[>..] = [];
+    assert(auth::p384_sign_es384(priv48, out, sig96) && sig96.len == 96);
+    out.push('.');
+    auth::base64url_encode(sig96, out);
+}
+
+fn crypto04_wrap_login_body(chain_json: const u8[:], raw_token: const u8[:], out_body: u8[>..]&) {
+    out_body.clear();
+    var conn_req: u8[>..] = [];
+    binary::write_i32le(conn_req, chain_json.len as i32);
+    conn_req.append(chain_json);
+    binary::write_i32le(conn_req, raw_token.len as i32);
+    conn_req.append(raw_token);
+    binary::write_i32be(out_body, bedrock_packets::BEDROCK_PROTOCOL_VERSION);
+    codec::write_u32(out_body, conn_req.len as u32);
+    out_body.append(conn_req);
+}
+
+fn test_crypto04_bedrock_es384_fail_closed_login() {
+    // 1. Pinned Mojang root SPKI must decode to a valid on-curve 96B P-384 public key.
+    var mojang_pub: u8[>..] = [];
+    assert(auth::decode_p384_spki_b64(bedrock_proto::MOJANG_ROOT_SPKI_B64, mojang_pub) && mojang_pub.len == 96);
+
+    var srv = bedrock_proto::Server { auth_disabled: false };
+    srv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 27240, active: true, compression_enabled: true });
+    var w = world::World { is_superflat: true };
+    var pmgr = player::Manager {};
+
+    // 2. Plain-string fallback payload MUST be rejected when auth_disabled = false.
+    var plain_login: u8[>..] = [];
+    binary::write_i32be(plain_login, bedrock_packets::BEDROCK_PROTOCOL_VERSION);
+    codec::write_string(plain_login, "PlainBypass");
+    bedrock_proto::handle_login(srv, 0, plain_login, w, pmgr);
+    assert(!srv.peers[0].active && !srv.peers[0].logged_in && player::online_count(pmgr) == 0);
+
+    // 3. Forged / unsigned chain JWT (empty signature) MUST be rejected when auth_disabled = false.
+    var hdr_mojang: u8[>..] = [];
+    format(hdr_mojang, "{\"alg\":\"ES384\",\"x5u\":\"", bedrock_proto::MOJANG_ROOT_SPKI_B64, "\"}");
+    var pay_forged: u8[>..] = [];
+    format(pay_forged, "{\"extraData\":{\"displayName\":\"ForgedUser\",\"identity\":\"11111111-2222-3333-4444-555555555555\"},\"identityPublicKey\":\"", bedrock_proto::MOJANG_ROOT_SPKI_B64, "\"}");
+    var unsigned_jwt: u8[>..] = [];
+    auth::base64url_encode(hdr_mojang, unsigned_jwt);
+    unsigned_jwt.push('.');
+    auth::base64url_encode(pay_forged, unsigned_jwt);
+    unsigned_jwt.push('.');
+    var forged_chain: u8[>..] = [];
+    format(forged_chain, "{\"chain\":[\"", unsigned_jwt, "\"]}");
+    var forged_body: u8[>..] = [];
+    crypto04_wrap_login_body(forged_chain, unsigned_jwt, forged_body);
+    srv.peers[0].active = true;
+    bedrock_proto::handle_login(srv, 0, forged_body, w, pmgr);
+    assert(!srv.peers[0].active && !srv.peers[0].logged_in && player::online_count(pmgr) == 0);
+
+    // 4. Valid ES384 self-signed chain + ClientData with an UNTRUSTED root key:
+    //    passes when pinned to that ephemeral key, fails on tampered ClientData,
+    //    and MUST be rejected by handle_login (which pins MOJANG_ROOT_SPKI_B64).
+    var priv48: u8[>..] = [];
+    var pub96:  u8[>..] = [];
+    assert(auth::p384_keygen(priv48, pub96));
+    var spki_der: u8[>..] = [];
+    assert(auth::p384_pub_to_spki(pub96, spki_der));
+    var spki_b64: u8[>..] = [];
+    auth::base64_std_encode(spki_der, true, spki_b64);
+
+    var hdr_eph: u8[>..] = [];
+    format(hdr_eph, "{\"alg\":\"ES384\",\"x5u\":\"", spki_b64, "\"}");
+    var pay_eph: u8[>..] = [];
+    format(pay_eph, "{\"extraData\":{\"displayName\":\"UntrustedRoot\",\"identity\":\"11111111-2222-3333-4444-555555555555\"},\"identityPublicKey\":\"", spki_b64, "\"}");
+    var chain_jwt: u8[>..] = [];
+    crypto04_build_signed_jwt(priv48, hdr_eph, pay_eph, chain_jwt);
+    var client_jwt: u8[>..] = [];
+    crypto04_build_signed_jwt(priv48, hdr_eph, "{\"SkinId\":\"Standard_Custom\"}", client_jwt);
+
+    var eph_chain_json: u8[>..] = [];
+    format(eph_chain_json, "{\"chain\":[\"", chain_jwt, "\"]}");
+    var eph_body: u8[>..] = [];
+    crypto04_wrap_login_body(eph_chain_json, client_jwt, eph_body);
+    let eph_req_len, eph_n1, eph_ok1 = codec::read_i32(eph_body, 4);
+    assert(eph_ok1);
+    let eph_conn_req = eph_body[4 + eph_n1..4 + eph_n1 + eph_req_len];
+    assert(bedrock_proto::verify_bedrock_login_auth_es384_with_root(eph_conn_req, spki_b64));
+
+    // Tampered ClientData JWT signature MUST fail verification even against matching root.
+    var bad_client_jwt: u8[>..] = [];
+    bad_client_jwt.append(client_jwt);
+    let last_idx = bad_client_jwt.len - 1;
+    bad_client_jwt[last_idx] = if bad_client_jwt[last_idx] == 'A' { 'B' } else { 'A' };
+    var tampered_body: u8[>..] = [];
+    crypto04_wrap_login_body(eph_chain_json, bad_client_jwt, tampered_body);
+    let tamp_len, tamp_n1, tamp_ok = codec::read_i32(tampered_body, 4);
+    assert(tamp_ok);
+    assert(!bedrock_proto::verify_bedrock_login_auth_es384_with_root(tampered_body[4 + tamp_n1..4 + tamp_n1 + tamp_len], spki_b64));
+
+    // Untrusted root MUST be rejected fail-closed by handle_login when auth_disabled = false.
+    srv.peers[0].active = true;
+    bedrock_proto::handle_login(srv, 0, eph_body, w, pmgr);
+    assert(!srv.peers[0].active && !srv.peers[0].logged_in && player::online_count(pmgr) == 0);
+
+    // 5. Offline mode (auth_disabled = true) preserves plain-string login compatibility.
+    srv.auth_disabled = true;
+    srv.peers[0].active = true;
+    bedrock_proto::handle_login(srv, 0, plain_login, w, pmgr);
+    assert(srv.peers[0].active && srv.peers[0].logged_in && player::online_count(pmgr) == 1);
 }
 
 fn main() {

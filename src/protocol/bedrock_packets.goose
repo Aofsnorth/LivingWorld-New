@@ -13,3 +13,5 @@ import protocol.bedrock_packets.entities_motion;
 import protocol.bedrock_packets.entities_spawn;
 import protocol.bedrock_packets.entities_world;
 import protocol.bedrock_packets.entities;
+import protocol.bedrock_packets.scoreboard;
+import protocol.bedrock_packets.player_state;

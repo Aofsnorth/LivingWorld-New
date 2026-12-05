@@ -231,8 +231,9 @@ fn handle_single_game_packet(
     } else if pk_id == bedrock_packets::PK_PLAYER_ACTION {
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }
-        let act, bx, by, bz, ok_pa = bedrock_packets::decode_player_action(body);
+        let pa, ok_pa = bedrock_packets::decode_player_action_full(body);
         if !ok_pa { return; }
+        let act = pa.action;
         if act == bedrock_packets::PLAYER_ACTION_RESPAWN {
             handle_bedrock_respawn(s, peer_idx, pidx, w, pmgr, perms);
         } else if act == bedrock_packets::PLAYER_ACTION_CHANGE_DIMENSION_ACK {
@@ -252,7 +253,7 @@ fn handle_single_game_packet(
             bedrock_packets::encode_set_actor_data_player(ad, p.entity_id as! u64, p.air_supply, p.breathing, p.sneaking, p.sprinting, p.swimming, p.on_fire, w.age as! u64);
             broadcast_game_packet_except(s, peer_idx, ad);
         } else {
-            handle_bedrock_break_action(s, peer_idx, pidx, act, bx, by, bz, 1, w, pmgr, perms, drop_store, containers);
+            handle_bedrock_break_action(s, peer_idx, pidx, act, pa.bx, pa.by, pa.bz, pa.face, w, pmgr, perms, drop_store, containers);
         }
     } else if pk_id == bedrock_packets::PK_REQUEST_ABILITY || pk_id == bedrock_packets::PK_SET_PLAYER_GAME_TYPE {
         let pidx = s.peers[peer_idx].player_idx;
@@ -264,6 +265,34 @@ fn handle_single_game_packet(
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }
         send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
+    } else if pk_id == bedrock_packets::PK_REQUEST_PERMISSIONS {
+        let pidx = s.peers[peer_idx].player_idx;
+        if pidx < 0 || pidx >= pmgr.players.len { return; }
+        if !permission::is_op(perms, pmgr.players[pidx].username) {
+            send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
+            return;
+        }
+        let req, ok_rp = bedrock_packets::decode_request_permissions(body);
+        if !ok_rp || req.perm_level < bedrock_packets::PERM_LEVEL_VISITOR || req.perm_level > bedrock_packets::PERM_LEVEL_CUSTOM {
+            return;
+        }
+        var target_pidx: i64 = -1;
+        for ti in pmgr.players.len {
+            if pmgr.players[ti].online && pmgr.players[ti].entity_id == req.target_player_raw_id {
+                target_pidx = ti;
+                break;
+            }
+        }
+        if target_pidx < 0 { return; }
+        let grant_op = req.perm_level == bedrock_packets::PERM_LEVEL_OPERATOR
+            || (req.perm_level == bedrock_packets::PERM_LEVEL_CUSTOM && (req.custom_flags & 0x0080) != 0);
+        permission::set_op(perms, pmgr.players[target_pidx].username, grant_op);
+        for tpi in s.peers.len {
+            if s.peers[tpi].active && s.peers[tpi].spawned && s.peers[tpi].player_idx == target_pidx {
+                send_authoritative_gamemode(s, tpi, pmgr, target_pidx, perms);
+                break;
+            }
+        }
     } else if pk_id == bedrock_packets::PK_PLAYER_SKIN {
         handle_bedrock_player_skin(s, peer_idx, body, pmgr);
     } else if pk_id == bedrock_packets::PK_BLOCK_PICK_REQUEST {

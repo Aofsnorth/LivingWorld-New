@@ -9,6 +9,7 @@ namespace bedrock_proto;
 
 import std;
 import binary;
+import json;
 import core.version;
 import core.access;
 import core.logging;
@@ -38,6 +39,69 @@ const SUBCHUNK_RESULT_OUT_OF_BOUNDS:   u8  = 5;
 const SUBCHUNK_RESULT_ALL_AIR:         u8  = 6;
 const MIN_CHUNK_RADIUS:                i32 = 2;
 const DEFAULT_CHUNK_RADIUS:            i32 = 4;
+// Official Mojang / Xbox Live Bedrock Edition root P-384 X.509 SPKI public key (Base64).
+const MOJANG_ROOT_SPKI_B64 = "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE8ELkixyLcwlZryUQcu1TvPOmI2B7vX83ndnWRUaXm74wFfa5f/lwQNTfrLVHa2PmenpGI6JhIMUJaWZrjmMj90NoKNFSNBuKdm8rYiXsfaz3K36x/1U26HpG0ZxK/V1V";
+
+fn disconnect_bedrock_login(s: Server&, peer_idx: i64, reason: const u8[:]) {
+    var disc: u8[>..] = [];
+    if s.peers[peer_idx].compression_enabled {
+        bedrock_packets::encode_disconnect(disc, reason);
+    } else {
+        bedrock_packets::encode_disconnect_raw(disc, reason);
+    }
+    send_reliable(s, peer_idx, disc);
+    s.peers[peer_idx].active = false;
+}
+
+// Fail-closed ES384 cryptographic verification of a Bedrock Login ConnectionRequest:
+//   LE32(chain_json_len) + chain_json + LE32(raw_token_len) + raw_token (ClientData JWT).
+// Verifies the certificate chain against `trusted_root_spki_b64` and verifies the ClientData JWT
+// against the verified leaf `identityPublicKey`.
+fn verify_bedrock_login_auth_es384_with_root(conn_req: const u8[:], trusted_root_spki_b64: const u8[:]) -> bool {
+    if trusted_root_spki_b64.len == 0 { return false; }
+    let chain_len_i, ok1 = binary::read_i32le(conn_req, 0);
+    if !ok1 || chain_len_i <= 0 { return false; }
+    let chain_len = chain_len_i as i64;
+    if 4 + chain_len > conn_req.len { return false; }
+
+    var chain_buf: u8[>..] = [];
+    chain_buf.append(conn_req[4..4 + chain_len]);
+    var doc:     json::Node[>..] = [];
+    var decoded: u8[>..]         = [];
+    let root, _ = json::parse(chain_buf, doc, decoded);
+    guard root else { return false; }
+
+    let atype, ok_at = json::as_i64(json::member(root, "AuthenticationType"));
+    if ok_at && atype == 1 { return false; } // Reject Guest auth
+
+    var leaf_pub_b64: u8[>..] = [];
+    var chain_ok = false;
+    let cert_str, ok_cert_str = json::as_string(json::member(root, "Certificate"));
+    if ok_cert_str && cert_str.len > 0 {
+        var cbuf: u8[>..] = [];
+        cbuf.append(cert_str);
+        var cdoc: json::Node[>..] = [];
+        var cdec: u8[>..]         = [];
+        let croot, _ = json::parse(cbuf, cdoc, cdec);
+        if croot {
+            let chain_arr = json::member(croot, "chain");
+            chain_ok = auth::verify_bedrock_certificate_chain_es384(chain_arr, trusted_root_spki_b64, leaf_pub_b64);
+        }
+    } else {
+        let cert_obj = json::member(root, "Certificate");
+        let chain_arr = if cert_obj { json::member(cert_obj, "chain") } else { json::member(root, "chain") };
+        chain_ok = auth::verify_bedrock_certificate_chain_es384(chain_arr, trusted_root_spki_b64, leaf_pub_b64);
+    }
+    if !chain_ok || leaf_pub_b64.len == 0 { return false; }
+
+    let raw_off = 4 + chain_len;
+    if raw_off + 4 > conn_req.len { return false; }
+    let raw_len_i, ok2 = binary::read_i32le(conn_req, raw_off);
+    if !ok2 || raw_len_i <= 0 { return false; }
+    let raw_len = raw_len_i as i64;
+    if raw_off + 4 + raw_len > conn_req.len { return false; }
+    return auth::verify_bedrock_client_data_es384(conn_req[raw_off + 4..raw_off + 4 + raw_len], leaf_pub_b64);
+}
 
 fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:]) {
     if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect || s.peers[peer_idx].logged_in || s.peers[peer_idx].compression_enabled { return; }
@@ -65,14 +129,7 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
     if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect || s.peers[peer_idx].logged_in { return; }
     let cli_proto, ok_p = binary::read_i32be(body, 0);
     if !ok_p || cli_proto != bedrock_packets::BEDROCK_PROTOCOL_VERSION {
-        var disc: u8[>..] = [];
-        if s.peers[peer_idx].compression_enabled {
-            bedrock_packets::encode_disconnect(disc, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
-        } else {
-            bedrock_packets::encode_disconnect_raw(disc, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
-        }
-        send_reliable(s, peer_idx, disc);
-        s.peers[peer_idx].active = false;
+        disconnect_bedrock_login(s, peer_idx, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
         return;
     }
     var uname: u8[..32] = "BedrockPlayer";
@@ -92,11 +149,17 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
     if body.len > 8 {
         let req_len, n1, ok1 = codec::read_i32(body, 4);
         if ok1 && req_len > 8 && 4 + n1 + req_len <= body.len {
+            let conn_req = body[4 + n1..4 + n1 + req_len];
+            if !s.auth_disabled && !verify_bedrock_login_auth_es384_with_root(conn_req, MOJANG_ROOT_SPKI_B64) {
+                logging::warn("bedrock", "Rejecting Bedrock login: ES384 certificate chain or ClientData verification failed");
+                disconnect_bedrock_login(s, peer_idx, "Bedrock authentication failed: invalid or untrusted ES384 login token");
+                return;
+            }
             var bid = auth::BedrockIdentityData {};
             var bcd = auth::BedrockClientData {};
             var skin_rgba: u8[>..] = [];
             var cape_rgba: u8[>..] = [];
-            if auth::parse_bedrock_login_payload_with_cape(body[4 + n1..4 + n1 + req_len], bid, bcd, skin_rgba, cape_rgba) && bid.display_name.len > 0 {
+            if auth::parse_bedrock_login_payload_with_cape(conn_req, bid, bcd, skin_rgba, cape_rgba) && bid.display_name.len > 0 {
                 uname.clear();
                 for i in bid.display_name.len {
                     if i < 32 { uname.push(bid.display_name[i]); }
@@ -149,7 +212,13 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
             }
         }
     }
-    if !parsed_real && body.len > 6 {
+    if !s.auth_disabled {
+        if !parsed_real {
+            logging::warn("bedrock", "Rejecting Bedrock login: missing or malformed authenticated Login payload");
+            disconnect_bedrock_login(s, peer_idx, "Bedrock authentication required: invalid login payload");
+            return;
+        }
+    } else if !parsed_real && body.len > 6 {
         let s_in, _, s_ok = codec::read_string(body, 4, 32);
         if s_ok && s_in.len > 0 && s_in[0] >= ' ' && s_in[0] <= '~' {
             uname.clear();
@@ -292,7 +361,15 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
             if (cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z)
                 && abs_x >= pcx - max_r && abs_x <= pcx + max_r
                 && abs_z >= pcz - max_r && abs_z <= pcz + max_r {
-                cidx = world::ensure_chunk(w, abs_x as! i32, abs_z as! i32);
+                if dim == world::DIM_OVERWORLD && !w.is_superflat {
+                    let prio = sess_chebyshev_dist(abs_x as! i32, abs_z as! i32, pcx as! i32, pcz as! i32);
+                    let st = world::request_chunk_dim_async(w, dim, abs_x as! i32, abs_z as! i32, prio);
+                    if st == world::CHUNK_ASYNC_SYNC_FALLBACK {
+                        cidx = world::ensure_chunk(w, abs_x as! i32, abs_z as! i32);
+                    }
+                } else {
+                    cidx = world::ensure_chunk(w, abs_x as! i32, abs_z as! i32);
+                }
             }
             if cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z {
                 bedrock_packets::encode_subchunk_entry_into(sc_body, dx, dy, dz, SUBCHUNK_RESULT_MISSING_CHUNK, raw_sc);

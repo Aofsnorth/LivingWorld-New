@@ -2,6 +2,7 @@
 namespace bedrock_packets;
 
 import std;
+import binary;
 import protocol.codec;
 import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.entities_items;
@@ -35,6 +36,15 @@ struct InvTx {
     client_prediction:     u8              = 0,
     client_cooldown_state: u8              = 0,
     target_runtime:        u64             = 0,
+    item_net_id:           i32             = 0,
+    item_count:            u16             = 0,
+    from_x:                f32             = 0.0,
+    from_y:                f32             = 0.0,
+    from_z:                f32             = 0.0,
+    click_x:               f32             = 0.0,
+    click_y:               f32             = 0.0,
+    click_z:               f32             = 0.0,
+    has_actor_tail:        bool            = false,
     actions:               InvAction[..16] = [],
 }
 
@@ -171,8 +181,9 @@ fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
         return tx, true;
     }
     if tx_type == INV_TX_USE_ITEM_ON_ACTOR {
-        // Protocol 2225 ItemUseOnActorInventoryTransaction:
-        // TargetEntityRuntimeID(u64), ActionType(zz32), HotBarSlot(zz32), Hand(u8), ...
+        // Protocol 2225 ItemUseOnActorInventoryTransaction (v1.26.66):
+        // #1 TargetEntityRuntimeID(VarUInt64), #2 ActionType(zz32), #3 HotBarSlot(zz32),
+        // #4 Hand(u8), #5 Item(NetworkItemStackDescriptor), #6 PlayerPos(Vec3), #7 ClickPos(Vec3).
         let target, m1, o1 = codec::read_i64(payload, off);
         if !o1 { return tx, false; }
         off += m1;
@@ -182,13 +193,35 @@ fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
         let hslot, m3, o3 = codec::read_zigzag32(payload, off);
         if !o3 { return tx, false; }
         off += m3;
-        if off < payload.len {
-            tx.hand = payload[off];
-            off++;
-        }
+        if off >= payload.len { return tx, false; }
+        tx.hand = payload[off];
+        off++;
         tx.target_runtime = target as! u64;
         tx.action_type = action;
         tx.hotbar_slot = hslot;
+        if off < payload.len {
+            let item_id, item_cnt, off_it, ok_it = read_item_instance(payload, off);
+            if !ok_it { return tx, false; }
+            if off_it + 24 > payload.len { return tx, false; }
+            let fx, ok_fx = binary::read_f32le(payload, off_it);
+            let fy, ok_fy = binary::read_f32le(payload, off_it + 4);
+            let fz, ok_fz = binary::read_f32le(payload, off_it + 8);
+            let cx, ok_cx = binary::read_f32le(payload, off_it + 12);
+            let cy, ok_cy = binary::read_f32le(payload, off_it + 16);
+            let cz, ok_cz = binary::read_f32le(payload, off_it + 20);
+            if !ok_fx || !ok_fy || !ok_fz || !ok_cx || !ok_cy || !ok_cz { return tx, false; }
+            off = off_it + 24;
+            if off != payload.len { return tx, false; }
+            tx.item_net_id = item_id;
+            tx.item_count = item_cnt;
+            tx.from_x = fx;
+            tx.from_y = fy;
+            tx.from_z = fz;
+            tx.click_x = cx;
+            tx.click_y = cy;
+            tx.click_z = cz;
+            tx.has_actor_tail = true;
+        }
         return tx, true;
     }
     if tx_type == INV_TX_RELEASE_ITEM {

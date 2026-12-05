@@ -147,7 +147,26 @@ fn encode_mob_health_metadata(out: u8[>..]&, entity_id: i32, health: f32) {
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
 }
 
-// Java 26.3 mob metadata update for on_fire (entity flags index 0), LivingEntity health (index 9), and Creeper ignited (index 18).
+fn is_baby_metadata_species(species: u8) -> bool {
+    return species == mob::MOB_COW
+        || species == mob::MOB_PIG
+        || species == mob::MOB_SHEEP
+        || species == mob::MOB_CHICKEN
+        || species == mob::MOB_WOLF
+        || species == mob::MOB_VILLAGER
+        || species == mob::MOB_HORSE
+        || species == mob::MOB_BEE
+        || species == mob::MOB_ZOMBIE
+        || species == mob::MOB_HUSK
+        || species == mob::MOB_ZOMBIE_VILLAGER
+        || species == mob::MOB_DROWNED
+        || species == mob::MOB_PIGLIN
+        || species == mob::MOB_ZOMBIFIED_PIGLIN;
+}
+
+// Java 26.3 mob metadata update for entity flags (index 0), LivingEntity health (index 9),
+// and species-specific metadata (Ageable/Zombie baby, Slime/MagmaCube size, Creeper swell/ignited,
+// Sheep sheared, Wolf tamed/sitting).
 fn encode_mob_metadata(out: u8[>..]&, m: mob::MobEntity&) {
     var body: u8[>..] = [];
     codec::write_i32(body, m.entity_id);
@@ -161,10 +180,38 @@ fn encode_mob_metadata(out: u8[>..]&, m: mob::MobEntity&) {
         codec::write_i32(body, META_TYPE_FLOAT);
         binary::write_f32be(body, m.health);
     }
+    if m.baby && is_baby_metadata_species(m.species) {
+        body.push(META_INDEX_AGEABLE_BABY);
+        codec::write_i32(body, META_TYPE_BOOL);
+        body.push(1);
+    }
+    if m.species == mob::MOB_SLIME || m.species == mob::MOB_MAGMA_CUBE {
+        body.push(META_INDEX_SLIME_SIZE);
+        codec::write_i32(body, META_TYPE_VARINT);
+        codec::write_i32(body, m.size);
+    }
     if m.species == mob::MOB_CREEPER {
+        body.push(META_INDEX_CREEPER_SWELL_DIR);
+        codec::write_i32(body, META_TYPE_VARINT);
+        codec::write_i32(body, if m.fuse_progress > 0 { 1 } else { -1 });
         body.push(META_INDEX_CREEPER_IGNITED);
         codec::write_i32(body, META_TYPE_BOOL);
         body.push(if m.fuse_progress > 0 { 1 } else { 0 });
+    }
+    if m.species == mob::MOB_SHEEP && m.sheared {
+        body.push(META_INDEX_SHEEP_WOOL);
+        codec::write_i32(body, META_TYPE_BYTE);
+        body.push(SHEEP_FLAG_SHEARED);
+    }
+    if m.species == mob::MOB_WOLF {
+        var wolf_flags: u8 = 0;
+        if m.sitting { wolf_flags = wolf_flags | TAMEABLE_FLAG_SITTING; }
+        if m.tamed { wolf_flags = wolf_flags | TAMEABLE_FLAG_TAMED; }
+        if wolf_flags != 0 {
+            body.push(META_INDEX_TAMEABLE_FLAGS);
+            codec::write_i32(body, META_TYPE_BYTE);
+            body.push(wolf_flags);
+        }
     }
     body.push(META_TERMINATOR);
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);

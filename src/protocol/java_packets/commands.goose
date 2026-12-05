@@ -18,7 +18,7 @@ import command.state.gamerule;
 fn jcmd_attach_spec_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, sp: command::CommandSpec) {
     let nm = sp.name;
     if nm == "list" || nm == "lwversion" || nm == "ops" || nm == "seed" || nm == "stop" ||
-       nm == "save-on" || nm == "save-off" || nm == "reload" {
+       nm == "save-on" || nm == "save-off" || nm == "reload" || nm == "version" || nm == "unpublish" {
         let _ = jcmd_add_lit(nodes, root_idx, nm, true);
         return;
     }
@@ -187,7 +187,7 @@ fn jcmd_attach_spec_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, sp: command::C
         let s0 = jcmd_add_lit(nodes, t, "title", false);
         let s1 = jcmd_add_lit(nodes, t, "subtitle", false);
         let s2 = jcmd_add_lit(nodes, t, "actionbar", false);
-        let txt = jcmd_add_greedy(nodes, s0, "title", true);
+        let txt = jcmd_add_component(nodes, s0, "title", true);
         jcmd_add_child(nodes, s1, txt);
         jcmd_add_child(nodes, s2, txt);
         let tm = jcmd_add_lit(nodes, t, "times", false);

@@ -43,10 +43,9 @@ fn sync_mobs(
                 let on_fire = m.fire_ticks > 0;
                 let ignited = m.fuse_progress > 0;
                 let angry = mob::is_mob_angry(m);
+                java_packets::encode_mob_metadata(g_sync_jmob_wire, m);
                 if m.species == mob::MOB_WOLF && angry {
                     java_packets::encode_wolf_anger_metadata(g_sync_jmob_wire, m.entity_id, true);
-                } else {
-                    java_packets::encode_mob_metadata(g_sync_jmob_wire, m);
                 }
                 if has_bedrock {
                     var btype: u8[>..] = [];

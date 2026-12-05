@@ -60,26 +60,58 @@ fn encode_text_translation_key(out: u8[>..]&, key: const u8[:]) {
     encode_text_translation(out, key, empty);
 }
 
-// Decode Protocol 2225 incoming Text (0x09) message.
+// Decode Protocol 2225 incoming Text (0x09) message with strict slice bounds checks.
 fn decode_text(payload: const u8[:]) -> const u8[:], bool {
     if payload.len < 4 { return "", false; }
-    // Protocol 2225: [NeedsTranslation(1)][CategoryType(1)][TextType(1)][Source?][Message]
+    // Protocol 2225: [NeedsTranslation(bool)][CategoryType(0..2)][TextType(u8)][Source?][Message][Params?][XUID][PlatformChatID][Opt<Filtered>]
+    if payload[0] > 1 { return "", false; }
     let cat = payload[1];
+    if cat > 2 { return "", false; }
     var off: i64 = 3;
     if cat == TEXT_CAT_AUTHORED {
         let _, n1, ok1 = codec::read_string(payload, off, 256);
-        if !ok1 { return "", false; }
+        if !ok1 || n1 <= 0 || off + n1 >= payload.len { return "", false; }
         off += n1;
     }
-    let msg, _, ok2 = codec::read_string(payload, off, 512);
-    if ok2 && msg.len > 0 { return msg, true; }
-    return "", false;
+    let msg, n2, ok2 = codec::read_string(payload, off, 512);
+    if !ok2 || n2 <= 0 || msg.len == 0 || off + n2 > payload.len { return "", false; }
+    off += n2;
+    if cat == 2 {
+        let pcnt, nc, okc = codec::read_i32(payload, off);
+        if !okc || nc <= 0 || pcnt < 0 || pcnt > 32 || off + nc > payload.len { return "", false; }
+        off += nc;
+        var pi: i32 = 0;
+        while pi < pcnt {
+            let _, np, okp = codec::read_string(payload, off, 256);
+            if !okp || np <= 0 || off + np > payload.len { return "", false; }
+            off += np;
+            pi += 1;
+        }
+    }
+    if off < payload.len {
+        let _, nx, okx = codec::read_string(payload, off, 128);
+        if !okx || nx <= 0 || off + nx > payload.len { return "", false; }
+        off += nx;
+        let _, npl, okpl = codec::read_string(payload, off, 128);
+        if !okpl || npl <= 0 || off + npl > payload.len { return "", false; }
+        off += npl;
+        if off >= payload.len || payload[off] > 1 { return "", false; }
+        let has_filt = payload[off];
+        off += 1;
+        if has_filt == 1 {
+            let _, nf, okf = codec::read_string(payload, off, 512);
+            if !okf || nf <= 0 || off + nf > payload.len { return "", false; }
+            off += nf;
+        }
+    }
+    return msg, true;
 }
 
 // Decode Bedrock CommandRequest (0x4D): CommandLine(string) + CommandOrigin + Internal(bool) + Version(VarInt32).
 fn decode_command_request(payload: const u8[:]) -> const u8[:], bool {
-    let cmd_line, _, ok = codec::read_string(payload, 0, 256);
-    if !ok { return "", false; }
+    if payload.len < 1 { return "", false; }
+    let cmd_line, n, ok = codec::read_string(payload, 0, 256);
+    if !ok || n <= 0 || cmd_line.len == 0 || n > payload.len { return "", false; }
     return cmd_line, true;
 }
 
@@ -312,15 +344,20 @@ fn encode_container_set_data(out: u8[>..]&, window_id: u8, key: i32, value: i32)
     wrap_game_batch(out, PK_CONTAINER_SET_DATA, body);
 }
 
-// Decode Bedrock ContainerClose (0x2F): returns (window_id, container_type, ok).
+// Decode Bedrock ContainerClose (0x2F): WindowID(u8), ContainerType(u8), ServerSide(bool).
+// Returns (window_id, container_type, ok) with strict 3-byte minimum & bool validation.
 fn decode_container_close(payload: const u8[:]) -> u8, u8, bool {
-    if payload.len < 2 { return 0, 0, false; }
+    if payload.len < 3 { return 0, 0, false; }
+    if payload[2] > 1 { return 0, 0, false; }
     return payload[0], payload[1], true;
 }
 
 // Decode Bedrock Interact (0x21): ActionType(u8), TargetEntityRuntimeID(VarUInt64), Optional[Vec3].
+// Validates ActionType and TargetEntityRuntimeID bounds without silent truncation.
 fn decode_interact_action(payload: const u8[:]) -> u8, bool {
-    if payload.len < 1 { return 0, false; }
+    if payload.len < 2 { return 0, false; }
+    let _, n_id, ok_id = codec::read_i64(payload, 1);
+    if !ok_id || n_id <= 0 || 1 + n_id > payload.len { return 0, false; }
     return payload[0], true;
 }
 

@@ -4,30 +4,37 @@ namespace java_packets;
 import protocol.java_packets.constants;
 
 // Additional Java 26.3 (Protocol 777) command_argument_type parser IDs.
-const JCMD_PARSER_DOUBLE:             i32 = 2;  // brigadier:double
-const JCMD_PARSER_COLUMN_POS:         i32 = 9;  // minecraft:column_pos
-const JCMD_PARSER_VEC2:               i32 = 11; // minecraft:vec2
-const JCMD_PARSER_BLOCK_PREDICATE:    i32 = 13; // minecraft:block_predicate
-const JCMD_PARSER_COMPONENT:          i32 = 18; // minecraft:component
-const JCMD_PARSER_NBT_COMPOUND_TAG:   i32 = 21; // minecraft:nbt_compound_tag
-const JCMD_PARSER_NBT_PATH:           i32 = 23; // minecraft:nbt_path
-const JCMD_PARSER_OBJECTIVE:          i32 = 24; // minecraft:objective
-const JCMD_PARSER_OBJECTIVE_CRITERIA: i32 = 25; // minecraft:objective_criteria
-const JCMD_PARSER_OPERATION:          i32 = 26; // minecraft:operation
-const JCMD_PARSER_ROTATION:           i32 = 29; // minecraft:rotation
-const JCMD_PARSER_SCOREBOARD_SLOT:    i32 = 30; // minecraft:scoreboard_slot
-const JCMD_PARSER_SCORE_HOLDER:       i32 = 31; // minecraft:score_holder
-const JCMD_PARSER_SWIZZLE:            i32 = 32; // minecraft:swizzle
-const JCMD_PARSER_TEAM:               i32 = 33; // minecraft:team
-const JCMD_PARSER_ITEM_SLOT:          i32 = 34; // minecraft:item_slot
-const JCMD_PARSER_FUNCTION:           i32 = 37; // minecraft:function
-const JCMD_PARSER_ENTITY_ANCHOR:      i32 = 38; // minecraft:entity_anchor
-const JCMD_PARSER_INT_RANGE:          i32 = 39; // minecraft:int_range
-const JCMD_PARSER_DIMENSION:          i32 = 41; // minecraft:dimension
-const JCMD_PARSER_TIME:               i32 = 43; // minecraft:time
-const JCMD_PARSER_RESOURCE_OR_TAG:    i32 = 44; // minecraft:resource_or_tag
-const JCMD_PARSER_RESOURCE_SELECTOR:  i32 = 48; // minecraft:resource_selector
-const JCMD_PARSER_HEIGHTMAP:          i32 = 51; // minecraft:heightmap
+const JCMD_PARSER_DOUBLE:                 i32 = 2;  // brigadier:double
+const JCMD_PARSER_COLUMN_POS:             i32 = 9;  // minecraft:column_pos
+const JCMD_PARSER_VEC2:                   i32 = 11; // minecraft:vec2
+const JCMD_PARSER_BLOCK_PREDICATE:        i32 = 13; // minecraft:block_predicate
+const JCMD_PARSER_TEAM_COLOR:             i32 = 16; // minecraft:team_color
+const JCMD_PARSER_HEX_COLOR:              i32 = 17; // minecraft:hex_color
+const JCMD_PARSER_COMPONENT:              i32 = 18; // minecraft:component
+const JCMD_PARSER_NBT_COMPOUND_TAG:       i32 = 21; // minecraft:nbt_compound_tag
+const JCMD_PARSER_NBT_PATH:               i32 = 23; // minecraft:nbt_path
+const JCMD_PARSER_OBJECTIVE:              i32 = 24; // minecraft:objective
+const JCMD_PARSER_OBJECTIVE_CRITERIA:     i32 = 25; // minecraft:objective_criteria
+const JCMD_PARSER_OPERATION:              i32 = 26; // minecraft:operation
+const JCMD_PARSER_ROTATION:               i32 = 29; // minecraft:rotation
+const JCMD_PARSER_SCOREBOARD_SLOT:        i32 = 30; // minecraft:scoreboard_slot
+const JCMD_PARSER_SCORE_HOLDER:           i32 = 31; // minecraft:score_holder
+const JCMD_PARSER_SWIZZLE:                i32 = 32; // minecraft:swizzle
+const JCMD_PARSER_TEAM:                   i32 = 33; // minecraft:team
+const JCMD_PARSER_ITEM_SLOT:              i32 = 34; // minecraft:item_slot
+const JCMD_PARSER_FUNCTION:               i32 = 37; // minecraft:function
+const JCMD_PARSER_ENTITY_ANCHOR:          i32 = 38; // minecraft:entity_anchor
+const JCMD_PARSER_INT_RANGE:              i32 = 39; // minecraft:int_range
+const JCMD_PARSER_DIMENSION:              i32 = 41; // minecraft:dimension
+const JCMD_PARSER_TIME:                   i32 = 43; // minecraft:time
+const JCMD_PARSER_RESOURCE_OR_TAG:        i32 = 44; // minecraft:resource_or_tag
+const JCMD_PARSER_RESOURCE_SELECTOR:      i32 = 48; // minecraft:resource_selector
+const JCMD_PARSER_HEIGHTMAP:              i32 = 51; // minecraft:heightmap
+const JCMD_PARSER_CONTEXT_FLOAT_PROVIDER: i32 = 55; // minecraft:context_float_provider
+const JCMD_PARSER_CONTEXT_INT_PROVIDER:   i32 = 56; // minecraft:context_int_provider
+const JCMD_PARSER_DIALOG:                 i32 = 58; // minecraft:dialog
+const JCMD_PARSER_SWING_ANIMATION:        i32 = 60; // minecraft:swing_animation
+const JCMD_PARSER_UUID:                   i32 = 61; // minecraft:uuid
 
 const JCMD_FLAG_EXECUTABLE:  u8 = 0x04;
 const JCMD_FLAG_REDIRECT:    u8 = 0x08;
@@ -333,4 +340,32 @@ fn jcmd_add_resource_selector(nodes: JavaCmdNode[>..]&, parent: i32, name: const
 
 fn jcmd_add_column_pos(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
     return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_COLUMN_POS, 0, "", exec);
+}
+
+fn jcmd_add_team_color(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_TEAM_COLOR, 0, "", exec);
+}
+
+fn jcmd_add_hex_color(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_HEX_COLOR, 0, "", exec);
+}
+
+fn jcmd_add_context_float_provider(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_CONTEXT_FLOAT_PROVIDER, 0, "", exec);
+}
+
+fn jcmd_add_context_int_provider(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_CONTEXT_INT_PROVIDER, 0, "", exec);
+}
+
+fn jcmd_add_dialog(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_DIALOG, 0, "", exec);
+}
+
+fn jcmd_add_swing_animation(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_SWING_ANIMATION, 0, "", exec);
+}
+
+fn jcmd_add_uuid(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_UUID, 0, "", exec);
 }

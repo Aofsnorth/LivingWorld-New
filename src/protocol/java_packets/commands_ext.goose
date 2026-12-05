@@ -209,8 +209,34 @@ fn jcmd_attach_ext_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, nm: const u8[:]
         let _ = jcmd_add_score_holder(nodes, lv, "members", true, true);
         let m = jcmd_add_lit(nodes, c, "modify", false);
         let mt = jcmd_add_team(nodes, m, "team", false);
-        let mo = jcmd_add_word(nodes, mt, "option", false);
-        let _ = jcmd_add_greedy(nodes, mo, "value", true);
+        let cr = jcmd_add_lit(nodes, mt, "collisionRule", false);
+        let _ = jcmd_add_lit(nodes, cr, "always", true);
+        let _ = jcmd_add_lit(nodes, cr, "never", true);
+        let _ = jcmd_add_lit(nodes, cr, "pushOtherTeams", true);
+        let _ = jcmd_add_lit(nodes, cr, "pushOwnTeam", true);
+        let mc = jcmd_add_lit(nodes, mt, "color", false);
+        let _ = jcmd_add_lit(nodes, mc, "reset", true);
+        let _ = jcmd_add_team_color(nodes, mc, "value", true);
+        let dmv = jcmd_add_lit(nodes, mt, "deathMessageVisibility", false);
+        let _ = jcmd_add_lit(nodes, dmv, "always", true);
+        let _ = jcmd_add_lit(nodes, dmv, "hideForOtherTeams", true);
+        let _ = jcmd_add_lit(nodes, dmv, "hideForOwnTeam", true);
+        let _ = jcmd_add_lit(nodes, dmv, "never", true);
+        let dn = jcmd_add_lit(nodes, mt, "displayName", false);
+        let _ = jcmd_add_component(nodes, dn, "displayName", true);
+        let ff = jcmd_add_lit(nodes, mt, "friendlyFire", false);
+        let _ = jcmd_add_bool(nodes, ff, "allowed", true);
+        let ntv = jcmd_add_lit(nodes, mt, "nametagVisibility", false);
+        let _ = jcmd_add_lit(nodes, ntv, "always", true);
+        let _ = jcmd_add_lit(nodes, ntv, "hideForOtherTeams", true);
+        let _ = jcmd_add_lit(nodes, ntv, "hideForOwnTeam", true);
+        let _ = jcmd_add_lit(nodes, ntv, "never", true);
+        let pf = jcmd_add_lit(nodes, mt, "prefix", false);
+        let _ = jcmd_add_component(nodes, pf, "prefix", true);
+        let sfi = jcmd_add_lit(nodes, mt, "seeFriendlyInvisibles", false);
+        let _ = jcmd_add_bool(nodes, sfi, "allowed", true);
+        let sf = jcmd_add_lit(nodes, mt, "suffix", false);
+        let _ = jcmd_add_component(nodes, sf, "suffix", true);
         return true;
     }
     if nm == "bossbar" {
@@ -480,6 +506,222 @@ fn jcmd_attach_ext_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, nm: const u8[:]
         let t_q = jcmd_add_player(nodes, q, "targets", true);
         let _ = jcmd_add_lit(nodes, t_q, "points", true);
         let _ = jcmd_add_lit(nodes, t_q, "levels", true);
+        return true;
+    }
+    if nm == "spreadplayers" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let ctr = jcmd_add_vec2(nodes, c, "center", false);
+        let dist = jcmd_add_float_min(nodes, ctr, "spreadDistance", 0.0, false);
+        let maxr = jcmd_add_float_min(nodes, dist, "maxRange", 1.0, false);
+        let rt = jcmd_add_bool(nodes, maxr, "respectTeams", false);
+        let _ = jcmd_add_entities(nodes, rt, "targets", true);
+        let und = jcmd_add_lit(nodes, maxr, "under", false);
+        let mh = jcmd_add_int(nodes, und, "maxHeight", false);
+        jcmd_add_child(nodes, mh, rt);
+        return true;
+    }
+    if nm == "loot" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let give_l = jcmd_add_lit(nodes, c, "give", false);
+        let give_p = jcmd_add_players(nodes, give_l, "players", false);
+        let ins_l = jcmd_add_lit(nodes, c, "insert", false);
+        let ins_pos = jcmd_add_block_pos(nodes, ins_l, "targetPos", false);
+        let spn_l = jcmd_add_lit(nodes, c, "spawn", false);
+        let spn_pos = jcmd_add_vec3(nodes, spn_l, "targetPos", false);
+        let rep_l = jcmd_add_lit(nodes, c, "replace", false);
+        let rep_blk = jcmd_add_lit(nodes, rep_l, "block", false);
+        let rep_bpos = jcmd_add_block_pos(nodes, rep_blk, "targetPos", false);
+        let rep_bslot = jcmd_add_item_slot(nodes, rep_bpos, "slot", false);
+        let rep_bcnt = jcmd_add_int_min(nodes, rep_bslot, "count", 0, false);
+        let rep_ent = jcmd_add_lit(nodes, rep_l, "entity", false);
+        let rep_ents = jcmd_add_entities(nodes, rep_ent, "entities", false);
+        let rep_eslot = jcmd_add_item_slot(nodes, rep_ents, "slot", false);
+        let rep_ecnt = jcmd_add_int_min(nodes, rep_eslot, "count", 0, false);
+
+        // Shared source subtrees attached to all target endpoints.
+        let src_loot = jcmd_add_lit(nodes, give_p, "loot", false);
+        let _ = jcmd_add_res_loc(nodes, src_loot, "loot_table", true);
+        let src_kill = jcmd_add_lit(nodes, give_p, "kill", false);
+        let _ = jcmd_add_entity(nodes, src_kill, "target", true);
+        let src_fish = jcmd_add_lit(nodes, give_p, "fish", false);
+        let fish_tbl = jcmd_add_res_loc(nodes, src_fish, "loot_table", false);
+        let fish_pos = jcmd_add_block_pos(nodes, fish_tbl, "pos", true);
+        let tool_main = jcmd_add_lit(nodes, fish_pos, "mainhand", true);
+        let tool_off = jcmd_add_lit(nodes, fish_pos, "offhand", true);
+        let tool_item = jcmd_add_item_stack(nodes, fish_pos, "tool", true);
+        let src_mine = jcmd_add_lit(nodes, give_p, "mine", false);
+        let mine_pos = jcmd_add_block_pos(nodes, src_mine, "pos", true);
+        jcmd_add_child(nodes, mine_pos, tool_main);
+        jcmd_add_child(nodes, mine_pos, tool_off);
+        jcmd_add_child(nodes, mine_pos, tool_item);
+
+        let endpoints = [ins_pos, spn_pos, rep_bslot, rep_bcnt, rep_eslot, rep_ecnt];
+        for ep in endpoints {
+            jcmd_add_child(nodes, ep, src_loot);
+            jcmd_add_child(nodes, ep, src_kill);
+            jcmd_add_child(nodes, ep, src_fish);
+            jcmd_add_child(nodes, ep, src_mine);
+        }
+        return true;
+    }
+    if nm == "transfer" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let host = jcmd_add_arg(nodes, c, "hostname", JCMD_PARSER_STRING, 1, "", true);
+        let port = jcmd_add_int_bounds(nodes, host, "port", 1, 65535, true);
+        let _ = jcmd_add_players(nodes, port, "players", true);
+        return true;
+    }
+    if nm == "debug" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_lit(nodes, c, "start", true);
+        let _ = jcmd_add_lit(nodes, c, "stop", true);
+        let f = jcmd_add_lit(nodes, c, "function", false);
+        let _ = jcmd_add_function(nodes, f, "name", true);
+        return true;
+    }
+    if nm == "jfr" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_lit(nodes, c, "start", true);
+        let _ = jcmd_add_lit(nodes, c, "stop", true);
+        return true;
+    }
+    if nm == "publish" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, true);
+        let ac = jcmd_add_bool(nodes, c, "allowCommands", true);
+        let _ = jcmd_add_int_bounds(nodes, ac, "port", 0, 65535, true);
+        return true;
+    }
+    if nm == "stopwatch" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let cr = jcmd_add_lit(nodes, c, "create", false);
+        let _ = jcmd_add_res_loc(nodes, cr, "id", true);
+        let qr = jcmd_add_lit(nodes, c, "query", false);
+        let qid = jcmd_add_res_loc(nodes, qr, "id", true);
+        let _ = jcmd_add_double(nodes, qid, "scale", true);
+        let rm = jcmd_add_lit(nodes, c, "remove", false);
+        let _ = jcmd_add_res_loc(nodes, rm, "id", true);
+        let rs = jcmd_add_lit(nodes, c, "restart", false);
+        let _ = jcmd_add_res_loc(nodes, rs, "id", true);
+        return true;
+    }
+    if nm == "waypoint" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_lit(nodes, c, "list", true);
+        let m = jcmd_add_lit(nodes, c, "modify", false);
+        let wp = jcmd_add_entity(nodes, m, "waypoint", false);
+        let col = jcmd_add_lit(nodes, wp, "color", false);
+        let _ = jcmd_add_team_color(nodes, col, "color", true);
+        let hx = jcmd_add_lit(nodes, col, "hex", false);
+        let _ = jcmd_add_hex_color(nodes, hx, "color", true);
+        let _ = jcmd_add_lit(nodes, col, "reset", true);
+        let st = jcmd_add_lit(nodes, wp, "style", false);
+        let _ = jcmd_add_lit(nodes, st, "reset", true);
+        let st_set = jcmd_add_lit(nodes, st, "set", false);
+        let _ = jcmd_add_res_loc(nodes, st_set, "style", true);
+        return true;
+    }
+    if nm == "fetchprofile" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let fe = jcmd_add_lit(nodes, c, "entity", false);
+        let _ = jcmd_add_entity(nodes, fe, "entity", true);
+        let fi = jcmd_add_lit(nodes, c, "id", false);
+        let _ = jcmd_add_uuid(nodes, fi, "id", true);
+        let fnm = jcmd_add_lit(nodes, c, "name", false);
+        let _ = jcmd_add_greedy(nodes, fnm, "name", true);
+        return true;
+    }
+    if nm == "dialog" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let clr = jcmd_add_lit(nodes, c, "clear", false);
+        let _ = jcmd_add_players(nodes, clr, "targets", true);
+        let shw = jcmd_add_lit(nodes, c, "show", false);
+        let tgt = jcmd_add_players(nodes, shw, "targets", false);
+        let _ = jcmd_add_dialog(nodes, tgt, "dialog", true);
+        return true;
+    }
+    if nm == "posteffect" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let pa = jcmd_add_lit(nodes, c, "add", false);
+        let pat = jcmd_add_players(nodes, pa, "targets", false);
+        let _ = jcmd_add_res_loc(nodes, pat, "posteffect", true);
+        let pc = jcmd_add_lit(nodes, c, "clear", false);
+        let _ = jcmd_add_players(nodes, pc, "targets", true);
+        let pl = jcmd_add_lit(nodes, c, "list", false);
+        let _ = jcmd_add_player(nodes, pl, "target", true);
+        let pr = jcmd_add_lit(nodes, c, "remove", false);
+        let prt = jcmd_add_players(nodes, pr, "targets", false);
+        let _ = jcmd_add_res_loc(nodes, prt, "posteffect", true);
+        return true;
+    }
+    if nm == "swing" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, true);
+        let tgt = jcmd_add_entities(nodes, c, "targets", true);
+        let mh = jcmd_add_lit(nodes, tgt, "mainhand", true);
+        let oh = jcmd_add_lit(nodes, tgt, "offhand", true);
+        let anim = jcmd_add_swing_animation(nodes, mh, "animation", true);
+        jcmd_add_child(nodes, oh, anim);
+        let _ = jcmd_add_time(nodes, anim, "duration", 1, true);
+        return true;
+    }
+    if nm == "compute" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let blk = jcmd_add_lit(nodes, c, "block", false);
+        let bpos = jcmd_add_block_pos(nodes, blk, "computePos", false);
+        let def = jcmd_add_lit(nodes, c, "default", false);
+        let ent = jcmd_add_lit(nodes, c, "entity", false);
+        let etgt = jcmd_add_entity(nodes, ent, "computeTarget", false);
+        let fl_lit = jcmd_add_lit(nodes, bpos, "float", false);
+        let fp = jcmd_add_context_float_provider(nodes, fl_lit, "provider", true);
+        let _ = jcmd_add_float(nodes, fp, "scale", true);
+        let in_lit = jcmd_add_lit(nodes, bpos, "integer", false);
+        let _ = jcmd_add_context_int_provider(nodes, in_lit, "provider", true);
+        jcmd_add_child(nodes, def, fl_lit);
+        jcmd_add_child(nodes, def, in_lit);
+        jcmd_add_child(nodes, etgt, fl_lit);
+        jcmd_add_child(nodes, etgt, in_lit);
+        return true;
+    }
+    if nm == "test" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let ca = jcmd_add_lit(nodes, c, "clearall", true);
+        let _ = jcmd_add_int(nodes, ca, "radius", true);
+        let _ = jcmd_add_lit(nodes, c, "clearthat", true);
+        let _ = jcmd_add_lit(nodes, c, "clearthese", true);
+        let cr = jcmd_add_lit(nodes, c, "create", false);
+        let cid = jcmd_add_res_loc(nodes, cr, "id", true);
+        let cw = jcmd_add_int(nodes, cid, "width", true);
+        let ch = jcmd_add_int(nodes, cw, "height", false);
+        let _ = jcmd_add_int(nodes, ch, "depth", true);
+        let loc = jcmd_add_lit(nodes, c, "locate", false);
+        let _ = jcmd_add_resource_selector(nodes, loc, "tests", "minecraft:test_instance", true);
+        let ps = jcmd_add_lit(nodes, c, "pos", true);
+        let _ = jcmd_add_word(nodes, ps, "var", true);
+        let _ = jcmd_add_lit(nodes, c, "resetclosest", true);
+        let _ = jcmd_add_lit(nodes, c, "resetthat", true);
+        let _ = jcmd_add_lit(nodes, c, "resetthese", true);
+        let rn = jcmd_add_lit(nodes, c, "run", false);
+        let rnt = jcmd_add_resource_selector(nodes, rn, "tests", "minecraft:test_instance", true);
+        let rnn = jcmd_add_int_min(nodes, rnt, "numberOfTimes", 0, true);
+        let rnu = jcmd_add_bool(nodes, rnn, "untilFailed", true);
+        let rnr = jcmd_add_int(nodes, rnu, "rotationSteps", true);
+        let _ = jcmd_add_int(nodes, rnr, "testsPerRow", true);
+        let rc = jcmd_add_lit(nodes, c, "runclosest", true);
+        let rth = jcmd_add_lit(nodes, c, "runthat", true);
+        let rts = jcmd_add_lit(nodes, c, "runthese", true);
+        let rsn = jcmd_add_int_min(nodes, rc, "numberOfTimes", 0, true);
+        let _ = jcmd_add_bool(nodes, rsn, "untilFailed", true);
+        jcmd_add_child(nodes, rth, rsn);
+        jcmd_add_child(nodes, rts, rsn);
+        let rf = jcmd_add_lit(nodes, c, "runfailed", true);
+        jcmd_add_child(nodes, rf, rnn);
+        let rfo = jcmd_add_bool(nodes, rf, "onlyRequiredTests", true);
+        jcmd_add_child(nodes, rfo, rnn);
+        let rm = jcmd_add_lit(nodes, c, "runmultiple", false);
+        let rmt = jcmd_add_resource_selector(nodes, rm, "tests", "minecraft:test_instance", true);
+        let _ = jcmd_add_int(nodes, rmt, "amount", true);
+        let _ = jcmd_add_lit(nodes, c, "stop", true);
+        let vf = jcmd_add_lit(nodes, c, "verify", false);
+        let _ = jcmd_add_resource_selector(nodes, vf, "tests", "minecraft:test_instance", true);
         return true;
     }
     return false;
