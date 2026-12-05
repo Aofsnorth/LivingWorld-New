@@ -42,14 +42,35 @@ const DEFAULT_CHUNK_RADIUS:            i32 = 4;
 // Official Mojang / Xbox Live Bedrock Edition root P-384 X.509 SPKI public key (Base64).
 const MOJANG_ROOT_SPKI_B64 = "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE8ELkixyLcwlZryUQcu1TvPOmI2B7vX83ndnWRUaXm74wFfa5f/lwQNTfrLVHa2PmenpGI6JhIMUJaWZrjmMj90NoKNFSNBuKdm8rYiXsfaz3K36x/1U26HpG0ZxK/V1V";
 
+// Module-level non-aliasing reusable scratch buffers for Bedrock handshake, login, and sub-chunk hot paths.
+var g_bhs_pkt:       u8[>..] = [];
+var g_bhs_log:       u8[>..] = [];
+var g_bhs_chain_buf: u8[>..] = [];
+var g_bhs_json_dec:  u8[>..] = [];
+var g_bhs_leaf_pub:  u8[>..] = [];
+var g_bhs_cert_buf:  u8[>..] = [];
+var g_bhs_cert_dec:  u8[>..] = [];
+var g_bhs_cap_skin:  u8[>..] = [];
+var g_bhs_cap_cape:  u8[>..] = [];
+var g_bhs_skin_rgba: u8[>..] = [];
+var g_bhs_cape_rgba: u8[>..] = [];
+var g_bhs_norm64:    u8[>..] = [];
+var g_bhs_pdata_dir: u8[>..] = [];
+var g_bhs_sc_dxs:    i8[>..] = [];
+var g_bhs_sc_dys:    i8[>..] = [];
+var g_bhs_sc_dzs:    i8[>..] = [];
+var g_bhs_sc_raw:    u8[>..] = [];
+var g_bhs_sc_body:   u8[>..] = [];
+var g_bhs_sc_pkt:    u8[>..] = [];
+
 fn disconnect_bedrock_login(s: Server&, peer_idx: i64, reason: const u8[:]) {
-    var disc: u8[>..] = [];
+    g_bhs_pkt.clear();
     if s.peers[peer_idx].compression_enabled {
-        bedrock_packets::encode_disconnect(disc, reason);
+        bedrock_packets::encode_disconnect(g_bhs_pkt, reason);
     } else {
-        bedrock_packets::encode_disconnect_raw(disc, reason);
+        bedrock_packets::encode_disconnect_raw(g_bhs_pkt, reason);
     }
-    send_reliable(s, peer_idx, disc);
+    send_reliable(s, peer_idx, g_bhs_pkt);
     s.peers[peer_idx].active = false;
 }
 
@@ -64,35 +85,35 @@ fn verify_bedrock_login_auth_es384_with_root(conn_req: const u8[:], trusted_root
     let chain_len = chain_len_i as i64;
     if 4 + chain_len > conn_req.len { return false; }
 
-    var chain_buf: u8[>..] = [];
-    chain_buf.append(conn_req[4..4 + chain_len]);
-    var doc:     json::Node[>..] = [];
-    var decoded: u8[>..]         = [];
-    let root, _ = json::parse(chain_buf, doc, decoded);
+    g_bhs_chain_buf.clear();
+    g_bhs_json_dec.clear();
+    g_bhs_leaf_pub.clear();
+    g_bhs_cert_buf.clear();
+    g_bhs_cert_dec.clear();
+    g_bhs_chain_buf.append(conn_req[4..4 + chain_len]);
+    var doc: json::Node[>..] = [];
+    let root, _ = json::parse(g_bhs_chain_buf, doc, g_bhs_json_dec);
     guard root else { return false; }
 
     let atype, ok_at = json::as_i64(json::member(root, "AuthenticationType"));
     if ok_at && atype == 1 { return false; } // Reject Guest auth
 
-    var leaf_pub_b64: u8[>..] = [];
     var chain_ok = false;
     let cert_str, ok_cert_str = json::as_string(json::member(root, "Certificate"));
     if ok_cert_str && cert_str.len > 0 {
-        var cbuf: u8[>..] = [];
-        cbuf.append(cert_str);
+        g_bhs_cert_buf.append(cert_str);
         var cdoc: json::Node[>..] = [];
-        var cdec: u8[>..]         = [];
-        let croot, _ = json::parse(cbuf, cdoc, cdec);
+        let croot, _ = json::parse(g_bhs_cert_buf, cdoc, g_bhs_cert_dec);
         if croot {
             let chain_arr = json::member(croot, "chain");
-            chain_ok = auth::verify_bedrock_certificate_chain_es384(chain_arr, trusted_root_spki_b64, leaf_pub_b64);
+            chain_ok = auth::verify_bedrock_certificate_chain_es384(chain_arr, trusted_root_spki_b64, g_bhs_leaf_pub);
         }
     } else {
         let cert_obj = json::member(root, "Certificate");
         let chain_arr = if cert_obj { json::member(cert_obj, "chain") } else { json::member(root, "chain") };
-        chain_ok = auth::verify_bedrock_certificate_chain_es384(chain_arr, trusted_root_spki_b64, leaf_pub_b64);
+        chain_ok = auth::verify_bedrock_certificate_chain_es384(chain_arr, trusted_root_spki_b64, g_bhs_leaf_pub);
     }
-    if !chain_ok || leaf_pub_b64.len == 0 { return false; }
+    if !chain_ok || g_bhs_leaf_pub.len == 0 { return false; }
 
     let raw_off = 4 + chain_len;
     if raw_off + 4 > conn_req.len { return false; }
@@ -100,28 +121,28 @@ fn verify_bedrock_login_auth_es384_with_root(conn_req: const u8[:], trusted_root
     if !ok2 || raw_len_i <= 0 { return false; }
     let raw_len = raw_len_i as i64;
     if raw_off + 4 + raw_len > conn_req.len { return false; }
-    return auth::verify_bedrock_client_data_es384(conn_req[raw_off + 4..raw_off + 4 + raw_len], leaf_pub_b64);
+    return auth::verify_bedrock_client_data_es384(conn_req[raw_off + 4..raw_off + 4 + raw_len], g_bhs_leaf_pub);
 }
 
 fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:]) {
     if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect || s.peers[peer_idx].logged_in || s.peers[peer_idx].compression_enabled { return; }
     let cli_proto, ok_p = binary::read_i32be(body, 0);
     if !ok_p || body.len != 4 || cli_proto != bedrock_packets::BEDROCK_PROTOCOL_VERSION {
-        var rlog: u8[>..] = [];
-        format(rlog, "Rejecting Bedrock client from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, " (proto=", cli_proto, ", expected=", bedrock_packets::BEDROCK_PROTOCOL_VERSION, ")");
-        logging::warn("bedrock", rlog);
-        var disc: u8[>..] = [];
-        bedrock_packets::encode_disconnect_raw(disc, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
-        send_reliable(s, peer_idx, disc);
+        g_bhs_log.clear();
+        format(g_bhs_log, "Rejecting Bedrock client from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, " (proto=", cli_proto, ", expected=", bedrock_packets::BEDROCK_PROTOCOL_VERSION, ")");
+        logging::warn("bedrock", g_bhs_log);
+        g_bhs_pkt.clear();
+        bedrock_packets::encode_disconnect_raw(g_bhs_pkt, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
+        send_reliable(s, peer_idx, g_bhs_pkt);
         s.peers[peer_idx].active = false;
         return;
     }
-    var log_buf: u8[>..] = [];
-    format(log_buf, "RequestNetworkSettings (proto=", cli_proto, ") -> sending NetworkSettings (Flate, threshold=256)");
-    logging::info("bedrock", log_buf);
-    var ns: u8[>..] = [];
-    bedrock_packets::encode_network_settings(ns, 256, 0x0000); // Flate (0x00), threshold=256
-    send_reliable(s, peer_idx, ns);
+    g_bhs_log.clear();
+    format(g_bhs_log, "RequestNetworkSettings (proto=", cli_proto, ") -> sending NetworkSettings (Flate, threshold=256)");
+    logging::info("bedrock", g_bhs_log);
+    g_bhs_pkt.clear();
+    bedrock_packets::encode_network_settings(g_bhs_pkt, 256, 0x0000); // Flate (0x00), threshold=256
+    send_reliable(s, peer_idx, g_bhs_pkt);
     s.peers[peer_idx].compression_enabled = true;
 }
 
@@ -134,11 +155,14 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
     }
     var uname: u8[..32] = "BedrockPlayer";
     var parsed_real = false;
-    var captured_skin:    u8[>..]  = [];
+    g_bhs_cap_skin.clear();
+    g_bhs_cap_cape.clear();
+    g_bhs_skin_rgba.clear();
+    g_bhs_cape_rgba.clear();
+    g_bhs_norm64.clear();
     var captured_sw:      u32      = 0;
     var captured_sh:      u32      = 0;
     var captured_slim:    bool     = false;
-    var captured_cape:    u8[>..]  = [];
     var captured_cw:      u32      = 0;
     var captured_ch:      u32      = 0;
     var captured_cape_id: u8[..64] = "";
@@ -157,9 +181,7 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
             }
             var bid = auth::BedrockIdentityData {};
             var bcd = auth::BedrockClientData {};
-            var skin_rgba: u8[>..] = [];
-            var cape_rgba: u8[>..] = [];
-            if auth::parse_bedrock_login_payload_with_cape(conn_req, bid, bcd, skin_rgba, cape_rgba) && bid.display_name.len > 0 {
+            if auth::parse_bedrock_login_payload_with_cape(conn_req, bid, bcd, g_bhs_skin_rgba, g_bhs_cape_rgba) && bid.display_name.len > 0 {
                 uname.clear();
                 for i in bid.display_name.len {
                     if i < 32 { uname.push(bid.display_name[i]); }
@@ -198,13 +220,13 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
                     }
                     if ub == 16 { has_cap_uuid = true; }
                 }
-                if bcd.skin_width > 0 && bcd.skin_height > 0 && skin_rgba.len == (bcd.skin_width as i64) * bcd.skin_height * 4 {
-                    captured_skin.append(skin_rgba);
+                if bcd.skin_width > 0 && bcd.skin_height > 0 && g_bhs_skin_rgba.len == (bcd.skin_width as i64) * bcd.skin_height * 4 {
+                    g_bhs_cap_skin.append(g_bhs_skin_rgba);
                     captured_sw = bcd.skin_width as u32;
                     captured_sh = bcd.skin_height as u32;
                 }
-                if bcd.cape_width > 0 && bcd.cape_height > 0 && cape_rgba.len == (bcd.cape_width as i64) * bcd.cape_height * 4 && cape_rgba.len <= 8192 {
-                    captured_cape.append(cape_rgba);
+                if bcd.cape_width > 0 && bcd.cape_height > 0 && g_bhs_cape_rgba.len == (bcd.cape_width as i64) * bcd.cape_height * 4 && g_bhs_cape_rgba.len <= 8192 {
+                    g_bhs_cap_cape.append(g_bhs_cape_rgba);
                     captured_cw = bcd.cape_width as u32;
                     captured_ch = bcd.cape_height as u32;
                 }
@@ -228,18 +250,18 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
         }
     }
     if !access::allowed(access::g_whitelist, uname) {
-        var disc: u8[>..] = [];
-        bedrock_packets::encode_disconnect(disc, "You are not whitelisted on this server");
-        send_reliable(s, peer_idx, disc);
+        g_bhs_pkt.clear();
+        bedrock_packets::encode_disconnect(g_bhs_pkt, "You are not whitelisted on this server");
+        send_reliable(s, peer_idx, g_bhs_pkt);
         s.peers[peer_idx].active = false;
         return;
     }
     let sx, sy, sz = world::find_safe_spawn(w);
     let pidx = player::spawn_player(pmgr, uname, version::Edition.Bedrock, sx + 0.5, sy, sz + 0.5, s.default_gamemode);
     if w.persistence_on {
-        var pdata_dir: u8[>..] = [];
-        format(pdata_dir, w.save_dir, "/playerdata");
-        if player_persistence::load_player_by_uuid(pdata_dir, pmgr.players[pidx]) {
+        g_bhs_pdata_dir.clear();
+        format(g_bhs_pdata_dir, w.save_dir, "/playerdata");
+        if player_persistence::load_player_by_uuid(g_bhs_pdata_dir, pmgr.players[pidx]) {
             if pmgr.players[pidx].adv_mask_lo != 0 || pmgr.players[pidx].adv_mask_hi != 0 {
                 command::adv_set_masks(
                     command::g_advancements,
@@ -250,23 +272,22 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
             }
         }
     }
-    if captured_skin.len > 0 && captured_skin.len <= 16384 {
-        let sslot = player::set_skin_rgba(pmgr, pidx, captured_skin, captured_sw, captured_sh, captured_slim);
+    if g_bhs_cap_skin.len > 0 && g_bhs_cap_skin.len <= 16384 {
+        let sslot = player::set_skin_rgba(pmgr, pidx, g_bhs_cap_skin, captured_sw, captured_sh, captured_slim);
         if sslot >= 0 {
             pmgr.skins[sslot].skin_java_pending = true;
         }
-    } else if captured_skin.len > 16384 && captured_sw > 0 && captured_sh > 0 {
+    } else if g_bhs_cap_skin.len > 16384 && captured_sw > 0 && captured_sh > 0 {
         // Normalize HD Bedrock skins (128x128 / 256x256) to 64x64 RGBA via SkinBridge box filter
-        var norm64: u8[>..] = [];
-        if skinbridge::compress_bedrock_skin_rgba(captured_skin, captured_sw as i32, captured_sh as i32, norm64) && norm64.len == 16384 {
-            let sslot = player::set_skin_rgba(pmgr, pidx, norm64, 64, 64, captured_slim);
+        if skinbridge::compress_bedrock_skin_rgba(g_bhs_cap_skin, captured_sw as i32, captured_sh as i32, g_bhs_norm64) && g_bhs_norm64.len == 16384 {
+            let sslot = player::set_skin_rgba(pmgr, pidx, g_bhs_norm64, 64, 64, captured_slim);
             if sslot >= 0 {
                 pmgr.skins[sslot].skin_java_pending = true;
             }
         }
     }
-    if captured_cape.len > 0 && captured_cape.len <= 8192 {
-        let _ = player::set_cape_rgba(pmgr, pidx, captured_cape, captured_cw, captured_ch, captured_cape_id);
+    if g_bhs_cap_cape.len > 0 && g_bhs_cap_cape.len <= 8192 {
+        let _ = player::set_cape_rgba(pmgr, pidx, g_bhs_cap_cape, captured_cw, captured_ch, captured_cape_id);
     } else if captured_cape_id.len > 0 {
         let sslot = player::ensure_skin_slot(pmgr, pidx);
         if sslot >= 0 {
@@ -296,56 +317,53 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
         log_sw = pmgr.skins[sslot].skin_width;
         log_sh = pmgr.skins[sslot].skin_height;
     }
-    var jlog: u8[>..] = [];
-    format(jlog, "Player ", uname, " joined (Bedrock from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, ", skin=", log_sw, "x", log_sh, ")");
-    logging::info("bedrock", jlog);
+    g_bhs_log.clear();
+    format(g_bhs_log, "Player ", uname, " joined (Bedrock from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, ", skin=", log_sw, "x", log_sh, ")");
+    logging::info("bedrock", g_bhs_log);
     let _ = plugin::emit_actor(plugin::EventKind.PlayerJoin, uname);
 
-    var ps: u8[>..] = [];
-    bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_LOGIN_SUCCESS);
-    send_reliable(s, peer_idx, ps);
+    g_bhs_pkt.clear();
+    bedrock_packets::encode_play_status(g_bhs_pkt, bedrock_packets::PLAY_STATUS_LOGIN_SUCCESS);
+    send_reliable(s, peer_idx, g_bhs_pkt);
 
-    var rpi: u8[>..] = [];
-    bedrock_packets::encode_resource_packs_info(rpi);
-    send_reliable(s, peer_idx, rpi);
+    g_bhs_pkt.clear();
+    bedrock_packets::encode_resource_packs_info(g_bhs_pkt);
+    send_reliable(s, peer_idx, g_bhs_pkt);
 }
 
 const SUBCHUNK_BATCH_MAX: i64 = 32;
 
 fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&) {
     if !s.peers[peer_idx].spawned { return; }
-    var dxs: i8[>..] = [];
-    var dys: i8[>..] = [];
-    var dzs: i8[>..] = [];
-    let dim, cx, cy, cz, ok_sc = bedrock_packets::decode_subchunk_request_header(body, dxs, dys, dzs);
-    if !ok_sc || dxs.len == 0 { return; }
+    g_bhs_sc_dxs.clear();
+    g_bhs_sc_dys.clear();
+    g_bhs_sc_dzs.clear();
+    let dim, cx, cy, cz, ok_sc = bedrock_packets::decode_subchunk_request_header(body, g_bhs_sc_dxs, g_bhs_sc_dys, g_bhs_sc_dzs);
+    if !ok_sc || g_bhs_sc_dxs.len == 0 { return; }
     let pcx = s.peers[peer_idx].last_cx as i64;
     let pcz = s.peers[peer_idx].last_cz as i64;
     let peer_r = if s.peers[peer_idx].view_dist > 10 { 10 } else { s.peers[peer_idx].view_dist };
     let max_r = (peer_r + 3) as i64;
     var hm:      i16[256] = [0; 256];
     var hm_cidx: i64      = -1;
-    var raw_sc:  u8[>..]  = [];
-    var sc_body: u8[>..]  = [];
-    var sc_pkt:  u8[>..]  = [];
     var start:   i64      = 0;
-    while start < dxs.len {
-        let end = if start + SUBCHUNK_BATCH_MAX < dxs.len { start + SUBCHUNK_BATCH_MAX } else { dxs.len };
-        sc_body.clear();
-        sc_body.push(0); // CacheEnabled = false
-        codec::write_zigzag32(sc_body, dim);
-        binary::write_i32le(sc_body, cx);
-        binary::write_i32le(sc_body, cy);
-        binary::write_i32le(sc_body, cz);
-        codec::write_u32(sc_body, (end - start) as u32);
+    while start < g_bhs_sc_dxs.len {
+        let end = if start + SUBCHUNK_BATCH_MAX < g_bhs_sc_dxs.len { start + SUBCHUNK_BATCH_MAX } else { g_bhs_sc_dxs.len };
+        g_bhs_sc_body.clear();
+        g_bhs_sc_body.push(0); // CacheEnabled = false
+        codec::write_zigzag32(g_bhs_sc_body, dim);
+        binary::write_i32le(g_bhs_sc_body, cx);
+        binary::write_i32le(g_bhs_sc_body, cy);
+        binary::write_i32le(g_bhs_sc_body, cz);
+        codec::write_u32(g_bhs_sc_body, (end - start) as u32);
         var i = start;
         while i < end {
-            let dx = dxs[i];
-            let dy = dys[i];
-            let dz = dzs[i];
-            raw_sc.clear();
+            let dx = g_bhs_sc_dxs[i];
+            let dy = g_bhs_sc_dys[i];
+            let dz = g_bhs_sc_dzs[i];
+            g_bhs_sc_raw.clear();
             if dim != world::DIM_OVERWORLD {
-                bedrock_packets::encode_subchunk_entry_into(sc_body, dx, dy, dz, SUBCHUNK_RESULT_WRONG_DIMENSION, raw_sc);
+                bedrock_packets::encode_subchunk_entry_into(g_bhs_sc_body, dx, dy, dz, SUBCHUNK_RESULT_WRONG_DIMENSION, g_bhs_sc_raw);
                 i++;
                 continue;
             }
@@ -353,7 +371,7 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
             let abs_z = (cz as i64) + dz;
             let section = (cy as i64) + dy - (chunk::MIN_Y / 16);
             if section < 0 || section >= chunk::SECTIONS {
-                bedrock_packets::encode_subchunk_entry_into(sc_body, dx, dy, dz, SUBCHUNK_RESULT_OUT_OF_BOUNDS, raw_sc);
+                bedrock_packets::encode_subchunk_entry_into(g_bhs_sc_body, dx, dy, dz, SUBCHUNK_RESULT_OUT_OF_BOUNDS, g_bhs_sc_raw);
                 i++;
                 continue;
             }
@@ -372,7 +390,7 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
                 }
             }
             if cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z {
-                bedrock_packets::encode_subchunk_entry_into(sc_body, dx, dy, dz, SUBCHUNK_RESULT_MISSING_CHUNK, raw_sc);
+                bedrock_packets::encode_subchunk_entry_into(g_bhs_sc_body, dx, dy, dz, SUBCHUNK_RESULT_MISSING_CHUNK, g_bhs_sc_raw);
                 i++;
                 continue;
             }
@@ -383,55 +401,54 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
             let sec_idx = section as i32;
             let is_uni, uni_blk = chunk::is_section_uniform_block(w.chunks[cidx], sec_idx);
             let all_air = is_uni && uni_blk == blocks::AIR;
-            if !all_air { bedrock_packets::encode_subchunk_v9(raw_sc, w.chunks[cidx], sec_idx); }
+            if !all_air { bedrock_packets::encode_subchunk_v9(g_bhs_sc_raw, w.chunks[cidx], sec_idx); }
             let result = if all_air { SUBCHUNK_RESULT_ALL_AIR } else { SUBCHUNK_RESULT_SUCCESS };
-            bedrock_packets::encode_subchunk_entry_from_heightmap(sc_body, dx, dy, dz, hm, sec_idx, result, raw_sc);
+            bedrock_packets::encode_subchunk_entry_from_heightmap(g_bhs_sc_body, dx, dy, dz, hm, sec_idx, result, g_bhs_sc_raw);
             i++;
         }
-        sc_pkt.clear();
-        bedrock_packets::wrap_game_batch(sc_pkt, bedrock_packets::PK_SUB_CHUNK, sc_body);
-        if sc_pkt.len > 0 { send_reliable(s, peer_idx, sc_pkt); }
+        g_bhs_sc_pkt.clear();
+        bedrock_packets::wrap_game_batch(g_bhs_sc_pkt, bedrock_packets::PK_SUB_CHUNK, g_bhs_sc_body);
+        if g_bhs_sc_pkt.len > 0 { send_reliable(s, peer_idx, g_bhs_sc_pkt); }
         start = end;
     }
 }
 
 fn encode_sub_chunk_response(w: world::World&, request: const u8[:], out: u8[>..]&) {
-    var dxs: i8[>..] = [];
-    var dys: i8[>..] = [];
-    var dzs: i8[>..] = [];
-    let dim, cx, cy, cz, ok_sc = bedrock_packets::decode_subchunk_request_header(request, dxs, dys, dzs);
-    if !ok_sc || dxs.len == 0 { return; }
+    g_bhs_sc_dxs.clear();
+    g_bhs_sc_dys.clear();
+    g_bhs_sc_dzs.clear();
+    let dim, cx, cy, cz, ok_sc = bedrock_packets::decode_subchunk_request_header(request, g_bhs_sc_dxs, g_bhs_sc_dys, g_bhs_sc_dzs);
+    if !ok_sc || g_bhs_sc_dxs.len == 0 { return; }
     var hm:      i16[256] = [0; 256];
     var hm_cidx: i64      = -1;
-    var raw_sc:  u8[>..]  = [];
-    var sc_body: u8[>..]  = [];
-    sc_body.push(0); // CacheEnabled = false
-    codec::write_zigzag32(sc_body, dim);
+    g_bhs_sc_body.clear();
+    g_bhs_sc_body.push(0); // CacheEnabled = false
+    codec::write_zigzag32(g_bhs_sc_body, dim);
     // Protocol 2225 SubChunkPos is 3x fixed little-endian int32 (12 bytes).
-    binary::write_i32le(sc_body, cx);
-    binary::write_i32le(sc_body, cy);
-    binary::write_i32le(sc_body, cz);
-    codec::write_u32(sc_body, dxs.len as u32);
-    for i in dxs.len {
-        let dx = dxs[i];
-        let dy = dys[i];
-        let dz = dzs[i];
-        raw_sc.clear();
+    binary::write_i32le(g_bhs_sc_body, cx);
+    binary::write_i32le(g_bhs_sc_body, cy);
+    binary::write_i32le(g_bhs_sc_body, cz);
+    codec::write_u32(g_bhs_sc_body, g_bhs_sc_dxs.len as u32);
+    for i in g_bhs_sc_dxs.len {
+        let dx = g_bhs_sc_dxs[i];
+        let dy = g_bhs_sc_dys[i];
+        let dz = g_bhs_sc_dzs[i];
+        g_bhs_sc_raw.clear();
         if dim != world::DIM_OVERWORLD {
-            bedrock_packets::encode_subchunk_entry_into(sc_body, dx, dy, dz, SUBCHUNK_RESULT_WRONG_DIMENSION, raw_sc);
+            bedrock_packets::encode_subchunk_entry_into(g_bhs_sc_body, dx, dy, dz, SUBCHUNK_RESULT_WRONG_DIMENSION, g_bhs_sc_raw);
             continue;
         }
         let abs_x = (cx as i64) + dx;
         let abs_z = (cz as i64) + dz;
         let section = (cy as i64) + dy - (chunk::MIN_Y / 16);
         if section < 0 || section >= chunk::SECTIONS {
-            bedrock_packets::encode_subchunk_entry_into(sc_body, dx, dy, dz, SUBCHUNK_RESULT_OUT_OF_BOUNDS, raw_sc);
+            bedrock_packets::encode_subchunk_entry_into(g_bhs_sc_body, dx, dy, dz, SUBCHUNK_RESULT_OUT_OF_BOUNDS, g_bhs_sc_raw);
             continue;
         }
         let cidx = world::find_chunk(w, abs_x as! i32, abs_z as! i32);
         // LevelChunk advertises columns after the paced chunk pump loads them.
         if cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z {
-            bedrock_packets::encode_subchunk_entry_into(sc_body, dx, dy, dz, SUBCHUNK_RESULT_MISSING_CHUNK, raw_sc);
+            bedrock_packets::encode_subchunk_entry_into(g_bhs_sc_body, dx, dy, dz, SUBCHUNK_RESULT_MISSING_CHUNK, g_bhs_sc_raw);
             continue;
         }
         if cidx != hm_cidx {
@@ -441,11 +458,11 @@ fn encode_sub_chunk_response(w: world::World&, request: const u8[:], out: u8[>..
         let sec_idx = section as i32;
         let is_uni, uni_blk = chunk::is_section_uniform_block(w.chunks[cidx], sec_idx);
         let all_air = is_uni && uni_blk == blocks::AIR;
-        if !all_air { bedrock_packets::encode_subchunk_v9(raw_sc, w.chunks[cidx], sec_idx); }
+        if !all_air { bedrock_packets::encode_subchunk_v9(g_bhs_sc_raw, w.chunks[cidx], sec_idx); }
         let result = if all_air { SUBCHUNK_RESULT_ALL_AIR } else { SUBCHUNK_RESULT_SUCCESS };
-        bedrock_packets::encode_subchunk_entry_from_heightmap(sc_body, dx, dy, dz, hm, sec_idx, result, raw_sc);
+        bedrock_packets::encode_subchunk_entry_from_heightmap(g_bhs_sc_body, dx, dy, dz, hm, sec_idx, result, g_bhs_sc_raw);
     }
-    bedrock_packets::wrap_game_batch(out, bedrock_packets::PK_SUB_CHUNK, sc_body);
+    bedrock_packets::wrap_game_batch(out, bedrock_packets::PK_SUB_CHUNK, g_bhs_sc_body);
 }
 
 fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&, perms: permission::Engine&, drop_store: drops::Store&, mobs: mob::Store&) {
@@ -467,9 +484,9 @@ fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: 
     let raw_r = if req_r >= MIN_CHUNK_RADIUS && req_r <= max_r { req_r } else { min(fallback_r, max_r) };
     let radius = max(raw_r, min(MIN_CHUNK_RADIUS, max_r));
     s.peers[peer_idx].view_dist = radius;
-    var cru: u8[>..] = [];
-    bedrock_packets::encode_chunk_radius_updated(cru, radius);
-    send_reliable(s, peer_idx, cru);
+    g_bhs_pkt.clear();
+    bedrock_packets::encode_chunk_radius_updated(g_bhs_pkt, radius);
+    send_reliable(s, peer_idx, g_bhs_pkt);
 
     let pidx = s.peers[peer_idx].player_idx;
     if pidx >= 0 && pidx < pmgr.players.len {
@@ -477,10 +494,10 @@ fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: 
         let scx = world::floor_div16(floor(p.x) as i32);
         let scz = world::floor_div16(floor(p.z) as i32);
         let send_r = if radius > 10 { 10 } else { radius };
-        var pub: u8[>..] = [];
+        g_bhs_pkt.clear();
         let pub_r = ((send_r + 4) * 16) as u32;
-        bedrock_packets::encode_network_chunk_publisher_update(pub, scx * 16 + 8, floor(p.y) as i32, scz * 16 + 8, if pub_r < 96 { 96 } else { pub_r });
-        send_reliable(s, peer_idx, pub);
+        bedrock_packets::encode_network_chunk_publisher_update(g_bhs_pkt, scx * 16 + 8, floor(p.y) as i32, scz * 16 + 8, if pub_r < 96 { 96 } else { pub_r });
+        send_reliable(s, peer_idx, g_bhs_pkt);
 
         // Queue chunks in concentric rings (center-outward) up to viewDistance (max 10)
         // and pace delivery at 8 chunks/tick to avoid UDP buffer bursts.

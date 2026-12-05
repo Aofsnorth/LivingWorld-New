@@ -21,6 +21,27 @@ import protocol.bedrock.nethernet.stun;
 
 const NN_KEY_FILE_PATH = "config/nethernet_key.bin";
 
+// Reusable non-aliasing scratch buffers (cleared before reuse).
+var g_nn_sig_cert_tmp:       u8[>..] = [];
+var g_nn_sig_fp:             u8[>..] = [];
+var g_nn_sig_key_raw:        u8[>..] = [];
+var g_nn_sig_priv:           u8[>..] = [];
+var g_nn_sig_pub:            u8[>..] = [];
+var g_nn_sig_id_a:           u8[>..] = [];
+var g_nn_sig_id_b:           u8[>..] = [];
+var g_nn_sig_id_c:           u8[>..] = [];
+var g_nn_sig_id_d:           u8[>..] = [];
+var g_nn_sig_id_token:       u8[>..] = [];
+var g_nn_sig_log_msg:        u8[>..] = [];
+var g_nn_sig_nonce_rnd:      u8[>..] = [];
+var g_nn_sig_ver_str:        u8[>..] = [];
+var g_nn_sig_sdp_ident:      u8[>..] = [];
+var g_nn_sig_sdp_cand:       u8[>..] = [];
+var g_nn_sig_sdp_mid:        u8[>..] = [];
+var g_nn_sig_sdp_sctp_port:  u8[>..] = [];
+var g_nn_sig_sdp_lan_ip:     u8[>..] = [];
+var g_nn_sig_sdp_primary_ip: u8[>..] = [];
+
 // --- Persistent Operator Identity (P-384 ES384 JWT + Detached JWS a=identity) ---
 
 fn nn_push_hex_upper(out: u8[..128]&, b: u8) {
@@ -38,20 +59,20 @@ fn nn_store_identity_keys(priv: const u8[:], pub: const u8[:]) {
     // Build and cache self-signed X.509 v3 DER certificate once so DTLS 1.2
     // Certificate matches SDP a=fingerprint:sha-256 and RFC 8827 a=identity 100%.
     g_nn.cert_der.clear();
-    var cert_tmp: u8[>..] = [];
-    if !auth::p384_self_signed_cert_der(g_nn.op_priv, g_nn.op_pub, cert_tmp) || cert_tmp.len == 0 {
+    g_nn_sig_cert_tmp.clear();
+    if !auth::p384_self_signed_cert_der(g_nn.op_priv, g_nn.op_pub, g_nn_sig_cert_tmp) || g_nn_sig_cert_tmp.len == 0 {
         g_nn.initialized = false;
         return;
     }
-    let clim = if cert_tmp.len < 1024 { cert_tmp.len } else { 1024 };
-    for i in clim { g_nn.cert_der.push(cert_tmp[i]); }
+    let clim = if g_nn_sig_cert_tmp.len < 1024 { g_nn_sig_cert_tmp.len } else { 1024 };
+    for i in clim { g_nn.cert_der.push(g_nn_sig_cert_tmp[i]); }
 
-    var fp: u8[>..] = [];
-    auth::sha256_raw(g_nn.cert_der, fp);
+    g_nn_sig_fp.clear();
+    auth::sha256_raw(g_nn.cert_der, g_nn_sig_fp);
     g_nn.dtls_fp_hex.clear();
-    for i in fp.len {
+    for i in g_nn_sig_fp.len {
         if i > 0 { g_nn.dtls_fp_hex.push(':'); }
-        nn_push_hex_upper(g_nn.dtls_fp_hex, fp[i]);
+        nn_push_hex_upper(g_nn.dtls_fp_hex, g_nn_sig_fp[i]);
     }
     g_nn.initialized = true;
 }
@@ -60,105 +81,109 @@ fn nn_init_identity() {
     if g_nn.initialized { return; }
 
     // 1. Load persisted P-384 keypair (48B priv + 96B pub = 144B) if present
-    var raw: u8[>..] = [];
-    if read_file(NN_KEY_FILE_PATH, raw) && raw.len == 144 {
-        nn_store_identity_keys(raw[..48], raw[48..144]);
+    g_nn_sig_key_raw.clear();
+    if read_file(NN_KEY_FILE_PATH, g_nn_sig_key_raw) && g_nn_sig_key_raw.len == 144 {
+        nn_store_identity_keys(g_nn_sig_key_raw[..48], g_nn_sig_key_raw[48..144]);
+        g_nn_sig_key_raw.clear();
         return;
     }
 
     // 2. Generate fresh P-384 keypair and persist to config/nethernet_key.bin
-    var priv: u8[>..] = [];
-    var pub:  u8[>..] = [];
-    if auth::p384_keygen(priv, pub) && priv.len == 48 && pub.len == 96 {
-        var key_blob: u8[>..] = [];
-        key_blob.append(priv);
-        key_blob.append(pub);
-        let _ = write_file_atomic(NN_KEY_FILE_PATH, key_blob);
-        nn_store_identity_keys(priv, pub);
+    g_nn_sig_priv.clear();
+    g_nn_sig_pub.clear();
+    if auth::p384_keygen(g_nn_sig_priv, g_nn_sig_pub) && g_nn_sig_priv.len == 48 && g_nn_sig_pub.len == 96 {
+        g_nn_sig_key_raw.clear();
+        g_nn_sig_key_raw.append(g_nn_sig_priv);
+        g_nn_sig_key_raw.append(g_nn_sig_pub);
+        let _ = write_file_atomic(NN_KEY_FILE_PATH, g_nn_sig_key_raw);
+        nn_store_identity_keys(g_nn_sig_priv, g_nn_sig_pub);
     }
+    g_nn_sig_key_raw.clear();
+    g_nn_sig_priv.clear();
+    g_nn_sig_pub.clear();
 }
 
 fn nn_build_identity_attr(out: u8[>..]&) -> bool {
     nn_init_identity();
     if !g_nn.initialized || g_nn.op_priv.len != 48 || g_nn.op_pub.len != 96 { return false; }
 
-    var x_b64: u8[>..] = [];
-    var y_b64: u8[>..] = [];
-    auth::base64url_encode(g_nn.op_pub[..48], x_b64);
-    auth::base64url_encode(g_nn.op_pub[48..96], y_b64);
+    g_nn_sig_id_a.clear(); // x_b64
+    g_nn_sig_id_b.clear(); // y_b64
+    auth::base64url_encode(g_nn.op_pub[..48], g_nn_sig_id_a);
+    auth::base64url_encode(g_nn.op_pub[48..96], g_nn_sig_id_b);
 
     let now_s = time_ns() / 1000000000;
     let exp_s = now_s + 86400 * 30;
 
     // 1. Self-signed ES384 Server Identity JWT matching real BDS 1.26.66.1 byte-for-byte
     //    (header: {"alg":"ES384","x5u":"..."}, payload: {"cpk":{...},"exp":...,"iat":...})
-    var spki_der: u8[>..] = [];
-    var x5u_b64:  u8[>..] = [];
-    if auth::p384_pub_to_spki(g_nn.op_pub, spki_der) && spki_der.len > 0 {
-        auth::base64_std_encode(spki_der, true, x5u_b64);
+    g_nn_sig_id_c.clear(); // spki_der
+    g_nn_sig_id_d.clear(); // x5u_b64
+    if auth::p384_pub_to_spki(g_nn.op_pub, g_nn_sig_id_c) && g_nn_sig_id_c.len > 0 {
+        auth::base64_std_encode(g_nn_sig_id_c, true, g_nn_sig_id_d);
     }
-    var jwt_hdr_json: u8[>..] = [];
-    if x5u_b64.len > 0 {
-        format(jwt_hdr_json, "{\"alg\":\"ES384\",\"x5u\":\"", x5u_b64, "\"}");
+    g_nn_sig_id_c.clear(); // jwt_hdr_json
+    if g_nn_sig_id_d.len > 0 {
+        format(g_nn_sig_id_c, "{\"alg\":\"ES384\",\"x5u\":\"", g_nn_sig_id_d, "\"}");
     } else {
-        jwt_hdr_json.append("{\"alg\":\"ES384\"}");
+        g_nn_sig_id_c.append("{\"alg\":\"ES384\"}");
     }
-    var jwt_hdr_b64: u8[>..] = [];
-    auth::base64url_encode(jwt_hdr_json, jwt_hdr_b64);
-    var jwt_pay: u8[>..] = [];
+    g_nn_sig_id_d.clear(); // jwt_hdr_b64
+    auth::base64url_encode(g_nn_sig_id_c, g_nn_sig_id_d);
+    g_nn_sig_id_c.clear(); // jwt_pay
     format(
-        jwt_pay,
+        g_nn_sig_id_c,
         "{\"cpk\":{\"crv\":\"P-384\",\"kty\":\"EC\",\"x\":\"",
-        x_b64,
+        g_nn_sig_id_a,
         "\",\"y\":\"",
-        y_b64,
+        g_nn_sig_id_b,
         "\"},\"exp\":",
         exp_s,
         ",\"iat\":",
         now_s,
         "}",
     );
-    var jwt_pay_b64: u8[>..] = [];
-    auth::base64url_encode(jwt_pay, jwt_pay_b64);
+    g_nn_sig_id_a.clear(); // jwt_pay_b64
+    auth::base64url_encode(g_nn_sig_id_c, g_nn_sig_id_a);
 
-    var jwt_input: u8[>..] = [];
-    format(jwt_input, jwt_hdr_b64, ".", jwt_pay_b64);
-    var jwt_sig: u8[>..] = [];
-    if !auth::p384_sign_es384(g_nn.op_priv, jwt_input, jwt_sig) { return false; }
-    var jwt_sig_b64: u8[>..] = [];
-    auth::base64url_encode(jwt_sig, jwt_sig_b64);
+    g_nn_sig_id_b.clear(); // jwt_input
+    format(g_nn_sig_id_b, g_nn_sig_id_d, ".", g_nn_sig_id_a);
+    g_nn_sig_id_c.clear(); // jwt_sig
+    if !auth::p384_sign_es384(g_nn.op_priv, g_nn_sig_id_b, g_nn_sig_id_c) { return false; }
+    g_nn_sig_id_a.clear(); // jwt_sig_b64
+    auth::base64url_encode(g_nn_sig_id_c, g_nn_sig_id_a);
 
-    var token: u8[>..] = [];
-    format(token, jwt_input, ".", jwt_sig_b64);
+    g_nn_sig_id_token.clear();
+    format(g_nn_sig_id_token, g_nn_sig_id_b, ".", g_nn_sig_id_a);
 
     // 2. Detached JWS over canonical fingerprint JSON (RFC 7515 Appendix F / Mojang §5.2)
-    var fp_json: u8[>..] = [];
-    format(fp_json, "{\"fingerprint\":[{\"algorithm\":\"sha-256\",\"digest\":\"", g_nn.dtls_fp_hex, "\"}]}");
-    var jws_hdr_b64: u8[>..] = [];
-    auth::base64url_encode("{\"alg\":\"ES384\"}", jws_hdr_b64);
-    var fp_b64: u8[>..] = [];
-    auth::base64url_encode(fp_json, fp_b64);
+    g_nn_sig_id_a.clear(); // fp_json
+    format(g_nn_sig_id_a, "{\"fingerprint\":[{\"algorithm\":\"sha-256\",\"digest\":\"", g_nn.dtls_fp_hex, "\"}]}");
+    g_nn_sig_id_b.clear(); // jws_hdr_b64
+    auth::base64url_encode("{\"alg\":\"ES384\"}", g_nn_sig_id_b);
+    g_nn_sig_id_c.clear(); // fp_b64
+    auth::base64url_encode(g_nn_sig_id_a, g_nn_sig_id_c);
 
-    var jws_input: u8[>..] = [];
-    format(jws_input, jws_hdr_b64, ".", fp_b64);
-    var jws_sig: u8[>..] = [];
-    if !auth::p384_sign_es384(g_nn.op_priv, jws_input, jws_sig) { return false; }
-    var jws_sig_b64: u8[>..] = [];
-    auth::base64url_encode(jws_sig, jws_sig_b64);
+    g_nn_sig_id_a.clear(); // jws_input
+    format(g_nn_sig_id_a, g_nn_sig_id_b, ".", g_nn_sig_id_c);
+    g_nn_sig_id_c.clear(); // jws_sig
+    if !auth::p384_sign_es384(g_nn.op_priv, g_nn_sig_id_a, g_nn_sig_id_c) { return false; }
+    g_nn_sig_id_a.clear(); // jws_sig_b64
+    auth::base64url_encode(g_nn_sig_id_c, g_nn_sig_id_a);
 
-    var fp_jws: u8[>..] = [];
-    format(fp_jws, jws_hdr_b64, "..", jws_sig_b64);
+    g_nn_sig_id_c.clear(); // fp_jws
+    format(g_nn_sig_id_c, g_nn_sig_id_b, "..", g_nn_sig_id_a);
 
     // 3. Outer RFC 8827 envelope matching real BDS 1.26.66.1: base64({"idp":{"domain":"self","protocol":"default"},"assertion":"{...}"})
-    var assertion_raw: u8[>..] = [];
-    format(assertion_raw, "{\"fingerprints\":\"", fp_jws, "\",\"token\":\"", token, "\"}");
+    g_nn_sig_id_a.clear(); // assertion_raw
+    format(g_nn_sig_id_a, "{\"fingerprints\":\"", g_nn_sig_id_c, "\",\"token\":\"", g_nn_sig_id_token, "\"}");
 
-    var envelope: u8[>..] = [];
-    envelope.append("{\"assertion\":");
-    json::format_string(envelope, assertion_raw);
-    envelope.append(",\"idp\":{\"domain\":\"self\",\"protocol\":\"default\"}}");
+    g_nn_sig_id_b.clear(); // envelope
+    g_nn_sig_id_b.append("{\"assertion\":");
+    json::format_string(g_nn_sig_id_b, g_nn_sig_id_a);
+    g_nn_sig_id_b.append(",\"idp\":{\"domain\":\"self\",\"protocol\":\"default\"}}");
 
-    auth::base64_std_encode(envelope, true, out);
+    auth::base64_std_encode(g_nn_sig_id_b, true, out);
     return true;
 }
 
@@ -185,13 +210,13 @@ fn nethernet_start_with_advertise(bind_host: const u8[:], port: i32, advertise_i
     nn_init_identity();
     g_nn.tcp_fd = net::tcp_listen(bind_host, port);
     if g_nn.tcp_fd >= 0 {
-        var msg: u8[>..] = [];
-        format(msg, "NetherNet HTTP signaling listening on http://", bind_host, ":", port, "/v1/join");
-        logging::info("bedrock", msg);
+        g_nn_sig_log_msg.clear();
+        format(g_nn_sig_log_msg, "NetherNet HTTP signaling listening on http://", bind_host, ":", port, "/v1/join");
+        logging::info("bedrock", g_nn_sig_log_msg);
     } else {
-        var wmsg: u8[>..] = [];
-        format(wmsg, "NetherNet HTTP signaling failed to bind TCP ", bind_host, ":", port);
-        logging::warn("bedrock", wmsg);
+        g_nn_sig_log_msg.clear();
+        format(g_nn_sig_log_msg, "NetherNet HTTP signaling failed to bind TCP ", bind_host, ":", port);
+        logging::warn("bedrock", g_nn_sig_log_msg);
     }
 }
 
@@ -219,12 +244,12 @@ fn nn_ensure_nonce() {
     if g_nn.nonce.len > 0 && now_ns - g_nn.nonce_created < 300000000000 {
         return;
     }
-    var rnd: u8[>..] = [];
-    auth::random_bytes(8, rnd);
+    g_nn_sig_nonce_rnd.clear();
+    auth::random_bytes(8, g_nn_sig_nonce_rnd);
     g_nn.nonce.clear();
     let hex = "0123456789abcdef";
-    if rnd.len == 8 {
-        for b in rnd {
+    if g_nn_sig_nonce_rnd.len == 8 {
+        for b in g_nn_sig_nonce_rnd {
             g_nn.nonce.push(hex[(b >> 4) & 0x0F]);
             g_nn.nonce.push(hex[b & 0x0F]);
         }
@@ -242,15 +267,15 @@ fn build_nethernet_join_json(s: Server&, online: i32, out: u8[>..]&) {
     } else {
         bedrock_packets::BEDROCK_PROTOCOL_VERSION
     };
-    var ver_str: u8[>..] = [];
-    bedrock_version_string(ver_str);
+    g_nn_sig_ver_str.clear();
+    bedrock_version_string(g_nn_sig_ver_str);
     nn_ensure_nonce();
 
     out.push('{');
     json::format_key(out, "dataVersion"); json::format_int(out, 7); out.push(',');
     json::format_key(out, "name"); json::format_string(out, s.motd); out.push(',');
     json::format_key(out, "protocol"); json::format_int(out, proto); out.push(',');
-    json::format_key(out, "version"); json::format_string(out, ver_str); out.push(',');
+    json::format_key(out, "version"); json::format_string(out, g_nn_sig_ver_str); out.push(',');
     json::format_key(out, "level"); json::format_string(out, s.world_name); out.push(',');
     json::format_key(out, "players"); json::format_int(out, online); out.push(',');
     json::format_key(out, "maxPlayers"); json::format_int(out, s.max_p); out.push(',');
@@ -351,59 +376,59 @@ fn build_nethernet_sdp_answer_for_offer(
     offer_sdp:    const u8[:],
     out:          u8[>..]&,
 ) -> bool {
-    var ident: u8[>..] = [];
-    if !nn_build_identity_attr(ident) { return false; }
-    var cand: u8[>..] = [];
+    g_nn_sig_sdp_ident.clear();
+    if !nn_build_identity_attr(g_nn_sig_sdp_ident) { return false; }
+    g_nn_sig_sdp_cand.clear();
     if candidate_ip.len > 0 {
-        cand.append(candidate_ip);
+        g_nn_sig_sdp_cand.append(candidate_ip);
     } else {
-        nn_resolve_candidate_ip("", cand);
+        nn_resolve_candidate_ip("", g_nn_sig_sdp_cand);
     }
-    var mid: u8[>..] = [];
-    if offer_sdp.len == 0 || !nn_parse_sdp_attr(offer_sdp, "a=mid:", mid) || !nn_is_safe_sdp_mid(mid) {
-        mid.clear();
-        mid.append("0");
+    g_nn_sig_sdp_mid.clear();
+    if offer_sdp.len == 0 || !nn_parse_sdp_attr(offer_sdp, "a=mid:", g_nn_sig_sdp_mid) || !nn_is_safe_sdp_mid(g_nn_sig_sdp_mid) {
+        g_nn_sig_sdp_mid.clear();
+        g_nn_sig_sdp_mid.append("0");
     }
-    var sctp_port: u8[>..] = [];
-    if offer_sdp.len == 0 || !nn_parse_sdp_attr(offer_sdp, "a=sctp-port:", sctp_port) || !nn_is_valid_sdp_port(sctp_port) {
-        sctp_port.clear();
-        sctp_port.append("5000");
+    g_nn_sig_sdp_sctp_port.clear();
+    if offer_sdp.len == 0 || !nn_parse_sdp_attr(offer_sdp, "a=sctp-port:", g_nn_sig_sdp_sctp_port) || !nn_is_valid_sdp_port(g_nn_sig_sdp_sctp_port) {
+        g_nn_sig_sdp_sctp_port.clear();
+        g_nn_sig_sdp_sctp_port.append("5000");
     }
-    var lan_ip: u8[>..] = [];
-    let has_lan = net::local_ipv4(lan_ip) && lan_ip.len > 0 && lan_ip != cand;
-    var primary_ip: u8[>..] = [];
-    if cand == "127.0.0.1" && has_lan {
-        primary_ip.append(lan_ip);
+    g_nn_sig_sdp_lan_ip.clear();
+    let has_lan = net::local_ipv4(g_nn_sig_sdp_lan_ip) && g_nn_sig_sdp_lan_ip.len > 0 && g_nn_sig_sdp_lan_ip != g_nn_sig_sdp_cand;
+    g_nn_sig_sdp_primary_ip.clear();
+    if g_nn_sig_sdp_cand == "127.0.0.1" && has_lan {
+        g_nn_sig_sdp_primary_ip.append(g_nn_sig_sdp_lan_ip);
     } else {
-        primary_ip.append(cand);
+        g_nn_sig_sdp_primary_ip.append(g_nn_sig_sdp_cand);
     }
     format(
         out,
         "v=0\r\n",
-        "o=- 987654321 2 IN IP4 ", primary_ip, "\r\n",
+        "o=- 987654321 2 IN IP4 ", g_nn_sig_sdp_primary_ip, "\r\n",
         "s=-\r\n",
         "t=0 0\r\n",
-        "a=group:BUNDLE ", mid, "\r\n",
+        "a=group:BUNDLE ", g_nn_sig_sdp_mid, "\r\n",
         "a=extmap-allow-mixed\r\n",
         "a=msid-semantic: WMS\r\n",
-        "a=identity:", ident, "\r\n",
+        "a=identity:", g_nn_sig_sdp_ident, "\r\n",
         "m=application ", s.port, " UDP/DTLS/SCTP webrtc-datachannel\r\n",
-        "c=IN IP4 ", primary_ip, "\r\n",
+        "c=IN IP4 ", g_nn_sig_sdp_primary_ip, "\r\n",
         "a=ice-ufrag:", g_nn.ice_ufrag, "\r\n",
         "a=ice-pwd:", g_nn.ice_pwd, "\r\n",
         "a=ice-options:trickle\r\n",
         "a=fingerprint:sha-256 ", g_nn.dtls_fp_hex, "\r\n",
         "a=setup:passive\r\n",
-        "a=mid:", mid, "\r\n",
-        "a=sctp-port:", sctp_port, "\r\n",
+        "a=mid:", g_nn_sig_sdp_mid, "\r\n",
+        "a=sctp-port:", g_nn_sig_sdp_sctp_port, "\r\n",
         "a=max-message-size:262144\r\n",
-        "a=candidate:1 1 udp 2130706431 ", primary_ip, " ", s.port, " typ host generation 0\r\n",
+        "a=candidate:1 1 udp 2130706431 ", g_nn_sig_sdp_primary_ip, " ", s.port, " typ host generation 0\r\n",
     );
     if has_lan {
-        if cand == "127.0.0.1" {
+        if g_nn_sig_sdp_cand == "127.0.0.1" {
             format(out, "a=candidate:2 1 udp 2130706430 127.0.0.1 ", s.port, " typ host generation 0\r\n");
         } else {
-            format(out, "a=candidate:2 1 udp 2130706430 ", lan_ip, " ", s.port, " typ host generation 0\r\n");
+            format(out, "a=candidate:2 1 udp 2130706430 ", g_nn_sig_sdp_lan_ip, " ", s.port, " typ host generation 0\r\n");
         }
     }
     out.append("a=end-of-candidates\r\n");
