@@ -97,7 +97,7 @@ fn handle_bedrock_click_block(
     let has_held_item = hslot >= 0 && hslot < 9 && !item::is_empty(pmgr.players[pidx].inventory[hslot]);
     let allow_block_interact = !pmgr.players[pidx].sneaking || !has_held_item;
 
-    if try_interact_bedrock_block(s, peer_idx, pidx, bx, by, bz, face, hslot, has_held_item, allow_block_interact, target_blk, w, pmgr, drop_store, containers) {
+    if try_interact_bedrock_block_with_mobs(s, peer_idx, pidx, bx, by, bz, face, hslot, has_held_item, allow_block_interact, target_blk, w, pmgr, drop_store, mobs, containers) {
         return;
     }
 
@@ -130,7 +130,7 @@ fn handle_bedrock_click_block(
         // 1. Try double-slab merge on clicked block first
         let merged = blocks::try_merge_double_slab(target_blk, g_bblk_bname, face, 0.5);
         if merged >= 0 {
-            if !player::can_place_block_at(pmgr, bx, by, bz, merged as u16) {
+            if !player::can_place_block_at_dim(pmgr, pdim, bx, by, bz, merged as u16) {
                 resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
                 resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
                 return;
@@ -202,19 +202,21 @@ fn handle_bedrock_click_block(
                     return;
                 }
             }
-            let place_reach_ok = anticheat::check_player_block_reach(
+            let place_reach_ok = anticheat::check_player_block_reach_dim(
+                pdim,
                 pmgr.players[pidx].x,
                 pmgr.players[pidx].y,
                 pmgr.players[pidx].z,
+                pdim,
                 px,
                 py,
                 pz,
                 pmgr.players[pidx].gamemode == 1,
                 pmgr.players[pidx].ac_profile,
             );
-            let upper_place_ok = !is_door || player::can_place_block_at(pmgr, px, py + 1, pz, door_upper_id);
+            let upper_place_ok = !is_door || player::can_place_block_at_dim(pmgr, pdim, px, py + 1, pz, door_upper_id);
             if !place_reach_ok
-                || !player::can_place_block_at(pmgr, px, py, pz, place_id)
+                || !player::can_place_block_at_dim(pmgr, pdim, px, py, pz, place_id)
                 || !upper_place_ok
                 || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[pidx].username, px, py, pz, place_id) {
                 resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py, pz);

@@ -25,6 +25,7 @@ import lw.world.world;
 import lw.world.fluid;
 import lw.world.weather;
 import lw.entity.player;
+import lw.entity.player.persistence;
 import lw.entity.mob;
 import lw.entity.sound;
 import lw.entity.boat;
@@ -76,6 +77,7 @@ fn run_all() {
     test_wave99_crossplay_dim();
     test_wave100_crossplay_dim();
     test_wave101_crossplay_dim();
+    test_wave102_crossplay_dim();
     print("[PASS] test_crossplay");
 }
 
@@ -4759,4 +4761,123 @@ fn test_wave101_crossplay_dim() {
     assert(!anticheat::check_player_attack_dim("w101_ac_user", world::DIM_OVERWORLD, 0.0, 64.0, 0.0, 0.0, 0.0, world::DIM_NETHER, 1.0, 64.0, 0.0, false));
     assert(anticheat::check_player_move_dim("w101_ac_portal", world::DIM_OVERWORLD, 0.0, 64.0, 0.0, world::DIM_NETHER, 5000.0, 80.0, -5000.0, 0.0, 0.0, false, true, false));
     anticheat::g_engine.cfg.enabled = prev_ac_enabled;
+}
+
+fn test_wave102_crossplay_dim() {
+    // 1. java_dimension_sea_level (Overworld=63, Nether=31, End=0).
+    assert(java_packets::java_dimension_sea_level(world::DIM_OVERWORLD) == 63);
+    assert(java_packets::java_dimension_sea_level(world::DIM_NETHER) == 31);
+    assert(java_packets::java_dimension_sea_level(world::DIM_END) == 0);
+
+    // 2. encode_set_default_spawn_dim wire string per dimension + loopback TCP (port 27841).
+    var sp_ow: u8[>..] = [];
+    var sp_ne: u8[>..] = [];
+    var sp_en: u8[>..] = [];
+    java_packets::encode_set_default_spawn_dim(sp_ow, 8, 64, -4, 0.0, world::DIM_OVERWORLD);
+    java_packets::encode_set_default_spawn_dim(sp_ne, 16, 70, 24, 90.0, world::DIM_NETHER);
+    java_packets::encode_set_default_spawn_dim(sp_en, 100, 49, 0, 180.0, world::DIM_END);
+    assert(w101_bytes_contain(sp_ow, "minecraft:overworld"));
+    assert(w101_bytes_contain(sp_ne, "minecraft:the_nether"));
+    assert(w101_bytes_contain(sp_en, "minecraft:the_end"));
+
+    let lfd = net::tcp_listen("127.0.0.1", 27841);
+    assert(lfd >= 0);
+    let cli = net::tcp_connect("127.0.0.1", 27841);
+    assert(cli >= 0);
+    var srv:   i64 = -1;
+    var tries: i32 = 0;
+    while srv < 0 && tries < 500 {
+        srv = net::tcp_accept(lfd);
+        if srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(srv >= 0);
+    let _ = net::tcp_send(srv, sp_ne);
+    var rx: u8[>..] = [];
+    tries = 0;
+    while rx.len < sp_ne.len && tries < 500 {
+        let n = net::tcp_recv(cli, rx, 512);
+        if n <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(rx.len == sp_ne.len);
+    var rpos: i64 = 0;
+    let flen, fn_b, ok_f = codec::read_i32(rx, rpos);
+    assert(ok_f && flen > 0);
+    rpos += fn_b;
+    let pid, pn_b, ok_p = codec::read_i32(rx, rpos);
+    assert(ok_p && pid == java_packets::CB_PLAY_SET_DEFAULT_SPAWN);
+    rpos += pn_b;
+    let dname, _, ok_dn = codec::read_string(rx, rpos, 64);
+    assert(ok_dn && dname == "minecraft:the_nether");
+    net::close(cli);
+    net::close(srv);
+    net::close(lfd);
+
+    // 3. Player.last_death_dim via finalize_player_death + JSON persistence roundtrip.
+    var p_dead = player::Player {
+        username: "DeathDimUser",
+        dim:      world::DIM_NETHER,
+        x:        -12.5,
+        y:        52.0,
+        z:        33.25,
+        health:   20.0,
+        alive:    true,
+        online:   true,
+    };
+    player::finalize_player_death(p_dead);
+    assert(p_dead.has_last_death && !p_dead.alive);
+    assert(p_dead.last_death_dim == world::DIM_NETHER);
+    var pjson: u8[>..] = [];
+    player_persistence::write_player_json(p_dead, pjson);
+    var p_loaded = player::Player {};
+    assert(player_persistence::apply_player_json(pjson, p_loaded));
+    assert(p_loaded.has_last_death && p_loaded.last_death_dim == world::DIM_NETHER);
+
+    // 4. bedrock_proto::broadcast_weather_dim Overworld-only guard.
+    let udp_fd = net::udp_bind("127.0.0.1", 0);
+    assert(udp_fd >= 0);
+    var bsrv = bedrock_proto::Server {};
+    bsrv.udp_fd = udp_fd;
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39841, spawned: true, player_idx: 0, entity_id: 1021, active: true, current_dim: world::DIM_OVERWORLD });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39842, spawned: true, player_idx: 1, entity_id: 1022, active: true, current_dim: world::DIM_NETHER });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39843, spawned: true, player_idx: 2, entity_id: 1023, active: true, current_dim: world::DIM_END });
+
+    bedrock_proto::broadcast_weather_dim(bsrv, world::DIM_NETHER, true, true);
+    bedrock_proto::broadcast_weather_dim(bsrv, world::DIM_END, true, false);
+    assert(bsrv.peers[0].send_seq == 0 && bsrv.peers[1].send_seq == 0 && bsrv.peers[2].send_seq == 0);
+    bedrock_proto::broadcast_weather_dim(bsrv, world::DIM_OVERWORLD, true, true);
+    assert(bsrv.peers[0].send_seq == 2 && bsrv.peers[1].send_seq == 0 && bsrv.peers[2].send_seq == 0);
+
+    // 5. Bedrock FillRegion drains w.block_changes dim-isolated & cross-dim Teleport updates p.dim + current_dim.
+    var w = world::World {};
+    w.seed = 102;
+    var pmgr = player::Manager {};
+    pmgr.players.push(player::Player { entity_id: 1021, username: "BedOw", dim: world::DIM_OVERWORLD, x: 0.0, y: 64.0, z: 0.0, alive: true, online: true });
+    pmgr.players.push(player::Player { entity_id: 1022, username: "BedNe", dim: world::DIM_NETHER, x: 0.0, y: 64.0, z: 0.0, alive: true, online: true });
+    pmgr.players.push(player::Player { entity_id: 1023, username: "BedEn", dim: world::DIM_END, x: 0.0, y: 64.0, z: 0.0, alive: true, online: true });
+    var perms = permission::Engine {};
+    permission::set_op(perms, "BedOw", true);
+    permission::set_op(perms, "BedNe", true);
+    var mobs = mob::Store {};
+
+    let s0_before = bsrv.peers[0].send_seq;
+    let s1_before = bsrv.peers[1].send_seq;
+    let s2_before = bsrv.peers[2].send_seq;
+    var fill_body: u8[>..] = [];
+    codec::write_string(fill_body, "/fill 2 64 2 3 64 2 stone");
+    bedrock_proto::handle_bedrock_command_request(bsrv, 1, fill_body, w, pmgr, perms, mobs);
+    assert(w.block_changes.len == 0);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 2, 64, 2) == blocks::STONE);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 3, 64, 2) == blocks::STONE);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 2, 64, 2) != blocks::STONE);
+    assert(bsrv.peers[0].send_seq == s0_before && bsrv.peers[2].send_seq == s2_before);
+    assert(bsrv.peers[1].send_seq > s1_before);
+
+    var tp_body: u8[>..] = [];
+    codec::write_string(tp_body, "/execute in minecraft:the_end run tp BedOw 12 72 -6");
+    bedrock_proto::handle_bedrock_command_request(bsrv, 0, tp_body, w, pmgr, perms, mobs);
+    assert(pmgr.players[0].dim == world::DIM_END);
+    assert(bsrv.peers[0].current_dim == world::DIM_END);
+    net::close(udp_fd);
 }

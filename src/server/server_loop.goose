@@ -140,6 +140,9 @@ fn tick_once(
     // players continue ticking vitals, hunger/regen, and status effects while /tick freeze is active).
     if has_online {
         tick_players_phase(rt, w, players, java_srv, online_cnt);
+        if !sim_paused {
+            let _ = tick_overworld_sleep_skip(rt, w, players, java_srv);
+        }
     }
     if rt.bench_profile {
         let now = clock_ns();

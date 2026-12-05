@@ -333,6 +333,26 @@ fn count_villagers_in_dim(mobs: mob::Store&, dim: i32) -> i32, f64, f64, f64 {
     return cnt, vx, vy, vz;
 }
 
+fn try_spawn_village_golem_in_dim(
+    st:      BossRaidState&,
+    w:       world::World&,
+    players: player::Manager&,
+    mobs:    mob::Store&,
+    dim:     i32,
+) {
+    let has_p, _, _, _ = find_target_player_in_dim(players, dim);
+    if !has_p {
+        return;
+    }
+    let vcnt, vx, vy, vz = count_villagers_in_dim(mobs, dim);
+    if vcnt >= mob::IRON_GOLEM_MIN_VILLAGERS {
+        let gid = mob::try_spawn_village_iron_golem_dim(mobs, w, dim, vx, vy, vz, vcnt, true, true, st.rng_state);
+        if gid >= 0 {
+            st.golems_spawned++;
+        }
+    }
+}
+
 fn tick_boss_raid_and_spawners(
     st:         BossRaidState&,
     rt:         Runtime&,
@@ -350,37 +370,22 @@ fn tick_boss_raid_and_spawners(
         return;
     }
 
-    // Locate first online player (for legacy world spawners) and count alive villagers.
+    // Check whether any online alive player exists (fast-path gate for world spawners)
+    // and count total alive villagers across dimensions (detailed checks stay per-dimension).
     var has_target = false;
-    var tx: f64 = 0.0;
-    var ty: f64 = 64.0;
-    var tz: f64 = 0.0;
     if run_spawners {
         for &p in players.players {
             if p.online && p.alive {
                 has_target = true;
-                tx = p.x;
-                ty = p.y;
-                tz = p.z;
                 break;
             }
         }
     }
 
     var villager_cnt: i32 = 0;
-    var vdim:         i32 = world::DIM_OVERWORLD;
-    var vx:           f64 = 0.0;
-    var vy:           f64 = 64.0;
-    var vz:           f64 = 0.0;
     if need_villagers {
         for &m in mobs.mobs {
             if m.alive && m.species == mob::MOB_VILLAGER {
-                if villager_cnt == 0 {
-                    vdim = m.dim;
-                    vx = m.x;
-                    vy = m.y;
-                    vz = m.z;
-                }
                 villager_cnt++;
             }
         }
@@ -472,9 +477,9 @@ fn tick_boss_raid_and_spawners(
             }
         }
 
-        if command::g_gamerules.do_trader_spawning {
+        if has_ow_target && command::g_gamerules.do_trader_spawning {
             if villager::tick_wandering_trader_spawner(st.trader_spawner, st.rng_state) {
-                let _ = mob::spawn_by_name_dim(mobs, "wandering_trader", tx + 8.0, ty, tz + 8.0, world::DIM_OVERWORLD);
+                let _ = mob::spawn_by_name_dim(mobs, "wandering_trader", ow_tx + 8.0, ow_ty, ow_tz + 8.0, world::DIM_OVERWORLD);
                 st.traders_spawned++;
             }
         }
@@ -483,10 +488,9 @@ fn tick_boss_raid_and_spawners(
         if st.golem_check_ticks >= VILLAGE_GOLEM_CHECK_INTERVAL {
             st.golem_check_ticks = 0;
             if villager_cnt >= mob::IRON_GOLEM_MIN_VILLAGERS {
-                let gid = mob::try_spawn_village_iron_golem_dim(mobs, w, vdim, vx, vy, vz, villager_cnt, true, true, st.rng_state);
-                if gid >= 0 {
-                    st.golems_spawned++;
-                }
+                try_spawn_village_golem_in_dim(st, w, players, mobs, world::DIM_OVERWORLD);
+                try_spawn_village_golem_in_dim(st, w, players, mobs, world::DIM_NETHER);
+                try_spawn_village_golem_in_dim(st, w, players, mobs, world::DIM_END);
             }
         }
     }

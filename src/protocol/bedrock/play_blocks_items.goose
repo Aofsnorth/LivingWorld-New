@@ -86,8 +86,8 @@ fn try_place_bedrock_boat(
     }
     if !placed { return false; }
 
-    let reach_ok = anticheat::check_player_block_reach(
-        p.x, p.y, p.z, rbx, rby, rbz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
+    let reach_ok = anticheat::check_player_block_reach_dim(
+        p.dim, p.x, p.y, p.z, p.dim, rbx, rby, rbz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
     );
     if !reach_ok {
         resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
@@ -138,8 +138,8 @@ fn try_place_bedrock_minecart(
     }
 
     let p = pmgr.players[pidx];
-    let reach_ok = anticheat::check_player_block_reach(
-        p.x, p.y, p.z, bx, by, bz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
+    let reach_ok = anticheat::check_player_block_reach_dim(
+        p.dim, p.x, p.y, p.z, p.dim, bx, by, bz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
     );
     if !reach_ok {
         resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
@@ -206,8 +206,8 @@ fn try_use_bedrock_spawn_egg(
     }
 
     let p = pmgr.players[pidx];
-    let reach_ok = anticheat::check_player_block_reach(
-        p.x, p.y, p.z, px, py, pz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
+    let reach_ok = anticheat::check_player_block_reach_dim(
+        p.dim, p.x, p.y, p.z, p.dim, px, py, pz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
     );
     if !reach_ok {
         resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
@@ -275,10 +275,12 @@ fn try_use_bedrock_bucket(
             return true;
         }
         let place_blk = if is_lava_b { blocks::LAVA } else { blocks::WATER };
-        let reach_ok = anticheat::check_player_block_reach(
+        let reach_ok = anticheat::check_player_block_reach_dim(
+            pdim,
             pmgr.players[pidx].x,
             pmgr.players[pidx].y,
             pmgr.players[pidx].z,
+            pdim,
             px,
             py,
             pz,
@@ -331,8 +333,8 @@ fn try_use_bedrock_bucket(
         }
     }
     if !found { return false; }
-    let reach_ok = anticheat::check_player_block_reach(
-        p.x, p.y, p.z, fx, fy, fz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
+    let reach_ok = anticheat::check_player_block_reach_dim(
+        pdim, p.x, p.y, p.z, pdim, fx, fy, fz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
     );
     if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, p.username, fx, fy, fz, fblk) {
         emit_block_change_dim(s, pdim, fx, fy, fz, fblk);

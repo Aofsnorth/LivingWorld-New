@@ -35,6 +35,7 @@ struct DispenseResult {
     target_y:                 i32  = 0,
     target_z:                 i32  = 0,
     transferred_to_container: bool = false,
+    dim:                      i32  = 0,
 }
 
 struct TntIgnition {
@@ -235,7 +236,7 @@ fn execute_dispenser_or_dropper_tick_dim(
     inv:       DispenserInventory&,
     rng_state: u64&,
 ) -> DispenseResult {
-    var res = DispenseResult {};
+    var res = DispenseResult { dim: dim };
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_dispenser_or_dropper(cur) { return res; }
 
@@ -336,7 +337,7 @@ fn update_hopper_redstone_lock_dim(
     h:   container::HopperData&,
 ) -> bool {
     let cur = world::get_block_dim(w, dim, x, y, z);
-    if !is_hopper(cur) { return false; }
+    if !is_hopper(cur) || h.dim != dim { return false; }
 
     let powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
     h.locked = powered;
@@ -374,7 +375,7 @@ fn tick_hopper_with_redstone_dim(
     h:      container::HopperData&,
 ) -> i32 {
     let cur = world::get_block_dim(w, dim, x, y, z);
-    if !is_hopper(cur) { return 0; }
+    if !is_hopper(cur) || h.dim != dim { return 0; }
 
     let _ = update_hopper_redstone_lock_dim(w, dim, x, y, z, h);
     let src_chest = container::find_chest_dim(cstore, dim, x, y + 1, z);
@@ -436,7 +437,7 @@ fn tick_redstone_lamp(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
 // Checks if TNT at (x, y, z) is powered by redstone. If so, clears the TNT block to air,
 // notifies observers, and returns a TntIgnition record with Java 26.3's 80-tick fuse.
 fn check_tnt_redstone_ignition_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> TntIgnition {
-    var res = TntIgnition {};
+    var res = TntIgnition { dim: dim };
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_tnt(cur) { return res; }
 

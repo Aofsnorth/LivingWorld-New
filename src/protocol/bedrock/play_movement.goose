@@ -24,6 +24,7 @@ import protocol.bedrock.play_blocks_items;
 import protocol.bedrock.play_blocks;
 import protocol.bedrock.play_movement_world;
 import protocol.bedrock.play_movement_riding;
+import protocol.bedrock.play_dimension;
 
 // UseItem action types embedded in PlayerAuthInput / InventoryTransaction.
 const USE_ITEM_ACTION_CLICK_BLOCK: i32 = 0;
@@ -154,11 +155,14 @@ fn handle_player_auth_input(
     let ac_sprinting = flag_sprint || flag_sprint_down || pmgr.players[pidx].sprinting;
     let ac_grounded = pmgr.players[pidx].on_ground && on_ground && !flag_jump_input;
     let ac_mult = player::movement_anticheat_mult(pmgr.players[pidx], w);
-    if !just_acked_tp && !anticheat::check_player_move_dt(
+    let ac_dim = pmgr.players[pidx].dim;
+    if !just_acked_tp && !anticheat::check_player_move_dt_dim(
         pmgr.players[pidx].username,
+        ac_dim,
         prev_x,
         prev_y,
         prev_z,
+        ac_dim,
         ai.x,
         feet_y,
         ai.z,
@@ -368,34 +372,48 @@ fn handle_bedrock_respawn(
         return;
     }
     let old_dim = s.peers[peer_idx].current_dim;
+    let target_dim = player::respawn_target_dim(pmgr.players[pidx]);
     let sx, sy, sz = world::find_safe_spawn(w);
     player::respawn_at_spawn_or_bed(pmgr.players[pidx], sx + 0.5, sy, sz + 0.5);
     s.peers[peer_idx].death_sent = false;
     pmgr.players[pidx].meta_dirty = true;
     pmgr.players[pidx].java_spawned = false;
-    let rx = pmgr.players[pidx].x;
-    let ry = pmgr.players[pidx].y;
-    let rz = pmgr.players[pidx].z;
+    var rx = pmgr.players[pidx].x;
+    var ry = pmgr.players[pidx].y;
+    var rz = pmgr.players[pidx].z;
     s.peers[peer_idx].has_auth_tick = false;
     s.peers[peer_idx].last_auth_tick = 0;
-    let ncx = world::floor_div16(floor(rx) as i32);
-    let ncz = world::floor_div16(floor(rz) as i32);
-    s.peers[peer_idx].last_cx = ncx;
-    s.peers[peer_idx].last_cz = ncz;
-    let r = if s.peers[peer_idx].view_dist > 10 { 10 } else { s.peers[peer_idx].view_dist };
-    var pub: u8[>..] = [];
-    bedrock_packets::encode_network_chunk_publisher_update(pub, ncx * 16 + 8, floor(ry) as i32, ncz * 16 + 8, ((r + 2) * 16) as u32);
-    send_reliable(s, peer_idx, pub);
-    var dz = -r;
-    while dz <= r {
-        var dx = -r;
-        while dx <= r {
-            enqueue_peer_chunk(s, peer_idx, ncx + dx, ncz + dz);
-            dx++;
+    if old_dim != target_dim && initiate_bedrock_dimension_change(s, peer_idx, w, pmgr, target_dim, rx, ry, rz, true) {
+        rx = pmgr.players[pidx].x;
+        ry = pmgr.players[pidx].y;
+        rz = pmgr.players[pidx].z;
+    } else {
+        pmgr.players[pidx].dim = target_dim;
+        s.peers[peer_idx].current_dim = target_dim;
+        if old_dim != target_dim {
+            s.peers[peer_idx].chunk_q_cx.clear();
+            s.peers[peer_idx].chunk_q_cz.clear();
+            s.peers[peer_idx].chunk_q_head = 0;
         }
-        dz++;
+        let ncx = world::floor_div16(floor(rx) as i32);
+        let ncz = world::floor_div16(floor(rz) as i32);
+        s.peers[peer_idx].last_cx = ncx;
+        s.peers[peer_idx].last_cz = ncz;
+        let r = if s.peers[peer_idx].view_dist > 10 { 10 } else { s.peers[peer_idx].view_dist };
+        var pub: u8[>..] = [];
+        bedrock_packets::encode_network_chunk_publisher_update(pub, ncx * 16 + 8, floor(ry) as i32, ncz * 16 + 8, ((r + 2) * 16) as u32);
+        send_reliable(s, peer_idx, pub);
+        var dz = -r;
+        while dz <= r {
+            var dx = -r;
+            while dx <= r {
+                enqueue_peer_chunk(s, peer_idx, ncx + dx, ncz + dz);
+                dx++;
+            }
+            dz++;
+        }
+        pump_peer_chunks(s, peer_idx, w, 12);
     }
-    pump_peer_chunks(s, peer_idx, w, 12);
     let eid = pmgr.players[pidx].entity_id as! u64;
     sync_player_vitals(s, pmgr.players[pidx], w.age as! u64, true, true);
     var rsp: u8[>..] = [];

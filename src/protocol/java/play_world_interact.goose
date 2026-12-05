@@ -447,6 +447,7 @@ fn handle_play_use_item_on_inner(
             }
             if fres.set_respawn {
                 pmgr.players[c.player_idx].has_respawn_point = true;
+                pmgr.players[c.player_idx].respawn_dim = pdim;
                 pmgr.players[c.player_idx].respawn_x = bx + 0.5;
                 pmgr.players[c.player_idx].respawn_y = by + 1.0;
                 pmgr.players[c.player_idx].respawn_z = bz + 0.5;

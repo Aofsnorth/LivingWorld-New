@@ -11,6 +11,7 @@ import gameplay.permission;
 import gameplay.container;
 import command.command;
 import world.world;
+import world.weather;
 import world.terrain;
 import entity.falling;
 import entity.player;
@@ -337,6 +338,78 @@ fn chunk_near_any_online_player(players: player::Manager&, dim: i32, cx: i32, cz
     return false;
 }
 
+fn evict_far_chunks_for_dim_budgeted(
+    w:          world::World&,
+    keep_dim:   i32,
+    center_cx:  i32,
+    center_cz:  i32,
+    max_dist:   i32,
+    max_chunks: i64,
+    budget_ns:  i64,
+) -> i64, bool {
+    return world::evict_far_chunks_dim_budgeted(w, keep_dim, center_cx, center_cz, max_dist, max_chunks, budget_ns);
+}
+
+// Vanilla Java 26.3 SleepStatus / playersSleepingPercentage night-skip aggregation.
+// Only online, alive players in world::DIM_OVERWORLD participate; players in Nether/End
+// do not inflate active_players or block Overworld night-skip (spectators excluded).
+fn tick_overworld_sleep_skip(
+    rt:       Runtime&,
+    w:        world::World&,
+    players:  player::Manager&,
+    java_srv: java_proto::Server&,
+) -> bool {
+    var any_sleeping = false;
+    for &p in players.players {
+        if p.online && p.alive && p.dim == world::DIM_OVERWORLD && p.sleeping {
+            any_sleeping = true;
+            break;
+        }
+    }
+    if !any_sleeping {
+        return false;
+    }
+    if !world::can_sleep(w) {
+        for &p in players.players {
+            if p.online && p.dim == world::DIM_OVERWORLD && p.sleeping {
+                player::wake_up(p);
+            }
+        }
+        return false;
+    }
+    var ss = weather::SleepStatus {};
+    for &p in players.players {
+        if !p.online || !p.alive || p.dim != world::DIM_OVERWORLD {
+            continue;
+        }
+        weather::sleep_status_add_player(ss, p.gamemode == 3, p.sleeping, p.sleep_ticks);
+    }
+    if !weather::should_skip_night(ss, command::g_gamerules.players_sleeping_percentage) {
+        return false;
+    }
+    let do_daylight = w.day_night_cycle && !w.always_day;
+    let next_time, weather_cleared, skipped = weather::perform_sleep_skip(
+        w.daytime,
+        do_daylight,
+        w.weather_state,
+        w.rng_state,
+    );
+    if !skipped {
+        return false;
+    }
+    w.daytime = next_time;
+    if weather_cleared {
+        w.weather_changed = true;
+    }
+    for &p in players.players {
+        if p.online && p.dim == world::DIM_OVERWORLD && p.sleeping {
+            player::wake_up(p);
+        }
+    }
+    crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, do_daylight && !w.tick_frozen);
+    return true;
+}
+
 fn evict_far_chunks_multiplayer_budgeted(
     w:          world::World&,
     players:    player::Manager&,
@@ -421,8 +494,9 @@ fn tick_maintenance_phase(
         } else if (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {
             var evict_more = false;
             if online_cnt == 0 {
-                let _, more = world::evict_far_chunks_budgeted(
+                let _, more = evict_far_chunks_for_dim_budgeted(
                     w,
+                    world::DIM_OVERWORLD,
                     world::floor_div16(w.spawn_x),
                     world::floor_div16(w.spawn_z),
                     1,
@@ -432,22 +506,8 @@ fn tick_maintenance_phase(
                 evict_more = more;
             } else {
                 let keep_r = (if rt.cfg.java.view_distance > rt.cfg.bedrock.view_distance { rt.cfg.java.view_distance } else { rt.cfg.bedrock.view_distance }) + CHUNK_EVICT_KEEP_MARGIN;
-                if online_cnt == 1 {
-                    var pcx: i32 = 0;
-                    var pcz: i32 = 0;
-                    for &p in players.players {
-                        if p.online {
-                            pcx = world::floor_div16(p.x as i32);
-                            pcz = world::floor_div16(p.z as i32);
-                            break;
-                        }
-                    }
-                    let _, more = world::evict_far_chunks_budgeted(w, pcx, pcz, keep_r, EVICT_MAX_CHUNKS_TICK, EVICT_BUDGET_NS);
-                    evict_more = more;
-                } else {
-                    let _, more = evict_far_chunks_multiplayer_budgeted(w, players, keep_r, EVICT_MAX_CHUNKS_TICK, EVICT_BUDGET_NS);
-                    evict_more = more;
-                }
+                let _, more = evict_far_chunks_multiplayer_budgeted(w, players, keep_r, EVICT_MAX_CHUNKS_TICK, EVICT_BUDGET_NS);
+                evict_more = more;
             }
             rt.evict_pending = evict_more;
             did_evict = true;

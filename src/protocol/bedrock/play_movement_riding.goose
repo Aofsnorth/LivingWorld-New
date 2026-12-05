@@ -39,7 +39,8 @@ fn handle_bedrock_riding_input(
     pmgr:            player::Manager&,
     mobs:            mob::Store&,
 ) -> bool {
-    let bidx = boat::find_by_entity_id(riding_vid);
+    let pdim = pmgr.players[pidx].dim;
+    let bidx = boat::find_by_entity_id_dim(pdim, riding_vid);
     if bidx >= 0 {
         pmgr.players[pidx].last_move_ns = now_ns;
         if flag_sneak {
@@ -76,7 +77,7 @@ fn handle_bedrock_riding_input(
             }
         }
         if nx != bt.x || ny != bt.y || nz != bt.z || nyaw != bt.yaw {
-            boat::move_to(bidx, nx, ny, nz, nyaw, boat::ORIGIN_BEDROCK);
+            boat::move_to_dim(bidx, pdim, nx, ny, nz, nyaw, boat::ORIGIN_BEDROCK);
             g_bride_pkt.clear();
             bedrock_packets::encode_move_actor_absolute(g_bride_pkt, riding_vid as! u64, nx as f32, ny as f32, nz as f32, 0.0, nyaw, true);
             broadcast_game_packet_dim(s, pmgr.players[pidx].dim, g_bride_pkt);
@@ -89,7 +90,7 @@ fn handle_bedrock_riding_input(
         return true;
     }
 
-    let mc_idx = minecart::find_by_id(minecart::g_minecarts, riding_vid);
+    let mc_idx = minecart::find_by_id_dim(minecart::g_minecarts, pdim, riding_vid);
     if mc_idx >= 0 {
         pmgr.players[pidx].last_move_ns = now_ns;
         let mx = minecart::g_minecarts.items[mc_idx].x;
@@ -100,7 +101,7 @@ fn handle_bedrock_riding_input(
             send_bedrock_dismount_sync(s, peer_idx, pmgr, pidx, riding_vid, mx, my, mz, w);
             return true;
         }
-        minecart::nudge_from_rider(minecart::g_minecarts, riding_vid, yaw, move_z > 0.05, move_z < -0.05);
+        minecart::nudge_from_rider_dim(minecart::g_minecarts, pdim, riding_vid, yaw, move_z > 0.05, move_z < -0.05);
         pmgr.players[pidx].x = mx;
         pmgr.players[pidx].y = my;
         pmgr.players[pidx].z = mz;

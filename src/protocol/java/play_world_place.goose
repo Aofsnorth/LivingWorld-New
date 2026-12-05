@@ -273,7 +273,7 @@ fn place_java_block(
     let merged = blocks::try_merge_double_slab(target_blk, g_jp_place_bname, face, cy);
     let pdim = pmgr.players[c.player_idx].dim;
     if merged >= 0 {
-        if !player::can_place_block_at(pmgr, bx, by, bz, merged as u16) {
+        if !player::can_place_block_at_dim(pmgr, pdim, bx, by, bz, merged as u16) {
             reject_java_placement(c, w, pmgr, bx, by, bz, bx, by, bz, false, 0, 0, 0);
             return;
         }
@@ -324,10 +324,12 @@ fn place_java_block(
         0.5,
     );
     let final_id = if resolved != blocks::AIR { resolved } else { base_place };
-    let place_reach_ok = anticheat::check_player_block_reach(
+    let place_reach_ok = anticheat::check_player_block_reach_dim(
+        pdim,
         pmgr.players[c.player_idx].x,
         pmgr.players[c.player_idx].y,
         pmgr.players[c.player_idx].z,
+        pdim,
         px,
         py,
         pz,
@@ -339,8 +341,8 @@ fn place_java_block(
 
     if is_door {
         let upper_id, upper_ok = resolve_door_upper_half(final_id);
-        let can_both = player::can_place_block_at(pmgr, px, py, pz, final_id)
-            && player::can_place_block_at(pmgr, px, py + 1, pz, upper_id);
+        let can_both = player::can_place_block_at_dim(pmgr, pdim, px, py, pz, final_id)
+            && player::can_place_block_at_dim(pmgr, pdim, px, py + 1, pz, upper_id);
         if !place_reach_ok
             || !support_ok
             || py >= chunk::MAX_Y
@@ -359,8 +361,8 @@ fn place_java_block(
         let hx = px + hdx;
         let hz = pz + hdz;
         let head_existing = world::get_block_dim(w, pdim, hx, py, hz);
-        let can_both = player::can_place_block_at(pmgr, px, py, pz, final_id)
-            && player::can_place_block_at(pmgr, hx, py, hz, head_id);
+        let can_both = player::can_place_block_at_dim(pmgr, pdim, px, py, pz, final_id)
+            && player::can_place_block_at_dim(pmgr, pdim, hx, py, hz, head_id);
         if !place_reach_ok
             || !support_ok
             || !head_ok
@@ -380,7 +382,7 @@ fn place_java_block(
             || !support_ok
             || py >= chunk::MAX_Y
             || !upper_ok
-            || !player::can_place_block_at(pmgr, px, py, pz, final_id)
+            || !player::can_place_block_at_dim(pmgr, pdim, px, py, pz, final_id)
             || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[c.player_idx].username, px, py, pz, final_id) {
             reject_java_placement(c, w, pmgr, px, py, pz, bx, by, bz, true, px, py + 1, pz);
             return;
@@ -392,7 +394,7 @@ fn place_java_block(
     } else {
         if !place_reach_ok
             || !support_ok
-            || !player::can_place_block_at(pmgr, px, py, pz, final_id)
+            || !player::can_place_block_at_dim(pmgr, pdim, px, py, pz, final_id)
             || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[c.player_idx].username, px, py, pz, final_id) {
             reject_java_placement(c, w, pmgr, px, py, pz, bx, by, bz, false, 0, 0, 0);
             return;

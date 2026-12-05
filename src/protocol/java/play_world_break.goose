@@ -70,10 +70,12 @@ fn handle_play_player_action(
                 send_conn(c, _jbreak_pkt_buf);
                 return;
             }
-            let reach_ok = anticheat::check_player_block_reach(
+            let reach_ok = anticheat::check_player_block_reach_dim(
+                p.dim,
                 p.x,
                 p.y,
                 p.z,
+                p.dim,
                 bx,
                 by,
                 bz,

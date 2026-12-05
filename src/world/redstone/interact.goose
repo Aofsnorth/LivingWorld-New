@@ -17,9 +17,9 @@ import world.redstone.devices;
 import world.redstone.propagate;
 import world.redstone.ticks;
 
-// Evaluates comparator at (x, y, z) in `dim` using `container::Store` (Overworld only;
-// non-Overworld dims pass `-1` to fall back to blockstate-based comparator signals since
-// `container::Store` is un-dimensioned), updating its analog output and propagating.
+// Evaluates comparator at (x, y, z) in `dim` using dimension-scoped `container::Store`
+// lookups (falling back to blockstate-based comparator signals when no block entity is
+// present), updating its analog output and propagating.
 fn update_comparator_with_containers_dim(
     w:      world::World&,
     dim:    i32,
@@ -31,23 +31,20 @@ fn update_comparator_with_containers_dim(
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_comparator(cur) { return 0; }
     let f = get_facing(cur);
-    var csig: i32 = -1;
-    if dim == world::DIM_OVERWORLD {
-        let bx = x + dir_dx(f);
-        let bz = z + dir_dz(f);
-        var sig = comparator_container_signal_dim(cstore, w, dim, bx, y, bz);
-        let back = world::get_block_dim(w, dim, bx, y, bz);
-        let bsig = copper_bulb_comparator_signal(back);
-        if bsig > sig { sig = bsig; }
-        if sig == 0 && is_opaque_conductor(back) {
-            let bx2 = bx + dir_dx(f);
-            let bz2 = bz + dir_dz(f);
-            sig = comparator_container_signal_dim(cstore, w, dim, bx2, y, bz2);
-            let bsig2 = copper_bulb_comparator_signal(world::get_block_dim(w, dim, bx2, y, bz2));
-            if bsig2 > sig { sig = bsig2; }
-        }
-        csig = sig;
+    let bx = x + dir_dx(f);
+    let bz = z + dir_dz(f);
+    var sig = comparator_container_signal_dim(cstore, w, dim, bx, y, bz);
+    let back = world::get_block_dim(w, dim, bx, y, bz);
+    let bsig = copper_bulb_comparator_signal(back);
+    if bsig > sig { sig = bsig; }
+    if sig == 0 && is_opaque_conductor(back) {
+        let bx2 = bx + dir_dx(f);
+        let bz2 = bz + dir_dz(f);
+        sig = comparator_container_signal_dim(cstore, w, dim, bx2, y, bz2);
+        let bsig2 = copper_bulb_comparator_signal(world::get_block_dim(w, dim, bx2, y, bz2));
+        if bsig2 > sig { sig = bsig2; }
     }
+    let csig: i32 = sig;
     let out_p = compute_comparator_output_dim(w, dim, x, y, z, cur, csig);
     set_comparator_output(dim, x, y, z, out_p);
     let want_powered = out_p > 0;

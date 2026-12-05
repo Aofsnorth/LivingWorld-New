@@ -155,6 +155,8 @@ fn set_waterlogged(id: u16, waterlogged: bool) -> u16, bool {
 
 // Waterlog a waterloggable block in-place (e.g. water bucket used on slab/stair/fence).
 fn try_waterlog_block(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    // Vanilla ultrawarm dimension rule: water evaporates and cannot waterlog blocks in the Nether.
+    if dim == world::DIM_NETHER { return false; }
     let cur, ok = world::get_block_if_loaded_dim(w, dim, x, y, z);
     if !ok || blocks::is_waterlogged(cur) || !is_waterloggable(cur) { return false; }
     let wl_id, wok = set_waterlogged(cur, true);

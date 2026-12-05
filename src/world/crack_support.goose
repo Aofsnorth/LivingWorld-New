@@ -166,6 +166,7 @@ struct PoppedBlock {
     z:         i32,
     old_state: u16,
     drop_loot: bool,
+    dim:       i32 = 0,
 }
 
 fn has_any_solid_neighbor_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
@@ -323,7 +324,7 @@ fn cascade_support_break_collect_dim(w: world::World&, dim: i32, x: i32, y: i32,
             }
             if unsupported {
                 world::set_block_dim(w, dim, nx, ny, nz, blocks::AIR);
-                out.push(PoppedBlock { x: nx, y: ny, z: nz, old_state: nb, drop_loot: drop_loot });
+                out.push(PoppedBlock { x: nx, y: ny, z: nz, old_state: nb, drop_loot: drop_loot, dim: dim });
                 popped++;
                 queue.push(SupportPos { x: nx, y: ny, z: nz });
             }

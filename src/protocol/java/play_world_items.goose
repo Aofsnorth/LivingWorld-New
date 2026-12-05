@@ -132,8 +132,8 @@ fn try_place_java_boat(
     }
     if !placed { return false; }
 
-    let reach_ok = anticheat::check_player_block_reach(
-        p.x, p.y, p.z, rbx, rby, rbz, p.gamemode == GM_CREATIVE, pmgr.players[c.player_idx].ac_profile,
+    let reach_ok = anticheat::check_player_block_reach_dim(
+        p.dim, p.x, p.y, p.z, p.dim, rbx, rby, rbz, p.gamemode == GM_CREATIVE, pmgr.players[c.player_idx].ac_profile,
     );
     if !reach_ok {
         sync_hotbar(c, pmgr.players[c.player_idx]);
@@ -212,8 +212,8 @@ fn try_use_java_spawn_egg(
         pz = oz;
     }
 
-    let reach_ok = anticheat::check_player_block_reach(
-        p.x, p.y, p.z, px, py, pz, p.gamemode == GM_CREATIVE, p.ac_profile,
+    let reach_ok = anticheat::check_player_block_reach_dim(
+        p.dim, p.x, p.y, p.z, p.dim, px, py, pz, p.gamemode == GM_CREATIVE, p.ac_profile,
     );
     if !reach_ok {
         sync_hotbar(c, p);
@@ -288,10 +288,12 @@ fn try_use_java_bucket(
             return true;
         }
         let place_blk = if is_lava_b { blocks::LAVA } else { blocks::WATER };
-        let reach_ok = anticheat::check_player_block_reach(
+        let reach_ok = anticheat::check_player_block_reach_dim(
+            p.dim,
             p.x,
             p.y,
             p.z,
+            pdim,
             px,
             py,
             pz,
@@ -343,8 +345,8 @@ fn try_use_java_bucket(
         }
     }
     if !found { return false; }
-    let reach_ok = anticheat::check_player_block_reach(
-        p.x, p.y, p.z, fx, fy, fz, p.gamemode == GM_CREATIVE, p.ac_profile,
+    let reach_ok = anticheat::check_player_block_reach_dim(
+        p.dim, p.x, p.y, p.z, pdim, fx, fy, fz, p.gamemode == GM_CREATIVE, p.ac_profile,
     );
     if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, p.username, fx, fy, fz, fblk) {
         var rb: u8[>..] = [];

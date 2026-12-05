@@ -382,7 +382,7 @@ fn trigger_bedrock_end_portal(
     var dest_z: f64 = 0.0;
 
     if from_dim == world::DIM_END {
-        to_dim = world::DIM_OVERWORLD;
+        to_dim = player::respawn_target_dim(pmgr.players[pidx]);
         let p = pmgr.players[pidx];
         if p.has_respawn_point {
             dest_x = p.respawn_x;

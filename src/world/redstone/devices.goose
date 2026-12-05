@@ -301,7 +301,8 @@ fn update_crafter_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
 }
 
 // Updates a crafter block's `triggered`/`crafting` properties and invokes `crafting::crafter_pulse`
-// on the rising edge of redstone power. Returns the crafted stack and whether crafting succeeded.
+// on the rising edge of redstone power (rejecting cross-dimension `c.dim != dim`).
+// Returns the crafted stack and whether crafting succeeded.
 fn pulse_crafter_redstone_dim(
     w:   world::World&,
     dim: i32,
@@ -311,7 +312,7 @@ fn pulse_crafter_redstone_dim(
     c:   crafting::CrafterData&,
 ) -> item::ItemStack, bool {
     let cur = world::get_block_dim(w, dim, x, y, z);
-    if !is_crafter(cur) { return item::empty_stack(), false; }
+    if !is_crafter(cur) || c.dim != dim { return item::empty_stack(), false; }
 
     let powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
     let was_triggered = get_prop_bool(cur, "triggered");
@@ -348,8 +349,9 @@ fn pulse_crafter_redstone(
     return pulse_crafter_redstone_dim(w, world::DIM_OVERWORLD, x, y, z, c);
 }
 
-// Dimension-aware crafter pulse that uses `crafting::crafter_pulse_eject` to insert/drop
-// the crafted output and surface container remainder drops (`remainder_drops[0..remainder_drop_n]`).
+// Dimension-aware crafter pulse that uses `crafting::crafter_pulse_eject_dim` to reject
+// cross-dimension crafter states (`c.dim != dim`), insert/drop the crafted output, and
+// surface container remainder drops (`remainder_drops[0..remainder_drop_n]`).
 fn pulse_crafter_eject_redstone_dim(
     w:             world::World&,
     dim:           i32,
@@ -363,10 +365,10 @@ fn pulse_crafter_eject_redstone_dim(
     dst:           item::ItemStack[:],
 ) -> crafting::CrafterEjectResult {
     let cur = world::get_block_dim(w, dim, x, y, z);
-    if !is_crafter(cur) { return crafting::CrafterEjectResult {}; }
+    if !is_crafter(cur) || c.dim != dim { return crafting::CrafterEjectResult { dim: dim }; }
 
     let was_triggered = get_prop_bool(cur, "triggered");
-    let res = crafting::crafter_pulse_eject(c, powered, x, y, z, facing, has_container, dst);
+    let res = crafting::crafter_pulse_eject_dim(c, powered, dim, x, y, z, facing, has_container, dst);
 
     var nb = cur;
     if powered != was_triggered {
@@ -481,9 +483,9 @@ fn execute_persistent_dispenser_or_dropper_tick_dim(
     rng_state: u64&,
 ) -> DispenseResult {
     let cur = world::get_block_dim(w, dim, x, y, z);
-    if !is_dispenser_or_dropper(cur) { return DispenseResult {}; }
+    if !is_dispenser_or_dropper(cur) { return DispenseResult { dim: dim }; }
     let idx = container::find_dispenser_dim(cstore, dim, x, y, z);
-    if idx < 0 { return DispenseResult {}; }
+    if idx < 0 { return DispenseResult { dim: dim }; }
 
     var inv = DispenserInventory {};
     for i in 9 {

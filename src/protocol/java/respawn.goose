@@ -37,7 +37,9 @@ fn begin_player_respawn(
     prepare_respawn_waypoints(s, pmgr, c.player_idx);
     let sx, sy, sz = world::find_safe_spawn(w);
     let landing_y = if p.has_respawn_point { sy } else { world::safe_respawn_y(w, sx, sz, sy) };
+    let target_dim = player::respawn_target_dim(p);
     player::respawn_at_spawn_or_bed(p, sx + 0.5, landing_y, sz + 0.5);
+    p.dim = target_dim;
     p.meta_dirty = true;
     p.bedrock_spawned = false;
     p.motion_y = 0.0;
@@ -48,27 +50,38 @@ fn begin_player_respawn(
     c.last_cx = world::floor_div16(floor(p.x) as i32);
     c.last_cz = world::floor_div16(floor(p.z) as i32);
     c.loaded_chunks.clear();
+    if old_dim != target_dim {
+        c.chunk_queue.clear();
+        c.chunk_q_head = 0;
+        c.open_window_id = 0;
+    }
 
     var owner: u8[>..] = [];
     java_packets::encode_player_abilities(owner, p.gamemode);
+    let respawn_sea_level = if target_dim == world::DIM_OVERWORLD {
+        if w.is_superflat { chunk::MIN_Y + 1 } else { terrain::SEA_LEVEL }
+    } else {
+        java_packets::java_dimension_sea_level(target_dim)
+    };
     java_packets::encode_respawn_dim(owner, java_packets::RespawnInfo {
         hashed_seed:       respawn_seed_hash(w.seed),
         gamemode:          p.gamemode,
         previous_gamemode: p.previous_gamemode,
-        is_flat:           w.is_superflat,
+        is_flat:           target_dim == world::DIM_OVERWORLD && w.is_superflat,
         has_death_pos:     p.has_last_death,
         death_pos:         p.last_death_pos,
-        sea_level:         if w.is_superflat { chunk::MIN_Y + 1 } else { terrain::SEA_LEVEL },
-    }, p.dim);
+        death_dim:         p.last_death_dim,
+        sea_level:         respawn_sea_level,
+    }, target_dim);
     java_packets::encode_sync_player_pos(owner, p.x, p.y, p.z, p.yaw, p.pitch, 3);
     let spawn_y = floor(sy) as i32;
-    java_packets::encode_set_default_spawn(owner, sx, spawn_y, sz, 0.0);
+    java_packets::encode_set_default_spawn_dim(owner, sx, spawn_y, sz, 0.0, world::DIM_OVERWORLD);
     java_packets::encode_change_difficulty(owner, s.difficulty, false);
     java_packets::encode_set_experience(owner, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
     java_packets::encode_empty_post_effects(owner);
     java_packets::encode_default_border(owner);
     java_packets::encode_respawn_world_clocks(owner, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
-    java_packets::encode_set_default_spawn(owner, sx, spawn_y, sz, 0.0);
+    java_packets::encode_set_default_spawn_dim(owner, sx, spawn_y, sz, 0.0, world::DIM_OVERWORLD);
     java_packets::encode_game_event(owner, 13, 0.0); // start waiting for level chunks
     java_packets::encode_ticking_state(owner, w.tick_rate, w.tick_frozen);
     java_packets::encode_ticking_step(owner, w.tick_step_remaining);

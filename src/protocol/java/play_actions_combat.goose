@@ -123,8 +123,9 @@ fn handle_java_attack(
     let atk_sprinting = p_atk.sprinting;
     let atk_on_ground = p_atk.on_ground;
 
-    let mc_hit, mc_broken = minecart::attack_minecart(
+    let mc_hit, mc_broken = minecart::attack_minecart_dim(
         minecart::g_minecarts,
+        p_atk.dim,
         target_id,
         final_dmg as f32,
         p_atk.gamemode == GM_CREATIVE,
@@ -189,7 +190,7 @@ fn handle_java_attack(
     let midx = mob::find_by_entity_id(mobs, target_id);
     if midx >= 0 {
         let m = mobs.mobs[midx];
-        if !anticheat::check_player_attack(p_atk.username, p_atk.x, p_atk.y, p_atk.z, p_atk.yaw, p_atk.pitch, m.x, m.y + 0.9, m.z, atk_exempt) {
+        if !anticheat::check_player_attack_dim(p_atk.username, p_atk.dim, p_atk.x, p_atk.y, p_atk.z, p_atk.yaw, p_atk.pitch, m.dim, m.x, m.y + 0.9, m.z, atk_exempt) {
             return;
         }
         if !plugin::emit_attack(p_atk.username, "mob", final_dmg as f32) {
@@ -273,7 +274,7 @@ fn handle_java_attack(
                 let vt_mx = pmgr.players[ti].motion_x;
                 let vt_my = pmgr.players[ti].motion_y;
                 let vt_mz = pmgr.players[ti].motion_z;
-                if !anticheat::check_player_attack(pmgr.players[pidx].username, atk_x, atk_y, atk_z, atk_yaw, atk_pitch, vt_x, vt_y + 1.0, vt_z, atk_exempt) {
+                if !anticheat::check_player_attack_dim(pmgr.players[pidx].username, pmgr.players[pidx].dim, atk_x, atk_y, atk_z, atk_yaw, atk_pitch, pmgr.players[ti].dim, vt_x, vt_y + 1.0, vt_z, atk_exempt) {
                     break;
                 }
                 if !plugin::emit_attack(pmgr.players[pidx].username, pmgr.players[ti].username, final_dmg as f32) {

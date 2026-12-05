@@ -280,8 +280,8 @@ fn tick_random_ticks_phase(
     g_rt_centers.clear();
     for &p in players.players {
         if p.online {
-            let pcx = world::floor_div16(p.x as i32);
-            let pcz = world::floor_div16(p.z as i32);
+            let pcx = world::floor_div16(floor(p.x) as i32);
+            let pcz = world::floor_div16(floor(p.z) as i32);
             var dup = false;
             for &c in g_rt_centers {
                 if c.cx == pcx && c.cz == pcz && c.dim == p.dim {
@@ -381,6 +381,7 @@ fn tick_falling_blocks_phase(
 }
 
 fn snow_golem_biome_temp(w: world::World&, dim: i32, bx: i32, by: i32, bz: i32) -> f32 {
+    if dim == world::DIM_NETHER { return 2.0; }
     let cx = world::floor_div16(bx);
     let cz = world::floor_div16(bz);
     let cidx = world::find_chunk_dim(w, dim, cx, cz);
@@ -439,7 +440,7 @@ fn tick_entities_phase(
                 }
                 if (w.age % mob::SNOW_GOLEM_MELT_INTERVAL) == 0 {
                     sg.melt_ticks = mob::SNOW_GOLEM_MELT_INTERVAL - 1;
-                    let in_rain = fire::is_raining_at(w, m.dim, bx, by + 1, bz);
+                    let in_rain = m.dim == world::DIM_OVERWORLD && fire::is_raining_at(w, m.dim, bx, by + 1, bz);
                     let in_water = blocks::is_water(world::get_block_or_air_dim(w, m.dim, bx, by, bz));
                     mob::tick_snow_golem_environment(sg, btemp, in_rain, in_water);
                     m.health = sg.health;

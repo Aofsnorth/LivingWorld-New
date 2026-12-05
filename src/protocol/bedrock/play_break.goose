@@ -231,10 +231,12 @@ fn break_block_bedrock_with_sync(
         return;
     }
     if pmgr.players[pidx].gamemode != 1 && blocks::hardness(cur_blk) < 0.0 { return; }
-    let reach_ok = anticheat::check_player_block_reach(
+    let reach_ok = anticheat::check_player_block_reach_dim(
+        pdim,
         pmgr.players[pidx].x,
         pmgr.players[pidx].y,
         pmgr.players[pidx].z,
+        pdim,
         bx,
         by,
         bz,

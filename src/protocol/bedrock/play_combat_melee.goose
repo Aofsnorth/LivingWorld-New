@@ -146,12 +146,13 @@ fn handle_bedrock_attack_entity(
     let final_dmg = if is_crit { combat::critical(scaled_dmg) } else { scaled_dmg };
     let kb = combat::knockback_vector(atk_yaw, atk_sprinting, 0);
     let target_id = tx.target_runtime as i32;
+    let atk_dim = pmgr.players[pidx].dim;
     var mc_old_rider: i32 = -1;
-    var mc_dim:       i32 = pmgr.players[pidx].dim;
+    var mc_dim:       i32 = atk_dim;
     var mc_x:         f64 = 0.0;
     var mc_y:         f64 = 0.0;
     var mc_z:         f64 = 0.0;
-    let mc_pre_idx = minecart::find_by_id(minecart::g_minecarts, target_id);
+    let mc_pre_idx = minecart::find_by_id_dim(minecart::g_minecarts, atk_dim, target_id);
     if mc_pre_idx >= 0 {
         mc_old_rider = minecart::g_minecarts.items[mc_pre_idx].rider_entity_id;
         mc_dim = minecart::g_minecarts.items[mc_pre_idx].dim;
@@ -159,8 +160,9 @@ fn handle_bedrock_attack_entity(
         mc_y = minecart::g_minecarts.items[mc_pre_idx].y;
         mc_z = minecart::g_minecarts.items[mc_pre_idx].z;
     }
-    let mc_hit, mc_broken = minecart::attack_minecart(
+    let mc_hit, mc_broken = minecart::attack_minecart_dim(
         minecart::g_minecarts,
+        atk_dim,
         target_id,
         final_dmg as f32,
         atk_gm == 1,
@@ -180,12 +182,9 @@ fn handle_bedrock_attack_entity(
         }
         return;
     }
-    let bidx = boat::find_by_entity_id(target_id);
+    let bidx = boat::find_by_entity_id_dim(atk_dim, target_id);
     if bidx >= 0 {
         let bdim = boat::g_boats[bidx].dim;
-        if bdim != pmgr.players[pidx].dim {
-            return;
-        }
         let bdx = boat::g_boats[bidx].x - atk_x;
         let bdy = boat::g_boats[bidx].y - atk_y;
         let bdz = boat::g_boats[bidx].z - atk_z;
@@ -193,8 +192,9 @@ fn handle_bedrock_attack_entity(
             return;
         }
         pmgr.players[pidx].attack_ticks = 0;
-        let broken, old_rider, drop_item, bx, by, bz = boat::damage_boat(
+        let broken, old_rider, drop_item, bx, by, bz = boat::damage_boat_dim(
             bidx,
+            atk_dim,
             final_dmg as f32,
             atk_gm == 1,
             boat::ORIGIN_BEDROCK,
@@ -227,7 +227,7 @@ fn handle_bedrock_attack_entity(
         let mx = mobs.mobs[midx].x;
         let my = mobs.mobs[midx].y;
         let mz = mobs.mobs[midx].z;
-        if !anticheat::check_player_attack(pmgr.players[pidx].username, atk_x, atk_y, atk_z, atk_yaw, atk_pitch, mx, my + 0.9, mz, atk_exempt) {
+        if !anticheat::check_player_attack_dim(pmgr.players[pidx].username, atk_dim, atk_x, atk_y, atk_z, atk_yaw, atk_pitch, mobs.mobs[midx].dim, mx, my + 0.9, mz, atk_exempt) {
             return;
         }
         if !plugin::emit_attack(pmgr.players[pidx].username, "mob", final_dmg as f32) {
@@ -297,7 +297,7 @@ fn handle_bedrock_attack_entity(
                 let vt_x = pmgr.players[ti].x;
                 let vt_y = pmgr.players[ti].y;
                 let vt_z = pmgr.players[ti].z;
-                if !anticheat::check_player_attack(pmgr.players[pidx].username, atk_x, atk_y, atk_z, atk_yaw, atk_pitch, vt_x, vt_y + 1.0, vt_z, atk_exempt) {
+                if !anticheat::check_player_attack_dim(pmgr.players[pidx].username, atk_dim, atk_x, atk_y, atk_z, atk_yaw, atk_pitch, pmgr.players[ti].dim, vt_x, vt_y + 1.0, vt_z, atk_exempt) {
                     break;
                 }
                 if !plugin::emit_attack(pmgr.players[pidx].username, pmgr.players[ti].username, final_dmg as f32) {

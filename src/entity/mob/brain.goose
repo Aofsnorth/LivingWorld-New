@@ -492,7 +492,7 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
             if s.mobs[i].alive && s.mobs[i].dim == pdim && (!has_dim_online || is_within_sim_dist_dim(pdim, s.mobs[i].x, s.mobs[i].z, pmgr)) {
                 let def = def_by_id(s.mobs[i].species);
                 let bw, _ = mob_hitbox_size(s.mobs[i], def);
-                s.push_bodies.push(spatial::Body { id: s.mobs[i].entity_id, x: s.mobs[i].x, y: s.mobs[i].y, z: s.mobs[i].z, radius: bw * 0.5 });
+                s.push_bodies.push(spatial::Body { id: s.mobs[i].entity_id, x: s.mobs[i].x, y: s.mobs[i].y, z: s.mobs[i].z, radius: bw * 0.5, dim: pdim });
             }
         }
         if s.push_bodies.len > 1 {

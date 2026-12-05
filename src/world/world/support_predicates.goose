@@ -143,7 +143,7 @@ fn get_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) -> u16 {
 }
 
 fn get_sky_light_if_loaded_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
-    if dim == DIM_NETHER || dim == DIM_END { return 0; }
+    if dim != DIM_OVERWORLD { return 0; }
     if y < chunk::MIN_Y || y > chunk::MAX_Y { return 15; }
     let cx = floor_div16(x);
     let cz = floor_div16(z);

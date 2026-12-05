@@ -277,20 +277,17 @@ fn tick_comparator_with_containers(
 ) -> bool {
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_comparator(cur) { return false; }
-    var cre: i32 = -1;
-    if dim == world::DIM_OVERWORLD {
-        let f = get_facing(cur);
-        let bx = x + dir_dx(f);
-        let bz = z + dir_dz(f);
-        var csig = comparator_container_signal(cstore, w, bx, y, bz);
-        let back = world::get_block_dim(w, dim, bx, y, bz);
-        if csig == 0 && is_opaque_conductor(back) {
-            let bx2 = bx + dir_dx(f);
-            let bz2 = bz + dir_dz(f);
-            csig = comparator_container_signal(cstore, w, bx2, y, bz2);
-        }
-        cre = csig;
+    let f = get_facing(cur);
+    let bx = x + dir_dx(f);
+    let bz = z + dir_dz(f);
+    var csig = comparator_container_signal_dim(cstore, w, dim, bx, y, bz);
+    let back = world::get_block_dim(w, dim, bx, y, bz);
+    if csig == 0 && is_opaque_conductor(back) {
+        let bx2 = bx + dir_dx(f);
+        let bz2 = bz + dir_dz(f);
+        csig = comparator_container_signal_dim(cstore, w, dim, bx2, y, bz2);
     }
+    let cre: i32 = csig;
     return tick_comparator_core(w, dim, x, y, z, cre);
 }
 
@@ -441,20 +438,18 @@ fn tick_scheduled_with_containers(w: world::World&, containers: container::Store
         if rc > 0 {
             processed++;
         } else if rc < 0 {
-            if st.dim == world::DIM_OVERWORLD {
-                var disp_rng: u64 = ((w.rng_state.rand_int(0x7FFFFFFF) as! u64) << 31) ^ (w.rng_state.rand_int(0x7FFFFFFF) as! u64);
-                let dres = execute_persistent_dispenser_or_dropper_tick(w, containers, st.x, st.y, st.z, disp_rng);
-                if dres.fired && g_pending_dispenses.len < MAX_PENDING_DISPENSE {
-                    g_pending_dispenses.push(PendingDispense {
-                        dim:    st.dim,
-                        src_x:  st.x,
-                        src_y:  st.y,
-                        src_z:  st.z,
-                        result: dres,
-                    });
-                }
-                processed++;
+            var disp_rng: u64 = ((w.rng_state.rand_int(0x7FFFFFFF) as! u64) << 31) ^ (w.rng_state.rand_int(0x7FFFFFFF) as! u64);
+            let dres = execute_persistent_dispenser_or_dropper_tick_dim(w, st.dim, containers, st.x, st.y, st.z, disp_rng);
+            if dres.fired && g_pending_dispenses.len < MAX_PENDING_DISPENSE {
+                g_pending_dispenses.push(PendingDispense {
+                    dim:    st.dim,
+                    src_x:  st.x,
+                    src_y:  st.y,
+                    src_z:  st.z,
+                    result: dres,
+                });
             }
+            processed++;
         }
     }
     return processed;

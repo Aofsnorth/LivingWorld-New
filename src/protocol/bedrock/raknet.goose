@@ -7,6 +7,7 @@ import os;
 import binary;
 import core.net;
 import core.version;
+import world.world;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.nethernet.types;
@@ -593,18 +594,23 @@ fn send_reliable(s: Server&, peer_idx: i64, payload: const u8[:]) {
     }
 }
 
-fn broadcast_weather(s: Server&, raining: bool, thundering: bool) {
+fn broadcast_weather_dim(s: Server&, dim: i32, raining: bool, thundering: bool) {
+    if dim != world::DIM_OVERWORLD { return; }
     if s.udp_fd < 0 || !has_spawned_peers(s) { return; }
     let rain_ev = if raining { bedrock_packets::LEVEL_EVENT_START_RAIN } else { bedrock_packets::LEVEL_EVENT_STOP_RAIN };
     let rain_data = if raining { bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA } else { 0 };
     g_rak_ev.clear();
     bedrock_packets::encode_level_event(g_rak_ev, rain_ev, 0.0, 0.0, 0.0, rain_data);
-    broadcast_game_packet(s, g_rak_ev);
+    broadcast_game_packet_dim(s, dim, g_rak_ev);
     let th_ev = if raining && thundering { bedrock_packets::LEVEL_EVENT_START_THUNDER } else { bedrock_packets::LEVEL_EVENT_STOP_THUNDER };
     let th_data = if raining && thundering { bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA } else { 0 };
     g_rak_ev.clear();
     bedrock_packets::encode_level_event(g_rak_ev, th_ev, 0.0, 0.0, 0.0, th_data);
-    broadcast_game_packet(s, g_rak_ev);
+    broadcast_game_packet_dim(s, dim, g_rak_ev);
+}
+
+fn broadcast_weather(s: Server&, raining: bool, thundering: bool) {
+    broadcast_weather_dim(s, world::DIM_OVERWORLD, raining, thundering);
 }
 
 fn broadcast_game_packet(s: Server&, batch_payload: const u8[:]) {

@@ -185,8 +185,12 @@ fn find_chunk(w: World&, cx: i32, cz: i32) -> i64 {
     return find_chunk_dim(w, DIM_OVERWORLD, cx, cz);
 }
 
+fn is_chunk_loaded_dim(w: World&, dim: i32, cx: i32, cz: i32) -> bool {
+    return find_chunk_dim(w, dim, cx, cz) >= 0;
+}
+
 fn is_chunk_loaded(w: World&, cx: i32, cz: i32) -> bool {
-    return find_chunk(w, cx, cz) >= 0;
+    return is_chunk_loaded_dim(w, DIM_OVERWORLD, cx, cz);
 }
 
 // Resolves LivingWorld dimension storage directory:

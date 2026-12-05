@@ -357,7 +357,7 @@ fn validate_java_move(
         let base_dist = base_limit * eff_dt;
         if !(adx * adx + adz * adz < base_dist * base_dist) {
             let ac_mult = player::movement_anticheat_mult(p, w);
-            if !anticheat::check_player_move_dt(p.username, p.x, p.y, p.z, nx, ny, nz, yaw, pitch, p.sprinting, ac_on_ground, false, move_dt, ac_mult) {
+            if !anticheat::check_player_move_dt_dim(p.username, p.dim, p.x, p.y, p.z, p.dim, nx, ny, nz, yaw, pitch, p.sprinting, ac_on_ground, false, move_dt, ac_mult) {
                 player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_SNAPBACK);
                 g_pw_pkt.clear();
                 java_packets::encode_sync_player_pos(g_pw_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_SNAPBACK);

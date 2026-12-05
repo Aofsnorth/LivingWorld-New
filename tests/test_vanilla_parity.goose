@@ -5,6 +5,8 @@ namespace test_vanilla_parity;
 import std;
 import binary;
 import lw.world.world;
+import lw.world.persistence;
+import lw.world.fluid;
 import lw.world.terrain;
 import lw.world.dimension;
 import lw.world.randomticks;
@@ -82,6 +84,7 @@ fn run_all() {
     test_wave99_parity();
     test_wave100_parity();
     test_wave101_parity();
+    test_wave102_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -1057,7 +1060,8 @@ fn test_wave81_parity() {
     w.weather_state.phase = weather::Phase.Rain;
     world::set_block_dim(w, world::DIM_OVERWORLD, 35, 140, 35, blocks::FARMLAND);
     world::set_block_dim(w, world::DIM_NETHER, 35, 140, 35, blocks::FARMLAND);
-    assert(randomticks::is_exposed_to_sky_dim(w, world::DIM_NETHER, 35, 141, 35));
+    assert(randomticks::is_exposed_to_sky_dim(w, world::DIM_OVERWORLD, 35, 141, 35));
+    assert(!randomticks::is_exposed_to_sky_dim(w, world::DIM_NETHER, 35, 141, 35));
     assert(randomticks::tick_growth_block_dim(w, world::DIM_OVERWORLD, r, 35, 140, 35));
     assert(randomticks::tick_growth_block_dim(w, world::DIM_NETHER, r, 35, 140, 35));
     assert(world::get_block_dim(w, world::DIM_OVERWORLD, 35, 140, 35) == blocks::FARMLAND + 7);
@@ -3550,4 +3554,133 @@ fn test_wave101_parity() {
         }
     }
     assert(found_pot);
+}
+
+fn test_wave102_parity() {
+    // 1. /spawnpoint sets respawn_dim (direct Overworld & /execute in minecraft:the_nether).
+    var w = world::World {};
+    w.seed = 102;
+    var pmgr = player::Manager {};
+    pmgr.players.push(player::Player { entity_id: 10301, username: "OwSpawn", dim: world::DIM_OVERWORLD, x: 4.0, y: 64.0, z: 4.0, health: 20.0, alive: true, online: true });
+    pmgr.players.push(player::Player { entity_id: 10302, username: "NeRef", dim: world::DIM_NETHER, x: 20.0, y: 70.0, z: -10.0, health: 20.0, alive: true, online: true });
+    var perms = permission::Engine {};
+
+    let r_sp_ow = command::dispatch("OwSpawn", true, "/spawnpoint OwSpawn 6 65 8", w, pmgr, perms);
+    assert(r_sp_ow.ok && pmgr.players[0].has_respawn_point && pmgr.players[0].respawn_dim == world::DIM_OVERWORLD);
+    assert(player::respawn_target_dim(pmgr.players[0]) == world::DIM_OVERWORLD);
+
+    let r_sp_ne = command::dispatch("OwSpawn", true, "/execute in minecraft:the_nether run spawnpoint OwSpawn 12 70 -8", w, pmgr, perms);
+    assert(r_sp_ne.ok && pmgr.players[0].has_respawn_point && pmgr.players[0].respawn_dim == world::DIM_NETHER);
+    assert(player::respawn_target_dim(pmgr.players[0]) == world::DIM_NETHER);
+
+    // 2. /tp entity & /execute in ... run tp update p.dim.
+    let r_tp_ent = command::dispatch("OwSpawn", true, "/tp OwSpawn NeRef", w, pmgr, perms);
+    assert(r_tp_ent.ok && pmgr.players[0].dim == world::DIM_NETHER);
+    let r_tp_end = command::dispatch("OwSpawn", true, "/execute in minecraft:the_end run tp OwSpawn 16 80 -16", w, pmgr, perms);
+    assert(r_tp_end.ok && pmgr.players[0].dim == world::DIM_END);
+
+    // Loopback TCP smoke (port 27842) for SetDefaultSpawnPosition End dimension framing.
+    var sp_end: u8[>..] = [];
+    java_packets::encode_set_default_spawn_dim(sp_end, 16, 80, -16, 0.0, world::DIM_END);
+    let lfd = net::tcp_listen("127.0.0.1", 27842);
+    assert(lfd >= 0);
+    let cli = net::tcp_connect("127.0.0.1", 27842);
+    assert(cli >= 0);
+    var srv:   i64 = -1;
+    var tries: i32 = 0;
+    while srv < 0 && tries < 500 {
+        srv = net::tcp_accept(lfd);
+        if srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(srv >= 0);
+    let _ = net::tcp_send(srv, sp_end);
+    var rx: u8[>..] = [];
+    tries = 0;
+    while rx.len < sp_end.len && tries < 500 {
+        let n = net::tcp_recv(cli, rx, 256);
+        if n <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(rx.len == sp_end.len);
+    net::close(cli);
+    net::close(srv);
+    net::close(lfd);
+
+    // 3. Nether comparator & persistent dispenser/dropper work without Overworld gate.
+    var cstore = container::Store {};
+    let cmp_st = blocks::id_by_state_str("minecraft:comparator[facing=north,mode=compare,powered=false]");
+    assert(cmp_st >= 0);
+    world::set_block_dim(w, world::DIM_NETHER, 10, 64, 10, cmp_st as u16);
+    world::set_block_dim(w, world::DIM_NETHER, 10, 64, 9, blocks::id_by_name("minecraft:chest"));
+    let cidx = container::ensure_chest_dim(cstore, world::DIM_NETHER, 10, 64, 9);
+    let stone_item = item::id_by_name("minecraft:stone");
+    cstore.chests[cidx].slots[0] = item::ItemStack { item_id: stone_item, count: 64 };
+    let cmp_out = redstone::update_comparator_with_containers_dim(w, world::DIM_NETHER, cstore, 10, 64, 10);
+    assert(cmp_out > 0);
+
+    let drp_st = blocks::id_by_state_str("minecraft:dropper[facing=east,triggered=false]");
+    assert(drp_st >= 0);
+    world::set_block_dim(w, world::DIM_NETHER, 20, 64, 10, drp_st as u16);
+    world::set_block_dim(w, world::DIM_NETHER, 21, 64, 10, blocks::AIR);
+    let didx = container::ensure_dispenser_dim(cstore, world::DIM_NETHER, 20, 64, 10, true);
+    cstore.dispensers[didx].slots[0] = item::ItemStack { item_id: stone_item, count: 2 };
+    var rng_s: u64 = 10203040;
+    let dres = redstone::execute_persistent_dispenser_or_dropper_tick_dim(w, world::DIM_NETHER, cstore, 20, 64, 10, rng_s);
+    assert(dres.fired && dres.dim == world::DIM_NETHER);
+    assert(cstore.dispensers[didx].slots[0].count == 1);
+
+    // 4. ChunkTicket *_dim isolation across dimensions at identical (cx, cz).
+    var tm = persistence::TicketManager {};
+    persistence::ticket_add_dim(tm, world::DIM_NETHER, persistence::TicketKind.Forced, 3, -4, 31, 100);
+    assert(persistence::chunk_ticket_level_dim(tm, world::DIM_NETHER, 3, -4) == 31);
+    assert(persistence::chunk_ticket_level_dim(tm, world::DIM_OVERWORLD, 3, -4) == persistence::TICKET_LEVEL_UNLOADED);
+    assert(persistence::chunk_ticket_level_dim(tm, world::DIM_END, 3, -4) == persistence::TICKET_LEVEL_UNLOADED);
+    assert(!persistence::ticket_remove_dim(tm, world::DIM_OVERWORLD, persistence::TicketKind.Forced, 3, -4));
+    assert(persistence::chunk_ticket_level_dim(tm, world::DIM_NETHER, 3, -4) == 31);
+    assert(persistence::ticket_remove_dim(tm, world::DIM_NETHER, persistence::TicketKind.Forced, 3, -4));
+    assert(persistence::chunk_ticket_level_dim(tm, world::DIM_NETHER, 3, -4) == persistence::TICKET_LEVEL_UNLOADED);
+
+    // 5. Nether try_waterlog_block evaporates (false), Overworld succeeds (true).
+    let slab_dry = blocks::id_by_state_str("minecraft:oak_slab[type=bottom,waterlogged=false]");
+    assert(slab_dry >= 0);
+    world::set_block_dim(w, world::DIM_NETHER, 30, 64, 30, slab_dry as u16);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 30, 64, 30, slab_dry as u16);
+    assert(!fluid::try_waterlog_block(w, world::DIM_NETHER, 30, 64, 30));
+    assert(fluid::try_waterlog_block(w, world::DIM_OVERWORLD, 30, 64, 30));
+
+    // 6. Respawn anchor (interact_functional_blocks_part2) explodes outside Nether, sets respawn in Nether.
+    let anc_ch = blocks::id_by_state_str("minecraft:respawn_anchor[charges=1]");
+    assert(anc_ch >= 0);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 34, 64, 30, anc_ch as u16);
+    let r_anc_ow = interact::interact_functional_blocks_part2(w, world::DIM_OVERWORLD, 34, 64, 30, anc_ch as u16, "minecraft:respawn_anchor", 0, "", false, false);
+    assert(r_anc_ow.handled && r_anc_ow.trigger_explosion && r_anc_ow.explosion_power == 5.0);
+    world::set_block_dim(w, world::DIM_END, 34, 64, 30, anc_ch as u16);
+    let r_anc_en = interact::interact_functional_blocks_part2(w, world::DIM_END, 34, 64, 30, anc_ch as u16, "minecraft:respawn_anchor", 0, "", false, false);
+    assert(r_anc_en.handled && r_anc_en.trigger_explosion && r_anc_en.explosion_power == 5.0);
+    world::set_block_dim(w, world::DIM_NETHER, 34, 64, 30, anc_ch as u16);
+    let r_anc_ne = interact::interact_functional_blocks_part2(w, world::DIM_NETHER, 34, 64, 30, anc_ch as u16, "minecraft:respawn_anchor", 0, "", false, false);
+    assert(r_anc_ne.handled && r_anc_ne.set_respawn && !r_anc_ne.trigger_explosion);
+
+    // 7. is_exposed_to_sky_dim & get_sky_light_if_loaded_dim return false/0 in Nether & End.
+    world::set_block_dim(w, world::DIM_NETHER, 40, 64, 40, blocks::STONE);
+    world::set_block_dim(w, world::DIM_END, 40, 64, 40, blocks::STONE);
+    assert(!randomticks::is_exposed_to_sky_dim(w, world::DIM_NETHER, 40, 65, 40));
+    assert(!randomticks::is_exposed_to_sky_dim(w, world::DIM_END, 40, 65, 40));
+    assert(world::get_sky_light_if_loaded_dim(w, world::DIM_NETHER, 40, 65, 40) == 0);
+    assert(world::get_sky_light_if_loaded_dim(w, world::DIM_END, 40, 65, 40) == 0);
+
+    // 8. CrackEntry update_stage_dim / continue_or_switch_dim & PoppedBlock.dim.
+    var ctrk = crack::Tracker {};
+    crack::update_stage_dim(ctrk, world::DIM_NETHER, 77, 5, 64, 5, 4);
+    assert(ctrk.entries.len == 1 && ctrk.entries[0].dim == world::DIM_NETHER && ctrk.entries[0].stage == 4);
+    let _ = crack::continue_or_switch_dim(ctrk, world::DIM_END, 77, 5, 64, 5, 2.0);
+    assert(ctrk.entries[0].dim == world::DIM_END && ctrk.entries[0].stage == 0);
+
+    world::set_block_dim(w, world::DIM_NETHER, 48, 64, 48, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 48, 65, 48, blocks::id_by_name("minecraft:torch"));
+    world::set_block_dim(w, world::DIM_NETHER, 48, 64, 48, blocks::AIR);
+    var popped: crack::PoppedBlock[>..] = [];
+    let n_pop = crack::cascade_support_break_collect_dim(w, world::DIM_NETHER, 48, 64, 48, popped);
+    assert(n_pop >= 1 && popped[0].dim == world::DIM_NETHER);
 }

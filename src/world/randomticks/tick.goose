@@ -42,8 +42,8 @@ fn tick_block_state_collect_drops_dim(
     } else if blocks::is_leaves(id) {
         // Decay unsupported non-persistent leaves (distance == 7 && !persistent) and emit vanilla loot drops.
         let _ = try_decay_leaf_dim(w, dim, r, x, y, z, out_drops);
-    } else if id == blocks::WATER {
-        // Cold-biome water source freezing into ice (exposed to sky, block_light < 10, adjacent non-water edge)
+    } else if id == blocks::WATER && dim == world::DIM_OVERWORLD {
+        // Cold-biome water source freezing into ice (Overworld only; exposed to sky, block_light < 10, adjacent non-water edge)
         let cx = world::floor_div16(x);
         let cz = world::floor_div16(z);
         let cidx = world::find_chunk_dim(w, dim, cx, cz);

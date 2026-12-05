@@ -116,6 +116,10 @@ fn write_player_json(p: player::Player&, out: u8[>..]&) {
         json::format_key(out, "last_death_x"); json::format_int(out, p.last_death_pos[0]); out.push(',');
         json::format_key(out, "last_death_y"); json::format_int(out, p.last_death_pos[1]); out.push(',');
         json::format_key(out, "last_death_z"); json::format_int(out, p.last_death_pos[2]);
+        if p.last_death_dim != 0 {
+            out.push(',');
+            json::format_key(out, "last_death_dim"); json::format_int(out, p.last_death_dim);
+        }
     }
 
     // Forward-compatible optional Goose extensions (omitted when default so clean saves match LivingWorld verbatim)
@@ -300,7 +304,16 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
     p.has_last_death = dx_ok && dy_ok && dz_ok
         && dx >= -33554432 && dx <= 33554431 && dz >= -33554432 && dz <= 33554431
         && dy >= -2048 && dy <= 2047;
-    if p.has_last_death { p.last_death_pos = [dx as i32, dy as i32, dz as i32]; }
+    if p.has_last_death {
+        p.last_death_pos = [dx as i32, dy as i32, dz as i32];
+        p.last_death_dim = 0;
+        let ddim_val, ddim_ok = json::as_i64(json::member(root, "last_death_dim"));
+        if ddim_ok && (ddim_val == -1 || ddim_val == 0 || ddim_val == 1) {
+            p.last_death_dim = ddim_val as i32;
+        }
+    } else {
+        p.last_death_dim = 0;
+    }
 
     let sel = read_i64_field(root, "selected_slot", p.selected_slot);
     if sel >= 0 && sel < 9 { p.selected_slot = sel as u8; }

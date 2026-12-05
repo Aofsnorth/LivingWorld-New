@@ -123,6 +123,7 @@ fn is_soul_fire_base(id: u16) -> bool {
 }
 
 fn is_exposed_to_sky_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if dim != world::DIM_OVERWORLD { return false; }
     let cx = world::floor_div16(x);
     let cz = world::floor_div16(z);
     let idx = world::find_chunk_dim(w, dim, cx, cz);

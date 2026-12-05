@@ -290,6 +290,30 @@ fn try_interact_bedrock_block(
     drop_store:           drops::Store&,
     containers:           container::Store&,
 ) -> bool {
+    var empty_mobs = mob::Store {};
+    return try_interact_bedrock_block_with_mobs(
+        s, peer_idx, pidx, bx, by, bz, face, hslot, has_held_item, allow_block_interact, target_blk, w, pmgr, drop_store, empty_mobs, containers,
+    );
+}
+
+fn try_interact_bedrock_block_with_mobs(
+    s:                    Server&,
+    peer_idx:             i64,
+    pidx:                 i64,
+    bx:                   i32,
+    by:                   i32,
+    bz:                   i32,
+    face:                 i32,
+    hslot:                i64,
+    has_held_item:        bool,
+    allow_block_interact: bool,
+    target_blk:           u16,
+    w:                    world::World&,
+    pmgr:                 player::Manager&,
+    drop_store:           drops::Store&,
+    mobs:                 mob::Store&,
+    containers:           container::Store&,
+) -> bool {
     if !allow_block_interact { return false; }
     // Ring Bell (BlockEvent + Bell BlockActorData + sound + crossplay relay)
     if redstone::is_bell(target_blk) {
@@ -398,6 +422,7 @@ fn try_interact_bedrock_block(
         }
         if fres.set_respawn {
             pmgr.players[pidx].has_respawn_point = true;
+            pmgr.players[pidx].respawn_dim = pdim;
             pmgr.players[pidx].respawn_x = bx + 0.5;
             pmgr.players[pidx].respawn_y = by + 1.0;
             pmgr.players[pidx].respawn_z = bz + 0.5;
@@ -455,8 +480,10 @@ fn try_interact_bedrock_block(
             let ez:    f64 = bz + 0.5;
             let power: f32 = if fres.explosion_power > 0.0 { fres.explosion_power } else { 5.0 };
             let bc_before_exp = w.block_changes.len;
-            var empty_mobs = mob::Store {};
-            let eres = combat_sim::explode_detailed_dim(w, pdim, pmgr, empty_mobs, ex, ey, ez, power, true);
+            let eres = combat_sim::explode_detailed_dim(w, pdim, pmgr, mobs, ex, ey, ez, power, true);
+            for tnt_hit in eres.tnt_ignitions {
+                let _ = combat_sim::spawn_primed_tnt_chain_dim(combat_sim::g_primed_tnt, w, pdim, tnt_hit.x, tnt_hit.y, tnt_hit.z);
+            }
             let bc_after_exp = w.block_changes.len;
             for bci in bc_before_exp..bc_after_exp {
                 let bc = w.block_changes[bci];

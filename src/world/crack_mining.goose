@@ -212,6 +212,7 @@ struct CrackEntry {
     total_seconds: f64,     // total break time in seconds
     elapsed_sec:   f64,     // accumulated mining seconds
     ticks_left:    i32,
+    dim:           i32 = 0,
 }
 
 root struct Tracker {
@@ -225,10 +226,11 @@ fn find_breaker(t: Tracker&, breaker_id: i32) -> i64 {
     return -1;
 }
 
-fn update_stage(t: Tracker&, breaker_id: i32, x: i32, y: i32, z: i32, stage: i8) {
+fn update_stage_dim(t: Tracker&, dim: i32, breaker_id: i32, x: i32, y: i32, z: i32, stage: i8) {
     let clamped: i8 = if stage < 0 { -1 } else if stage > 9 { 9 } else { stage };
     let idx = find_breaker(t, breaker_id);
     if idx >= 0 {
+        t.entries[idx].dim = dim;
         t.entries[idx].x = x;
         t.entries[idx].y = y;
         t.entries[idx].z = z;
@@ -246,20 +248,26 @@ fn update_stage(t: Tracker&, breaker_id: i32, x: i32, y: i32, z: i32, stage: i8)
             total_seconds: 1.0,
             elapsed_sec:   0.0,
             ticks_left:    40,
+            dim:           dim,
         });
     }
 }
 
-// Continue mining the same block or switch to a new block with computed break duration.
-fn continue_or_switch(t: Tracker&, breaker_id: i32, x: i32, y: i32, z: i32, total_seconds: f64) -> i8 {
+fn update_stage(t: Tracker&, breaker_id: i32, x: i32, y: i32, z: i32, stage: i8) {
+    update_stage_dim(t, 0, breaker_id, x, y, z, stage);
+}
+
+// Continue mining the same block in `dim` or switch to a new block with computed break duration.
+fn continue_or_switch_dim(t: Tracker&, dim: i32, breaker_id: i32, x: i32, y: i32, z: i32, total_seconds: f64) -> i8 {
     let dur = if total_seconds > 0.05 { total_seconds } else { 0.05 };
     let idx = find_breaker(t, breaker_id);
     if idx >= 0 {
-        if t.entries[idx].x == x && t.entries[idx].y == y && t.entries[idx].z == z && t.entries[idx].stage >= 0 {
+        if t.entries[idx].dim == dim && t.entries[idx].x == x && t.entries[idx].y == y && t.entries[idx].z == z && t.entries[idx].stage >= 0 {
             t.entries[idx].total_seconds = dur;
             t.entries[idx].ticks_left = 40;
             return t.entries[idx].stage;
         }
+        t.entries[idx].dim = dim;
         t.entries[idx].x = x;
         t.entries[idx].y = y;
         t.entries[idx].z = z;
@@ -278,8 +286,14 @@ fn continue_or_switch(t: Tracker&, breaker_id: i32, x: i32, y: i32, z: i32, tota
         total_seconds: dur,
         elapsed_sec:   0.0,
         ticks_left:    40,
+        dim:           dim,
     });
     return 0;
+}
+
+// Continue mining the same block or switch to a new block with computed break duration (Overworld default).
+fn continue_or_switch(t: Tracker&, breaker_id: i32, x: i32, y: i32, z: i32, total_seconds: f64) -> i8 {
+    return continue_or_switch_dim(t, 0, breaker_id, x, y, z, total_seconds);
 }
 
 // Advance mining progress by dt_sec; returns (new_stage, stage_changed, finished).

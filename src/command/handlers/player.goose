@@ -85,9 +85,11 @@ fn dispatch_player(
             let tx = pmgr.players[tidx].x;
             let ty = pmgr.players[tidx].y;
             let tz = pmgr.players[tidx].z;
+            let tdim = pmgr.players[tidx].dim;
             pmgr.players[sidx].x = tx;
             pmgr.players[sidx].y = ty;
             pmgr.players[sidx].z = tz;
+            pmgr.players[sidx].dim = tdim;
             pmgr.players[sidx].yaw = pmgr.players[tidx].yaw;
             pmgr.players[sidx].pitch = pmgr.players[tidx].pitch;
             pmgr.players[sidx].fall_distance = 0.0;
@@ -96,7 +98,7 @@ fn dispatch_player(
             res.fx = tx;
             res.fy = ty;
             res.fz = tz;
-            res.dim = pmgr.players[tidx].dim;
+            res.dim = tdim;
             var buf: u8[>..] = [];
             format(buf, "Teleported ", pmgr.players[sidx].username, " to ", pmgr.players[tidx].username);
             set_out(res, buf);
@@ -120,12 +122,14 @@ fn dispatch_player(
             let tx = pmgr.players[p2].x;
             let ty = pmgr.players[p2].y;
             let tz = pmgr.players[p2].z;
+            let tdim = pmgr.players[p2].dim;
             let tyaw = pmgr.players[p2].yaw;
             let tpitch = pmgr.players[p2].pitch;
             for p1 in src_targets.indices {
                 pmgr.players[p1].x = tx;
                 pmgr.players[p1].y = ty;
                 pmgr.players[p1].z = tz;
+                pmgr.players[p1].dim = tdim;
                 pmgr.players[p1].yaw = tyaw;
                 pmgr.players[p1].pitch = tpitch;
                 pmgr.players[p1].fall_distance = 0.0;
@@ -136,7 +140,7 @@ fn dispatch_player(
             res.fx = tx;
             res.fy = ty;
             res.fz = tz;
-            res.dim = pmgr.players[p2].dim;
+            res.dim = tdim;
             res.arg_i32 = src_targets.indices.len as i32;
             var buf: u8[>..] = [];
             if src_targets.indices.len == 1 {
@@ -155,9 +159,7 @@ fn dispatch_player(
                 set_out(res, "Player not found");
                 return true;
             }
-            let bx = pmgr.players[sidx].x;
-            let by = pmgr.players[sidx].y;
-            let bz = pmgr.players[sidx].z;
+            let bx, by, bz = sender_pos(pmgr, sender);
             let nx, ox = parse_coord_f64(args.tokens[1], bx);
             let ny, oy = parse_coord_f64(args.tokens[2], by);
             let nz, oz = parse_coord_f64(args.tokens[3], bz);
@@ -166,16 +168,18 @@ fn dispatch_player(
                 set_out(res, "Coordinates must be numbers or ~");
                 return true;
             }
+            let tdim = sender_dim(pmgr, sender);
             pmgr.players[sidx].x = nx;
             pmgr.players[sidx].y = ny;
             pmgr.players[sidx].z = nz;
+            pmgr.players[sidx].dim = tdim;
             pmgr.players[sidx].fall_distance = 0.0;
             res.action = CommandActionKind.Teleport;
             set_target(res, pmgr.players[sidx].username);
             res.fx = nx;
             res.fy = ny;
             res.fz = nz;
-            res.dim = sender_dim(pmgr, sender);
+            res.dim = tdim;
             var buf: u8[>..] = [];
             format(buf, "Teleported ", pmgr.players[sidx].username, " to ", nx, " ", ny, " ", nz);
             set_out(res, buf);
@@ -193,7 +197,7 @@ fn dispatch_player(
             var bx = pmgr.players[first_p].x;
             var by = pmgr.players[first_p].y;
             var bz = pmgr.players[first_p].z;
-            if targets.indices.len > 1 {
+            if targets.indices.len > 1 || g_exec_override.active {
                 let sx, sy, sz = sender_pos(pmgr, sender);
                 bx = sx;
                 by = sy;
@@ -222,10 +226,12 @@ fn dispatch_player(
                 npitch = if pv < -90.0 { -90.0 } else if pv > 90.0 { 90.0 } else { pv };
                 has_rot = true;
             }
+            let tdim = sender_dim(pmgr, sender);
             for pidx in targets.indices {
                 pmgr.players[pidx].x = nx;
                 pmgr.players[pidx].y = ny;
                 pmgr.players[pidx].z = nz;
+                pmgr.players[pidx].dim = tdim;
                 if has_rot {
                     pmgr.players[pidx].yaw = nyaw as f32;
                     pmgr.players[pidx].pitch = npitch as f32;
@@ -237,7 +243,7 @@ fn dispatch_player(
             res.fx = nx;
             res.fy = ny;
             res.fz = nz;
-            res.dim = sender_dim(pmgr, sender);
+            res.dim = tdim;
             res.arg_i32 = targets.indices.len as i32;
             var buf: u8[>..] = [];
             if targets.indices.len == 1 {

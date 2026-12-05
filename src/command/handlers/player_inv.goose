@@ -526,17 +526,19 @@ fn dispatch_player_inv(
             sy = ny;
             sz = nz;
         }
+        let sdim = sender_dim(pmgr, sender);
         for pidx in targets.indices {
             pmgr.players[pidx].has_respawn_point = true;
             pmgr.players[pidx].respawn_x = sx;
             pmgr.players[pidx].respawn_y = sy;
             pmgr.players[pidx].respawn_z = sz;
+            pmgr.players[pidx].respawn_dim = sdim;
         }
         res.arg_i32 = targets.indices.len as i32;
         res.fx = sx;
         res.fy = sy;
         res.fz = sz;
-        res.dim = sender_dim(pmgr, sender);
+        res.dim = sdim;
         var buf: u8[>..] = [];
         format(buf, "Set spawn point to ", sx, " ", sy, " ", sz, " for ", targets.indices.len, " player(s)");
         set_out(res, buf);

@@ -18,6 +18,7 @@ import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
 import protocol.bedrock.session;
+import protocol.bedrock.play_dimension;
 
 struct PendingFallingSummon {
     x:           i32,
@@ -77,6 +78,21 @@ fn cmd_wire_gamemode(internal_gm: i32) -> i32 {
     return 0;
 }
 
+fn send_bedrock_cmd_teleport(s: Server&, target_peer: i64, p: player::Player&, tx: f64, ty: f64, tz: f64) {
+    player::mark_server_teleport(p, tx, ty, tz, 1000000000);
+    _bcmd_pkt_buf.clear();
+    bedrock_packets::encode_move_player_teleport(
+        _bcmd_pkt_buf,
+        p.entity_id as! u64,
+        tx as f32,
+        (ty + 1.62) as f32,
+        tz as f32,
+        p.pitch,
+        p.yaw,
+    );
+    send_reliable(s, target_peer, _bcmd_pkt_buf);
+}
+
 fn handle_bedrock_command_request(
     s:        Server&,
     peer_idx: i64,
@@ -91,6 +107,9 @@ fn handle_bedrock_command_request(
     let cmd_str, ok_c = bedrock_packets::decode_command_request(body);
     if !ok_c || cmd_str.len == 0 { return; }
     if !plugin::emit_message(plugin::EventKind.PlayerCommand, pmgr.players[pidx].username, cmd_str) { return; }
+    let prev_x = pmgr.players[pidx].x;
+    let prev_y = pmgr.players[pidx].y;
+    let prev_z = pmgr.players[pidx].z;
     let res = command::dispatch(pmgr.players[pidx].username, false, cmd_str, w, pmgr, perms);
     if res.i18n_key.len > 0 {
         _bcmd_pkt_buf.clear();
@@ -114,18 +133,52 @@ fn handle_bedrock_command_request(
                 send_reliable(s, peer_idx, _bcmd_pkt_buf);
             },
             Teleport => {
-                player::mark_server_teleport(pmgr.players[pidx], res.fx, res.fy, res.fz, 1000000000);
-                _bcmd_pkt_buf.clear();
-                bedrock_packets::encode_move_player_teleport(
-                    _bcmd_pkt_buf,
-                    pmgr.players[pidx].entity_id as! u64,
-                    res.fx as f32,
-                    (res.fy + 1.62) as f32,
-                    res.fz as f32,
-                    pmgr.players[pidx].pitch,
-                    pmgr.players[pidx].yaw,
-                );
-                send_reliable(s, peer_idx, _bcmd_pkt_buf);
+                var target_peer: i64 = peer_idx;
+                if res.target_name.len > 0 {
+                    let tidx = player::find_by_name(pmgr, res.target_name);
+                    if tidx >= 0 && tidx != pidx {
+                        target_peer = -1;
+                        for i in s.peers.len {
+                            if s.peers[i].active && s.peers[i].player_idx == tidx {
+                                target_peer = i;
+                                break;
+                            }
+                        }
+                    }
+                }
+                var target_dim_changed = false;
+                var sender_dim_changed = false;
+                for i in s.peers.len {
+                    if !s.peers[i].active { continue; }
+                    let tp_idx = s.peers[i].player_idx;
+                    if tp_idx < 0 || tp_idx >= pmgr.players.len { continue; }
+                    let new_dim = pmgr.players[tp_idx].dim;
+                    if new_dim != s.peers[i].current_dim {
+                        let dst_x = pmgr.players[tp_idx].x;
+                        let dst_y = pmgr.players[tp_idx].y;
+                        let dst_z = pmgr.players[tp_idx].z;
+                        if initiate_bedrock_dimension_change(s, i, w, pmgr, new_dim, dst_x, dst_y, dst_z, false) {
+                            if i == target_peer { target_dim_changed = true; }
+                            if i == peer_idx { sender_dim_changed = true; }
+                        }
+                    }
+                }
+                if target_peer >= 0 && !target_dim_changed {
+                    let sp_idx = s.peers[target_peer].player_idx;
+                    if sp_idx >= 0 && sp_idx < pmgr.players.len {
+                        let tx = if res.target_name.len > 0 { res.fx } else { pmgr.players[sp_idx].x };
+                        let ty = if res.target_name.len > 0 { res.fy } else { pmgr.players[sp_idx].y };
+                        let tz = if res.target_name.len > 0 { res.fz } else { pmgr.players[sp_idx].z };
+                        send_bedrock_cmd_teleport(s, target_peer, pmgr.players[sp_idx], tx, ty, tz);
+                    }
+                }
+                if target_peer != peer_idx && !sender_dim_changed
+                    && (pmgr.players[pidx].x != prev_x || pmgr.players[pidx].y != prev_y || pmgr.players[pidx].z != prev_z) {
+                    let sx = pmgr.players[pidx].x;
+                    let sy = pmgr.players[pidx].y;
+                    let sz = pmgr.players[pidx].z;
+                    send_bedrock_cmd_teleport(s, peer_idx, pmgr.players[pidx], sx, sy, sz);
+                }
             },
             SetTime => {
                 _bcmd_pkt_buf.clear();
@@ -136,23 +189,20 @@ fn handle_bedrock_command_request(
                 w.weather_changed = true;
             },
             SetBlock => {
-                emit_block_change_dim(s, res.dim, res.x1, res.y1, res.z1, res.block_id);
+                if w.block_changes.len > 0 {
+                    for bc in w.block_changes {
+                        emit_block_change_dim(s, bc.dim, bc.x, bc.y, bc.z, bc.new_state);
+                    }
+                    w.block_changes.clear();
+                } else {
+                    emit_block_change_dim(s, res.dim, res.x1, res.y1, res.z1, res.block_id);
+                }
             },
             FillRegion => {
-                let pdim = res.dim;
-                var bz = res.z1;
-                while bz <= res.z2 {
-                    var by = res.y1;
-                    while by <= res.y2 {
-                        var bx = res.x1;
-                        while bx <= res.x2 {
-                            emit_block_change_dim(s, pdim, bx, by, bz, res.block_id);
-                            bx++;
-                        }
-                        by++;
-                    }
-                    bz++;
+                for bc in w.block_changes {
+                    emit_block_change_dim(s, bc.dim, bc.x, bc.y, bc.z, bc.new_state);
                 }
+                w.block_changes.clear();
             },
             GiveItem => {
                 sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);

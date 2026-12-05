@@ -100,11 +100,10 @@ fn handle_java_entity_interact(
     let p .= pmgr.players[pidx];
     let target_id, _, ok_int = codec::read_i32(payload, 0);
     if !ok_int { return; }
-    let bidx = boat::find_by_entity_id(target_id);
+    let bidx = boat::find_by_entity_id_dim(p.dim, target_id);
     if bidx >= 0 && bidx < boat::g_boats.len {
         if p.alive && p.health > 0.0 && p.gamemode != GM_SPECTATOR {
             let bt .= boat::g_boats[bidx];
-            if bt.dim != p.dim { return; }
             let bdx = bt.x - p.x;
             let bdy = bt.y - p.y;
             let bdz = bt.z - p.z;
@@ -117,7 +116,7 @@ fn handle_java_entity_interact(
                         broadcast_play_dim(s, pmgr, p.dim, usp);
                     }
                 }
-                if boat::mount(bidx, p.entity_id, boat::ORIGIN_JAVA) {
+                if boat::mount_dim(bidx, p.dim, p.entity_id, boat::ORIGIN_JAVA) {
                     p.riding_entity_id = target_id;
                     p.x = bt.x;
                     p.y = bt.y;
@@ -136,7 +135,7 @@ fn handle_java_entity_interact(
         let midx = mob::find_by_entity_id(mobs, target_id);
         if midx >= 0 && midx < mobs.mobs.len {
             let m .= mobs.mobs[midx];
-            if m.alive && m.species == mob::MOB_HORSE && !m.baby {
+            if m.alive && m.dim == p.dim && m.species == mob::MOB_HORSE && !m.baby {
                 let hslot = if p.selected_slot < player::HOTBAR_SIZE { p.selected_slot as i64 } else { 0 };
                 let held = p.inventory[hslot];
                 let saddle_id = item::id_by_name("minecraft:saddle");
@@ -194,7 +193,7 @@ fn handle_java_move_vehicle(
     let vyaw, ok4 = binary::read_f32be(payload, 24);
     let vpitch, ok5 = binary::read_f32be(payload, 28);
     if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 { return; }
-    let bidx = boat::find_by_entity_id(vid);
+    let bidx = boat::find_by_entity_id_dim(p.dim, vid);
     if bidx >= 0 && bidx < boat::g_boats.len {
         let cur_x = boat::g_boats[bidx].x;
         let cur_y = boat::g_boats[bidx].y;
@@ -204,13 +203,13 @@ fn handle_java_move_vehicle(
             resync_java_vehicle(c, vid, true, false, cur_x, cur_y, cur_z, cur_yaw, 0.0);
             return;
         }
-        boat::move_to(bidx, vx, vy, vz, vyaw, boat::ORIGIN_JAVA);
+        boat::move_to_dim(bidx, p.dim, vx, vy, vz, vyaw, boat::ORIGIN_JAVA);
         g_veh_pkt.clear();
         java_packets::encode_entity_teleport(g_veh_pkt, vid, vx, vy, vz, vyaw, 0.0, true);
         broadcast_play_except_dim(s, pmgr, boat::g_boats[bidx].dim, c.fd, g_veh_pkt);
     } else {
         let midx = mob::find_by_entity_id(mobs, vid);
-        if midx >= 0 && midx < mobs.mobs.len {
+        if midx >= 0 && midx < mobs.mobs.len && mobs.mobs[midx].dim == p.dim {
             let m .= mobs.mobs[midx];
             let is_horse = m.alive && m.species == mob::MOB_HORSE;
             if !is_valid_vehicle_move(vx, vy, vz, vyaw, vpitch) || !is_within_vehicle_step(vx, vy, vz, m.x, m.y, m.z) {
@@ -262,7 +261,7 @@ fn handle_java_vehicle_jump(
     let midx = mob::find_by_entity_id(mobs, vid);
     if midx >= 0 && midx < mobs.mobs.len {
         let m .= mobs.mobs[midx];
-        if !m.alive || m.species != mob::MOB_HORSE { return; }
+        if !m.alive || m.dim != pmgr.players[pidx].dim || m.species != mob::MOB_HORSE { return; }
         if action == VEH_CMD_STOP_RIDING_JUMP {
             m.jump_charge = 0.0;
             return;
@@ -319,31 +318,32 @@ fn handle_java_vehicle_input(
     if payload.len < 1 || pmgr.players[pidx].riding_entity_id <= 0 { return; }
     let flags = payload[0];
     if (flags & INPUT_FLAG_SNEAK) != 0 {
+        let pdim = pmgr.players[pidx].dim;
         let vid = pmgr.players[pidx].riding_entity_id;
         var vx = pmgr.players[pidx].x;
         var vy = pmgr.players[pidx].y;
         var vz = pmgr.players[pidx].z;
-        let pre_bidx = boat::find_by_entity_id(vid);
+        let pre_bidx = boat::find_by_entity_id_dim(pdim, vid);
         if pre_bidx >= 0 && pre_bidx < boat::g_boats.len {
             vx = boat::g_boats[pre_bidx].x;
             vy = boat::g_boats[pre_bidx].y;
             vz = boat::g_boats[pre_bidx].z;
         } else {
-            let pre_mc = minecart::find_by_id(minecart::g_minecarts, vid);
+            let pre_mc = minecart::find_by_id_dim(minecart::g_minecarts, pdim, vid);
             if pre_mc >= 0 && pre_mc < minecart::g_minecarts.items.len {
                 vx = minecart::g_minecarts.items[pre_mc].x;
                 vy = minecart::g_minecarts.items[pre_mc].y;
                 vz = minecart::g_minecarts.items[pre_mc].z;
             } else {
                 let pre_midx = mob::find_by_entity_id(mobs, vid);
-                if pre_midx >= 0 && pre_midx < mobs.mobs.len {
+                if pre_midx >= 0 && pre_midx < mobs.mobs.len && mobs.mobs[pre_midx].dim == pdim {
                     vx = mobs.mobs[pre_midx].x;
                     vy = mobs.mobs[pre_midx].y;
                     vz = mobs.mobs[pre_midx].z;
                 }
             }
         }
-        let safe_y = compute_safe_dismount_y_dim(w, pmgr.players[pidx].dim, vx, vy, vz);
+        let safe_y = compute_safe_dismount_y_dim(w, pdim, vx, vy, vz);
         let dismounted_boat = boat::dismount_player(pmgr.players[pidx].entity_id, boat::ORIGIN_JAVA);
         if dismounted_boat > 0 {
             pmgr.players[pidx].riding_entity_id = -1;
@@ -366,8 +366,9 @@ fn handle_java_vehicle_input(
         let fwd = (flags & INPUT_FLAG_FORWARD) != 0;
         let bwd = (flags & INPUT_FLAG_BACKWARD) != 0;
         if fwd || bwd {
-            minecart::nudge_from_rider(
+            minecart::nudge_from_rider_dim(
                 minecart::g_minecarts,
+                pmgr.players[pidx].dim,
                 pmgr.players[pidx].riding_entity_id,
                 pmgr.players[pidx].yaw,
                 fwd,

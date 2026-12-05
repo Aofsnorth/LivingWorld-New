@@ -149,6 +149,7 @@ fn format_death_message(username: const u8[:], cause: const u8[:], attacker: con
 fn finalize_player_death(p: Player&) {
     p.has_last_death = true;
     p.last_death_pos = [floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32];
+    p.last_death_dim = p.dim;
     p.health = 0.0;
     p.max_health = 20.0;
     p.absorption = 0.0;

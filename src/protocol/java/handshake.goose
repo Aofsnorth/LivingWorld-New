@@ -209,7 +209,7 @@ fn send_initial_play(
     java_packets::encode_set_simulation_distance(g_jhs_play_wire, s.sim_dist);
     java_packets::encode_game_event(g_jhs_play_wire, 13, 0.0); // start waiting for level chunks
     let wsx, wsy, wsz = world::find_safe_spawn(w);
-    java_packets::encode_set_default_spawn(g_jhs_play_wire, wsx, floor(wsy) as i32, wsz, 0.0);
+    java_packets::encode_set_default_spawn_dim(g_jhs_play_wire, wsx, floor(wsy) as i32, wsz, 0.0, world::DIM_OVERWORLD);
     let wb = command::g_worldborder;
     if wb.diameter > 0.0 {
         java_packets::encode_initialize_border(g_jhs_play_wire, wb.center_x, wb.center_z, wb.diameter, wb.warning_dist, wb.warning_time);

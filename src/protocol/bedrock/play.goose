@@ -457,10 +457,13 @@ fn handle_single_game_packet(
                 ry = sy;
                 rz = sz + 0.5;
             }
-            let ncx = world::floor_div16(floor(rx) as i32);
-            let ncz = world::floor_div16(floor(rz) as i32);
-            enqueue_peer_chunk(s, peer_idx, ncx, ncz);
-            pump_peer_chunks(s, peer_idx, w, 4);
+            let target_dim = player::respawn_target_dim(pmgr.players[pidx]);
+            if target_dim == s.peers[peer_idx].current_dim {
+                let ncx = world::floor_div16(floor(rx) as i32);
+                let ncz = world::floor_div16(floor(rz) as i32);
+                enqueue_peer_chunk(s, peer_idx, ncx, ncz);
+                pump_peer_chunks(s, peer_idx, w, 4);
+            }
             var rsp: u8[>..] = [];
             bedrock_packets::encode_respawn(rsp, rx as f32, (ry + 1.62) as f32, rz as f32, bedrock_packets::RESPAWN_READY, pmgr.players[pidx].entity_id as! u64);
             send_reliable(s, peer_idx, rsp);

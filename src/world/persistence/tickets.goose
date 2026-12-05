@@ -41,6 +41,7 @@ struct ChunkTicket {
     created_tick: i64        = 0,
     ttl_ticks:    i64        = 0, // 0 = permanent until removed
     active:       bool       = false,
+    dim:          i32        = 0,
 }
 
 struct TicketManager {
@@ -73,10 +74,10 @@ fn player_ticket_level(sim_distance: i32) -> i32 {
     return TICKET_LEVEL_MAX_LOADED - clamped;
 }
 
-fn ticket_add(tm: TicketManager&, kind: TicketKind, cx: i32, cz: i32, level: i32, now_tick: i64) {
+fn ticket_add_dim(tm: TicketManager&, dim: i32, kind: TicketKind, cx: i32, cz: i32, level: i32, now_tick: i64) {
     let ttl = ticket_default_ttl(kind);
     for &t in tm.tickets {
-        if t.active && t.kind == kind && t.cx == cx && t.cz == cz {
+        if t.active && t.dim == dim && t.kind == kind && t.cx == cx && t.cz == cz {
             if level < t.level { t.level = level; }
             t.created_tick = now_tick;
             t.ttl_ticks = ttl;
@@ -93,6 +94,7 @@ fn ticket_add(tm: TicketManager&, kind: TicketKind, cx: i32, cz: i32, level: i32
                 created_tick: now_tick,
                 ttl_ticks:    ttl,
                 active:       true,
+                dim:          dim,
             };
             return;
         }
@@ -105,17 +107,38 @@ fn ticket_add(tm: TicketManager&, kind: TicketKind, cx: i32, cz: i32, level: i32
         created_tick: now_tick,
         ttl_ticks:    ttl,
         active:       true,
+        dim:          dim,
     });
 }
 
-fn ticket_remove(tm: TicketManager&, kind: TicketKind, cx: i32, cz: i32) -> bool {
+fn ticket_add(tm: TicketManager&, kind: TicketKind, cx: i32, cz: i32, level: i32, now_tick: i64) {
+    ticket_add_dim(tm, 0, kind, cx, cz, level, now_tick);
+}
+
+fn ticket_remove_dim(tm: TicketManager&, dim: i32, kind: TicketKind, cx: i32, cz: i32) -> bool {
     for &t in tm.tickets {
-        if t.active && t.kind == kind && t.cx == cx && t.cz == cz {
+        if t.active && t.dim == dim && t.kind == kind && t.cx == cx && t.cz == cz {
             t.active = false;
             return true;
         }
     }
     return false;
+}
+
+fn ticket_remove(tm: TicketManager&, kind: TicketKind, cx: i32, cz: i32) -> bool {
+    return ticket_remove_dim(tm, 0, kind, cx, cz);
+}
+
+fn ticket_purge_expired_dim(tm: TicketManager&, dim: i32, now_tick: i64) -> i32 {
+    var removed: i32 = 0;
+    for &t in tm.tickets {
+        if !t.active || t.dim != dim || t.ttl_ticks <= 0 { continue; }
+        if now_tick - t.created_tick >= t.ttl_ticks {
+            t.active = false;
+            removed++;
+        }
+    }
+    return removed;
 }
 
 fn ticket_purge_expired(tm: TicketManager&, now_tick: i64) -> i32 {
@@ -130,10 +153,10 @@ fn ticket_purge_expired(tm: TicketManager&, now_tick: i64) -> i32 {
     return removed;
 }
 
-fn chunk_ticket_level(tm: TicketManager&, cx: i32, cz: i32) -> i32 {
+fn chunk_ticket_level_dim(tm: TicketManager&, dim: i32, cx: i32, cz: i32) -> i32 {
     var best: i32 = TICKET_LEVEL_UNLOADED;
     for &t in tm.tickets {
-        if !t.active { continue; }
+        if !t.active || t.dim != dim { continue; }
         let dist = chebyshev_dist(cx, cz, t.cx, t.cz);
         let eff = t.level + dist;
         if eff < best { best = eff; }
@@ -141,6 +164,14 @@ fn chunk_ticket_level(tm: TicketManager&, cx: i32, cz: i32) -> i32 {
     return best;
 }
 
+fn chunk_ticket_level(tm: TicketManager&, cx: i32, cz: i32) -> i32 {
+    return chunk_ticket_level_dim(tm, 0, cx, cz);
+}
+
+fn chunk_load_status_dim(tm: TicketManager&, dim: i32, cx: i32, cz: i32) -> ChunkLoadStatus {
+    return level_to_status(chunk_ticket_level_dim(tm, dim, cx, cz));
+}
+
 fn chunk_load_status(tm: TicketManager&, cx: i32, cz: i32) -> ChunkLoadStatus {
-    return level_to_status(chunk_ticket_level(tm, cx, cz));
+    return chunk_load_status_dim(tm, 0, cx, cz);
 }

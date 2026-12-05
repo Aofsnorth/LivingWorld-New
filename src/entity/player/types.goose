@@ -303,6 +303,7 @@ struct Player {
     last_move_vz:              f64                 = 0.0,
     last_move_tick:            u64                 = 0,
     respawn_dim:               i32                 = 0,
+    last_death_dim:            i32                 = 0,
 }
 
 root struct Manager {

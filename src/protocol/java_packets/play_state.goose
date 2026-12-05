@@ -89,6 +89,13 @@ fn java_dimension_name(dim: i32) -> const u8[:] {
     return "minecraft:overworld";
 }
 
+// Maps internal dimension ID (0, -1, 1) to its Vanilla sea level (matches world/dimension.goose).
+fn java_dimension_sea_level(dim: i32) -> i32 {
+    if dim == -1 { return 31; }
+    if dim == 1 { return 0; }
+    return 63;
+}
+
 // Exact Protocol 777 (26.3) ClientboundGameLogin wire layout for the target dimension.
 fn encode_login_play_dim(
     out:         u8[>..]&,
@@ -126,7 +133,7 @@ fn encode_login_play_dim(
     g_play_state_body.push(0); // isFlat
     g_play_state_body.push(0); // hasLastDeathLocation
     codec::write_i32(g_play_state_body, 0); // portalCooldown
-    codec::write_i32(g_play_state_body, 63); // seaLevel
+    codec::write_i32(g_play_state_body, java_dimension_sea_level(dim)); // seaLevel
     g_play_state_body.push(if online_mode { 1 } else { 0 }); // onlineMode (26.3)
     g_play_state_body.push(0); // enforcesSecureChat
     codec::frame_java_packet(out, CB_PLAY_LOGIN, g_play_state_body);
@@ -180,13 +187,18 @@ fn encode_set_chunk_cache_center(out: u8[>..]&, cx: i32, cz: i32) {
 }
 
 // Java 26.3 SetDefaultSpawnPosition: RespawnData = GlobalPos{Identifier, Position} + yaw + pitch
-fn encode_set_default_spawn(out: u8[>..]&, x: i32, y: i32, z: i32, angle: f32) {
+fn encode_set_default_spawn_dim(out: u8[>..]&, x: i32, y: i32, z: i32, angle: f32, dim: i32) {
     g_play_state_body.clear();
-    codec::write_string(g_play_state_body, "minecraft:overworld");
+    codec::write_string(g_play_state_body, java_dimension_name(dim));
     binary::write_u64be(g_play_state_body, codec::pack_pos(x, y, z));
     binary::write_f32be(g_play_state_body, angle);
     binary::write_f32be(g_play_state_body, 0.0);
     codec::frame_java_packet(out, CB_PLAY_SET_DEFAULT_SPAWN, g_play_state_body);
+}
+
+// Legacy Overworld wrapper for Java 26.3 SetDefaultSpawnPosition.
+fn encode_set_default_spawn(out: u8[>..]&, x: i32, y: i32, z: i32, angle: f32) {
+    encode_set_default_spawn_dim(out, x, y, z, angle, 0);
 }
 
 fn encode_block_changed_ack(out: u8[>..]&, sequence: i32) {

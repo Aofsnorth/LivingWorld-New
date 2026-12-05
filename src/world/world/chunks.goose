@@ -383,3 +383,54 @@ fn evict_far_chunks_budgeted(
     w.eviction_chunk_cursor = 0;
     return evicted, false;
 }
+
+// Saves & evicts chunks outside `max_dist` from `(center_cx, center_cz)` in `center_dim`
+// (chunks in other dimensions are also evicted, matching single-anchor multiplayer eviction).
+fn evict_far_chunks_dim(w: World&, center_dim: i32, center_cx: i32, center_cz: i32, max_dist: i32) -> i64 {
+    w.eviction_chunk_cursor = 0;
+    let evicted, _ = evict_far_chunks_dim_budgeted(w, center_dim, center_cx, center_cz, max_dist, 1000000, 1000000000000);
+    return evicted;
+}
+
+// Budgeted dimension-aware chunk eviction: keeps only chunks in `center_dim` within `max_dist`
+// of `(center_cx, center_cz)` and attempts at most `max_chunks`, retaining failed writes in memory.
+fn evict_far_chunks_dim_budgeted(
+    w:          World&,
+    center_dim: i32,
+    center_cx:  i32,
+    center_cz:  i32,
+    max_dist:   i32,
+    max_chunks: i64,
+    budget_ns:  i64,
+) -> i64, bool {
+    let start_ns = clock_ns();
+    var evicted:   i64     = 0;
+    var attempted: i64     = 0;
+    var dim_dir:   u8[>..] = [];
+    while w.eviction_chunk_cursor < w.chunks.len {
+        let i = w.eviction_chunk_cursor;
+        let dx = abs_i32(w.chunks[i].cx - center_cx);
+        let dz = abs_i32(w.chunks[i].cz - center_cz);
+        if w.chunks[i].dim == center_dim && dx <= max_dist && dz <= max_dist {
+            w.eviction_chunk_cursor++;
+            continue;
+        }
+        if attempted >= max_chunks || (attempted > 0 && (clock_ns() - start_ns) >= budget_ns) {
+            return evicted, true;
+        }
+        attempted++;
+        if w.persistence_on && w.chunks[i].dirty {
+            let _ = make_dir(w.save_dir);
+            dim_dir.clear();
+            dimension_dir(w, w.chunks[i].dim, dim_dir);
+            if !persistence::save_chunk_file(dim_dir, w.chunks[i]) {
+                w.eviction_chunk_cursor++;
+                continue;
+            }
+        }
+        remove_loaded_chunk(w, i);
+        evicted++;
+    }
+    w.eviction_chunk_cursor = 0;
+    return evicted, false;
+}
