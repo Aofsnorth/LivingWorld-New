@@ -27,6 +27,136 @@ import protocol.bedrock.play_combat;
 import protocol.bedrock.play_commands;
 import protocol.bedrock.play_dimension;
 
+// Bedrock Edition GameType wire IDs (Protocol 2225 / v1.26.66).
+const BEDROCK_GM_SURVIVAL:  i32 = 0;
+const BEDROCK_GM_CREATIVE:  i32 = 1;
+const BEDROCK_GM_ADVENTURE: i32 = 2;
+const BEDROCK_GM_DEFAULT:   i32 = 5;
+const BEDROCK_GM_SPECTATOR: i32 = 6;
+
+// Internal Player.gamemode IDs (canonical order across entity.player).
+const INTERNAL_GM_SURVIVAL:  i32 = 0;
+const INTERNAL_GM_CREATIVE:  i32 = 1;
+const INTERNAL_GM_ADVENTURE: i32 = 2;
+const INTERNAL_GM_SPECTATOR: i32 = 3;
+
+// Reusable module-level scratch buffers for gamemode packets (distinct for Goose §5.1 alias safety).
+var g_bplay_gm_body: u8[>..] = [];
+var g_bplay_gm_pkt:  u8[>..] = [];
+
+fn bedrock_wire_gamemode(internal_gm: i32) -> i32 {
+    if internal_gm == INTERNAL_GM_SPECTATOR { return BEDROCK_GM_SPECTATOR; }
+    if internal_gm >= INTERNAL_GM_SURVIVAL && internal_gm <= INTERNAL_GM_ADVENTURE { return internal_gm; }
+    return BEDROCK_GM_SURVIVAL;
+}
+
+// Maps a Bedrock GameType wire value (0, 1, 2, 5=default, 6=spectator) to internal Player.gamemode (0..3).
+fn map_bedrock_player_gamemode(raw_gm: i32, default_gm: i32) -> i32, bool {
+    if raw_gm == BEDROCK_GM_SURVIVAL { return INTERNAL_GM_SURVIVAL, true; }
+    if raw_gm == BEDROCK_GM_CREATIVE { return INTERNAL_GM_CREATIVE, true; }
+    if raw_gm == BEDROCK_GM_ADVENTURE { return INTERNAL_GM_ADVENTURE, true; }
+    if raw_gm == BEDROCK_GM_SPECTATOR { return INTERNAL_GM_SPECTATOR, true; }
+    if raw_gm == BEDROCK_GM_DEFAULT {
+        if default_gm >= INTERNAL_GM_SURVIVAL && default_gm <= INTERNAL_GM_SPECTATOR {
+            return default_gm, true;
+        }
+        return INTERNAL_GM_SURVIVAL, true;
+    }
+    return -1, false;
+}
+
+// Encodes SetDefaultGameTypePacket (0x69): single ZigZag32 GameType wrapped in a game batch.
+fn encode_set_default_game_type_batch(out: u8[>..]&, gamemode: i32) {
+    g_bplay_gm_body.clear();
+    codec::write_zigzag32(g_bplay_gm_body, gamemode);
+    bedrock_packets::wrap_game_batch(out, bedrock_packets::PK_SET_DEFAULT_GAME_TYPE, g_bplay_gm_body);
+}
+
+fn send_player_gamemode_sync(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64, is_op: bool) {
+    let gm = pmgr.players[pidx].gamemode;
+    let eid = pmgr.players[pidx].entity_id;
+    g_bplay_gm_pkt.clear();
+    bedrock_packets::encode_set_player_game_type(g_bplay_gm_pkt, bedrock_wire_gamemode(gm));
+    send_reliable(s, peer_idx, g_bplay_gm_pkt);
+    g_bplay_gm_pkt.clear();
+    bedrock_packets::encode_update_abilities(g_bplay_gm_pkt, eid, gm, is_op);
+    send_reliable(s, peer_idx, g_bplay_gm_pkt);
+    let adv_no_pvm = gm == INTERNAL_GM_SPECTATOR;
+    let adv_no_mvp = gm == INTERNAL_GM_CREATIVE || gm == INTERNAL_GM_SPECTATOR;
+    let adv_immutable = gm == INTERNAL_GM_SPECTATOR || (gm == INTERNAL_GM_ADVENTURE && !is_op);
+    g_bplay_gm_pkt.clear();
+    bedrock_packets::encode_update_adventure_settings(g_bplay_gm_pkt, adv_no_pvm, adv_no_mvp, adv_immutable, true, true);
+    send_reliable(s, peer_idx, g_bplay_gm_pkt);
+}
+
+fn handle_bedrock_set_player_game_type(
+    s:        Server&,
+    peer_idx: i64,
+    pidx:     i64,
+    body:     const u8[:],
+    pmgr:     player::Manager&,
+    perms:    permission::Engine&,
+) {
+    if !permission::is_op(perms, pmgr.players[pidx].username) {
+        send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
+        return;
+    }
+    let raw_gm, n_gm, ok_gm = codec::read_zigzag32(body, 0);
+    if !ok_gm || n_gm != body.len {
+        send_player_gamemode_sync(s, peer_idx, pmgr, pidx, true);
+        return;
+    }
+    let new_gm, ok_map = map_bedrock_player_gamemode(raw_gm, s.default_gamemode);
+    if !ok_map {
+        send_player_gamemode_sync(s, peer_idx, pmgr, pidx, true);
+        return;
+    }
+    let old_gm = pmgr.players[pidx].gamemode;
+    if old_gm != new_gm {
+        pmgr.players[pidx].previous_gamemode = old_gm;
+        pmgr.players[pidx].gamemode = new_gm;
+        pmgr.players[pidx].meta_dirty = true;
+    }
+    if new_gm == INTERNAL_GM_SURVIVAL || new_gm == INTERNAL_GM_ADVENTURE {
+        pmgr.players[pidx].flying = false;
+    } else if new_gm == INTERNAL_GM_CREATIVE {
+        pmgr.players[pidx].fall_distance = 0.0;
+    } else if new_gm == INTERNAL_GM_SPECTATOR {
+        pmgr.players[pidx].flying = true;
+        pmgr.players[pidx].elytra_flying = false;
+        pmgr.players[pidx].fall_distance = 0.0;
+    }
+    send_player_gamemode_sync(s, peer_idx, pmgr, pidx, true);
+}
+
+fn handle_bedrock_set_default_game_type(
+    s:        Server&,
+    peer_idx: i64,
+    pidx:     i64,
+    body:     const u8[:],
+    pmgr:     player::Manager&,
+    perms:    permission::Engine&,
+) {
+    if !permission::is_op(perms, pmgr.players[pidx].username) {
+        g_bplay_gm_pkt.clear();
+        encode_set_default_game_type_batch(g_bplay_gm_pkt, bedrock_wire_gamemode(s.default_gamemode));
+        send_reliable(s, peer_idx, g_bplay_gm_pkt);
+        send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
+        return;
+    }
+    let raw_gm, n_gm, ok_gm = codec::read_zigzag32(body, 0);
+    if !ok_gm || n_gm != body.len || raw_gm < BEDROCK_GM_SURVIVAL || raw_gm > BEDROCK_GM_ADVENTURE {
+        g_bplay_gm_pkt.clear();
+        encode_set_default_game_type_batch(g_bplay_gm_pkt, bedrock_wire_gamemode(s.default_gamemode));
+        send_reliable(s, peer_idx, g_bplay_gm_pkt);
+        return;
+    }
+    s.default_gamemode = raw_gm;
+    g_bplay_gm_pkt.clear();
+    encode_set_default_game_type_batch(g_bplay_gm_pkt, raw_gm);
+    broadcast_game_packet(s, g_bplay_gm_pkt);
+}
+
 fn handle_single_game_packet(
     s:          Server&,
     peer_idx:   i64,
@@ -255,16 +385,20 @@ fn handle_single_game_packet(
         } else {
             handle_bedrock_break_action(s, peer_idx, pidx, act, pa.bx, pa.by, pa.bz, pa.face, w, pmgr, perms, drop_store, containers);
         }
-    } else if pk_id == bedrock_packets::PK_REQUEST_ABILITY || pk_id == bedrock_packets::PK_SET_PLAYER_GAME_TYPE {
+    } else if pk_id == bedrock_packets::PK_REQUEST_ABILITY {
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }
         if !permission::is_op(perms, pmgr.players[pidx].username) {
             send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
         }
+    } else if pk_id == bedrock_packets::PK_SET_PLAYER_GAME_TYPE {
+        let pidx = s.peers[peer_idx].player_idx;
+        if pidx < 0 || pidx >= pmgr.players.len { return; }
+        handle_bedrock_set_player_game_type(s, peer_idx, pidx, body, pmgr, perms);
     } else if pk_id == bedrock_packets::PK_SET_DEFAULT_GAME_TYPE {
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }
-        send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
+        handle_bedrock_set_default_game_type(s, peer_idx, pidx, body, pmgr, perms);
     } else if pk_id == bedrock_packets::PK_REQUEST_PERMISSIONS {
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }

@@ -93,9 +93,494 @@ fn write_avail_cmd_header(body: u8[>..]&, sp: command::CommandSpec, overload_cou
     codec::write_u32(body, overload_count);
 }
 
+fn write_avail_overload(body: u8[>..]&, param_count: u32) {
+    body.push(0); // Chaining = false
+    codec::write_u32(body, param_count);
+}
+
+fn write_avail_cmd_spec_extended(body: u8[>..]&, sp: command::CommandSpec) -> bool {
+    let nm = sp.name;
+    if nm == "defaultgamemode" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 1);
+        write_avail_param(body, "gameMode", bcmd_enum(BENUM_GAMEMODE), false);
+        return true;
+    }
+    if nm == "damage" {
+        write_avail_cmd_header(body, sp, 3);
+        // Overload 1: /damage <target> <amount> [damageType]
+        write_avail_overload(body, 3);
+        write_avail_param(body, "target", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "amount", BCMD_ARG_FLOAT, false);
+        write_avail_param(body, "damageType", BCMD_ARG_STRING, true);
+        // Overload 2: /damage <target> <amount> <damageType> at <location>
+        write_avail_overload(body, 5);
+        write_avail_param(body, "target", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "amount", BCMD_ARG_FLOAT, false);
+        write_avail_param(body, "damageType", BCMD_ARG_STRING, false);
+        write_avail_param(body, "at", BCMD_ARG_STRING, false);
+        write_avail_param(body, "location", BCMD_ARG_POS, false);
+        // Overload 3: /damage <target> <amount> <damageType> by <entity> [from <cause>]
+        write_avail_overload(body, 7);
+        write_avail_param(body, "target", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "amount", BCMD_ARG_FLOAT, false);
+        write_avail_param(body, "damageType", BCMD_ARG_STRING, false);
+        write_avail_param(body, "by", BCMD_ARG_STRING, false);
+        write_avail_param(body, "entity", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "from", BCMD_ARG_STRING, true);
+        write_avail_param(body, "cause", BCMD_ARG_TARGET, true);
+        return true;
+    }
+    if nm == "execute" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 2);
+        write_avail_param(body, "subcommand", BCMD_ARG_STRING, false);
+        write_avail_param(body, "args", BCMD_ARG_RAWTEXT, false);
+        return true;
+    }
+    if nm == "item" {
+        write_avail_cmd_header(body, sp, 3);
+        // Overload 1: /item <replace|override|fill> entity <targets> <slot> with <item> [count]
+        write_avail_overload(body, 7);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "targetKind", BCMD_ARG_STRING, false);
+        write_avail_param(body, "targets", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "slot", BCMD_ARG_STRING, false);
+        write_avail_param(body, "mode", BCMD_ARG_STRING, false);
+        write_avail_param_opt(body, "itemName", bcmd_enum(BENUM_ITEM), false, BCMD_OPT_COLLAPSE_ENUM);
+        write_avail_param(body, "count", BCMD_ARG_INT, true);
+        // Overload 2: /item <replace|override|fill> block <pos> <slot> with <item> [count]
+        write_avail_overload(body, 7);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "targetKind", BCMD_ARG_STRING, false);
+        write_avail_param(body, "pos", BCMD_ARG_BLOCKPOS, false);
+        write_avail_param(body, "slot", BCMD_ARG_STRING, false);
+        write_avail_param(body, "mode", BCMD_ARG_STRING, false);
+        write_avail_param_opt(body, "itemName", bcmd_enum(BENUM_ITEM), false, BCMD_OPT_COLLAPSE_ENUM);
+        write_avail_param(body, "count", BCMD_ARG_INT, true);
+        // Overload 3: /item <action> entity <targets> <slot> <args> (from/modify variants)
+        write_avail_overload(body, 5);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "targetKind", BCMD_ARG_STRING, false);
+        write_avail_param(body, "targets", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "slot", BCMD_ARG_STRING, false);
+        write_avail_param(body, "args", BCMD_ARG_RAWTEXT, false);
+        return true;
+    }
+    if nm == "ride" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 3);
+        write_avail_param(body, "target", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "vehicle", BCMD_ARG_TARGET, true);
+        return true;
+    }
+    if nm == "attribute" {
+        write_avail_cmd_header(body, sp, 3);
+        // Overload 1: /attribute <target> <attribute> get [scale]
+        write_avail_overload(body, 4);
+        write_avail_param(body, "target", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "attribute", BCMD_ARG_STRING, false);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "scale", BCMD_ARG_FLOAT, true);
+        // Overload 2: /attribute <target> <attribute> base <get|set> [value]
+        write_avail_overload(body, 5);
+        write_avail_param(body, "target", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "attribute", BCMD_ARG_STRING, false);
+        write_avail_param(body, "base", BCMD_ARG_STRING, false);
+        write_avail_param(body, "subaction", BCMD_ARG_STRING, false);
+        write_avail_param(body, "value", BCMD_ARG_FLOAT, true);
+        // Overload 3: /attribute <target> <attribute> modifier <args>
+        write_avail_overload(body, 4);
+        write_avail_param(body, "target", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "attribute", BCMD_ARG_STRING, false);
+        write_avail_param(body, "modifier", BCMD_ARG_STRING, false);
+        write_avail_param(body, "args", BCMD_ARG_RAWTEXT, false);
+        return true;
+    }
+    if nm == "tag" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 3);
+        write_avail_param(body, "targets", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "name", BCMD_ARG_STRING, true);
+        return true;
+    }
+    if nm == "scoreboard" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 3);
+        write_avail_param(body, "category", BCMD_ARG_STRING, false);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "args", BCMD_ARG_RAWTEXT, true);
+        return true;
+    }
+    if nm == "team" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 3);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "team", BCMD_ARG_STRING, true);
+        write_avail_param(body, "args", BCMD_ARG_RAWTEXT, true);
+        return true;
+    }
+    if nm == "bossbar" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 3);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "id", BCMD_ARG_STRING, true);
+        write_avail_param(body, "args", BCMD_ARG_RAWTEXT, true);
+        return true;
+    }
+    if nm == "stopsound" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 3);
+        write_avail_param(body, "targets", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "source", BCMD_ARG_STRING, true);
+        write_avail_param(body, "sound", BCMD_ARG_STRING, true);
+        return true;
+    }
+    if nm == "worldborder" {
+        write_avail_cmd_header(body, sp, 3);
+        // Overload 1: /worldborder <get|set|add> [distance] [time]
+        write_avail_overload(body, 3);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "distance", BCMD_ARG_FLOAT, true);
+        write_avail_param(body, "time", BCMD_ARG_INT, true);
+        // Overload 2: /worldborder center <x> <z>
+        write_avail_overload(body, 3);
+        write_avail_param(body, "center", BCMD_ARG_STRING, false);
+        write_avail_param(body, "x", BCMD_ARG_FLOAT, false);
+        write_avail_param(body, "z", BCMD_ARG_FLOAT, false);
+        // Overload 3: /worldborder <damage|warning> <option> <value>
+        write_avail_overload(body, 3);
+        write_avail_param(body, "category", BCMD_ARG_STRING, false);
+        write_avail_param(body, "option", BCMD_ARG_STRING, false);
+        write_avail_param(body, "value", BCMD_ARG_FLOAT, false);
+        return true;
+    }
+    if nm == "data" {
+        write_avail_cmd_header(body, sp, 3);
+        // Overload 1: /data <get|merge|remove|modify> storage <id> [path] [value]
+        write_avail_overload(body, 5);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "targetKind", BCMD_ARG_STRING, false);
+        write_avail_param(body, "id", BCMD_ARG_STRING, false);
+        write_avail_param(body, "path", BCMD_ARG_STRING, true);
+        write_avail_param(body, "value", BCMD_ARG_RAWTEXT, true);
+        // Overload 2: /data <action> block <pos> [args]
+        write_avail_overload(body, 4);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "targetKind", BCMD_ARG_STRING, false);
+        write_avail_param(body, "pos", BCMD_ARG_BLOCKPOS, false);
+        write_avail_param(body, "args", BCMD_ARG_RAWTEXT, true);
+        // Overload 3: /data <action> entity <target> [args]
+        write_avail_overload(body, 4);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "targetKind", BCMD_ARG_STRING, false);
+        write_avail_param(body, "target", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "args", BCMD_ARG_RAWTEXT, true);
+        return true;
+    }
+    if nm == "ban-ip" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 2);
+        write_avail_param(body, "ip", BCMD_ARG_STRING, false);
+        write_avail_param(body, "reason", BCMD_ARG_MESSAGE, true);
+        return true;
+    }
+    if nm == "pardon-ip" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 1);
+        write_avail_param(body, "ip", BCMD_ARG_STRING, false);
+        return true;
+    }
+    if nm == "banlist" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 1);
+        write_avail_param(body, "type", BCMD_ARG_STRING, true);
+        return true;
+    }
+    if nm == "save-all" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 1);
+        write_avail_param(body, "mode", BCMD_ARG_STRING, true);
+        return true;
+    }
+    if nm == "perf" || nm == "jfr" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 1);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        return true;
+    }
+    if nm == "place" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 3);
+        write_avail_param(body, "kind", BCMD_ARG_STRING, false);
+        write_avail_param(body, "id", BCMD_ARG_STRING, false);
+        write_avail_param(body, "pos", BCMD_ARG_BLOCKPOS, true);
+        return true;
+    }
+    if nm == "fillbiome" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 5);
+        write_avail_param(body, "from", BCMD_ARG_BLOCKPOS, false);
+        write_avail_param(body, "to", BCMD_ARG_BLOCKPOS, false);
+        write_avail_param(body, "biome", BCMD_ARG_STRING, false);
+        write_avail_param(body, "replace", BCMD_ARG_STRING, true);
+        write_avail_param(body, "filter", BCMD_ARG_STRING, true);
+        return true;
+    }
+    if nm == "loot" {
+        write_avail_cmd_header(body, sp, 3);
+        // Overload 1: /loot give <players> <source> <loot_table...>
+        write_avail_overload(body, 4);
+        write_avail_param(body, "give", BCMD_ARG_STRING, false);
+        write_avail_param(body, "players", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "source", BCMD_ARG_STRING, false);
+        write_avail_param(body, "lootTable", BCMD_ARG_RAWTEXT, false);
+        // Overload 2: /loot <spawn|insert> <pos> <source> <loot_table...>
+        write_avail_overload(body, 4);
+        write_avail_param(body, "target", BCMD_ARG_STRING, false);
+        write_avail_param(body, "pos", BCMD_ARG_POS, false);
+        write_avail_param(body, "source", BCMD_ARG_STRING, false);
+        write_avail_param(body, "lootTable", BCMD_ARG_RAWTEXT, false);
+        // Overload 3: /loot replace <args...>
+        write_avail_overload(body, 2);
+        write_avail_param(body, "target", BCMD_ARG_STRING, false);
+        write_avail_param(body, "args", BCMD_ARG_RAWTEXT, false);
+        return true;
+    }
+    if nm == "tellraw" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 2);
+        write_avail_param(body, "targets", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "rawJsonMessage", BCMD_ARG_RAWTEXT, false);
+        return true;
+    }
+    if nm == "rotate" {
+        write_avail_cmd_header(body, sp, 3);
+        // Overload 1: /rotate <target> <yaw> <pitch>
+        write_avail_overload(body, 3);
+        write_avail_param(body, "target", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "yaw", BCMD_ARG_FLOAT, false);
+        write_avail_param(body, "pitch", BCMD_ARG_FLOAT, false);
+        // Overload 2: /rotate <target> facing <location>
+        write_avail_overload(body, 3);
+        write_avail_param(body, "target", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "facing", BCMD_ARG_STRING, false);
+        write_avail_param(body, "location", BCMD_ARG_POS, false);
+        // Overload 3: /rotate <target> facing entity <facingTarget>
+        write_avail_overload(body, 4);
+        write_avail_param(body, "target", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "facing", BCMD_ARG_STRING, false);
+        write_avail_param(body, "entity", BCMD_ARG_STRING, false);
+        write_avail_param(body, "facingTarget", BCMD_ARG_TARGET, false);
+        return true;
+    }
+    if nm == "spreadplayers" {
+        write_avail_cmd_header(body, sp, 2);
+        // Overload 1: /spreadplayers <x> <z> <dist> <maxRange> <respectTeams> <targets>
+        write_avail_overload(body, 6);
+        write_avail_param(body, "x", BCMD_ARG_FLOAT, false);
+        write_avail_param(body, "z", BCMD_ARG_FLOAT, false);
+        write_avail_param(body, "spreadDistance", BCMD_ARG_FLOAT, false);
+        write_avail_param(body, "maxRange", BCMD_ARG_FLOAT, false);
+        write_avail_param(body, "respectTeams", bcmd_enum(BENUM_BOOL), false);
+        write_avail_param(body, "targets", BCMD_ARG_TARGET, false);
+        // Overload 2: /spreadplayers <x> <z> <dist> <maxRange> under <maxHeight> <respectTeams> <targets>
+        write_avail_overload(body, 8);
+        write_avail_param(body, "x", BCMD_ARG_FLOAT, false);
+        write_avail_param(body, "z", BCMD_ARG_FLOAT, false);
+        write_avail_param(body, "spreadDistance", BCMD_ARG_FLOAT, false);
+        write_avail_param(body, "maxRange", BCMD_ARG_FLOAT, false);
+        write_avail_param(body, "under", BCMD_ARG_STRING, false);
+        write_avail_param(body, "maxHeight", BCMD_ARG_INT, false);
+        write_avail_param(body, "respectTeams", bcmd_enum(BENUM_BOOL), false);
+        write_avail_param(body, "targets", BCMD_ARG_TARGET, false);
+        return true;
+    }
+    if nm == "spectate" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 2);
+        write_avail_param(body, "target", BCMD_ARG_TARGET, true);
+        write_avail_param(body, "player", BCMD_ARG_TARGET, true);
+        return true;
+    }
+    if nm == "trigger" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 3);
+        write_avail_param(body, "objective", BCMD_ARG_STRING, false);
+        write_avail_param(body, "action", BCMD_ARG_STRING, true);
+        write_avail_param(body, "value", BCMD_ARG_INT, true);
+        return true;
+    }
+    if nm == "swing" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 4);
+        write_avail_param(body, "targets", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "hand", BCMD_ARG_STRING, false);
+        write_avail_param(body, "duration", BCMD_ARG_INT, true);
+        write_avail_param(body, "animation", BCMD_ARG_STRING, true);
+        return true;
+    }
+    if nm == "dialog" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 3);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "targets", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "dialog", BCMD_ARG_STRING, true);
+        return true;
+    }
+    if nm == "posteffect" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 3);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "targets", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "effect", BCMD_ARG_STRING, true);
+        return true;
+    }
+    if nm == "waypoint" {
+        write_avail_cmd_header(body, sp, 2);
+        // Overload 1: /waypoint list
+        write_avail_overload(body, 1);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        // Overload 2: /waypoint modify <target> <color|style> [value...]
+        write_avail_overload(body, 4);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "target", BCMD_ARG_TARGET, false);
+        write_avail_param(body, "property", BCMD_ARG_STRING, false);
+        write_avail_param(body, "value", BCMD_ARG_RAWTEXT, true);
+        return true;
+    }
+    if nm == "forceload" {
+        write_avail_cmd_header(body, sp, 2);
+        // Overload 1: /forceload <add|remove|query> [fromX] [fromZ] [toX] [toZ]
+        write_avail_overload(body, 5);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "fromX", BCMD_ARG_INT, true);
+        write_avail_param(body, "fromZ", BCMD_ARG_INT, true);
+        write_avail_param(body, "toX", BCMD_ARG_INT, true);
+        write_avail_param(body, "toZ", BCMD_ARG_INT, true);
+        // Overload 2: /forceload remove all
+        write_avail_overload(body, 2);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "all", BCMD_ARG_STRING, false);
+        return true;
+    }
+    if nm == "random" {
+        write_avail_cmd_header(body, sp, 2);
+        // Overload 1: /random <value|roll> <range> [sequence]
+        write_avail_overload(body, 3);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "range", BCMD_ARG_STRING, false);
+        write_avail_param(body, "sequence", BCMD_ARG_STRING, true);
+        // Overload 2: /random reset <sequence> [seed] [includeWorldSeed] [includeSequenceId]
+        write_avail_overload(body, 5);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "sequence", BCMD_ARG_STRING, false);
+        write_avail_param(body, "seed", BCMD_ARG_INT, true);
+        write_avail_param(body, "includeWorldSeed", bcmd_enum(BENUM_BOOL), true);
+        write_avail_param(body, "includeSequenceId", bcmd_enum(BENUM_BOOL), true);
+        return true;
+    }
+    if nm == "setidletimeout" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 1);
+        write_avail_param(body, "minutes", BCMD_ARG_INT, false);
+        return true;
+    }
+    if nm == "stopwatch" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 3);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "id", BCMD_ARG_STRING, false);
+        write_avail_param(body, "scale", BCMD_ARG_FLOAT, true);
+        return true;
+    }
+    if nm == "compute" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 1);
+        write_avail_param(body, "expression", BCMD_ARG_RAWTEXT, false);
+        return true;
+    }
+    if nm == "return" {
+        write_avail_cmd_header(body, sp, 2);
+        // Overload 1: /return <value: int>
+        write_avail_overload(body, 1);
+        write_avail_param(body, "value", BCMD_ARG_INT, false);
+        // Overload 2: /return <fail | run <command>>
+        write_avail_overload(body, 2);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "command", BCMD_ARG_RAWTEXT, true);
+        return true;
+    }
+    if nm == "function" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 2);
+        write_avail_param(body, "name", BCMD_ARG_STRING, false);
+        write_avail_param(body, "arguments", BCMD_ARG_RAWTEXT, true);
+        return true;
+    }
+    if nm == "schedule" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 4);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "function", BCMD_ARG_STRING, false);
+        write_avail_param(body, "time", BCMD_ARG_STRING, true);
+        write_avail_param(body, "mode", BCMD_ARG_STRING, true);
+        return true;
+    }
+    if nm == "datapack" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 3);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "name", BCMD_ARG_STRING, true);
+        write_avail_param(body, "priority", BCMD_ARG_RAWTEXT, true);
+        return true;
+    }
+    if nm == "debug" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 2);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "name", BCMD_ARG_STRING, true);
+        return true;
+    }
+    if nm == "transfer" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 3);
+        write_avail_param(body, "hostname", BCMD_ARG_STRING, false);
+        write_avail_param(body, "port", BCMD_ARG_INT, true);
+        write_avail_param(body, "players", BCMD_ARG_TARGET, true);
+        return true;
+    }
+    if nm == "fetchprofile" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 2);
+        write_avail_param(body, "kind", BCMD_ARG_STRING, false);
+        write_avail_param(body, "value", BCMD_ARG_STRING, false);
+        return true;
+    }
+    if nm == "test" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 2);
+        write_avail_param(body, "action", BCMD_ARG_STRING, false);
+        write_avail_param(body, "args", BCMD_ARG_RAWTEXT, true);
+        return true;
+    }
+    if nm == "publish" {
+        write_avail_cmd_header(body, sp, 1);
+        write_avail_overload(body, 3);
+        write_avail_param(body, "allowCommands", bcmd_enum(BENUM_BOOL), true);
+        write_avail_param(body, "gamemode", bcmd_enum(BENUM_GAMEMODE), true);
+        write_avail_param(body, "port", BCMD_ARG_INT, true);
+        return true;
+    }
+    return false;
+}
+
 fn write_avail_cmd_spec(body: u8[>..]&, sp: command::CommandSpec) {
     let nm = sp.name;
-    if nm == "list" || nm == "lwversion" || nm == "ops" || nm == "seed" || nm == "stop" {
+    if nm == "list" || nm == "lwversion" || nm == "ops" || nm == "seed" || nm == "stop"
+        || nm == "save-on" || nm == "save-off" || nm == "reload" || nm == "version" || nm == "unpublish" {
         write_avail_cmd_header(body, sp, 1);
         body.push(0); // Chaining = false
         codec::write_u32(body, 0);
@@ -108,7 +593,7 @@ fn write_avail_cmd_spec(body: u8[>..]&, sp: command::CommandSpec) {
         write_avail_param(body, "command", BCMD_ARG_STRING, true);
         return;
     }
-    if nm == "msg" {
+    if nm == "msg" || nm == "tell" || nm == "w" {
         write_avail_cmd_header(body, sp, 1);
         body.push(0);
         codec::write_u32(body, 2);
@@ -116,7 +601,7 @@ fn write_avail_cmd_spec(body: u8[>..]&, sp: command::CommandSpec) {
         write_avail_param(body, "message", BCMD_ARG_MESSAGE, false);
         return;
     }
-    if nm == "me" || nm == "say" {
+    if nm == "me" || nm == "say" || nm == "teammsg" || nm == "tm" {
         write_avail_cmd_header(body, sp, 1);
         body.push(0);
         codec::write_u32(body, 1);
@@ -131,7 +616,7 @@ fn write_avail_cmd_spec(body: u8[>..]&, sp: command::CommandSpec) {
         write_avail_param(body, "player", BCMD_ARG_TARGET, true);
         return;
     }
-    if nm == "tp" {
+    if nm == "tp" || nm == "teleport" {
         write_avail_cmd_header(body, sp, 3);
         // Overload 1: /tp <destination: x y z>
         body.push(0);
@@ -236,7 +721,7 @@ fn write_avail_cmd_spec(body: u8[>..]&, sp: command::CommandSpec) {
         write_avail_param(body, "cloneMode", bcmd_enum(BENUM_CLONE_MODE), true);
         return;
     }
-    if nm == "xp" {
+    if nm == "xp" || nm == "experience" {
         write_avail_cmd_header(body, sp, 1);
         body.push(0);
         codec::write_u32(body, 3);
@@ -433,6 +918,9 @@ fn write_avail_cmd_spec(body: u8[>..]&, sp: command::CommandSpec) {
         codec::write_u32(body, 2);
         write_avail_param(body, "action", bcmd_enum(BENUM_TICK_ACTION), false);
         write_avail_param(body, "value", BCMD_ARG_STRING, true);
+        return;
+    }
+    if write_avail_cmd_spec_extended(body, sp) {
         return;
     }
     write_avail_cmd_header(body, sp, 1);
