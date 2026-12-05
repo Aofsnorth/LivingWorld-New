@@ -19,37 +19,31 @@ const BELL_RING_ACTION:          u8  = 1;
 const BELL_RING_DIRECTION_NORTH: u8  = 2;
 const SOUND_SOURCE_BLOCKS:       i32 = 4;
 const EFFECT_RELAY_BELL_RING:    u8  = 4;
-const PLAYER_WINDOW_ID:          i32 = 0;
-const HOTBAR_SLOT_COUNT:         i64 = 9;
-const MAIN_INVENTORY_END:        i64 = 36;
-const WINDOW_HOTBAR_BASE:        i64 = 36;
-const ARMOR_SLOT_COUNT:          i64 = 4;
-const INVENTORY_HELMET_IDX:      i64 = 39;
-const WINDOW_ARMOR_BASE:         i64 = 5;
-const INVENTORY_OFFHAND_IDX:     i64 = 40;
-const WINDOW_OFFHAND_SLOT:       i16 = 45;
 const DEFAULT_MOB_EFFECT_FLAGS:  u8  = 0x06;
 
 var g_rs_changed: redstone::ChangedBlock[>..] = [];
 var g_rs_tnt:     redstone::ChangedBlock[>..] = [];
 
 fn broadcast_weather(s: Server&, raining: bool, rain_level: f32, thunder_level: f32) {
+    if s.conns.len == 0 { return; }
     g_transport_pkt.clear();
     java_packets::encode_weather(g_transport_pkt, raining, rain_level, thunder_level);
     broadcast_play(s, g_transport_pkt);
 }
 
 fn broadcast_weather_levels(s: Server&, rain_changed: bool, rain_level: f32, thunder_changed: bool, thunder_level: f32) {
-    if !rain_changed && !thunder_changed { return; }
+    if s.conns.len == 0 || (!rain_changed && !thunder_changed) { return; }
     g_transport_pkt.clear();
     java_packets::encode_weather_levels(g_transport_pkt, rain_changed, rain_level, thunder_changed, thunder_level);
     broadcast_play(s, g_transport_pkt);
 }
 
 fn broadcast_block_update(s: Server&, x: i32, y: i32, z: i32, state: u16) {
-    g_transport_pkt.clear();
-    java_packets::encode_block_update(g_transport_pkt, x, y, z, state);
-    broadcast_play(s, g_transport_pkt);
+    if s.conns.len > 0 {
+        g_transport_pkt.clear();
+        java_packets::encode_block_update(g_transport_pkt, x, y, z, state);
+        broadcast_play(s, g_transport_pkt);
+    }
     if s.pending_blocks.len < MAX_PENDING_RELAYS {
         s.pending_blocks.push(JavaBlockRelay { x: x, y: y, z: z, state: state });
     }
@@ -62,12 +56,14 @@ fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&
     for ch in g_rs_changed {
         broadcast_block_update(s, ch.x, ch.y, ch.z, ch.state);
         if redstone::is_bell(ch.state) && redstone::get_prop_bool(ch.state, "powered") {
-            g_transport_pkt.clear();
-            java_packets::encode_block_event(
-                g_transport_pkt, ch.x, ch.y, ch.z, BELL_RING_ACTION, BELL_RING_DIRECTION_NORTH, java_packets::JAVA_BLOCK_ID_BELL);
-            java_packets::encode_sound(
-                g_transport_pkt, "minecraft:block.bell.use", SOUND_SOURCE_BLOCKS, ch.x + 0.5, ch.y + 0.5, ch.z + 0.5, 2.0, 1.0, 0);
-            broadcast_play(s, g_transport_pkt);
+            if s.conns.len > 0 {
+                g_transport_pkt.clear();
+                java_packets::encode_block_event(
+                    g_transport_pkt, ch.x, ch.y, ch.z, BELL_RING_ACTION, BELL_RING_DIRECTION_NORTH, java_packets::JAVA_BLOCK_ID_BELL);
+                java_packets::encode_sound(
+                    g_transport_pkt, "minecraft:block.bell.use", SOUND_SOURCE_BLOCKS, ch.x + 0.5, ch.y + 0.5, ch.z + 0.5, 2.0, 1.0, 0);
+                broadcast_play(s, g_transport_pkt);
+            }
             if s.pending_effects.len < MAX_PENDING_RELAYS {
                 s.pending_effects.push(JavaEffectRelay {
                     kind:      EFFECT_RELAY_BELL_RING,
@@ -86,31 +82,16 @@ fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&
     }
 }
 
+// Single-packet full player inventory sync (ContainerSetContent, ID 18) instead of 41 per-slot packets/allocations.
 fn sync_hotbar(c: JavaConn&, p: player::Player&) {
+    if c.fd < 0 { return; }
     g_transport_pkt.clear();
-    for i in HOTBAR_SLOT_COUNT {
-        let st = p.inventory[i];
-        java_packets::encode_set_container_slot_stack(
-            g_transport_pkt, PLAYER_WINDOW_ID, c.state_id, (WINDOW_HOTBAR_BASE + i) as i16, st);
-    }
-    var m: i64 = HOTBAR_SLOT_COUNT;
-    while m < MAIN_INVENTORY_END {
-        let st = p.inventory[m];
-        java_packets::encode_set_container_slot_stack(g_transport_pkt, PLAYER_WINDOW_ID, c.state_id, m as i16, st);
-        m++;
-    }
-    for a in ARMOR_SLOT_COUNT {
-        let st = p.inventory[INVENTORY_HELMET_IDX - a];
-        java_packets::encode_set_container_slot_stack(
-            g_transport_pkt, PLAYER_WINDOW_ID, c.state_id, (WINDOW_ARMOR_BASE + a) as i16, st);
-    }
-    let off = p.inventory[INVENTORY_OFFHAND_IDX];
-    java_packets::encode_set_container_slot_stack(
-        g_transport_pkt, PLAYER_WINDOW_ID, c.state_id, WINDOW_OFFHAND_SLOT, off);
+    java_packets::encode_set_container_content_player(g_transport_pkt, c.state_id, p, c.cursor);
     send_conn(c, g_transport_pkt);
 }
 
 fn broadcast_system_chat_colored(s: Server&, message: const u8[:], color: const u8[:]) {
+    if s.conns.len == 0 { return; }
     g_transport_pkt.clear();
     java_packets::encode_system_chat_colored(g_transport_pkt, message, color, false);
     broadcast_play(s, g_transport_pkt);
@@ -121,6 +102,7 @@ fn broadcast_system_chat(s: Server&, message: const u8[:]) {
 }
 
 fn sync_player_hotbar(s: Server&, entity_id: i32, p: player::Player&) {
+    if s.conns.len == 0 { return; }
     for &c in s.conns {
         if c.fd >= 0 && c.player_idx >= 0 && c.entity_id == entity_id {
             match c.state {
@@ -136,6 +118,10 @@ fn sync_player_hotbar(s: Server&, entity_id: i32, p: player::Player&) {
 }
 
 fn sync_player_health(s: Server&, entity_id: i32, p: player::Player&) {
+    if s.conns.len == 0 {
+        if p.absorption != p.synced_absorption { p.synced_absorption = p.absorption; }
+        return;
+    }
     if p.last_damage_absorbed_only {
         if p.absorption != p.synced_absorption {
             send_absorption_metadata(s, p);
@@ -164,9 +150,11 @@ fn sync_player_health(s: Server&, entity_id: i32, p: player::Player&) {
 }
 
 fn send_absorption_metadata(s: Server&, p: player::Player&) {
-    g_transport_pkt.clear();
-    java_packets::encode_absorption_metadata(g_transport_pkt, p.entity_id, p.absorption);
-    send_observers_then_owner(s, p.entity_id, g_transport_pkt);
+    if s.conns.len > 0 {
+        g_transport_pkt.clear();
+        java_packets::encode_absorption_metadata(g_transport_pkt, p.entity_id, p.absorption);
+        send_observers_then_owner(s, p.entity_id, g_transport_pkt);
+    }
     p.synced_absorption = p.absorption;
 }
 
@@ -225,39 +213,59 @@ fn sync_player_vitals(s: Server&, p: player::Player&, send_meta: bool, send_heal
     if p.last_damage_absorbed_only && p.absorption != p.synced_absorption {
         send_absorption_metadata(s, p);
     }
+    if s.conns.len == 0 { return; }
     let emit_health = send_health && !p.last_damage_absorbed_only;
-    g_transport_pkt.clear();
-    if send_meta {
-        java_packets::encode_player_metadata(g_transport_pkt, p);
-    }
-    if emit_health {
-        java_packets::encode_set_health(g_transport_pkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
-    }
-    if send_hurt {
-        java_packets::encode_hurt_animation(g_transport_pkt, p.entity_id, 0.0);
-    }
-    if g_transport_pkt.len == 0 { return; }
-    var owner_fd: i64 = -1;
-    for &c in s.conns {
+    if !send_meta && !emit_health && !send_hurt { return; }
+
+    var owner_idx: i64 = -1;
+    var owner_fd:  i64 = -1;
+    for i in s.conns.len {
+        let c .= s.conns[i];
         if c.fd >= 0 && c.player_idx >= 0 && c.entity_id == p.entity_id {
             match c.state {
                 Play => {
+                    owner_idx = i;
                     owner_fd = c.fd;
-                    send_conn(c, g_transport_pkt);
                     break;
                 },
                 _ => {},
             }
         }
     }
-    if send_hurt {
+
+    if owner_idx >= 0 {
         g_transport_pkt.clear();
-        java_packets::encode_hurt_animation(g_transport_pkt, p.entity_id, 0.0);
-        broadcast_play_except(s, owner_fd, g_transport_pkt);
+        if send_meta {
+            java_packets::encode_player_metadata(g_transport_pkt, p);
+        }
+        if emit_health {
+            java_packets::encode_set_health(g_transport_pkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
+        }
+        if send_hurt {
+            java_packets::encode_hurt_animation(g_transport_pkt, p.entity_id, 0.0);
+        }
+        if g_transport_pkt.len > 0 {
+            send_conn(s.conns[owner_idx], g_transport_pkt);
+        }
+    }
+
+    // Observer-visible updates (entity metadata flags/pose/health + hurt animation) must reach all other Play clients.
+    if (send_meta || send_hurt) && (owner_idx < 0 || s.conns.len > 1) {
+        g_transport_pkt.clear();
+        if send_meta {
+            java_packets::encode_player_metadata(g_transport_pkt, p);
+        }
+        if send_hurt {
+            java_packets::encode_hurt_animation(g_transport_pkt, p.entity_id, 0.0);
+        }
+        if g_transport_pkt.len > 0 {
+            broadcast_play_except(s, owner_fd, g_transport_pkt);
+        }
     }
 }
 
 fn send_player_motion(s: Server&, entity_id: i32, vx: f64, vy: f64, vz: f64) {
+    if s.conns.len == 0 { return; }
     g_transport_pkt.clear();
     java_packets::encode_set_entity_motion(g_transport_pkt, entity_id, vx, vy, vz);
     for &c in s.conns {
@@ -278,6 +286,7 @@ fn send_mob_effect(s: Server&, entity_id: i32, effect_id: i32, amplifier: i32, d
 }
 
 fn send_mob_effect_flags(s: Server&, entity_id: i32, effect_id: i32, amplifier: i32, duration_ticks: i32, remove: bool, flags: u8) {
+    if s.conns.len == 0 { return; }
     g_transport_pkt.clear();
     if remove {
         java_packets::encode_remove_mob_effect(g_transport_pkt, entity_id, effect_id);

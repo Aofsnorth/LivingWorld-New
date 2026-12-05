@@ -57,16 +57,55 @@ fn sync_post_damage_vitals(s: Server&, p: player::Player&) {
     }
 }
 
+// Map all 51 canonical Java 26.3 damage causes (plus aliases) to vanilla death translation keys.
 fn death_translate_key_for_cause(cause: const u8[:]) -> const u8[:] {
-    if cause == "fall" { return "death.fell.accident.generic"; }
+    if cause == "arrow" { return "death.attack.arrow"; }
+    if cause == "bad_respawn_point" { return "death.attack.badRespawnPoint.message"; }
     if cause == "cactus" { return "death.attack.cactus"; }
-    if cause == "hotFloor" || cause == "hot_floor" { return "death.attack.hotFloor"; }
-    if cause == "lava" { return "death.attack.lava"; }
-    if cause == "in_fire" { return "death.attack.inFire"; }
-    if cause == "on_fire" || cause == "fire" { return "death.attack.onFire"; }
+    if cause == "campfire" || cause == "in_fire" { return "death.attack.inFire"; }
+    if cause == "cramming" { return "death.attack.cramming"; }
+    if cause == "dragon_breath" { return "death.attack.dragonBreath"; }
     if cause == "drown" { return "death.attack.drown"; }
+    if cause == "dry_out" { return "death.attack.dryout"; }
+    if cause == "fall" || cause == "ender_pearl" { return "death.fell.accident.generic"; }
+    if cause == "explosion" { return "death.attack.explosion"; }
+    if cause == "falling_anvil" { return "death.attack.anvil"; }
+    if cause == "falling_block" { return "death.attack.fallingBlock"; }
+    if cause == "falling_stalactite" { return "death.attack.fallingStalactite"; }
+    if cause == "fireball" { return "death.attack.fireball"; }
+    if cause == "fireworks" { return "death.attack.fireworks"; }
+    if cause == "fly_into_wall" { return "death.attack.flyIntoWall"; }
+    if cause == "freeze" { return "death.attack.freeze"; }
+    if cause == "generic_kill" { return "death.attack.genericKill"; }
+    if cause == "hotFloor" || cause == "hot_floor" { return "death.attack.hotFloor"; }
+    if cause == "in_wall" { return "death.attack.inWall"; }
+    if cause == "indirect_magic" { return "death.attack.indirectMagic"; }
+    if cause == "lava" { return "death.attack.lava"; }
+    if cause == "lightning_bolt" { return "death.attack.lightningBolt"; }
+    if cause == "mace_smash" { return "death.attack.mace_smash"; }
+    if cause == "magic" { return "death.attack.magic"; }
+    if cause == "mob_attack" || cause == "mob_attack_no_aggro" || cause == "mob_projectile"
+        || cause == "spit" || cause == "wind_charge"
+    {
+        return "death.attack.mob";
+    }
+    if cause == "on_fire" || cause == "fire" || cause == "unattributed_fireball" { return "death.attack.onFire"; }
     if cause == "void" || cause == "out_of_world" { return "death.attack.outOfWorld"; }
+    if cause == "outside_border" { return "death.attack.outsideBorder"; }
+    if cause == "player_attack" { return "death.attack.player"; }
+    if cause == "player_explosion" { return "death.attack.explosion.player"; }
+    if cause == "sonic_boom" { return "death.attack.sonic_boom"; }
+    if cause == "spear" { return "death.attack.spear"; }
+    if cause == "stalagmite" { return "death.attack.stalagmite"; }
     if cause == "starve" { return "death.attack.starve"; }
+    if cause == "sting" { return "death.attack.sting"; }
+    if cause == "sulfur_cube_hot" { return "death.attack.sulfurCubeHot"; }
+    if cause == "sweet_berry_bush" { return "death.attack.sweetBerryBush"; }
+    if cause == "thorns" { return "death.attack.thorns"; }
+    if cause == "thrown" { return "death.attack.thrown"; }
+    if cause == "trident" { return "death.attack.trident"; }
+    if cause == "wither" { return "death.attack.wither"; }
+    if cause == "wither_skull" { return "death.attack.witherSkull"; }
     return "death.attack.generic";
 }
 
@@ -228,7 +267,7 @@ fn sync_player_drowning(s: Server&, pmgr: player::Manager&, idx: i64) {
         emit_fatal_player_death(s, p, "drown");
         return;
     }
-    sync_player_health(s, p.entity_id, p);
+    sync_post_damage_vitals(s, p);
     queue_player_motion(s, p.entity_id, p.motion_x, p.motion_y, p.motion_z, true);
 }
 
@@ -241,7 +280,9 @@ fn sync_player_contact_damage(s: Server&, pmgr: player::Manager&, idx: i64, caus
     let damage_id = damage_type_for_cause(cause);
     let sound_id = if !p.alive {
         java_packets::SOUND_EVENT_PLAYER_DEATH
-    } else if cause == "in_fire" || cause == "on_fire" || cause == "fire" || lava || cause == "hotFloor" {
+    } else if cause == "in_fire" || cause == "on_fire" || cause == "fire" || lava || cause == "hotFloor"
+        || cause == "hot_floor" || cause == "campfire" || cause == "sulfur_cube_hot"
+    {
         java_packets::SOUND_EVENT_HURT_ON_FIRE
     } else {
         java_packets::SOUND_EVENT_PLAYER_HURT
@@ -383,7 +424,7 @@ fn sync_player_death_poof(s: Server&, entity_id: i32) {
 // Water extinguish sends a generic extinguish sound to the owner and nearby
 // players. The owner creates its own splash; only observers get player.splash.
 fn sync_player_fire_extinguished(s: Server&, pmgr: player::Manager&, idx: i64) {
-    if s.conns.len == 0 { return; }
+    if s.conns.len == 0 || idx < 0 || idx >= pmgr.players.len { return; }
     let p .= pmgr.players[idx];
     // Oracle enqueue order for observers is player splash, then generic
     // extinguish. The owner generates its own splash locally.
@@ -397,5 +438,6 @@ fn sync_player_fire_extinguished(s: Server&, pmgr: player::Manager&, idx: i64) {
     g_transport_pkt.clear();
     java_packets::encode_registered_player_sound(g_transport_pkt, java_packets::SOUND_EVENT_GENERIC_EXTINGUISH_FIRE,
         p.x, p.y, p.z, FIRE_EXTINGUISH_VOLUME, extinguish_pitch, random_seed() as! i64);
-    broadcast_play(s, g_transport_pkt);
+    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_transport_pkt);
+    send_owner(s, p.entity_id, g_transport_pkt);
 }
