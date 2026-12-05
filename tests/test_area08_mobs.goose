@@ -8,6 +8,7 @@
 
 import std;
 import math;
+import binary;
 import lw from "../src";
 import lw.core.version;
 import lw.core.config;
@@ -51,6 +52,7 @@ fn run_all() {
     test_mb12_mb13_loot_predicates_boats_and_mounts();
     test_wired_hostile_b_witch_and_enderman_parity();
     test_java26_species_mob_metadata();
+    test_java26_mob_equipment_and_attributes();
     print("[PASS] test_area08_mobs");
 }
 
@@ -1496,4 +1498,231 @@ fn test_java26_species_mob_metadata() {
     java_packets::encode_mob_metadata(wire, wolf_sitting);
     let pat_wolf_sit: u8[3] = [17, 0, 0x05];
     assert(meta_has_seq(wire, pat_wolf_sit));
+}
+
+fn test_java26_mob_equipment_and_attributes() {
+    var wire: u8[>..] = [];
+
+    // 1. Cow with no equipment emits no CB_PLAY_SET_EQUIPMENT packet.
+    var cow = mob::MobEntity { entity_id: 201, species: mob::MOB_COW, is_living: true, max_health: 10.0, health: 10.0 };
+    assert(!java_packets::encode_mob_equipment(wire, cow));
+    assert(wire.len == 0);
+
+    // 2. Skeleton emits default Bow on mainhand (slot 0, continuation bit 0) in CB_PLAY_SET_EQUIPMENT (104).
+    var skel = mob::MobEntity { entity_id: 202, species: mob::MOB_SKELETON, is_living: true, max_health: 20.0, health: 20.0 };
+    assert(java_packets::encode_mob_equipment(wire, skel));
+    var off: i64 = 0;
+    let pkt_len, n0, ok0 = codec::read_i32(wire, off);
+    assert(ok0);
+    off += n0;
+    assert(off + pkt_len == wire.len);
+    let pkt_id, n1, ok1 = codec::read_i32(wire, off);
+    assert(ok1 && pkt_id == java_packets::CB_PLAY_SET_EQUIPMENT && pkt_id == 104);
+    off += n1;
+    let eid, n2, ok2 = codec::read_i32(wire, off);
+    assert(ok2 && eid == 202);
+    off += n2;
+    assert(wire[off] == java_packets::EQUIP_SLOT_MAIN_HAND); // bit 7 == 0 (single entry)
+    off += 1;
+    let cnt, n3, ok3 = codec::read_i32(wire, off);
+    assert(ok3 && cnt == 1);
+    off += n3;
+    let bow_id, n4, ok4 = codec::read_i32(wire, off);
+    assert(ok4 && bow_id == item::id_by_name("minecraft:bow"));
+    off += n4;
+    let add_c, n5, ok5 = codec::read_i32(wire, off);
+    let rem_c, n6, ok6 = codec::read_i32(wire, off + n5);
+    assert(ok5 && ok6 && add_c == 0 && rem_c == 0);
+    assert(off + n5 + n6 == wire.len);
+
+    // 3. WitherSkeleton with has_helmet=true emits 2 entries: mainhand (0x80) stone_sword + head (0x05) iron_helmet.
+    wire.clear();
+    var ws = mob::MobEntity {
+        entity_id:  203,
+        species:    mob::MOB_WITHER_SKELETON,
+        is_living:  true,
+        max_health: 20.0,
+        health:     20.0,
+        has_helmet: true,
+    };
+    assert(java_packets::encode_mob_equipment(wire, ws));
+    off = 0;
+    let wlen, wn0, wok0 = codec::read_i32(wire, off);
+    assert(wok0);
+    off += wn0;
+    assert(off + wlen == wire.len);
+    let wpid, wn1, wok1 = codec::read_i32(wire, off);
+    assert(wok1 && wpid == java_packets::CB_PLAY_SET_EQUIPMENT);
+    off += wn1;
+    let weid, wn2, wok2 = codec::read_i32(wire, off);
+    assert(wok2 && weid == 203);
+    off += wn2;
+    assert(wire[off] == (java_packets::EQUIP_SLOT_MAIN_HAND | 0x80));
+    off += 1;
+    let _, wn3, _ = codec::read_i32(wire, off);
+    off += wn3;
+    let ws_item, wn4, wok4 = codec::read_i32(wire, off);
+    assert(wok4 && ws_item == item::id_by_name("minecraft:stone_sword"));
+    off += wn4 + 2; // 0 added + 0 removed components
+    assert(wire[off] == java_packets::EQUIP_SLOT_HEAD); // bit 7 == 0 (final entry)
+    off += 1;
+    let _, wn5, _ = codec::read_i32(wire, off);
+    off += wn5;
+    let helm_item, wn6, wok6 = codec::read_i32(wire, off);
+    assert(wok6 && helm_item == item::id_by_name("minecraft:iron_helmet"));
+    assert(off + wn6 + 2 == wire.len);
+
+    // 4. Zombie with explicit mainhand + offhand + chest + head emits 4 chained slots.
+    wire.clear();
+    var z = mob::MobEntity {
+        entity_id:       204,
+        species:         mob::MOB_ZOMBIE,
+        is_living:       true,
+        max_health:      20.0,
+        health:          20.0,
+        equip_main_hand: item::ITEM_IRON_SWORD,
+        equip_off_hand:  item::ITEM_IRON_AXE,
+        equip_chest:     item::ITEM_DIAMOND_CHESTPLATE,
+        equip_head:      item::ITEM_DIAMOND_HELMET,
+        scale:           1.5,
+    };
+    assert(java_packets::encode_mob_equipment(wire, z));
+    off = 0;
+    let zlen, zn0, zok0 = codec::read_i32(wire, off);
+    assert(zok0);
+    off += zn0;
+    assert(off + zlen == wire.len);
+    let zpid, zn1, _ = codec::read_i32(wire, off);
+    assert(zpid == java_packets::CB_PLAY_SET_EQUIPMENT);
+    off += zn1;
+    let zeid, zn2, _ = codec::read_i32(wire, off);
+    assert(zeid == 204);
+    off += zn2;
+    let expected_slots: u8[4] = [
+        java_packets::EQUIP_SLOT_MAIN_HAND | 0x80,
+        java_packets::EQUIP_SLOT_OFF_HAND | 0x80,
+        java_packets::EQUIP_SLOT_CHEST | 0x80,
+        java_packets::EQUIP_SLOT_HEAD,
+    ];
+    let expected_items: u16[4] = [
+        item::ITEM_IRON_SWORD,
+        item::ITEM_IRON_AXE,
+        item::ITEM_DIAMOND_CHESTPLATE,
+        item::ITEM_DIAMOND_HELMET,
+    ];
+    for si in 4 {
+        assert(wire[off] == expected_slots[si]);
+        off += 1;
+        let scnt, sn0, sok0 = codec::read_i32(wire, off);
+        assert(sok0 && scnt == 1);
+        off += sn0;
+        let sid, sn1, sok1 = codec::read_i32(wire, off);
+        assert(sok1 && sid == expected_items[si]);
+        off += sn1 + 2;
+    }
+    assert(off == wire.len);
+
+    // 5. Mob Attributes encoding: Zombie emits max_health, move_speed, follow_range, attack_damage, armor (2.0), scale (1.5).
+    wire.clear();
+    java_packets::encode_mob_attributes(wire, z);
+    off = 0;
+    let alen, an0, aok0 = codec::read_i32(wire, off);
+    assert(aok0);
+    off += an0;
+    assert(off + alen == wire.len);
+    let apid, an1, _ = codec::read_i32(wire, off);
+    assert(apid == java_packets::CB_PLAY_UPDATE_ATTRIBUTES && apid == 134);
+    off += an1;
+    let aeid, an2, _ = codec::read_i32(wire, off);
+    assert(aeid == 204);
+    off += an2;
+    let acnt, an3, _ = codec::read_i32(wire, off);
+    assert(acnt == 6);
+    off += an3;
+    var saw_armor = false;
+    var saw_follow = false;
+    var saw_atk = false;
+    var saw_scale = false;
+    for _ in acnt {
+        let aid, kn, kok = codec::read_i32(wire, off);
+        assert(kok);
+        off += kn;
+        let base_val = binary::read_f64be(wire, off);
+        off += 8;
+        let mcnt, mn, mok = codec::read_i32(wire, off);
+        assert(mok && mcnt == 0);
+        off += mn;
+        if aid == java_packets::ATTRIBUTE_ARMOR {
+            assert(abs(base_val - 2.0) < 0.0001);
+            saw_armor = true;
+        } else if aid == java_packets::ATTRIBUTE_FOLLOW_RANGE {
+            assert(base_val > 0.0);
+            saw_follow = true;
+        } else if aid == java_packets::ATTRIBUTE_ATTACK_DAMAGE {
+            assert(base_val > 0.0);
+            saw_atk = true;
+        } else if aid == java_packets::ATTRIBUTE_SCALE {
+            assert(abs(base_val - 1.5) < 0.0001);
+            saw_scale = true;
+        }
+    }
+    assert(off == wire.len);
+    assert(saw_armor && saw_follow && saw_atk && saw_scale);
+
+    // 6. IronGolem emits knockback_resistance=1.0; Bee emits flying_speed=0.6.
+    wire.clear();
+    var golem = mob::MobEntity { entity_id: 205, species: mob::MOB_IRON_GOLEM, is_living: true, max_health: 100.0, health: 100.0 };
+    java_packets::encode_mob_attributes(wire, golem);
+    off = 0;
+    let _, gn0, _ = codec::read_i32(wire, off);
+    off += gn0;
+    let gpid, gn1, _ = codec::read_i32(wire, off);
+    assert(gpid == java_packets::CB_PLAY_UPDATE_ATTRIBUTES);
+    off += gn1;
+    let _, gn2, _ = codec::read_i32(wire, off);
+    off += gn2;
+    let gcnt, gn3, _ = codec::read_i32(wire, off);
+    off += gn3;
+    var saw_kb = false;
+    for _ in gcnt {
+        let aid, kn, _ = codec::read_i32(wire, off);
+        off += kn;
+        let base_val = binary::read_f64be(wire, off);
+        off += 8;
+        let _, mn, _ = codec::read_i32(wire, off);
+        off += mn;
+        if aid == java_packets::ATTRIBUTE_KNOCKBACK_RESISTANCE {
+            assert(abs(base_val - 1.0) < 0.0001);
+            saw_kb = true;
+        }
+    }
+    assert(off == wire.len && saw_kb);
+
+    wire.clear();
+    var bee = mob::MobEntity { entity_id: 206, species: mob::MOB_BEE, is_living: true, max_health: 10.0, health: 10.0 };
+    java_packets::encode_mob_attributes(wire, bee);
+    off = 0;
+    let _, bn0, _ = codec::read_i32(wire, off);
+    off += bn0;
+    let bpid, bn1, _ = codec::read_i32(wire, off);
+    assert(bpid == java_packets::CB_PLAY_UPDATE_ATTRIBUTES);
+    off += bn1;
+    let _, bn2, _ = codec::read_i32(wire, off);
+    off += bn2;
+    let bcnt, bn3, _ = codec::read_i32(wire, off);
+    off += bn3;
+    var saw_fly = false;
+    for _ in bcnt {
+        let aid, kn, _ = codec::read_i32(wire, off);
+        off += kn;
+        let base_val = binary::read_f64be(wire, off);
+        off += 8;
+        let _, mn, _ = codec::read_i32(wire, off);
+        off += mn;
+        if aid == java_packets::ATTRIBUTE_FLYING_SPEED {
+            assert(abs(base_val - 0.6) < 0.0001);
+            saw_fly = true;
+        }
+    }
+    assert(off == wire.len && saw_fly);
 }

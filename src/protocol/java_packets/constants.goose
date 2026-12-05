@@ -66,6 +66,12 @@ const ENTITY_TYPE_PLAYER:        i32 = 159;
 
 // Equipment slots & swing animation defaults
 const EQUIP_SLOT_MAIN_HAND:   u8  = 0;
+const EQUIP_SLOT_OFF_HAND:    u8  = 1;
+const EQUIP_SLOT_FEET:        u8  = 2;
+const EQUIP_SLOT_LEGS:        u8  = 3;
+const EQUIP_SLOT_CHEST:       u8  = 4;
+const EQUIP_SLOT_HEAD:        u8  = 5;
+const EQUIP_SLOT_BODY:        u8  = 6;
 const EQUIP_SLOT_SADDLE:      u8  = 7;
 const SWING_TYPE_WHACK:       i32 = 1;
 const SWING_DEFAULT_DURATION: i32 = 6;
@@ -77,10 +83,16 @@ const PLAYER_INFO_ACTION_LATENCY:  u8 = 0x10;
 const PLAYER_INFO_ACTION_ALL:      u8 = 0xFF;
 
 // Registry IDs from the official Java 26.3 attribute report & effect feedback colors
+const ATTRIBUTE_ARMOR:                    i32 = 1;
+const ATTRIBUTE_ATTACK_DAMAGE:            i32 = 3;
 const ATTRIBUTE_BLOCK_INTERACTION_RANGE:  i32 = 8;
 const ATTRIBUTE_ENTITY_INTERACTION_RANGE: i32 = 13;
+const ATTRIBUTE_FLYING_SPEED:             i32 = 15;
+const ATTRIBUTE_FOLLOW_RANGE:             i32 = 16;
+const ATTRIBUTE_KNOCKBACK_RESISTANCE:     i32 = 20;
 const ATTRIBUTE_MAX_HEALTH:               i32 = 23;
 const ATTRIBUTE_MOVEMENT_SPEED:           i32 = 26;
+const ATTRIBUTE_SCALE:                    i32 = 30;
 const ATTRIBUTE_MOD_OP_ADD_VALUE:         u8  = 0;
 
 const INSTANT_HEALTH_PARTICLE_COLOR:   u32 = 0xFFF82423;

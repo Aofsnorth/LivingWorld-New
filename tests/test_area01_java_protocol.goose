@@ -18,6 +18,7 @@ import lw.entity.drops;
 import lw.entity.player;
 import lw.entity.mob;
 import lw.world.world;
+import lw.command.state.gamerule;
 import lw.protocol.codec;
 import lw.protocol.java;
 import lw.protocol.java_packets;
@@ -45,6 +46,7 @@ fn run_all() {
     test_java_26_3_chunk_batching_and_received_ack();
     test_java_26_3_gamemode_player_info_and_respawn_bundles();
     test_java_26_3_commands_damage_and_execute_redirects();
+    test_java_26_3_locator_bar_waypoints();
     test_java_compression_decoder_security_limits();
     print("[PASS] test_area01_java_protocol");
 }
@@ -1937,4 +1939,61 @@ fn test_java_26_3_commands_damage_and_execute_redirects() {
         }
     }
     assert(seen_team_color && seen_hex_color && seen_cfp && seen_cip && seen_dialog && seen_swing_anim && seen_uuid);
+}
+
+fn read_last_waypoint_op_type(buf: const u8[:]) -> i32, i32 {
+    var pos: i64 = 0; var op: i32 = -1; var typ: i32 = -1;
+    while pos < buf.len {
+        let plen, n0, ok0 = codec::read_i32(buf, pos);
+        assert(ok0 && plen > 0 && pos + n0 + plen <= buf.len);
+        let b = buf[(pos + n0)..(pos + n0 + plen)];
+        let pid, n1, ok1 = codec::read_i32(b, 0); assert(ok1);
+        if pid == java_packets::CB_PLAY_WAYPOINT {
+            let o, n2, _ = codec::read_i32(b, n1);
+            let slen, n3, _ = codec::read_i32(b, n1 + n2 + 17);
+            let t, _, _ = codec::read_i32(b, n1 + n2 + 17 + n3 + slen + 1);
+            op = o; typ = t;
+        }
+        pos += n0 + plen;
+    }
+    return op, typ;
+}
+
+fn test_java_26_3_locator_bar_waypoints() {
+    var s = java_proto::Server {}; s.locator_bar = true; command::g_gamerules.locator_bar = true;
+    var pmgr = player::Manager {};
+    let a = player::spawn_player(pmgr, "WpA", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let b = player::spawn_player(pmgr, "WpB", version::Edition.Java, 20.0, 64.0, 0.0, 0);
+    let c = player::spawn_player(pmgr, "WpC", version::Edition.Java, 10.0, 64.0, 0.0, 0); pmgr.players[c].dim = -1;
+    s.conns.push(java_proto::JavaConn { fd: 10, state: java_proto::ConnState.Play, player_idx: a, compression_threshold: -1 });
+    s.conns.push(java_proto::JavaConn { fd: 11, state: java_proto::ConnState.Play, player_idx: c, compression_threshold: -1 });
+    assert(java_proto::sync_player_waypoints(s, pmgr) == 1 && s.conns[1].tx_buf.len == 0);
+    let op0, typ0 = read_last_waypoint_op_type(s.conns[0].tx_buf); assert(op0 == 0 && typ0 == 1);
+    s.conns[0].tx_buf.clear(); assert(java_proto::sync_player_waypoints(s, pmgr) == 0);
+    pmgr.players[b].x = 21.0; assert(java_proto::sync_player_waypoints(s, pmgr) == 1);
+    let op1, typ1 = read_last_waypoint_op_type(s.conns[0].tx_buf); assert(op1 == 2 && typ1 == 1);
+    s.conns[0].tx_buf.clear(); pmgr.players[b].dim = -1; assert(java_proto::sync_player_waypoints(s, pmgr) == 2);
+    let op_ow, _ = read_last_waypoint_op_type(s.conns[0].tx_buf);
+    let op_ne, _ = read_last_waypoint_op_type(s.conns[1].tx_buf); assert(op_ow == 1 && op_ne == 0);
+    pmgr.players[b].dim = 0; let _ = java_proto::sync_player_waypoints(s, pmgr);
+    pmgr.players[b].gamemode = 3; let _ = java_proto::sync_player_waypoints(s, pmgr); assert(!s.waypoints[b].tracked);
+    pmgr.players[b].gamemode = 0; let _ = java_proto::sync_player_waypoints(s, pmgr); assert(s.waypoints[b].tracked);
+    pmgr.players[b].effects.push(player::StatusEffect { effect_id: player::EFFECT_INVISIBILITY, duration_ticks: 100 });
+    let _ = java_proto::sync_player_waypoints(s, pmgr); assert(!s.waypoints[b].tracked); pmgr.players[b].effects.clear();
+    pmgr.players[b].inventory[player::SLOT_HELMET] = item::ItemStack { item_id: item::id_by_name("minecraft:carved_pumpkin"), count: 1 };
+    let _ = java_proto::sync_player_waypoints(s, pmgr); assert(!s.waypoints[b].tracked);
+    pmgr.players[b].inventory[player::SLOT_HELMET] = item::ItemStack { item_id: item::id_by_name("minecraft:creeper_head"), count: 1 };
+    let _ = java_proto::sync_player_waypoints(s, pmgr); assert(!s.waypoints[b].tracked);
+    pmgr.players[b].inventory[player::SLOT_HELMET] = item::ItemStack {}; let _ = java_proto::sync_player_waypoints(s, pmgr); assert(s.waypoints[b].tracked);
+    pmgr.players[b].x = 400.0; let _ = java_proto::sync_player_waypoints(s, pmgr);
+    let _, tc = read_last_waypoint_op_type(s.conns[0].tx_buf); assert(tc == 2);
+    pmgr.players[b].x = 405.0; assert(java_proto::sync_player_waypoints(s, pmgr) == 0);
+    pmgr.players[b].x = 417.0; assert(java_proto::sync_player_waypoints(s, pmgr) == 1);
+    pmgr.players[b].x = 6000.0; pmgr.players[b].z = 0.0; let _ = java_proto::sync_player_waypoints(s, pmgr);
+    let _, ta = read_last_waypoint_op_type(s.conns[0].tx_buf); assert(ta == 3);
+    pmgr.players[b].z = 10.0; assert(java_proto::sync_player_waypoints(s, pmgr) == 0);
+    pmgr.players[b].z = 200.0; assert(java_proto::sync_player_waypoints(s, pmgr) == 1);
+    command::g_gamerules.locator_bar = false; assert(java_proto::sync_player_waypoints(s, pmgr) >= 1 && !s.waypoints[b].tracked);
+    command::g_gamerules.locator_bar = true; let _ = java_proto::sync_player_waypoints(s, pmgr); assert(s.waypoints[b].tracked);
+    pmgr.players[b].online = false; let _ = java_proto::sync_player_waypoints(s, pmgr); assert(!s.waypoints[b].tracked);
 }

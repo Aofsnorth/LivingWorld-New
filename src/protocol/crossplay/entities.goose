@@ -39,6 +39,7 @@ fn sync_mobs(
                 if m.is_living {
                     java_packets::encode_mob_attributes(g_sync_jmob_wire, m);
                     java_packets::encode_rotate_head(g_sync_jmob_wire, m.entity_id, m.head_yaw);
+                    let _ = java_packets::encode_mob_equipment(g_sync_jmob_wire, m);
                 }
                 let on_fire = m.fire_ticks > 0;
                 let ignited = m.fuse_progress > 0;

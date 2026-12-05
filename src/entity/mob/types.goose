@@ -448,6 +448,14 @@ struct MobEntity {
     barters_done:        i32      = 0,
     zombify_ticks:       i32      = 0,
     immune_zombify:      bool     = false,
+    // Equipment item IDs (0 = empty) for Java 26.3 CB_PLAY_SET_EQUIPMENT (slots 0..5)
+    equip_main_hand: u16 = 0,
+    equip_off_hand:  u16 = 0,
+    equip_feet:      u16 = 0,
+    equip_legs:      u16 = 0,
+    equip_chest:     u16 = 0,
+    equip_head:      u16 = 0,
+    scale:           f64 = 1.0,
 }
 
 root struct Store {

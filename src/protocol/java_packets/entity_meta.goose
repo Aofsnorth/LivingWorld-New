@@ -103,17 +103,72 @@ fn encode_respawn_player_attributes(out: u8[>..]&, p: player::Player&, pairing: 
     codec::frame_java_packet(out, CB_PLAY_UPDATE_ATTRIBUTES, body);
 }
 
-// Encode Java 26.3 UpdateAttributes (134) on mob spawn with canonical max_health and movement_speed.
+fn mob_natural_armor(m: mob::MobEntity&) -> f64 {
+    if m.species == mob::MOB_ZOMBIE
+        || m.species == mob::MOB_HUSK
+        || m.species == mob::MOB_ZOMBIE_VILLAGER
+        || m.species == mob::MOB_DROWNED
+        || m.species == mob::MOB_ZOMBIFIED_PIGLIN {
+        return 2.0;
+    }
+    if m.species == mob::MOB_MAGMA_CUBE {
+        return m.size * 3.0;
+    }
+    return 0.0;
+}
+
+fn mob_flying_speed(species: u8, movement_mode: u8) -> f64 {
+    if species == mob::MOB_BEE { return 0.6; }
+    if movement_mode == mob::MOVE_FLY || movement_mode == mob::MOVE_HOVER
+        || species == mob::MOB_GHAST || species == mob::MOB_PHANTOM || species == mob::MOB_BLAZE {
+        return 0.4;
+    }
+    return 0.0;
+}
+
+// Encode Java 26.3 UpdateAttributes (134) on mob spawn with canonical max_health, movement_speed,
+// follow_range, and species-applicable attack_damage, armor, knockback_resistance, flying_speed, scale.
 fn encode_mob_attributes(out: u8[>..]&, m: mob::MobEntity&) {
-    var move_speed = mob::def_by_id(m.species).move_speed;
+    let def = mob::def_by_id(m.species);
+    var move_speed = def.move_speed;
     if m.species == mob::MOB_VANILLA_GENERIC && m.vanilla_entity_id >= 0 {
         move_speed = mob::vanilla_entity_move_speed(m.vanilla_entity_id);
     }
+    let follow_range = if m.species == mob::MOB_VANILLA_GENERIC { 16.0 } else { def.follow_range };
+    let attack_dmg = if m.species == mob::MOB_VANILLA_GENERIC { 0.0 } else { def.attack_dmg };
+    let natural_armor = mob_natural_armor(m);
+    let kb_resist = if m.species != mob::MOB_VANILLA_GENERIC && (def.no_knockback || m.species == mob::MOB_IRON_GOLEM) { 1.0 } else { 0.0 };
+    let fly_speed = if m.species == mob::MOB_VANILLA_GENERIC { 0.0 } else { mob_flying_speed(m.species, def.movement_mode) };
+    let has_scale = m.scale > 0.0 && m.scale != 1.0;
+
+    var count: i32 = 3; // max_health, movement_speed, follow_range
+    if attack_dmg > 0.0 { count += 1; }
+    if natural_armor > 0.0 { count += 1; }
+    if kb_resist > 0.0 { count += 1; }
+    if fly_speed > 0.0 { count += 1; }
+    if has_scale { count += 1; }
+
     var body: u8[>..] = [];
     codec::write_i32(body, m.entity_id);
-    codec::write_i32(body, 2);
+    codec::write_i32(body, count);
     write_player_attribute(body, ATTRIBUTE_MAX_HEALTH, m.max_health);
     write_player_attribute(body, ATTRIBUTE_MOVEMENT_SPEED, move_speed);
+    write_player_attribute(body, ATTRIBUTE_FOLLOW_RANGE, follow_range);
+    if attack_dmg > 0.0 {
+        write_player_attribute(body, ATTRIBUTE_ATTACK_DAMAGE, attack_dmg);
+    }
+    if natural_armor > 0.0 {
+        write_player_attribute(body, ATTRIBUTE_ARMOR, natural_armor);
+    }
+    if kb_resist > 0.0 {
+        write_player_attribute(body, ATTRIBUTE_KNOCKBACK_RESISTANCE, kb_resist);
+    }
+    if fly_speed > 0.0 {
+        write_player_attribute(body, ATTRIBUTE_FLYING_SPEED, fly_speed);
+    }
+    if has_scale {
+        write_player_attribute(body, ATTRIBUTE_SCALE, m.scale);
+    }
     codec::frame_java_packet(out, CB_PLAY_UPDATE_ATTRIBUTES, body);
 }
 
@@ -244,4 +299,73 @@ fn encode_set_equipment(out: u8[>..]&, entity_id: i32, equip_slot: u8, stack: it
     body.push(equip_slot & 0x7F); // single entry (bit 7 = 0)
     write_slot_stack(body, stack);
     codec::frame_java_packet(out, CB_PLAY_SET_EQUIPMENT, body);
+}
+
+fn default_mob_main_hand_item(species: u8) -> u16 {
+    if species == mob::MOB_SKELETON || species == mob::MOB_STRAY || species == mob::MOB_BOGGED {
+        return item::id_by_name("minecraft:bow");
+    }
+    if species == mob::MOB_WITHER_SKELETON {
+        return item::id_by_name("minecraft:stone_sword");
+    }
+    if species == mob::MOB_PIGLIN || species == mob::MOB_ZOMBIFIED_PIGLIN {
+        return item::id_by_name("minecraft:golden_sword");
+    }
+    return 0;
+}
+
+// Encode Java 26.3 CB_PLAY_SET_EQUIPMENT (104) for all non-empty mob equipment slots (0..5),
+// applying canonical species default weapons/helmet when explicit slot IDs are unset.
+// Returns true if a packet was emitted, false if the mob has no equipment.
+fn encode_mob_equipment(out: u8[>..]&, m: mob::MobEntity&) -> bool {
+    var main_id = m.equip_main_hand;
+    if main_id == 0 { main_id = default_mob_main_hand_item(m.species); }
+    var head_id = m.equip_head;
+    if head_id == 0 && m.has_helmet { head_id = item::id_by_name("minecraft:iron_helmet"); }
+
+    var slots: u8[6]  = [0, 0, 0, 0, 0, 0];
+    var items: u16[6] = [0, 0, 0, 0, 0, 0];
+    var n:     i32    = 0;
+
+    if main_id != 0 {
+        slots[n] = EQUIP_SLOT_MAIN_HAND;
+        items[n] = main_id;
+        n += 1;
+    }
+    if m.equip_off_hand != 0 {
+        slots[n] = EQUIP_SLOT_OFF_HAND;
+        items[n] = m.equip_off_hand;
+        n += 1;
+    }
+    if m.equip_feet != 0 {
+        slots[n] = EQUIP_SLOT_FEET;
+        items[n] = m.equip_feet;
+        n += 1;
+    }
+    if m.equip_legs != 0 {
+        slots[n] = EQUIP_SLOT_LEGS;
+        items[n] = m.equip_legs;
+        n += 1;
+    }
+    if m.equip_chest != 0 {
+        slots[n] = EQUIP_SLOT_CHEST;
+        items[n] = m.equip_chest;
+        n += 1;
+    }
+    if head_id != 0 {
+        slots[n] = EQUIP_SLOT_HEAD;
+        items[n] = head_id;
+        n += 1;
+    }
+    if n == 0 { return false; }
+
+    var body: u8[>..] = [];
+    codec::write_i32(body, m.entity_id);
+    for i in n {
+        let cont: u8 = if i + 1 < n { 0x80 } else { 0x00 };
+        body.push((slots[i] & 0x7F) | cont);
+        write_slot_stack(body, item::ItemStack { item_id: items[i], count: 1 });
+    }
+    codec::frame_java_packet(out, CB_PLAY_SET_EQUIPMENT, body);
+    return true;
 }
