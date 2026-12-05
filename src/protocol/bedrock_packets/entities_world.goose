@@ -8,6 +8,13 @@ import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
 import protocol.bedrock_packets.entities_transactions;
 
+// Module-level non-aliasing scratch buffers for Bedrock text/world/sound/container/boss packet bodies.
+var g_ew_text_body:      u8[>..] = [];
+var g_ew_world_body:     u8[>..] = [];
+var g_ew_sound_body:     u8[>..] = [];
+var g_ew_container_body: u8[>..] = [];
+var g_ew_boss_body:      u8[>..] = [];
+
 fn encode_text(out: u8[>..]&, text_type: u8, source: const u8[:], message: const u8[:]) {
     // Preserve the historical system-message caller contract.
     encode_text_wire(out, if text_type == TEXT_TIP { TEXT_TYPE_SYSTEM } else { text_type }, source, message);
@@ -19,40 +26,40 @@ fn encode_text_tip(out: u8[>..]&, message: const u8[:]) {
 }
 
 fn encode_text_wire(out: u8[>..]&, tt: u8, source: const u8[:], message: const u8[:]) {
-    var body: u8[>..] = [];
-    body.push(0); // NeedsTranslation = false
+    g_ew_text_body.clear();
+    g_ew_text_body.push(0); // NeedsTranslation = false
     let cat: u8 = if tt == TEXT_TYPE_CHAT || tt == TEXT_TYPE_WHISPER || tt == TEXT_TYPE_ANNOUNCEMENT {
         TEXT_CAT_AUTHORED
     } else {
         TEXT_MESSAGE_ONLY
     };
-    body.push(cat);
-    body.push(tt);
+    g_ew_text_body.push(cat);
+    g_ew_text_body.push(tt);
     if cat == TEXT_CAT_AUTHORED {
-        codec::write_string(body, source);
+        codec::write_string(g_ew_text_body, source);
     }
-    codec::write_string(body, if message.len > 0 { message } else { " " });
-    codec::write_string(body, ""); // XUID
-    codec::write_string(body, ""); // PlatformChatID
-    body.push(0); // FilteredMessage Optional = absent
-    wrap_game_batch(out, PK_TEXT, body);
+    codec::write_string(g_ew_text_body, if message.len > 0 { message } else { " " });
+    codec::write_string(g_ew_text_body, ""); // XUID
+    codec::write_string(g_ew_text_body, ""); // PlatformChatID
+    g_ew_text_body.push(0); // FilteredMessage Optional = absent
+    wrap_game_batch(out, PK_TEXT, g_ew_text_body);
 }
 
 // Protocol 2225 localized Text (0x09) using Category=2 (MessageAndParams) + MessageType=2 (translate).
 fn encode_text_translation(out: u8[>..]&, key: const u8[:], params: const u8[..64][:]) {
-    var body: u8[>..] = [];
-    body.push(1); // NeedsTranslation = true
-    body.push(TEXT_CAT_PARAM);
-    body.push(TEXT_TYPE_TRANSLATION);
-    codec::write_string(body, if key.len > 0 { key } else { " " });
-    codec::write_u32(body, params.len as u32);
+    g_ew_text_body.clear();
+    g_ew_text_body.push(1); // NeedsTranslation = true
+    g_ew_text_body.push(TEXT_CAT_PARAM);
+    g_ew_text_body.push(TEXT_TYPE_TRANSLATION);
+    codec::write_string(g_ew_text_body, if key.len > 0 { key } else { " " });
+    codec::write_u32(g_ew_text_body, params.len as u32);
     for i in params.len {
-        codec::write_string(body, params[i]);
+        codec::write_string(g_ew_text_body, params[i]);
     }
-    codec::write_string(body, ""); // XUID
-    codec::write_string(body, ""); // PlatformChatID
-    body.push(0); // FilteredMessage Optional = absent
-    wrap_game_batch(out, PK_TEXT, body);
+    codec::write_string(g_ew_text_body, ""); // XUID
+    codec::write_string(g_ew_text_body, ""); // PlatformChatID
+    g_ew_text_body.push(0); // FilteredMessage Optional = absent
+    wrap_game_batch(out, PK_TEXT, g_ew_text_body);
 }
 
 fn encode_text_translation_key(out: u8[>..]&, key: const u8[:]) {
@@ -116,9 +123,9 @@ fn decode_command_request(payload: const u8[:]) -> const u8[:], bool {
 }
 
 fn encode_set_time(out: u8[>..]&, daytime: i32) {
-    var body: u8[>..] = [];
-    codec::write_zigzag32(body, daytime);
-    wrap_game_batch(out, PK_SET_TIME, body);
+    g_ew_world_body.clear();
+    codec::write_zigzag32(g_ew_world_body, daytime);
+    wrap_game_batch(out, PK_SET_TIME, g_ew_world_body);
 }
 
 // Protocol 2225 SetTitle (0x58, v1.26.66 SetTitlePacketPayload):
@@ -132,46 +139,46 @@ fn encode_set_title(
     stay:        i32,
     fade_out:    i32,
 ) {
-    var body: u8[>..] = [];
-    codec::write_zigzag32(body, action_type);
-    codec::write_string(body, text);
-    codec::write_zigzag32(body, fade_in);
-    codec::write_zigzag32(body, stay);
-    codec::write_zigzag32(body, fade_out);
-    codec::write_string(body, ""); // XUID
-    codec::write_string(body, ""); // PlatformOnlineID
-    codec::write_string(body, ""); // FilteredMessage
-    wrap_game_batch(out, PK_SET_TITLE, body);
+    g_ew_text_body.clear();
+    codec::write_zigzag32(g_ew_text_body, action_type);
+    codec::write_string(g_ew_text_body, text);
+    codec::write_zigzag32(g_ew_text_body, fade_in);
+    codec::write_zigzag32(g_ew_text_body, stay);
+    codec::write_zigzag32(g_ew_text_body, fade_out);
+    codec::write_string(g_ew_text_body, ""); // XUID
+    codec::write_string(g_ew_text_body, ""); // PlatformOnlineID
+    codec::write_string(g_ew_text_body, ""); // FilteredMessage
+    wrap_game_batch(out, PK_SET_TITLE, g_ew_text_body);
 }
 
 // Protocol 2225 ToastRequest (0xBA, v1.26.66): Title(string) + Content(string).
 fn encode_toast_request(out: u8[>..]&, title: const u8[:], content: const u8[:]) {
-    var body: u8[>..] = [];
-    codec::write_string(body, title);
-    codec::write_string(body, content);
-    wrap_game_batch(out, PK_TOAST_REQUEST, body);
+    g_ew_text_body.clear();
+    codec::write_string(g_ew_text_body, title);
+    codec::write_string(g_ew_text_body, content);
+    wrap_game_batch(out, PK_TOAST_REQUEST, g_ew_text_body);
 }
 
 // Encode Bedrock LevelEvent (0x19) — used for weather (3001=start rain, 3002=start thunder, 3003=stop rain, 3004=stop thunder).
 fn encode_level_event(out: u8[>..]&, event_id: i32, x: f32, y: f32, z: f32, data: i32) {
-    var body: u8[>..] = [];
-    codec::write_zigzag32(body, event_id);
-    binary::write_f32le(body, x);
-    binary::write_f32le(body, y);
-    binary::write_f32le(body, z);
-    codec::write_zigzag32(body, data);
-    wrap_game_batch(out, PK_LEVEL_EVENT, body);
+    g_ew_world_body.clear();
+    codec::write_zigzag32(g_ew_world_body, event_id);
+    binary::write_f32le(g_ew_world_body, x);
+    binary::write_f32le(g_ew_world_body, y);
+    binary::write_f32le(g_ew_world_body, z);
+    codec::write_zigzag32(g_ew_world_body, data);
+    wrap_game_batch(out, PK_LEVEL_EVENT, g_ew_world_body);
 }
 
 // Encode Bedrock BlockEvent (0x1A) — used for bell ring animation, chest open/close, note blocks.
 fn encode_block_event(out: u8[>..]&, x: i32, y: i32, z: i32, event_type: i32, event_data: i32) {
-    var body: u8[>..] = [];
-    codec::write_zigzag32(body, x);
-    codec::write_zigzag32(body, y);
-    codec::write_zigzag32(body, z);
-    codec::write_zigzag32(body, event_type);
-    codec::write_zigzag32(body, event_data);
-    wrap_game_batch(out, PK_BLOCK_EVENT, body);
+    g_ew_world_body.clear();
+    codec::write_zigzag32(g_ew_world_body, x);
+    codec::write_zigzag32(g_ew_world_body, y);
+    codec::write_zigzag32(g_ew_world_body, z);
+    codec::write_zigzag32(g_ew_world_body, event_type);
+    codec::write_zigzag32(g_ew_world_body, event_data);
+    wrap_game_batch(out, PK_BLOCK_EVENT, g_ew_world_body);
 }
 
 // Protocol 2225 LevelSoundEvent (0x7B, v1.26.66 LevelSoundEventPacketPayload):
@@ -188,18 +195,18 @@ fn encode_level_sound_event(
     entity_type: const u8[:],
     entity_uid:  i64,
 ) {
-    var body: u8[>..] = [];
-    codec::write_string(body, sound_type);
-    binary::write_f32le(body, x);
-    binary::write_f32le(body, y);
-    binary::write_f32le(body, z);
-    codec::write_zigzag32(body, extra_data);
-    codec::write_string(body, entity_type);
-    body.push(0); // BabyMob = false
-    body.push(0); // DisableRelativeVolume = false
-    binary::write_i64le(body, entity_uid);
-    body.push(0); // Optional[FireAtPosition] = absent
-    wrap_game_batch(out, PK_LEVEL_SOUND_EVENT, body);
+    g_ew_sound_body.clear();
+    codec::write_string(g_ew_sound_body, sound_type);
+    binary::write_f32le(g_ew_sound_body, x);
+    binary::write_f32le(g_ew_sound_body, y);
+    binary::write_f32le(g_ew_sound_body, z);
+    codec::write_zigzag32(g_ew_sound_body, extra_data);
+    codec::write_string(g_ew_sound_body, entity_type);
+    g_ew_sound_body.push(0); // BabyMob = false
+    g_ew_sound_body.push(0); // DisableRelativeVolume = false
+    binary::write_i64le(g_ew_sound_body, entity_uid);
+    g_ew_sound_body.push(0); // Optional[FireAtPosition] = absent
+    wrap_game_batch(out, PK_LEVEL_SOUND_EVENT, g_ew_sound_body);
 }
 
 // Protocol 2225 PlaySound (0x56, v1.26.66 PlaySoundPacketPayload):
@@ -207,28 +214,28 @@ fn encode_level_sound_event(
 //   LoopCount(ZigZag32), BypassListenerRangeCheck(bool), Handle(Optional[u64]),
 //   PlaybackPositionSeconds(Optional[f32]).
 fn encode_play_sound(out: u8[>..]&, sound_name: const u8[:], x: f32, y: f32, z: f32, volume: f32, pitch: f32) {
-    var body: u8[>..] = [];
-    codec::write_string(body, sound_name);
-    codec::write_zigzag32(body, (x * 8.0) as i32);
-    codec::write_zigzag32(body, (y * 8.0) as i32);
-    codec::write_zigzag32(body, (z * 8.0) as i32);
-    binary::write_f32le(body, volume);
-    binary::write_f32le(body, pitch);
-    codec::write_zigzag32(body, 0); // LoopCount = 0 (play once; -1 loops infinitely on Bedrock)
-    body.push(0); // BypassListenerRangeCheck = false
-    body.push(0); // Optional[Handle] = absent
-    body.push(0); // Optional[PlaybackPositionSeconds] = absent
-    wrap_game_batch(out, PK_PLAY_SOUND, body);
+    g_ew_sound_body.clear();
+    codec::write_string(g_ew_sound_body, sound_name);
+    codec::write_zigzag32(g_ew_sound_body, (x * 8.0) as i32);
+    codec::write_zigzag32(g_ew_sound_body, (y * 8.0) as i32);
+    codec::write_zigzag32(g_ew_sound_body, (z * 8.0) as i32);
+    binary::write_f32le(g_ew_sound_body, volume);
+    binary::write_f32le(g_ew_sound_body, pitch);
+    codec::write_zigzag32(g_ew_sound_body, 0); // LoopCount = 0 (play once; -1 loops infinitely on Bedrock)
+    g_ew_sound_body.push(0); // BypassListenerRangeCheck = false
+    g_ew_sound_body.push(0); // Optional[Handle] = absent
+    g_ew_sound_body.push(0); // Optional[PlaybackPositionSeconds] = absent
+    wrap_game_batch(out, PK_PLAY_SOUND, g_ew_sound_body);
 }
 
 // Protocol 2225 StopSound (0x57, v1.26.66 StopSoundPacketPayload):
 //   SoundName(string), StopAllSounds(bool), StopMusicLegacy(bool).
 fn encode_stop_sound(out: u8[>..]&, sound_name: const u8[:], stop_all: bool) {
-    var body: u8[>..] = [];
-    codec::write_string(body, sound_name);
-    body.push(if stop_all { 1 } else { 0 });
-    body.push(0); // Stop Music (Legacy) = false
-    wrap_game_batch(out, PK_STOP_SOUND, body);
+    g_ew_sound_body.clear();
+    codec::write_string(g_ew_sound_body, sound_name);
+    g_ew_sound_body.push(if stop_all { 1 } else { 0 });
+    g_ew_sound_body.push(0); // Stop Music (Legacy) = false
+    wrap_game_batch(out, PK_STOP_SOUND, g_ew_sound_body);
 }
 
 // Protocol 2225 SpawnParticleEffect (0x76, v1.26.66 SpawnParticleEffectPacketPayload):
@@ -243,15 +250,15 @@ fn encode_spawn_particle_effect(
     z:             f32,
     particle_name: const u8[:],
 ) {
-    var body: u8[>..] = [];
-    body.push(dimension);
-    codec::write_zigzag64(body, entity_uid);
-    binary::write_f32le(body, x);
-    binary::write_f32le(body, y);
-    binary::write_f32le(body, z);
-    codec::write_string(body, particle_name);
-    body.push(0); // Optional[MoLangVariables] = absent
-    wrap_game_batch(out, PK_SPAWN_PARTICLE_EFFECT, body);
+    g_ew_world_body.clear();
+    g_ew_world_body.push(dimension);
+    codec::write_zigzag64(g_ew_world_body, entity_uid);
+    binary::write_f32le(g_ew_world_body, x);
+    binary::write_f32le(g_ew_world_body, y);
+    binary::write_f32le(g_ew_world_body, z);
+    codec::write_string(g_ew_world_body, particle_name);
+    g_ew_world_body.push(0); // Optional[MoLangVariables] = absent
+    wrap_game_batch(out, PK_SPAWN_PARTICLE_EFFECT, g_ew_world_body);
 }
 
 // Helper: check if `hay` contains `needle` as a substring.
@@ -314,34 +321,34 @@ fn encode_container_open(
     z:              i32,
     entity_uid:     i64,
 ) {
-    var body: u8[>..] = [];
-    body.push(window_id);
-    body.push(container_type);
-    codec::write_zigzag32(body, x);
-    codec::write_zigzag32(body, y);
-    codec::write_zigzag32(body, z);
-    codec::write_zigzag64(body, entity_uid);
-    wrap_game_batch(out, PK_CONTAINER_OPEN, body);
+    g_ew_container_body.clear();
+    g_ew_container_body.push(window_id);
+    g_ew_container_body.push(container_type);
+    codec::write_zigzag32(g_ew_container_body, x);
+    codec::write_zigzag32(g_ew_container_body, y);
+    codec::write_zigzag32(g_ew_container_body, z);
+    codec::write_zigzag64(g_ew_container_body, entity_uid);
+    wrap_game_batch(out, PK_CONTAINER_OPEN, g_ew_container_body);
 }
 
 // Protocol 2225 ContainerClose (0x2F, v1.26.66 ContainerClosePacketPayload):
 //   WindowID(u8), ContainerType(u8), ServerSide(bool).
 fn encode_container_close(out: u8[>..]&, window_id: u8, container_type: u8, server_side: bool) {
-    var body: u8[>..] = [];
-    body.push(window_id);
-    body.push(container_type);
-    body.push(if server_side { 1 } else { 0 });
-    wrap_game_batch(out, PK_CONTAINER_CLOSE, body);
+    g_ew_container_body.clear();
+    g_ew_container_body.push(window_id);
+    g_ew_container_body.push(container_type);
+    g_ew_container_body.push(if server_side { 1 } else { 0 });
+    wrap_game_batch(out, PK_CONTAINER_CLOSE, g_ew_container_body);
 }
 
 // Protocol 2225 ContainerSetData (0x33, v1.26.66 ContainerSetDataPacketPayload):
 //   WindowID(u8), Key(ZigZag32), Value(ZigZag32).
 fn encode_container_set_data(out: u8[>..]&, window_id: u8, key: i32, value: i32) {
-    var body: u8[>..] = [];
-    body.push(window_id);
-    codec::write_zigzag32(body, key);
-    codec::write_zigzag32(body, value);
-    wrap_game_batch(out, PK_CONTAINER_SET_DATA, body);
+    g_ew_container_body.clear();
+    g_ew_container_body.push(window_id);
+    codec::write_zigzag32(g_ew_container_body, key);
+    codec::write_zigzag32(g_ew_container_body, value);
+    wrap_game_batch(out, PK_CONTAINER_SET_DATA, g_ew_container_body);
 }
 
 // Decode Bedrock ContainerClose (0x2F): WindowID(u8), ContainerType(u8), ServerSide(bool).
@@ -399,15 +406,15 @@ fn encode_boss_event(
     color:           u8,
     overlay:         u8,
 ) {
-    var body: u8[>..] = [];
-    codec::write_zigzag64(body, target_actor_id);
-    body.push(event_type);
-    codec::write_string(body, name);
-    codec::write_string(body, filtered_name);
-    binary::write_f32le(body, health_percent);
-    body.push(color);
-    body.push(overlay);
-    wrap_game_batch(out, PK_BOSS_EVENT, body);
+    g_ew_boss_body.clear();
+    codec::write_zigzag64(g_ew_boss_body, target_actor_id);
+    g_ew_boss_body.push(event_type);
+    codec::write_string(g_ew_boss_body, name);
+    codec::write_string(g_ew_boss_body, filtered_name);
+    binary::write_f32le(g_ew_boss_body, health_percent);
+    g_ew_boss_body.push(color);
+    g_ew_boss_body.push(overlay);
+    wrap_game_batch(out, PK_BOSS_EVENT, g_ew_boss_body);
 }
 
 fn encode_boss_event_wire(
