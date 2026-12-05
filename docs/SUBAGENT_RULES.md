@@ -1,9 +1,9 @@
 # LivingWorld-New Subagent Rules (`docs/SUBAGENT_RULES.md`)
 
-All subagents across all worker tabs (up to 100 subagents max; throttled to protect 16 GB RAM/CPU) MUST read `AGENTS.md` and the local Goose docs before writing any code or tests:
-- `C:\Dev\Goose\docs\tutorial.md` (§18 Limitations)
-- `C:\Dev\Goose\docs\reference.md`
-- `C:\Dev\Goose\docs\stdlib.md`
+All subagents across all worker tabs (up to 100 subagents max; throttled to protect 16 GB RAM/CPU) MUST read **LivingWorld-New Engineering Constitution V2** ([`AGENTS.md`](../AGENTS.md)), the applicable on-demand standards under [`docs/standards/`](standards/) (especially [`docs/standards/07-tooling-ci-and-git-workflow.md`](standards/07-tooling-ci-and-git-workflow.md) for multi-agent workflow, ownership, and pre-commit gates, plus any scoped `src/*/AGENTS.md` files for touched subsystems), and the local Goose docs before writing any code or tests:
+- `<goose-sdk-docs>/tutorial.md` (§18 Limitations)
+- `<goose-sdk-docs>/reference.md`
+- `<goose-sdk-docs>/stdlib.md`
 
 ## 1. Premise & Exclusive Targets
 - **Treat every existing claim of "1:1 with vanilla" as UNVERIFIED.** The only source of truth is the output of the real vanilla servers. "Done" is defined by oracle diffs and measurements, never by tests an agent wrote from its own understanding of vanilla.
@@ -28,6 +28,7 @@ All subagents across all worker tabs (up to 100 subagents max; throttled to prot
 - **Concurrency**: Goose threads share nothing, typed queues only. Keep vanilla's tick order for the authoritative simulation. Offload only work whose result cannot change observable behavior (chunk generation, packet encoding/compression, disk IO, serialization). Any parallelization must pass difftest with 0 diffs.
 
 ## 4. Code & Isolation Rules
+- **Governance & Standards Reference**: Follow [`AGENTS.md`](../AGENTS.md) (Engineering Constitution V2) and [`docs/standards/07-tooling-ci-and-git-workflow.md`](standards/07-tooling-ci-and-git-workflow.md) (including `tools/cli/run_ci.py` and `tools/cli/check_governance.py` where applicable).
 - **Isolation**: Own git worktree + branch from `main`, own `GOOSE_HOME`/build dir, own port range (`base = 20000 + 100*N`), own scratch dir (`/tmp/lw/<WP>` or `.cache/tmp/<WP>`). No destructive commands outside your worktree and scratch dir.
 - **Ownership**: Never edit outside your WP's owned paths. If you need a shared change, write an "interface change request" in `docs/work/<WP>.md` and report to the Orchestrator.
 - **No Hotspot Files**: Use generated registration/dispatch tables; never hand-edit generated code (`src/native/data/*`, `generated_*.goose`).

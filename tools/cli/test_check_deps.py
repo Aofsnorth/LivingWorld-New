@@ -206,6 +206,23 @@ class CheckDepsTests(unittest.TestCase):
             self.assertIn("lw_build_unregistered_c", kinds)
             self.assertIn("empty_dir", kinds)
 
+    def test_docstring_matches_standards_and_layer_rules(self) -> None:
+        src_text = Path(check_deps.__file__).read_text(encoding="utf-8")
+        doc = check_deps.__doc__ or ""
+        self.assertNotIn("AGENTS.md Section", src_text)
+        self.assertIn("docs/standards/02-architecture-and-code-design.md (§8)", doc)
+
+        self.assertIn("plugin", check_deps.ALLOWED_CROSS_LAYER_DEPS["command"])
+        cmd_lines = [ln for ln in doc.splitlines() if "src/command/*" in ln]
+        self.assertEqual(len(cmd_lines), 1)
+        self.assertIn("plugin", cmd_lines[0])
+
+        self.assertEqual(check_deps.ALLOWED_CROSS_LAYER_DEPS["plugin"], frozenset())
+        plugin_lines = [ln for ln in doc.splitlines() if "src/plugin/*" in ln]
+        self.assertEqual(len(plugin_lines), 1)
+        self.assertIn("leaf", plugin_lines[0])
+        self.assertIn("plugin.*", plugin_lines[0])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

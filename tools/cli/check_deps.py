@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Enforce the LivingWorld-New layered acyclic dependency graph (AGENTS.md Section 2).
+"""Enforce the LivingWorld-New layered acyclic dependency graph (docs/standards/02-architecture-and-code-design.md (§8)).
 
 Checks:
   1. Hard layer DAG across src/**/*.goose:
-     - src/core/*, src/plugin/*  -> no cross-layer internal src/* imports
+     - src/core/*                -> no cross-layer internal src/* imports
+     - src/plugin/*              -> zero-cross-layer-import leaf layer (std + intra-layer plugin.* only)
      - src/gameplay/*            -> core
      - src/world/*               -> core, gameplay
      - src/entity/*              -> core, gameplay, world
-     - src/command/*             -> core, gameplay, world, entity
+     - src/command/*             -> core, plugin, gameplay, world, entity
      - src/protocol/*            -> core, plugin, gameplay, world, entity, command
      - src/server/*              -> all layers above
      (Intra-layer imports are allowed unless they form a cycle.)

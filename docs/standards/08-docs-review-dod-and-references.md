@@ -1,10 +1,22 @@
 # LivingWorld-New Engineering Standards — Observability, Documentation, Code Review, DoD & References
 
-> Part of the [LivingWorld-New Engineering Constitution](../../AGENTS.md). Sections 46–58: Observability, README/doc synchronization, doc architecture, code review, risk management, audit maintenance, task/project Definition of Done, communication, foundational references, continuous improvement, prohibited practices, and final directive.
+> Part of the [LivingWorld-New Engineering Constitution V2](../../AGENTS.md). Sections 46–58: Observability, README/doc synchronization, doc architecture & scoped `AGENTS.md` anti-bloat policy, code review & adversarial governance audit standards, risk management, audit maintenance, task/project Definition of Done, communication, foundational references & research/citation standard, continuous improvement, prohibited practices, and final directive.
+
+### Enforcement Status Legend
+
+Per [§1.2 Normative terminology and enforcement status taxonomy](01-governance-and-agent-contract.md#12-normative-terminology-and-enforcement-status-taxonomy), every section in this standard is tagged with its active enforcement status (do not claim a rule is automatically enforced unless a live CI/CLI gate checks it):
+
+- **`Automatically Enforced`**: Verified mechanically by CI, compiler, linter, dependency checker, or test gate (`tools/cli/run_ci.py`, `tools/cli/check_deps.py`, `tools/cli/check_governance.py`, `tools/cli/wp_status.py`, `tools/codegen/gen_indexes.py`, `tests/run_tests.goose`, `.github/workflows/ci.yml`).
+- **`Manually Verified`**: Mandatory requirement enforced through code review, oracle inspection, diff audit, or documented evidence when no mechanical gate yet exists.
+- **`Recommended`**: Justified engineering default (`SHOULD` / `SHOULD NOT`) followed unless a documented technical reason justifies a better alternative.
+- **`Optional`**: Technique or workflow (`MAY`) applied selectively where it adds concrete value.
+- **`Future Proposal`**: Planned or candidate governance/tooling improvement not yet active or binding; MUST NOT be treated as a current gate or claimed as implemented.
 
 ---
 
 ## 46. Observability and Diagnostics
+
+> **Enforcement:** `Manually Verified` (proportionate structured logging, no credential/key/token leakage, bounded metric overhead, crash-handling separation of invariants vs. untrusted input); `Recommended` (diagnostic flags and rate-limited hot-path logging).
 
 ### 46.1 Logging
 
@@ -76,6 +88,8 @@ Do not hide corrupted authoritative state behind broad crash suppression.
 ---
 
 ## 47. Automatic README and Documentation Synchronization
+
+> **Enforcement:** `Manually Verified` (proactive `README.md` and affected documentation synchronization, evidence-based status claims, CI revision provenance, pre-commit doc review); `Recommended` (same-commit doc updates and canonical generated summaries); `Automatically Enforced` (root and standards link/routing integrity via `tools/cli/check_governance.py`).
 
 ### 47.1 Mandatory automatic updates
 
@@ -245,6 +259,8 @@ A task is not complete if its documentation remains materially incorrect, mislea
 
 ## 48. Documentation Architecture and Evidence Records
 
+> **Enforcement:** `Automatically Enforced` (standards routing, relative link integrity, root `AGENTS.md` size cap, and scoped `AGENTS.md` hygiene via `tools/cli/check_governance.py`); `Manually Verified` (precise status taxonomy, ADR recording, contradiction resolution, historical doc labeling); `Recommended` (machine-generated large reports).
+
 ### 48.1 Status categories
 
 Use precise status terminology:
@@ -328,9 +344,34 @@ Avoid competing documents defining the same mutable policy.
 
 Maintain clear canonical responsibility.
 
+### 48.8 Scoped `AGENTS.md` anti-bloat policy and progressive disclosure
+
+Root `AGENTS.md` is the concise authoritative entry point; `docs/standards/` houses the modular engineering constitution.
+
+**Scoped `AGENTS.md` Anti-Bloat Policy**:
+
+- Do **NOT** create an `AGENTS.md` in every directory mechanically.
+- Create a nested/scoped `AGENTS.md` **only** for high-hazard subsystems with genuine local invariants, FFI/security boundaries, or specialized workflows that are not adequately communicated by root `AGENTS.md` and `docs/standards/` (for example: `src/native/`, `src/protocol/`, `src/gameplay/`, `tests/`, or `tools/` when justified).
+- Every scoped `AGENTS.md` **MUST** stay concise (`<= 150` lines).
+- Every scoped `AGENTS.md` **MUST**:
+  - Identify its exact applicable directory/subsystem scope.
+  - Reference the authoritative `docs/standards/` document(s) rather than copying global rules.
+  - Document only subsystem-specific invariants, local operational hazards, and local verification commands.
+  - **NEVER** duplicate root `AGENTS.md` rules or global policies.
+  - **NEVER** silently weaken mandatory project-wide requirements.
+- Because agent runtimes differ in whether they automatically discover nested instruction files, every active scoped `AGENTS.md` **MUST** also be routed explicitly from root `AGENTS.md`.
+
+**Progressive Disclosure & Single Source of Truth**:
+
+- Agents SHOULD load instructions progressively: (1) Root `AGENTS.md`, (2) applicable scoped `AGENTS.md`, (3) relevant `docs/standards/` file(s), (4) relevant ADRs, tests, and evidence, and (5) additional context only when needed.
+- Assign each major contract one authoritative location; other files MUST reference it rather than copying it.
+- Do **NOT** embed volatile file counts, test counts, benchmark numbers, or historical commit statuses into permanent normative instructions—keep durable policy separate from living status reports.
+
 ---
 
 ## 49. Code Review Requirements
+
+> **Enforcement:** `Manually Verified` (mandatory self-review, independent review for high-risk/parity changes, correctness/architecture/security/performance/test/doc checklists, adversarial governance audits); `Automatically Enforced` (mechanical pre-checks via `tools/cli/check_governance.py`, `tools/cli/check_deps.py`, and `tools/cli/run_ci.py`).
 
 ### 49.1 Mandatory self-review
 
@@ -458,9 +499,43 @@ Do not approve a change merely because:
 
 Approval requires applicable verified evidence.
 
+### 49.11 Adversarial review and governance audit standards
+
+Substantial changes to `AGENTS.md`, `docs/standards/`, scoped `AGENTS.md` files, or governance enforcement tooling (`tools/cli/check_governance.py`, `tools/cli/check_deps.py`, `tools/cli/run_ci.py`) MUST undergo an adversarial governance audit before acceptance.
+
+**Mandatory Governance Audit Artifacts & Checks**:
+
+- Verify semantic preservation and requirement traceability against `docs/standards/MIGRATION_MAP.md` (every valid existing mandatory requirement MUST remain discoverable and enforceable with zero silent loss).
+- Run `python tools/cli/check_governance.py` (alongside `python tools/cli/check_deps.py` and `python -X utf8 tools/cli/run_ci.py`) to verify link integrity, zero stale `AGENTS.md Section N` references, scoped `AGENTS.md` bounds, and architecture/enforcement alignment.
+
+**Weighted 100-Point Governance Acceptance Rubric**:
+
+| Dimension | Weight |
+|---|---:|
+| Repository-specific accuracy | 15 |
+| Preservation of existing valid requirements | 15 |
+| Architectural and code-quality guidance | 10 |
+| Principle-driven engineering judgment | 10 |
+| Evidence and verification integrity | 10 |
+| Security and operational safety | 10 |
+| Context efficiency and discoverability | 10 |
+| Automated enforcement quality | 10 |
+| Multi-agent and Git workflow | 5 |
+| Documentation maintainability | 5 |
+| **Total** | **100** |
+
+**Adversarial Scoring & Veto Rules**:
+
+- Provide concrete repository evidence for every dimension and explicitly list unresolved deficiencies.
+- Do NOT award points merely because keywords appear or a document is long.
+- **Hard veto**: Any critical unresolved governance contradiction, lost mandatory requirement, unsafe operational instruction, or broken mandatory gate blocks acceptance regardless of the numerical score.
+- **Scenario-based validation**: Validate governance usability against representative engineering scenarios (e.g., missing Java damage feedback, edition-specific protocol mismatch, adding a command within the DAG, refactoring a monolithic file, native crypto validation fix, performance regression, Java-only/Bedrock-only/Crossplay mode checks, dirty working tree handling, failing CI gate). Always distinguish an actual independent agent run from a manual scenario walkthrough.
+
 ---
 
 ## 50. Risk Management
+
+> **Enforcement:** `Manually Verified` (maintaining `docs/RISK_REGISTER.md`, explicit risk acceptance and mitigation tracking); `Recommended` (standardized risk record structure).
 
 ### 50.1 Risk register
 
@@ -512,6 +587,8 @@ Document accepted risk explicitly.
 ---
 
 ## 51. Audit-Based Repository Maintenance Requirements
+
+> **Enforcement:** `Automatically Enforced` (old-version grep, 2,000-line file cap, bijective `src/lw.build` C manifest, empty-directory check, and generated C provenance via `tools/cli/run_ci.py`); `Manually Verified` (version-registration review, resource-pack consistency, and periodic maintenance audits).
 
 ### 51.1 Purpose
 
@@ -631,6 +708,8 @@ Implement new gates incrementally and verify them.
 
 ## 52. Task-Level Definition of Done
 
+> **Enforcement:** `Automatically Enforced` (applicable mechanical build, format, lint, DAG, governance, ownership, and test gates in `tools/cli/run_ci.py`); `Manually Verified` (behavioral parity evidence, doc sync, clean diff, and honest reporting of blockers).
+
 A task is complete only when every applicable requirement below is satisfied.
 
 ### 52.1 Implementation
@@ -720,6 +799,8 @@ If any applicable mandatory requirement remains unresolved, report the task as p
 ---
 
 ## 53. Project-Wide Definition of Done
+
+> **Enforcement:** `Automatically Enforced` (CI matrix, DAG/ownership/governance/line-cap gates, and automated test suites); `Manually Verified` (vanilla oracle parity certification, worldgen/soak/security sign-off, and full release readiness).
 
 LivingWorld-New MUST NOT be declared fully complete until all applicable project-wide acceptance requirements are satisfied.
 
@@ -852,6 +933,8 @@ Do not claim full completion when these requirements remain materially unresolve
 
 ## 54. Agent Communication and Reporting
 
+> **Enforcement:** `Manually Verified` (truthful evidence-backed reporting, explicit separation of verified vs. blocked items, zero fabrication); `Recommended` (concise structured summaries).
+
 ### 54.1 Communication quality
 
 Provide concise, factual, evidence-based updates.
@@ -937,6 +1020,8 @@ The receiving agent MUST inspect current state before continuing.
 ---
 
 ## 55. Foundational Research and Engineering References
+
+> **Enforcement:** `Manually Verified` (primary-source citation accuracy and no fabricated references or version attributions); `Recommended` (consulting listed domain references for architecture/protocol decisions); `Optional` (comparative study of external reference servers where useful).
 
 ### 55.1 Interpretation
 
@@ -1181,19 +1266,24 @@ Do not assume generic networking techniques reproduce Minecraft behavior without
 
 ### 55.17 Secure software development
 
-NIST SP 800-218.
-
-*Secure Software Development Framework.*
+NIST SP 800-218 — *Secure Software Development Framework (NIST SSDF)*:
 
 https://csrc.nist.gov/pubs/sp/800/218/final
 
+OWASP (Open Worldwide Application Security Project) — Application Security Guidance & Verification Standards:
+
+https://owasp.org/
+
+MITRE CWE (Common Weakness Enumeration):
+
+https://cwe.mitre.org/
+
 Application:
 
-- Secure development lifecycle.
-- Vulnerability prevention.
-- Supply-chain integrity.
-- Risk management.
-- Remediation.
+- Secure development lifecycle and vulnerability prevention (NIST SSDF).
+- Input validation, authentication, cryptography, and trust-boundary threat modeling (OWASP).
+- Precise weakness classification for native memory safety, integer overflow, parsing, and injection flaws (CWE).
+- Supply-chain integrity, risk management, and remediation.
 
 Inspect current applicable revisions and distinguish final publications from drafts.
 
@@ -1294,23 +1384,29 @@ Application:
 
 ### 55.26 Official Minecraft references
 
-Java server:
+Official Minecraft Java Edition `26.3` (*Wilderness Bound* — Protocol `777`, DataVersion `5023`, Data Pack `121.0`, Resource Pack `97.1`) server:
 
 https://www.minecraft.net/en-us/download/server
 
-Bedrock Dedicated Server:
+Official Minecraft Bedrock Dedicated Server (`BDS 1.26.66.1` — Bedrock Edition `26.66` / `1.26.66`, Protocol `2225`):
 
 https://www.minecraft.net/en-us/download/server/bedrock
 
-Official Bedrock protocol documentation:
+Official Bedrock protocol documentation (`v1.26.66` target revision):
 
 https://github.com/Mojang/bedrock-protocol-docs
 
-Use exact authorized target versions.
+Use exact authorized target versions verified against `src/core/version.goose`.
 
 ### 55.27 Agent instructions
 
+AGENTS.md open specification:
+
 https://agents.md/
+
+Principle-driven agent governance and product-surface completeness reference (`pingdotgg/t3code/AGENTS.md`):
+
+https://github.com/pingdotgg/t3code/blob/main/AGENTS.md
 
 Use appropriate agent-specific official documentation for instruction discovery and context limits.
 
@@ -1331,9 +1427,28 @@ Distinguish:
 
 File-size thresholds, regression limits, trial counts, and workload sizes defined in this constitution are explicit LivingWorld-New engineering policies.
 
+### 55.29 Research and citation standard
+
+Every technical claim, architectural rationale, or parity citation MUST follow this **Research and Citation Standard**:
+
+1. **Primary-Source Hierarchy**:
+   - *For vanilla Minecraft behavior*: (1) Actual official target-server behavior (Java `26.3` / BDS `1.26.66.1`), (2) actual official target-client behavior, (3) official target data and machine-readable schemas (`Mojang/bedrock-protocol-docs` `v1.26.66`, vanilla data reports), (4) official technical specifications, (5) reproducible independent investigations.
+   - *For systems & software engineering*: (1) Official language/compiler docs (Goose, C/ABI), (2) formal technical standards (ISO/IEC 25010, ISO/IEC/IEEE 42010, NIST SP 800-218 SSDF, OWASP, CWE, IETF RFCs), (3) peer-reviewed research (e.g., Dijkstra, Parnas, Liskov & Wing, McCabe, Parnas & Clements), (4) established engineering literature (Data-Oriented Design, Game Programming Patterns, fixed-timestep simulation), (5) mature open-source reference implementations, (6) controlled local experiments.
+2. **Reproducibility & Primary Inspection**:
+   - Open and inspect the actual primary source before citing it.
+   - Record exact source identity, revision/version or publication date, stable URL or DOI, inspected section, assumptions, limitations, and LivingWorld-New adaptation.
+   - **NEVER** invent papers, authors, DOIs, publication dates, quotes, benchmark results, or standards requirements.
+3. **Observed Facts vs. Hypotheses**:
+   - Explicitly label and separate **verified observed facts** (directly reproduced from official binaries, tests, or inspected sources), **inferences/hypotheses** (plausible explanations not yet experimentally confirmed), **industry conventions**, and **LivingWorld-New local policies**.
+   - Do NOT claim that SOLID, Clean Code, or arbitrary file-length limits are universally proven scientific laws.
+4. **Proportionality**:
+   - Match research depth to uncertainty, risk, and novelty. Do NOT demand a literature review for a spelling correction or trivial bug fix, and avoid citation padding—research is valuable only when it informs a real engineering decision.
+
 ---
 
 ## 56. Continuous Engineering Improvement
+
+> **Enforcement:** `Recommended` (iterative post-incident hardening, refactoring within scope, and tooling refinement); `Optional` (exploratory profiling and benchmark experiments); `Future Proposal` (candidate process or automation enhancements not yet adopted as gates).
 
 ### 56.1 Evidence-driven evolution
 
@@ -1376,15 +1491,15 @@ merely to make current work appear compliant.
 
 ### 56.5 Zero-loss policy updates
 
-When revising AGENTS.md:
+When revising `AGENTS.md` or `docs/standards/`:
 
 - Preserve all still-valid mandatory requirements.
 - Preserve important technical details.
 - Resolve contradictions explicitly.
 - Remove obsolete facts only when superseded by evidence.
 - Do not remove safeguards merely to reduce document length.
-- Identify intentional changes.
-- Preserve compatibility with actual repository tooling.
+- Identify intentional changes and update `docs/standards/MIGRATION_MAP.md` to prove zero-loss semantic preservation.
+- Preserve compatibility with actual repository tooling and validate with `python tools/cli/check_governance.py`.
 - Maintain clear instruction discovery.
 
 ### 56.6 Repository health
@@ -1404,6 +1519,8 @@ with each meaningful contribution.
 ---
 
 ## 57. Strictly Prohibited Practices
+
+> **Enforcement:** `Manually Verified` (zero-tolerance rule enforced across all code reviews, audits, and agent contracts; supplemented where mechanically detectable by `Automatically Enforced` CI gates such as `dag_check`, `governance_check`, and `old_version_grep`).
 
 The following are forbidden:
 
@@ -1469,6 +1586,8 @@ They MUST remain clearly identified and MUST NOT be presented as accepted produc
 ---
 
 ## 58. Mandatory Final Engineering Directive
+
+> **Enforcement:** `Manually Verified` (binding constitution-wide directive governing all human and AI-assisted contributions alongside all `Automatically Enforced` repository gates).
 
 Every contribution MUST strive to be:
 

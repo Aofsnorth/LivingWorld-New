@@ -1,10 +1,12 @@
 # LivingWorld-New Engineering Standards — Vanilla Oracle, Differential Testing, Verification & Performance
 
-> Part of the [LivingWorld-New Engineering Constitution](../../AGENTS.md). Sections 27–33: Vanilla oracle infrastructure, differential testing & evidence integrity, testing strategy, registry traceability, performance engineering, benchmark methodology, and soak testing.
+> Part of the [LivingWorld-New Engineering Constitution V2](../../AGENTS.md). Sections 27–33: Vanilla oracle infrastructure & 7-tier parity reference hierarchy, differential testing & evidence integrity, risk-based testing strategy & server-mode verification, registry traceability & 10-level honest coverage taxonomy, performance engineering, benchmark methodology, and soak testing.
+>
+> **Enforcement Status Legend** (canonical 5-level taxonomy per [01-governance-and-agent-contract.md §1.2](./01-governance-and-agent-contract.md#12-normative-terminology-and-enforcement-status-taxonomy)): `[Automatically Enforced]` = verified mechanically by CI, compiler, dependency checker, or test/fuzz gate ([`tools/cli/run_ci.py`](../../tools/cli/run_ci.py), [`tools/cli/check_deps.py`](../../tools/cli/check_deps.py), [`tests/run_tests.goose`](../../tests/run_tests.goose)); `[Manually Verified]` = mandatory requirement enforced through code review, oracle inspection, diff audit, or documented evidence; `[Recommended]` = justified engineering default (`SHOULD` / `SHOULD NOT`); `[Optional]` = selective technique (`MAY`); `[Future Proposal]` = planned improvement not yet active or binding.
 
 ---
 
-## 27. Vanilla Oracle Infrastructure
+## 27. Vanilla Oracle Infrastructure `[Manually Verified]`
 
 ### 27.1 Authoritative reference binaries
 
@@ -84,9 +86,25 @@ Do not commit official reference binaries or restricted assets.
 
 Record reproducible acquisition instructions and permitted identity metadata.
 
+### 27.7 7-Tier Parity Reference Hierarchy `[Manually Verified]`
+
+When establishing or resolving vanilla behavior, consult evidence strictly in the following precedence order (higher tiers override lower tiers on conflict):
+
+| Tier | Reference Source | Authoritative Role |
+|---|---|---|
+| Tier 1 | Official target-version servers | Live execution of official Java Edition 26.3 server and official BDS 1.26.66.1. |
+| Tier 2 | Official registries and protocol schemas | Official target-version data generators, registry dumps, and protocol schemas. |
+| Tier 3 | Reproducible differential captures | Version-pinned, hash-verified state and wire captures from `tools/oracle/` and `tools/difftest/`. |
+| Tier 4 | Legally permissible research | Clean-room, legally permissible source or bytecode research when black-box observation alone cannot disambiguate internal mechanics. |
+| Tier 5 | Verified technical documentation | Official specifications and independently verified technical protocol/mechanics documentation. |
+| Tier 6 | Peer-reviewed literature | Peer-reviewed research and established engineering literature (e.g., deterministic simulation, fixed-timestep, networking, and systems engineering). |
+| Tier 7 | Mature OSS secondary references | Mature open-source implementations used strictly as secondary cross-checks, never as primary vanilla authority. |
+
+Never substitute another third-party server's behavior for official vanilla behavior without explicitly documenting the limitation and the evidence tier used.
+
 ---
 
-## 28. Differential Testing and Evidence Integrity
+## 28. Differential Testing and Evidence Integrity `[Manually Verified]` `[Automatically Enforced]`
 
 ### 28.1 Purpose
 
@@ -129,6 +147,12 @@ Compare applicable:
 - Gamerules.
 - Scoreboards.
 - Advancements.
+- Tick ordering.
+- Randomness.
+- Damage and combat resolution.
+- Client feedback.
+- Commands.
+- Persistence.
 
 ### 28.4 Wire comparison
 
@@ -183,13 +207,15 @@ Never normalize away:
 - Missing animation.
 - Missing observer feedback.
 
-### 28.7 No whitelist expansion
+### 28.7 No whitelist expansion `[Manually Verified]`
 
 Do not expand the normalization whitelist without explicit owner authorization.
 
-A failing comparison does not justify changing the acceptance contract.
+Never add ad-hoc diff filters, widen tolerances, or suppress observable differences merely to make comparison reports pass.
 
-### 28.8 Comparator integrity
+A failing comparison does not justify changing the acceptance contract; investigate the root cause of any suspected non-determinism before proposing a governed policy update.
+
+### 28.8 Comparator integrity `[Automatically Enforced]` `[Manually Verified]`
 
 Comparators MUST fail closed when:
 
@@ -286,7 +312,7 @@ Do not mark a difference resolved because:
 
 ---
 
-## 29. Comprehensive Testing Strategy
+## 29. Comprehensive Testing Strategy `[Automatically Enforced]` `[Manually Verified]`
 
 ### 29.1 Testing layers
 
@@ -301,11 +327,15 @@ Use appropriate combinations of:
 | Property-based | General invariants |
 | Differential | Reference comparison |
 | Fuzz | Unexpected and malformed input |
+| Golden fixtures | Regression stability against verified canonical payloads |
+| Fault-injection | Error handling, recovery, and fail-closed resilience |
 | Mutation or negative control | Test effectiveness |
 | Security | Trust boundaries and abuse resistance |
 | Performance | Resource and latency behavior |
+| Persistence | Save/load fidelity and crash-safe state durability |
 | Soak | Long-duration reliability |
 | Cross-platform | Platform differences |
+| Cross-edition | Java/Bedrock shared-simulation consistency |
 
 One layer does not substitute for another when both are relevant.
 
@@ -477,9 +507,62 @@ Obsolete tests MAY be replaced when:
 - Equivalent or stronger coverage is preserved.
 - The change is reviewed.
 
+### 29.15 Risk-based testing and mandatory verification gates `[Automatically Enforced]` `[Manually Verified]`
+
+Match test depth to actual engineering risk and blast radius:
+
+- High-risk changes (simulation tick order, protocol wire codecs, cryptography, persistence, memory/FFI, and security boundaries) MUST combine targeted unit, integration, regression, and applicable differential, fuzz, or security checks.
+- Documentation-only or non-runtime changes SHOULD use risk-proportional verification (e.g., link integrity, formatting, and governance checks) rather than running unrelated heavy performance experiments solely for appearance.
+- Focused tests are encouraged during iterative development, but focused tests MUST NEVER replace mandatory final verification.
+- Avoid redundant test executions only when equivalent coverage is demonstrably preserved and governing policy permits it.
+
+Preserve and execute the mandatory repository verification gates before completion or merge:
+
+```bash
+goose format --check src tests tools livingworld.goose
+goose check livingworld.goose
+goose check tests/run_tests.goose
+goose run tests/run_tests.goose
+```
+
+Platform-appropriate native build:
+
+```bash
+goose build -o livingworld.exe livingworld.goose   # Windows
+goose build -o livingworld livingworld.goose       # Linux / macOS
+```
+
+Unified CI and automated governance checks:
+
+```bash
+python -X utf8 tools/cli/run_ci.py
+python tools/cli/check_deps.py
+python tools/codegen/gen_indexes.py --check
+python -X utf8 tools/cli/wp_status.py --check-ownership
+```
+
+Verification integrity rules:
+
+- Record real exit codes and actual observed outputs.
+- Never ignore compiler warnings, disable architecture enforcement, or add blanket failure suppression.
+- Never report historical CI results as current or claim verification for a materially different revision.
+- Never treat an interrupted, timed-out, or skipped test as a passing test.
+
+### 29.16 Server mode verification matrix (Java-only, Bedrock-only, Crossplay) `[Automatically Enforced]` `[Manually Verified]`
+
+Every supported server mode MUST be verified using the repository's real Goose test suites and differential/smoke harnesses rather than assuming single-edition coverage generalizes across modes:
+
+| Server Mode | Target Protocol / Reference | Goose Unit & Integration Suites | Differential & Smoke Harnesses |
+|---|---|---|---|
+| **Java-only** | Java Edition `26.3`, Protocol `777` (official Java `26.3` server) | [`tests/run_tests.goose`](../../tests/run_tests.goose), [`tests/test_area01_java_protocol.goose`](../../tests/test_area01_java_protocol.goose), [`tests/test_server_modes.goose`](../../tests/test_server_modes.goose), [`tests/test_area12_ws4_java_save.goose`](../../tests/test_area12_ws4_java_save.goose) | [`tools/difftest/java_bot.py`](../../tools/difftest/java_bot.py), [`tools/difftest/test_java_bot.py`](../../tools/difftest/test_java_bot.py), [`tools/difftest/server_mode_smoke.py`](../../tools/difftest/server_mode_smoke.py) |
+| **Bedrock-only** | Bedrock Edition `26.66` (`1.26.66`), Protocol `2225` (official BDS `1.26.66.1`) | [`tests/test_area02_bedrock_protocol.goose`](../../tests/test_area02_bedrock_protocol.goose), [`tests/test_server_modes.goose`](../../tests/test_server_modes.goose), [`tests/test_area12_ws5_bedrock_save.goose`](../../tests/test_area12_ws5_bedrock_save.goose), [`tests/test_bedrock_chunk_queue.goose`](../../tests/test_bedrock_chunk_queue.goose), [`tests/test_bedrock_subchunk_enc.goose`](../../tests/test_bedrock_subchunk_enc.goose), [`tests/test_bedrock_dimension.goose`](../../tests/test_bedrock_dimension.goose), [`tests/test_bedrock_portal_loop.goose`](../../tests/test_bedrock_portal_loop.goose), [`tests/test_bedrock_session_coalesce.goose`](../../tests/test_bedrock_session_coalesce.goose) | [`tools/difftest/bedrock_bot.py`](../../tools/difftest/bedrock_bot.py), [`tools/difftest/bedrock_oracle_probe.py`](../../tools/difftest/bedrock_oracle_probe.py), [`tools/difftest/bedrock_nethernet_probe.py`](../../tools/difftest/bedrock_nethernet_probe.py), [`tools/difftest/bedrock_nethernet_game.py`](../../tools/difftest/bedrock_nethernet_game.py), [`tools/difftest/bedrock_pack_lifecycle.py`](../../tools/difftest/bedrock_pack_lifecycle.py), [`tools/difftest/bedrock_cooldown_fixture.py`](../../tools/difftest/bedrock_cooldown_fixture.py), [`tools/difftest/bedrock_version_fixture.py`](../../tools/difftest/bedrock_version_fixture.py), [`tools/difftest/server_mode_smoke.py`](../../tools/difftest/server_mode_smoke.py) |
+| **Crossplay** | Simultaneous Java `26.3` + Bedrock `26.66` on the single authoritative simulation | [`tests/test_crossplay.goose`](../../tests/test_crossplay.goose), [`tests/test_area14_crossplay.goose`](../../tests/test_area14_crossplay.goose), [`tests/test_cross_edition_coexistence_e2e.goose`](../../tests/test_cross_edition_coexistence_e2e.goose), [`tests/test_server_modes.goose`](../../tests/test_server_modes.goose) | [`tools/difftest/crossplay_e2e_fixture.py`](../../tools/difftest/crossplay_e2e_fixture.py), [`tools/difftest/server_mode_smoke.py`](../../tools/difftest/server_mode_smoke.py) |
+
+Changes affecting listener startup, edition isolation, player lifecycle, or cross-edition state synchronization MUST verify the corresponding mode suites above in addition to the unified CI gate (`python -X utf8 tools/cli/run_ci.py`).
+
 ---
 
-## 30. Registry Coverage and Traceability
+## 30. Registry Coverage and Traceability `[Automatically Enforced]` `[Manually Verified]`
 
 ### 30.1 Required coverage categories
 
@@ -557,9 +640,32 @@ All completed-scope acceptance scenarios MUST satisfy their required verificatio
 
 Zero unexplained differences are permitted for verified scope.
 
+### 30.7 10-Level Honest Coverage Taxonomy `[Manually Verified]`
+
+Every feature, mechanic, and registry entry MUST be tracked using the following 10-level classification taxonomy without conflating levels:
+
+| Level | Classification | Meaning and Evidence Standard |
+|---|---|---|
+| 1 | `Not implemented` | No production implementation exists for the target mechanic or registry entry. |
+| 2 | `Implemented but untested` | Implementation exists in source, but no automated test verifies it. |
+| 3 | `Unit-tested` | Isolated logic and local invariants pass unit tests only. |
+| 4 | `Integration-tested` | Cross-module interactions pass integration tests without live vanilla oracle comparison. |
+| 5 | `Oracle-observed` | Target behavior has been observed on the official Java 26.3 or BDS 1.26.66.1 oracle, but automated differential verification is not yet complete. |
+| 6 | `Differentially verified` | Candidate output matches official oracle captures via `tools/difftest/` with zero unexplained differences within an explicitly defined scope (fully verified within that scope, not extrapolated beyond it). |
+| 7 | `Partially verified` | Some sub-behaviors, edge cases, or editions pass verification while documented gaps or a **known mismatch** remain open. |
+| 8 | `Blocked by external dependency` | Verification cannot proceed due to a documented external blocker (e.g., unavailable reference binary, external fixture, or platform/toolchain dependency). |
+| 9 | `Known upstream limitation` | Behavior is bounded by a documented upstream Minecraft, BDS, protocol, or platform limitation rather than an unaddressed candidate defect. |
+| 10 | `Deferred/Out of scope` | Explicitly deferred to a later milestone or formally designated out of scope by owner decision. |
+
+Honest reporting rules:
+
+- Never report 100% vanilla parity based on registry presence, unit tests, successful login, or isolated successful gameplay scenarios.
+- Never collapse distinct taxonomy levels into a misleading single percentage.
+- Preserve all project-level registry-coverage, differential-fuzzing (`1,000 scenarios × 5,000 ticks`), world-generation, and completion requirements.
+
 ---
 
-## 31. Performance Engineering Principles
+## 31. Performance Engineering Principles `[Manually Verified]` `[Recommended]`
 
 ### 31.1 Performance objectives
 
@@ -581,6 +687,8 @@ Optimize:
 - Long-running stability.
 
 ### 31.2 Profile before optimization
+
+Performance is a measured property, not an assumption. Measure before optimizing, and never report an optimization as successful without before-and-after evidence.
 
 Before substantial optimization:
 
@@ -677,9 +785,27 @@ Avoid unnecessary:
 
 Preserve exact required packet semantics.
 
+### 31.9 Zero-allocation hotpath verification `[Manually Verified]` `[Recommended]`
+
+Per-tick simulation loops, chunk iteration, entity AI/physics updates, packet encoding/decoding, and broadcast fan-out hotpaths MUST target zero per-tick heap allocations and zero avoidable temporary copies.
+
+Verify allocation behavior on hotpaths by combining:
+
+- Deterministic allocation counters and copy/work-item diagnostic proxies (see §32.11).
+- Profiler allocation attribution and RSS/peak-memory tracking across warm-up, steady-state, and shutdown.
+- Verification of resource initialization and clean teardown so long-running ticks do not exhibit allocator drift.
+
+Never sacrifice required gameplay work to achieve lower allocation or latency numbers.
+
+### 31.10 Risk-based performance verification `[Recommended]`
+
+For documentation-only or non-runtime changes, apply risk-based verification rather than running unrelated performance benchmarks solely for appearance.
+
+However, retain the existing mandatory pre-commit verification gate (see §29.15) unless explicitly authorized to change it.
+
 ---
 
-## 32. Rigorous Benchmark Methodology
+## 32. Rigorous Benchmark Methodology `[Manually Verified]`
 
 ### 32.1 Benchmark identity
 
@@ -839,7 +965,7 @@ A benchmark MUST NOT pass when:
 - Captures are incomplete.
 - The measured server is not the intended revision.
 
-### 32.11 Diagnostic proxies
+### 32.11 Diagnostic proxies `[Optional]`
 
 During parallel work, deterministic proxies MAY support local investigation:
 
@@ -901,9 +1027,20 @@ Tie every claim to the tested revision and workload.
 
 Do not extrapolate one workload result to all server behavior.
 
+### 32.16 Canonical MSPT/TPS/RSS baseline harness (`tools/bench/bench_mspt.py`) `[Manually Verified]`
+
+Use `tools/bench/bench_mspt.py` as the canonical benchmark harness for capturing repeatable MSPT (mean, p50, p95, p99, max), TPS, and RSS memory baselines across revisions and workloads.
+
+Baseline and candidate measurements produced via `tools/bench/bench_mspt.py` MUST:
+
+- Satisfy equivalent workload, warm-up, exclusive-resource, and balanced run-order (`A → B → B → A`) requirements (§32.1–§32.6).
+- Report dispersion, sample counts, and tail latencies rather than averages alone (§32.7–§32.9).
+- Enforce the ≤5% primary-metric regression budget against the previous verified `main` baseline (§32.12–§32.14).
+- Persist reproducible summaries tied to commit SHA, dirty-state status, and workload configuration in `bench/RESULTS.md` and `docs/PERF_LOG.md`.
+
 ---
 
-## 33. Soak Testing and Operational Stability
+## 33. Soak Testing and Operational Stability `[Manually Verified]`
 
 ### 33.1 Final soak requirement
 

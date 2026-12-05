@@ -213,6 +213,7 @@ def assemble_ci_steps(
     """Assemble the ordered list of CI verification commands for a repo or worktree."""
     py = python_exe or sys.executable
     check_deps_script = cwd / "tools" / "cli" / "check_deps.py"
+    check_governance_script = cwd / "tools" / "cli" / "check_governance.py"
     steps: list[StepSpec] = [
         StepSpec(
             "goose_format",
@@ -224,13 +225,24 @@ def assemble_ci_steps(
             "dag_check",
             [py, str(check_deps_script), "--root", str(cwd)],
         ),
-        StepSpec("goose_test_suite", ["goose", "run", "tests/run_tests.goose"], timeout=240),
-        StepSpec(
-            "goose_build",
-            ["goose", "build", "-o", str(out_bin), "livingworld.goose"],
-            timeout=420,
-        ),
     ]
+    if check_governance_script.is_file():
+        steps.append(
+            StepSpec(
+                "governance_check",
+                [py, str(check_governance_script), "--root", str(cwd)],
+            )
+        )
+    steps.extend(
+        [
+            StepSpec("goose_test_suite", ["goose", "run", "tests/run_tests.goose"], timeout=240),
+            StepSpec(
+                "goose_build",
+                ["goose", "build", "-o", str(out_bin), "livingworld.goose"],
+                timeout=420,
+            ),
+        ]
+    )
 
     if not skip_standalone_tests:
         steps.extend(assemble_standalone_goose_steps(cwd, check_only=False))

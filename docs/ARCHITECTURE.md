@@ -20,7 +20,7 @@ LivingWorld-New is a **single-simulation, dual-edition** Minecraft dedicated ser
 
 ## 2. Layered Acyclic Dependency Graph (Hard DAG)
 
-LivingWorld-New enforces a strict, compile-checked directed acyclic graph across `src/`. Every layer may import only from layers strictly below it, and no upward or cross-layer cycles are permitted.
+LivingWorld-New enforces a strict, compile-checked directed acyclic graph across `src/` (see [`docs/standards/02-architecture-and-code-design.md`](standards/02-architecture-and-code-design.md) §8 and [`docs/adr/ADR-0001-layered-acyclic-dag.md`](adr/ADR-0001-layered-acyclic-dag.md)). Every layer may import only from layers strictly below it, and no upward or cross-layer cycles are permitted.
 
 ```
                          ┌───────────────────────────┐
@@ -83,11 +83,11 @@ LivingWorld-New enforces a strict, compile-checked directed acyclic graph across
 | Layer | Allowed Internal Imports | Primary Responsibilities |
 | :--- | :--- | :--- |
 | `src/core/*` | None | Version matrix (`26.3`/`777`, `26.66`/`2225`), YAML/env config (`config/*`), logging, access lists, OS socket shim (`net.goose`), auth & crypto (`auth/*`). |
-| `src/plugin/*` | None | Leaf internal event bus (`plugin.goose`); zero domain or protocol dependencies (imported only by `protocol` and `server`). |
+| `src/plugin/*` | None (`std` + intra-layer `plugin.*` only) | Zero-cross-layer-import leaf layer (`"plugin": frozenset()`); universal extension core, event bus, and telemetry imported by `command` (e.g., `src/command/ext_commands.goose` importing `plugin.{types,lifecycle,telemetry}`), `protocol`, and `server`. |
 | `src/gameplay/*` | `core` | Canonical 35,723-state block/item tables (`blocks.goose`, `item.goose`), configurable `mechanics.mode` (`java` vs `bedrock`), combat/XP/enchant/loot, containers & workstations (`container/*`), crafting/crafter (`crafting/*`), RBAC (`permission/*`), anticheat (`anticheat/*`). |
 | `src/world/*` | `core`, `gameplay` | Authoritative world state & 20 Hz tick (`world/*`), paletted chunks (`chunk.goose`), terrain generators (`terrain/*`, `dimension.goose`), cross-chunk BFS lighting (`light/*`), fluids (`fluid.goose`), random ticks (`randomticks/*`), redstone/pistons (`redstone/*`), interactive blocks (`interact/*`), weather, LWR2 v6 + DataVersion `5023` persistence (`persistence/*`, `convert.goose`). |
 | `src/entity/*` | `core`, `gameplay`, `world` | Players (`player/*`), mobs & AI (`mob/*`, `mobspawn.goose`, `villager/*`, `raid.goose`, `piglin.goose`, `boss/*`), 3D A* pathfinding (`pathfind/*`), spatial hash grid (`spatial.goose`), item drops (`drops/*`), falling blocks, projectiles & explosions (`combat_sim/*`), boats/minecarts, sounds/particles (`sound/*`). |
-| `src/command/*` | `core`, `gameplay`, `world`, `entity` | Public facade (`command.goose`) over strictly acyclic subpackages: `data/` (advancements, recipe book), `parser/` (tokenizer, Brigadier types), `selector/` (`@p/@a/@r/@s/@e`), `state/` (registry, gamerules, scoreboard, bossbar, teams), `handlers/` (admin/world/player/entity/parity), and `engine/` (dispatch, execute, datapack). |
+| `src/command/*` | `core`, `plugin`, `gameplay`, `world`, `entity` | Public facade (`command.goose`) over strictly acyclic subpackages: `data/` (advancements, recipe book), `parser/` (tokenizer, Brigadier types), `selector/` (`@p/@a/@r/@s/@e`), `state/` (registry, gamerules, scoreboard, bossbar, teams), `handlers/` (admin/world/player/entity/parity), `ext_commands.goose` (`plugin.{types,lifecycle,telemetry}`), and `engine/` (dispatch, execute, datapack). |
 | `src/protocol/*` | `core`, `plugin`, `gameplay`, `world`, `entity`, `command` | Wire codecs (`codec.goose`, `nbt.goose`), Java `26.3`/`777` (`java/*`, `java_packets/*`, `java_registries.goose`), Bedrock `26.66`/`2225` (`bedrock/*`, `bedrock_packets/*`, `bedrock/nethernet/*`), Java↔Bedrock LUTs (`blockconv.goose`), crossplay relay (`crossplay/*`), SkinBridge, Unified Resource Pack System (`resourcepack*.goose`). |
 | `src/server/*` | All layers above | Top-level runtime loop (`server.goose`, `server_loop.goose`), opt-in `--bench-metrics` phase telemetry, interactive TUI (`tui.goose`). |
 
@@ -242,5 +242,5 @@ Grounded in `docs/PERF_LOG.md` (where 2-bot movement currently achieves `mean 0.
 - **Per-Dimension Parallelism (Future)**: Because Overworld, Nether, and End share no block state except discrete portal transfers, each dimension can eventually run in its own `thread_fn` worker communicating cross-dimension entity transfers as flat messages — achieving Folia-like multi-core scaling while remaining 100% faithful to Goose's share-nothing concurrency model.
 
 ### Priority 5 — Module Hygiene & Verification Gates
-- **Submodule Splitting**: Keep large files (`src/protocol/bedrock/play_blocks.goose`, `src/protocol/java/play_actions.goose`, `src/protocol/java/transport.goose`, `src/world/interact/functional.goose`) under cohesive submodule boundaries as features grow, enforcing `AGENTS.md` §4 geometry rules.
+- **Submodule Splitting**: Keep large files (`src/protocol/bedrock/play_blocks.goose`, `src/protocol/java/play_actions.goose`, `src/protocol/java/transport.goose`, `src/world/interact/functional.goose`) under cohesive submodule boundaries as features grow, enforcing [`docs/standards/02-architecture-and-code-design.md`](standards/02-architecture-and-code-design.md) (§8 DAG rules and §12 file geometry).
 - **Symbol-Attributed Profiling & Strict Benchmark Gate**: Add symbol-preserving release-with-debug-info profiling builds to complement `--bench-metrics` phase telemetry, enabling function-level attribution before any speculative optimization and closing the 5% regression gate tracked in `docs/PERF_LOG.md`.

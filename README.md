@@ -36,7 +36,7 @@ Strict vanilla parity remains a work in progress. See [oracle evidence and phase
 
 | Subsystem | Current Status | Verified Notes |
 | :--- | :--- | :--- |
-| **Core Architecture & CI** | 🟢 Working | The 7-layer DAG enforces edition isolation. The Wave 19 merge (`ebf8909`) records **`59/59`** local CI checks passed. [Current GitHub workflow runs](https://github.com/Aofsnorth/LivingWorld-New/actions/workflows/ci.yml) |
+| **Core Architecture & CI** | 🟢 Working | The 9-layer DAG enforces edition isolation. The Wave 19 merge (`ebf8909`) records **`59/59`** local CI checks passed. [Current GitHub workflow runs](https://github.com/Aofsnorth/LivingWorld-New/actions/workflows/ci.yml) |
 | **Java Edition (`26.3`, `777`)** | 🟢 Playable | Join, rate-limited terrain streaming (Overworld + Nether/End), movement, tool attack cooldown and combat, containers and quick-move, redstone, fluids, boats, minecarts, weather, and the Locator Bar. The Wave 15 live Java `26.3` run had **`45/60`** scenarios with zero diffs. [Wave 15 gameplay comparison](docs/work/W15-P01.md) |
 | **Bedrock Edition (`26.66`, `2225`)** | 🟢 Playable *(BDS auth open)* | NetherNet + RakNet v11; retail Bedrock `1.26.65` connects & spawns in-game (`fca6cb4`, `69be6f9`); `huge_mushroom_bits` mapped (`49d7972`); post-Wave-11 live verification (`4220a86`): `bedrock_stats.py` **`1,100/1,100` (`100.000%`)**, `nethernet_smoke.py` `4/4`, `bedrock_version_fixture.py` `5/5`, `bedrock_pack_lifecycle.py` `5/5`, `bedrock_hud_quarantine.py` `2/2` |
 | **Cross-Play Sync** | 🟢 Playable | `35,723`-state block mapping, **`5/5`** simultaneous Java + Bedrock E2E steps PASS (`4220a86`: login, visibility, bidirectional block edits, chest/furnace sync, `/stop` persistence reload), `SkinBridge` 4.5s main-thread join stall eliminated (`996c66f`), Ely.by + Mojang + HD RGBA downscaler |
@@ -156,7 +156,7 @@ Layer 0  core/ · plugin/ ──▶ []                                    (Zero 
 LivingWorld-New/
 ├── livingworld.goose              # Root CLI executable entrypoint
 ├── livingworld.build              # Goose build sidecar (output binary name)
-├── AGENTS.md                      # Engineering standards, memory discipline & agent rules
+├── AGENTS.md                      # LivingWorld-New Engineering Constitution V2 (core rules & standards router)
 ├── README.md                      # Project documentation
 ├── LICENSE                        # MIT License
 ├── .github/workflows/ci.yml       # 7-job GitHub Actions CI (Ubuntu / Windows / macOS)
@@ -165,13 +165,16 @@ LivingWorld-New/
 ├── config/
 │   ├── config.yml                 # Server YAML configuration (with LW_* env overrides)
 │   └── ops.txt                    # Operator allowlist (persisted via /op & /deop)
-├── docs/                          # Architecture, parity matrix, blockers, oracle & Wave 5 reports
+├── docs/                          # Architecture, standards, ADRs, security, parity & work reports
 │   ├── ARCHITECTURE.md            # Layering rules, invariants & design notes
 │   ├── PROGRESS.md                # Phase checklist & verified commit checkpoints
 │   ├── PARITY.md                  # 46,955-entry Java 26.3 registry parity matrix
 │   ├── BLOCKERS.md                # Active blockers & external oracle constraints
+│   ├── standards/                 # Engineering Constitution V2 modular standards (01..08 + MIGRATION_MAP.md)
+│   ├── adr/                       # Architecture Decision Records (DAG, extensions, cross-edition)
+│   ├── security/                  # Threat models, trust boundaries & security checklists
 │   └── work/                      # Per-WP & Wave 5 consolidated reports (W5_TAB1..3)
-├── src/                           # Self-contained Goose package (`lw`)
+├── src/                           # Self-contained Goose package (`lw`) + high-hazard scoped `src/*/AGENTS.md`
 │   ├── lw.goose                   # Package root entry & version metadata
 │   ├── lw.build                   # Package native C99 build manifest
 │   ├── native/                    # Hand-written C99 FFI shims
@@ -209,7 +212,8 @@ LivingWorld-New/
 │   └── test_*.goose               # Additional domain & area unit/parity test suites
 └── tools/                         # Structured engineering & verification tooling (see tools/README.md)
     ├── cli/                       # Goose CLI tools (versioncheck, worldstat, worldview, worldconvert,
-    │                              # packconvert, regdump) + Python CI/DAG/migration runners (run_ci.py, check_deps.py)
+    │                              # packconvert, regdump) + Python CI/DAG/governance runners (run_ci.py,
+    │                              # check_deps.py, check_governance.py)
     ├── codegen/                   # Registry, index & Bedrock cooldown pack generators
     ├── bench/                     # MSPT, soak, BCE profiler, chunk memory & net codec benchmarks
     ├── oracle/                    # Vanilla Java 26.3 & BDS 1.26.66.1 oracle helpers
@@ -395,7 +399,7 @@ The local verification gate covers the following checks. [Local CI runner](tools
 
 1. `goose format --check src tests tools livingworld.goose`
 2. `goose check livingworld.goose` & `goose check tests/run_tests.goose`
-3. `python tools/cli/check_deps.py` (7-layer DAG & protocol isolation enforcement)
+3. `python tools/cli/check_deps.py` (9-layer DAG & protocol isolation enforcement)
 4. `goose run tests/run_tests.goose`
 5. `goose build -o <temp>/livingworld livingworld.goose`
 6. Standalone Goose area and parity suites registered in the runner
@@ -420,12 +424,17 @@ Every push to `main` and pull request runs 7 hardened jobs in [`.github/workflow
 
 ## 🤝 Contributing & Engineering Standards
 
-All human contributors and AI coding agents must follow [`AGENTS.md`](./AGENTS.md):
+All human contributors and AI coding agents must follow **LivingWorld-New Engineering Constitution V2** ([`AGENTS.md`](./AGENTS.md)) and its modular governance hierarchy:
+- **Modular Standards ([`docs/standards/`](./docs/standards/))**: On-demand engineering standards `01..08` (`01-governance-and-agent-contract.md` through `08-docs-review-dod-and-references.md`) plus `MIGRATION_MAP.md`.
+- **Architecture & Security Records**: [`docs/adr/`](./docs/adr/) (Architecture Decision Records) and [`docs/security/`](./docs/security/) (threat models and trust boundaries).
+- **Scoped High-Hazard Rules**: Directory-scoped `src/*/AGENTS.md` files governing high-hazard subsystems ([`src/native/AGENTS.md`](./src/native/AGENTS.md), [`src/protocol/AGENTS.md`](./src/protocol/AGENTS.md), [`src/plugin/AGENTS.md`](./src/plugin/AGENTS.md), [`src/command/AGENTS.md`](./src/command/AGENTS.md), and [`src/server/AGENTS.md`](./src/server/AGENTS.md)).
+
+Core requirements:
 
 1. **Strict Acyclic Layering & Protocol Isolation**: Never introduce upward/cyclic imports across `src/` layers, and never import `src/protocol/*` from domain layers.
 2. **Self-Contained Package Layout**: Keep all Goose modules and native C99 shims/data inside `src/` with package-relative paths in `src/lw.build`.
 3. **Conventional Commits 1.0.0**: Every commit must follow `<type>(<scope>): <imperative summary>`.
-4. **Pre-Commit Verification Gate**. Pass all applicable checks in `AGENTS.md` before committing. Keep binaries, `.cache/`, and Mojang assets out of Git. [Engineering contract](AGENTS.md)
+4. **Pre-Commit Verification Gate**: Pass [`tools/cli/run_ci.py`](./tools/cli/run_ci.py), `tools/cli/check_governance.py`, and all applicable checks in [`AGENTS.md`](./AGENTS.md) before committing. Keep binaries, `.cache/`, and Mojang assets out of Git.
 
 ---
 

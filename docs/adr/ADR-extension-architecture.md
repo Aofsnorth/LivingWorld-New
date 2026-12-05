@@ -21,22 +21,27 @@ All extension integration passes through a Hexagonal (Ports & Adapters) core und
 - **Inbound & Outbound Ports**: Typed, edition-neutral contracts for lifecycle, tick hooks, commands, player/entity/world events, inventory mutations, and custom registries.
 - **Adapters**: Native pack engines and IPC sidecar bridges implement these ports without exposing foreign plugin APIs or protocol-specific packet structs to `world/`, `gameplay/`, `entity/`, or `protocol/`.
 
-### 2. Hard DAG Preservation (`src/plugin/` Leaf Package)
-`src/plugin/` is strictly a **leaf package** in the module dependency graph:
+### 2. Hard DAG Preservation (`src/plugin/` Zero-Cross-Layer-Import Leaf Layer)
+`src/plugin/` is strictly a **zero-cross-layer-import leaf layer** in the module dependency graph enforced by `tools/cli/check_deps.py` (see [`ADR-0001-layered-acyclic-dag.md`](ADR-0001-layered-acyclic-dag.md) and [`docs/standards/02-architecture-and-code-design.md`](../standards/02-architecture-and-code-design.md) §8):
 
 ```mermaid
 graph TD
-    core[src/core] --> domain[src/world, src/gameplay, src/entity, src/command]
-    domain --> protocol[src/protocol]
-    domain --> plugin[src/plugin - Leaf Extension Core]
-    protocol --> server[src/server]
-    plugin --> server
+    core[src/core - Leaf] --> gameplay[src/gameplay]
+    gameplay --> world[src/world]
+    world --> entity[src/entity]
+    entity --> command[src/command]
+    plugin[src/plugin - Zero-Cross-Layer Leaf] --> command
+    plugin --> protocol[src/protocol]
+    plugin --> server[src/server]
+    command --> protocol
+    protocol --> server
     server --> main[livingworld.goose]
 ```
 
-- `src/plugin/` MAY import `src/core/*` and domain layers (`world`, `gameplay`, `entity`, `command`) as permitted by `tools/cli/check_deps.py`.
-- `src/core/`, `src/world/`, `src/gameplay/`, `src/entity/`, `src/command/`, and `src/protocol/` MUST NOT import `src/plugin/`.
-- Only `src/server/` (and `livingworld.goose` bootstrap) wires `src/plugin/` into the runtime loop.
+- `src/plugin/*` has **zero cross-layer internal imports** (`"plugin": frozenset()` in `tools/cli/check_deps.py`): modules in `src/plugin/` MAY import only `std` and intra-layer `plugin.*` modules.
+- `src/core/`, `src/gameplay/`, `src/world/`, and `src/entity/` MUST NOT import `src/plugin/`.
+- `src/command/*` is permitted to import `{core, plugin, gameplay, world, entity}` (specifically `src/command/ext_commands.goose` imports `plugin.{types,lifecycle,telemetry}` for read-only `/extensions` inspection).
+- `src/protocol/*` (`{core, plugin, gameplay, world, entity, command}`) and `src/server/*` (all preceding layers, plus `livingworld.goose` bootstrap) MAY import `src/plugin/` to wire extension hooks into the runtime loop.
 - Enforced automatically on every change via `python tools/cli/check_deps.py` (`0` violations, `0` cycles) and `python tools/codegen/gen_indexes.py --check`.
 
 ### 3. Decoupled `serverMode` vs. `extensions.providers.*`

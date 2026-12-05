@@ -1,6 +1,6 @@
 # LivingWorld-New Engineering Standards — Repository Architecture, Edition Isolation & Code Design
 
-> Part of the [LivingWorld-New Engineering Constitution](../../AGENTS.md). Sections 8–14: Layered acyclic DAG, edition isolation & authoritative state, SOLID/Clean Code, refactoring & technical debt, file geometry & 2,000-line cap, repository hygiene, and anti-hardcoding/SSoT.
+> Part of the [LivingWorld-New Engineering Constitution](../../AGENTS.md) (V2). Sections 8–14: 9-layer acyclic DAG, edition isolation & authoritative state, SOLID/Clean Code & Anti-AI-Slop Policy, refactoring & technical debt, file geometry & 2,000-line cap, repository hygiene, and anti-hardcoding/SSoT.
 
 ---
 
@@ -24,24 +24,25 @@ LivingWorld-New follows:
 
 Architecture MUST remain appropriate to Goose and native server constraints.
 
-### 8.2 Hard dependency graph
+### 8.2 Hard dependency graph (9-Layer Acyclic DAG)
 
-The allowed internal dependencies are:
+The repository enforces a 9-layer acyclic dependency graph across the 8 Goose source layers (checked verbatim against `ALLOWED_CROSS_LAYER_DEPS` in `tools/cli/check_deps.py`) plus the isolated `src/native/` C/FFI boundary (`src/lw.build`):
 
-| Layer | Allowed dependencies |
-|---|---|
-| `core` | None |
-| `plugin` | None |
-| `gameplay` | `core` |
-| `world` | `core`, `gameplay` |
-| `entity` | `core`, `gameplay`, `world` |
-| `command` | `core`, `gameplay`, `world`, `entity` |
-| `protocol` | `core`, `plugin`, `gameplay`, `world`, `entity`, `command` |
-| `server` | All preceding layers |
+| Layer (`src/<layer>/`) | Allowed cross-layer Goose dependencies (`check_deps.py`) | Role / Boundary Notes |
+|---|---|---|
+| `core` | `frozenset()` (None) | Zero-cross-layer-import leaf layer |
+| `plugin` | `frozenset()` (None) | Zero-cross-layer-import leaf layer for plugin contracts & events |
+| `gameplay` | `core` | Domain layer (no `protocol` imports) |
+| `world` | `core`, `gameplay` | Domain layer (no `protocol` imports) |
+| `entity` | `core`, `gameplay`, `world` | Domain layer (no `protocol` imports) |
+| `command` | `core`, `plugin`, `gameplay`, `world`, `entity` | Domain layer; `src/command/ext_commands.goose` is the concrete `command -> plugin` boundary |
+| `protocol` | `core`, `plugin`, `gameplay`, `world`, `entity`, `command` | Edition adapters (`java`, `bedrock`, `crossplay`) |
+| `server` | `core`, `plugin`, `gameplay`, `world`, `entity`, `command`, `protocol` | Top-level runtime orchestration |
+| `native` (`src/native/`) | C/FFI leaf boundary (`src/lw.build`) | No `../` or `..\` path escapes; bijective C source manifest |
 
-The graph MUST remain acyclic.
-
-Dependencies MUST NOT point upward into higher-level modules.
+- Intra-layer imports are permitted only when they do not form a cycle (enforced by full DFS cycle detection across both intra-layer and cross-layer edges).
+- Domain layers (`core`, `plugin`, `gameplay`, `world`, `entity`, `command`) MUST NEVER import `src/protocol/*`.
+- The graph MUST remain strictly acyclic; dependencies MUST NOT point upward into higher-level modules.
 
 ### 8.3 Automated architecture enforcement
 
@@ -261,9 +262,11 @@ Canonical state MUST have one authoritative owner.
 
 Do not introduce independent Java and Bedrock world states.
 
-### 9.2 Forbidden domain dependencies
+### 9.2 Forbidden domain dependencies and edition-adapter isolation
 
-Domain modules MUST NOT import `src/protocol/`.
+Domain modules (`core`, `plugin`, `gameplay`, `world`, `entity`, `command`) MUST NOT import `src/protocol/`.
+
+Within `src/protocol/`, edition adapters MUST preserve strict isolation across `java` (`src/protocol/java/`, `src/protocol/java_packets/`), `bedrock` (`src/protocol/bedrock/`, `src/protocol/bedrock_packets/`), and `crossplay` (`src/protocol/crossplay/`): Java-only and Bedrock-only modules MUST NOT couple directly to each other's wire formats; cross-edition coordination belongs in `src/protocol/crossplay/` over shared domain state and semantic events.
 
 Domain modules MUST NOT contain:
 
@@ -586,6 +589,19 @@ Do not:
 - Retry indefinitely.
 - Introduce silent fallback behavior that hides defects.
 - Continue running corrupted authoritative state.
+
+### 10.16 Anti-AI-Slop Policy
+
+All handwritten code, tests, tooling, and documentation MUST reject low-signal, generative boilerplate ("AI slop"). Every added line MUST earn its place through concrete domain, protocol, correctness, or verification value.
+
+The following practices are strictly prohibited:
+
+- **Boilerplate wrappers:** Trivial pass-through functions, redundant adapter layers, or ceremonial helper classes that add indirection without encapsulating a real invariant or boundary.
+- **Speculative abstractions:** Unrequested extension hooks, generic plugin frameworks, or multi-version compatibility shims built for hypothetical future Minecraft versions or unstated requirements.
+- **Fake placeholders and stubs:** `TODO` stubs, no-op handlers, hardcoded happy-path return values, or mock implementations committed as if a feature were implemented.
+- **Dead fallbacks:** Unreachable branches, silent fallback defaults that mask parse/protocol/simulation defects, or legacy compatibility paths left behind after replacement.
+- **Unverified claims:** Asserting parity, passing tests, build health, or performance improvements in comments, commit messages, or docs without executed verification evidence.
+- **Comment bloat:** Decorative ASCII banners, redundant docblocks, or narrative comments that merely restate obvious code syntax instead of explaining non-obvious invariants, vanilla quirks, or ownership rules.
 
 ---
 

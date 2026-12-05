@@ -1,6 +1,7 @@
-# LivingWorld-New Engineering Standards — Goose Language, Memory Ownership, Native C/FFI & Concurrency
+# LivingWorld-New Engineering Standards — Goose Language, Memory Ownership, Native C/FFI & Concurrency (V2)
 
-> Part of the [LivingWorld-New Engineering Constitution](../../AGENTS.md). Sections 15–17, 26: Goose compiler requirements, memory model & resource ownership, native C & FFI safety, and concurrency/asynchronous processing.
+> Part of the [LivingWorld-New Engineering Constitution](../../AGENTS.md) (Engineering Constitution V2). Sections 15–17, 26: Goose compiler requirements, zero-heap memory model vs. native C99/DLL allocator boundaries, native C & FFI safety, bijective `src/lw.build` registration, concurrency/asynchronous processing, and enforcement classification.
+> Related standards: [Architecture & Code Design](02-architecture-and-code-design.md) · [Protocol, Bedrock & Security](05-protocol-bedrock-and-security.md) · [Testing, Oracle & Performance](06-testing-oracle-and-performance.md) · [Tooling, CI & Git Workflow](07-tooling-ci-and-git-workflow.md)
 
 ---
 
@@ -242,13 +243,22 @@ Every growing structure MUST have:
 - Cleanup.
 - Backpressure or rejection behavior where applicable.
 
-### 16.9 Memory claims
+### 16.9 Memory claims and Goose vs. Native C99/DLL allocator boundaries
 
 Do not claim an entire process uses zero heap allocation merely because the Goose language model avoids ordinary heap allocation.
 
-Native libraries, platform services, and external components may have distinct allocation behavior.
+Native libraries, platform services, and external components have distinct allocation behavior that MUST be modeled and audited separately from Goose core simulation hotpaths:
 
-Measure process-level resource usage independently.
+| Execution Domain | Primary Storage & Allocator Model | Ownership & Lifetime Rule |
+|---|---|---|
+| **Goose core simulation hotpaths** (`src/world/`, `src/entity/`, `src/gameplay/`, `src/server/` tick loop) | Zero-heap Goose model: call stack, static storage, fixed-capacity inline arrays, `root struct` data-stack pools, and reusable scratch buffers. | MUST remain free of dynamic heap allocation and unbounded data-stack growth during steady-state ticks. |
+| **Native C99 sidecars** (`src/native/lw_*.c`, `src/native/*.h`) | C99 stack frames, static tables, and OS/CRT handles (`ws2_32`, `pthread`, `dl`, sockets, TLS/DTLS contexts). | Prefer caller-provided Goose scratch buffers (`ptr + cap`) over C-side `malloc`. Any C-side allocation MUST be paired with an explicit, deterministic release function in the same C translation unit. |
+| **Dynamic bridge DLL / shared library** (`src/native/steel_bridge.dll` via `src/native/lw_steel_bridge.c`) | Foreign runtime allocator (Rust/C ABI behind `LoadLibrary` / `dlopen`). | Strictly isolated behind opaque handles and flat C-ABI structs; MUST NOT share allocator heaps with Goose or C99 CRT. Memory allocated by `steel_bridge.dll` MUST be freed only by `steel_bridge.dll`'s own exported release entrypoint. |
+| **Generated static C LUTs** (`src/native/data/*.c`) | Read-only static `.rodata` tables compiled into the binary. | Zero runtime allocation; immutable after process startup; never hand-edited. |
+
+Cross-allocator deallocation (for example, freeing a `steel_bridge.dll` buffer with C `free()`, or mutating Goose-owned stack/data-stack memory after the FFI call returns) is strictly forbidden.
+
+Measure process-level resource usage (RSS, virtual memory, handle counts, and native allocator retention) independently of Goose data-stack metrics.
 
 ---
 
@@ -267,29 +277,34 @@ Native C is permitted for justified:
 - Generated static tables.
 - Measured low-level operations.
 
-### 17.2 Native boundaries
+### 17.2 Native boundaries and bijective `src/lw.build` registration
 
-Declare native C sources through the established package-relative build configuration in `src/lw.build`.
+Declare all native C99 sources through the established package-relative build configuration in `src/lw.build` (`c_sources`, `c_libs_windows`, `c_libs_linux`).
 
-Do not introduce parent-directory escapes.
+Bijective registration invariants (automatically enforced by `tools/cli/check_deps.py` and the CI `dag_check` gate):
 
-Keep build behavior portable across supported platforms.
+- Every path in `src/lw.build` `c_sources` MUST be package-relative under `src/` with zero `../` or `..\` parent-directory escapes.
+- Every entry declared in `src/lw.build` `c_sources` MUST exist on disk under `src/`.
+- Every `.c` file under `src/native/**/*.c` (both hand-written sidecars and generated static LUTs under `src/native/data/`) MUST be listed in `src/lw.build` `c_sources`; orphan or shadow `.c` files on disk are forbidden.
+- Prebuilt dynamic bridge binaries (such as `src/native/steel_bridge.dll`) MUST be loaded only through their dedicated C99 bridge wrapper (`src/native/lw_steel_bridge.c`) with explicit symbol-lookup null checks and graceful fallback when absent.
 
-### 17.3 Pointer validation
+Keep build behavior portable across supported platforms (Windows `ws2_32`, Linux `m`/`pthread`/`dl`).
 
-Validate:
+### 17.3 Pointer validation, lifetime, and aliasing across FFI
 
-- Nullability.
-- Buffer size.
-- Bounds.
-- Alignment.
-- Lifetime.
-- Ownership.
-- Element counts.
-- Mutability.
-- Aliasing assumptions.
+Every FFI entrypoint in `src/native/` MUST validate before dereferencing:
 
-Do not expose raw pointers to ordinary gameplay APIs.
+- Nullability (reject `NULL` pointers when `len > 0` or output is required).
+- Buffer size and capacity (`cap >= required_len`, `len <= cap`).
+- Bounds (index and slice range checks before every read/write).
+- Alignment (use `memcpy` for unaligned wire reads/writes rather than unaligned typed pointer casts).
+- Lifetime (caller-owned Goose slices and scratch buffers are valid ONLY for the synchronous duration of the FFI call; native C MUST NOT stash borrowed Goose pointers across calls or pass them to background threads).
+- Ownership (document and enforce whether caller or callee owns every buffer/handle; never transfer ownership implicitly).
+- Element counts (validate count * element_size against `size_t` / `i64` overflow before indexing).
+- Mutability (`const` pointers for read-only inputs; never cast away `const` to mutate Goose-owned data).
+- Aliasing assumptions (never pass overlapping source/destination buffers to `memcpy` or `restrict`-qualified parameters; use `memmove` when overlap is possible).
+
+Do not expose raw pointers to ordinary gameplay APIs. Keep all FFI pointer marshaling encapsulated inside `src/core/` or `src/protocol/` boundary wrappers.
 
 ### 17.4 Integer safety
 
@@ -322,13 +337,17 @@ Native C MUST avoid:
 - Data races.
 - Incorrect ownership transfer.
 
-### 17.6 External return codes
+### 17.6 External return codes and deterministic native error handling
 
-Check relevant platform and library return codes.
+Check all relevant platform, OS, and library return codes across every FFI call.
 
-Preserve meaningful failures.
+Deterministic error-handling contract across native boundaries:
 
-Do not assume success merely because a function returned a non-null value.
+- Native C functions MUST return explicit, deterministic status/error codes (for example, `0` / non-negative byte count on success, negative sentinel codes on error) rather than relying on ambiguous global state or silent truncation.
+- Map platform-specific errors (`WSAGetLastError()`, `errno`, `GetLastError()`, `dlerror()`) into explicit bounded status codes at the C99 boundary before returning to Goose.
+- On error, native functions MUST leave caller-visible output state deterministic (do not leave partial uninitialized output lengths or half-mutated handles without explicit rollback/zeroing).
+- Native code MUST NOT call `abort()`, `exit()`, or `longjmp()` in response to malformed network input, invalid packet lengths, or missing optional DLLs.
+- Preserve meaningful failures up to the Goose caller; do not swallow errors or assume success merely because a function returned a non-null value.
 
 ### 17.7 Networking boundary
 
@@ -428,3 +447,24 @@ Concurrent implementations require applicable:
 - Differential verification.
 
 Parallelization MUST NOT be accepted when it introduces unexplained oracle differences.
+
+---
+
+## Enforcement Status Matrix (§§ 15–17, 26)
+
+Every requirement in this standard falls into one of three explicit enforcement tiers (do not claim a rule is automatically enforced unless a live CI/CLI gate checks it):
+
+| Rule / Requirement | Section | Enforcement Tier | Verification Mechanism |
+|---|---|---|---|
+| Goose syntax, type safety, checked `as` conversions, slice/index typing, no unsupported suffixes | §§ 15.1–15.10 | **Automatically Enforced** | `goose check livingworld.goose`, `goose check tests/run_tests.goose`, `goose build` (`run_ci.py`) |
+| Goose formatting consistency | § 15 | **Automatically Enforced** | `goose format --check` (`run_ci.py:goose_format`) |
+| Bijective `src/lw.build` `c_sources` <-> `src/native/**/*.c` & zero `../` path escapes | § 17.2 | **Automatically Enforced** | `tools/cli/check_deps.py` (`run_ci.py:dag_check`) |
+| Hand-written `.goose`/`.c`/`.h` file line cap (exempting generated `src/native/data/` LUTs) | §§ 16.9, 17.2 | **Automatically Enforced** | `run_ci.py:line_cap_check` |
+| Native C99 compilation & linking against platform libs (`ws2_32`, `m`, `pthread`, `dl`) | §§ 17.1–17.2 | **Automatically Enforced** | `goose build` (`run_ci.py:goose_build`) |
+| Goose runtime bounds, unit tests, and native boundary smoke tests | §§ 15.4, 16.5, 17.7 | **Automatically Enforced** | `goose run tests/run_tests.goose` (`run_ci.py:goose_test_suite`) |
+| Zero-heap steady-state simulation hotpaths & bounded growth caps | §§ 16.1–16.8 | **Manually Verified** | Code review, process RSS / soak measurement, capacity audits |
+| Goose vs. C99 vs. `steel_bridge.dll` allocator isolation (no cross-allocator free) | § 16.9 | **Manually Verified** | FFI code review, native boundary tests, ASan/UBSan when supported by toolchain |
+| Pointer null/bounds/alignment/lifetime/aliasing checks & UB avoidance in C99 | §§ 17.3–17.5 | **Manually Verified** | Code review, compiler warnings, ASan/UBSan/fuzzing (§ 17.8) |
+| Deterministic native error-code mapping & no `abort()`/`exit()` on untrusted input | §§ 17.6–17.7 | **Manually Verified** | Code review, IPC/network fuzzing (`py_ipc_framing_fuzz`), malformed-input tests |
+| Concurrency ordering, bounded queues, race freedom & zero oracle divergence | §§ 26.1–26.7 | **Manually Verified** | Race/stress/shutdown tests, paired Vanilla oracle differential tests |
+| Steady-state hotpath copy/scratch minimization & background cancellation ergonomics | §§ 16.6–16.7, 26.6 | **Recommended** | Profiling-guided review (`SHOULD` guidance; not a hard CI failure gate) |
