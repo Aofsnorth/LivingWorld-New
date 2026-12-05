@@ -66,7 +66,7 @@ fn apply_melee_weapon_wear(s: Server&, c: JavaConn&, pmgr: player::Manager&, pid
         broadcast_play_dim(s, pmgr, p.dim, bsnd);
         var beq: u8[>..] = [];
         java_packets::encode_set_equipment(beq, p.entity_id, 0, item::empty_stack());
-        broadcast_play_except(s, c.fd, beq);
+        broadcast_play_except_dim(s, pmgr, p.dim, c.fd, beq);
     }
 }
 
@@ -447,5 +447,5 @@ fn handle_java_punch(s: Server&, c: JavaConn&, payload: const u8[:], pmgr: playe
     p.pending_swing = true;
     g_combat_pkt.clear();
     java_packets::encode_entity_animation(g_combat_pkt, p.entity_id, ANIM_SWING_MAIN_HAND);
-    broadcast_play_except(s, c.fd, g_combat_pkt);
+    broadcast_play_except_dim(s, pmgr, p.dim, c.fd, g_combat_pkt);
 }

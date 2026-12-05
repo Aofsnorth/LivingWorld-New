@@ -53,7 +53,7 @@ fn handle_play_actions(
             p.selected_slot = slot as u8;
             g_pa_pkt.clear();
             java_packets::encode_set_equipment(g_pa_pkt, p.entity_id, 0, p.inventory[slot as i64]);
-            broadcast_play_except(s, c.fd, g_pa_pkt);
+            broadcast_play_except_dim(s, pmgr, p.dim, c.fd, g_pa_pkt);
         }
     } else if pid == java_packets::SB_PLAY_CONTAINER_CLOSE {
         close_open_barrel_for_conn(s, c, w, pmgr);
@@ -141,7 +141,7 @@ fn handle_java_pick_block(
             send_conn(c, g_pa_pkt);
             g_pa_pkt.clear();
             java_packets::encode_set_equipment(g_pa_pkt, p.entity_id, 0, p.inventory[i]);
-            broadcast_play_except(s, c.fd, g_pa_pkt);
+            broadcast_play_except_dim(s, pmgr, p.dim, c.fd, g_pa_pkt);
             return;
         }
     }
@@ -164,7 +164,7 @@ fn handle_java_pick_block(
         send_conn(c, g_pa_pkt);
         g_pa_pkt.clear();
         java_packets::encode_set_equipment(g_pa_pkt, p.entity_id, 0, p.inventory[hslot]);
-        broadcast_play_except(s, c.fd, g_pa_pkt);
+        broadcast_play_except_dim(s, pmgr, p.dim, c.fd, g_pa_pkt);
         return;
     }
 
@@ -182,7 +182,7 @@ fn handle_java_pick_block(
             send_conn(c, g_pa_pkt);
             g_pa_pkt.clear();
             java_packets::encode_set_equipment(g_pa_pkt, p.entity_id, 0, p.inventory[hslot]);
-            broadcast_play_except(s, c.fd, g_pa_pkt);
+            broadcast_play_except_dim(s, pmgr, p.dim, c.fd, g_pa_pkt);
             return;
         }
     }

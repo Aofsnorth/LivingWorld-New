@@ -81,7 +81,7 @@ fn disconnect_bedrock_peer(
             if has_spawned_peers(s) {
                 g_poll_pkt.clear();
                 bedrock_packets::encode_set_actor_link(g_poll_pkt, dc_boat, pmgr.players[pidx].entity_id, 0);
-                broadcast_game_packet(s, g_poll_pkt);
+                broadcast_game_packet_dim(s, pmgr.players[pidx].dim, g_poll_pkt);
             }
         }
         g_poll_pkt.clear();
@@ -94,7 +94,7 @@ fn disconnect_bedrock_peer(
         if has_spawned_peers(s) {
             g_poll_pkt.clear();
             bedrock_packets::encode_remove_actor(g_poll_pkt, pmgr.players[pidx].entity_id);
-            broadcast_game_packet(s, g_poll_pkt);
+            broadcast_game_packet_dim(s, pmgr.players[pidx].dim, g_poll_pkt);
             g_poll_pkt.clear();
             bedrock_packets::encode_player_list_remove(g_poll_pkt, if has_cuuid { cuuid } else { pmgr.players[pidx].uuid });
             broadcast_game_packet(s, g_poll_pkt);
@@ -392,7 +392,7 @@ fn poll(
                     sync_player_vitals(s, pmgr.players[pidx], w.age as! u64, false, true);
                     g_poll_pkt.clear();
                     bedrock_packets::encode_actor_event(g_poll_pkt, dp.entity_id as! u64, 3, 0);
-                    broadcast_game_packet(s, g_poll_pkt);
+                    broadcast_game_packet_dim(s, dp.dim, g_poll_pkt);
                     var rx: f64 = 0.0;
                     var ry: f64 = 64.0;
                     var rz: f64 = 0.0;

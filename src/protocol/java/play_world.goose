@@ -209,7 +209,7 @@ fn handle_play_world(
                 p.meta_dirty = true;
                 g_pw_pkt.clear();
                 java_packets::encode_player_metadata(g_pw_pkt, p);
-                broadcast_play_except(s, c.fd, g_pw_pkt);
+                broadcast_play_except_dim(s, pmgr, p.dim, c.fd, g_pw_pkt);
             }
         }
     } else if pid == java_packets::SB_PLAY_PLAYER_INPUT {
@@ -237,7 +237,7 @@ fn handle_play_world(
                 p.meta_dirty = true;
                 g_pw_pkt.clear();
                 java_packets::encode_player_metadata(g_pw_pkt, p);
-                broadcast_play_except(s, c.fd, g_pw_pkt);
+                broadcast_play_except_dim(s, pmgr, p.dim, c.fd, g_pw_pkt);
             }
             // Fall through to handle_play_actions for vehicle dismount / steering input
             if p.riding_entity_id > 0 {

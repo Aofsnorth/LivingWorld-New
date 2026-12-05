@@ -54,7 +54,7 @@ fn handle_play_player_action(
         p.pending_swing = true;
         _jbreak_pkt_buf.clear();
         java_packets::encode_entity_animation(_jbreak_pkt_buf, p.entity_id, 0);
-        broadcast_play_except(s, c.fd, _jbreak_pkt_buf);
+        broadcast_play_except_dim(s, pmgr, p.dim, c.fd, _jbreak_pkt_buf);
     }
     let cur_blk = world::get_block_dim(w, p.dim, bx, by, bz);
     let blk_hardness = blocks::hardness(cur_blk);
@@ -89,10 +89,10 @@ fn handle_play_player_action(
             world::set_block_dim(w, p.dim, bx, by, bz, blocks::AIR);
             broadcast_block_update_dim(s, pmgr, p.dim, bx, by, bz, blocks::AIR);
             if s.pending_effects.len < 32 {
-                s.pending_effects.push(JavaEffectRelay { kind: 1, entity_id: c.entity_id, x: bx, y: by, z: bz, data: 10 });
+                s.pending_effects.push(JavaEffectRelay { kind: 1, entity_id: c.entity_id, x: bx, y: by, z: bz, data: 10, dim: p.dim });
             }
             if s.pending_effects.len < 32 {
-                s.pending_effects.push(JavaEffectRelay { kind: 2, entity_id: c.entity_id, x: bx, y: by, z: bz, data: cur_blk });
+                s.pending_effects.push(JavaEffectRelay { kind: 2, entity_id: c.entity_id, x: bx, y: by, z: bz, data: cur_blk, dim: p.dim });
             }
             // Clear paired upper/lower half of 2-block-tall plants (matches Bedrock break_block_bedrock).
             if blocks::is_double_plant(cur_blk) {
@@ -110,7 +110,7 @@ fn handle_play_player_action(
                         world::set_block_dim(w, p.dim, bx, oy, bz, blocks::AIR);
                         broadcast_block_update_dim(s, pmgr, p.dim, bx, oy, bz, blocks::AIR);
                         if s.pending_effects.len < 32 {
-                            s.pending_effects.push(JavaEffectRelay { kind: 2, entity_id: c.entity_id, x: bx, y: oy, z: bz, data: ob });
+                            s.pending_effects.push(JavaEffectRelay { kind: 2, entity_id: c.entity_id, x: bx, y: oy, z: bz, data: ob, dim: p.dim });
                         }
                     }
                 }
@@ -245,7 +245,7 @@ fn handle_play_player_action(
             if p.gamemode != 1 {
                 let brk_bname = blocks::props(cur_blk).name;
                 if brk_bname == "minecraft:bee_nest" || brk_bname == "minecraft:beehive" {
-                    mob::queue_bee_hive_anger(bx, by, bz, p.entity_id, 2);
+                    mob::queue_bee_hive_anger_dim(p.dim, bx, by, bz, p.entity_id, 2);
                 }
                 hunger::exhaust_break_block(p.hunger_state);
                 let sel_slot = if p.selected_slot < player::HOTBAR_SIZE { p.selected_slot as i64 } else { 0 };
@@ -310,7 +310,7 @@ fn handle_play_player_action(
                             broadcast_play_dim(s, pmgr, p.dim, _jbreak_pkt_buf);
                             _jbreak_pkt_buf.clear();
                             java_packets::encode_set_equipment(_jbreak_pkt_buf, p.entity_id, 0, item::empty_stack());
-                            broadcast_play_except(s, c.fd, _jbreak_pkt_buf);
+                            broadcast_play_except_dim(s, pmgr, p.dim, c.fd, _jbreak_pkt_buf);
                         }
                     }
                 }
@@ -344,7 +344,7 @@ fn handle_play_player_action(
             _jbreak_pkt_buf.clear();
             java_packets::encode_set_equipment(_jbreak_pkt_buf, p.entity_id, 0, p.inventory[slot]);
             java_packets::encode_entity_animation(_jbreak_pkt_buf, p.entity_id, 0);
-            broadcast_play_except(s, c.fd, _jbreak_pkt_buf);
+            broadcast_play_except_dim(s, pmgr, p.dim, c.fd, _jbreak_pkt_buf);
         }
     } else if status == 7 {
         // 7 = SWAP_ITEM_WITH_OFFHAND (F)
@@ -360,12 +360,12 @@ fn handle_play_player_action(
         _jbreak_pkt_buf.clear();
         java_packets::encode_set_equipment(_jbreak_pkt_buf, p.entity_id, 0, p.inventory[slot]);
         java_packets::encode_set_equipment(_jbreak_pkt_buf, p.entity_id, 1, p.inventory[40]);
-        broadcast_play_except(s, c.fd, _jbreak_pkt_buf);
+        broadcast_play_except_dim(s, pmgr, p.dim, c.fd, _jbreak_pkt_buf);
     } else if status == 8 {
         // 8 = STAB
         p.pending_swing = true;
         _jbreak_pkt_buf.clear();
         java_packets::encode_entity_animation(_jbreak_pkt_buf, p.entity_id, 0);
-        broadcast_play_except(s, c.fd, _jbreak_pkt_buf);
+        broadcast_play_except_dim(s, pmgr, p.dim, c.fd, _jbreak_pkt_buf);
     }
 }

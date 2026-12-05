@@ -429,7 +429,7 @@ fn alert_pack_anger(s: Store&, source_idx: i64, attacker_id: i32) {
     let sz = src.z;
     for i in s.mobs.len {
         let m .= s.mobs[i];
-        if i == source_idx || !m.alive || m.species != sp { continue; }
+        if i == source_idx || !m.alive || m.species != sp || m.dim != src.dim { continue; }
         let dx = m.x - sx;
         let dy = m.y - sy;
         let dz = m.z - sz;

@@ -232,7 +232,7 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     broadcast_game_packet_except(s, peer_idx, g_spawn_pkt);
     g_spawn_pkt.clear();
     bedrock_packets::encode_add_player(g_spawn_pkt, self_uuid, p.username, p.entity_id, p.x as f32, p.y as f32, p.z as f32, p.pitch, p.yaw, spawn_wire_gamemode(p.gamemode));
-    broadcast_game_packet_except(s, peer_idx, g_spawn_pkt);
+    broadcast_game_packet_except_dim(s, p.dim, peer_idx, g_spawn_pkt);
 
     // Introduce all already-online remote players (Java & Bedrock) to this newly spawned Bedrock peer
     for oi in pmgr.players.len {

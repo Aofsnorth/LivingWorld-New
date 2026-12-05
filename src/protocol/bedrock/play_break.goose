@@ -311,7 +311,7 @@ fn break_block_bedrock_with_sync(
         g_bbrk_str.clear();
         blocks::append_name(cur_blk, g_bbrk_str);
         if g_bbrk_str == "minecraft:bee_nest" || g_bbrk_str == "minecraft:beehive" {
-            mob::queue_bee_hive_anger(bx, by, bz, pmgr.players[pidx].entity_id, 2);
+            mob::queue_bee_hive_anger_dim(pdim, bx, by, bz, pmgr.players[pidx].entity_id, 2);
         }
     }
     if cur_blk == blocks::CHEST || container::find_chest_dim(containers, pdim, bx, by, bz) >= 0 {

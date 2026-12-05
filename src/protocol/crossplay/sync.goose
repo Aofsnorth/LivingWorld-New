@@ -321,10 +321,10 @@ fn flush_cross_edition_events(
                     bedrock_packets::encode_play_sound(g_sync_bpkt, bsnd, je.x + 0.5, je.y, je.z + 0.5, 0.25, 1.0);
                 } else if je.kind == RELAY_EFFECT_BELL {
                     bedrock_packets::encode_block_event(g_sync_bpkt, je.x, je.y, je.z, bedrock_packets::BLOCK_EVENT_BELL_RING, je.data);
-                    bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
+                    bedrock_proto::broadcast_game_packet_dim(bsrv, je.dim, g_sync_bpkt);
                     g_sync_bpkt.clear();
                     bedrock_packets::encode_bell_block_actor_data(g_sync_bpkt, je.x, je.y, je.z, je.data);
-                    bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
+                    bedrock_proto::broadcast_game_packet_dim(bsrv, je.dim, g_sync_bpkt);
                     g_sync_bpkt.clear();
                     bedrock_packets::encode_play_sound(g_sync_bpkt, "block.bell.hit", je.x + 0.5, je.y + 0.5, je.z + 0.5, 2.0, 1.0);
                 } else if je.kind == RELAY_EFFECT_DOOR {
@@ -337,7 +337,7 @@ fn flush_cross_edition_events(
                     }
                 }
                 if g_sync_bpkt.len > 0 {
-                    bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
+                    bedrock_proto::broadcast_game_packet_dim(bsrv, je.dim, g_sync_bpkt);
                     relayed++;
                 }
             }

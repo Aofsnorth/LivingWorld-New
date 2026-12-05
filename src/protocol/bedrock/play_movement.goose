@@ -235,7 +235,8 @@ fn handle_player_auth_input(
             pmgr.players[pidx].on_fire,
             w.age as! u64,
         );
-        broadcast_game_packet_except(s, peer_idx, g_bmv_pkt);
+        let dim = s.peers[peer_idx].current_dim;
+        broadcast_game_packet_except_dim(s, dim, peer_idx, g_bmv_pkt);
     }
     if player::advance_step_distance(pmgr.players[pidx], prev_x, prev_z, ai.x, ai.z, on_ground) {
         let step_blk = player::step_block_under_feet_dim(w, pmgr.players[pidx].dim, ai.x, feet_y, ai.z);
@@ -297,7 +298,8 @@ fn handle_player_auth_input(
     if moved {
         g_bmv_pkt.clear();
         bedrock_packets::encode_move_player_tick(g_bmv_pkt, pmgr.players[pidx].entity_id as! u64, ai.x, ai.y, ai.z, ai.pitch, ai.yaw, on_ground, w.age as! u64);
-        broadcast_game_packet_except(s, peer_idx, g_bmv_pkt);
+        let dim = s.peers[peer_idx].current_dim;
+        broadcast_game_packet_except_dim(s, dim, peer_idx, g_bmv_pkt);
     }
     // Pre-decode embedded ItemStackRequest (InputFlagPerformItemStackRequest = bit 36) so
     // ServerAuthoritativeBlockBreaking coordinates tool durability wear with MineBlock ItemStackResponse.
@@ -365,6 +367,7 @@ fn handle_bedrock_respawn(
     if pmgr.players[pidx].alive && pmgr.players[pidx].health > 0.0 && !s.peers[peer_idx].death_sent {
         return;
     }
+    let old_dim = s.peers[peer_idx].current_dim;
     let sx, sy, sz = world::find_safe_spawn(w);
     player::respawn_at_spawn_or_bed(pmgr.players[pidx], sx + 0.5, sy, sz + 0.5);
     s.peers[peer_idx].death_sent = false;
@@ -407,14 +410,15 @@ fn handle_bedrock_respawn(
     sync_player_held_equipment(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
 
     // Re-spawn player entity for other online Bedrock players
+    let new_dim = s.peers[peer_idx].current_dim;
     let p_uuid = if s.peers[peer_idx].has_client_uuid { s.peers[peer_idx].client_uuid } else { pmgr.players[pidx].uuid };
     var rem: u8[>..] = [];
     bedrock_packets::encode_remove_actor(rem, pmgr.players[pidx].entity_id);
-    broadcast_game_packet_except(s, peer_idx, rem);
+    broadcast_game_packet_except_dim(s, old_dim, peer_idx, rem);
     var addp: u8[>..] = [];
     bedrock_packets::encode_add_player(addp, p_uuid, pmgr.players[pidx].username, pmgr.players[pidx].entity_id, rx as f32, ry as f32, rz as f32, pmgr.players[pidx].pitch, pmgr.players[pidx].yaw, pmgr.players[pidx].gamemode);
-    broadcast_game_packet_except(s, peer_idx, addp);
+    broadcast_game_packet_except_dim(s, new_dim, peer_idx, addp);
     var ad: u8[>..] = [];
     bedrock_packets::encode_set_actor_data_player(ad, eid, pmgr.players[pidx].air_supply, pmgr.players[pidx].breathing, pmgr.players[pidx].sneaking, pmgr.players[pidx].sprinting, pmgr.players[pidx].swimming, pmgr.players[pidx].on_fire, w.age as! u64);
-    broadcast_game_packet_except(s, peer_idx, ad);
+    broadcast_game_packet_except_dim(s, new_dim, peer_idx, ad);
 }

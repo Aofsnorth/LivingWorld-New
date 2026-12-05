@@ -32,6 +32,7 @@ fn begin_player_respawn(
     s: Server&, c: JavaConn&, w: world::World&, pmgr: player::Manager&, perms: permission::Engine&,
 ) {
     let p .= pmgr.players[c.player_idx];
+    let old_dim = p.dim;
     let remove_old_entity = p.death_ticks < 20;
     prepare_respawn_waypoints(s, pmgr, c.player_idx);
     let sx, sy, sz = world::find_safe_spawn(w);
@@ -84,9 +85,15 @@ fn begin_player_respawn(
     pump_chunk_queue_dim(c, w, p.dim, 9);
 
     var observers: u8[>..] = [];
-    if remove_old_entity { java_packets::encode_remove_entity(observers, p.entity_id); }
+    if remove_old_entity && old_dim != p.dim {
+        java_packets::encode_remove_entity(observers, p.entity_id);
+        broadcast_play_except_dim(s, pmgr, old_dim, c.fd, observers);
+        observers.clear();
+    } else if remove_old_entity {
+        java_packets::encode_remove_entity(observers, p.entity_id);
+    }
     encode_respawn_pairing(observers, p);
-    broadcast_play_except(s, c.fd, observers);
+    broadcast_play_except_dim(s, pmgr, p.dim, c.fd, observers);
 }
 
 // Bracket each newly tracked player's spawn data as one client update.
@@ -112,7 +119,7 @@ fn sync_player_respawn(s: Server&, c: JavaConn&, pmgr: player::Manager&, mobs: m
     var pkt: u8[>..] = [];
     if ticks_seen == 1 {
         java_packets::encode_spawn_position_delta(pkt, p.entity_id, false);
-        broadcast_play_except(s, c.fd, pkt);
+        broadcast_play_except_dim(s, pmgr, p.dim, c.fd, pkt);
         pkt.clear();
         java_packets::encode_respawn_player_metadata(pkt, p);
         java_packets::encode_respawn_player_attributes(pkt, p, false);
@@ -124,7 +131,7 @@ fn sync_player_respawn(s: Server&, c: JavaConn&, pmgr: player::Manager&, mobs: m
     } else if ticks_seen == 2 {
         java_packets::encode_respawn_position_sync(pkt, p);
         java_packets::encode_rotate_head(pkt, p.entity_id, p.yaw);
-        broadcast_play_except(s, c.fd, pkt);
+        broadcast_play_except_dim(s, pmgr, p.dim, c.fd, pkt);
         return;
     } else if ticks_seen >= 4 {
         c.respawn_tick = -1;

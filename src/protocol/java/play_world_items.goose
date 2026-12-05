@@ -50,7 +50,7 @@ fn try_place_java_minecart(
 
     var sw_pkt: u8[>..] = [];
     java_packets::encode_entity_animation(sw_pkt, p.entity_id, ANIM_SWING_MAIN_HAND);
-    broadcast_play_except(s, c.fd, sw_pkt);
+    broadcast_play_except_dim(s, pmgr, p.dim, c.fd, sw_pkt);
     p.pending_swing = true;
 
     if p.gamemode != GM_CREATIVE && p.inventory[slot].count > 0 {

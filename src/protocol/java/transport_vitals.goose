@@ -73,7 +73,7 @@ fn trigger_redstone_and_tnt_dim(s: Server&, w: world::World&, pmgr: player::Mana
                     g_transport_pkt, ch.x, ch.y, ch.z, BELL_RING_ACTION, BELL_RING_DIRECTION_NORTH, java_packets::JAVA_BLOCK_ID_BELL);
                 java_packets::encode_sound(
                     g_transport_pkt, "minecraft:block.bell.use", SOUND_SOURCE_BLOCKS, ch.x + 0.5, ch.y + 0.5, ch.z + 0.5, 2.0, 1.0, 0);
-                broadcast_play(s, g_transport_pkt);
+                broadcast_play_dim(s, pmgr, dim, g_transport_pkt);
             }
             if s.pending_effects.len < MAX_PENDING_RELAYS {
                 s.pending_effects.push(JavaEffectRelay {
@@ -83,6 +83,7 @@ fn trigger_redstone_and_tnt_dim(s: Server&, w: world::World&, pmgr: player::Mana
                     y:         ch.y,
                     z:         ch.z,
                     data:      BELL_RING_DIRECTION_NORTH,
+                    dim:       dim,
                 });
             }
         }

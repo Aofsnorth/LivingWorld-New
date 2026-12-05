@@ -408,7 +408,7 @@ fn try_interact_bedrock_block(
             send_reliable(s, peer_idx, g_bint_pkt);
         }
         if fres.anger_bees {
-            mob::queue_bee_hive_anger(bx, by, bz, pmgr.players[pidx].entity_id, 2);
+            mob::queue_bee_hive_anger_dim(pdim, bx, by, bz, pmgr.players[pidx].entity_id, 2);
         }
         if fres.safely_harvested_honey {
             let hidx = command::find_advancement_index("minecraft:husbandry/safely_harvest_honey");

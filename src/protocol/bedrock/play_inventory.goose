@@ -38,26 +38,29 @@ fn broadcast_player_swing(s: Server&, peer_idx: i64, pmgr: player::Manager&, pid
     pmgr.players[pidx].pending_swing = true;
     g_play_inv_anim_pkt.clear();
     bedrock_packets::encode_animate(g_play_inv_anim_pkt, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "attack");
-    broadcast_game_packet_except(s, peer_idx, g_play_inv_anim_pkt);
+    let dim = if peer_idx >= 0 && peer_idx < s.peers.len { s.peers[peer_idx].current_dim } else { pmgr.players[pidx].dim };
+    broadcast_game_packet_except_dim(s, dim, peer_idx, g_play_inv_anim_pkt);
 }
 
 fn broadcast_player_build_swing(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64) {
     pmgr.players[pidx].pending_swing = true;
     g_play_inv_anim_pkt.clear();
     bedrock_packets::encode_animate(g_play_inv_anim_pkt, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "build");
-    broadcast_game_packet_except(s, peer_idx, g_play_inv_anim_pkt);
+    let dim = if peer_idx >= 0 && peer_idx < s.peers.len { s.peers[peer_idx].current_dim } else { pmgr.players[pidx].dim };
+    broadcast_game_packet_except_dim(s, dim, peer_idx, g_play_inv_anim_pkt);
 }
 
 fn broadcast_bedrock_equipment(s: Server&, peer_idx: i64, p: player::Player&) {
+    let dim = if peer_idx >= 0 && peer_idx < s.peers.len { s.peers[peer_idx].current_dim } else { p.dim };
     let hs = if p.selected_slot < 9 { p.selected_slot } else { 0 };
     let hst = p.inventory[hs];
     g_play_inv_equip_pkt.clear();
     bedrock_packets::encode_mob_equipment(g_play_inv_equip_pkt, p.entity_id as! u64, hst.item_id, hst.count, hs, hs, WINDOW_ID_INVENTORY);
-    broadcast_game_packet_except(s, peer_idx, g_play_inv_equip_pkt);
+    broadcast_game_packet_except_dim(s, dim, peer_idx, g_play_inv_equip_pkt);
     let off = player::offhand_item(p);
     g_play_inv_equip_pkt.clear();
     bedrock_packets::encode_mob_equipment(g_play_inv_equip_pkt, p.entity_id as! u64, off.item_id, off.count, 0, 0, WINDOW_ID_OFFHAND);
-    broadcast_game_packet_except(s, peer_idx, g_play_inv_equip_pkt);
+    broadcast_game_packet_except_dim(s, dim, peer_idx, g_play_inv_equip_pkt);
     g_play_inv_equip_pkt.clear();
     bedrock_packets::encode_mob_armour_equipment(
         g_play_inv_equip_pkt,
@@ -67,7 +70,7 @@ fn broadcast_bedrock_equipment(s: Server&, peer_idx: i64, p: player::Player&) {
         p.inventory[player::SLOT_LEGGINGS].item_id,
         p.inventory[player::SLOT_BOOTS].item_id,
     );
-    broadcast_game_packet_except(s, peer_idx, g_play_inv_equip_pkt);
+    broadcast_game_packet_except_dim(s, dim, peer_idx, g_play_inv_equip_pkt);
 }
 
 fn resync_block_to_peer_dim(

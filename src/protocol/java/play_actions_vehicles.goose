@@ -154,7 +154,7 @@ fn handle_java_entity_interact(
                         send_conn(c, sl);
                         var eq: u8[>..] = [];
                         java_packets::encode_set_equipment(eq, p.entity_id, 0, p.inventory[hslot]);
-                        broadcast_play_except(s, c.fd, eq);
+                        broadcast_play_except_dim(s, pmgr, p.dim, c.fd, eq);
                     }
                     var hm: u8[>..] = [];
                     java_packets::encode_horse_metadata(hm, m);
@@ -207,7 +207,7 @@ fn handle_java_move_vehicle(
         boat::move_to(bidx, vx, vy, vz, vyaw, boat::ORIGIN_JAVA);
         g_veh_pkt.clear();
         java_packets::encode_entity_teleport(g_veh_pkt, vid, vx, vy, vz, vyaw, 0.0, true);
-        broadcast_play_except(s, c.fd, g_veh_pkt);
+        broadcast_play_except_dim(s, pmgr, boat::g_boats[bidx].dim, c.fd, g_veh_pkt);
     } else {
         let midx = mob::find_by_entity_id(mobs, vid);
         if midx >= 0 && midx < mobs.mobs.len {
@@ -227,7 +227,7 @@ fn handle_java_move_vehicle(
                 g_veh_pkt.clear();
                 java_packets::encode_entity_position_sync(g_veh_pkt, vid, vx, vy, vz, vyaw, vpitch, true);
                 java_packets::encode_rotate_head(g_veh_pkt, vid, vyaw);
-                broadcast_play_except(s, c.fd, g_veh_pkt);
+                broadcast_play_except_dim(s, pmgr, m.dim, c.fd, g_veh_pkt);
             }
         } else if !is_valid_vehicle_move(vx, vy, vz, vyaw, vpitch) || !is_within_vehicle_step(vx, vy, vz, p.x, p.y, p.z) {
             resync_java_vehicle(c, vid, false, false, p.x, p.y, p.z, p.yaw, p.pitch);

@@ -579,7 +579,7 @@ fn finish_java_move(
             let step_snd = sound::block_step_sound(g_pw_str);
             g_pw_pkt.clear();
             java_packets::encode_sound(g_pw_pkt, step_snd, SOUND_CAT_PLAYERS, nx, ny, nz, 0.15, 1.0, 0);
-            broadcast_play_except(s, c.fd, g_pw_pkt);
+            broadcast_play_except_dim(s, pmgr, p.dim, c.fd, g_pw_pkt);
             if s.pending_effects.len < 32 {
                 s.pending_effects.push(JavaEffectRelay {
                     kind:      EFFECT_RELAY_STEP_SOUND,
@@ -588,6 +588,7 @@ fn finish_java_move(
                     y:         floor(ny) as i32,
                     z:         pz,
                     data:      step_blk,
+                    dim:       p.dim,
                 });
             }
         }

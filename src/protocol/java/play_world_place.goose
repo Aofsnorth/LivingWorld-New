@@ -412,7 +412,7 @@ fn place_java_block(
 
     g_jp_sw_pkt.clear();
     java_packets::encode_entity_animation(g_jp_sw_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
-    broadcast_play_except(s, c.fd, g_jp_sw_pkt);
+    broadcast_play_except_dim(s, pmgr, pdim, c.fd, g_jp_sw_pkt);
     pmgr.players[c.player_idx].pending_swing = true;
 
     if redstone::is_redstone_block(final_id) {
@@ -427,6 +427,6 @@ fn place_java_block(
         sync_hotbar(c, pmgr.players[c.player_idx]);
         g_jp_eq_pkt.clear();
         java_packets::encode_set_equipment(g_jp_eq_pkt, pmgr.players[c.player_idx].entity_id, 0, pmgr.players[c.player_idx].inventory[slot]);
-        broadcast_play_except(s, c.fd, g_jp_eq_pkt);
+        broadcast_play_except_dim(s, pmgr, pdim, c.fd, g_jp_eq_pkt);
     }
 }

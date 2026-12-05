@@ -327,10 +327,10 @@ fn handle_play_use_item_on_inner(
             broadcast_play_dim(s, pmgr, pdim, g_pwi_pkt);
             g_pwi_pkt.clear();
             java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
-            broadcast_play_except(s, c.fd, g_pwi_pkt);
+            broadcast_play_except_dim(s, pmgr, pdim, c.fd, g_pwi_pkt);
             pmgr.players[c.player_idx].pending_swing = true;
             if s.pending_effects.len < 32 {
-                s.pending_effects.push(JavaEffectRelay { kind: EFFECT_RELAY_BELL_RING, entity_id: c.entity_id, x: bx, y: by, z: bz, data: bell_dir });
+                s.pending_effects.push(JavaEffectRelay { kind: EFFECT_RELAY_BELL_RING, entity_id: c.entity_id, x: bx, y: by, z: bz, data: bell_dir, dim: pdim });
             }
             send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
             return;
@@ -457,7 +457,7 @@ fn handle_play_use_item_on_inner(
                 send_conn(c, g_pwi_pkt);
             }
             if fres.anger_bees {
-                mob::queue_bee_hive_anger(bx, by, bz, pmgr.players[c.player_idx].entity_id, 2);
+                mob::queue_bee_hive_anger_dim(pdim, bx, by, bz, pmgr.players[c.player_idx].entity_id, 2);
             }
             if fres.safely_harvested_honey {
                 if g_pwi_adv_honey_idx == -2 {
@@ -560,7 +560,7 @@ fn handle_play_use_item_on_inner(
             }
             g_pwi_pkt.clear();
             java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
-            broadcast_play_except(s, c.fd, g_pwi_pkt);
+            broadcast_play_except_dim(s, pmgr, pdim, c.fd, g_pwi_pkt);
             pmgr.players[c.player_idx].pending_swing = true;
             send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
             return;
@@ -578,7 +578,7 @@ fn handle_play_use_item_on_inner(
                 }
                 g_pwi_pkt.clear();
                 java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
-                broadcast_play_except(s, c.fd, g_pwi_pkt);
+                broadcast_play_except_dim(s, pmgr, pdim, c.fd, g_pwi_pkt);
                 pmgr.players[c.player_idx].pending_swing = true;
                 send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
                 return;
@@ -604,12 +604,12 @@ fn handle_play_use_item_on_inner(
                 java_packets::encode_sound(g_pwi_pkt, dsnd_name, SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, 1.0, 1.0, 0);
                 broadcast_play_dim(s, pmgr, pdim, g_pwi_pkt);
                 if s.pending_effects.len < 32 {
-                    s.pending_effects.push(JavaEffectRelay { kind: EFFECT_RELAY_DOOR_TOGGLE, entity_id: c.entity_id, x: bx, y: by, z: bz, data: new_st });
+                    s.pending_effects.push(JavaEffectRelay { kind: EFFECT_RELAY_DOOR_TOGGLE, entity_id: c.entity_id, x: bx, y: by, z: bz, data: new_st, dim: pdim });
                 }
             }
             g_pwi_pkt.clear();
             java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
-            broadcast_play_except(s, c.fd, g_pwi_pkt);
+            broadcast_play_except_dim(s, pmgr, pdim, c.fd, g_pwi_pkt);
             pmgr.players[c.player_idx].pending_swing = true;
             trigger_redstone_and_tnt_dim(s, w, pmgr, pdim, bx, by, bz);
             send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
@@ -632,7 +632,7 @@ fn handle_play_use_item_on_inner(
                 broadcast_block_update_dim(s, pmgr, pdim, bx, by, bz, blocks::AIR);
                 g_pwi_pkt.clear();
                 java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
-                broadcast_play_except(s, c.fd, g_pwi_pkt);
+                broadcast_play_except_dim(s, pmgr, pdim, c.fd, g_pwi_pkt);
                 pmgr.players[c.player_idx].pending_swing = true;
                 send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
                 return;

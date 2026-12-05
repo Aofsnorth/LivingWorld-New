@@ -250,11 +250,14 @@ fn send_initial_play(
     pump_chunk_queue_dim(c, w, p.dim, 9);
 
     // Introduce existing online players to the newcomer, and broadcast newcomer to others
+    // Tab list update is global; entity spawn + metadata are scoped to the newcomer's dimension.
     g_jhs_play_wire.clear();
     java_packets::encode_player_info_add_pooled(g_jhs_play_wire, pmgr, c.player_idx);
+    broadcast_play_except(s, c.fd, g_jhs_play_wire);
+    g_jhs_play_wire.clear();
     java_packets::encode_spawn_player_entity(g_jhs_play_wire, pmgr.players[c.player_idx]);
     java_packets::encode_player_metadata(g_jhs_play_wire, pmgr.players[c.player_idx]);
-    broadcast_play_except(s, c.fd, g_jhs_play_wire);
+    broadcast_play_except_dim(s, pmgr, p.dim, c.fd, g_jhs_play_wire);
 
     g_jhs_play_wire.clear();
     for i in pmgr.players.len {

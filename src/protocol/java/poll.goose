@@ -133,7 +133,7 @@ fn disconnect_java_conn(
             pmgr.players[c.player_idx].riding_entity_id = -1;
             g_poll_pkt.clear();
             java_packets::encode_set_passengers(g_poll_pkt, dc_boat, 0);
-            broadcast_play(s, g_poll_pkt);
+            broadcast_play_dim(s, pmgr, dc_dim, g_poll_pkt);
         }
         g_poll_pkt.clear();
         if reason.len > 0 {

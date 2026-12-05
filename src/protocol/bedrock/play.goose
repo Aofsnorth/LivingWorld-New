@@ -342,7 +342,8 @@ fn handle_single_game_packet(
             let st = pmgr.players[pidx].inventory[hslot];
             var eq_pkt: u8[>..] = [];
             bedrock_packets::encode_mob_equipment(eq_pkt, pmgr.players[pidx].entity_id as! u64, st.item_id, st.count, hslot, hslot, WINDOW_ID_INVENTORY);
-            broadcast_game_packet_except(s, peer_idx, eq_pkt);
+            let dim = s.peers[peer_idx].current_dim;
+            broadcast_game_packet_except_dim(s, dim, peer_idx, eq_pkt);
         }
     } else if pk_id == bedrock_packets::PK_ANIMATE {
         let pidx = s.peers[peer_idx].player_idx;
@@ -359,7 +360,8 @@ fn handle_single_game_packet(
             }
             var an_pkt: u8[>..] = [];
             bedrock_packets::encode_animate(an_pkt, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "attack");
-            broadcast_game_packet_except(s, peer_idx, an_pkt);
+            let dim = s.peers[peer_idx].current_dim;
+            broadcast_game_packet_except_dim(s, dim, peer_idx, an_pkt);
         }
     } else if pk_id == bedrock_packets::PK_PLAYER_ACTION {
         let pidx = s.peers[peer_idx].player_idx;
@@ -384,7 +386,8 @@ fn handle_single_game_packet(
             let p = pmgr.players[pidx];
             var ad: u8[>..] = [];
             bedrock_packets::encode_set_actor_data_player(ad, p.entity_id as! u64, p.air_supply, p.breathing, p.sneaking, p.sprinting, p.swimming, p.on_fire, w.age as! u64);
-            broadcast_game_packet_except(s, peer_idx, ad);
+            let dim = s.peers[peer_idx].current_dim;
+            broadcast_game_packet_except_dim(s, dim, peer_idx, ad);
         } else {
             handle_bedrock_break_action(s, peer_idx, pidx, act, pa.bx, pa.by, pa.bz, pa.face, w, pmgr, perms, drop_store, containers);
         }

@@ -69,6 +69,7 @@ fn run_all() {
     test_wave92_parity();
     test_wave93_parity();
     test_wave94_parity();
+    test_wave95_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -2477,4 +2478,142 @@ fn test_wave94_parity() {
     assert(ow_rx.len == 0 && ne_rx.len == 0);
 
     net::close(ow_cli); net::close(ow_srv); net::close(ne_cli); net::close(ne_srv); net::close(lfd); net::close(udp_fd);
+}
+
+fn test_wave95_parity() {
+    // 1. mob::alert_pack_anger isolates Overworld, Nether, and End packmates.
+    var ms = mob::Store {};
+    let src_wolf_eid = mob::spawn_with_options(ms, mob::MOB_WOLF, 10.5, 64.0, 10.5, 1, false);
+    let ne_wolf_eid = mob::spawn_with_options(ms, mob::MOB_WOLF, 12.5, 64.0, 10.5, 1, false);
+    let ow_wolf_eid = mob::spawn_with_options(ms, mob::MOB_WOLF, 11.5, 64.0, 10.5, 1, false);
+    let en_wolf_eid = mob::spawn_with_options(ms, mob::MOB_WOLF, 10.5, 64.0, 11.5, 1, false);
+    let src_w = mob::find_by_entity_id(ms, src_wolf_eid);
+    let ne_w = mob::find_by_entity_id(ms, ne_wolf_eid);
+    let ow_w = mob::find_by_entity_id(ms, ow_wolf_eid);
+    let en_w = mob::find_by_entity_id(ms, en_wolf_eid);
+    assert(src_w >= 0 && ne_w >= 0 && ow_w >= 0 && en_w >= 0);
+    ms.mobs[src_w].dim = world::DIM_NETHER;
+    ms.mobs[ne_w].dim = world::DIM_NETHER;
+    ms.mobs[ow_w].dim = world::DIM_OVERWORLD;
+    ms.mobs[en_w].dim = world::DIM_END;
+
+    mob::alert_pack_anger(ms, src_w, 555);
+    assert(ms.mobs[ne_w].provoked && ms.mobs[ne_w].anger_target_id == 555 && ms.mobs[ne_w].target_entity_id == 555);
+    assert(!ms.mobs[ow_w].provoked && ms.mobs[ow_w].anger_target_id != 555);
+    assert(!ms.mobs[en_w].provoked && ms.mobs[en_w].anger_target_id != 555);
+
+    let src_zp_eid = mob::spawn_with_options(ms, mob::MOB_ZOMBIFIED_PIGLIN, 40.5, 64.0, 40.5, 1, false);
+    let ow_zp_eid = mob::spawn_with_options(ms, mob::MOB_ZOMBIFIED_PIGLIN, 42.0, 64.0, 40.5, 1, false);
+    let ne_zp_eid = mob::spawn_with_options(ms, mob::MOB_ZOMBIFIED_PIGLIN, 41.0, 64.0, 40.5, 1, false);
+    let src_zp = mob::find_by_entity_id(ms, src_zp_eid);
+    let ow_zp = mob::find_by_entity_id(ms, ow_zp_eid);
+    let ne_zp = mob::find_by_entity_id(ms, ne_zp_eid);
+    assert(src_zp >= 0 && ow_zp >= 0 && ne_zp >= 0);
+    ms.mobs[src_zp].dim = world::DIM_OVERWORLD;
+    ms.mobs[ow_zp].dim = world::DIM_OVERWORLD;
+    ms.mobs[ne_zp].dim = world::DIM_NETHER;
+
+    mob::alert_pack_anger(ms, src_zp, 666);
+    assert(ms.mobs[ow_zp].provoked && ms.mobs[ow_zp].anger_target_id == 666);
+    assert(!ms.mobs[ne_zp].provoked && ms.mobs[ne_zp].anger_target_id != 666);
+
+    // 2. Dual-dim queue_bee_hive_anger_dim batch flushes strictly per dimension.
+    var drain_ms = mob::Store {};
+    mob::flush_pending_bee_anger(drain_ms);
+    var bms = mob::Store {};
+    let ow_bee_eid = mob::spawn_with_options(bms, mob::MOB_BEE, 20.5, 64.5, 20.5, 1, false);
+    let ne_bee_eid = mob::spawn_with_options(bms, mob::MOB_BEE, 21.0, 64.5, 20.5, 1, false);
+    let en_bee_eid = mob::spawn_with_options(bms, mob::MOB_BEE, 20.5, 64.5, 21.0, 1, false);
+    let ow_b = mob::find_by_entity_id(bms, ow_bee_eid);
+    let ne_b = mob::find_by_entity_id(bms, ne_bee_eid);
+    let en_b = mob::find_by_entity_id(bms, en_bee_eid);
+    assert(ow_b >= 0 && ne_b >= 0 && en_b >= 0);
+    bms.mobs[ow_b].dim = world::DIM_OVERWORLD;
+    bms.mobs[ne_b].dim = world::DIM_NETHER;
+    bms.mobs[en_b].dim = world::DIM_END;
+
+    mob::queue_bee_hive_anger_dim(world::DIM_OVERWORLD, 20, 64, 20, 811, 1);
+    mob::queue_bee_hive_anger_dim(world::DIM_END, 20, 64, 20, 822, 1);
+    mob::flush_pending_bee_anger(bms);
+    assert(bms.mobs[ow_b].provoked && bms.mobs[ow_b].anger_target_id == 811);
+    assert(!bms.mobs[ne_b].provoked && bms.mobs[ne_b].anger_target_id != 811 && bms.mobs[ne_b].anger_target_id != 822);
+    assert(bms.mobs[en_b].provoked && bms.mobs[en_b].anger_target_id == 822);
+    assert(bms.mobs.len == 5);
+    assert(bms.mobs[3].species == mob::MOB_BEE && bms.mobs[3].dim == world::DIM_OVERWORLD && bms.mobs[3].anger_target_id == 811);
+    assert(bms.mobs[4].species == mob::MOB_BEE && bms.mobs[4].dim == world::DIM_END && bms.mobs[4].anger_target_id == 822);
+
+    // 3. Respawn old_dim/new_dim split via broadcast_play_except_dim.
+    let lfd = net::tcp_listen("127.0.0.1", 27828);
+    assert(lfd >= 0);
+    let mv_cli = net::tcp_connect("127.0.0.1", 27828);
+    assert(mv_cli >= 0);
+    var mv_srv: i64 = -1;
+    var tries:  i32 = 0;
+    while mv_srv < 0 && tries < 500 { mv_srv = net::tcp_accept(lfd); if mv_srv < 0 { sleep_ms(1); } tries++; }
+    assert(mv_srv >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", 27828);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    tries = 0;
+    while ow_srv < 0 && tries < 500 { ow_srv = net::tcp_accept(lfd); if ow_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ow_srv >= 0);
+    let ne_cli = net::tcp_connect("127.0.0.1", 27828);
+    assert(ne_cli >= 0);
+    var ne_srv: i64 = -1;
+    tries = 0;
+    while ne_srv < 0 && tries < 500 { ne_srv = net::tcp_accept(lfd); if ne_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ne_srv >= 0);
+
+    var pmgr = player::Manager {};
+    pmgr.players.push(player::Player { dim: world::DIM_NETHER, online: true });
+    pmgr.players.push(player::Player { dim: world::DIM_OVERWORLD, online: true });
+    pmgr.players.push(player::Player { dim: world::DIM_NETHER, online: true });
+    var jsrv = java_proto::Server {};
+    jsrv.conns.push(java_proto::JavaConn { fd: mv_srv, state: java_proto::ConnState.Play, player_idx: 0, compression_threshold: -1 });
+    jsrv.conns.push(java_proto::JavaConn { fd: ow_srv, state: java_proto::ConnState.Play, player_idx: 1, compression_threshold: -1 });
+    jsrv.conns.push(java_proto::JavaConn { fd: ne_srv, state: java_proto::ConnState.Play, player_idx: 2, compression_threshold: -1 });
+
+    let old_dim = pmgr.players[0].dim;
+    let new_dim = world::DIM_OVERWORLD;
+    pmgr.players[0].dim = new_dim;
+    var pkt: u8[>..] = [];
+    java_packets::encode_level_event(pkt, java_packets::LEVEL_EVENT_SOUND_ANVIL_LAND, 2, 64, 2, 0, false);
+
+    // Despawn to old_dim (Nether) reaches only ne_srv.
+    java_proto::broadcast_play_except_dim(jsrv, pmgr, old_dim, mv_srv, pkt);
+    java_proto::flush_tx(jsrv.conns[2]);
+    var mv_rx: u8[>..] = [];
+    var ow_rx: u8[>..] = [];
+    var ne_rx: u8[>..] = [];
+    tries = 0;
+    while ne_rx.len == 0 && tries < 500 {
+        let g = net::tcp_recv(ne_cli, ne_rx, 2048);
+        let _ = net::tcp_recv(mv_cli, mv_rx, 2048);
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        if g <= 0 && ne_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(mv_cli, mv_rx, 2048);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    assert(ne_rx.len > 0 && mv_rx.len == 0 && ow_rx.len == 0);
+
+    // Respawn to new_dim (Overworld) reaches only ow_srv (mover excluded).
+    ne_rx.clear();
+    java_proto::broadcast_play_except_dim(jsrv, pmgr, new_dim, mv_srv, pkt);
+    java_proto::flush_tx(jsrv.conns[1]);
+    tries = 0;
+    while ow_rx.len == 0 && tries < 500 {
+        let g = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(mv_cli, mv_rx, 2048);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+        if g <= 0 && ow_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(mv_cli, mv_rx, 2048);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+    assert(ow_rx.len > 0 && mv_rx.len == 0 && ne_rx.len == 0);
+
+    net::close(mv_cli); net::close(mv_srv); net::close(ow_cli); net::close(ow_srv); net::close(ne_cli); net::close(ne_srv); net::close(lfd);
 }

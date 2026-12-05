@@ -65,6 +65,7 @@ fn run_all() {
     test_wave92_batch_broadcast_dim();
     test_wave93_bedrock_effect_relay_dim();
     test_wave94_except_dim();
+    test_wave95_java_effect_relay_dim();
     print("[PASS] test_crossplay");
 }
 
@@ -3630,4 +3631,78 @@ fn test_wave94_except_dim() {
     bedrock_proto::broadcast_game_packet_except_dim(bsrv, world::DIM_END, -1, bpkt);
     assert(bsrv.peers[0].send_seq == 0 && bsrv.peers[1].send_seq == 2 && bsrv.peers[2].send_seq == 2 && bsrv.peers[3].send_seq == 1);
     net::close(udp_fd);
+}
+
+fn test_wave95_java_effect_relay_dim() {
+    let lfd = net::tcp_listen("127.0.0.1", 27827);
+    assert(lfd >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", 27827);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    var tries:  i32 = 0;
+    while ow_srv < 0 && tries < 500 { ow_srv = net::tcp_accept(lfd); if ow_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ow_srv >= 0);
+    let ne_cli = net::tcp_connect("127.0.0.1", 27827);
+    assert(ne_cli >= 0);
+    var ne_srv: i64 = -1;
+    tries = 0;
+    while ne_srv < 0 && tries < 500 { ne_srv = net::tcp_accept(lfd); if ne_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ne_srv >= 0);
+
+    var pmgr = player::Manager {};
+    pmgr.players.push(player::Player { dim: world::DIM_OVERWORLD, online: true });
+    pmgr.players.push(player::Player { dim: world::DIM_NETHER, online: true });
+    var jsrv = java_proto::Server {};
+    jsrv.conns.push(java_proto::JavaConn { fd: ow_srv, state: java_proto::ConnState.Play, player_idx: 0, compression_threshold: -1 });
+    jsrv.conns.push(java_proto::JavaConn { fd: ne_srv, state: java_proto::ConnState.Play, player_idx: 1, compression_threshold: -1 });
+
+    let udp_fd = net::udp_bind("127.0.0.1", 0);
+    assert(udp_fd >= 0);
+    var bsrv = bedrock_proto::Server {};
+    bsrv.udp_fd = udp_fd;
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39731, spawned: true, entity_id: 951, active: true, current_dim: world::DIM_OVERWORLD });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39732, spawned: true, entity_id: 952, active: true, current_dim: world::DIM_NETHER });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39733, spawned: true, entity_id: 953, active: true, current_dim: world::DIM_END });
+
+    let oak_door = blocks::id_by_state_str("minecraft:oak_door[facing=north,half=lower,hinge=left,open=true,powered=false]");
+    assert(oak_door > 0);
+
+    // 1. Mixed Overworld + Nether JavaEffectRelay entries queued together stay dim-isolated (no cross-dim leak/coalescing).
+    jsrv.pending_effects.push(java_proto::JavaEffectRelay { kind: crossplay::RELAY_EFFECT_CRACK, entity_id: 1, x: 4, y: 64, z: 5, data: 3, dim: world::DIM_NETHER });
+    jsrv.pending_effects.push(java_proto::JavaEffectRelay { kind: crossplay::RELAY_EFFECT_DESTROY, entity_id: 2, x: 4, y: 64, z: 5, data: blocks::STONE, dim: world::DIM_OVERWORLD });
+    jsrv.pending_effects.push(java_proto::JavaEffectRelay { kind: crossplay::RELAY_EFFECT_STEP, entity_id: 3, x: 6, y: 64, z: 7, data: blocks::STONE, dim: world::DIM_NETHER });
+    jsrv.pending_effects.push(java_proto::JavaEffectRelay { kind: crossplay::RELAY_EFFECT_DOOR, entity_id: 4, x: 8, y: 64, z: 9, data: oak_door, dim: world::DIM_OVERWORLD });
+    let r_mix = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+    assert(r_mix == 4 && jsrv.pending_effects.len == 0);
+    assert(bsrv.peers[0].send_seq == 2 && bsrv.peers[1].send_seq == 2 && bsrv.peers[2].send_seq == 0);
+
+    // 2. Bell relay sends 3 dim-scoped Bedrock packets (block_event, block_actor_data, play_sound) strictly to matching dim.
+    jsrv.pending_effects.push(java_proto::JavaEffectRelay { kind: crossplay::RELAY_EFFECT_BELL, entity_id: 5, x: 10, y: 66, z: -3, data: 2, dim: world::DIM_NETHER });
+    jsrv.pending_effects.push(java_proto::JavaEffectRelay { kind: crossplay::RELAY_EFFECT_CRACK, entity_id: 6, x: 10, y: 66, z: -3, data: 10, dim: world::DIM_OVERWORLD });
+    let r_bell = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+    assert(r_bell == 2 && jsrv.pending_effects.len == 0);
+    assert(bsrv.peers[0].send_seq == 3 && bsrv.peers[1].send_seq == 5 && bsrv.peers[2].send_seq == 0);
+
+    // 3. End bell relay sends all 3 packets only to End peer.
+    jsrv.pending_effects.push(java_proto::JavaEffectRelay { kind: crossplay::RELAY_EFFECT_BELL, entity_id: 7, x: 0, y: 70, z: 0, data: 0, dim: world::DIM_END });
+    let r_end = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+    assert(r_end == 1 && jsrv.pending_effects.len == 0);
+    assert(bsrv.peers[0].send_seq == 3 && bsrv.peers[1].send_seq == 5 && bsrv.peers[2].send_seq == 3);
+
+    // 4. Verify Java sockets stay quiet (effects flow Java -> Bedrock only) and drain cleanly when !b_active.
+    var ow_rx: u8[>..] = [];
+    var ne_rx: u8[>..] = [];
+    sleep_ms(3);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 1024);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 1024);
+    assert(ow_rx.len == 0 && ne_rx.len == 0);
+
+    bsrv.peers.clear();
+    jsrv.pending_effects.push(java_proto::JavaEffectRelay { kind: crossplay::RELAY_EFFECT_CRACK, entity_id: 8, x: 1, y: 64, z: 1, data: 1, dim: world::DIM_OVERWORLD });
+    jsrv.pending_effects.push(java_proto::JavaEffectRelay { kind: crossplay::RELAY_EFFECT_BELL, entity_id: 9, x: 2, y: 64, z: 2, data: 1, dim: world::DIM_NETHER });
+    jsrv.pending_effects.push(java_proto::JavaEffectRelay { kind: crossplay::RELAY_EFFECT_DOOR, entity_id: 10, x: 3, y: 64, z: 3, data: oak_door, dim: world::DIM_END });
+    let r_idle = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+    assert(r_idle == 3 && jsrv.pending_effects.len == 0);
+
+    net::close(ow_cli); net::close(ow_srv); net::close(ne_cli); net::close(ne_srv); net::close(lfd); net::close(udp_fd);
 }
