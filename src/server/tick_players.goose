@@ -195,13 +195,17 @@ fn tick_players_phase(
             if java_proto::g_damage_trace_enabled {
                 java_proto::damage_trace_player(p, "environment:before");
             }
-            if p.edition == version::Edition.Java && g_prev_hp[pi] > 0.0 {
+            if g_prev_hp[pi] > 0.0 {
                 let tick_cause: const u8[:] = if p.hunger_state.food == 0 {
                     "starve"
                 } else {
                     "generic"
                 };
-                java_proto::sync_player_env_fatal_damage(java_srv, players, pi, tick_cause);
+                if p.edition == version::Edition.Java {
+                    java_proto::sync_player_env_fatal_damage(java_srv, players, pi, tick_cause);
+                } else {
+                    crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64, tick_cause);
+                }
                 p.pending_hurt = false;
             } else if p.death_ticks < DEATH_POOF_TICKS {
                 p.death_ticks++;
@@ -236,20 +240,27 @@ fn tick_players_phase(
         let air_changed = p.air_supply != prev_air;
         let other_visible_change = p.on_fire != was_on_fire || p.swimming != prev_swimming;
         if env.meta_changed { p.meta_dirty = true; }
-        if p.edition == version::Edition.Java && env.died {
-            if env.damage_cause == "drown" {
-                java_proto::sync_player_drowning(java_srv, players, pi);
-            } else if is_contact_damage_cause(env.damage_cause) {
-                crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64, env.damage_cause);
+        if env.died {
+            let fatal_cause: const u8[:] = if env.damage_cause.len > 0 {
+                env.damage_cause
+            } else if p.y < player::VOID_DAMAGE_Y {
+                "void"
             } else {
-                let fatal_cause: const u8[:] = if env.damage_cause.len > 0 {
-                    env.damage_cause
-                } else if p.y < player::VOID_DAMAGE_Y {
-                    "void"
+                "generic"
+            };
+            if p.edition == version::Edition.Java {
+                if env.damage_cause == "drown" {
+                    java_proto::sync_player_drowning(java_srv, players, pi);
+                } else if is_contact_damage_cause(env.damage_cause) {
+                    crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64, env.damage_cause);
                 } else {
-                    "generic"
-                };
-                java_proto::sync_player_env_fatal_damage(java_srv, players, pi, fatal_cause);
+                    java_proto::sync_player_env_fatal_damage(java_srv, players, pi, fatal_cause);
+                }
+            } else {
+                crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64, fatal_cause);
+                if env.meta_changed {
+                    bedrock_proto::sync_player_vitals(rt.bedrock_srv, p, w.age as! u64, true, false);
+                }
             }
             p.pending_hurt = false;
             continue;
@@ -300,6 +311,51 @@ fn tick_players_phase(
     if online_cnt >= 2 {
         crossplay::tick_player_push(java_srv, rt.bedrock_srv, players, w.age as! u64);
     }
+}
+
+fn chunk_near_any_online_player(players: player::Manager&, dim: i32, cx: i32, cz: i32, keep_r: i32) -> bool {
+    for &p in players.players {
+        if !p.online || p.dim != dim { continue; }
+        let pcx = world::floor_div16(floor(p.x) as i32);
+        let pcz = world::floor_div16(floor(p.z) as i32);
+        if world::abs_i32(cx - pcx) <= keep_r && world::abs_i32(cz - pcz) <= keep_r {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn evict_far_chunks_multiplayer_budgeted(
+    w:          world::World&,
+    players:    player::Manager&,
+    keep_r:     i32,
+    max_chunks: i64,
+    budget_ns:  i64,
+) -> i64, bool {
+    let start_ns = clock_ns();
+    var evicted:   i64 = 0;
+    var attempted: i64 = 0;
+    while w.eviction_chunk_cursor < w.chunks.len {
+        let i = w.eviction_chunk_cursor;
+        let cdim = w.chunks[i].dim;
+        let ccx = w.chunks[i].cx;
+        let ccz = w.chunks[i].cz;
+        if chunk_near_any_online_player(players, cdim, ccx, ccz, keep_r) {
+            w.eviction_chunk_cursor++;
+            continue;
+        }
+        if attempted >= max_chunks || (attempted > 0 && (clock_ns() - start_ns) >= budget_ns) {
+            return evicted, true;
+        }
+        attempted++;
+        if world::unload_chunk_dim(w, cdim, ccx, ccz) {
+            evicted++;
+        } else {
+            w.eviction_chunk_cursor++;
+        }
+    }
+    w.eviction_chunk_cursor = 0;
+    return evicted, false;
 }
 
 fn tick_maintenance_phase(
@@ -359,19 +415,24 @@ fn tick_maintenance_phase(
                     EVICT_BUDGET_NS,
                 );
                 evict_more = more;
-            } else if online_cnt == 1 {
-                var pcx: i32 = 0;
-                var pcz: i32 = 0;
-                for &p in players.players {
-                    if p.online {
-                        pcx = world::floor_div16(p.x as i32);
-                        pcz = world::floor_div16(p.z as i32);
-                        break;
-                    }
-                }
+            } else {
                 let keep_r = (if rt.cfg.java.view_distance > rt.cfg.bedrock.view_distance { rt.cfg.java.view_distance } else { rt.cfg.bedrock.view_distance }) + CHUNK_EVICT_KEEP_MARGIN;
-                let _, more = world::evict_far_chunks_budgeted(w, pcx, pcz, keep_r, EVICT_MAX_CHUNKS_TICK, EVICT_BUDGET_NS);
-                evict_more = more;
+                if online_cnt == 1 {
+                    var pcx: i32 = 0;
+                    var pcz: i32 = 0;
+                    for &p in players.players {
+                        if p.online {
+                            pcx = world::floor_div16(p.x as i32);
+                            pcz = world::floor_div16(p.z as i32);
+                            break;
+                        }
+                    }
+                    let _, more = world::evict_far_chunks_budgeted(w, pcx, pcz, keep_r, EVICT_MAX_CHUNKS_TICK, EVICT_BUDGET_NS);
+                    evict_more = more;
+                } else {
+                    let _, more = evict_far_chunks_multiplayer_budgeted(w, players, keep_r, EVICT_MAX_CHUNKS_TICK, EVICT_BUDGET_NS);
+                    evict_more = more;
+                }
             }
             rt.evict_pending = evict_more;
             did_evict = true;

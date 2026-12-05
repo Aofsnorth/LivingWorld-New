@@ -336,14 +336,14 @@ fn tick_boss_raid_and_spawners(
         );
         if spawned_pat {
             for pm in pat.members {
-                let _ = mob::spawn_by_name(mobs, "zombie", pm.x, pm.y, pm.z);
+                let _ = mob::spawn_by_name(mobs, "pillager", pm.x, pm.y, pm.z);
             }
             st.patrols_spawned++;
         }
 
         if command::g_gamerules.do_trader_spawning {
             if villager::tick_wandering_trader_spawner(st.trader_spawner, st.rng_state) {
-                let _ = mob::spawn_by_id(mobs, mob::MOB_VILLAGER, tx + 8.0, ty, tz + 8.0);
+                let _ = mob::spawn_by_name(mobs, "wandering_trader", tx + 8.0, ty, tz + 8.0);
                 st.traders_spawned++;
             }
         }
