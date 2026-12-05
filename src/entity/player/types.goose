@@ -80,6 +80,7 @@ const SLOT_CHESTPLATE:     i64 = 38;
 const SLOT_HELMET:         i64 = 39;
 const SLOT_OFFHAND_LEGACY: i64 = 40;
 const SLOT_OFFHAND:        i64 = 45;
+const ENDER_CHEST_SLOTS:   i64 = 27;
 
 // Canonical Java 26.3 gold armor item IDs (matching registries-data item.goose).
 const ITEM_GOLD_HELMET:     u16 = 1088;
@@ -261,6 +262,7 @@ struct Player {
     step_dist:                 f64                 = 0.0,
     selected_slot:             u8                  = 0, // 0..8
     inventory:                 item::ItemStack[46] = [item::ItemStack {}; 46], // 0..8 hotbar, 9..35 main, 36..39 armor, 40..44 craft/legacy offhand, 45 offhand
+    ender_chest:               item::ItemStack[27] = [item::ItemStack {}; 27], // per-player 27-slot ender chest (0..26)
     hunger_state:              hunger::HungerState = hunger::HungerState {},
     xp_state:                  experience::State   = experience::State {},
     effects:                   StatusEffect[..40]  = [],

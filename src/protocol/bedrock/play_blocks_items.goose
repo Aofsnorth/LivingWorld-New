@@ -46,7 +46,7 @@ fn try_place_bedrock_boat(
     var rbz: i32 = bz;
     var placed = false;
 
-    let fx, fy, fz, fblk, found = fluid::raycast_source(w, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
+    let fx, fy, fz, fblk, found = fluid::raycast_source_dim(w, p.dim, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
     if found && fblk == blocks::WATER {
         sx = fx + 0.5;
         sy = fy + 0.9;
@@ -258,7 +258,8 @@ fn try_use_bedrock_bucket(
 
     if is_water_b || is_lava_b {
         if !has_block { return false; }
-        let target_blk = world::get_block(w, bx, by, bz);
+        let pdim = pmgr.players[pidx].dim;
+        let target_blk = world::get_block_dim(w, pdim, bx, by, bz);
         var px = bx;
         var py = by;
         var pz = bz;
@@ -268,9 +269,11 @@ fn try_use_bedrock_bucket(
             py = oy;
             pz = oz;
         }
-        let existing = world::get_block(w, px, py, pz);
+        let existing = world::get_block_dim(w, pdim, px, py, pz);
         if !blocks::is_replaceable(existing) && !blocks::is_air_like(existing) {
-            emit_block_change(s, px, py, pz, existing);
+            if pdim == world::DIM_OVERWORLD {
+                emit_block_change(s, px, py, pz, existing);
+            }
             return true;
         }
         let place_blk = if is_lava_b { blocks::LAVA } else { blocks::WATER };
@@ -285,13 +288,26 @@ fn try_use_bedrock_bucket(
             pmgr.players[pidx].ac_profile,
         );
         if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[pidx].username, px, py, pz, place_blk) {
-            emit_block_change(s, px, py, pz, existing);
+            if pdim == world::DIM_OVERWORLD {
+                emit_block_change(s, px, py, pz, existing);
+            }
             return true;
         }
-        world::set_block(w, px, py, pz, place_blk);
-        emit_block_change(s, px, py, pz, place_blk);
+        let evaporate = is_water_b && pdim == world::DIM_NETHER;
+        if !evaporate {
+            world::set_block_dim(w, pdim, px, py, pz, place_blk);
+            if pdim == world::DIM_OVERWORLD {
+                emit_block_change(s, px, py, pz, world::get_block_dim(w, pdim, px, py, pz));
+            }
+        }
         var psnd: u8[>..] = [];
-        let sname: const u8[:] = if is_lava_b { "bucket.empty_lava" } else { "bucket.empty_water" };
+        let sname: const u8[:] = if evaporate {
+            "random.fizz"
+        } else if is_lava_b {
+            "bucket.empty_lava"
+        } else {
+            "bucket.empty_water"
+        };
         bedrock_packets::encode_play_sound(psnd, sname, px + 0.5, py + 0.5, pz + 0.5, 1.0, 1.0);
         send_reliable(s, peer_idx, psnd);
         broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
@@ -306,14 +322,15 @@ fn try_use_bedrock_bucket(
     // Empty bucket: scoop water or lava source via eye raycast or clicked cell.
     let p = pmgr.players[pidx];
     let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
-    var fx, fy, fz, fblk, found = fluid::raycast_source(w, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
+    let pdim = p.dim;
+    var fx, fy, fz, fblk, found = fluid::raycast_source_dim(w, pdim, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
     if !found && has_block {
-        let cb = world::get_block(w, bx, by, bz);
+        let cb = world::get_block_dim(w, pdim, bx, by, bz);
         if cb == blocks::WATER || cb == blocks::LAVA {
             fx = bx; fy = by; fz = bz; fblk = cb; found = true;
         } else {
             let ox, oy, oz = offset_block_by_face(bx, by, bz, face);
-            let ab = world::get_block(w, ox, oy, oz);
+            let ab = world::get_block_dim(w, pdim, ox, oy, oz);
             if ab == blocks::WATER || ab == blocks::LAVA {
                 fx = ox; fy = oy; fz = oz; fblk = ab; found = true;
             }
@@ -324,11 +341,15 @@ fn try_use_bedrock_bucket(
         p.x, p.y, p.z, fx, fy, fz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
     );
     if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, p.username, fx, fy, fz, fblk) {
-        emit_block_change(s, fx, fy, fz, fblk);
+        if pdim == world::DIM_OVERWORLD {
+            emit_block_change(s, fx, fy, fz, fblk);
+        }
         return true;
     }
-    world::set_block(w, fx, fy, fz, blocks::AIR);
-    emit_block_change(s, fx, fy, fz, blocks::AIR);
+    world::set_block_dim(w, pdim, fx, fy, fz, blocks::AIR);
+    if pdim == world::DIM_OVERWORLD {
+        emit_block_change(s, fx, fy, fz, blocks::AIR);
+    }
     var fsnd: u8[>..] = [];
     let fsname: const u8[:] = if fblk == blocks::LAVA { "bucket.fill_lava" } else { "bucket.fill_water" };
     bedrock_packets::encode_play_sound(fsnd, fsname, fx + 0.5, fy + 0.5, fz + 0.5, 1.0, 1.0);

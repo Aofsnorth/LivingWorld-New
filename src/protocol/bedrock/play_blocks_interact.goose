@@ -83,17 +83,38 @@ fn try_open_bedrock_container_or_bed(
         g_bint_pkt.clear();
         bedrock_packets::encode_container_open(g_bint_pkt, WINDOW_ID_CHEST, CONTAINER_TYPE_CHEST, bx, by, bz, -1);
         send_reliable(s, peer_idx, g_bint_pkt);
-        var c_ids: u16[27] = [0; 27];
-        var c_cnt: u8[27]  = [0; 27];
-        var c_dmg: i16[27] = [0; 27];
-        for si in 27 {
-            let st = containers.chests[cidx].slots[si];
-            c_ids[si] = st.item_id;
-            c_cnt[si] = st.count;
-            c_dmg[si] = st.durability;
-        }
+        let is_chest_block = target_blk == blocks::CHEST
+            || g_bint_name == "minecraft:chest"
+            || g_bint_name == "minecraft:trapped_chest";
+        let partner_idx: i64 = if is_chest_block {
+            open_bedrock_chest_partner_idx(s, peer_idx, containers)
+        } else {
+            -1
+        };
         g_bint_pkt.clear();
-        bedrock_packets::encode_inventory_content_damaged(g_bint_pkt, WINDOW_ID_CHEST, c_ids, c_cnt, c_dmg, BEDROCK_SLOT_CHEST_BASE as i32);
+        if partner_idx >= 0 {
+            var d_ids: u16[54] = [0; 54];
+            var d_cnt: u8[54]  = [0; 54];
+            var d_dmg: i16[54] = [0; 54];
+            for si in 54 {
+                let st = container::double_chest_get_slot(containers, cidx, partner_idx, si as i32);
+                d_ids[si] = st.item_id;
+                d_cnt[si] = st.count;
+                d_dmg[si] = st.durability;
+            }
+            bedrock_packets::encode_inventory_content_damaged(g_bint_pkt, WINDOW_ID_CHEST, d_ids, d_cnt, d_dmg, BEDROCK_SLOT_CHEST_BASE as i32);
+        } else {
+            var c_ids: u16[27] = [0; 27];
+            var c_cnt: u8[27]  = [0; 27];
+            var c_dmg: i16[27] = [0; 27];
+            for si in 27 {
+                let st = containers.chests[cidx].slots[si];
+                c_ids[si] = st.item_id;
+                c_cnt[si] = st.count;
+                c_dmg[si] = st.durability;
+            }
+            bedrock_packets::encode_inventory_content_damaged(g_bint_pkt, WINDOW_ID_CHEST, c_ids, c_cnt, c_dmg, BEDROCK_SLOT_CHEST_BASE as i32);
+        }
         send_reliable(s, peer_idx, g_bint_pkt);
         return true;
     }

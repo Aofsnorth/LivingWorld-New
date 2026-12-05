@@ -148,6 +148,64 @@ fn projectile_record_pierce(pr: Projectile&, entity_id: i32) -> bool {
     return pr.pierce_level > 0 && pr.pierced_count <= pr.pierce_level;
 }
 
+// Side-table tracking explicit non-Overworld dimensions per Projectile.id because
+// `struct Projectile` lives in `entity.combat_sim.types` (swap to `pr.dim` once `dim: i32 = 0` is added there).
+struct ProjDimEntry {
+    id:  i32,
+    dim: i32,
+}
+
+var g_proj_dims: ProjDimEntry[>..] = [];
+
+fn clear_projectile_dim(proj_id: i32) {
+    var i: i64 = 0;
+    while i < g_proj_dims.len {
+        if g_proj_dims[i].id == proj_id {
+            let last = g_proj_dims.len - 1;
+            if i != last {
+                g_proj_dims[i] = g_proj_dims[last];
+            }
+            let _ = g_proj_dims.pop();
+            return;
+        }
+        i++;
+    }
+}
+
+fn set_projectile_dim(proj_id: i32, dim: i32) {
+    if dim == world::DIM_OVERWORLD {
+        clear_projectile_dim(proj_id);
+        return;
+    }
+    for &e in g_proj_dims {
+        if e.id == proj_id {
+            e.dim = dim;
+            return;
+        }
+    }
+    g_proj_dims.push(ProjDimEntry { id: proj_id, dim: dim });
+}
+
+fn projectile_dim(pr: const Projectile&, pmgr: player::Manager&, mstore: mob::Store&, check_mobs: bool) -> i32 {
+    for e in g_proj_dims {
+        if e.id == pr.id { return e.dim; }
+    }
+    if pr.shooter_is_mob {
+        if check_mobs {
+            for mi in mstore.mobs.len {
+                if mi >= mstore.mobs.len { break; }
+                let m .= mstore.mobs[mi];
+                if m.entity_id == pr.shooter { return m.dim; }
+            }
+        }
+        return world::DIM_OVERWORLD;
+    }
+    for &p in pmgr.players {
+        if p.entity_id == pr.shooter { return p.dim; }
+    }
+    return world::DIM_OVERWORLD;
+}
+
 fn tick_projectiles_internal(
     s:          ProjectileStore&,
     w:          world::World&,
@@ -163,9 +221,11 @@ fn tick_projectiles_internal(
         pr.age_ticks++;
         if pr.age_ticks > PROJ_MAX_AGE {
             pr.alive = false;
+            clear_projectile_dim(pr.id);
             continue;
         }
 
+        let pr_dim = projectile_dim(pr, pmgr, mstore, check_mobs);
         let grav = gravity_for_kind(pr.kind);
         let sub_dx = pr.vx / PROJ_SUBSTEPS;
         let sub_dy = pr.vy / PROJ_SUBSTEPS;
@@ -185,7 +245,7 @@ fn tick_projectiles_internal(
             }
 
             // 2. Solid block collision
-            let blk = world::get_block(w, floor(nx) as i32, floor(ny) as i32, floor(nz) as i32);
+            let blk = world::get_block_dim(w, pr_dim, floor(nx) as i32, floor(ny) as i32, floor(nz) as i32);
             if blocks::is_solid(blk) {
                 pr.x = nx;
                 pr.y = ny;
@@ -204,7 +264,7 @@ fn tick_projectiles_internal(
                     damage:      0.0,
                 });
                 if pr.kind == PROJ_FIREBALL && pr.blast_power > 0.0 {
-                    let _ = explode_internal(w, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
+                    let _ = explode_internal_dim(w, pr_dim, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
                 } else if pr.kind == PROJ_SPLASH_POTION {
                     if pr.potion_id >= 0 {
                         apply_splash_potion_by_id(pmgr, nx, ny, nz, pr.potion_id, pr.is_lingering, -1);
@@ -218,7 +278,7 @@ fn tick_projectiles_internal(
             // 3. Swept AABB Player collision
             var stopped_on_player = false;
             for &p in pmgr.players {
-                if !p.online || !p.alive || p.gamemode == 3 || p.entity_id == pr.shooter { continue; }
+                if !p.online || !p.alive || p.gamemode == 3 || p.dim != pr_dim || p.entity_id == pr.shooter { continue; }
                 if projectile_already_pierced(pr, p.entity_id) { continue; }
                 let hit = segment_hits_aabb(
                     pr.x, pr.y, pr.z, nx, ny, nz,
@@ -279,7 +339,7 @@ fn tick_projectiles_internal(
                                 }
                             }
                             if pr.kind == PROJ_FIREBALL && pr.blast_power > 0.0 {
-                                let _ = explode_internal(w, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
+                                let _ = explode_internal_dim(w, pr_dim, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
                             }
                             // Knockback impulse along projectile travel direction
                             if hlen > 0.001 {
@@ -324,7 +384,7 @@ fn tick_projectiles_internal(
                 for mi in mstore.mobs.len {
                     if mi >= mstore.mobs.len { break; }
                     let m .= mstore.mobs[mi];
-                    if !m.alive || m.entity_id == pr.shooter { continue; }
+                    if !m.alive || m.dim != pr_dim || m.entity_id == pr.shooter { continue; }
                     if projectile_already_pierced(pr, m.entity_id) { continue; }
                     let def = mob::def_by_id(m.species);
                     let mw, mh = mob::mob_hitbox_size(m, def);
@@ -358,7 +418,7 @@ fn tick_projectiles_internal(
                         }
                         let _, _, _ = mob::damage_mob_by_attacker(mstore, mi, pr.shooter, dmg as f32, kb_x, kb_z);
                         if pr.kind == PROJ_FIREBALL && pr.blast_power > 0.0 {
-                            let _ = explode_internal(w, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
+                            let _ = explode_internal_dim(w, pr_dim, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
                         }
                         entity_hits++;
                         s.hits.push(ProjectileHit {
@@ -395,12 +455,15 @@ fn tick_projectiles_internal(
 
         if !impacted {
             // Vanilla Java 26.3 order: scale all 3 axes by air/water drag, THEN apply gravity.
-            let in_water = world::get_block(w, floor(pr.x) as i32, floor(pr.y) as i32, floor(pr.z) as i32) == blocks::WATER;
+            let in_water = world::get_block_dim(w, pr_dim, floor(pr.x) as i32, floor(pr.y) as i32, floor(pr.z) as i32) == blocks::WATER;
             let drag = if in_water { water_drag_for_kind(pr.kind) } else { drag_for_kind(pr.kind) };
             pr.vx *= drag;
             pr.vy *= drag;
             pr.vz *= drag;
             pr.vy -= grav;
+        }
+        if !pr.alive {
+            clear_projectile_dim(pr.id);
         }
     }
 

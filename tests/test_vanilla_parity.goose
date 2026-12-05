@@ -5,8 +5,15 @@ namespace test_vanilla_parity;
 import std;
 import binary;
 import lw.world.world;
+import lw.world.fluid_flow;
+import lw.entity.player;
+import lw.entity.player.persistence;
+import lw.entity.mob;
 import lw.entity.mob.vanilla_registry;
+import lw.entity.combat_sim;
+import lw.gameplay.blocks;
 import lw.gameplay.item;
+import lw.gameplay.container;
 import lw.command.data.advancement_data;
 import lw.command.state.advancement;
 import lw.command.state.gamerule;
@@ -21,6 +28,9 @@ fn run_all() {
     test_skin_and_cape_codecs();
     test_bedrock_creative_content();
     test_vanilla_mob_stats();
+    test_wave74_75_lwc4_and_campfire();
+    test_wave74_75_mob_iframe_and_multidim();
+    test_wave74_75_bedrock_and_player_json();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -286,4 +296,185 @@ fn test_vanilla_mob_stats() {
     assert(mob::vanilla_entity_max_health(16) == 16.0 && mob::vanilla_entity_move_speed(16) == 0.25);    // bogged
     assert(mob::vanilla_entity_max_health(102) == 16.0 && mob::vanilla_entity_move_speed(102) == 0.35);  // piglin
     assert(mob::vanilla_entity_max_health(39) == 20.0 && mob::vanilla_entity_move_speed(39) == 0.23);    // drowned
+}
+
+fn test_wave74_75_lwc4_and_campfire() {
+    // 1. LWC4 preserves potion_id (including 0 = minecraft:water) while LWC3 remains decodable.
+    var src = container::Store {};
+    let ci = container::ensure_chest(src, 1, 64, 2);
+    src.chests[ci].slots[0] = item::ItemStack { item_id: 1, count: 1, potion_id: 0 };
+    src.chests[ci].slots[1] = item::ItemStack { item_id: 1, count: 1, potion_id: 11 };
+    src.chests[ci].slots[2] = item::ItemStack { item_id: 2, count: 5, potion_id: -1 };
+
+    var buf4: u8[>..] = [];
+    container::encode_lwc4(src, buf4);
+    var dst4 = container::Store {};
+    assert(container::decode_lwc(buf4, dst4));
+    assert(dst4.chests.len == 1);
+    assert(dst4.chests[0].slots[0].potion_id == 0);
+    assert(dst4.chests[0].slots[1].potion_id == 11);
+    assert(dst4.chests[0].slots[2].potion_id == -1 && dst4.chests[0].slots[2].count == 5);
+
+    var buf3: u8[>..] = [];
+    container::encode_lwc3(src, buf3);
+    var dst3 = container::Store {};
+    assert(container::decode_lwc(buf3, dst3));
+    assert(dst3.chests.len == 1 && dst3.chests[0].slots[2].count == 5);
+
+    // 2. Campfire cooks for 600 ticks when lit and cools down -2 ticks/tick when unlit.
+    var food_id: u16 = 0;
+    for id in 1..2000 {
+        if container::campfire_cook_result(id as u16) != item::ITEM_AIR {
+            food_id = id as u16;
+            break;
+        }
+    }
+    assert(food_id != 0);
+    let cooked_id = container::campfire_cook_result(food_id);
+    var cf = container::Store {};
+    assert(container::campfire_add_item(cf, 4, 64, 4, food_id));
+    var drops: container::CampfireCookDrop[>..] = [];
+    for _ in 10 {
+        let _ = container::tick_campfires(cf, drops);
+    }
+    assert(drops.len == 0 && cf.campfires[0].cook_ticks[0] == 10);
+    assert(container::campfire_set_lit(cf, 4, 64, 4, false));
+    for _ in 3 {
+        let _ = container::tick_campfires(cf, drops);
+    }
+    assert(cf.campfires[0].cook_ticks[0] == 4);
+    for _ in 5 {
+        let _ = container::tick_campfires(cf, drops);
+    }
+    assert(cf.campfires[0].cook_ticks[0] == 0);
+    assert(container::campfire_set_lit(cf, 4, 64, 4, true));
+    for _ in 599 {
+        let _ = container::tick_campfires(cf, drops);
+    }
+    assert(drops.len == 0);
+    let done = container::tick_campfires(cf, drops);
+    assert(done == 1 && drops.len == 1 && drops[0].item.item_id == cooked_id && drops[0].item.count == 1);
+}
+
+fn test_wave74_75_mob_iframe_and_multidim() {
+    // 1. Mob I-frame higher-damage delta override (Vanilla LivingEntity.hurt).
+    var ms = mob::Store {};
+    let _ = mob::spawn(ms, mob::MobKind.Zombie, 0.0, 64.0, 0.0);
+    assert(ms.mobs.len == 1);
+    let start_hp = ms.mobs[0].health;
+    let _, hit1, _ = mob::damage_mob_by_attacker(ms, 0, 1, 4.0, 0.0, 0.0);
+    assert(hit1 && ms.mobs[0].health == start_hp - 4.0);
+    assert(!mob::can_override_iframe(ms.mobs[0], 3.0));
+    let _, hit_low, _ = mob::damage_mob_by_attacker(ms, 0, 1, 3.0, 0.0, 0.0);
+    assert(!hit_low && ms.mobs[0].health == start_hp - 4.0);
+    assert(mob::can_override_iframe(ms.mobs[0], 7.0));
+    let _, hit_hi, _ = mob::damage_mob_by_attacker(ms, 0, 1, 7.0, 0.0, 0.0);
+    assert(hit_hi && ms.mobs[0].health == start_hp - 7.0);
+
+    // 2. Multi-dim explosion isolation & raycast_source_dim & water/lava reaction.
+    var w = world::World {};
+    var pmgr = player::Manager {};
+    world::set_block_dim(w, world::DIM_OVERWORLD, 16, 64, 16, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 16, 64, 16, blocks::STONE);
+    let _ = combat_sim::explode_dim(w, world::DIM_NETHER, pmgr, 16.5, 64.5, 16.5, 4.0);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 16, 64, 16) == blocks::STONE);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 16, 64, 16) == blocks::AIR);
+
+    world::set_block_dim(w, world::DIM_OVERWORLD, 30, 66, 30, blocks::AIR);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 30, 65, 30, blocks::AIR);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 30, 64, 30, blocks::AIR);
+    world::set_block_dim(w, world::DIM_NETHER, 30, 66, 30, blocks::AIR);
+    world::set_block_dim(w, world::DIM_NETHER, 30, 65, 30, blocks::AIR);
+    world::set_block_dim(w, world::DIM_NETHER, 30, 64, 30, blocks::LAVA);
+    let _, _, _, _, hit_ow = fluid::raycast_source_dim(w, world::DIM_OVERWORLD, 30.5, 66.5, 30.5, 0.0, 90.0, 5.0);
+    let rx, ry, rz, rbid, hit_ne = fluid::raycast_source_dim(w, world::DIM_NETHER, 30.5, 66.5, 30.5, 0.0, 90.0, 5.0);
+    assert(!hit_ow && hit_ne && rx == 30 && ry == 64 && rz == 30 && rbid == blocks::LAVA);
+
+    // 3. Fluid water + lava immediate & flowing reaction in walled channel.
+    for fx in 7..12 {
+        world::set_block_dim(w, world::DIM_OVERWORLD, fx as i32, 63, 4, blocks::STONE);
+        world::set_block_dim(w, world::DIM_OVERWORLD, fx as i32, 64, 3, blocks::STONE);
+        world::set_block_dim(w, world::DIM_OVERWORLD, fx as i32, 64, 5, blocks::STONE);
+        world::set_block_dim(w, world::DIM_OVERWORLD, fx as i32, 64, 4, blocks::AIR);
+    }
+    world::set_block_dim(w, world::DIM_OVERWORLD, 7, 64, 4, blocks::STONE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 11, 64, 4, blocks::STONE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 8, 64, 4, blocks::WATER);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 9, 64, 4, blocks::LAVA);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 9, 64, 4) == blocks::OBSIDIAN);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 9, 64, 4, blocks::LAVA + 2);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 9, 64, 4) == blocks::COBBLESTONE);
+    // Flowing water reaction across 1-block gap when channel is walled.
+    world::set_block_dim(w, world::DIM_OVERWORLD, 9, 64, 4, blocks::AIR);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 10, 64, 4, blocks::LAVA);
+    for _ in 20 {
+        world::tick(w);
+        let _ = fluid::tick_scheduled(w);
+    }
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 10, 64, 4) == blocks::OBSIDIAN);
+}
+
+fn write_stack_act_hdr(out: u8[>..]&, aid: u8) {
+    let v: u32 = if aid >= 9 { ((aid as i32) - 2) as u32 } else { aid };
+    codec::write_u32(out, v);
+    out.push(0); // legacyID
+}
+
+fn test_wave74_75_bedrock_and_player_json() {
+    // 1. Bedrock spectator wire gamemode mapping (3 -> 6, 6 -> 6).
+    assert(bedrock_packets::spawn_pkt_wire_gamemode(3) == 6);
+    assert(bedrock_packets::spawn_pkt_wire_gamemode(6) == 6);
+    assert(bedrock_packets::spawn_pkt_wire_gamemode(0) == 0);
+
+    // 2. StackAction decode for BeaconPayment, CraftGrindstone, CraftLoom.
+    var payload: u8[>..] = [];
+    codec::write_u32(payload, 1); // 1 request
+    codec::write_zigzag32(payload, 42); // request_id
+    codec::write_u32(payload, 3); // 3 actions
+
+    write_stack_act_hdr(payload, bedrock_packets::STACK_ACT_BEACON_PAYMENT);
+    codec::write_zigzag32(payload, 1);  // Speed
+    codec::write_zigzag32(payload, 10); // Regeneration
+
+    write_stack_act_hdr(payload, bedrock_packets::STACK_ACT_CRAFT_GRINDSTONE);
+    binary::write_i32le(payload, 77); // recipe_net_id
+    payload.push(1);                  // times_crafted
+    codec::write_zigzag32(payload, 5); // repair_cost
+
+    write_stack_act_hdr(payload, bedrock_packets::STACK_ACT_CRAFT_LOOM);
+    codec::write_string(payload, "cre");
+    payload.push(2); // times_crafted
+
+    codec::write_u32(payload, 0);    // filter strings count
+    binary::write_i32le(payload, 0); // filter cause
+
+    var reqs: bedrock_packets::StackRequest[>..] = [];
+    assert(bedrock_packets::decode_item_stack_requests(payload, reqs));
+    assert(reqs.len == 1 && reqs[0].request_id == 42 && reqs[0].actions.len == 3);
+    assert(reqs[0].actions[0].kind == bedrock_packets::STACK_ACT_BEACON_PAYMENT);
+    assert(reqs[0].actions[0].primary_effect == 1 && reqs[0].actions[0].secondary_effect == 10);
+    assert(reqs[0].actions[1].kind == bedrock_packets::STACK_ACT_CRAFT_GRINDSTONE);
+    assert(reqs[0].actions[1].recipe_net_id == 77 && reqs[0].actions[1].repair_cost == 5);
+    assert(reqs[0].actions[2].kind == bedrock_packets::STACK_ACT_CRAFT_LOOM);
+    assert(reqs[0].actions[2].pattern_id == "cre" && reqs[0].actions[2].times_crafted == 2);
+
+    // 3. Player JSON persistence round-trip for PotionID (including 0 = water vs -1 omitted) & EnderItems.
+    var p_out = player::Player {};
+    p_out.username = "Tester";
+    p_out.inventory[0] = item::ItemStack { item_id: 1, count: 1, potion_id: 0 };
+    p_out.inventory[1] = item::ItemStack { item_id: 2, count: 4, potion_id: -1 };
+    p_out.inventory[2] = item::ItemStack { item_id: 3, count: 1, potion_id: 12 };
+    p_out.ender_chest[5] = item::ItemStack { item_id: 10, count: 3, potion_id: 9 };
+
+    var js: u8[>..] = [];
+    player_persistence::write_player_json(p_out, js);
+
+    var p_in = player::Player {};
+    p_in.ender_chest[0] = item::ItemStack { item_id: 99, count: 1, potion_id: -1 };
+    assert(player_persistence::apply_player_json(js, p_in));
+    assert(p_in.inventory[0].potion_id == 0);
+    assert(p_in.inventory[1].potion_id == -1 && p_in.inventory[1].count == 4);
+    assert(p_in.inventory[2].potion_id == 12);
+    assert(item::is_empty(p_in.ender_chest[0]));
+    assert(p_in.ender_chest[5].item_id == 10 && p_in.ender_chest[5].count == 3 && p_in.ender_chest[5].potion_id == 9);
 }

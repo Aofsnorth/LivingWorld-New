@@ -799,7 +799,12 @@ fn test_bedrock_udp_raknet_ping() {
     bedrock_packets::encode_frameset_reliable_ordered(login_fs, 1, 1, 1, login_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, login_fs) == login_fs.len);
 
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    var login_tries = 0;
+    while player::online_count(pmgr) < 1 && login_tries < 2000 {
+        bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if player::online_count(pmgr) < 1 && (login_tries % 25) == 24 { sleep_ms(1); }
+        login_tries++;
+    }
     assert(player::online_count(pmgr) == 1);
     assert(player::find_by_name(pmgr, "AlexBedrock") == 0);
 
@@ -820,12 +825,17 @@ fn test_bedrock_udp_raknet_ping() {
     var rp_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(rp_fs, 2, 2, 2, finished_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, rp_fs) == rp_fs.len);
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
     var rp_completed = false;
-    for pi in bsrv.peers.len {
-        if bsrv.peers[pi].active && bsrv.peers[pi].logged_in && bsrv.peers[pi].player_idx == 0 {
-            rp_completed = bsrv.peers[pi].start_game_sent;
+    var rp_tries = 0;
+    while !rp_completed && rp_tries < 2000 {
+        bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers);
+        for pi in bsrv.peers.len {
+            if bsrv.peers[pi].active && bsrv.peers[pi].logged_in && bsrv.peers[pi].player_idx == 0 {
+                rp_completed = bsrv.peers[pi].start_game_sent;
+            }
         }
+        if !rp_completed && (rp_tries % 25) == 24 { sleep_ms(1); }
+        rp_tries++;
     }
     assert(rp_completed);
 
@@ -837,7 +847,10 @@ fn test_bedrock_udp_raknet_ping() {
     var rcr_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(rcr_fs, 3, 3, 3, rcr_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, rcr_fs) == rcr_fs.len);
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    for ri in 400 {
+        bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if (ri % 100) == 99 { sleep_ms(1); }
+    }
 
     // 4. PlayerAuthInput -> updates Bedrock player coordinates
     pmgr.players[0].ac_profile.exempt = true;
@@ -852,9 +865,14 @@ fn test_bedrock_udp_raknet_ping() {
     var ai_batch: u8[>..] = [];
     bedrock_packets::wrap_game_batch(ai_batch, bedrock_packets::PK_PLAYER_AUTH_INPUT, ai_body);
     var ai_fs: u8[>..] = [];
-    bedrock_packets::encode_frameset_reliable_ordered(ai_fs, 3, 3, 3, ai_batch);
+    bedrock_packets::encode_frameset_reliable_ordered(ai_fs, 11, 11, 11, ai_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, ai_fs) == ai_fs.len);
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    var ai_tries = 0;
+    while (pmgr.players[0].x != 22.5 || pmgr.players[0].z != -11.5) && ai_tries < 2000 {
+        bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if (pmgr.players[0].x != 22.5 || pmgr.players[0].z != -11.5) && (ai_tries % 25) == 24 { sleep_ms(1); }
+        ai_tries++;
+    }
     assert(pmgr.players[0].x == 22.5 && pmgr.players[0].z == -11.5);
 
     // 5. Protocol 2225 InventoryTransaction (UseItem BreakBlock + PlaceBlock + Open Chest/Furnace + UseItemOnEntity Attack + Normal drop & offhand transfer)

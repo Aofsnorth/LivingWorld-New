@@ -45,11 +45,49 @@ fn write_player_json(p: player::Player&, out: u8[>..]&) {
         json::format_int(out, st.count);
         out.append(",\"Meta\":");
         json::format_int(out, st.durability);
+        if !item::is_empty(st) && st.potion_id >= 0 {
+            out.append(",\"PotionID\":");
+            json::format_int(out, st.potion_id);
+        }
         out.append(",\"NBT\":null}");
     }
     out.append("],\"HeldSlot\":");
     json::format_int(out, p.selected_slot);
     out.append(",\"WindowID\":0}");
+
+    var has_ender = false;
+    for i in player::ENDER_CHEST_SLOTS {
+        if !item::is_empty(p.ender_chest[i]) {
+            has_ender = true;
+            break;
+        }
+    }
+    if has_ender {
+        out.push(',');
+        json::format_key(out, "EnderItems");
+        out.push('[');
+        var first_ender = true;
+        for i in player::ENDER_CHEST_SLOTS {
+            let st = p.ender_chest[i];
+            if item::is_empty(st) { continue; }
+            if !first_ender { out.push(','); }
+            first_ender = false;
+            out.append("{\"Slot\":");
+            json::format_int(out, i);
+            out.append(",\"ID\":");
+            json::format_int(out, st.item_id);
+            out.append(",\"Count\":");
+            json::format_int(out, st.count);
+            out.append(",\"Meta\":");
+            json::format_int(out, st.durability);
+            if st.potion_id >= 0 {
+                out.append(",\"PotionID\":");
+                json::format_int(out, st.potion_id);
+            }
+            out.append(",\"NBT\":null}");
+        }
+        out.push(']');
+    }
 
     // Phase 3 omitempty fields matching LivingWorld internal/player/persistence.go
     if p.xp_state.level != 0 {
@@ -199,6 +237,11 @@ fn clamp_i32(v: i64, lo: i64, hi: i64) -> i32 {
     return v as i32;
 }
 
+fn clamp_potion_id(v: i64) -> i16 {
+    if v >= 0 && v <= 32767 { return v as i16; }
+    return -1;
+}
+
 fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
     var doc:     json::Node[>..] = [];
     var decoded: u8[>..]         = [];
@@ -294,6 +337,7 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
                 let iid = read_i64_pair(elem, "ID", "id", 0);
                 let cnt = read_i64_pair(elem, "Count", "count", 0);
                 let dur = read_i64_pair(elem, "Meta", "durability", 0);
+                let pot = read_i64_pair(elem, "PotionID", "potion_id", -1);
                 if iid > 0 && iid <= 65535 && cnt > 0 {
                     let c = if cnt > 64 { 64 } else { cnt };
                     let clamped_dur = if dur < -32768 { -32768 } else if dur > 32767 { 32767 } else { dur };
@@ -301,6 +345,7 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
                         item_id:    iid as u16,
                         count:      c as u8,
                         durability: clamped_dur as i16,
+                        potion_id:  clamp_potion_id(pot),
                     };
                 }
                 slot_idx++;
@@ -321,6 +366,7 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
                 let iid = read_i64_field(elem, "id", 0);
                 let cnt = read_i64_field(elem, "count", 0);
                 let dur = read_i64_field(elem, "durability", 0);
+                let pot = read_i64_pair(elem, "PotionID", "potion_id", -1);
                 if slot_val >= 0 && slot_val < player::INVENTORY_SIZE && iid > 0 && iid <= 65535 && cnt > 0 {
                     let c = if cnt > 64 { 64 } else { cnt };
                     let clamped_dur = if dur < -32768 { -32768 } else if dur > 32767 { 32767 } else { dur };
@@ -328,11 +374,39 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
                         item_id:    iid as u16,
                         count:      c as u8,
                         durability: clamped_dur as i16,
+                        potion_id:  clamp_potion_id(pot),
                     };
                 }
                 dense_idx++;
                 elem .= elem.next;
             }
+        }
+    }
+
+    // Per-player 27-slot ender chest (sparse array; empty if absent in older saves)
+    for i in player::ENDER_CHEST_SLOTS {
+        p.ender_chest[i] = item::empty_stack();
+    }
+    let ender_node = json::member(root, "EnderItems");
+    if ender_node {
+        var elem = ender_node.first;
+        while elem {
+            let slot_val = read_i64_pair(elem, "Slot", "slot", -1);
+            let iid = read_i64_pair(elem, "ID", "id", 0);
+            let cnt = read_i64_pair(elem, "Count", "count", 0);
+            let dur = read_i64_pair(elem, "Meta", "durability", 0);
+            let pot = read_i64_pair(elem, "PotionID", "potion_id", -1);
+            if slot_val >= 0 && slot_val < player::ENDER_CHEST_SLOTS && iid > 0 && iid <= 65535 && cnt > 0 {
+                let c = if cnt > 64 { 64 } else { cnt };
+                let clamped_dur = if dur < -32768 { -32768 } else if dur > 32767 { 32767 } else { dur };
+                p.ender_chest[slot_val] = item::ItemStack {
+                    item_id:    iid as u16,
+                    count:      c as u8,
+                    durability: clamped_dur as i16,
+                    potion_id:  clamp_potion_id(pot),
+                };
+            }
+            elem .= elem.next;
         }
     }
 

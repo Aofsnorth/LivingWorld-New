@@ -23,21 +23,68 @@ fn tnt_rand_unit(state: u64&) -> f64 {
     return v / 2097152.0;
 }
 
-// Removes the TNT block at (bx, by, bz) and spawns a PrimedTnt entity with vanilla
+// Side-table tracking non-Overworld dimensions per PrimedTnt.id because `struct PrimedTnt`
+// lives in `entity.combat_sim.types` (swap to `t.dim` once `dim: i32 = 0` is added there).
+struct TntDimEntry {
+    id:  i32,
+    dim: i32,
+}
+
+var g_tnt_dims: TntDimEntry[>..] = [];
+
+fn primed_tnt_dim(tnt_id: i32) -> i32 {
+    for e in g_tnt_dims {
+        if e.id == tnt_id { return e.dim; }
+    }
+    return world::DIM_OVERWORLD;
+}
+
+fn clear_primed_tnt_dim(tnt_id: i32) {
+    var i: i64 = 0;
+    while i < g_tnt_dims.len {
+        if g_tnt_dims[i].id == tnt_id {
+            let last = g_tnt_dims.len - 1;
+            if i != last {
+                g_tnt_dims[i] = g_tnt_dims[last];
+            }
+            let _ = g_tnt_dims.pop();
+            return;
+        }
+        i++;
+    }
+}
+
+fn set_primed_tnt_dim(tnt_id: i32, dim: i32) {
+    if dim == world::DIM_OVERWORLD {
+        clear_primed_tnt_dim(tnt_id);
+        return;
+    }
+    for &e in g_tnt_dims {
+        if e.id == tnt_id {
+            e.dim = dim;
+            return;
+        }
+    }
+    g_tnt_dims.push(TntDimEntry { id: tnt_id, dim: dim });
+}
+
+// Removes the TNT block at (bx, by, bz) in `dim` and spawns a PrimedTnt entity with vanilla
 // upward/random pop velocity and the requested fuse (defaults to 80 ticks if <= 0).
-fn spawn_primed_tnt(
+fn spawn_primed_tnt_dim(
     store:      PrimedTntStore&,
     w:          world::World&,
+    dim:        i32,
     bx:         i32,
     by:         i32,
     bz:         i32,
     fuse_ticks: i32,
 ) -> i32 {
-    if world::get_block(w, bx, by, bz) == blocks::TNT {
-        world::set_block(w, bx, by, bz, blocks::AIR);
+    if world::get_block_dim(w, dim, bx, by, bz) == blocks::TNT {
+        world::set_block_dim(w, dim, bx, by, bz, blocks::AIR);
     }
     let id = store.next_id;
     store.next_id++;
+    set_primed_tnt_dim(id, dim);
     let angle = tnt_rand_unit(store.rng_state) * 6.283185307179586;
     let vx = -sin(angle) * TNT_POP_HORIZ;
     let vz = -cos(angle) * TNT_POP_HORIZ;
@@ -57,20 +104,56 @@ fn spawn_primed_tnt(
     return id;
 }
 
+// Removes the TNT block at (bx, by, bz) and spawns a PrimedTnt entity (Overworld default).
+fn spawn_primed_tnt(
+    store:      PrimedTntStore&,
+    w:          world::World&,
+    bx:         i32,
+    by:         i32,
+    bz:         i32,
+    fuse_ticks: i32,
+) -> i32 {
+    return spawn_primed_tnt_dim(store, w, world::DIM_OVERWORLD, bx, by, bz, fuse_ticks);
+}
+
+// Primed TNT spawned by player (Flint & Steel / Fire Charge) or redstone in `dim`: 80-tick (4.0s) fuse.
+fn spawn_primed_tnt_default_dim(
+    store: PrimedTntStore&,
+    w:     world::World&,
+    dim:   i32,
+    bx:    i32,
+    by:    i32,
+    bz:    i32,
+) -> i32 {
+    return spawn_primed_tnt_dim(store, w, dim, bx, by, bz, TNT_DEFAULT_FUSE);
+}
+
 // Primed TNT spawned by player (Flint & Steel / Fire Charge) or redstone: 80-tick (4.0s) fuse.
 fn spawn_primed_tnt_default(store: PrimedTntStore&, w: world::World&, bx: i32, by: i32, bz: i32) -> i32 {
-    return spawn_primed_tnt(store, w, bx, by, bz, TNT_DEFAULT_FUSE);
+    return spawn_primed_tnt_default_dim(store, w, world::DIM_OVERWORLD, bx, by, bz);
+}
+
+// Primed TNT chain-ignited by another explosion in `dim`: random 10..30 tick fuse (vanilla).
+fn spawn_primed_tnt_chain_dim(
+    store: PrimedTntStore&,
+    w:     world::World&,
+    dim:   i32,
+    bx:    i32,
+    by:    i32,
+    bz:    i32,
+) -> i32 {
+    let span = (TNT_CHAIN_MAX_FUSE - TNT_CHAIN_MIN_FUSE + 1) as u64;
+    let r = (tnt_next_rng(store.rng_state) >> 16) % span;
+    let fuse = TNT_CHAIN_MIN_FUSE + (r as i32);
+    return spawn_primed_tnt_dim(store, w, dim, bx, by, bz, fuse);
 }
 
 // Primed TNT chain-ignited by another explosion: random 10..30 tick fuse (vanilla).
 fn spawn_primed_tnt_chain(store: PrimedTntStore&, w: world::World&, bx: i32, by: i32, bz: i32) -> i32 {
-    let span = (TNT_CHAIN_MAX_FUSE - TNT_CHAIN_MIN_FUSE + 1) as u64;
-    let r = (tnt_next_rng(store.rng_state) >> 16) % span;
-    let fuse = TNT_CHAIN_MIN_FUSE + (r as i32);
-    return spawn_primed_tnt(store, w, bx, by, bz, fuse);
+    return spawn_primed_tnt_chain_dim(store, w, world::DIM_OVERWORLD, bx, by, bz);
 }
 
-fn tnt_aabb_hits_solid(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+fn tnt_aabb_hits_solid_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
     let min_x = floor(x - TNT_HALF_WIDTH) as i32;
     let max_x = floor(x + TNT_HALF_WIDTH) as i32;
     let min_y = floor(y) as i32;
@@ -84,7 +167,7 @@ fn tnt_aabb_hits_solid(w: world::World&, x: f64, y: f64, z: f64) -> bool {
             var bx = min_x;
             while bx <= max_x {
                 if by >= chunk::MIN_Y && by <= chunk::MAX_Y {
-                    if blocks::is_solid(world::get_block(w, bx, by, bz)) {
+                    if blocks::is_solid(world::get_block_dim(w, dim, bx, by, bz)) {
                         return true;
                     }
                 }
@@ -95,6 +178,10 @@ fn tnt_aabb_hits_solid(w: world::World&, x: f64, y: f64, z: f64) -> bool {
         by++;
     }
     return false;
+}
+
+fn tnt_aabb_hits_solid(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+    return tnt_aabb_hits_solid_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 // Advances all live Primed TNT entities by 1 tick (gravity, block collision, drag, fuse countdown).
@@ -116,15 +203,16 @@ fn tick_primed_tnt(
             i++;
             continue;
         }
+        let t_dim = primed_tnt_dim(t.id);
         // 1. Gravity
         t.vy -= TNT_GRAVITY;
 
         // 2. Axis-separated solid-block AABB collision (Y, X, Z)
         let ny = t.y + t.vy;
-        if tnt_aabb_hits_solid(w, t.x, ny, t.z) {
+        if tnt_aabb_hits_solid_dim(w, t_dim, t.x, ny, t.z) {
             if t.vy < 0.0 {
                 let landed_y = floor(ny) + 1.0;
-                if !tnt_aabb_hits_solid(w, t.x, landed_y, t.z) {
+                if !tnt_aabb_hits_solid_dim(w, t_dim, t.x, landed_y, t.z) {
                     t.y = landed_y;
                 }
                 t.on_ground = true;
@@ -136,14 +224,14 @@ fn tick_primed_tnt(
         }
 
         let nx = t.x + t.vx;
-        if tnt_aabb_hits_solid(w, nx, t.y, t.z) {
+        if tnt_aabb_hits_solid_dim(w, t_dim, nx, t.y, t.z) {
             t.vx = 0.0;
         } else {
             t.x = nx;
         }
 
         let nz = t.z + t.vz;
-        if tnt_aabb_hits_solid(w, t.x, t.y, nz) {
+        if tnt_aabb_hits_solid_dim(w, t_dim, t.x, t.y, nz) {
             t.vz = 0.0;
         } else {
             t.z = nz;
@@ -162,13 +250,18 @@ fn tick_primed_tnt(
         // 4. Fuse countdown & detonation
         t.fuse_ticks--;
         if t.fuse_ticks <= 0 {
+            let tid = t.id;
+            let needs_net_despawn = t.spawned_net && !t.despawn_notified;
             let ex = t.x;
             let ey = t.y + TNT_HEIGHT * 0.0625;
             let ez = t.z;
             t.alive = false;
-            let res = explode_detailed(w, pmgr, mstore, ex, ey, ez, TNT_POWER, true);
+            let res = explode_detailed_dim(w, t_dim, pmgr, mstore, ex, ey, ez, TNT_POWER, true);
             for tnt_hit in res.tnt_ignitions {
-                let _ = spawn_primed_tnt_chain(store, w, tnt_hit.x, tnt_hit.y, tnt_hit.z);
+                let _ = spawn_primed_tnt_chain_dim(store, w, t_dim, tnt_hit.x, tnt_hit.y, tnt_hit.z);
+            }
+            if !needs_net_despawn {
+                clear_primed_tnt_dim(tid);
             }
             out_explosions.push(res);
             detonated++;
@@ -199,6 +292,8 @@ fn compact_primed_tnt(store: PrimedTntStore&) {
                 store.items[widx] = store.items[i];
             }
             widx++;
+        } else {
+            clear_primed_tnt_dim(store.items[i].id);
         }
     }
     while store.items.len > widx {

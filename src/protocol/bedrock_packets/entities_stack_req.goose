@@ -30,6 +30,10 @@ struct StackAction {
     results_slot:         u8           = 0,
     hotbar_slot:          i32          = 0,
     predicted_durability: i32          = 0,
+    primary_effect:       i32          = 0,
+    secondary_effect:     i32          = 0,
+    repair_cost:          i32          = 0,
+    pattern_id:           u8[..64]     = "",
 }
 
 struct StackRequest {
@@ -234,18 +238,25 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
         } else if aid == STACK_ACT_LAB_TABLE_COMBINE {
             // Empty action body in Protocol 2225.
         } else if aid == STACK_ACT_BEACON_PAYMENT {
-            let _, n1b, ok1b = codec::read_zigzag32(payload, p);
+            let primary_effect, n1b, ok1b = codec::read_zigzag32(payload, p);
             if !ok1b {
                 parsed_all = false;
                 break;
             }
             p += n1b;
-            let _, n2b, ok2b = codec::read_zigzag32(payload, p);
+            let secondary_effect, n2b, ok2b = codec::read_zigzag32(payload, p);
             if !ok2b {
                 parsed_all = false;
                 break;
             }
             p += n2b;
+            if req.actions.len < 24 {
+                req.actions.push(StackAction {
+                    kind:             STACK_ACT_BEACON_PAYMENT,
+                    primary_effect:   primary_effect,
+                    secondary_effect: secondary_effect,
+                });
+            }
         } else if aid == STACK_ACT_MINE_BLOCK {
             // Protocol 2225 ItemStackRequestMineBlockAction (ScreenHUDMineBlock = 11):
             // Slot(ZigZag32), PredictedDurability(ZigZag32), NetIdVariant(i32le).
@@ -340,20 +351,47 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
                 parsed_all = false;
                 break;
             }
-            p += 5; // RecipeNetId(i32le) + NumberOfCrafts(u8)
-            let _, nc, okc = codec::read_zigzag32(payload, p);
+            let rnid, okrn = binary::read_i32le(payload, p);
+            if !okrn {
+                parsed_all = false;
+                break;
+            }
+            p += 4;
+            let times = payload[p];
+            p++;
+            let repair_cost, nc, okc = codec::read_zigzag32(payload, p);
             if !okc {
                 parsed_all = false;
                 break;
             }
             p += nc;
+            if req.actions.len < 24 {
+                req.actions.push(StackAction {
+                    kind:          STACK_ACT_CRAFT_GRINDSTONE,
+                    recipe_net_id: rnid as! u32,
+                    times_crafted: times,
+                    repair_cost:   repair_cost,
+                });
+            }
         } else if aid == STACK_ACT_CRAFT_LOOM || aid == STACK_ACT_CRAFT_RESERVED {
-            let _, ns, oks = codec::read_string(payload, p, 256);
+            let pat_raw, ns, oks = codec::read_string(payload, p, 256);
             if !oks || p + ns >= payload.len {
                 parsed_all = false;
                 break;
             }
-            p += ns + 1; // Pattern/ReservedId(string) + NumCrafts(u8)
+            p += ns;
+            let times = payload[p];
+            p++;
+            if aid == STACK_ACT_CRAFT_LOOM && req.actions.len < 24 {
+                var pattern_id: u8[..64] = "";
+                let copy_len = if pat_raw.len < 64 { pat_raw.len } else { 64 };
+                for k in copy_len { pattern_id.push(pat_raw[k]); }
+                req.actions.push(StackAction {
+                    kind:          STACK_ACT_CRAFT_LOOM,
+                    pattern_id:    pattern_id,
+                    times_crafted: times,
+                });
+            }
         } else if aid == STACK_ACT_CRAFT_RESULTS_DEPRECATED_ALT {
             // CraftNonImplementedDeprecated (19): empty body in Protocol 2225.
         } else if aid == STACK_ACT_CRAFT_RESULTS_DEPRECATED {

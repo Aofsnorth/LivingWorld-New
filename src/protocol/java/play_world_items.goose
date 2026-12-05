@@ -92,7 +92,7 @@ fn try_place_java_boat(
     var rbz: i32 = bz;
     var placed = false;
 
-    let fx, fy, fz, fblk, found = fluid::raycast_source(w, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
+    let fx, fy, fz, fblk, found = fluid::raycast_source_dim(w, p.dim, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
     if found && fblk == blocks::WATER {
         sx = fx + 0.5;
         sy = fy + 0.9;
@@ -269,7 +269,8 @@ fn try_use_java_bucket(
 
     if is_water_b || is_lava_b {
         if !has_block { return false; }
-        let target_blk = world::get_block(w, bx, by, bz);
+        let pdim = p.dim;
+        let target_blk = world::get_block_dim(w, pdim, bx, by, bz);
         var px = bx;
         var py = by;
         var pz = bz;
@@ -279,7 +280,7 @@ fn try_use_java_bucket(
             py = oy;
             pz = oz;
         }
-        let existing = world::get_block(w, px, py, pz);
+        let existing = world::get_block_dim(w, pdim, px, py, pz);
         if !blocks::is_replaceable(existing) && !blocks::is_air_like(existing) {
             var rb: u8[>..] = [];
             java_packets::encode_block_update(rb, px, py, pz, existing);
@@ -303,10 +304,21 @@ fn try_use_java_bucket(
             send_conn(c, rb);
             return true;
         }
-        world::set_block(w, px, py, pz, place_blk);
-        broadcast_block_update(s, px, py, pz, place_blk);
+        let evaporate = is_water_b && pdim == world::DIM_NETHER;
+        if !evaporate {
+            world::set_block_dim(w, pdim, px, py, pz, place_blk);
+            if pdim == world::DIM_OVERWORLD {
+                broadcast_block_update(s, px, py, pz, world::get_block_dim(w, pdim, px, py, pz));
+            }
+        }
         var snd: u8[>..] = [];
-        let sname: const u8[:] = if is_lava_b { "minecraft:item.bucket.empty_lava" } else { "minecraft:item.bucket.empty" };
+        let sname: const u8[:] = if evaporate {
+            "minecraft:block.fire.extinguish"
+        } else if is_lava_b {
+            "minecraft:item.bucket.empty_lava"
+        } else {
+            "minecraft:item.bucket.empty"
+        };
         java_packets::encode_sound(snd, sname, SOUND_CAT_BLOCKS, px + 0.5, py + 0.5, pz + 0.5, 1.0, 1.0, 0);
         broadcast_play(s, snd);
         if p.gamemode != GM_CREATIVE {
@@ -318,14 +330,15 @@ fn try_use_java_bucket(
     }
 
     let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
-    var fx, fy, fz, fblk, found = fluid::raycast_source(w, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
+    let pdim = p.dim;
+    var fx, fy, fz, fblk, found = fluid::raycast_source_dim(w, pdim, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
     if !found && has_block {
-        let cb = world::get_block(w, bx, by, bz);
+        let cb = world::get_block_dim(w, pdim, bx, by, bz);
         if cb == blocks::WATER || cb == blocks::LAVA {
             fx = bx; fy = by; fz = bz; fblk = cb; found = true;
         } else {
             let ox, oy, oz = java_offset_by_face(bx, by, bz, face);
-            let ab = world::get_block(w, ox, oy, oz);
+            let ab = world::get_block_dim(w, pdim, ox, oy, oz);
             if ab == blocks::WATER || ab == blocks::LAVA {
                 fx = ox; fy = oy; fz = oz; fblk = ab; found = true;
             }
@@ -341,8 +354,10 @@ fn try_use_java_bucket(
         send_conn(c, rb);
         return true;
     }
-    world::set_block(w, fx, fy, fz, blocks::AIR);
-    broadcast_block_update(s, fx, fy, fz, blocks::AIR);
+    world::set_block_dim(w, pdim, fx, fy, fz, blocks::AIR);
+    if pdim == world::DIM_OVERWORLD {
+        broadcast_block_update(s, fx, fy, fz, blocks::AIR);
+    }
     var fsnd: u8[>..] = [];
     let fsname: const u8[:] = if fblk == blocks::LAVA { "minecraft:item.bucket.fill_lava" } else { "minecraft:item.bucket.fill" };
     java_packets::encode_sound(fsnd, fsname, SOUND_CAT_BLOCKS, fx + 0.5, fy + 0.5, fz + 0.5, 1.0, 1.0, 0);

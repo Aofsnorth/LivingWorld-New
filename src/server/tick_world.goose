@@ -30,10 +30,11 @@ import server.tick_state;
 import server.tick_boss_raid;
 
 // Reusable module-level scratch buffers for scheduled redstone drain queues (zero per-tick heap allocs).
-var g_rs_tnt_ignitions:   redstone::TntIgnition[>..]     = [];
-var g_rs_dispenses:       redstone::PendingDispense[>..] = [];
-var g_rs_released_plates: redstone::ReleasedPlate[>..]   = [];
-var g_rs_plate_name_buf:  u8[>..]                        = [];
+var g_rs_tnt_ignitions:   redstone::TntIgnition[>..]       = [];
+var g_rs_dispenses:       redstone::PendingDispense[>..]   = [];
+var g_rs_released_plates: redstone::ReleasedPlate[>..]     = [];
+var g_rs_plate_name_buf:  u8[>..]                          = [];
+var g_campfire_drops:     container::CampfireCookDrop[>..] = [];
 
 fn has_online_player_in_dim(players: player::Manager&, dim: i32) -> bool {
     for &p in players.players {
@@ -152,6 +153,24 @@ fn flush_pending_redstone_dispenses(drop_store: drops::Store&) {
     g_rs_dispenses.clear();
 }
 
+fn flush_pending_campfire_drops(drop_store: drops::Store&) {
+    if g_campfire_drops.len == 0 { return; }
+    for &cd in g_campfire_drops {
+        let _ = drops::spawn_with_vel(
+            drop_store,
+            cd.x + 0.5,
+            cd.y + 0.5,
+            cd.z + 0.5,
+            0.0,
+            0.2,
+            0.0,
+            cd.item,
+            10,
+        );
+    }
+    g_campfire_drops.clear();
+}
+
 fn tick_due_fire(w: world::World&, players: player::Manager&) {
     g_due_fire.clear();
     world::drain_due_fire(w, g_due_fire);
@@ -182,7 +201,7 @@ fn tick_due_fire(w: world::World&, players: player::Manager&) {
     w.java_rng = fire_jrng;
     if command::g_gamerules.tnt_explodes {
         for &tnt in g_ignited_tnt {
-            let _ = combat_sim::spawn_primed_tnt_default(combat_sim::g_primed_tnt, w, tnt.x, tnt.y, tnt.z);
+            let _ = combat_sim::spawn_primed_tnt_default_dim(combat_sim::g_primed_tnt, w, tnt.dim, tnt.x, tnt.y, tnt.z);
         }
     }
 }
@@ -238,6 +257,9 @@ fn tick_world_phase(
     if containers.hoppers.len > 0 {
         let _ = redstone::tick_all_hoppers_with_redstone(w, containers);
     }
+    if containers.campfires.len > 0 {
+        let _ = container::tick_campfires(containers, g_campfire_drops);
+    }
 }
 
 fn tick_random_ticks_phase(
@@ -248,6 +270,7 @@ fn tick_random_ticks_phase(
     tick_start_ns: i64,
 ) {
     flush_pending_redstone_dispenses(drop_store);
+    flush_pending_campfire_drops(drop_store);
     if !(has_online && w.random_tick_speed > 0 && w.chunks.len > 0 && (clock_ns() - tick_start_ns) < RANDOM_TICK_BUDGET_NS) {
         return;
     }
@@ -394,6 +417,7 @@ fn tick_entities_phase(
     tick_start_ns: i64,
 ) {
     flush_pending_redstone_dispenses(drop_store);
+    flush_pending_campfire_drops(drop_store);
     if mobs.mobs.len > 0 {
         mob::tick_all(mobs, w, players, w.rng_state);
         for &m in mobs.mobs {

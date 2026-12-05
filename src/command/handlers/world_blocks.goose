@@ -318,7 +318,15 @@ fn dispatch_world_blocks(
                 return true;
             }
         }
-        let old_bid = world::get_block(w, x, y, z);
+        let sidx = find_player_ci(pmgr, sender);
+        let sdim = if g_exec_override.active {
+            g_exec_override.dim
+        } else if sidx >= 0 {
+            pmgr.players[sidx].dim
+        } else {
+            world::DIM_OVERWORLD
+        };
+        let old_bid = world::get_block_dim(w, sdim, x, y, z);
         if mode == "keep" && old_bid != blocks::AIR {
             res.ok = false;
             set_out(res, "Block already occupied (keep mode)");
@@ -330,15 +338,15 @@ fn dispatch_world_blocks(
             return true;
         }
         if mode == "strict" {
-            let _ = world::set_block_dim_raw(w, world::DIM_OVERWORLD, x, y, z, bid);
+            let _ = world::set_block_dim_raw(w, sdim, x, y, z, bid);
         } else {
-            world::set_block(w, x, y, z, bid);
+            world::set_block_dim(w, sdim, x, y, z, bid);
         }
         res.action = CommandActionKind.SetBlock;
         res.x1 = x;
         res.y1 = y;
         res.z1 = z;
-        res.block_id = bid;
+        res.block_id = world::get_block_dim(w, sdim, x, y, z);
         g_wb_out_buf.clear();
         format(g_wb_out_buf, "Set block at ", x, " ", y, " ", z);
         set_out(res, g_wb_out_buf);
@@ -410,6 +418,14 @@ fn dispatch_world_blocks(
             set_out(res, g_wb_out_buf);
             return true;
         }
+        let fidx = find_player_ci(pmgr, sender);
+        let fdim = if g_exec_override.active {
+            g_exec_override.dim
+        } else if fidx >= 0 {
+            pmgr.players[fidx].dim
+        } else {
+            world::DIM_OVERWORLD
+        };
         let filter_def = if has_filter { blocks::default_state_id(filter_bid) } else { blocks::AIR };
         var placed: i64 = 0;
         var x = x1;
@@ -420,27 +436,27 @@ fn dispatch_world_blocks(
                 while z <= z2 {
                     let is_shell = x == x1 || x == x2 || y == y1 || y == y2 || z == z1 || z == z2;
                     if mode == "keep" {
-                        if world::get_block(w, x, y, z) == blocks::AIR {
-                            world::set_block(w, x, y, z, bid);
+                        if world::get_block_dim(w, fdim, x, y, z) == blocks::AIR {
+                            world::set_block_dim(w, fdim, x, y, z, bid);
                             placed++;
                         }
                     } else if mode == "hollow" {
-                        world::set_block(w, x, y, z, if is_shell { bid } else { blocks::AIR });
+                        world::set_block_dim(w, fdim, x, y, z, if is_shell { bid } else { blocks::AIR });
                         placed++;
                     } else if mode == "outline" {
                         if is_shell {
-                            world::set_block(w, x, y, z, bid);
+                            world::set_block_dim(w, fdim, x, y, z, bid);
                             placed++;
                         }
                     } else if has_filter {
-                        let cur = world::get_block(w, x, y, z);
+                        let cur = world::get_block_dim(w, fdim, x, y, z);
                         let matched = if filter_exact { cur == filter_bid } else { blocks::default_state_id(cur) == filter_def };
                         if matched && cur != bid {
-                            world::set_block(w, x, y, z, bid);
+                            world::set_block_dim(w, fdim, x, y, z, bid);
                             placed++;
                         }
                     } else {
-                        world::set_block(w, x, y, z, bid);
+                        world::set_block_dim(w, fdim, x, y, z, bid);
                         placed++;
                     }
                     z++;

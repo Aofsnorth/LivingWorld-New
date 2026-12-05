@@ -376,10 +376,11 @@ fn tick_scheduled(w: world::World&) -> i32 {
     return processed;
 }
 
-// Raycast from player eyes along look direction to locate a scoopable water/lava source block.
+// Raycast from player eyes along look direction in `dim` to locate a scoopable water/lava source block.
 // Stops on solid blocks and never loads unloaded chunks.
-fn raycast_source(
+fn raycast_source_dim(
     w:         world::World&,
+    dim:       i32,
     eye_x:     f64,
     eye_y:     f64,
     eye_z:     f64,
@@ -398,7 +399,7 @@ fn raycast_source(
         let bx = floor(eye_x + dx * t) as i32;
         let by = floor(eye_y + dy * t) as i32;
         let bz = floor(eye_z + dz * t) as i32;
-        let blk, ok = world::get_block_if_loaded(w, bx, by, bz);
+        let blk, ok = world::get_block_if_loaded_dim(w, dim, bx, by, bz);
         if ok {
             if blk == blocks::WATER || blk == blocks::LAVA {
                 return bx, by, bz, blk, true;
@@ -410,4 +411,17 @@ fn raycast_source(
         t += 0.25;
     }
     return 0, 0, 0, blocks::AIR, false;
+}
+
+// Overworld wrapper for raycast_source_dim.
+fn raycast_source(
+    w:         world::World&,
+    eye_x:     f64,
+    eye_y:     f64,
+    eye_z:     f64,
+    yaw_deg:   f32,
+    pitch_deg: f32,
+    max_dist:  f64,
+) -> i32, i32, i32, u16, bool {
+    return raycast_source_dim(w, world::DIM_OVERWORLD, eye_x, eye_y, eye_z, yaw_deg, pitch_deg, max_dist);
 }

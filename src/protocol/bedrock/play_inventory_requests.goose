@@ -150,10 +150,7 @@ fn apply_item_stack_request_in_world(
             s.peers[peer_idx].created_output = gs.output;
         } else if act.kind == bedrock_packets::STACK_ACT_BEACON_PAYMENT {
             // Require an explicitly open beacon workstation window, a valid mineral payment item,
-            // and valid primary/secondary beacon effect IDs via container::beacon_configure.
-            // Note: entities_stack_req.goose:236-248 currently skips the two zigzag32 effect IDs
-            // without storing them on bedrock_packets::StackAction (and container::Store has no
-            // BeaconData array yet), so unpopulated effect IDs (0, 0) fail closed with req_failed.
+            // and valid primary/secondary beacon effect IDs decoded on bedrock_packets::StackAction.
             let is_beacon_open = s.peers[peer_idx].open_window_id == WINDOW_ID_WORKSTATION
                 && s.peers[peer_idx].open_container_type == BEDROCK_WS_TYPE_BEACON;
             var pay_stack = s.peers[peer_idx].craft_grid[0];
@@ -161,8 +158,8 @@ fn apply_item_stack_request_in_world(
                 pay_stack = get_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, containers);
             }
             let pay_id:       u16 = if !item::is_empty(pay_stack) { pay_stack.item_id } else { item::ITEM_AIR };
-            let primary_id:   i32 = 0;
-            let secondary_id: i32 = 0;
+            let primary_id:   i32 = act.primary_effect;
+            let secondary_id: i32 = act.secondary_effect;
             if !is_beacon_open
                 || !container::is_beacon_payment_item(pay_id)
                 || !validate_bedrock_beacon_payment(4, primary_id, secondary_id, pay_id) {
@@ -214,6 +211,11 @@ fn apply_item_stack_request_in_world(
             record_touched_slot(touched_cid, touched_slot, act.dst.container_id, act.dst.slot);
         } else if act.kind == bedrock_packets::STACK_ACT_SWAP {
             if src_i < 0 || dst_i < 0 || src_i == dst_i {
+                req_failed = true;
+                break;
+            }
+            if !is_valid_bedrock_chest_slot(s, peer_idx, src_i, containers)
+                || !is_valid_bedrock_chest_slot(s, peer_idx, dst_i, containers) {
                 req_failed = true;
                 break;
             }
