@@ -207,13 +207,13 @@ fn interact_functional_block_dim(
     let is_shovel = str_has_suffix(_func_iname_buf, "_shovel");
     let is_axe = str_has_suffix(_func_iname_buf, "_axe");
 
-    let r1 = interact_functional_blocks_part1(w, x, y, z, cur, _func_bname_buf, held_item, _func_iname_buf, player_food, creative, is_igniter);
+    let r1 = interact_functional_blocks_part1(w, dim, x, y, z, cur, _func_bname_buf, held_item, _func_iname_buf, player_food, creative, is_igniter);
     if r1.handled { return r1; }
 
-    let r2 = interact_functional_blocks_part2(w, x, y, z, cur, _func_bname_buf, held_item, _func_iname_buf, is_igniter, is_shovel);
+    let r2 = interact_functional_blocks_part2(w, dim, x, y, z, cur, _func_bname_buf, held_item, _func_iname_buf, is_igniter, is_shovel);
     if r2.handled { return r2; }
 
-    return interact_functional_blocks_part3(w, x, y, z, cur, _func_bname_buf, held_item, _func_iname_buf, creative, is_shovel, is_axe);
+    return interact_functional_blocks_part3(w, dim, x, y, z, cur, _func_bname_buf, held_item, _func_iname_buf, creative, is_shovel, is_axe);
 }
 
 fn interact_functional_block(

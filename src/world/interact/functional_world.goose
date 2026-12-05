@@ -20,6 +20,7 @@ import world.interact.functional_types;
 
 fn interact_functional_blocks_part2(
     w:          world::World&,
+    dim:        i32,
     x:          i32,
     y:          i32,
     z:          i32,
@@ -40,7 +41,7 @@ fn interact_functional_blocks_part2(
         if iname == "minecraft:water_bucket" {
             let ns = blocks::id_by_state_str("minecraft:water_cauldron[level=3]");
             if ns >= 0 {
-                world::set_block(w, x, y, z, ns as u16);
+                world::set_block_dim(w, dim, x, y, z, ns as u16);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = ns as u16;
@@ -52,7 +53,7 @@ fn interact_functional_blocks_part2(
         } else if iname == "minecraft:lava_bucket" {
             let ns = blocks::id_by_name("minecraft:lava_cauldron");
             if ns != blocks::AIR {
-                world::set_block(w, x, y, z, ns);
+                world::set_block_dim(w, dim, x, y, z, ns);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = ns;
@@ -64,7 +65,7 @@ fn interact_functional_blocks_part2(
         } else if iname == "minecraft:powder_snow_bucket" {
             let ns = blocks::id_by_state_str("minecraft:powder_snow_cauldron[level=3]");
             if ns >= 0 {
-                world::set_block(w, x, y, z, ns as u16);
+                world::set_block_dim(w, dim, x, y, z, ns as u16);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = ns as u16;
@@ -79,7 +80,7 @@ fn interact_functional_blocks_part2(
         if iname == "minecraft:potion" {
             let ns = blocks::id_by_state_str("minecraft:water_cauldron[level=1]");
             if ns >= 0 {
-                world::set_block(w, x, y, z, ns as u16);
+                world::set_block_dim(w, dim, x, y, z, ns as u16);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = ns as u16;
@@ -95,7 +96,7 @@ fn interact_functional_blocks_part2(
         let lvl = redstone::get_prop_int(cur, "level", 1);
         if iname == "minecraft:bucket" && lvl == 3 {
             let empty_c = blocks::id_by_name("minecraft:cauldron");
-            world::set_block(w, x, y, z, empty_c);
+            world::set_block_dim(w, dim, x, y, z, empty_c);
             res.handled = true;
             res.block_changed = true;
             res.new_state = empty_c;
@@ -109,7 +110,7 @@ fn interact_functional_blocks_part2(
                 let ns, ok = redstone::set_prop_int(cur, "level", lvl - 1);
                 if ok { next_st = ns; }
             }
-            world::set_block(w, x, y, z, next_st);
+            world::set_block_dim(w, dim, x, y, z, next_st);
             res.handled = true;
             res.block_changed = true;
             res.new_state = next_st;
@@ -120,7 +121,7 @@ fn interact_functional_blocks_part2(
         } else if iname == "minecraft:potion" && lvl < 3 {
             let ns, ok = redstone::set_prop_int(cur, "level", lvl + 1);
             if ok {
-                world::set_block(w, x, y, z, ns);
+                world::set_block_dim(w, dim, x, y, z, ns);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = ns;
@@ -135,7 +136,7 @@ fn interact_functional_blocks_part2(
     if bname == "minecraft:lava_cauldron" {
         if iname == "minecraft:bucket" {
             let empty_c = blocks::id_by_name("minecraft:cauldron");
-            world::set_block(w, x, y, z, empty_c);
+            world::set_block_dim(w, dim, x, y, z, empty_c);
             res.handled = true;
             res.block_changed = true;
             res.new_state = empty_c;
@@ -150,7 +151,7 @@ fn interact_functional_blocks_part2(
         let lvl = redstone::get_prop_int(cur, "level", 1);
         if iname == "minecraft:bucket" && lvl == 3 {
             let empty_c = blocks::id_by_name("minecraft:cauldron");
-            world::set_block(w, x, y, z, empty_c);
+            world::set_block_dim(w, dim, x, y, z, empty_c);
             res.handled = true;
             res.block_changed = true;
             res.new_state = empty_c;
@@ -169,7 +170,7 @@ fn interact_functional_blocks_part2(
         if lit && (is_shovel || iname == "minecraft:water_bucket") {
             let next, ok = redstone::set_bool_prop(cur, "lit", false);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -179,7 +180,7 @@ fn interact_functional_blocks_part2(
         } else if !lit && !wl && is_igniter {
             let next, ok = redstone::set_bool_prop(cur, "lit", true);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -197,7 +198,7 @@ fn interact_functional_blocks_part2(
         if !lit && !wl && is_igniter {
             let next, ok = redstone::set_bool_prop(cur, "lit", true);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -207,7 +208,7 @@ fn interact_functional_blocks_part2(
         } else if lit && held_item == item::ITEM_AIR {
             let next, ok = redstone::set_bool_prop(cur, "lit", false);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -219,7 +220,7 @@ fn interact_functional_blocks_part2(
             if cnt < 4 {
                 let next, ok = redstone::set_prop_int(cur, "candles", cnt + 1);
                 if ok {
-                    world::set_block(w, x, y, z, next);
+                    world::set_block_dim(w, dim, x, y, z, next);
                     res.handled = true;
                     res.block_changed = true;
                     res.new_state = next;
@@ -238,7 +239,7 @@ fn interact_functional_blocks_part2(
         if iname == "minecraft:glowstone" && ch < 4 {
             let next, ok = redstone::set_prop_int(cur, "charges", ch + 1);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -269,8 +270,8 @@ fn interact_functional_blocks_part2(
         if !has_rec && str_has_prefix(iname, "minecraft:music_disc_") {
             let next, ok = redstone::set_bool_prop(cur, "has_record", true);
             if ok {
-                world::set_block(w, x, y, z, next);
-                store_jukebox_disc(x, y, z, held_item);
+                world::set_block_dim(w, dim, x, y, z, next);
+                store_jukebox_disc_dim(dim, x, y, z, held_item);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -282,8 +283,8 @@ fn interact_functional_blocks_part2(
         } else if has_rec {
             let next, ok = redstone::set_bool_prop(cur, "has_record", false);
             if ok {
-                world::set_block(w, x, y, z, next);
-                let disc = take_jukebox_disc(x, y, z);
+                world::set_block_dim(w, dim, x, y, z, next);
+                let disc = take_jukebox_disc_dim(dim, x, y, z);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -309,9 +310,9 @@ fn interact_functional_blocks_part2(
             let ty = y + dy;
             let tz = z + dz;
             if ty < -64 || ty > 319 { continue; }
-            if blocks::is_air_like(world::get_block(w, tx, ty, tz)) {
-                world::set_block(w, x, y, z, blocks::AIR);
-                world::set_block(w, tx, ty, tz, blocks::DRAGON_EGG);
+            if blocks::is_air_like(world::get_block_dim(w, dim, tx, ty, tz)) {
+                world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+                world::set_block_dim(w, dim, tx, ty, tz, blocks::DRAGON_EGG);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = blocks::AIR;

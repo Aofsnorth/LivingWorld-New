@@ -47,6 +47,7 @@ struct InteractResult {
 }
 
 struct JukeboxEntry {
+    dim:     i32 = 0,
     x:       i32 = 0,
     y:       i32 = 0,
     z:       i32 = 0,
@@ -54,6 +55,7 @@ struct JukeboxEntry {
 }
 
 struct LecternEntry {
+    dim:     i32 = 0,
     x:       i32 = 0,
     y:       i32 = 0,
     z:       i32 = 0,
@@ -119,14 +121,15 @@ fn workstation_menu_info(block_name: const u8[:]) -> i32, u8, const u8[:], bool 
 
 // --- Note Block instrument & pitch ----------------------------------------------------------
 
-fn store_lectern_book(x: i32, y: i32, z: i32, book_id: u16) {
+fn store_lectern_book_dim(dim: i32, x: i32, y: i32, z: i32, book_id: u16) {
     for i in g_lectern_books.len {
-        if g_lectern_books[i].x == x && g_lectern_books[i].y == y && g_lectern_books[i].z == z {
+        if g_lectern_books[i].dim == dim && g_lectern_books[i].x == x
+            && g_lectern_books[i].y == y && g_lectern_books[i].z == z {
             g_lectern_books[i].book_id = book_id;
             return;
         }
     }
-    let entry = LecternEntry { x: x, y: y, z: z, book_id: book_id };
+    let entry = LecternEntry { dim: dim, x: x, y: y, z: z, book_id: book_id };
     if g_lectern_books.len < 64 {
         g_lectern_books.push(entry);
     } else {
@@ -134,9 +137,14 @@ fn store_lectern_book(x: i32, y: i32, z: i32, book_id: u16) {
     }
 }
 
-fn take_lectern_book(x: i32, y: i32, z: i32) -> u16 {
+fn store_lectern_book(x: i32, y: i32, z: i32, book_id: u16) {
+    store_lectern_book_dim(0, x, y, z, book_id);
+}
+
+fn take_lectern_book_dim(dim: i32, x: i32, y: i32, z: i32) -> u16 {
     for i in g_lectern_books.len {
-        if g_lectern_books[i].x == x && g_lectern_books[i].y == y && g_lectern_books[i].z == z {
+        if g_lectern_books[i].dim == dim && g_lectern_books[i].x == x
+            && g_lectern_books[i].y == y && g_lectern_books[i].z == z {
             let bid = g_lectern_books[i].book_id;
             let last = g_lectern_books.len - 1;
             if i != last { g_lectern_books[i] = g_lectern_books[last]; }
@@ -145,6 +153,10 @@ fn take_lectern_book(x: i32, y: i32, z: i32) -> u16 {
         }
     }
     return item::id_by_name("minecraft:writable_book");
+}
+
+fn take_lectern_book(x: i32, y: i32, z: i32) -> u16 {
+    return take_lectern_book_dim(0, x, y, z);
 }
 
 fn jukebox_comparator_signal(disc_id: u16) -> i32 {
@@ -197,14 +209,15 @@ fn cake_comparator_level(id: u16) -> i32 {
 
 // --- Doors, Trapdoors, Fence Gates & Beds (Java 26.3 parity) --------------------------------
 
-fn store_jukebox_disc(x: i32, y: i32, z: i32, disc_id: u16) {
+fn store_jukebox_disc_dim(dim: i32, x: i32, y: i32, z: i32, disc_id: u16) {
     for i in g_jukebox_discs.len {
-        if g_jukebox_discs[i].x == x && g_jukebox_discs[i].y == y && g_jukebox_discs[i].z == z {
+        if g_jukebox_discs[i].dim == dim && g_jukebox_discs[i].x == x
+            && g_jukebox_discs[i].y == y && g_jukebox_discs[i].z == z {
             g_jukebox_discs[i].disc_id = disc_id;
             return;
         }
     }
-    let entry = JukeboxEntry { x: x, y: y, z: z, disc_id: disc_id };
+    let entry = JukeboxEntry { dim: dim, x: x, y: y, z: z, disc_id: disc_id };
     if g_jukebox_discs.len < 64 {
         g_jukebox_discs.push(entry);
     } else {
@@ -212,9 +225,14 @@ fn store_jukebox_disc(x: i32, y: i32, z: i32, disc_id: u16) {
     }
 }
 
-fn take_jukebox_disc(x: i32, y: i32, z: i32) -> u16 {
+fn store_jukebox_disc(x: i32, y: i32, z: i32, disc_id: u16) {
+    store_jukebox_disc_dim(0, x, y, z, disc_id);
+}
+
+fn take_jukebox_disc_dim(dim: i32, x: i32, y: i32, z: i32) -> u16 {
     for i in g_jukebox_discs.len {
-        if g_jukebox_discs[i].x == x && g_jukebox_discs[i].y == y && g_jukebox_discs[i].z == z {
+        if g_jukebox_discs[i].dim == dim && g_jukebox_discs[i].x == x
+            && g_jukebox_discs[i].y == y && g_jukebox_discs[i].z == z {
             let disc = g_jukebox_discs[i].disc_id;
             let last = g_jukebox_discs.len - 1;
             if i != last { g_jukebox_discs[i] = g_jukebox_discs[last]; }
@@ -223,6 +241,10 @@ fn take_jukebox_disc(x: i32, y: i32, z: i32) -> u16 {
         }
     }
     return item::id_by_name("minecraft:music_disc_13");
+}
+
+fn take_jukebox_disc(x: i32, y: i32, z: i32) -> u16 {
+    return take_jukebox_disc_dim(0, x, y, z);
 }
 
 // --- Block-state name swap preserving properties (for log stripping / copper waxing) --------

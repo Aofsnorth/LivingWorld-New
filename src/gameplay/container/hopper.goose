@@ -4,7 +4,7 @@
 // Public invariants:
 // - Hoppers (`5` slots) and dispensers/droppers (`9` slots) are keyed by `(x, y, z)` with inactive-slot reuse and `s.dirty` tracking.
 // - Transfer cadence is bounded by `HOPPER_TRANSFER_COOLDOWN = 8` ticks (2.5 items/sec); redstone-locked hoppers perform no transfers.
-// - `hopper_insert_one` rejects `ITEM_AIR` and merges matching `(item_id, durability)` stacks before filling empty slots.
+// - `hopper_insert_one` / `hopper_insert_one_ex` reject `ITEM_AIR` and merge matching `(item_id, durability, potion_id)` stacks before filling empty slots.
 // - Pushing into an empty hopper propagates vanilla cooldown (`8` if destination has not ticked yet this tick, `7` if it has).
 // - Crafter insertion respects `disabled_mask`; Brewing Stand routing enforces Java 26.3 sided slots (top=ingredient, side=fuel/bottles, bottom=bottles).
 namespace container;
@@ -92,12 +92,14 @@ fn remove_dispenser(s: Store&, x: i32, y: i32, z: i32) -> bool {
     return true;
 }
 
-// Insert a single item into a hopper (merges existing stack first, then first empty slot).
-fn hopper_insert_one(h: HopperData&, item_id: u16, durability: i16) -> bool {
+// Insert a single item into a hopper preserving `durability` and `potion_id`
+// (merges matching existing stack first, then first empty slot).
+fn hopper_insert_one_ex(h: HopperData&, item_id: u16, durability: i16, potion_id: i16) -> bool {
     if item_id == item::ITEM_AIR { return false; }
     let max_st = item::props(item_id).max_stack as i32;
     for i in 5 {
         if h.slots[i].item_id == item_id && h.slots[i].durability == durability
+            && h.slots[i].potion_id == potion_id
             && h.slots[i].count < max_st {
             h.slots[i].count++;
             return true;
@@ -105,11 +107,21 @@ fn hopper_insert_one(h: HopperData&, item_id: u16, durability: i16) -> bool {
     }
     for i in 5 {
         if item::is_empty(h.slots[i]) {
-            h.slots[i] = item::ItemStack { item_id: item_id, count: 1, durability: durability };
+            h.slots[i] = item::ItemStack {
+                item_id:    item_id,
+                count:      1,
+                durability: durability,
+                potion_id:  potion_id,
+            };
             return true;
         }
     }
     return false;
+}
+
+// Insert a single item into a hopper (merges existing stack first, then first empty slot).
+fn hopper_insert_one(h: HopperData&, item_id: u16, durability: i16) -> bool {
+    return hopper_insert_one_ex(h, item_id, durability, -1);
 }
 
 // Find index of first non-empty hopper slot, or -1.
@@ -150,7 +162,7 @@ fn hopper_push_to_hopper(s: Store&, src_idx: i64, dst_idx: i64, dst_already_tick
     for i in HOPPER_SLOTS {
         let st = s.hoppers[src_idx].slots[i];
         if item::is_empty(st) { continue; }
-        if hopper_insert_one(s.hoppers[dst_idx], st.item_id, st.durability) {
+        if hopper_insert_one_ex(s.hoppers[dst_idx], st.item_id, st.durability, st.potion_id) {
             if st.count <= 1 {
                 s.hoppers[src_idx].slots[i] = item::empty_stack();
             } else {
@@ -175,7 +187,7 @@ fn hopper_push_to_hopper_ref(s: Store&, h: HopperData&, dst_idx: i64, dst_alread
     for i in HOPPER_SLOTS {
         let st = h.slots[i];
         if item::is_empty(st) { continue; }
-        if hopper_insert_one(s.hoppers[dst_idx], st.item_id, st.durability) {
+        if hopper_insert_one_ex(s.hoppers[dst_idx], st.item_id, st.durability, st.potion_id) {
             if st.count <= 1 {
                 h.slots[i] = item::empty_stack();
             } else {
@@ -198,7 +210,7 @@ fn hopper_pull_from_hopper(s: Store&, dst_idx: i64, src_idx: i64) -> bool {
     for i in HOPPER_SLOTS {
         let st = s.hoppers[src_idx].slots[i];
         if item::is_empty(st) { continue; }
-        if hopper_insert_one(s.hoppers[dst_idx], st.item_id, st.durability) {
+        if hopper_insert_one_ex(s.hoppers[dst_idx], st.item_id, st.durability, st.potion_id) {
             if st.count <= 1 {
                 s.hoppers[src_idx].slots[i] = item::empty_stack();
             } else {
@@ -221,7 +233,7 @@ fn hopper_pull_from_hopper_ref(s: Store&, h: HopperData&, src_idx: i64) -> bool 
     for i in HOPPER_SLOTS {
         let st = s.hoppers[src_idx].slots[i];
         if item::is_empty(st) { continue; }
-        if hopper_insert_one(h, st.item_id, st.durability) {
+        if hopper_insert_one_ex(h, st.item_id, st.durability, st.potion_id) {
             if st.count <= 1 {
                 s.hoppers[src_idx].slots[i] = item::empty_stack();
             } else {
@@ -240,7 +252,7 @@ fn hopper_pull_from_chest(s: Store&, h: HopperData&, chest_idx: i64) -> bool {
     for i in 27 {
         let st = s.chests[chest_idx].slots[i];
         if item::is_empty(st) { continue; }
-        if hopper_insert_one(h, st.item_id, st.durability) {
+        if hopper_insert_one_ex(h, st.item_id, st.durability, st.potion_id) {
             if st.count <= 1 {
                 s.chests[chest_idx].slots[i] = item::empty_stack();
             } else {
@@ -263,6 +275,7 @@ fn hopper_push_to_chest(s: Store&, h: HopperData&, chest_idx: i64) -> bool {
             item_id:    st.item_id,
             count:      1,
             durability: st.durability,
+            potion_id:  st.potion_id,
         });
         if rem == 0 {
             if st.count <= 1 {
@@ -292,7 +305,7 @@ fn hopper_pull_from_dispenser(s: Store&, h: HopperData&, disp_idx: i64) -> bool 
     for i in DISPENSER_SLOTS {
         let st = s.dispensers[disp_idx].slots[i];
         if item::is_empty(st) { continue; }
-        if hopper_insert_one(h, st.item_id, st.durability) {
+        if hopper_insert_one_ex(h, st.item_id, st.durability, st.potion_id) {
             if st.count <= 1 {
                 s.dispensers[disp_idx].slots[i] = item::empty_stack();
             } else {
@@ -315,6 +328,7 @@ fn hopper_push_to_dispenser(s: Store&, h: HopperData&, disp_idx: i64) -> bool {
             item_id:    st.item_id,
             count:      1,
             durability: st.durability,
+            potion_id:  st.potion_id,
         });
         if rem == 0 {
             if st.count <= 1 {
@@ -341,8 +355,14 @@ fn hopper_push_to_furnace(s: Store&, h: HopperData&, furnace_idx: i64, from_side
             if fuel_burn_ticks(st.item_id) <= 0 && !(is_empty_bucket && item::is_empty(cur)) { continue; }
             let max_st = item::props(st.item_id).max_stack;
             if item::is_empty(cur) {
-                s.furnaces[furnace_idx].fuel = item::ItemStack { item_id: st.item_id, count: 1, durability: st.durability };
-            } else if cur.item_id == st.item_id && cur.count < max_st {
+                s.furnaces[furnace_idx].fuel = item::ItemStack {
+                    item_id:    st.item_id,
+                    count:      1,
+                    durability: st.durability,
+                    potion_id:  st.potion_id,
+                };
+            } else if cur.item_id == st.item_id && cur.durability == st.durability
+                && cur.potion_id == st.potion_id && cur.count < max_st {
                 s.furnaces[furnace_idx].fuel.count++;
             } else {
                 continue;
@@ -351,8 +371,14 @@ fn hopper_push_to_furnace(s: Store&, h: HopperData&, furnace_idx: i64, from_side
             let cur = s.furnaces[furnace_idx].input;
             let max_st = item::props(st.item_id).max_stack;
             if item::is_empty(cur) {
-                s.furnaces[furnace_idx].input = item::ItemStack { item_id: st.item_id, count: 1, durability: st.durability };
-            } else if cur.item_id == st.item_id && cur.count < max_st {
+                s.furnaces[furnace_idx].input = item::ItemStack {
+                    item_id:    st.item_id,
+                    count:      1,
+                    durability: st.durability,
+                    potion_id:  st.potion_id,
+                };
+            } else if cur.item_id == st.item_id && cur.durability == st.durability
+                && cur.potion_id == st.potion_id && cur.count < max_st {
                 s.furnaces[furnace_idx].input.count++;
             } else {
                 continue;
@@ -373,7 +399,7 @@ fn hopper_push_to_furnace(s: Store&, h: HopperData&, furnace_idx: i64, from_side
 fn hopper_pull_from_furnace(s: Store&, h: HopperData&, furnace_idx: i64) -> bool {
     if furnace_idx < 0 || furnace_idx >= s.furnaces.len || !s.furnaces[furnace_idx].active { return false; }
     let out = s.furnaces[furnace_idx].output;
-    if !item::is_empty(out) && hopper_insert_one(h, out.item_id, out.durability) {
+    if !item::is_empty(out) && hopper_insert_one_ex(h, out.item_id, out.durability, out.potion_id) {
         if out.count <= 1 {
             s.furnaces[furnace_idx].output = item::empty_stack();
         } else {
@@ -384,7 +410,7 @@ fn hopper_pull_from_furnace(s: Store&, h: HopperData&, furnace_idx: i64) -> bool
     }
     let fl = s.furnaces[furnace_idx].fuel;
     if !item::is_empty(fl) && (is_named(fl.item_id, "minecraft:bucket") || is_named(fl.item_id, "minecraft:water_bucket"))
-        && hopper_insert_one(h, fl.item_id, fl.durability) {
+        && hopper_insert_one_ex(h, fl.item_id, fl.durability, fl.potion_id) {
         if fl.count <= 1 {
             s.furnaces[furnace_idx].fuel = item::empty_stack();
         } else {
@@ -415,6 +441,7 @@ fn hopper_push_to_crafter(h: HopperData&, c: crafting::CrafterData&) -> bool {
                 break;
             }
             if cst.item_id == st.item_id && cst.durability == st.durability
+                && cst.potion_id == st.potion_id
                 && cst.count < max_st && cst.count < best_cnt {
                 best_cnt = cst.count;
                 target_slot = ci as i32;
@@ -427,6 +454,7 @@ fn hopper_push_to_crafter(h: HopperData&, c: crafting::CrafterData&) -> bool {
                     item_id:    st.item_id,
                     count:      1,
                     durability: st.durability,
+                    potion_id:  st.potion_id,
                 };
             } else {
                 c.slots[target_slot].count++;
@@ -447,7 +475,7 @@ fn hopper_pull_from_crafter(h: HopperData&, c: crafting::CrafterData&) -> bool {
     for ci in 9 {
         let st = c.slots[ci];
         if item::is_empty(st) { continue; }
-        if hopper_insert_one(h, st.item_id, st.durability) {
+        if hopper_insert_one_ex(h, st.item_id, st.durability, st.potion_id) {
             if st.count <= 1 {
                 c.slots[ci] = item::empty_stack();
             } else {
@@ -493,7 +521,7 @@ fn hopper_stack_to_potion_slot(st: item::ItemStack) -> PotionSlot, bool {
     if !is_reg && !is_spl && !is_lng {
         return PotionSlot {}, false;
     }
-    let pid = st.durability as i32;
+    let pid = if st.potion_id >= 0 { st.potion_id as i32 } else { st.durability as i32 };
     var ps = if pid >= 0 && pid < POTION_REGISTRY_COUNT {
         potion_slot_from_protocol_id(pid)
     } else {
@@ -507,7 +535,7 @@ fn hopper_stack_to_potion_slot(st: item::ItemStack) -> PotionSlot, bool {
     return ps, true;
 }
 
-// Convert a non-empty BrewingStand PotionSlot back into `(item_id, durability)` for hopper insertion.
+// Convert a non-empty BrewingStand PotionSlot back into `(item_id, potion_id)` for hopper insertion.
 fn hopper_potion_slot_to_item(ps: PotionSlot) -> u16, i16 {
     if ps.kind == PotionKind.Empty { return item::ITEM_AIR, 0; }
     let item_id = if ps.is_lingering {
@@ -541,9 +569,11 @@ fn hopper_push_to_brewing_stand(h: HopperData&, b: BrewingStandData&, face: Hopp
                     item_id:    st.item_id,
                     count:      1,
                     durability: st.durability,
+                    potion_id:  st.potion_id,
                 };
             } else if b.ingredient.item_id == st.item_id
                 && b.ingredient.durability == st.durability
+                && b.ingredient.potion_id == st.potion_id
                 && b.ingredient.count < max_st {
                 b.ingredient.count++;
             } else {
@@ -565,8 +595,10 @@ fn hopper_push_to_brewing_stand(h: HopperData&, b: BrewingStandData&, face: Hopp
                     item_id:    st.item_id,
                     count:      1,
                     durability: st.durability,
+                    potion_id:  st.potion_id,
                 };
-            } else if b.fuel.item_id == st.item_id && b.fuel.count < max_st {
+            } else if b.fuel.item_id == st.item_id && b.fuel.durability == st.durability
+                && b.fuel.potion_id == st.potion_id && b.fuel.count < max_st {
                 b.fuel.count++;
             } else {
                 continue;
@@ -609,15 +641,15 @@ fn hopper_pull_from_brewing_stand(h: HopperData&, b: BrewingStandData&) -> bool 
 
     for bi in 3 {
         if b.bottles[bi].kind == PotionKind.Empty { continue; }
-        let item_id, dur = hopper_potion_slot_to_item(b.bottles[bi]);
-        if item_id != item::ITEM_AIR && hopper_insert_one(h, item_id, dur) {
+        let item_id, pid = hopper_potion_slot_to_item(b.bottles[bi]);
+        if item_id != item::ITEM_AIR && hopper_insert_one_ex(h, item_id, 0, pid) {
             b.bottles[bi] = PotionSlot {};
             return true;
         }
     }
 
     if !item::is_empty(b.ingredient) && is_named(b.ingredient.item_id, "minecraft:glass_bottle")
-        && hopper_insert_one(h, b.ingredient.item_id, b.ingredient.durability) {
+        && hopper_insert_one_ex(h, b.ingredient.item_id, b.ingredient.durability, b.ingredient.potion_id) {
         if b.ingredient.count <= 1 {
             b.ingredient = item::empty_stack();
         } else {

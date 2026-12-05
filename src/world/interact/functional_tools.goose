@@ -21,6 +21,7 @@ import world.interact.functional_doors;
 
 fn interact_functional_blocks_part3(
     w:         world::World&,
+    dim:       i32,
     x:         i32,
     y:         i32,
     z:         i32,
@@ -39,7 +40,7 @@ fn interact_functional_blocks_part3(
         if age >= 2 {
             let next, ok = redstone::set_prop_int(cur, "age", 1);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -57,7 +58,7 @@ fn interact_functional_blocks_part3(
         if redstone::get_prop_bool(cur, "berries") {
             let next, ok = redstone::set_bool_prop(cur, "berries", false);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -79,7 +80,7 @@ fn interact_functional_blocks_part3(
             while dy <= 5 {
                 let cy = y - dy;
                 if cy < -64 { break; }
-                let cb = world::get_block(w, x, cy, z);
+                let cb = world::get_block_dim(w, dim, x, cy, z);
                 var cname: u8[>..] = [];
                 blocks::append_name(cb, cname);
                 if (cname == "minecraft:campfire" || cname == "minecraft:soul_campfire") && redstone::get_prop_bool(cb, "lit") {
@@ -94,7 +95,7 @@ fn interact_functional_blocks_part3(
             if iname == "minecraft:shears" {
                 let next, ok = redstone::set_prop_int(cur, "honey_level", 0);
                 if ok {
-                    world::set_block(w, x, y, z, next);
+                    world::set_block_dim(w, dim, x, y, z, next);
                     res.handled = true;
                     res.block_changed = true;
                     res.new_state = next;
@@ -108,7 +109,7 @@ fn interact_functional_blocks_part3(
             } else if iname == "minecraft:glass_bottle" {
                 let next, ok = redstone::set_prop_int(cur, "honey_level", 0);
                 if ok {
-                    world::set_block(w, x, y, z, next);
+                    world::set_block_dim(w, dim, x, y, z, next);
                     res.handled = true;
                     res.block_changed = true;
                     res.new_state = next;
@@ -128,7 +129,7 @@ fn interact_functional_blocks_part3(
         if !redstone::get_prop_bool(cur, "eye") && iname == "minecraft:ender_eye" {
             let next, ok = redstone::set_bool_prop(cur, "eye", true);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -146,7 +147,7 @@ fn interact_functional_blocks_part3(
         format(potted_name, "minecraft:potted_", iname[10..]);
         let pid = blocks::id_by_name(potted_name);
         if pid != blocks::AIR {
-            world::set_block(w, x, y, z, pid);
+            world::set_block_dim(w, dim, x, y, z, pid);
             res.handled = true;
             res.block_changed = true;
             res.new_state = pid;
@@ -162,7 +163,7 @@ fn interact_functional_blocks_part3(
             var plant_item: u8[>..] = [];
             format(plant_item, "minecraft:", bname[17..]);
             let iid = item::id_by_name(plant_item);
-            world::set_block(w, x, y, z, empty_pot);
+            world::set_block_dim(w, dim, x, y, z, empty_pot);
             res.handled = true;
             res.block_changed = true;
             res.new_state = empty_pot;
@@ -181,8 +182,8 @@ fn interact_functional_blocks_part3(
         if !has_book && (iname == "minecraft:writable_book" || iname == "minecraft:written_book") {
             let next, ok = redstone::set_bool_prop(cur, "has_book", true);
             if ok {
-                world::set_block(w, x, y, z, next);
-                store_lectern_book(x, y, z, held_item);
+                world::set_block_dim(w, dim, x, y, z, next);
+                store_lectern_book_dim(dim, x, y, z, held_item);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -194,8 +195,8 @@ fn interact_functional_blocks_part3(
         } else if has_book && held_item == item::ITEM_AIR {
             let next, ok = redstone::set_bool_prop(cur, "has_book", false);
             if ok {
-                world::set_block(w, x, y, z, next);
-                let book_id = take_lectern_book(x, y, z);
+                world::set_block_dim(w, dim, x, y, z, next);
+                let book_id = take_lectern_book_dim(dim, x, y, z);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -223,7 +224,7 @@ fn interact_functional_blocks_part3(
                 if !redstone::get_prop_bool(cur, key) {
                     let next, ok = redstone::set_bool_prop(cur, key, true);
                     if ok {
-                        world::set_block(w, x, y, z, next);
+                        world::set_block_dim(w, dim, x, y, z, next);
                         res.handled = true;
                         res.block_changed = true;
                         res.new_state = next;
@@ -242,7 +243,7 @@ fn interact_functional_blocks_part3(
                 if redstone::get_prop_bool(cur, key) {
                     let next, ok = redstone::set_bool_prop(cur, key, false);
                     if ok {
-                        world::set_block(w, x, y, z, next);
+                        world::set_block_dim(w, dim, x, y, z, next);
                         res.handled = true;
                         res.block_changed = true;
                         res.new_state = next;
@@ -264,7 +265,7 @@ fn interact_functional_blocks_part3(
         if !redstone::get_prop_bool(cur, "lit") {
             let next, ok = redstone::set_bool_prop(cur, "lit", true);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -276,17 +277,17 @@ fn interact_functional_blocks_part3(
 
     // 19. Tool-on-Block Functional Interactions (Hoe till, Shovel path, Axe strip/de-wax, Honeycomb wax)
     if held_item != item::ITEM_AIR && item::is_hoe(held_item) {
-        let above = world::get_block(w, x, y + 1, z);
+        let above = world::get_block_dim(w, dim, x, y + 1, z);
         if blocks::is_air_like(above) || blocks::is_replaceable(above) {
             if bname == "minecraft:dirt" || bname == "minecraft:grass_block" || bname == "minecraft:dirt_path" {
-                world::set_block(w, x, y, z, blocks::FARMLAND);
+                world::set_block_dim(w, dim, x, y, z, blocks::FARMLAND);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = blocks::FARMLAND;
                 set_result_sound(res, "minecraft:item.hoe.till", "use.gravel", 1.0, 1.0);
                 return res;
             } else if bname == "minecraft:coarse_dirt" {
-                world::set_block(w, x, y, z, blocks::DIRT);
+                world::set_block_dim(w, dim, x, y, z, blocks::DIRT);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = blocks::DIRT;
@@ -296,7 +297,7 @@ fn interact_functional_blocks_part3(
         }
     }
     if is_shovel {
-        let above = world::get_block(w, x, y + 1, z);
+        let above = world::get_block_dim(w, dim, x, y + 1, z);
         if (blocks::is_air_like(above) || blocks::is_replaceable(above))
             && (bname == "minecraft:grass_block"
                 || bname == "minecraft:dirt"
@@ -306,7 +307,7 @@ fn interact_functional_blocks_part3(
                 || bname == "minecraft:rooted_dirt") {
                 let path_id = blocks::id_by_name("minecraft:dirt_path");
                 if path_id != blocks::AIR {
-                    world::set_block(w, x, y, z, path_id);
+                    world::set_block_dim(w, dim, x, y, z, path_id);
                     res.handled = true;
                     res.block_changed = true;
                     res.new_state = path_id;
@@ -321,7 +322,7 @@ fn interact_functional_blocks_part3(
             format(stripped, "minecraft:stripped_", bname[10..]);
             let next, ok = swap_block_base_name(cur, stripped);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -333,7 +334,7 @@ fn interact_functional_blocks_part3(
             format(unwaxed, "minecraft:", bname[16..]);
             let next, ok = swap_block_base_name(cur, unwaxed);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -348,7 +349,7 @@ fn interact_functional_blocks_part3(
             format(waxed, "minecraft:waxed_", bname[10..]);
             let next, ok = swap_block_base_name(cur, waxed);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;

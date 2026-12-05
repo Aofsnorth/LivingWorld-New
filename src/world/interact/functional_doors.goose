@@ -54,8 +54,9 @@ fn is_fence_gate_block(id: u16) -> bool {
 }
 
 // Vanilla DoorBlock.getHinge() placement hinge resolver ("left" or "right").
-fn compute_door_hinge(
+fn compute_door_hinge_dim(
     w:       world::World&,
+    dim:     i32,
     x:       i32,
     y:       i32,
     z:       i32,
@@ -87,10 +88,10 @@ fn compute_door_hinge(
         rz = -1;
     }
 
-    let lb_lo = world::get_block(w, x + lx, y, z + lz);
-    let lb_hi = world::get_block(w, x + lx, y + 1, z + lz);
-    let rb_lo = world::get_block(w, x + rx, y, z + rz);
-    let rb_hi = world::get_block(w, x + rx, y + 1, z + rz);
+    let lb_lo = world::get_block_dim(w, dim, x + lx, y, z + lz);
+    let lb_hi = world::get_block_dim(w, dim, x + lx, y + 1, z + lz);
+    let rb_lo = world::get_block_dim(w, dim, x + rx, y, z + rz);
+    let rb_hi = world::get_block_dim(w, dim, x + rx, y + 1, z + rz);
 
     var score: i32 = 0;
     if blocks::is_solid(lb_lo) && !is_door_block(lb_lo) { score--; }
@@ -122,6 +123,18 @@ fn compute_door_hinge(
         return "left";
     }
     return "right";
+}
+
+fn compute_door_hinge(
+    w:       world::World&,
+    x:       i32,
+    y:       i32,
+    z:       i32,
+    facing:  const u8[:],
+    click_x: f32,
+    click_z: f32,
+) -> const u8[:] {
+    return compute_door_hinge_dim(w, world::DIM_OVERWORLD, x, y, z, facing, click_x, click_z);
 }
 
 fn door_toggle_sounds(bname: const u8[:], is_open: bool) -> const u8[:], const u8[:] {
@@ -184,13 +197,13 @@ fn fence_gate_toggle_sounds(bname: const u8[:], is_open: bool) -> const u8[:], c
 }
 
 // Hand-toggle a door (rejects iron_door; syncs lower & upper halves preserving facing/hinge/powered).
-fn interact_door(w: world::World&, x: i32, y: i32, z: i32) -> InteractResult {
+fn interact_door_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> InteractResult {
     var res = InteractResult {};
-    let cur = world::get_block(w, x, y, z);
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_door_block(cur) || is_iron_door(cur) { return res; }
     let next, ok = redstone::toggle_bool_prop(cur, "open");
     if !ok { return res; }
-    world::set_block(w, x, y, z, next);
+    world::set_block_dim(w, dim, x, y, z, next);
     let now_open = redstone::get_prop_bool(next, "open");
     res.handled = true;
     res.block_changed = true;
@@ -201,11 +214,11 @@ fn interact_door(w: world::World&, x: i32, y: i32, z: i32) -> InteractResult {
     blocks::append_canonical_state(cur, st);
     let other_y = if redstone::has_sub(st, "half=lower") { y + 1 } else { y - 1 };
     if other_y >= -64 && other_y <= 319 {
-        let other = world::get_block(w, x, other_y, z);
+        let other = world::get_block_dim(w, dim, x, other_y, z);
         if is_door_block(other) {
             let onext, ook = redstone::set_bool_prop(other, "open", now_open);
             if ook {
-                world::set_block(w, x, other_y, z, onext);
+                world::set_block_dim(w, dim, x, other_y, z, onext);
                 res.has_second_block = true;
                 res.second_x = x;
                 res.second_y = other_y;
@@ -221,14 +234,18 @@ fn interact_door(w: world::World&, x: i32, y: i32, z: i32) -> InteractResult {
     return res;
 }
 
+fn interact_door(w: world::World&, x: i32, y: i32, z: i32) -> InteractResult {
+    return interact_door_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
 // Hand-toggle a trapdoor (rejects iron_trapdoor).
-fn interact_trapdoor(w: world::World&, x: i32, y: i32, z: i32) -> InteractResult {
+fn interact_trapdoor_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> InteractResult {
     var res = InteractResult {};
-    let cur = world::get_block(w, x, y, z);
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_trapdoor_block(cur) || is_iron_trapdoor(cur) { return res; }
     let next, ok = redstone::toggle_bool_prop(cur, "open");
     if !ok { return res; }
-    world::set_block(w, x, y, z, next);
+    world::set_block_dim(w, dim, x, y, z, next);
     let now_open = redstone::get_prop_bool(next, "open");
     res.handled = true;
     res.block_changed = true;
@@ -241,6 +258,10 @@ fn interact_trapdoor(w: world::World&, x: i32, y: i32, z: i32) -> InteractResult
     return res;
 }
 
+fn interact_trapdoor(w: world::World&, x: i32, y: i32, z: i32) -> InteractResult {
+    return interact_trapdoor_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
 fn opposite_cardinal(dir: const u8[:]) -> const u8[:] {
     if dir == "north" { return "south"; }
     if dir == "south" { return "north"; }
@@ -250,9 +271,9 @@ fn opposite_cardinal(dir: const u8[:]) -> const u8[:] {
 }
 
 // Hand-toggle a fence gate (vanilla: opening flips facing to open away from player if opposite).
-fn interact_fence_gate(w: world::World&, x: i32, y: i32, z: i32, player_facing: const u8[:]) -> InteractResult {
+fn interact_fence_gate_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, player_facing: const u8[:]) -> InteractResult {
     var res = InteractResult {};
-    let cur = world::get_block(w, x, y, z);
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_fence_gate_block(cur) { return res; }
     let was_open = redstone::get_prop_bool(cur, "open");
     var updated = cur;
@@ -269,7 +290,7 @@ fn interact_fence_gate(w: world::World&, x: i32, y: i32, z: i32, player_facing: 
     }
     let next, ok = redstone::set_bool_prop(updated, "open", !was_open);
     if !ok { return res; }
-    world::set_block(w, x, y, z, next);
+    world::set_block_dim(w, dim, x, y, z, next);
     res.handled = true;
     res.block_changed = true;
     res.new_state = next;
@@ -279,6 +300,10 @@ fn interact_fence_gate(w: world::World&, x: i32, y: i32, z: i32, player_facing: 
     let jsnd, bsnd = fence_gate_toggle_sounds(bname, !was_open);
     set_result_sound(res, jsnd, bsnd, 1.0, 1.0);
     return res;
+}
+
+fn interact_fence_gate(w: world::World&, x: i32, y: i32, z: i32, player_facing: const u8[:]) -> InteractResult {
+    return interact_fence_gate_dim(w, world::DIM_OVERWORLD, x, y, z, player_facing);
 }
 
 fn is_bed_block(id: u16) -> bool {

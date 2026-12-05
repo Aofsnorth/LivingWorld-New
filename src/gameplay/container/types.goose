@@ -265,6 +265,7 @@ fn chest_insert_stack(s: Store&, chest_idx: i64, stack: item::ItemStack) -> u8 {
     for i in 27 {
         if s.chests[chest_idx].slots[i].item_id == stack.item_id
             && s.chests[chest_idx].slots[i].durability == stack.durability
+            && s.chests[chest_idx].slots[i].potion_id == stack.potion_id
             && s.chests[chest_idx].slots[i].count < max_st {
             let space = max_st - s.chests[chest_idx].slots[i].count;
             let add = if rem < space { rem } else { space };
@@ -281,6 +282,7 @@ fn chest_insert_stack(s: Store&, chest_idx: i64, stack: item::ItemStack) -> u8 {
                 item_id:    stack.item_id,
                 count:      add as u8,
                 durability: stack.durability,
+                potion_id:  stack.potion_id,
             };
             rem -= add;
             s.dirty = true;
@@ -338,6 +340,7 @@ fn hopper_insert_stack(s: Store&, hopper_idx: i64, stack: item::ItemStack) -> u8
     for i in HOPPER_SLOTS {
         if s.hoppers[hopper_idx].slots[i].item_id == stack.item_id
             && s.hoppers[hopper_idx].slots[i].durability == stack.durability
+            && s.hoppers[hopper_idx].slots[i].potion_id == stack.potion_id
             && s.hoppers[hopper_idx].slots[i].count < max_st {
             let space = max_st - s.hoppers[hopper_idx].slots[i].count;
             let add = if rem < space { rem } else { space };
@@ -354,6 +357,7 @@ fn hopper_insert_stack(s: Store&, hopper_idx: i64, stack: item::ItemStack) -> u8
                 item_id:    stack.item_id,
                 count:      add as u8,
                 durability: stack.durability,
+                potion_id:  stack.potion_id,
             };
             rem -= add;
             s.dirty = true;
@@ -400,6 +404,7 @@ fn dispenser_insert_stack(s: Store&, dispenser_idx: i64, stack: item::ItemStack)
     for i in DISPENSER_SLOTS {
         if s.dispensers[dispenser_idx].slots[i].item_id == stack.item_id
             && s.dispensers[dispenser_idx].slots[i].durability == stack.durability
+            && s.dispensers[dispenser_idx].slots[i].potion_id == stack.potion_id
             && s.dispensers[dispenser_idx].slots[i].count < max_st {
             let space = max_st - s.dispensers[dispenser_idx].slots[i].count;
             let add = if rem < space { rem } else { space };
@@ -416,6 +421,7 @@ fn dispenser_insert_stack(s: Store&, dispenser_idx: i64, stack: item::ItemStack)
                 item_id:    stack.item_id,
                 count:      add as u8,
                 durability: stack.durability,
+                potion_id:  stack.potion_id,
             };
             rem -= add;
             s.dirty = true;

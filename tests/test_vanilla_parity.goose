@@ -6,6 +6,7 @@ import std;
 import binary;
 import lw.world.world;
 import lw.world.fluid_flow;
+import lw.world.interact;
 import lw.entity.player;
 import lw.entity.player.persistence;
 import lw.entity.drops;
@@ -34,6 +35,7 @@ fn run_all() {
     test_wave74_75_bedrock_and_player_json();
     test_wave76_parity();
     test_wave77_parity();
+    test_wave78_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -688,4 +690,124 @@ fn test_wave77_parity() {
     assert(b_ow[dim_off] == 0);
     assert(b_ne[dim_off] == 2);
     assert(b_en[dim_off] == 4);
+}
+
+fn test_wave78_parity() {
+    // 1. Container & hopper insert/transfer preserve and isolate distinct potion_id values.
+    let tipped = item::id_by_name("minecraft:tipped_arrow");
+    assert(tipped != item::ITEM_AIR);
+    var cs = container::Store {};
+
+    let ci = container::ensure_chest(cs, 1, 64, 1);
+    assert(ci >= 0);
+    assert(container::chest_insert_stack(cs, ci, item::ItemStack { item_id: tipped, count: 2, durability: 0, potion_id: 5 }) == 0);
+    assert(container::chest_insert_stack(cs, ci, item::ItemStack { item_id: tipped, count: 4, durability: 0, potion_id: 9 }) == 0);
+    assert(container::chest_insert_stack(cs, ci, item::ItemStack { item_id: tipped, count: 3, durability: 0, potion_id: 5 }) == 0);
+    assert(container::chest_occupied_slots(cs, ci) == 2);
+    assert(cs.chests[ci].slots[0].count == 5 && cs.chests[ci].slots[0].potion_id == 5);
+    assert(cs.chests[ci].slots[1].count == 4 && cs.chests[ci].slots[1].potion_id == 9);
+
+    let hi = container::ensure_hopper(cs, 2, 64, 1);
+    assert(hi >= 0);
+    assert(container::hopper_insert_stack(cs, hi, item::ItemStack { item_id: tipped, count: 2, durability: 0, potion_id: 5 }) == 0);
+    assert(container::hopper_insert_stack(cs, hi, item::ItemStack { item_id: tipped, count: 4, durability: 0, potion_id: 9 }) == 0);
+    assert(container::hopper_insert_stack(cs, hi, item::ItemStack { item_id: tipped, count: 1, durability: 0, potion_id: 5 }) == 0);
+    assert(container::hopper_occupied_slots(cs, hi) == 2);
+    let hs0 = container::hopper_get_slot(cs, hi, 0);
+    let hs1 = container::hopper_get_slot(cs, hi, 1);
+    assert(hs0.count == 3 && hs0.potion_id == 5);
+    assert(hs1.count == 4 && hs1.potion_id == 9);
+
+    let di = container::ensure_dispenser(cs, 3, 64, 1, false);
+    assert(di >= 0);
+    assert(container::dispenser_insert_stack(cs, di, item::ItemStack { item_id: tipped, count: 2, durability: 0, potion_id: 5 }) == 0);
+    assert(container::dispenser_insert_stack(cs, di, item::ItemStack { item_id: tipped, count: 3, durability: 0, potion_id: 9 }) == 0);
+    assert(container::dispenser_insert_stack(cs, di, item::ItemStack { item_id: tipped, count: 2, durability: 0, potion_id: 9 }) == 0);
+    assert(container::dispenser_occupied_slots(cs, di) == 2);
+    let ds0 = container::dispenser_get_slot(cs, di, 0);
+    let ds1 = container::dispenser_get_slot(cs, di, 1);
+    assert(ds0.count == 2 && ds0.potion_id == 5);
+    assert(ds1.count == 5 && ds1.potion_id == 9);
+
+    // hopper_insert_one_ex + push/pull round-trip with chest preserves potion_id.
+    var h_src = container::HopperData { active: true };
+    assert(container::hopper_insert_one_ex(h_src, tipped, 0, 5));
+    assert(container::hopper_insert_one_ex(h_src, tipped, 0, 9));
+    assert(container::hopper_insert_one_ex(h_src, tipped, 0, 5));
+    assert(h_src.slots[0].count == 2 && h_src.slots[0].potion_id == 5);
+    assert(h_src.slots[1].count == 1 && h_src.slots[1].potion_id == 9);
+    let ci2 = container::ensure_chest(cs, 4, 64, 1);
+    assert(container::hopper_push_to_chest(cs, h_src, ci2));
+    assert(container::hopper_push_to_chest(cs, h_src, ci2));
+    assert(container::hopper_push_to_chest(cs, h_src, ci2));
+    assert(container::chest_occupied_slots(cs, ci2) == 2);
+    assert(cs.chests[ci2].slots[0].count == 2 && cs.chests[ci2].slots[0].potion_id == 5);
+    assert(cs.chests[ci2].slots[1].count == 1 && cs.chests[ci2].slots[1].potion_id == 9);
+    var h_dst = container::HopperData { active: true };
+    assert(container::hopper_pull_from_chest(cs, h_dst, ci2));
+    assert(container::hopper_pull_from_chest(cs, h_dst, ci2));
+    assert(container::hopper_pull_from_chest(cs, h_dst, ci2));
+    assert(h_dst.slots[0].count == 2 && h_dst.slots[0].potion_id == 5);
+    assert(h_dst.slots[1].count == 1 && h_dst.slots[1].potion_id == 9);
+
+    // 2. Hopper <-> Brewing Stand potion bottle round-trip preserves potion_id.
+    let pot = item::id_by_name("minecraft:potion");
+    assert(pot != item::ITEM_AIR);
+    var brew = container::BrewingStandData { active: true };
+    var h_bin = container::HopperData { active: true };
+    assert(container::hopper_insert_one_ex(h_bin, pot, 0, 5));
+    assert(container::hopper_push_to_brewing_stand(h_bin, brew, container::HopperFace.Side));
+    var h_bout = container::HopperData { active: true };
+    assert(container::hopper_pull_from_brewing_stand(h_bout, brew));
+    assert(h_bout.slots[0].item_id == pot && h_bout.slots[0].count == 1 && h_bout.slots[0].potion_id == 5);
+
+    // 3. Dimension-keyed jukebox & lectern storage isolates Overworld vs Nether at identical coords.
+    interact::reset_functional_state();
+    let disc_ow = item::id_by_name("minecraft:music_disc_cat");
+    let disc_ne = item::id_by_name("minecraft:music_disc_blocks");
+    let disc_fb = item::id_by_name("minecraft:music_disc_13");
+    assert(disc_ow != item::ITEM_AIR && disc_ne != item::ITEM_AIR && disc_fb != item::ITEM_AIR);
+    interact::store_jukebox_disc_dim(world::DIM_OVERWORLD, 12, 64, 12, disc_ow);
+    interact::store_jukebox_disc_dim(world::DIM_NETHER, 12, 64, 12, disc_ne);
+    assert(interact::take_jukebox_disc_dim(world::DIM_NETHER, 12, 64, 12) == disc_ne);
+    assert(interact::take_jukebox_disc_dim(world::DIM_NETHER, 12, 64, 12) == disc_fb);
+    assert(interact::take_jukebox_disc_dim(world::DIM_OVERWORLD, 12, 64, 12) == disc_ow);
+
+    let book_ow = item::id_by_name("minecraft:book");
+    let book_ne = item::id_by_name("minecraft:written_book");
+    let book_fb = item::id_by_name("minecraft:writable_book");
+    assert(book_ow != item::ITEM_AIR && book_ne != item::ITEM_AIR && book_fb != item::ITEM_AIR);
+    interact::store_lectern_book_dim(world::DIM_OVERWORLD, 12, 64, 12, book_ow);
+    interact::store_lectern_book_dim(world::DIM_NETHER, 12, 64, 12, book_ne);
+    assert(interact::take_lectern_book_dim(world::DIM_NETHER, 12, 64, 12) == book_ne);
+    assert(interact::take_lectern_book_dim(world::DIM_NETHER, 12, 64, 12) == book_fb);
+    assert(interact::take_lectern_book_dim(world::DIM_OVERWORLD, 12, 64, 12) == book_ow);
+
+    // 4. Multi-dim door & functional block interactions in Nether do not mutate Overworld.
+    var w = world::World {};
+    let oak_lo = blocks::id_by_state_str("minecraft:oak_door[facing=north,half=lower,hinge=left,open=false,powered=false]") as u16;
+    let oak_hi = blocks::id_by_state_str("minecraft:oak_door[facing=north,half=upper,hinge=left,open=false,powered=false]") as u16;
+    let oak_lo_open = blocks::id_by_state_str("minecraft:oak_door[facing=north,half=lower,hinge=left,open=true,powered=false]") as u16;
+    let oak_hi_open = blocks::id_by_state_str("minecraft:oak_door[facing=north,half=upper,hinge=left,open=true,powered=false]") as u16;
+    world::set_block_dim(w, world::DIM_OVERWORLD, 10, 64, 10, oak_lo);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 10, 65, 10, oak_hi);
+    world::set_block_dim(w, world::DIM_NETHER, 10, 64, 10, oak_lo);
+    world::set_block_dim(w, world::DIM_NETHER, 10, 65, 10, oak_hi);
+    let dr = interact::interact_door_dim(w, world::DIM_NETHER, 10, 64, 10);
+    assert(dr.handled && dr.block_changed && dr.has_second_block);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 10, 64, 10) == oak_lo_open);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 10, 65, 10) == oak_hi_open);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 10, 64, 10) == oak_lo);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 10, 65, 10) == oak_hi);
+
+    let cauldron_id = blocks::id_by_state_str("minecraft:cauldron") as u16;
+    let water_bkt = item::id_by_name("minecraft:water_bucket");
+    assert(water_bkt != item::ITEM_AIR);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 14, 64, 14, cauldron_id);
+    world::set_block_dim(w, world::DIM_NETHER, 14, 64, 14, cauldron_id);
+    let cr = interact::interact_functional_block_dim(w, world::DIM_NETHER, 14, 64, 14, water_bkt, 20, false, false);
+    assert(cr.handled && cr.block_changed);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 14, 64, 14) != cauldron_id);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 14, 64, 14) == cauldron_id);
+    interact::reset_functional_state();
 }

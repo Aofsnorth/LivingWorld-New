@@ -183,22 +183,26 @@ fn is_compostable_item(iname: const u8[:]) -> bool {
 }
 
 // Advances a composter at level=7 to ready level=8 (called after vanilla 20-tick delay).
-fn composter_ready_tick(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    let cur = world::get_block(w, x, y, z);
+fn composter_ready_tick_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
     var bname: u8[>..] = [];
     blocks::append_name(cur, bname);
     if bname != "minecraft:composter" { return false; }
     if redstone::get_prop_int(cur, "level", 0) != 7 { return false; }
     let next, ok = redstone::set_prop_int(cur, "level", 8);
     if !ok { return false; }
-    world::set_block(w, x, y, z, next);
+    world::set_block_dim(w, dim, x, y, z, next);
     return true;
 }
 
+fn composter_ready_tick(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return composter_ready_tick_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
 // Probabilistic vanilla Java 26.3 composter fill using `composter_chance(iname)`.
-fn composter_try_fill_rng(w: world::World&, x: i32, y: i32, z: i32, held_item: u16, r: rng&) -> InteractResult {
+fn composter_try_fill_rng_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, held_item: u16, r: rng&) -> InteractResult {
     var res = InteractResult {};
-    let cur = world::get_block(w, x, y, z);
+    let cur = world::get_block_dim(w, dim, x, y, z);
     var bname: u8[>..] = [];
     blocks::append_name(cur, bname);
     if bname != "minecraft:composter" { return res; }
@@ -215,7 +219,7 @@ fn composter_try_fill_rng(w: world::World&, x: i32, y: i32, z: i32, held_item: u
         let next_lvl = lvl + 1;
         let next, ok = redstone::set_prop_int(cur, "level", next_lvl);
         if ok {
-            world::set_block(w, x, y, z, next);
+            world::set_block_dim(w, dim, x, y, z, next);
             res.block_changed = true;
             res.new_state = next;
             res.trigger_redstone = true;
@@ -227,10 +231,15 @@ fn composter_try_fill_rng(w: world::World&, x: i32, y: i32, z: i32, held_item: u
     return res;
 }
 
+fn composter_try_fill_rng(w: world::World&, x: i32, y: i32, z: i32, held_item: u16, r: rng&) -> InteractResult {
+    return composter_try_fill_rng_dim(w, world::DIM_OVERWORLD, x, y, z, held_item, r);
+}
+
 // --- Jukebox & Lectern tracking + Comparator signal helpers ---------------------------------
 
 fn interact_functional_blocks_part1(
     w:           world::World&,
+    dim:         i32,
     x:           i32,
     y:           i32,
     z:           i32,
@@ -247,7 +256,7 @@ fn interact_functional_blocks_part1(
     if bname == "minecraft:note_block" {
         let cur_note = redstone::get_prop_int(cur, "note", 0);
         let next_note = (cur_note + 1) % 25;
-        let below = world::get_block(w, x, y - 1, z);
+        let below = world::get_block_dim(w, dim, x, y - 1, z);
         let inst, b_inst = note_block_instrument_for_below(below);
         var updated = cur;
         let s1, ok1 = redstone::set_prop_int(updated, "note", next_note);
@@ -255,7 +264,7 @@ fn interact_functional_blocks_part1(
         let s2, ok2 = redstone::set_prop_str(updated, "instrument", inst);
         if ok2 { updated = s2; }
         if updated != cur {
-            world::set_block(w, x, y, z, updated);
+            world::set_block_dim(w, dim, x, y, z, updated);
             res.block_changed = true;
             res.new_state = updated;
         }
@@ -276,7 +285,7 @@ fn interact_functional_blocks_part1(
             format(cc_name, iname, "_cake[lit=false]");
             let cc_id = blocks::id_by_state_str(cc_name);
             if cc_id >= 0 {
-                world::set_block(w, x, y, z, cc_id as u16);
+                world::set_block_dim(w, dim, x, y, z, cc_id as u16);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = cc_id as u16;
@@ -291,7 +300,7 @@ fn interact_functional_blocks_part1(
                 let nb, ok = redstone::set_prop_int(cur, "bites", bites + 1);
                 if ok { next_st = nb; }
             }
-            world::set_block(w, x, y, z, next_st);
+            world::set_block_dim(w, dim, x, y, z, next_st);
             res.handled = true;
             res.block_changed = true;
             res.new_state = next_st;
@@ -308,7 +317,7 @@ fn interact_functional_blocks_part1(
         if !lit && is_igniter {
             let next, ok = redstone::set_bool_prop(cur, "lit", true);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -319,7 +328,7 @@ fn interact_functional_blocks_part1(
         if lit && held_item == item::ITEM_AIR {
             let next, ok = redstone::set_bool_prop(cur, "lit", false);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -330,7 +339,7 @@ fn interact_functional_blocks_part1(
         if player_food < 20 || creative {
             let cake1 = blocks::id_by_state_str("minecraft:cake[bites=1]");
             let next_st = if cake1 >= 0 { cake1 as u16 } else { blocks::AIR };
-            world::set_block(w, x, y, z, next_st);
+            world::set_block_dim(w, dim, x, y, z, next_st);
             // Return the candle item (strip trailing "_cake")
             var cname: u8[>..] = [];
             if bname.len > 5 { cname.append(bname[..bname.len - 5]); }
@@ -356,7 +365,7 @@ fn interact_functional_blocks_part1(
         if lvl == 8 {
             let next, ok = redstone::set_prop_int(cur, "level", 0);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -369,7 +378,7 @@ fn interact_functional_blocks_part1(
         } else if lvl == 7 {
             let next, ok = redstone::set_prop_int(cur, "level", 8);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
@@ -381,7 +390,7 @@ fn interact_functional_blocks_part1(
             let next_lvl = if lvl + 1 >= 7 { 8 } else { lvl + 1 };
             let next, ok = redstone::set_prop_int(cur, "level", next_lvl);
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;

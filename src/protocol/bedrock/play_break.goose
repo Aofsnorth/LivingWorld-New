@@ -360,16 +360,58 @@ fn break_block_bedrock_with_sync(
             }
         }
         let _ = container::remove_campfire(containers, bx, by, bz);
+    } else if container::find_hopper(containers, bx, by, bz) >= 0 {
+        let hidx = container::find_hopper(containers, bx, by, bz);
+        if hidx >= 0 && hidx < containers.hoppers.len {
+            for si in container::HOPPER_SLOTS {
+                let st = containers.hoppers[hidx].slots[si];
+                if !item::is_empty(st) {
+                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+                }
+            }
+            let _ = container::remove_hopper(containers, bx, by, bz);
+        }
+    } else if container::find_dispenser(containers, bx, by, bz) >= 0 {
+        let didx = container::find_dispenser(containers, bx, by, bz);
+        if didx >= 0 && didx < containers.dispensers.len {
+            for si in container::DISPENSER_SLOTS {
+                let st = containers.dispensers[didx].slots[si];
+                if !item::is_empty(st) {
+                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+                }
+            }
+            let _ = container::remove_dispenser(containers, bx, by, bz);
+        }
+    } else if container::find_bookshelf(containers, bx, by, bz) >= 0 {
+        let bsidx = container::find_bookshelf(containers, bx, by, bz);
+        if bsidx >= 0 && bsidx < containers.bookshelves.len {
+            for si in 6 {
+                let st = containers.bookshelves[bsidx].slots[si];
+                if !item::is_empty(st) {
+                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+                }
+            }
+            let _ = container::remove_bookshelf(containers, bx, by, bz);
+        }
+    } else if container::find_decorated_pot(containers, bx, by, bz) >= 0 {
+        let ptidx = container::find_decorated_pot(containers, bx, by, bz);
+        if ptidx >= 0 && ptidx < containers.pots.len {
+            let st = containers.pots[ptidx].item;
+            if !item::is_empty(st) {
+                let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+            }
+            let _ = container::remove_decorated_pot(containers, bx, by, bz);
+        }
     } else {
         g_bbrk_str.clear();
         blocks::append_name(cur_blk, g_bbrk_str);
         if g_bbrk_str == "minecraft:jukebox" && redstone::get_prop_bool(cur_blk, "has_record") {
-            let disc_id = interact::take_jukebox_disc(bx, by, bz);
+            let disc_id = interact::take_jukebox_disc_dim(pmgr.players[pidx].dim, bx, by, bz);
             if disc_id != item::ITEM_AIR {
                 let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, item::ItemStack { item_id: disc_id, count: 1 });
             }
         } else if g_bbrk_str == "minecraft:lectern" && redstone::get_prop_bool(cur_blk, "has_book") {
-            let book_id = interact::take_lectern_book(bx, by, bz);
+            let book_id = interact::take_lectern_book_dim(pmgr.players[pidx].dim, bx, by, bz);
             if book_id != item::ITEM_AIR {
                 let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, item::ItemStack { item_id: book_id, count: 1 });
             }
