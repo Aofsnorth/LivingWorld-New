@@ -112,6 +112,22 @@ struct DtlsSession {
 var g_dtls:      DtlsSession[>..]  = [];
 var g_sctp_retx: SctpRetxRing[>..] = [];
 
+// Non-aliasing module-level scratch buffers for transient DTLS record, KDF, and SCTP TX work.
+var g_dtls_hs_hdr:        u8[>..] = [];
+var g_dtls_hs_msg:        u8[>..] = [];
+var g_dtls_enc_exp_nonce: u8[>..] = [];
+var g_dtls_enc_nonce:     u8[>..] = [];
+var g_dtls_enc_aad:       u8[>..] = [];
+var g_dtls_enc_cipher:    u8[>..] = [];
+var g_dtls_dec_nonce:     u8[>..] = [];
+var g_dtls_dec_aad:       u8[>..] = [];
+var g_dtls_kdf_seed:      u8[>..] = [];
+var g_dtls_kdf_out:       u8[>..] = [];
+var g_dtls_sctp_pkt:      u8[>..] = [];
+var g_dtls_tx_pkt:        u8[>..] = [];
+var g_dtls_retx_pkt:      u8[>..] = [];
+var g_dtls_retx_tx_pkt:   u8[>..] = [];
+
 fn dtls_ensure_slot(slot: i64) -> bool {
     if slot < 0 || slot >= NN_MAX_PEERS { return false; }
     while g_dtls.len <= slot {
@@ -173,13 +189,13 @@ fn dtls_read_u48be(buf: const u8[:], off: i64) -> u64, bool {
 // DTLS handshake header (fragment_offset = 0, fragment_length = length) followed by body.
 fn dtls_append_transcript(sess: DtlsSession&, msg_type: u8, msg_seq: u16, body: const u8[:]) {
     if sess.handshake_transcript.len + 12 + body.len > DTLS_TRANSCRIPT_CAP { return; }
-    var hdr: u8[>..] = [];
-    hdr.push(msg_type);
-    dtls_write_u24be(hdr, body.len);
-    binary::write_u16be(hdr, msg_seq);
-    dtls_write_u24be(hdr, 0);
-    dtls_write_u24be(hdr, body.len);
-    for b in hdr { sess.handshake_transcript.push(b); }
+    g_dtls_hs_hdr.clear();
+    g_dtls_hs_hdr.push(msg_type);
+    dtls_write_u24be(g_dtls_hs_hdr, body.len);
+    binary::write_u16be(g_dtls_hs_hdr, msg_seq);
+    dtls_write_u24be(g_dtls_hs_hdr, 0);
+    dtls_write_u24be(g_dtls_hs_hdr, body.len);
+    for b in g_dtls_hs_hdr { sess.handshake_transcript.push(b); }
     for b in body { sess.handshake_transcript.push(b); }
 }
 
@@ -207,52 +223,58 @@ fn dtls_append_handshake_msg(
     if record_in_transcript {
         dtls_append_transcript(sess, msg_type, mseq, body);
     }
-    var hs: u8[>..] = [];
-    hs.push(msg_type);
-    dtls_write_u24be(hs, body.len);
-    binary::write_u16be(hs, mseq);
-    dtls_write_u24be(hs, 0);
-    dtls_write_u24be(hs, body.len);
-    hs.append(body);
-    if record_in_transcript && sess.flight4_hs.len + hs.len <= DTLS_FLIGHT4_CAP {
-        for b in hs { sess.flight4_hs.push(b); }
+    g_dtls_hs_msg.clear();
+    g_dtls_hs_msg.push(msg_type);
+    dtls_write_u24be(g_dtls_hs_msg, body.len);
+    binary::write_u16be(g_dtls_hs_msg, mseq);
+    dtls_write_u24be(g_dtls_hs_msg, 0);
+    dtls_write_u24be(g_dtls_hs_msg, body.len);
+    g_dtls_hs_msg.append(body);
+    if record_in_transcript && sess.flight4_hs.len + g_dtls_hs_msg.len <= DTLS_FLIGHT4_CAP {
+        for b in g_dtls_hs_msg { sess.flight4_hs.push(b); }
     }
-    dtls_append_plain_record(sess, DTLS_CT_HANDSHAKE, hs, out);
+    dtls_append_plain_record(sess, DTLS_CT_HANDSHAKE, g_dtls_hs_msg, out);
 }
 
 // RFC 5288 + RFC 6347 s4.1.2.1 AES-128-GCM record encryption.
 fn dtls_encrypt_record(sess: DtlsSession&, ct: u8, plain: const u8[:], out: u8[>..]&) -> bool {
     if plain.len > 16384 { return false; }
-    var explicit_nonce: u8[>..] = [];
-    binary::write_u16be(explicit_nonce, sess.epoch);
-    dtls_write_u48be(explicit_nonce, sess.tx_seq);
+    g_dtls_enc_exp_nonce.clear();
+    binary::write_u16be(g_dtls_enc_exp_nonce, sess.epoch);
+    dtls_write_u48be(g_dtls_enc_exp_nonce, sess.tx_seq);
 
-    var nonce: u8[>..] = [];
-    for i in 4 { nonce.push(sess.server_write_iv[i]); }
-    nonce.append(explicit_nonce);
+    g_dtls_enc_nonce.clear();
+    for i in 4 { g_dtls_enc_nonce.push(sess.server_write_iv[i]); }
+    g_dtls_enc_nonce.append(g_dtls_enc_exp_nonce);
 
-    var aad: u8[>..] = [];
-    binary::write_u16be(aad, sess.epoch);
-    dtls_write_u48be(aad, sess.tx_seq);
-    aad.push(ct);
-    aad.push(DTLS_VER_MAJOR);
-    aad.push(DTLS_VER_MINOR);
-    binary::write_u16be(aad, plain.len as u16);
+    g_dtls_enc_aad.clear();
+    binary::write_u16be(g_dtls_enc_aad, sess.epoch);
+    dtls_write_u48be(g_dtls_enc_aad, sess.tx_seq);
+    g_dtls_enc_aad.push(ct);
+    g_dtls_enc_aad.push(DTLS_VER_MAJOR);
+    g_dtls_enc_aad.push(DTLS_VER_MINOR);
+    binary::write_u16be(g_dtls_enc_aad, plain.len as u16);
 
-    var cipher_and_tag: u8[>..] = [];
-    if !auth::aes128_gcm_encrypt(sess.server_write_key, nonce, aad, plain, cipher_and_tag) {
+    g_dtls_enc_cipher.clear();
+    if !auth::aes128_gcm_encrypt(
+        sess.server_write_key,
+        g_dtls_enc_nonce,
+        g_dtls_enc_aad,
+        plain,
+        g_dtls_enc_cipher,
+    ) {
         return false;
     }
 
-    let frag_len = explicit_nonce.len + cipher_and_tag.len;
+    let frag_len = g_dtls_enc_exp_nonce.len + g_dtls_enc_cipher.len;
     out.push(ct);
     out.push(DTLS_VER_MAJOR);
     out.push(DTLS_VER_MINOR);
     binary::write_u16be(out, sess.epoch);
     dtls_write_u48be(out, sess.tx_seq);
     binary::write_u16be(out, frag_len as u16);
-    out.append(explicit_nonce);
-    out.append(cipher_and_tag);
+    out.append(g_dtls_enc_exp_nonce);
+    out.append(g_dtls_enc_cipher);
     sess.tx_seq++;
     return true;
 }
@@ -271,50 +293,50 @@ fn dtls_decrypt_record(
     if frag.len < 24 { return false; }
     let plain_len = frag.len - 24;
 
-    var nonce: u8[>..] = [];
-    for i in 4 { nonce.push(sess.client_write_iv[i]); }
-    nonce.append(frag[0..8]);
+    g_dtls_dec_nonce.clear();
+    for i in 4 { g_dtls_dec_nonce.push(sess.client_write_iv[i]); }
+    g_dtls_dec_nonce.append(frag[0..8]);
 
-    var aad: u8[>..] = [];
-    binary::write_u16be(aad, rec_epoch);
-    dtls_write_u48be(aad, rec_seq);
-    aad.push(ct);
-    aad.push(ver_maj);
-    aad.push(ver_min);
-    binary::write_u16be(aad, plain_len as u16);
+    g_dtls_dec_aad.clear();
+    binary::write_u16be(g_dtls_dec_aad, rec_epoch);
+    dtls_write_u48be(g_dtls_dec_aad, rec_seq);
+    g_dtls_dec_aad.push(ct);
+    g_dtls_dec_aad.push(ver_maj);
+    g_dtls_dec_aad.push(ver_min);
+    binary::write_u16be(g_dtls_dec_aad, plain_len as u16);
 
-    return auth::aes128_gcm_decrypt(sess.client_write_key, nonce, aad, frag[8..], plain_out);
+    return auth::aes128_gcm_decrypt(sess.client_write_key, g_dtls_dec_nonce, g_dtls_dec_aad, frag[8..], plain_out);
 }
 
 // --- Key Derivation (RFC 5246 s6.3 + RFC 5289 + RFC 7627) ---
 
 fn dtls_derive_keys(sess: DtlsSession&, pms: const u8[:]) -> bool {
-    var ms: u8[>..] = [];
+    g_dtls_kdf_out.clear();
     if sess.use_ems {
-        var shash: u8[>..] = [];
-        auth::sha256_raw(sess.handshake_transcript, shash);
-        if shash.len != 32 { return false; }
-        auth::tls12_prf_sha256(pms, "extended master secret", shash, 48, ms);
+        g_dtls_kdf_seed.clear();
+        auth::sha256_raw(sess.handshake_transcript, g_dtls_kdf_seed);
+        if g_dtls_kdf_seed.len != 32 { return false; }
+        auth::tls12_prf_sha256(pms, "extended master secret", g_dtls_kdf_seed, 48, g_dtls_kdf_out);
     } else {
-        var seed: u8[>..] = [];
-        for i in 32 { seed.push(sess.client_random[i]); }
-        for i in 32 { seed.push(sess.server_random[i]); }
-        auth::tls12_prf_sha256(pms, "master secret", seed, 48, ms);
+        g_dtls_kdf_seed.clear();
+        for i in 32 { g_dtls_kdf_seed.push(sess.client_random[i]); }
+        for i in 32 { g_dtls_kdf_seed.push(sess.server_random[i]); }
+        auth::tls12_prf_sha256(pms, "master secret", g_dtls_kdf_seed, 48, g_dtls_kdf_out);
     }
-    if ms.len != 48 { return false; }
-    for i in 48 { sess.master_secret[i] = ms[i]; }
+    if g_dtls_kdf_out.len != 48 { return false; }
+    for i in 48 { sess.master_secret[i] = g_dtls_kdf_out[i]; }
 
-    var kseed: u8[>..] = [];
-    for i in 32 { kseed.push(sess.server_random[i]); }
-    for i in 32 { kseed.push(sess.client_random[i]); }
-    var kb: u8[>..] = [];
-    auth::tls12_prf_sha256(sess.master_secret, "key expansion", kseed, 40, kb);
-    if kb.len != 40 { return false; }
+    g_dtls_kdf_seed.clear();
+    for i in 32 { g_dtls_kdf_seed.push(sess.server_random[i]); }
+    for i in 32 { g_dtls_kdf_seed.push(sess.client_random[i]); }
+    g_dtls_kdf_out.clear();
+    auth::tls12_prf_sha256(sess.master_secret, "key expansion", g_dtls_kdf_seed, 40, g_dtls_kdf_out);
+    if g_dtls_kdf_out.len != 40 { return false; }
 
-    for i in 16 { sess.client_write_key[i] = kb[i]; }
-    for i in 16 { sess.server_write_key[i] = kb[16 + i]; }
-    for i in 4 { sess.client_write_iv[i] = kb[32 + i]; }
-    for i in 4 { sess.server_write_iv[i] = kb[36 + i]; }
+    for i in 16 { sess.client_write_key[i] = g_dtls_kdf_out[i]; }
+    for i in 16 { sess.server_write_key[i] = g_dtls_kdf_out[16 + i]; }
+    for i in 4 { sess.client_write_iv[i] = g_dtls_kdf_out[32 + i]; }
+    for i in 4 { sess.server_write_iv[i] = g_dtls_kdf_out[36 + i]; }
     return true;
 }
 
@@ -340,15 +362,15 @@ fn dtls_send_nethernet_reliable(s: Server&, peer_idx: i64, payload: const u8[:])
     let wire = if payload.len > 1 && payload[0] == RAK_GAME_BATCH_PREFIX { payload[1..] } else { payload };
     let now_ns = time_ns();
     if wire.len == 0 {
-        var sctp_pkt: u8[>..] = [];
+        g_dtls_sctp_pkt.clear();
         let seg_tsn = g_dtls[nn_slot].sctp.local_tsn;
-        if sctp_build_data_packet(g_dtls[nn_slot].sctp, src_port, dst_port, true, 0, wire, sctp_pkt) {
+        if sctp_build_data_packet(g_dtls[nn_slot].sctp, src_port, dst_port, true, 0, wire, g_dtls_sctp_pkt) {
             if nn_slot < g_sctp_retx.len {
-                let _ = sctp_retx_record(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, seg_tsn, sctp_pkt, now_ns);
+                let _ = sctp_retx_record(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, seg_tsn, g_dtls_sctp_pkt, now_ns);
             }
-            var dtls_pkt: u8[>..] = [];
-            if dtls_encrypt_app_data(g_dtls[nn_slot], sctp_pkt, dtls_pkt) {
-                let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, dtls_pkt);
+            g_dtls_tx_pkt.clear();
+            if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_sctp_pkt, g_dtls_tx_pkt) {
+                let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, g_dtls_tx_pkt);
             }
         }
         return;
@@ -365,15 +387,23 @@ fn dtls_send_nethernet_reliable(s: Server&, peer_idx: i64, payload: const u8[:])
             wire.len
         };
         let remaining = (total_segs - 1 - seg_idx) as u8;
-        var sctp_pkt: u8[>..] = [];
+        g_dtls_sctp_pkt.clear();
         let seg_tsn = g_dtls[nn_slot].sctp.local_tsn;
-        if sctp_build_data_packet(g_dtls[nn_slot].sctp, src_port, dst_port, true, remaining, wire[pos..end], sctp_pkt) {
+        if sctp_build_data_packet(
+            g_dtls[nn_slot].sctp,
+            src_port,
+            dst_port,
+            true,
+            remaining,
+            wire[pos..end],
+            g_dtls_sctp_pkt,
+        ) {
             if nn_slot < g_sctp_retx.len {
-                let _ = sctp_retx_record(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, seg_tsn, sctp_pkt, now_ns);
+                let _ = sctp_retx_record(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, seg_tsn, g_dtls_sctp_pkt, now_ns);
             }
-            var dtls_pkt: u8[>..] = [];
-            if dtls_encrypt_app_data(g_dtls[nn_slot], sctp_pkt, dtls_pkt) {
-                let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, dtls_pkt);
+            g_dtls_tx_pkt.clear();
+            if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_sctp_pkt, g_dtls_tx_pkt) {
+                let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, g_dtls_tx_pkt);
             }
         }
         pos = end;
@@ -384,13 +414,12 @@ fn dtls_send_nethernet_reliable(s: Server&, peer_idx: i64, payload: const u8[:])
 fn dtls_flush_sctp_fast_retx(s: Server&, nn_slot: i64, host: const u8[:], rport: i32, now_ns: i64) {
     if s.udp_fd < 0 || nn_slot < 0 || nn_slot >= g_dtls.len || nn_slot >= g_sctp_retx.len { return; }
     if g_dtls[nn_slot].state != DTLS_STATE_ESTABLISHED || !g_dtls[nn_slot].sctp.established { return; }
-    var retx_pkt: u8[>..] = [];
-    var dtls_pkt: u8[>..] = [];
-    var sent:     i32     = 0;
-    while sent < 8 && sctp_pop_fast_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, retx_pkt) {
-        dtls_pkt.clear();
-        if dtls_encrypt_app_data(g_dtls[nn_slot], retx_pkt, dtls_pkt) {
-            let _ = net::udp_sendto(s.udp_fd, host, rport, dtls_pkt);
+    g_dtls_retx_pkt.clear();
+    var sent: i32 = 0;
+    while sent < 8 && sctp_pop_fast_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, g_dtls_retx_pkt) {
+        g_dtls_retx_tx_pkt.clear();
+        if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_retx_pkt, g_dtls_retx_tx_pkt) {
+            let _ = net::udp_sendto(s.udp_fd, host, rport, g_dtls_retx_tx_pkt);
         }
         sent++;
     }
@@ -399,25 +428,24 @@ fn dtls_flush_sctp_fast_retx(s: Server&, nn_slot: i64, host: const u8[:], rport:
 fn dtls_tick_sctp_retx(s: Server&) {
     if s.udp_fd < 0 { return; }
     let now_ns = time_ns();
-    var retx_pkt: u8[>..] = [];
-    var dtls_pkt: u8[>..] = [];
+    g_dtls_retx_pkt.clear();
     for pi in s.peers.len {
         if !s.peers[pi].active || !s.peers[pi].is_nethernet || s.peers[pi].port <= 0 { continue; }
         let nn_slot = s.peers[pi].nn_slot;
         if nn_slot < 0 || nn_slot >= g_dtls.len || nn_slot >= g_sctp_retx.len { continue; }
         if g_dtls[nn_slot].state != DTLS_STATE_ESTABLISHED || !g_dtls[nn_slot].sctp.established { continue; }
         var sent: i32 = 0;
-        while sent < 8 && sctp_pop_fast_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, retx_pkt) {
-            dtls_pkt.clear();
-            if dtls_encrypt_app_data(g_dtls[nn_slot], retx_pkt, dtls_pkt) {
-                let _ = net::udp_sendto(s.udp_fd, s.peers[pi].host, s.peers[pi].port, dtls_pkt);
+        while sent < 8 && sctp_pop_fast_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, g_dtls_retx_pkt) {
+            g_dtls_retx_tx_pkt.clear();
+            if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_retx_pkt, g_dtls_retx_tx_pkt) {
+                let _ = net::udp_sendto(s.udp_fd, s.peers[pi].host, s.peers[pi].port, g_dtls_retx_tx_pkt);
             }
             sent++;
         }
-        while sent < 16 && sctp_pop_rto_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, retx_pkt) {
-            dtls_pkt.clear();
-            if dtls_encrypt_app_data(g_dtls[nn_slot], retx_pkt, dtls_pkt) {
-                let _ = net::udp_sendto(s.udp_fd, s.peers[pi].host, s.peers[pi].port, dtls_pkt);
+        while sent < 16 && sctp_pop_rto_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, g_dtls_retx_pkt) {
+            g_dtls_retx_tx_pkt.clear();
+            if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_retx_pkt, g_dtls_retx_tx_pkt) {
+                let _ = net::udp_sendto(s.udp_fd, s.peers[pi].host, s.peers[pi].port, g_dtls_retx_tx_pkt);
             }
             sent++;
         }

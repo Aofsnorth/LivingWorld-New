@@ -33,6 +33,12 @@ const JAVA_SCORE_SLOT_BELOWNAME: i32 = 2;
 const JAVA_OBJ_MODE_CREATE: u8 = 0;
 const JAVA_OBJ_MODE_REMOVE: u8 = 1;
 
+// Reusable module-level scratch buffers (distinct to prevent aliasing across encode helpers).
+var g_cui_text:  u8[>..] = [];
+var g_cui_jpkt:  u8[>..] = [];
+var g_cui_jbody: u8[>..] = [];
+var g_cui_bpkt:  u8[>..] = [];
+
 fn java_color_to_bedrock_code(color: const u8[:]) -> const u8[:] {
     if color == "black" { return "\xC2\xA70"; }
     if color == "dark_blue" { return "\xC2\xA71"; }
@@ -100,19 +106,19 @@ fn broadcast_chat(
     sender:  const u8[:],
     message: const u8[:],
 ) {
-    var line: u8[>..] = [];
-    format(line, "<", sender, "> ", message);
-    java_proto::broadcast_system_chat(jsrv, line);
-    var bpkt: u8[>..] = [];
-    bedrock_packets::encode_text(bpkt, bedrock_packets::TEXT_MESSAGE_ONLY, "", line);
-    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+    g_cui_text.clear();
+    format(g_cui_text, "<", sender, "> ", message);
+    java_proto::broadcast_system_chat(jsrv, g_cui_text);
+    g_cui_bpkt.clear();
+    bedrock_packets::encode_text(g_cui_bpkt, bedrock_packets::TEXT_MESSAGE_ONLY, "", g_cui_text);
+    bedrock_proto::broadcast_game_packet(bsrv, g_cui_bpkt);
 }
 
 fn broadcast_system_message(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&, message: const u8[:]) {
     java_proto::broadcast_system_chat(jsrv, message);
-    var bpkt: u8[>..] = [];
-    bedrock_packets::encode_text(bpkt, BEDROCK_TEXT_SYSTEM, "", message);
-    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+    g_cui_bpkt.clear();
+    bedrock_packets::encode_text(g_cui_bpkt, BEDROCK_TEXT_SYSTEM, "", message);
+    bedrock_proto::broadcast_game_packet(bsrv, g_cui_bpkt);
 }
 
 fn broadcast_colored_system_message(
@@ -123,27 +129,27 @@ fn broadcast_colored_system_message(
 ) {
     java_proto::broadcast_system_chat_colored(jsrv, message, color);
     let prefix = java_color_to_bedrock_code(color);
-    var bmsg: u8[>..] = [];
+    g_cui_text.clear();
     if prefix.len > 0 {
-        format(bmsg, prefix, message);
+        format(g_cui_text, prefix, message);
     } else {
-        bmsg.append(message);
+        g_cui_text.append(message);
     }
-    var bpkt: u8[>..] = [];
-    bedrock_packets::encode_text(bpkt, BEDROCK_TEXT_SYSTEM, "", bmsg);
-    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+    g_cui_bpkt.clear();
+    bedrock_packets::encode_text(g_cui_bpkt, BEDROCK_TEXT_SYSTEM, "", g_cui_text);
+    bedrock_proto::broadcast_game_packet(bsrv, g_cui_bpkt);
 }
 
 fn broadcast_actionbar(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&, message: const u8[:]) {
-    var jpkt:  u8[>..] = [];
-    var jbody: u8[>..] = [];
-    write_java_nbt_string_component(jbody, message);
-    codec::frame_java_packet(jpkt, JAVA_CB_PLAY_SET_ACTION_BAR, jbody);
-    java_proto::broadcast_play(jsrv, jpkt);
+    g_cui_jpkt.clear();
+    g_cui_jbody.clear();
+    write_java_nbt_string_component(g_cui_jbody, message);
+    codec::frame_java_packet(g_cui_jpkt, JAVA_CB_PLAY_SET_ACTION_BAR, g_cui_jbody);
+    java_proto::broadcast_play(jsrv, g_cui_jpkt);
 
-    var bpkt: u8[>..] = [];
-    bedrock_packets::encode_set_title(bpkt, bedrock_packets::TITLE_ACTIONBAR, message, 0, ACTIONBAR_STAY_TICKS, 0);
-    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+    g_cui_bpkt.clear();
+    bedrock_packets::encode_set_title(g_cui_bpkt, bedrock_packets::TITLE_ACTIONBAR, message, 0, ACTIONBAR_STAY_TICKS, 0);
+    bedrock_proto::broadcast_game_packet(bsrv, g_cui_bpkt);
 }
 
 fn broadcast_title(
@@ -155,36 +161,36 @@ fn broadcast_title(
     stay:     i32,
     fade_out: i32,
 ) {
-    var jpkt: u8[>..] = [];
-    var anim: u8[>..] = [];
-    binary::write_i32be(anim, fade_in);
-    binary::write_i32be(anim, stay);
-    binary::write_i32be(anim, fade_out);
-    codec::frame_java_packet(jpkt, JAVA_CB_PLAY_SET_TITLES_ANIMATION, anim);
+    g_cui_jpkt.clear();
+    g_cui_jbody.clear();
+    binary::write_i32be(g_cui_jbody, fade_in);
+    binary::write_i32be(g_cui_jbody, stay);
+    binary::write_i32be(g_cui_jbody, fade_out);
+    codec::frame_java_packet(g_cui_jpkt, JAVA_CB_PLAY_SET_TITLES_ANIMATION, g_cui_jbody);
     if title.len > 0 {
-        var tb: u8[>..] = [];
-        write_java_nbt_string_component(tb, title);
-        codec::frame_java_packet(jpkt, JAVA_CB_PLAY_SET_TITLE_TEXT, tb);
+        g_cui_jbody.clear();
+        write_java_nbt_string_component(g_cui_jbody, title);
+        codec::frame_java_packet(g_cui_jpkt, JAVA_CB_PLAY_SET_TITLE_TEXT, g_cui_jbody);
     }
     if subtitle.len > 0 {
-        var sb: u8[>..] = [];
-        write_java_nbt_string_component(sb, subtitle);
-        codec::frame_java_packet(jpkt, JAVA_CB_PLAY_SET_SUBTITLE_TEXT, sb);
+        g_cui_jbody.clear();
+        write_java_nbt_string_component(g_cui_jbody, subtitle);
+        codec::frame_java_packet(g_cui_jpkt, JAVA_CB_PLAY_SET_SUBTITLE_TEXT, g_cui_jbody);
     }
-    java_proto::broadcast_play(jsrv, jpkt);
+    java_proto::broadcast_play(jsrv, g_cui_jpkt);
 
-    var bt: u8[>..] = [];
-    bedrock_packets::encode_set_title(bt, bedrock_packets::TITLE_SET_DURATIONS, "", fade_in, stay, fade_out);
-    bedrock_proto::broadcast_game_packet(bsrv, bt);
+    g_cui_bpkt.clear();
+    bedrock_packets::encode_set_title(g_cui_bpkt, bedrock_packets::TITLE_SET_DURATIONS, "", fade_in, stay, fade_out);
+    bedrock_proto::broadcast_game_packet(bsrv, g_cui_bpkt);
     if title.len > 0 {
-        var bm: u8[>..] = [];
-        bedrock_packets::encode_set_title(bm, bedrock_packets::TITLE_SET_TITLE, title, fade_in, stay, fade_out);
-        bedrock_proto::broadcast_game_packet(bsrv, bm);
+        g_cui_bpkt.clear();
+        bedrock_packets::encode_set_title(g_cui_bpkt, bedrock_packets::TITLE_SET_TITLE, title, fade_in, stay, fade_out);
+        bedrock_proto::broadcast_game_packet(bsrv, g_cui_bpkt);
     }
     if subtitle.len > 0 {
-        var bs: u8[>..] = [];
-        bedrock_packets::encode_set_title(bs, bedrock_packets::TITLE_SET_SUBTITLE, subtitle, fade_in, stay, fade_out);
-        bedrock_proto::broadcast_game_packet(bsrv, bs);
+        g_cui_bpkt.clear();
+        bedrock_packets::encode_set_title(g_cui_bpkt, bedrock_packets::TITLE_SET_SUBTITLE, subtitle, fade_in, stay, fade_out);
+        bedrock_proto::broadcast_game_packet(bsrv, g_cui_bpkt);
     }
 }
 
@@ -209,44 +215,44 @@ fn encode_java_set_objective(
     display_name: const u8[:],
     render_type:  i32,
 ) {
-    var body: u8[>..] = [];
-    codec::write_string(body, objective);
-    body.push(mode);
+    g_cui_jbody.clear();
+    codec::write_string(g_cui_jbody, objective);
+    g_cui_jbody.push(mode);
     if mode != JAVA_OBJ_MODE_REMOVE {
-        write_java_nbt_string_component(body, display_name);
-        codec::write_i32(body, render_type);
-        body.push(0); // has_number_format = false
+        write_java_nbt_string_component(g_cui_jbody, display_name);
+        codec::write_i32(g_cui_jbody, render_type);
+        g_cui_jbody.push(0); // has_number_format = false
     }
-    codec::frame_java_packet(out, JAVA_CB_PLAY_SET_OBJECTIVE, body);
+    codec::frame_java_packet(out, JAVA_CB_PLAY_SET_OBJECTIVE, g_cui_jbody);
 }
 
 fn encode_java_set_display_objective(out: u8[>..]&, slot: i32, objective: const u8[:]) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, slot);
-    codec::write_string(body, objective);
-    codec::frame_java_packet(out, JAVA_CB_PLAY_SET_DISPLAY_OBJECTIVE, body);
+    g_cui_jbody.clear();
+    codec::write_i32(g_cui_jbody, slot);
+    codec::write_string(g_cui_jbody, objective);
+    codec::frame_java_packet(out, JAVA_CB_PLAY_SET_DISPLAY_OBJECTIVE, g_cui_jbody);
 }
 
 fn encode_java_set_score(out: u8[>..]&, holder: const u8[:], objective: const u8[:], score: i32) {
-    var body: u8[>..] = [];
-    codec::write_string(body, holder);
-    codec::write_string(body, objective);
-    codec::write_i32(body, score);
-    body.push(0); // has_display_name = false
-    body.push(0); // has_number_format = false
-    codec::frame_java_packet(out, JAVA_CB_PLAY_SET_SCORE, body);
+    g_cui_jbody.clear();
+    codec::write_string(g_cui_jbody, holder);
+    codec::write_string(g_cui_jbody, objective);
+    codec::write_i32(g_cui_jbody, score);
+    g_cui_jbody.push(0); // has_display_name = false
+    g_cui_jbody.push(0); // has_number_format = false
+    codec::frame_java_packet(out, JAVA_CB_PLAY_SET_SCORE, g_cui_jbody);
 }
 
 fn encode_java_reset_score(out: u8[>..]&, holder: const u8[:], objective: const u8[:]) {
-    var body: u8[>..] = [];
-    codec::write_string(body, holder);
+    g_cui_jbody.clear();
+    codec::write_string(g_cui_jbody, holder);
     if objective.len > 0 {
-        body.push(1);
-        codec::write_string(body, objective);
+        g_cui_jbody.push(1);
+        codec::write_string(g_cui_jbody, objective);
     } else {
-        body.push(0);
+        g_cui_jbody.push(0);
     }
-    codec::frame_java_packet(out, JAVA_CB_PLAY_RESET_SCORE, body);
+    codec::frame_java_packet(out, JAVA_CB_PLAY_RESET_SCORE, g_cui_jbody);
 }
 
 fn encode_bedrock_set_display_objective(
@@ -285,24 +291,24 @@ fn broadcast_scoreboard_objective(
     java_slot:    i32,
     sort_order:   i32,
 ) {
-    var jpkt: u8[>..] = [];
-    encode_java_set_objective(jpkt, objective, JAVA_OBJ_MODE_CREATE, display_name, 0);
-    encode_java_set_display_objective(jpkt, java_slot, objective);
-    java_proto::broadcast_play(jsrv, jpkt);
+    g_cui_jpkt.clear();
+    encode_java_set_objective(g_cui_jpkt, objective, JAVA_OBJ_MODE_CREATE, display_name, 0);
+    encode_java_set_display_objective(g_cui_jpkt, java_slot, objective);
+    java_proto::broadcast_play(jsrv, g_cui_jpkt);
 
-    var bpkt: u8[>..] = [];
-    encode_bedrock_set_display_objective(bpkt, java_slot_to_bedrock_slot(java_slot), objective, display_name, sort_order);
-    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+    g_cui_bpkt.clear();
+    encode_bedrock_set_display_objective(g_cui_bpkt, java_slot_to_bedrock_slot(java_slot), objective, display_name, sort_order);
+    bedrock_proto::broadcast_game_packet(bsrv, g_cui_bpkt);
 }
 
 fn broadcast_scoreboard_remove(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&, objective: const u8[:]) {
-    var jpkt: u8[>..] = [];
-    encode_java_set_objective(jpkt, objective, JAVA_OBJ_MODE_REMOVE, "", 0);
-    java_proto::broadcast_play(jsrv, jpkt);
+    g_cui_jpkt.clear();
+    encode_java_set_objective(g_cui_jpkt, objective, JAVA_OBJ_MODE_REMOVE, "", 0);
+    java_proto::broadcast_play(jsrv, g_cui_jpkt);
 
-    var bpkt: u8[>..] = [];
-    encode_bedrock_remove_objective(bpkt, objective);
-    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+    g_cui_bpkt.clear();
+    encode_bedrock_remove_objective(g_cui_bpkt, objective);
+    bedrock_proto::broadcast_game_packet(bsrv, g_cui_bpkt);
 }
 
 fn broadcast_scoreboard_score(
@@ -313,13 +319,13 @@ fn broadcast_scoreboard_score(
     holder:        const u8[:],
     score:         i32,
 ) {
-    var jpkt: u8[>..] = [];
-    encode_java_set_score(jpkt, holder, objective, score);
-    java_proto::broadcast_play(jsrv, jpkt);
+    g_cui_jpkt.clear();
+    encode_java_set_score(g_cui_jpkt, holder, objective, score);
+    java_proto::broadcast_play(jsrv, g_cui_jpkt);
 
-    var bpkt: u8[>..] = [];
-    encode_bedrock_set_score_fake_player(bpkt, scoreboard_id, objective, holder, score);
-    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+    g_cui_bpkt.clear();
+    encode_bedrock_set_score_fake_player(g_cui_bpkt, scoreboard_id, objective, holder, score);
+    bedrock_proto::broadcast_game_packet(bsrv, g_cui_bpkt);
 }
 
 fn broadcast_scoreboard_reset_score(
@@ -329,11 +335,11 @@ fn broadcast_scoreboard_reset_score(
     objective:     const u8[:],
     holder:        const u8[:],
 ) {
-    var jpkt: u8[>..] = [];
-    encode_java_reset_score(jpkt, holder, objective);
-    java_proto::broadcast_play(jsrv, jpkt);
+    g_cui_jpkt.clear();
+    encode_java_reset_score(g_cui_jpkt, holder, objective);
+    java_proto::broadcast_play(jsrv, g_cui_jpkt);
 
-    var bpkt: u8[>..] = [];
-    encode_bedrock_remove_score(bpkt, scoreboard_id, objective);
-    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+    g_cui_bpkt.clear();
+    encode_bedrock_remove_score(g_cui_bpkt, scoreboard_id, objective);
+    bedrock_proto::broadcast_game_packet(bsrv, g_cui_bpkt);
 }
