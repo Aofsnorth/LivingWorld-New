@@ -115,7 +115,10 @@ fn apply_damage_to_player(
     let bypass_armor = damage_type_bypasses_armor(parsed.dtype);
 
     if !bypass_invuln {
-        if p.gamemode == 1 || p.gamemode == 3 || p.invuln_ticks > 0 {
+        // Allow strictly stronger hits during active hurt I-frames (delta damage handled by apply_damage_with_epf).
+        if p.gamemode == 1
+            || p.gamemode == 3
+            || (p.invuln_ticks > 0 && !player::can_override_iframe(p, parsed.amount)) {
             return fail_cmd(res, "Unable to apply damage");
         }
         if damage_type_is_fire(parsed.dtype) && player::has_effect(p, player::EFFECT_FIRE_RESISTANCE) {

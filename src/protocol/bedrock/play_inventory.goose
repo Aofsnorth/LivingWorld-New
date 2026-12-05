@@ -99,8 +99,11 @@ fn sync_inv_slot_to_peer(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx
 
 fn send_authoritative_gamemode(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64, perms: permission::Engine&) {
     let gm = pmgr.players[pidx].gamemode;
+    // Matches `bedrock_wire_gamemode` in play.goose (importing play.goose here would create a DAG cycle):
+    // internal Spectator (3) maps to Bedrock wire GameType 6; 0..2 unchanged; invalid falls back to 0.
+    let wire_gm: i32 = if gm == 3 { 6 } else if gm >= 0 && gm <= 2 { gm } else { 0 };
     g_play_inv_gamemode_pkt.clear();
-    bedrock_packets::encode_set_player_game_type(g_play_inv_gamemode_pkt, gm);
+    bedrock_packets::encode_set_player_game_type(g_play_inv_gamemode_pkt, wire_gm);
     send_reliable(s, peer_idx, g_play_inv_gamemode_pkt);
     g_play_inv_gamemode_pkt.clear();
     bedrock_packets::encode_update_abilities(g_play_inv_gamemode_pkt, pmgr.players[pidx].entity_id, gm, permission::is_op(perms, pmgr.players[pidx].username));

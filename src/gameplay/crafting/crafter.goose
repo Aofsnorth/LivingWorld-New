@@ -190,6 +190,9 @@ fn crafter_eject_stack(has_container: bool, dst: item::ItemStack[:], stack: item
 }
 
 // Trigger automated crafting on rising-edge redstone pulse, preserving vanilla remaining items.
+// Stacked-ingredient remainders are placed back into an enabled empty/matching grid slot when space allows;
+// any overflow when all enabled slots are full cannot be returned via `(ItemStack, bool)` — callers needing
+// overflow ejection (e.g. `world::redstone::devices`) should call `crafter_pulse_eject`.
 fn crafter_pulse(c: CrafterData&, redstone_powered: bool) -> item::ItemStack, bool {
     let rising = redstone_powered && !c.powered;
     c.powered = redstone_powered;
@@ -200,15 +203,40 @@ fn crafter_pulse(c: CrafterData&, redstone_powered: bool) -> item::ItemStack, bo
         prev_ids[i] = c.slots[i].item_id;
         prev_cnt[i] = c.slots[i].count;
     }
-    let out, ok = craft_once(c.slots, 3, 3);
+    var rems: item::ItemStack[9] = [item::ItemStack {}; 9];
+    let out, ok, rem_cnt = craft_once_with_remainders(c.slots, 3, 3, rems[..]);
     if ok {
+        if rem_cnt > 0 && !g_crafter_rem_inited { crafter_init_remainder_ids(); }
+        var total_rems: i32 = rem_cnt;
+        var bowls_seen: i32 = 0;
+        var bi:         i32 = 0;
+        while bi < rem_cnt {
+            if g_crafter_id_bowl != item::ITEM_AIR && rems[bi].item_id == g_crafter_id_bowl {
+                bowls_seen++;
+            }
+            bi++;
+        }
+        // Fallback for crafter-only stew/soup bowl remainders not yet emitted by `crafting_remaining_item`.
         for i in 9 {
+            let rem = crafter_remaining_item(prev_ids[i]);
+            if rem == item::ITEM_AIR { continue; }
             if prev_cnt[i] == 1 && item::is_empty(c.slots[i]) {
-                let rem = crafter_remaining_item(prev_ids[i]);
-                if rem != item::ITEM_AIR {
-                    c.slots[i] = item::ItemStack { item_id: rem, count: 1 };
+                c.slots[i] = item::ItemStack { item_id: rem, count: 1 };
+            } else if prev_cnt[i] > 1 && c.slots[i].count == prev_cnt[i] - 1 && rem == g_crafter_id_bowl {
+                if bowls_seen > 0 {
+                    bowls_seen--;
+                } else if total_rems < 9 {
+                    rems[total_rems] = item::ItemStack { item_id: rem, count: 1 };
+                    total_rems++;
                 }
             }
+        }
+        var ri: i32 = 0;
+        while ri < total_rems {
+            if !item::is_empty(rems[ri]) {
+                let _ = crafter_insert_one(c, rems[ri].item_id);
+            }
+            ri++;
         }
     }
     return out, ok;
@@ -239,7 +267,8 @@ fn crafter_pulse_eject(
         prev_cnt[i] = c.slots[i].count;
     }
 
-    let out, ok = craft_once(c.slots, 3, 3);
+    var rems: item::ItemStack[9] = [item::ItemStack {}; 9];
+    let out, ok, rem_cnt = craft_once_with_remainders(c.slots, 3, 3, rems[..]);
     if !ok { return res; }
 
     let dx, dy, dz = crafter_facing_offset(facing);
@@ -253,18 +282,39 @@ fn crafter_pulse_eject(
     res.inserted_count = ins;
     res.drop = drop;
 
+    if rem_cnt > 0 && !g_crafter_rem_inited { crafter_init_remainder_ids(); }
+    var total_rems: i32 = rem_cnt;
+    var bowls_seen: i32 = 0;
+    var bi:         i32 = 0;
+    while bi < rem_cnt {
+        if g_crafter_id_bowl != item::ITEM_AIR && rems[bi].item_id == g_crafter_id_bowl {
+            bowls_seen++;
+        }
+        bi++;
+    }
+    // Fallback for crafter-only stew/soup bowl remainders not yet emitted by `crafting_remaining_item`.
     for i in 9 {
         let rem = crafter_remaining_item(prev_ids[i]);
         if rem == item::ITEM_AIR { continue; }
         if prev_cnt[i] == 1 && item::is_empty(c.slots[i]) {
             c.slots[i] = item::ItemStack { item_id: rem, count: 1 };
-        } else if prev_cnt[i] > 1 && c.slots[i].count == prev_cnt[i] - 1 {
-            let _, rem_drop = crafter_eject_stack(has_container, dst, item::ItemStack { item_id: rem, count: 1 });
-            if !item::is_empty(rem_drop) && res.remainder_drop_n < 9 {
-                res.remainder_drops[res.remainder_drop_n] = rem_drop;
-                res.remainder_drop_n++;
+        } else if prev_cnt[i] > 1 && c.slots[i].count == prev_cnt[i] - 1 && rem == g_crafter_id_bowl {
+            if bowls_seen > 0 {
+                bowls_seen--;
+            } else if total_rems < 9 {
+                rems[total_rems] = item::ItemStack { item_id: rem, count: 1 };
+                total_rems++;
             }
         }
+    }
+    var ri: i32 = 0;
+    while ri < total_rems {
+        let _, rem_drop = crafter_eject_stack(has_container, dst, rems[ri]);
+        if !item::is_empty(rem_drop) && res.remainder_drop_n < 9 {
+            res.remainder_drops[res.remainder_drop_n] = rem_drop;
+            res.remainder_drop_n++;
+        }
+        ri++;
     }
     return res;
 }

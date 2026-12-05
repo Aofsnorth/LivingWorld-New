@@ -67,6 +67,15 @@ fn handle_bedrock_text_packet(s: Server&, peer_idx: i64, body: const u8[:], pmgr
     }
 }
 
+// Maps internal Player.gamemode (0=Survival, 1=Creative, 2=Adventure, 3=Spectator) to
+// Bedrock Protocol 2225 wire GameType (3 -> 6). Mirrors `play.goose:bedrock_wire_gamemode`
+// without creating a `play_commands -> play` import cycle.
+fn cmd_wire_gamemode(internal_gm: i32) -> i32 {
+    if internal_gm == 3 { return 6; }
+    if internal_gm >= 0 && internal_gm <= 2 { return internal_gm; }
+    return 0;
+}
+
 fn handle_bedrock_command_request(
     s:        Server&,
     peer_idx: i64,
@@ -96,9 +105,10 @@ fn handle_bedrock_command_request(
             SetGamemode => {
                 let gm = pmgr.players[pidx].gamemode;
                 _bcmd_pkt_buf.clear();
-                bedrock_packets::encode_set_player_game_type(_bcmd_pkt_buf, gm);
+                bedrock_packets::encode_set_player_game_type(_bcmd_pkt_buf, cmd_wire_gamemode(gm));
                 send_reliable(s, peer_idx, _bcmd_pkt_buf);
                 _bcmd_pkt_buf.clear();
+                // UpdateAbilities takes internal gamemode (1=Creative, 3=Spectator).
                 bedrock_packets::encode_update_abilities(_bcmd_pkt_buf, pmgr.players[pidx].entity_id, gm, permission::is_op(perms, pmgr.players[pidx].username));
                 send_reliable(s, peer_idx, _bcmd_pkt_buf);
             },

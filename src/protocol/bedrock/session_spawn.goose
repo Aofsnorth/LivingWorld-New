@@ -17,6 +17,15 @@ import protocol.bedrock.session;
 
 var g_spawn_pkt: u8[>..] = [];
 
+// Maps internal Player.gamemode (0=Survival, 1=Creative, 2=Adventure, 3=Spectator) to
+// Bedrock Protocol 2225 wire GameType (3 -> 6). Mirrors `play.goose:bedrock_wire_gamemode`
+// without creating a `session_spawn -> play -> handshake` import cycle.
+fn spawn_wire_gamemode(internal_gm: i32) -> i32 {
+    if internal_gm == 3 { return 6; }
+    if internal_gm >= 0 && internal_gm <= 2 { return internal_gm; }
+    return 0;
+}
+
 // Phase 1 of Bedrock 26.66 (Protocol 2225) startGame sequence (v1.26.66):
 // sends JigsawStructureData -> VoxelShapes -> StartGame -> ItemRegistry, then waits for
 // the client's RequestChunkRadius before sending ChunkRadiusUpdated + PlayerSpawn + chunks.
@@ -41,7 +50,7 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     let sg_rain:    f32 = w.weather_state.rain_level;
     let sg_thunder: f32 = w.weather_state.thunder_level;
     g_spawn_pkt.clear();
-    bedrock_packets::encode_start_game_with_weather(g_spawn_pkt, p.entity_id, p.gamemode, p.x as f32, eye_y, p.z as f32, w.seed, s.world_name, sg_rain, sg_thunder);
+    bedrock_packets::encode_start_game_with_weather(g_spawn_pkt, p.entity_id, spawn_wire_gamemode(p.gamemode), p.x as f32, eye_y, p.z as f32, w.seed, s.world_name, sg_rain, sg_thunder);
     send_reliable(s, peer_idx, g_spawn_pkt);
 
     g_spawn_pkt.clear();
@@ -122,7 +131,7 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     send_reliable(s, peer_idx, g_spawn_pkt);
 
     g_spawn_pkt.clear();
-    bedrock_packets::encode_set_player_game_type(g_spawn_pkt, p.gamemode);
+    bedrock_packets::encode_set_player_game_type(g_spawn_pkt, spawn_wire_gamemode(p.gamemode));
     send_reliable(s, peer_idx, g_spawn_pkt);
 
     g_spawn_pkt.clear();
@@ -214,7 +223,7 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     send_reliable(s, peer_idx, g_spawn_pkt);
     broadcast_game_packet_except(s, peer_idx, g_spawn_pkt);
     g_spawn_pkt.clear();
-    bedrock_packets::encode_add_player(g_spawn_pkt, self_uuid, p.username, p.entity_id, p.x as f32, p.y as f32, p.z as f32, p.pitch, p.yaw, p.gamemode);
+    bedrock_packets::encode_add_player(g_spawn_pkt, self_uuid, p.username, p.entity_id, p.x as f32, p.y as f32, p.z as f32, p.pitch, p.yaw, spawn_wire_gamemode(p.gamemode));
     broadcast_game_packet_except(s, peer_idx, g_spawn_pkt);
 
     // Introduce all already-online remote players (Java & Bedrock) to this newly spawned Bedrock peer
@@ -261,7 +270,7 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
             }
             send_reliable(s, peer_idx, g_spawn_pkt);
             g_spawn_pkt.clear();
-            bedrock_packets::encode_add_player(g_spawn_pkt, op_uuid, op.username, op.entity_id, op.x as f32, op.y as f32, op.z as f32, op.pitch, op.yaw, op.gamemode);
+            bedrock_packets::encode_add_player(g_spawn_pkt, op_uuid, op.username, op.entity_id, op.x as f32, op.y as f32, op.z as f32, op.pitch, op.yaw, spawn_wire_gamemode(op.gamemode));
             send_reliable(s, peer_idx, g_spawn_pkt);
             let ohs = if op.selected_slot < 9 { op.selected_slot } else { 0 };
             let ohst = op.inventory[ohs];

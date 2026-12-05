@@ -11,7 +11,16 @@ import protocol.bedrock_packets.raknet;
 import protocol.bedrock_packets.handshake_cmd_specs;
 import protocol.bedrock_packets.handshake_commands;
 
-const AIR_SUPPLY_MAX_TICKS: i16 = 300;
+const AIR_SUPPLY_MAX_TICKS:            i16 = 300;
+const HANDSHAKE_INTERNAL_GM_SPECTATOR: i32 = 3;
+const HANDSHAKE_BEDROCK_GM_SPECTATOR:  i32 = 6;
+
+// Maps internal Spectator (3) to Bedrock Protocol 2225 GameType Spectator (6).
+// Idempotent when callers already pass wire value 6 (e.g. bedrock_proto::bedrock_wire_gamemode).
+fn handshake_wire_gamemode(gm: i32) -> i32 {
+    if gm == HANDSHAKE_INTERNAL_GM_SPECTATOR { return HANDSHAKE_BEDROCK_GM_SPECTATOR; }
+    return gm;
+}
 
 // NetworkLittleEndian NBT compound for JigsawStructureData (ID 313) with 4 required empty lists.
 fn encode_jigsaw_structure_data(out: u8[>..]&) {
@@ -91,9 +100,10 @@ fn encode_start_game_with_weather(
     lightning_level: f32,
 ) {
     var body: u8[>..] = [];
+    let wire_gm = handshake_wire_gamemode(gamemode);
     codec::write_zigzag64(body, entity_id);       // EntityUniqueID (Varint64)
     codec::write_i64(body, entity_id);            // EntityRuntimeID (Varuint64)
-    codec::write_zigzag32(body, gamemode);        // PlayerGameMode
+    codec::write_zigzag32(body, wire_gm);         // PlayerGameMode
     binary::write_f32le(body, x);                 // PlayerPosition.X
     binary::write_f32le(body, y);                 // PlayerPosition.Y
     binary::write_f32le(body, z);                 // PlayerPosition.Z
@@ -104,7 +114,7 @@ fn encode_start_game_with_weather(
     codec::write_string(body, "plains");          // UserDefinedBiomeName
     codec::write_zigzag32(body, 0);               // Dimension = Overworld
     codec::write_zigzag32(body, 1);               // Generator = Overworld
-    codec::write_zigzag32(body, gamemode);        // WorldGameMode
+    codec::write_zigzag32(body, wire_gm);         // WorldGameMode
     body.push(0);                                 // Hardcore = false
     codec::write_zigzag32(body, 2);               // Difficulty = normal
     // WorldSpawn BlockPos (3x Varint32)
@@ -215,7 +225,7 @@ fn encode_set_commands_enabled(out: u8[>..]&, enabled: bool) {
 
 fn encode_set_player_game_type(out: u8[>..]&, gamemode: i32) {
     var body: u8[>..] = [];
-    codec::write_zigzag32(body, gamemode);
+    codec::write_zigzag32(body, handshake_wire_gamemode(gamemode));
     wrap_game_batch(out, PK_SET_PLAYER_GAME_TYPE, body);
 }
 

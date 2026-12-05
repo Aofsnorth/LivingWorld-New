@@ -19,6 +19,58 @@ import protocol.java.play_actions_quickmove;
 const TP_GRACE_NS_DISMOUNT: i64 = 1000000000;
 const TP_ID_DISMOUNT:       i32 = 9;
 
+// Vanilla ServerGamePacketListenerImpl.handleMoveVehicle bounds (Protocol 777).
+const VEH_MAX_COORD_XZ:         f64 = 30000000.0;
+const VEH_MAX_COORD_Y:          f64 = 20000000.0;
+const VEH_MAX_STEP_XZ_SQ:       f64 = 100.0;
+const VEH_MAX_STEP_Y:           f64 = 16.0;
+const VEH_CMD_STOP_RIDING_JUMP: i32 = 4;
+const VEH_CMD_OPEN_INVENTORY:   i32 = 5;
+
+var g_veh_pkt: u8[>..] = [];
+
+fn is_valid_vehicle_move(vx: f64, vy: f64, vz: f64, vyaw: f32, vpitch: f32) -> bool {
+    return (vx - vx) == 0.0
+        && (vy - vy) == 0.0
+        && (vz - vz) == 0.0
+        && (vyaw - vyaw) == 0.0
+        && (vpitch - vpitch) == 0.0
+        && vx >= -VEH_MAX_COORD_XZ && vx <= VEH_MAX_COORD_XZ
+        && vy >= -VEH_MAX_COORD_Y && vy <= VEH_MAX_COORD_Y
+        && vz >= -VEH_MAX_COORD_XZ && vz <= VEH_MAX_COORD_XZ;
+}
+
+fn is_within_vehicle_step(vx: f64, vy: f64, vz: f64, cur_x: f64, cur_y: f64, cur_z: f64) -> bool {
+    let dx = vx - cur_x;
+    let dy = vy - cur_y;
+    let dz = vz - cur_z;
+    let horiz_sq = dx * dx + dz * dz;
+    return horiz_sq <= VEH_MAX_STEP_XZ_SQ && dy >= -VEH_MAX_STEP_Y && dy <= VEH_MAX_STEP_Y;
+}
+
+fn resync_java_vehicle(
+    c:        JavaConn&,
+    vid:      i32,
+    is_boat:  bool,
+    is_horse: bool,
+    vx:       f64,
+    vy:       f64,
+    vz:       f64,
+    yaw:      f32,
+    pitch:    f32,
+) {
+    g_veh_pkt.clear();
+    if is_boat {
+        java_packets::encode_entity_teleport(g_veh_pkt, vid, vx, vy, vz, yaw, 0.0, true);
+    } else if is_horse {
+        java_packets::encode_entity_position_sync(g_veh_pkt, vid, vx, vy, vz, yaw, pitch, true);
+        java_packets::encode_rotate_head(g_veh_pkt, vid, yaw);
+    } else {
+        java_packets::encode_entity_teleport(g_veh_pkt, vid, vx, vy, vz, yaw, pitch, true);
+    }
+    send_conn(c, g_veh_pkt);
+}
+
 fn compute_safe_dismount_y(w: world::World&, vx: f64, vy: f64, vz: f64) -> f64 {
     let bx = floor(vx) as i32;
     let by = floor(vy) as i32;
@@ -138,27 +190,43 @@ fn handle_java_move_vehicle(
     let vpitch, ok5 = binary::read_f32be(payload, 28);
     if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 { return; }
     let bidx = boat::find_by_entity_id(vid);
-    if bidx >= 0 {
+    if bidx >= 0 && bidx < boat::g_boats.len {
+        let cur_x = boat::g_boats[bidx].x;
+        let cur_y = boat::g_boats[bidx].y;
+        let cur_z = boat::g_boats[bidx].z;
+        let cur_yaw = boat::g_boats[bidx].yaw;
+        if !is_valid_vehicle_move(vx, vy, vz, vyaw, vpitch) || !is_within_vehicle_step(vx, vy, vz, cur_x, cur_y, cur_z) {
+            resync_java_vehicle(c, vid, true, false, cur_x, cur_y, cur_z, cur_yaw, 0.0);
+            return;
+        }
         boat::move_to(bidx, vx, vy, vz, vyaw, boat::ORIGIN_JAVA);
-        var bmv: u8[>..] = [];
-        java_packets::encode_entity_teleport(bmv, vid, vx, vy, vz, vyaw, 0.0, true);
-        broadcast_play_except(s, c.fd, bmv);
+        g_veh_pkt.clear();
+        java_packets::encode_entity_teleport(g_veh_pkt, vid, vx, vy, vz, vyaw, 0.0, true);
+        broadcast_play_except(s, c.fd, g_veh_pkt);
     } else {
         let midx = mob::find_by_entity_id(mobs, vid);
         if midx >= 0 && midx < mobs.mobs.len {
             let m .= mobs.mobs[midx];
+            let is_horse = m.alive && m.species == mob::MOB_HORSE;
+            if !is_valid_vehicle_move(vx, vy, vz, vyaw, vpitch) || !is_within_vehicle_step(vx, vy, vz, m.x, m.y, m.z) {
+                resync_java_vehicle(c, vid, false, is_horse, m.x, m.y, m.z, m.yaw, m.head_pitch);
+                return;
+            }
             m.x = vx;
             m.y = vy;
             m.z = vz;
             m.yaw = vyaw;
             m.head_yaw = vyaw;
             m.head_pitch = vpitch;
-            if m.alive && m.species == mob::MOB_HORSE {
-                var hmv: u8[>..] = [];
-                java_packets::encode_entity_position_sync(hmv, vid, vx, vy, vz, vyaw, vpitch, true);
-                java_packets::encode_rotate_head(hmv, vid, vyaw);
-                broadcast_play_except(s, c.fd, hmv);
+            if is_horse {
+                g_veh_pkt.clear();
+                java_packets::encode_entity_position_sync(g_veh_pkt, vid, vx, vy, vz, vyaw, vpitch, true);
+                java_packets::encode_rotate_head(g_veh_pkt, vid, vyaw);
+                broadcast_play_except(s, c.fd, g_veh_pkt);
             }
+        } else if !is_valid_vehicle_move(vx, vy, vz, vyaw, vpitch) || !is_within_vehicle_step(vx, vy, vz, p.x, p.y, p.z) {
+            resync_java_vehicle(c, vid, false, false, p.x, p.y, p.z, p.yaw, p.pitch);
+            return;
         }
     }
     p.x = vx;
@@ -178,20 +246,32 @@ fn handle_java_vehicle_jump(
     let pidx = c.player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let _, action, jump_boost, ok_cmd = java_packets::decode_player_command(payload);
-    if !ok_cmd || action != PLAYER_CMD_START_RIDING_JUMP { return; }
+    if !ok_cmd { return; }
     let vid = pmgr.players[pidx].riding_entity_id;
     if vid <= 0 { return; }
+    if action == VEH_CMD_OPEN_INVENTORY {
+        // No Protocol 777 horse/mount screen encoder exists in java_packets yet.
+        return;
+    }
+    if action != PLAYER_CMD_START_RIDING_JUMP && action != VEH_CMD_STOP_RIDING_JUMP { return; }
     let midx = mob::find_by_entity_id(mobs, vid);
     if midx >= 0 && midx < mobs.mobs.len {
         let m .= mobs.mobs[midx];
-        if m.alive && m.species == mob::MOB_HORSE && m.on_ground {
+        if !m.alive || m.species != mob::MOB_HORSE { return; }
+        if action == VEH_CMD_STOP_RIDING_JUMP {
+            m.jump_charge = 0.0;
+            return;
+        }
+        if m.on_ground {
             let boost_clamped = if jump_boost < 0 { 0 } else if jump_boost > 100 { 100 } else { jump_boost };
+            let charge = (boost_clamped as f32) / 100.0;
             let jump_vy = 0.4 + 0.6 * ((boost_clamped as f64) / 100.0);
+            m.jump_charge = charge;
             m.vy = jump_vy;
             m.on_ground = false;
-            var jp: u8[>..] = [];
-            java_packets::encode_set_entity_motion(jp, vid, m.vx, jump_vy, m.vz);
-            broadcast_play(s, jp);
+            g_veh_pkt.clear();
+            java_packets::encode_set_entity_motion(g_veh_pkt, vid, m.vx, jump_vy, m.vz);
+            broadcast_play(s, g_veh_pkt);
         }
     }
 }
@@ -272,6 +352,7 @@ fn handle_java_vehicle_input(
                 let midx = mob::find_by_entity_id(mobs, vid);
                 if midx >= 0 && midx < mobs.mobs.len {
                     mobs.mobs[midx].rider_entity_id = -1;
+                    mobs.mobs[midx].jump_charge = 0.0;
                 }
                 finish_java_dismount(s, c, vid, vx, safe_y, vz, pmgr);
             }
