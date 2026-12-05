@@ -625,6 +625,15 @@ fn broadcast_game_packet_except(s: Server&, exclude_idx: i64, batch_payload: con
     }
 }
 
+fn broadcast_game_packet_dim(s: Server&, dim: i32, batch_payload: const u8[:]) {
+    if s.udp_fd < 0 { return; }
+    for i in s.peers.len {
+        if s.peers[i].active && s.peers[i].spawned && s.peers[i].port > 0 && s.peers[i].current_dim == dim {
+            send_reliable(s, i, batch_payload);
+        }
+    }
+}
+
 fn has_magic(data: const u8[:], at: i64) -> bool {
     if at < 0 || at + 16 > data.len { return false; }
     for i in 16 {

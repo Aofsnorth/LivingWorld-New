@@ -497,13 +497,9 @@ fn handle_play_use_item_on_inner(
                 let exp_y = by + 0.5;
                 let exp_z = bz + 0.5;
                 let exp_power: f32 = if fres.explosion_power > 0.0 { fres.explosion_power } else { 5.0 };
-                // combat_sim::explode_internal currently reads/writes Overworld blocks without a dim
-                // parameter, so gate block destruction on Overworld to avoid damaging Overworld terrain
-                // when a Respawn Anchor detonates in the End.
-                let break_blocks = pdim == world::DIM_OVERWORLD;
                 let exp_bc_before = w.block_changes.len;
-                let eres = combat_sim::explode_detailed(w, pmgr, mobs, exp_x, exp_y, exp_z, exp_power, break_blocks);
-                if break_blocks {
+                let eres = combat_sim::explode_detailed_dim(w, pdim, pmgr, mobs, exp_x, exp_y, exp_z, exp_power, true);
+                if pdim == world::DIM_OVERWORLD {
                     for tnt_hit in eres.tnt_ignitions {
                         let _ = combat_sim::spawn_primed_tnt_chain(combat_sim::g_primed_tnt, w, tnt_hit.x, tnt_hit.y, tnt_hit.z);
                     }
@@ -513,15 +509,17 @@ fn handle_play_use_item_on_inner(
                     for eb in eres.blocks {
                         java_packets::encode_block_update(g_pwi_pkt, eb.x, eb.y, eb.z, blocks::AIR);
                     }
-                    broadcast_play(s, g_pwi_pkt);
+                    broadcast_play_dim(s, pmgr, pdim, g_pwi_pkt);
                 }
-                var exp_all_relayed = eres.blocks.len == eres.destroyed;
-                for eb in eres.blocks {
-                    if s.pending_blocks.len < MAX_PENDING_RELAYS {
-                        s.pending_blocks.push(JavaBlockRelay { x: eb.x, y: eb.y, z: eb.z, state: blocks::AIR });
-                    } else {
-                        exp_all_relayed = false;
-                        break;
+                var exp_all_relayed = pdim == world::DIM_OVERWORLD && eres.blocks.len == eres.destroyed;
+                if pdim == world::DIM_OVERWORLD {
+                    for eb in eres.blocks {
+                        if s.pending_blocks.len < MAX_PENDING_RELAYS {
+                            s.pending_blocks.push(JavaBlockRelay { x: eb.x, y: eb.y, z: eb.z, state: blocks::AIR });
+                        } else {
+                            exp_all_relayed = false;
+                            break;
+                        }
                     }
                 }
                 if exp_all_relayed && w.block_changes.len > exp_bc_before {

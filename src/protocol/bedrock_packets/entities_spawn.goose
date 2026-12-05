@@ -9,7 +9,15 @@ import protocol.bedrock_packets.raknet;
 import protocol.bedrock_packets.entities_items;
 import protocol.bedrock_packets.entities_skins;
 
-const ADD_PLAYER_BASE_ABILITIES: u32 = 0x3F;
+const ADD_PLAYER_BASE_ABILITIES:   u32 = 0x3F;
+const SPAWN_INTERNAL_GM_SPECTATOR: i32 = 3;
+const SPAWN_BEDROCK_GM_SPECTATOR:  i32 = 6;
+
+// Maps internal/Java gamemode (3 = Spectator) to Bedrock wire GameType (6 = Spectator); idempotent.
+fn spawn_pkt_wire_gamemode(gm: i32) -> i32 {
+    if gm == SPAWN_INTERNAL_GM_SPECTATOR { return SPAWN_BEDROCK_GM_SPECTATOR; }
+    return gm;
+}
 
 // Module-level non-aliasing scratch buffer for player/item spawn, despawn, respawn, and link packet bodies.
 var g_bespawn_body: u8[>..] = [];
@@ -111,7 +119,7 @@ fn encode_add_player(
     binary::write_f32le(g_bespawn_body, yaw);
     binary::write_f32le(g_bespawn_body, yaw); // HeadYaw
     write_item_instance(g_bespawn_body, 0, 0); // HeldItem = empty
-    codec::write_zigzag32(g_bespawn_body, gamemode);
+    codec::write_zigzag32(g_bespawn_body, spawn_pkt_wire_gamemode(gamemode));
     codec::write_u32(g_bespawn_body, 6); // EntityMetadata: Flags, Name, Scale, Width, Height, AlwaysShowNameTag
     // Key 0: Flags (type 7 = Int64)
     codec::write_u32(g_bespawn_body, ENTITY_DATA_FLAGS);

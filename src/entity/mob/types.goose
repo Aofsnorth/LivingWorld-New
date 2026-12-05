@@ -387,6 +387,7 @@ struct MobEntity {
     death_anim_ticks:     i32     = 0,
     dead_ticks:           i32     = 0,
     invuln_ticks:         i32     = 0,
+    last_hurt_dmg:        f32     = 0.0,
     provoked:             bool    = false,
     panic_ticks:          i32     = 0,
     fuse_progress:        i32     = 0,

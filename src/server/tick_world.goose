@@ -83,9 +83,11 @@ fn drain_redstone_queues(
     for i in g_rs_dispenses.len {
         let pd = g_rs_dispenses[i];
         if pd.result.fired && has_online_player_in_dim(players, pd.dim) {
-            crossplay::broadcast_named_sound(
+            crossplay::broadcast_named_sound_dim(
                 java_srv,
                 rt.bedrock_srv,
+                players,
+                pd.dim,
                 "minecraft:block.dispenser.dispense",
                 "random.click",
                 pd.src_x + 0.5,
@@ -105,9 +107,11 @@ fn drain_redstone_queues(
         if !has_online_player_in_dim(players, rp.dim) { continue; }
         let pblk = world::get_block_dim(w, rp.dim, rp.x, rp.y, rp.z);
         let jsound = plate_release_java_sound(pblk);
-        crossplay::broadcast_named_sound(
+        crossplay::broadcast_named_sound_dim(
             java_srv,
             rt.bedrock_srv,
+            players,
+            rp.dim,
             jsound,
             "random.click",
             rp.x + 0.5,
@@ -342,7 +346,7 @@ fn tick_falling_blocks_phase(
         dispatch_anvil_impacts(rt, players, mobs, java_srv, g_anvil_impacts);
     }
     if w.block_changes.len > 0 {
-        crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
+        crossplay::broadcast_block_changes_dim(java_srv, rt.bedrock_srv, players, w.block_changes);
         w.block_changes.clear();
     }
     crossplay::sync_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
@@ -448,7 +452,7 @@ fn tick_entities_phase(
         crossplay::sync_minecarts(java_srv, rt.bedrock_srv, minecart::g_minecarts);
     }
     if w.block_changes.len > 0 {
-        crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
+        crossplay::broadcast_block_changes_dim(java_srv, rt.bedrock_srv, players, w.block_changes);
         w.block_changes.clear();
     }
     if has_online {

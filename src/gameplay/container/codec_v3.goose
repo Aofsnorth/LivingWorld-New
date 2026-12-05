@@ -1,8 +1,9 @@
-// Container binary persistence codec (LWC3 durability-preserving format).
+// Container binary persistence codec (LWC3 durability-preserving & LWC4 potion_id-preserving formats).
 //
 // Public invariants:
-// - Fixed 48-byte little-endian header + `CRC-32`-checked payload; every `ItemStack` encodes as 5 bytes (`item_id`, `count`, `durability`).
-// - Encoders skip inactive slots; decoders bounds-check all offsets (`LWC_STACK_V3_BYTES = 5`) before reading.
+// - Fixed 48-byte little-endian header + `CRC-32`-checked payload; every `ItemStack` encodes as
+//   5 bytes in LWC3 (`item_id`, `count`, `durability`) or 7 bytes in LWC4 (adding `potion_id: i16le`).
+// - Encoders skip inactive slots; decoders bounds-check all offsets before reading.
 namespace container;
 
 import std;
@@ -13,11 +14,27 @@ import gameplay.container.types;
 
 const LWC_V3_HEADER_LEN:  i64 = 48;
 const LWC_STACK_V3_BYTES: i64 = 5;
+const LWC_STACK_V4_BYTES: i64 = 7;
 
 fn write_stack_v3(out: u8[>..]&, st: item::ItemStack) {
     binary::write_u16le(out, st.item_id);
     out.push(st.count);
     binary::write_i16le(out, st.durability);
+}
+
+fn write_stack_v4(out: u8[>..]&, st: item::ItemStack) {
+    binary::write_u16le(out, st.item_id);
+    out.push(st.count);
+    binary::write_i16le(out, st.durability);
+    binary::write_i16le(out, st.potion_id);
+}
+
+fn write_stack_ver(out: u8[>..]&, st: item::ItemStack, is_v4: bool) {
+    if is_v4 {
+        write_stack_v4(out, st);
+    } else {
+        write_stack_v3(out, st);
+    }
 }
 
 fn read_stack_v3(data: const u8[:], at: i64) -> item::ItemStack, bool {
@@ -28,9 +45,23 @@ fn read_stack_v3(data: const u8[:], at: i64) -> item::ItemStack, bool {
     return item::ItemStack { item_id: iid, count: data[at + 2], durability: dur }, true;
 }
 
-// LWC3 binary format persists chests, furnaces, hoppers, dispensers, campfires, jukeboxes,
-// lecterns, chiseled bookshelves, decorated pots, and shulker boxes with durability-preserving stacks.
-fn encode_lwc3(s: Store&, out: u8[>..]&) {
+fn read_stack_v4(data: const u8[:], at: i64) -> item::ItemStack, bool {
+    if at + LWC_STACK_V4_BYTES > data.len { return item::empty_stack(), false; }
+    let iid, ok1 = binary::read_u16le(data, at);
+    let dur, ok2 = binary::read_i16le(data, at + 3);
+    let pot, ok3 = binary::read_i16le(data, at + 5);
+    if !ok1 || !ok2 || !ok3 { return item::empty_stack(), false; }
+    return item::ItemStack { item_id: iid, count: data[at + 2], durability: dur, potion_id: pot }, true;
+}
+
+fn read_stack_ver(data: const u8[:], at: i64, is_v4: bool) -> item::ItemStack, bool {
+    if is_v4 { return read_stack_v4(data, at); }
+    return read_stack_v3(data, at);
+}
+
+// LWC3/LWC4 binary format persists chests, furnaces, hoppers, dispensers, campfires, jukeboxes,
+// lecterns, chiseled bookshelves, decorated pots, and shulker boxes.
+fn encode_lwc_ver(s: Store&, out: u8[>..]&, is_v4: bool) {
     var payload: u8[>..] = [];
     var c_cnt:   u32     = 0;
     for c in s.chests {
@@ -39,7 +70,7 @@ fn encode_lwc3(s: Store&, out: u8[>..]&) {
         binary::write_i32le(payload, c.x);
         binary::write_i32le(payload, c.y);
         binary::write_i32le(payload, c.z);
-        for i in CHEST_SLOTS { write_stack_v3(payload, c.slots[i]); }
+        for i in CHEST_SLOTS { write_stack_ver(payload, c.slots[i], is_v4); }
     }
     var f_cnt: u32 = 0;
     for f in s.furnaces {
@@ -49,9 +80,9 @@ fn encode_lwc3(s: Store&, out: u8[>..]&) {
         binary::write_i32le(payload, f.y);
         binary::write_i32le(payload, f.z);
         payload.push(furnace_kind_to_u8(f.kind));
-        write_stack_v3(payload, f.input);
-        write_stack_v3(payload, f.fuel);
-        write_stack_v3(payload, f.output);
+        write_stack_ver(payload, f.input, is_v4);
+        write_stack_ver(payload, f.fuel, is_v4);
+        write_stack_ver(payload, f.output, is_v4);
         binary::write_i32le(payload, f.burn_ticks);
         binary::write_i32le(payload, f.burn_max);
         binary::write_i32le(payload, f.cook_ticks);
@@ -65,7 +96,7 @@ fn encode_lwc3(s: Store&, out: u8[>..]&) {
         binary::write_i32le(payload, h.z);
         payload.push(if h.locked { 1 } else { 0 });
         binary::write_i32le(payload, h.cooldown_ticks);
-        for i in HOPPER_SLOTS { write_stack_v3(payload, h.slots[i]); }
+        for i in HOPPER_SLOTS { write_stack_ver(payload, h.slots[i], is_v4); }
     }
     var d_cnt: u32 = 0;
     for d in s.dispensers {
@@ -75,7 +106,7 @@ fn encode_lwc3(s: Store&, out: u8[>..]&) {
         binary::write_i32le(payload, d.y);
         binary::write_i32le(payload, d.z);
         payload.push(if d.is_dropper { 1 } else { 0 });
-        for i in DISPENSER_SLOTS { write_stack_v3(payload, d.slots[i]); }
+        for i in DISPENSER_SLOTS { write_stack_ver(payload, d.slots[i], is_v4); }
     }
     var cf_cnt: u32 = 0;
     for cf in s.campfires {
@@ -87,7 +118,7 @@ fn encode_lwc3(s: Store&, out: u8[>..]&) {
         let flags: u8 = (if cf.lit { 1 } else { 0 }) | (if cf.signal { 2 } else { 0 });
         payload.push(flags);
         for i in CAMPFIRE_SLOTS {
-            write_stack_v3(payload, cf.items[i]);
+            write_stack_ver(payload, cf.items[i], is_v4);
             binary::write_i32le(payload, cf.cook_ticks[i]);
         }
     }
@@ -119,7 +150,7 @@ fn encode_lwc3(s: Store&, out: u8[>..]&) {
         binary::write_i32le(payload, bs.y);
         binary::write_i32le(payload, bs.z);
         binary::write_i32le(payload, bs.last_interacted_slot);
-        for i in BOOKSHELF_SLOTS { write_stack_v3(payload, bs.slots[i]); }
+        for i in BOOKSHELF_SLOTS { write_stack_ver(payload, bs.slots[i], is_v4); }
     }
     var pt_cnt: u32 = 0;
     for pt in s.pots {
@@ -128,7 +159,7 @@ fn encode_lwc3(s: Store&, out: u8[>..]&) {
         binary::write_i32le(payload, pt.x);
         binary::write_i32le(payload, pt.y);
         binary::write_i32le(payload, pt.z);
-        write_stack_v3(payload, pt.item);
+        write_stack_ver(payload, pt.item, is_v4);
     }
     var sb_cnt: u32 = 0;
     for sb in s.shulker_boxes {
@@ -138,10 +169,10 @@ fn encode_lwc3(s: Store&, out: u8[>..]&) {
         binary::write_i32le(payload, sb.y);
         binary::write_i32le(payload, sb.z);
         payload.push(sb.color);
-        for i in SHULKER_SLOTS { write_stack_v3(payload, sb.slots[i]); }
+        for i in SHULKER_SLOTS { write_stack_ver(payload, sb.slots[i], is_v4); }
     }
     let crc = net::crc32(payload);
-    out.append("LWC3");
+    out.append(if is_v4 { "LWC4" } else { "LWC3" });
     binary::write_u32le(out, c_cnt);
     binary::write_u32le(out, f_cnt);
     binary::write_u32le(out, h_cnt);
@@ -156,8 +187,18 @@ fn encode_lwc3(s: Store&, out: u8[>..]&) {
     out.append(payload);
 }
 
-fn decode_lwc3(data: const u8[:], s: Store&) -> bool {
-    if data.len < LWC_V3_HEADER_LEN || data[0..4] != "LWC3" { return false; }
+fn encode_lwc3(s: Store&, out: u8[>..]&) {
+    encode_lwc_ver(s, out, false);
+}
+
+fn encode_lwc4(s: Store&, out: u8[>..]&) {
+    encode_lwc_ver(s, out, true);
+}
+
+fn decode_lwc_ver(data: const u8[:], s: Store&, is_v4: bool) -> bool {
+    let magic: const u8[:] = if is_v4 { "LWC4" } else { "LWC3" };
+    if data.len < LWC_V3_HEADER_LEN || data[0..4] != magic { return false; }
+    let sb = if is_v4 { LWC_STACK_V4_BYTES } else { LWC_STACK_V3_BYTES };
     let c_cnt, o1 = binary::read_u32le(data, 4);
     let f_cnt, o2 = binary::read_u32le(data, 8);
     let h_cnt, o3 = binary::read_u32le(data, 12);
@@ -183,10 +224,10 @@ fn decode_lwc3(data: const u8[:], s: Store&) -> bool {
         off += 12;
         var ch = ChestData { x: x, y: y, z: z };
         for i in CHEST_SLOTS {
-            let st, ok = read_stack_v3(payload, off);
+            let st, ok = read_stack_ver(payload, off, is_v4);
             if !ok { return false; }
             ch.slots[i] = st;
-            off += LWC_STACK_V3_BYTES;
+            off += sb;
         }
         parsed.chests.push(ch);
     }
@@ -197,14 +238,14 @@ fn decode_lwc3(data: const u8[:], s: Store&) -> bool {
         if !ox || !oy || !oz || off + 13 > payload.len { return false; }
         let kind = furnace_kind_from_u8(payload[off + 12]);
         off += 13;
-        let inp, k1 = read_stack_v3(payload, off);
-        let fl, k2 = read_stack_v3(payload, off + 5);
-        let outp, k3 = read_stack_v3(payload, off + 10);
-        let bt, k4 = binary::read_i32le(payload, off + 15);
-        let bm, k5 = binary::read_i32le(payload, off + 19);
-        let ct, k6 = binary::read_i32le(payload, off + 23);
+        let inp, k1 = read_stack_ver(payload, off, is_v4);
+        let fl, k2 = read_stack_ver(payload, off + sb, is_v4);
+        let outp, k3 = read_stack_ver(payload, off + sb * 2, is_v4);
+        let bt, k4 = binary::read_i32le(payload, off + sb * 3);
+        let bm, k5 = binary::read_i32le(payload, off + sb * 3 + 4);
+        let ct, k6 = binary::read_i32le(payload, off + sb * 3 + 8);
         if !k1 || !k2 || !k3 || !k4 || !k5 || !k6 { return false; }
-        off += 27;
+        off += sb * 3 + 12;
         parsed.furnaces.push(FurnaceData {
             x:          x, y: y, z: z, kind: kind, input: inp, fuel: fl, output: outp,
             burn_ticks: bt, burn_max: bm, cook_ticks: ct,
@@ -221,10 +262,10 @@ fn decode_lwc3(data: const u8[:], s: Store&) -> bool {
         off += 17;
         var h = HopperData { x: x, y: y, z: z, locked: locked, cooldown_ticks: cd };
         for i in HOPPER_SLOTS {
-            let st, ok = read_stack_v3(payload, off);
+            let st, ok = read_stack_ver(payload, off, is_v4);
             if !ok { return false; }
             h.slots[i] = st;
-            off += LWC_STACK_V3_BYTES;
+            off += sb;
         }
         parsed.hoppers.push(h);
     }
@@ -237,10 +278,10 @@ fn decode_lwc3(data: const u8[:], s: Store&) -> bool {
         off += 13;
         var d = DispenserData { x: x, y: y, z: z, is_dropper: is_drop };
         for i in DISPENSER_SLOTS {
-            let st, ok = read_stack_v3(payload, off);
+            let st, ok = read_stack_ver(payload, off, is_v4);
             if !ok { return false; }
             d.slots[i] = st;
-            off += LWC_STACK_V3_BYTES;
+            off += sb;
         }
         parsed.dispensers.push(d);
     }
@@ -253,12 +294,12 @@ fn decode_lwc3(data: const u8[:], s: Store&) -> bool {
         off += 13;
         var cf = CampfireData { x: x, y: y, z: z, lit: (flags & 1) != 0, signal: (flags & 2) != 0 };
         for i in CAMPFIRE_SLOTS {
-            let st, ok1 = read_stack_v3(payload, off);
-            let ct, ok2 = binary::read_i32le(payload, off + 5);
+            let st, ok1 = read_stack_ver(payload, off, is_v4);
+            let ct, ok2 = binary::read_i32le(payload, off + sb);
             if !ok1 || !ok2 { return false; }
             cf.items[i] = st;
             cf.cook_ticks[i] = ct;
-            off += 9;
+            off += sb + 4;
         }
         parsed.campfires.push(cf);
     }
@@ -292,10 +333,10 @@ fn decode_lwc3(data: const u8[:], s: Store&) -> bool {
         off += 16;
         var bs = ChiseledBookshelfData { x: x, y: y, z: z, last_interacted_slot: last_slot };
         for i in BOOKSHELF_SLOTS {
-            let st, ok = read_stack_v3(payload, off);
+            let st, ok = read_stack_ver(payload, off, is_v4);
             if !ok { return false; }
             bs.slots[i] = st;
-            off += LWC_STACK_V3_BYTES;
+            off += sb;
         }
         parsed.bookshelves.push(bs);
     }
@@ -303,9 +344,9 @@ fn decode_lwc3(data: const u8[:], s: Store&) -> bool {
         let x, ox = binary::read_i32le(payload, off);
         let y, oy = binary::read_i32le(payload, off + 4);
         let z, oz = binary::read_i32le(payload, off + 8);
-        let st, ost = read_stack_v3(payload, off + 12);
+        let st, ost = read_stack_ver(payload, off + 12, is_v4);
         if !ox || !oy || !oz || !ost { return false; }
-        off += 17;
+        off += 12 + sb;
         parsed.pots.push(DecoratedPotData { x: x, y: y, z: z, item: st });
     }
     for _ in sb_cnt {
@@ -315,14 +356,14 @@ fn decode_lwc3(data: const u8[:], s: Store&) -> bool {
         if !ox || !oy || !oz || off + 13 > payload.len { return false; }
         let color = payload[off + 12];
         off += 13;
-        var sb = ShulkerBoxData { x: x, y: y, z: z, color: color };
+        var shb = ShulkerBoxData { x: x, y: y, z: z, color: color };
         for i in SHULKER_SLOTS {
-            let st, ok = read_stack_v3(payload, off);
+            let st, ok = read_stack_ver(payload, off, is_v4);
             if !ok { return false; }
-            sb.slots[i] = st;
-            off += LWC_STACK_V3_BYTES;
+            shb.slots[i] = st;
+            off += sb;
         }
-        parsed.shulker_boxes.push(sb);
+        parsed.shulker_boxes.push(shb);
     }
     if off != payload.len { return false; }
     s.chests.clear();
@@ -347,4 +388,12 @@ fn decode_lwc3(data: const u8[:], s: Store&) -> bool {
     for sb in parsed.shulker_boxes { s.shulker_boxes.push(sb); }
     s.dirty = false;
     return true;
+}
+
+fn decode_lwc3(data: const u8[:], s: Store&) -> bool {
+    return decode_lwc_ver(data, s, false);
+}
+
+fn decode_lwc4(data: const u8[:], s: Store&) -> bool {
+    return decode_lwc_ver(data, s, true);
 }

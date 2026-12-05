@@ -322,10 +322,8 @@ fn try_interact_bedrock_block(
             let ez:    f64 = bz + 0.5;
             let power: f32 = if fres.explosion_power > 0.0 { fres.explosion_power } else { 5.0 };
             let bc_before_exp = w.block_changes.len;
-            // Guard block destruction to Overworld while combat_sim::explode_internal uses Overworld-only
-            // get_block/set_block, preventing End respawn-anchor detonations from carving Overworld chunks.
             var empty_mobs = mob::Store {};
-            let eres = combat_sim::explode_detailed(w, pmgr, empty_mobs, ex, ey, ez, power, pdim == world::DIM_OVERWORLD);
+            let eres = combat_sim::explode_detailed_dim(w, pdim, pmgr, empty_mobs, ex, ey, ez, power, true);
             let bc_after_exp = w.block_changes.len;
             for bci in bc_before_exp..bc_after_exp {
                 let bc = w.block_changes[bci];

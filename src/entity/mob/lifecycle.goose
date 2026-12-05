@@ -426,13 +426,30 @@ fn alert_pack_anger(s: Store&, source_idx: i64, attacker_id: i32) {
     }
 }
 
+// Vanilla LivingEntity.hurtServer I-frame check: during an active hurt invulnerability window
+// (invuln_ticks > 0 && hurt_ticks > 0), a strictly stronger hit deals the positive delta.
+// Spawn/synthetic invulnerability (hurt_ticks <= 0) blocks all non-bypassing damage.
+fn can_override_iframe(m: MobEntity&, incoming_dmg: f32) -> bool {
+    return m.hurt_ticks > 0 && incoming_dmg > 0.0 && incoming_dmg > m.last_hurt_dmg;
+}
+
 fn damage_mob_by_attacker(s: Store&, mob_idx: i64, attacker_id: i32, dmg: f32, kb_x: f64, kb_z: f64) -> i32, bool, bool {
     if mob_idx < 0 || mob_idx >= s.mobs.len { return 0, false, false; }
     let m .= s.mobs[mob_idx];
-    if !m.alive || m.invuln_ticks > 0 { return 0, false, false; }
+    if !m.alive { return 0, false, false; }
+    let in_iframe = m.invuln_ticks > 0;
+    var eff_dmg = dmg;
+    if in_iframe {
+        if !can_override_iframe(m, dmg) { return 0, false, false; }
+        eff_dmg = dmg - m.last_hurt_dmg;
+    }
     let def = def_by_id(m.species);
-    m.invuln_ticks = 10;
-    m.hurt_ticks = 10;
+    m.last_hurt_dmg = dmg;
+    let prev_hurt_ticks = m.hurt_ticks;
+    if !in_iframe {
+        m.invuln_ticks = 10;
+        m.hurt_ticks = 10;
+    }
     if attacker_id >= 0 {
         m.hurt_by_entity_id = attacker_id;
         m.hurt_by_tick = m.ai_tick;
@@ -442,14 +459,17 @@ fn damage_mob_by_attacker(s: Store&, mob_idx: i64, attacker_id: i32, dmg: f32, k
             alert_pack_anger(s, mob_idx, attacker_id);
         }
     }
-    if !def.no_knockback {
+    if !in_iframe && !def.no_knockback {
         m.kb_vx += kb_x;
         m.kb_vz += kb_z;
         m.kb_vy = 0.36;
         m.vx += kb_x;
         m.vz += kb_z;
     }
-    let xp = damage_mob(s, mob_idx, dmg);
+    let xp = damage_mob(s, mob_idx, eff_dmg);
+    if in_iframe && m.alive {
+        m.hurt_ticks = prev_hurt_ticks;
+    }
     let killed = !m.alive;
     return xp, true, killed;
 }

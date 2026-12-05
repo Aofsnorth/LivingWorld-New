@@ -1,10 +1,12 @@
 // Vanilla 3D AABB ray-exposure & blast-resistance explosions.
 //
 // Invariants:
-// - `compute_explosion_damage` returns 0.0 for `distance >= power * 2.0`; `explode_internal` is
+// - `compute_explosion_damage` returns 0.0 for `distance >= power * 2.0`; `explode_internal_dim` is
 //   a no-op when `power <= 0.0`.
-// - `calc_aabb_exposure` returns a deterministic visibility ratio in [0.0, 1.0] (0.0 for
+// - `calc_aabb_exposure_dim` returns a deterministic visibility ratio in [0.0, 1.0] (0.0 for
 //   degenerate AABBs) and uses a coordinate-seeded PRNG for deterministic block-ray destruction.
+// - `*_dim` variants scope block reads/writes and entity damage/knockback (`p.dim == dim`,
+//   `m.dim == dim`) to `dim`; non-`_dim` wrappers delegate to `world::DIM_OVERWORLD`.
 namespace combat_sim;
 
 import std;
@@ -54,8 +56,13 @@ fn explosion_knockback_scale(blast_protection_epf: i32) -> f64 {
     return if scale < 0.0 { 0.0 } else { scale };
 }
 
-// Checks whether the ray from (x0,y0,z0) to (x1,y1,z1) is unobstructed by solid blocks.
-fn ray_unobstructed(w: world::World&, x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64) -> bool {
+// Checks whether the ray from (x0,y0,z0) to (x1,y1,z1) is unobstructed by solid blocks in `dim`.
+fn ray_unobstructed_dim(
+    w:   world::World&,
+    dim: i32,
+    x0:  f64, y0: f64, z0: f64,
+    x1:  f64, y1: f64, z1: f64,
+) -> bool {
     let dx = x1 - x0;
     let dy = y1 - y0;
     let dz = z1 - z0;
@@ -71,16 +78,22 @@ fn ray_unobstructed(w: world::World&, x0: f64, y0: f64, z0: f64, x1: f64, y1: f6
         let by = floor(y0 + dy * t) as i32;
         let bz = floor(z0 + dz * t) as i32;
         if bx == ox && by == oy && bz == oz { continue; }
-        if blocks::is_solid(world::get_block(w, bx, by, bz)) {
+        if blocks::is_solid(world::get_block_dim(w, dim, bx, by, bz)) {
             return false;
         }
     }
     return true;
 }
 
-// Vanilla 3D AABB ray-exposure fraction in [0.0, 1.0] from explosion center (cx, cy, cz).
-fn calc_aabb_exposure(
+// Checks whether the ray from (x0,y0,z0) to (x1,y1,z1) is unobstructed by solid blocks (Overworld).
+fn ray_unobstructed(w: world::World&, x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64) -> bool {
+    return ray_unobstructed_dim(w, world::DIM_OVERWORLD, x0, y0, z0, x1, y1, z1);
+}
+
+// Vanilla 3D AABB ray-exposure fraction in [0.0, 1.0] from explosion center (cx, cy, cz) in `dim`.
+fn calc_aabb_exposure_dim(
     w:     world::World&,
+    dim:   i32,
     cx:    f64, cy: f64, cz: f64,
     min_x: f64, min_y: f64, min_z: f64,
     max_x: f64, max_y: f64, max_z: f64,
@@ -107,7 +120,7 @@ fn calc_aabb_exposure(
                 let px = min_x + dx * rx + off_x;
                 let py = min_y + dy * ry;
                 let pz = min_z + dz * rz + off_z;
-                if ray_unobstructed(w, cx, cy, cz, px, py, pz) {
+                if ray_unobstructed_dim(w, dim, cx, cy, cz, px, py, pz) {
                     visible++;
                 }
                 total++;
@@ -119,6 +132,16 @@ fn calc_aabb_exposure(
     }
     if total == 0 { return 0.0; }
     return (visible as f64) / total;
+}
+
+// Vanilla 3D AABB ray-exposure fraction in [0.0, 1.0] from explosion center (cx, cy, cz) (Overworld).
+fn calc_aabb_exposure(
+    w:     world::World&,
+    cx:    f64, cy: f64, cz: f64,
+    min_x: f64, min_y: f64, min_z: f64,
+    max_x: f64, max_y: f64, max_z: f64,
+) -> f64 {
+    return calc_aabb_exposure_dim(w, world::DIM_OVERWORLD, cx, cy, cz, min_x, min_y, min_z, max_x, max_y, max_z);
 }
 
 struct ExplSeen {
@@ -152,8 +175,9 @@ fn record_explosion_block_hit(
     to_destroy.push(BlockHit { x: tx, y: ty, z: tz });
 }
 
-fn explode_internal(
+fn explode_internal_dim(
     w:            world::World&,
+    dim:          i32,
     pmgr:         player::Manager&,
     mstore:       mob::Store&,
     cx:           f64,
@@ -208,7 +232,7 @@ fn explode_internal(
                         let ty = floor(py) as i32;
                         let tz = floor(pz) as i32;
                         if ty < chunk::MIN_Y || ty > chunk::MAX_Y { break; }
-                        let bid = world::get_block(w, tx, ty, tz);
+                        let bid = world::get_block_dim(w, dim, tx, ty, tz);
                         if !blocks::is_air_like(bid) {
                             let bpr = blocks::props(bid);
                             if bpr.hardness < 0.0 {
@@ -235,7 +259,7 @@ fn explode_internal(
     for pi in pmgr.players.len {
         if pi >= pmgr.players.len { break; }
         let p .= pmgr.players[pi];
-        if !p.online || !p.alive || p.gamemode == 3 { continue; }
+        if !p.online || !p.alive || p.gamemode == 3 || p.dim != dim { continue; }
         let px = p.x;
         let py = p.y;
         let pz = p.z;
@@ -246,7 +270,7 @@ fn explode_internal(
         let dist = sqrt(fdx * fdx + fdy * fdy + fdz * fdz);
         if dist >= radius { continue; }
 
-        let exposure = calc_aabb_exposure(w, cx, cy, cz, px - 0.3, py, pz - 0.3, px + 0.3, py + PLAYER_HEIGHT, pz + 0.3);
+        let exposure = calc_aabb_exposure_dim(w, dim, cx, cy, cz, px - 0.3, py, pz - 0.3, px + 0.3, py + PLAYER_HEIGHT, pz + 0.3);
         if exposure <= 0.0 { continue; }
 
         let impact = (1.0 - (dist / radius)) * exposure;
@@ -313,7 +337,7 @@ fn explode_internal(
         for mi in mstore.mobs.len {
             if mi >= mstore.mobs.len { break; }
             let m .= mstore.mobs[mi];
-            if !m.alive { continue; }
+            if !m.alive || m.dim != dim { continue; }
             let def = mob::def_by_id(m.species);
             let mw, mh = mob::mob_hitbox_size(m, def);
             let mx = m.x;
@@ -327,7 +351,7 @@ fn explode_internal(
             if dist >= radius { continue; }
 
             let hw = mw * 0.5;
-            let exposure = calc_aabb_exposure(w, cx, cy, cz, mx - hw, my, mz - hw, mx + hw, my + mh, mz + hw);
+            let exposure = calc_aabb_exposure_dim(w, dim, cx, cy, cz, mx - hw, my, mz - hw, mx + hw, my + mh, mz + hw);
             if exposure <= 0.0 { continue; }
 
             let impact = (1.0 - (dist / radius)) * exposure;
@@ -362,9 +386,9 @@ fn explode_internal(
     // Phase 3 (Vanilla ServerExplosion.interactWithBlocks):
     // Apply collected block destructions and chain-ignite hit TNT blocks.
     for b in to_destroy {
-        let bid = world::get_block(w, b.x, b.y, b.z);
+        let bid = world::get_block_dim(w, dim, b.x, b.y, b.z);
         if blocks::is_air_like(bid) { continue; }
-        world::set_block(w, b.x, b.y, b.z, blocks::AIR);
+        world::set_block_dim(w, dim, b.x, b.y, b.z, blocks::AIR);
         if bid == blocks::TNT && res.tnt_ignitions.len < 64 {
             res.tnt_ignitions.push(b);
         }
@@ -377,14 +401,48 @@ fn explode_internal(
     return res;
 }
 
-// Backwards-compatible explosion entry point returning destroyed block count.
-fn explode(w: world::World&, pmgr: player::Manager&, cx: f64, cy: f64, cz: f64, power: f32) -> i32 {
+fn explode_internal(
+    w:            world::World&,
+    pmgr:         player::Manager&,
+    mstore:       mob::Store&,
+    cx:           f64,
+    cy:           f64,
+    cz:           f64,
+    power:        f32,
+    break_blocks: bool,
+    hit_mobs:     bool,
+) -> ExplosionResult {
+    return explode_internal_dim(w, world::DIM_OVERWORLD, pmgr, mstore, cx, cy, cz, power, break_blocks, hit_mobs);
+}
+
+// Multi-dimension explosion entry point returning destroyed block count.
+fn explode_dim(w: world::World&, dim: i32, pmgr: player::Manager&, cx: f64, cy: f64, cz: f64, power: f32) -> i32 {
     var empty_mobs = mob::Store {};
-    let res = explode_internal(w, pmgr, empty_mobs, cx, cy, cz, power, true, false);
+    let res = explode_internal_dim(w, dim, pmgr, empty_mobs, cx, cy, cz, power, true, false);
     return res.destroyed;
 }
 
-// Detailed explosion with AABB ray-exposure, knockback, and optional block destruction across players & mobs.
+// Backwards-compatible explosion entry point returning destroyed block count (Overworld).
+fn explode(w: world::World&, pmgr: player::Manager&, cx: f64, cy: f64, cz: f64, power: f32) -> i32 {
+    return explode_dim(w, world::DIM_OVERWORLD, pmgr, cx, cy, cz, power);
+}
+
+// Detailed explosion in `dim` with AABB ray-exposure, knockback, and optional block destruction across players & mobs.
+fn explode_detailed_dim(
+    w:            world::World&,
+    dim:          i32,
+    pmgr:         player::Manager&,
+    mstore:       mob::Store&,
+    cx:           f64,
+    cy:           f64,
+    cz:           f64,
+    power:        f32,
+    break_blocks: bool,
+) -> ExplosionResult {
+    return explode_internal_dim(w, dim, pmgr, mstore, cx, cy, cz, power, break_blocks, true);
+}
+
+// Detailed explosion with AABB ray-exposure, knockback, and optional block destruction across players & mobs (Overworld).
 fn explode_detailed(
     w:            world::World&,
     pmgr:         player::Manager&,
@@ -395,7 +453,17 @@ fn explode_detailed(
     power:        f32,
     break_blocks: bool,
 ) -> ExplosionResult {
-    return explode_internal(w, pmgr, mstore, cx, cy, cz, power, break_blocks, true);
+    return explode_detailed_dim(w, world::DIM_OVERWORLD, pmgr, mstore, cx, cy, cz, power, break_blocks);
+}
+
+// Resolves a queued mob explosion's dimension from the still-resident mob slot (defaults to Overworld).
+fn queued_explosion_dim(mstore: mob::Store&, mob_id: i32) -> i32 {
+    for mi in mstore.mobs.len {
+        if mi >= mstore.mobs.len { break; }
+        let m .= mstore.mobs[mi];
+        if m.entity_id == mob_id { return m.dim; }
+    }
+    return world::DIM_OVERWORLD;
 }
 
 // Executes pending Creeper detonations queued by mob AI and appends each
@@ -412,7 +480,8 @@ fn process_mob_explosions_collect(
     for q in mstore.pending_explosions { pending.push(q); }
     mstore.pending_explosions.clear();
     for q in pending {
-        let _ = explode_detailed(w, pmgr, mstore, q.x, q.y, q.z, q.power, break_blocks);
+        let q_dim = queued_explosion_dim(mstore, q.mob_id);
+        let _ = explode_detailed_dim(w, q_dim, pmgr, mstore, q.x, q.y, q.z, q.power, break_blocks);
         out.push(q);
         count++;
     }

@@ -69,14 +69,14 @@ fn apply_console_command_result(
             },
             SetBlock => {
                 if w.block_changes.len > 0 {
-                    crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
+                    crossplay::broadcast_block_changes_dim(java_srv, rt.bedrock_srv, players, w.block_changes);
                     w.block_changes.clear();
                 } else {
                     crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, res.x1, res.y1, res.z1, res.block_id);
                 }
             },
             FillRegion => {
-                crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
+                crossplay::broadcast_block_changes_dim(java_srv, rt.bedrock_srv, players, w.block_changes);
                 w.block_changes.clear();
             },
             SummonMob => {

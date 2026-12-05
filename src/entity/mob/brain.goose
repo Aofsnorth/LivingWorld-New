@@ -56,7 +56,10 @@ fn tick_single_mob_with_scratch(
             // Ridden mob (e.g. Horse): skip autonomous wander/panic/target AI,
             // advance timers + temper taming, and apply gravity so jumps land smoothly.
             m.ai_tick++;
-            if m.invuln_ticks > 0 { m.invuln_ticks--; }
+            if m.invuln_ticks > 0 {
+                m.invuln_ticks--;
+                if m.invuln_ticks == 0 { m.last_hurt_dmg = 0.0; }
+            }
             if m.hurt_ticks > 0 { m.hurt_ticks--; }
             if m.jump_cooldown > 0 { m.jump_cooldown--; }
             if m.fire_ticks > 0 { m.fire_ticks--; }
@@ -125,7 +128,10 @@ fn tick_single_mob_with_scratch(
     expire_brain_memories(m, def, pmgr);
     if m.attack_cooldown > 0 { m.attack_cooldown--; }
     if m.panic_ticks > 0 { m.panic_ticks--; }
-    if m.invuln_ticks > 0 { m.invuln_ticks--; }
+    if m.invuln_ticks > 0 {
+        m.invuln_ticks--;
+        if m.invuln_ticks == 0 { m.last_hurt_dmg = 0.0; }
+    }
     if m.hurt_ticks > 0 { m.hurt_ticks--; }
     if m.jump_cooldown > 0 { m.jump_cooldown--; }
     if m.hop_cd > 0 { m.hop_cd--; }

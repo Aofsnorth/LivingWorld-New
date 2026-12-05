@@ -6,6 +6,7 @@ import gameplay.blocks;
 import gameplay.item;
 import gameplay.loot;
 import gameplay.crafting;
+import gameplay.enchant;
 import gameplay.container;
 import entity.drops;
 import world.world;
@@ -16,12 +17,64 @@ import protocol.bedrock.raknet;
 import protocol.bedrock.session;
 import protocol.bedrock.play_inventory;
 
+// Bedrock ContainerOpen (0x2E) types matching interact::workstation_menu_info.
+const BEDROCK_WS_TYPE_BEACON:     u8 = 13;
+const BEDROCK_WS_TYPE_LOOM:       u8 = 24;
+const BEDROCK_WS_TYPE_GRINDSTONE: u8 = 26;
+
 // Reusable non-aliasing per-request scratch buffers (cleared before reuse).
 var g_br_inv_req_pkt:    u8[>..]                             = [];
 var g_br_inv_req_rslots: bedrock_packets::StackRespSlot[>..] = [];
 var g_br_inv_reqs:       bedrock_packets::StackRequest[>..]  = [];
+var g_br_inv_item_name:  u8[>..]                             = [];
 var g_br_pick_bname:     u8[>..]                             = [];
 var g_br_pick_pkt:       u8[>..]                             = [];
+
+// Map a vanilla Bedrock/Java status effect ID to container::BeaconEffect.
+// Returns (effect, true) for valid beacon effect IDs (including 0 = None), else (None, false).
+fn bedrock_beacon_effect_from_id(eff_id: i32) -> container::BeaconEffect, bool {
+    if eff_id == player::EFFECT_NONE { return container::BeaconEffect.None, true; }
+    if eff_id == player::EFFECT_SPEED { return container::BeaconEffect.Speed, true; }
+    if eff_id == player::EFFECT_HASTE { return container::BeaconEffect.Haste, true; }
+    if eff_id == player::EFFECT_RESISTANCE { return container::BeaconEffect.Resistance, true; }
+    if eff_id == player::EFFECT_JUMP_BOOST { return container::BeaconEffect.JumpBoost, true; }
+    if eff_id == player::EFFECT_STRENGTH { return container::BeaconEffect.Strength, true; }
+    if eff_id == player::EFFECT_REGENERATION { return container::BeaconEffect.Regeneration, true; }
+    return container::BeaconEffect.None, false;
+}
+
+// Validate beacon primary/secondary status effect IDs and mineral payment item via container::beacon_configure.
+fn validate_bedrock_beacon_payment(
+    pyramid_level: i32,
+    primary_id:    i32,
+    secondary_id:  i32,
+    payment_id:    u16,
+) -> bool {
+    let pri, ok_pri = bedrock_beacon_effect_from_id(primary_id);
+    let sec, ok_sec = bedrock_beacon_effect_from_id(secondary_id);
+    if !ok_pri || !ok_sec { return false; }
+    if pri == container::BeaconEffect.None { return false; }
+    if sec != container::BeaconEffect.None && sec != container::BeaconEffect.Regeneration && sec != pri {
+        return false;
+    }
+    var probe = container::BeaconData { pyramid_level: pyramid_level };
+    return container::beacon_configure(probe, pri, sec, payment_id);
+}
+
+fn bedrock_item_has_suffix(item_id: u16, suffix: const u8[:]) -> bool {
+    if item_id == item::ITEM_AIR { return false; }
+    g_br_inv_item_name.clear();
+    item::append_name(item_id, g_br_inv_item_name);
+    return item::has_suffix(g_br_inv_item_name, suffix);
+}
+
+fn is_bedrock_banner_item(item_id: u16) -> bool {
+    if item_id == item::ITEM_AIR { return false; }
+    g_br_inv_item_name.clear();
+    item::append_name(item_id, g_br_inv_item_name);
+    return item::has_suffix(g_br_inv_item_name, "_banner")
+        && !item::has_suffix(g_br_inv_item_name, "_wall_banner");
+}
 
 fn apply_item_stack_request_in_world(
     s:          Server&,
@@ -73,6 +126,81 @@ fn apply_item_stack_request_in_world(
                     s.peers[peer_idx].created_output = matched;
                 }
             }
+        } else if act.kind == bedrock_packets::STACK_ACT_CRAFT_GRINDSTONE {
+            // Grindstone window guard: reject when another container/workstation window is explicitly open.
+            let win_ok = (s.peers[peer_idx].open_window_id == 0 || s.peers[peer_idx].open_window_id == WINDOW_ID_WORKSTATION)
+                && (s.peers[peer_idx].open_container_type == 0 || s.peers[peer_idx].open_container_type == BEDROCK_WS_TYPE_GRINDSTONE);
+            let times: u8 = if act.times_crafted > 0 { act.times_crafted } else { 1 };
+            if !win_ok || times != 1 {
+                s.peers[peer_idx].created_output = item::empty_stack();
+                req_failed = true;
+                break;
+            }
+            // Delegate repair (vanilla 5% durability bonus) & disenchant (preserve curses, strip normal
+            // enchants) verbatim to container::grindstone_process over shared craft_grid[0..1].
+            // Note: ItemStack has no EnchantSet field yet, so single-item disenchant returns ok=false.
+            let top = s.peers[peer_idx].craft_grid[0];
+            let bot = s.peers[peer_idx].craft_grid[1];
+            let gs = container::grindstone_process(top, enchant::EnchantSet {}, bot, enchant::EnchantSet {}, r);
+            if !gs.ok || item::is_empty(gs.output) {
+                s.peers[peer_idx].created_output = item::empty_stack();
+                req_failed = true;
+                break;
+            }
+            s.peers[peer_idx].created_output = gs.output;
+        } else if act.kind == bedrock_packets::STACK_ACT_BEACON_PAYMENT {
+            // Require an explicitly open beacon workstation window, a valid mineral payment item,
+            // and valid primary/secondary beacon effect IDs via container::beacon_configure.
+            // Note: entities_stack_req.goose:236-248 currently skips the two zigzag32 effect IDs
+            // without storing them on bedrock_packets::StackAction (and container::Store has no
+            // BeaconData array yet), so unpopulated effect IDs (0, 0) fail closed with req_failed.
+            let is_beacon_open = s.peers[peer_idx].open_window_id == WINDOW_ID_WORKSTATION
+                && s.peers[peer_idx].open_container_type == BEDROCK_WS_TYPE_BEACON;
+            var pay_stack = s.peers[peer_idx].craft_grid[0];
+            if src_i >= 0 {
+                pay_stack = get_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, containers);
+            }
+            let pay_id:       u16 = if !item::is_empty(pay_stack) { pay_stack.item_id } else { item::ITEM_AIR };
+            let primary_id:   i32 = 0;
+            let secondary_id: i32 = 0;
+            if !is_beacon_open
+                || !container::is_beacon_payment_item(pay_id)
+                || !validate_bedrock_beacon_payment(4, primary_id, secondary_id, pay_id) {
+                s.peers[peer_idx].created_output = item::empty_stack();
+                req_failed = true;
+                break;
+            }
+        } else if act.kind == bedrock_packets::STACK_ACT_CRAFT_LOOM {
+            // Loom window guard: reject when another container/workstation window is explicitly open.
+            let win_ok = (s.peers[peer_idx].open_window_id == 0 || s.peers[peer_idx].open_window_id == WINDOW_ID_WORKSTATION)
+                && (s.peers[peer_idx].open_container_type == 0 || s.peers[peer_idx].open_container_type == BEDROCK_WS_TYPE_LOOM);
+            let banner = s.peers[peer_idx].craft_grid[0];
+            let dye = s.peers[peer_idx].craft_grid[1];
+            let pat = s.peers[peer_idx].craft_grid[2];
+            let times: u8 = if act.times_crafted > 0 { act.times_crafted } else { 1 };
+            let pat_ok = item::is_empty(pat) || bedrock_item_has_suffix(pat.item_id, "_banner_pattern");
+            if !win_ok
+                || item::is_empty(banner)
+                || item::is_empty(dye)
+                || !is_bedrock_banner_item(banner.item_id)
+                || !bedrock_item_has_suffix(dye.item_id, "_dye")
+                || !pat_ok
+                || banner.count < times
+                || dye.count < times {
+                s.peers[peer_idx].created_output = item::empty_stack();
+                req_failed = true;
+                break;
+            }
+            let max_st = item::max_stack(banner.item_id);
+            let cap: u8 = if max_st > 0 { max_st } else { 1 };
+            if times > cap {
+                s.peers[peer_idx].created_output = item::empty_stack();
+                req_failed = true;
+                break;
+            }
+            // Note: No container:: loom helper, StackAction pattern string, or ItemStack banner-layer
+            // storage exists yet; emit the validated base banner stack once inputs pass.
+            s.peers[peer_idx].created_output = item::ItemStack { item_id: banner.item_id, count: times };
         } else if act.kind == bedrock_packets::STACK_ACT_TAKE || act.kind == bedrock_packets::STACK_ACT_PLACE {
             let moved = move_bedrock_stacks_ext(s, peer_idx, pmgr, pidx, src_i, dst_i, act.count, containers);
             if !moved {

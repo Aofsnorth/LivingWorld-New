@@ -189,8 +189,9 @@ fn bedrock_internal_slot(cid: u8, slot: u8) -> i64 {
         return BEDROCK_SLOT_FURNACE_FUEL;
     } else if cid == bedrock_packets::CONTAINER_FURNACE_RESULT {
         return BEDROCK_SLOT_FURNACE_OUTPUT;
-    } else if cid == bedrock_packets::CONTAINER_LEVEL_ENTITY
-        || cid == bedrock_packets::CONTAINER_BARREL
+    } else if cid == bedrock_packets::CONTAINER_LEVEL_ENTITY {
+        if slot < 54 { return BEDROCK_SLOT_CHEST_BASE + slot; }
+    } else if cid == bedrock_packets::CONTAINER_BARREL
         || cid == bedrock_packets::CONTAINER_SHULKER_BOX {
         if slot < 27 { return BEDROCK_SLOT_CHEST_BASE + slot; }
     }
@@ -231,6 +232,24 @@ fn open_bedrock_chest_idx(s: Server&, peer_idx: i64, containers: container::Stor
     );
 }
 
+fn open_bedrock_chest_partner_idx(s: Server&, peer_idx: i64, containers: container::Store&) -> i64 {
+    if s.peers[peer_idx].open_window_id != WINDOW_ID_CHEST { return -1; }
+    let bx = s.peers[peer_idx].open_bx;
+    let by = s.peers[peer_idx].open_by;
+    let bz = s.peers[peer_idx].open_bz;
+    if !container::is_double_chest(containers, bx, by, bz) { return -1; }
+    return container::find_adjacent_chest(containers, bx, by, bz);
+}
+
+fn is_valid_bedrock_chest_slot(s: Server&, peer_idx: i64, islot: i64, containers: container::Store&) -> bool {
+    if islot < BEDROCK_SLOT_CHEST_BASE || islot >= BEDROCK_SLOT_CHEST_BASE + 54 { return true; }
+    if open_bedrock_chest_idx(s, peer_idx, containers) < 0 { return false; }
+    if islot >= BEDROCK_SLOT_CHEST_BASE + 27 {
+        return open_bedrock_chest_partner_idx(s, peer_idx, containers) >= 0;
+    }
+    return true;
+}
+
 fn open_bedrock_furnace_idx(s: Server&, peer_idx: i64, containers: container::Store&) -> i64 {
     if s.peers[peer_idx].open_window_id != WINDOW_ID_FURNACE { return -1; }
     return container::find_furnace(
@@ -249,10 +268,16 @@ fn get_bedrock_slot_ext(
     islot:      i64,
     containers: container::Store&,
 ) -> item::ItemStack {
-    if islot >= BEDROCK_SLOT_CHEST_BASE && islot < BEDROCK_SLOT_CHEST_BASE + 27 {
+    if islot >= BEDROCK_SLOT_CHEST_BASE && islot < BEDROCK_SLOT_CHEST_BASE + 54 {
         let cidx = open_bedrock_chest_idx(s, peer_idx, containers);
         if cidx < 0 { return item::empty_stack(); }
-        return containers.chests[cidx].slots[islot - BEDROCK_SLOT_CHEST_BASE];
+        let cslot = islot - BEDROCK_SLOT_CHEST_BASE;
+        if cslot < 27 {
+            return container::double_chest_get_slot(containers, cidx, -1, cslot as i32);
+        }
+        let partner_idx = open_bedrock_chest_partner_idx(s, peer_idx, containers);
+        if partner_idx < 0 { return item::empty_stack(); }
+        return container::double_chest_get_slot(containers, cidx, partner_idx, cslot as i32);
     }
     if islot >= BEDROCK_SLOT_FURNACE_INPUT && islot <= BEDROCK_SLOT_FURNACE_OUTPUT {
         let fidx = open_bedrock_furnace_idx(s, peer_idx, containers);
@@ -273,20 +298,35 @@ fn set_bedrock_slot_ext(
     st:         item::ItemStack,
     containers: container::Store&,
 ) {
-    if islot >= BEDROCK_SLOT_CHEST_BASE && islot < BEDROCK_SLOT_CHEST_BASE + 27 {
+    if islot >= BEDROCK_SLOT_CHEST_BASE && islot < BEDROCK_SLOT_CHEST_BASE + 54 {
         let cidx = open_bedrock_chest_idx(s, peer_idx, containers);
         if cidx < 0 { return; }
+        let cslot = islot - BEDROCK_SLOT_CHEST_BASE;
+        var partner_idx: i64 = -1;
+        if cslot >= 27 {
+            partner_idx = open_bedrock_chest_partner_idx(s, peer_idx, containers);
+            if partner_idx < 0 { return; }
+        }
         let clean = if st.item_id == item::ITEM_AIR || st.count == 0 { item::empty_stack() } else { st };
-        containers.chests[cidx].slots[islot - BEDROCK_SLOT_CHEST_BASE] = clean;
-        containers.dirty = true;
+        if !container::double_chest_set_slot(containers, cidx, partner_idx, cslot as i32, clean) { return; }
         if s.pending_container_slots.len < 32 {
-            s.pending_container_slots.push(BedrockContainerSlotRelay {
-                bx:    s.peers[peer_idx].open_bx,
-                by:    s.peers[peer_idx].open_by,
-                bz:    s.peers[peer_idx].open_bz,
-                slot:  (islot - BEDROCK_SLOT_CHEST_BASE) as i32,
-                stack: clean,
-            });
+            if cslot < 27 {
+                s.pending_container_slots.push(BedrockContainerSlotRelay {
+                    bx:    s.peers[peer_idx].open_bx,
+                    by:    s.peers[peer_idx].open_by,
+                    bz:    s.peers[peer_idx].open_bz,
+                    slot:  cslot as i32,
+                    stack: clean,
+                });
+            } else {
+                s.pending_container_slots.push(BedrockContainerSlotRelay {
+                    bx:    containers.chests[partner_idx].x,
+                    by:    containers.chests[partner_idx].y,
+                    bz:    containers.chests[partner_idx].z,
+                    slot:  (cslot - 27) as i32,
+                    stack: clean,
+                });
+            }
         }
         return;
     }
@@ -381,6 +421,11 @@ fn move_bedrock_stacks_ext(
     if src_slot < 0 || dst_slot < 0 || src_slot == dst_slot || req_cnt == 0 { return false; }
     // Furnace output slot and created/creative output slot are take-only
     if dst_slot == BEDROCK_SLOT_FURNACE_OUTPUT || dst_slot == BEDROCK_SLOT_CREATED_OUTPUT { return false; }
+    // Reject chest slots outside an active single/double chest so moves cannot void source items
+    if !is_valid_bedrock_chest_slot(s, peer_idx, src_slot, containers)
+        || !is_valid_bedrock_chest_slot(s, peer_idx, dst_slot, containers) {
+        return false;
+    }
     var src = get_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_slot, containers);
     if item::is_empty(src) { return false; }
     if !bedrock_can_place_in_armor_slot(dst_slot, src.item_id) { return false; }

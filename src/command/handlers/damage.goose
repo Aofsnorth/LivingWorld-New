@@ -185,7 +185,9 @@ fn apply_damage_to_mob(
         return fail_cmd(res, "Unable to apply damage");
     }
     let bypass_invuln = damage_type_bypasses_invulnerability(parsed.dtype);
-    if !bypass_invuln && mobs.mobs[midx].invuln_ticks > 0 {
+    let amt_f32 = parsed.amount as f32;
+    let was_in_iframe = mobs.mobs[midx].invuln_ticks > 0;
+    if !bypass_invuln && was_in_iframe && !mob::can_override_iframe(mobs.mobs[midx], amt_f32) {
         return fail_cmd(res, "Unable to apply damage");
     }
 
@@ -205,8 +207,18 @@ fn apply_damage_to_mob(
     let mx = mobs.mobs[midx].x;
     let my = mobs.mobs[midx].y;
     let mz = mobs.mobs[midx].z;
-    let _, _, _ = mob::damage_mob_by_attacker(mobs, midx, attacker_eid, parsed.amount as f32, kb_x, kb_z);
-    if !bypass_invuln && mobs.mobs[midx].alive {
+    let prev_invuln = mobs.mobs[midx].invuln_ticks;
+    if bypass_invuln {
+        mobs.mobs[midx].invuln_ticks = 0;
+    }
+    let _, applied, _ = mob::damage_mob_by_attacker(mobs, midx, attacker_eid, amt_f32, kb_x, kb_z);
+    if !applied {
+        if bypass_invuln { mobs.mobs[midx].invuln_ticks = prev_invuln; }
+        return fail_cmd(res, "Unable to apply damage");
+    }
+    if bypass_invuln {
+        if mobs.mobs[midx].alive { mobs.mobs[midx].invuln_ticks = prev_invuln; }
+    } else if !was_in_iframe && mobs.mobs[midx].alive {
         mobs.mobs[midx].invuln_ticks = combat::INVULN_TICKS;
     }
 

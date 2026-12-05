@@ -102,7 +102,7 @@ fn tick_once(
     // Flush any Phase-0 block reactions (bubble columns from Magma Block / Soul Sand, lava/water reactions)
     // before tick_world_phase clears the scratch buffer.
     if w.block_changes.len > 0 {
-        crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
+        crossplay::broadcast_block_changes_dim(java_srv, rt.bedrock_srv, players, w.block_changes);
         w.block_changes.clear();
     }
 
@@ -121,7 +121,7 @@ fn tick_once(
             phase_start = now;
         }
         if w.block_changes.len > 0 {
-            crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
+            crossplay::broadcast_block_changes_dim(java_srv, rt.bedrock_srv, players, w.block_changes);
             w.block_changes.clear();
         }
         tick_falling_blocks_phase(rt, w, players, mobs, drop_store, java_srv);

@@ -10,6 +10,7 @@ namespace container;
 import std;
 import gameplay.item;
 import gameplay.container.types;
+import gameplay.container.furnace;
 
 const MAX_COMPARATOR_SIGNAL: i32 = 15;
 
@@ -158,6 +159,105 @@ fn remove_campfire(s: Store&, x: i32, y: i32, z: i32) -> bool {
     s.campfires[idx].active = false;
     s.dirty = true;
     return true;
+}
+
+const CAMPFIRE_COOLDOWN_STEP: i32 = 2; // Vanilla CampfireBlockEntity.cooldownTick decrement per tick
+
+struct CampfireCookDrop {
+    x:    i32             = 0,
+    y:    i32             = 0,
+    z:    i32             = 0,
+    item: item::ItemStack = item::ItemStack {},
+}
+
+// Vanilla Java 26.3 campfire cooking recipes (same 9 foods as smoker: beef, porkchop, chicken,
+// mutton, rabbit, cod, salmon, potato, kelp).
+fn campfire_cook_result(input_id: u16) -> u16 {
+    return smelt_food_result(input_id);
+}
+
+// Places 1 cookable food item into the first empty slot of the campfire at (x, y, z).
+// Returns false if the item is not campfire-cookable or all 4 slots are occupied.
+fn campfire_add_item(s: Store&, x: i32, y: i32, z: i32, item_id: u16) -> bool {
+    if campfire_cook_result(item_id) == item::ITEM_AIR { return false; }
+    let idx = ensure_campfire(s, x, y, z);
+    for slot in CAMPFIRE_SLOTS {
+        if item::is_empty(s.campfires[idx].items[slot]) {
+            s.campfires[idx].items[slot] = item::ItemStack { item_id: item_id, count: 1 };
+            s.campfires[idx].cook_ticks[slot] = 0;
+            s.dirty = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Updates a campfire's lit state (true = cooking, false = cooling down).
+fn campfire_set_lit(s: Store&, x: i32, y: i32, z: i32, lit: bool) -> bool {
+    let idx = find_campfire(s, x, y, z);
+    if idx < 0 { return false; }
+    if s.campfires[idx].lit != lit {
+        s.campfires[idx].lit = lit;
+        s.dirty = true;
+    }
+    return true;
+}
+
+// Pops all items currently on the campfire at (x, y, z) into `out_drops` and clears slots.
+fn campfire_pop_all(s: Store&, x: i32, y: i32, z: i32, out_drops: CampfireCookDrop[>..]&) -> i32 {
+    let idx = find_campfire(s, x, y, z);
+    if idx < 0 { return 0; }
+    var popped: i32 = 0;
+    for slot in CAMPFIRE_SLOTS {
+        let st = s.campfires[idx].items[slot];
+        if !item::is_empty(st) {
+            out_drops.push(CampfireCookDrop { x: x, y: y, z: z, item: st });
+            s.campfires[idx].items[slot] = item::ItemStack {};
+            s.campfires[idx].cook_ticks[slot] = 0;
+            popped++;
+        }
+    }
+    if popped > 0 { s.dirty = true; }
+    return popped;
+}
+
+// Advances one 20 Hz tick for every active campfire in `s`.
+// Lit campfires advance non-empty slots up to CAMPFIRE_COOK_TICKS (600 = 30s) and append finished
+// items to `out_drops`. Unlit campfires cool cooking progress by 2 ticks/tick clamped to 0.
+fn tick_campfires(s: Store&, out_drops: CampfireCookDrop[>..]&) -> i32 {
+    var completed: i32 = 0;
+    for i in s.campfires.len {
+        if !s.campfires[i].active { continue; }
+        let lit = s.campfires[i].lit;
+        let cx = s.campfires[i].x;
+        let cy = s.campfires[i].y;
+        let cz = s.campfires[i].z;
+        for slot in CAMPFIRE_SLOTS {
+            if item::is_empty(s.campfires[i].items[slot]) { continue; }
+            if lit {
+                s.campfires[i].cook_ticks[slot] += 1;
+                if s.campfires[i].cook_ticks[slot] >= CAMPFIRE_COOK_TICKS {
+                    let raw_id = s.campfires[i].items[slot].item_id;
+                    let cooked = campfire_cook_result(raw_id);
+                    let drop_id = if cooked != item::ITEM_AIR { cooked } else { raw_id };
+                    out_drops.push(CampfireCookDrop {
+                        x:    cx,
+                        y:    cy,
+                        z:    cz,
+                        item: item::ItemStack { item_id: drop_id, count: 1 },
+                    });
+                    s.campfires[i].items[slot] = item::ItemStack {};
+                    s.campfires[i].cook_ticks[slot] = 0;
+                    s.dirty = true;
+                    completed++;
+                }
+            } else if s.campfires[i].cook_ticks[slot] > 0 {
+                let next = s.campfires[i].cook_ticks[slot] - CAMPFIRE_COOLDOWN_STEP;
+                s.campfires[i].cook_ticks[slot] = if next < 0 { 0 } else { next };
+            }
+        }
+    }
+    return completed;
 }
 
 fn find_jukebox(s: Store&, x: i32, y: i32, z: i32) -> i64 {

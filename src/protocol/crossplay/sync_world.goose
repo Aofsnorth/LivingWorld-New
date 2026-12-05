@@ -2,6 +2,7 @@
 // and shared zero-allocation sync scratch buffers.
 namespace crossplay;
 
+import entity.player;
 import protocol.java;
 import protocol.java_packets;
 import protocol.bedrock;
@@ -49,6 +50,41 @@ fn broadcast_block_changes(
                 bedrock_packets::encode_update_block(g_sync_bpkt, bc.x, bc.y, bc.z, bc.new_state);
                 bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
             }
+        }
+    }
+}
+
+// Dimension-filtered batched block-change broadcast across Overworld, Nether, and End.
+fn broadcast_block_changes_dim(
+    jsrv:    java_proto::Server&,
+    bsrv:    bedrock_proto::Server&,
+    pmgr:    player::Manager&,
+    changes: const world::BlockChange[:],
+) {
+    if changes.len == 0 { return; }
+    let j_active = has_active_java(jsrv);
+    let b_active = has_active_bedrock(bsrv);
+    if !j_active && !b_active { return; }
+
+    let dims: i32[3] = [world::DIM_OVERWORLD, world::DIM_NETHER, world::DIM_END];
+    if j_active {
+        for d in dims {
+            g_sync_jpkt.clear();
+            for bc in changes {
+                if bc.dim == d {
+                    java_packets::encode_block_update(g_sync_jpkt, bc.x, bc.y, bc.z, bc.new_state);
+                }
+            }
+            if g_sync_jpkt.len > 0 {
+                java_proto::broadcast_play_dim(jsrv, pmgr, d, g_sync_jpkt);
+            }
+        }
+    }
+    if b_active {
+        for bc in changes {
+            g_sync_bpkt.clear();
+            bedrock_packets::encode_update_block(g_sync_bpkt, bc.x, bc.y, bc.z, bc.new_state);
+            bedrock_proto::broadcast_game_packet_dim(bsrv, bc.dim, g_sync_bpkt);
         }
     }
 }
@@ -160,6 +196,31 @@ fn broadcast_named_sound(
         g_sync_bpkt.clear();
         bedrock_packets::encode_play_sound(g_sync_bpkt, bedrock_sound, x as f32, y as f32, z as f32, volume, pitch);
         bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
+    }
+}
+
+fn broadcast_named_sound_dim(
+    jsrv:          java_proto::Server&,
+    bsrv:          bedrock_proto::Server&,
+    pmgr:          player::Manager&,
+    dim:           i32,
+    java_sound:    const u8[:],
+    bedrock_sound: const u8[:],
+    x:             f64,
+    y:             f64,
+    z:             f64,
+    volume:        f32,
+    pitch:         f32,
+) {
+    if has_active_java(jsrv) && java_sound.len > 0 {
+        g_sync_jpkt.clear();
+        java_packets::encode_sound(g_sync_jpkt, java_sound, SYNC_SOUND_CAT_BLOCKS, x, y, z, volume, pitch, 0);
+        java_proto::broadcast_play_dim(jsrv, pmgr, dim, g_sync_jpkt);
+    }
+    if has_active_bedrock(bsrv) && bedrock_sound.len > 0 {
+        g_sync_bpkt.clear();
+        bedrock_packets::encode_play_sound(g_sync_bpkt, bedrock_sound, x as f32, y as f32, z as f32, volume, pitch);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_sync_bpkt);
     }
 }
 

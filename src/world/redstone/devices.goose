@@ -317,6 +317,63 @@ fn pulse_crafter_redstone(
     return out, crafted;
 }
 
+// Dimension-aware crafter pulse that uses `crafting::crafter_pulse_eject` to insert/drop
+// the crafted output and surface container remainder drops (`remainder_drops[0..remainder_drop_n]`).
+fn pulse_crafter_eject_redstone_dim(
+    w:             world::World&,
+    dim:           i32,
+    x:             i32,
+    y:             i32,
+    z:             i32,
+    c:             crafting::CrafterData&,
+    powered:       bool,
+    facing:        i32,
+    has_container: bool,
+    dst:           item::ItemStack[:],
+) -> crafting::CrafterEjectResult {
+    let cur = world::get_block_dim(w, dim, x, y, z);
+    if !is_crafter(cur) { return crafting::CrafterEjectResult {}; }
+
+    let was_triggered = get_prop_bool(cur, "triggered");
+    let res = crafting::crafter_pulse_eject(c, powered, x, y, z, facing, has_container, dst);
+
+    var nb = cur;
+    if powered != was_triggered {
+        let s1, ok1 = set_bool_prop(nb, "triggered", powered);
+        if ok1 { nb = s1; }
+    }
+    if res.crafted {
+        let s2, ok2 = set_bool_prop(nb, "crafting", true);
+        if ok2 { nb = s2; }
+        world::schedule_tick(
+            w, dim, x, y, z, CRAFTER_CRAFTING_RESET_DELAY, world::TICK_KIND_REDSTONE, 0);
+    } else if !powered && get_prop_bool(nb, "crafting") {
+        let s3, ok3 = set_bool_prop(nb, "crafting", false);
+        if ok3 { nb = s3; }
+    }
+    if nb != cur {
+        world::set_block_dim(w, dim, x, y, z, nb);
+        let _ = notify_observers_dim(w, dim, x, y, z);
+    }
+    return res;
+}
+
+// Overworld wrapper computing direct redstone power automatically via `get_power_into_component`.
+fn pulse_crafter_eject_redstone(
+    w:             world::World&,
+    x:             i32,
+    y:             i32,
+    z:             i32,
+    c:             crafting::CrafterData&,
+    facing:        i32,
+    has_container: bool,
+    dst:           item::ItemStack[:],
+) -> crafting::CrafterEjectResult {
+    let powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
+    return pulse_crafter_eject_redstone_dim(
+        w, world::DIM_OVERWORLD, x, y, z, c, powered, facing, has_container, dst);
+}
+
 // Clears `crafting=true` back to `crafting=false` when the 6-tick post-craft scheduled tick fires.
 fn tick_crafter_reset_crafting(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let cur = world::get_block_dim(w, dim, x, y, z);
@@ -325,9 +382,7 @@ fn tick_crafter_reset_crafting(w: world::World&, dim: i32, x: i32, y: i32, z: i3
     let next, ok = set_bool_prop(cur, "crafting", false);
     if ok && next != cur {
         world::set_block_dim(w, dim, x, y, z, next);
-        if dim == world::DIM_OVERWORLD {
-            let _ = notify_observers(w, x, y, z);
-        }
+        let _ = notify_observers_dim(w, dim, x, y, z);
         return true;
     }
     return false;

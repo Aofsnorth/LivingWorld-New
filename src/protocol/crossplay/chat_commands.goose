@@ -17,6 +17,13 @@ const CMD_BEDROCK_EYE_HEIGHT:          f64 = 1.62;
 const JAVA_ENTITY_EVENT_OP_BASE:       u8  = 24;
 const MAX_OP_LEVEL:                    u8  = 4;
 
+// Reusable module-level scratch buffers (distinct to prevent aliasing across concurrent packet builds).
+var g_cc_jpkt:  u8[>..] = [];
+var g_cc_bpkt:  u8[>..] = [];
+var g_cc_bpkt2: u8[>..] = [];
+var g_cc_bpkt3: u8[>..] = [];
+var g_cc_bpkt4: u8[>..] = [];
+
 fn kick_player(
     jsrv:     java_proto::Server&,
     bsrv:     bedrock_proto::Server&,
@@ -41,25 +48,25 @@ fn sync_player_gamemode(
     if !p.online { return; }
     match p.edition {
         Java => {
-            var pkt: u8[>..] = [];
-            java_packets::encode_game_event(pkt, JAVA_GAME_EVENT_CHANGE_GAMEMODE, p.gamemode);
-            java_packets::encode_player_abilities(pkt, p.gamemode);
+            g_cc_jpkt.clear();
+            java_packets::encode_game_event(g_cc_jpkt, JAVA_GAME_EVENT_CHANGE_GAMEMODE, p.gamemode);
+            java_packets::encode_player_abilities(g_cc_jpkt, p.gamemode);
             for &c in jsrv.conns {
                 if c.fd >= 0 && c.entity_id == p.entity_id {
-                    java_proto::send_conn(c, pkt);
+                    java_proto::send_conn(c, g_cc_jpkt);
                     break;
                 }
             }
         },
         Bedrock => {
-            var gt: u8[>..] = [];
-            bedrock_packets::encode_set_player_game_type(gt, p.gamemode);
-            var ab: u8[>..] = [];
-            bedrock_packets::encode_update_abilities(ab, p.entity_id, p.gamemode, is_op);
+            g_cc_bpkt.clear();
+            bedrock_packets::encode_set_player_game_type(g_cc_bpkt, p.gamemode);
+            g_cc_bpkt2.clear();
+            bedrock_packets::encode_update_abilities(g_cc_bpkt2, p.entity_id, p.gamemode, is_op);
             for i in bsrv.peers.len {
                 if bsrv.peers[i].active && bsrv.peers[i].player_idx == pidx {
-                    bedrock_proto::send_reliable(bsrv, i, gt);
-                    bedrock_proto::send_reliable(bsrv, i, ab);
+                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt);
+                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt2);
                     break;
                 }
             }
@@ -80,19 +87,19 @@ fn sync_player_teleport(
     player::mark_server_teleport(pmgr.players[pidx], p.x, p.y, p.z, TELEPORT_GRACE_NS);
     match p.edition {
         Java => {
-            var tp: u8[>..] = [];
-            java_packets::encode_sync_player_pos(tp, p.x, p.y, p.z, p.yaw, p.pitch, JAVA_TELEPORT_SYNC_ID);
+            g_cc_jpkt.clear();
+            java_packets::encode_sync_player_pos(g_cc_jpkt, p.x, p.y, p.z, p.yaw, p.pitch, JAVA_TELEPORT_SYNC_ID);
             for &c in jsrv.conns {
                 if c.fd >= 0 && c.entity_id == p.entity_id {
-                    java_proto::send_conn(c, tp);
+                    java_proto::send_conn(c, g_cc_jpkt);
                     break;
                 }
             }
         },
         Bedrock => {
-            var tp: u8[>..] = [];
+            g_cc_bpkt.clear();
             bedrock_packets::encode_move_player_teleport(
-                tp,
+                g_cc_bpkt,
                 p.entity_id as! u64,
                 p.x as f32,
                 (p.y + CMD_BEDROCK_EYE_HEIGHT) as f32,
@@ -102,7 +109,7 @@ fn sync_player_teleport(
             );
             for i in bsrv.peers.len {
                 if bsrv.peers[i].active && bsrv.peers[i].player_idx == pidx {
-                    bedrock_proto::send_reliable(bsrv, i, tp);
+                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt);
                     break;
                 }
             }
@@ -135,11 +142,11 @@ fn sync_player_xp(
     if !p.online { return; }
     match p.edition {
         Java => {
-            var xp: u8[>..] = [];
-            java_packets::encode_set_experience(xp, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
+            g_cc_jpkt.clear();
+            java_packets::encode_set_experience(g_cc_jpkt, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
             for &c in jsrv.conns {
                 if c.fd >= 0 && c.entity_id == p.entity_id {
-                    java_proto::send_conn(c, xp);
+                    java_proto::send_conn(c, g_cc_jpkt);
                     break;
                 }
             }
@@ -192,34 +199,34 @@ fn sync_player_op_change(
     };
     match p.edition {
         Java => {
-            var pkt: u8[>..] = [];
-            java_packets::encode_system_chat_colored(pkt, msg, if is_op { "yellow" } else { "gray" }, false);
+            g_cc_jpkt.clear();
+            java_packets::encode_system_chat_colored(g_cc_jpkt, msg, if is_op { "yellow" } else { "gray" }, false);
             // Vanilla Java EntityEvent op permission levels: 24 = OP 0 (/deop), 25..28 = OP 1..4 (/op)
-            java_packets::encode_entity_event(pkt, p.entity_id, JAVA_ENTITY_EVENT_OP_BASE + clamped);
-            java_packets::encode_commands_for_level(pkt, clamped);
+            java_packets::encode_entity_event(g_cc_jpkt, p.entity_id, JAVA_ENTITY_EVENT_OP_BASE + clamped);
+            java_packets::encode_commands_for_level(g_cc_jpkt, clamped);
             for &c in jsrv.conns {
                 if c.fd >= 0 && c.entity_id == p.entity_id {
-                    java_proto::send_conn(c, pkt);
+                    java_proto::send_conn(c, g_cc_jpkt);
                     break;
                 }
             }
         },
         Bedrock => {
-            var ce: u8[>..] = [];
-            bedrock_packets::encode_set_commands_enabled(ce, true);
-            var ab: u8[>..] = [];
-            bedrock_packets::encode_update_abilities(ab, p.entity_id, p.gamemode, is_op);
-            var cmds: u8[>..] = [];
-            bedrock_packets::encode_available_commands_for_level(cmds, clamped);
-            var txt: u8[>..] = [];
+            g_cc_bpkt.clear();
+            bedrock_packets::encode_set_commands_enabled(g_cc_bpkt, true);
+            g_cc_bpkt2.clear();
+            bedrock_packets::encode_update_abilities(g_cc_bpkt2, p.entity_id, p.gamemode, is_op);
+            g_cc_bpkt3.clear();
+            bedrock_packets::encode_available_commands_for_level(g_cc_bpkt3, clamped);
+            g_cc_bpkt4.clear();
             let op_i18n: const u8[:] = if is_op { "commands.op.message" } else { "commands.deop.message" };
-            bedrock_packets::encode_text_translation_key(txt, op_i18n);
+            bedrock_packets::encode_text_translation_key(g_cc_bpkt4, op_i18n);
             for i in bsrv.peers.len {
                 if bsrv.peers[i].active && bsrv.peers[i].player_idx == pidx {
-                    bedrock_proto::send_reliable(bsrv, i, ce);
-                    bedrock_proto::send_reliable(bsrv, i, ab);
-                    bedrock_proto::send_reliable(bsrv, i, cmds);
-                    bedrock_proto::send_reliable(bsrv, i, txt);
+                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt);
+                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt2);
+                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt3);
+                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt4);
                     break;
                 }
             }
@@ -240,21 +247,21 @@ fn send_private_message(
     if !p.online { return; }
     match p.edition {
         Java => {
-            var pkt: u8[>..] = [];
-            java_packets::encode_system_chat(pkt, message, false);
+            g_cc_jpkt.clear();
+            java_packets::encode_system_chat(g_cc_jpkt, message, false);
             for &c in jsrv.conns {
                 if c.fd >= 0 && c.entity_id == p.entity_id {
-                    java_proto::send_conn(c, pkt);
+                    java_proto::send_conn(c, g_cc_jpkt);
                     break;
                 }
             }
         },
         Bedrock => {
-            var pkt: u8[>..] = [];
-            bedrock_packets::encode_text(pkt, BEDROCK_TEXT_SYSTEM, "", message);
+            g_cc_bpkt.clear();
+            bedrock_packets::encode_text(g_cc_bpkt, BEDROCK_TEXT_SYSTEM, "", message);
             for i in bsrv.peers.len {
                 if bsrv.peers[i].active && bsrv.peers[i].player_idx == pidx {
-                    bedrock_proto::send_reliable(bsrv, i, pkt);
+                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt);
                     break;
                 }
             }
