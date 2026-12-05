@@ -308,10 +308,10 @@ fn jcmd_attach_ext_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, nm: const u8[:]
         let c = jcmd_add_lit(nodes, root_idx, nm, false);
         let _ = jcmd_add_lit(nodes, c, "get", true);
         let s = jcmd_add_lit(nodes, c, "set", false);
-        let sd = jcmd_add_double(nodes, s, "distance", true);
+        let sd = jcmd_add_double_bounds(nodes, s, "distance", -59999968.0, 59999968.0, true);
         let _ = jcmd_add_int_min(nodes, sd, "time", 0, true);
         let a = jcmd_add_lit(nodes, c, "add", false);
-        let ad = jcmd_add_double(nodes, a, "distance", true);
+        let ad = jcmd_add_double_bounds(nodes, a, "distance", -59999968.0, 59999968.0, true);
         let _ = jcmd_add_int_min(nodes, ad, "time", 0, true);
         let ctr = jcmd_add_lit(nodes, c, "center", false);
         let _ = jcmd_add_vec2(nodes, ctr, "pos", true);
@@ -336,14 +336,14 @@ fn jcmd_attach_ext_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, nm: const u8[:]
     if nm == "forceload" {
         let c = jcmd_add_lit(nodes, root_idx, nm, false);
         let a = jcmd_add_lit(nodes, c, "add", false);
-        let af = jcmd_add_vec2(nodes, a, "from", true);
-        let _ = jcmd_add_vec2(nodes, af, "to", true);
+        let af = jcmd_add_column_pos(nodes, a, "from", true);
+        let _ = jcmd_add_column_pos(nodes, af, "to", true);
         let r = jcmd_add_lit(nodes, c, "remove", false);
         let _ = jcmd_add_lit(nodes, r, "all", true);
-        let rf = jcmd_add_vec2(nodes, r, "from", true);
-        let _ = jcmd_add_vec2(nodes, rf, "to", true);
+        let rf = jcmd_add_column_pos(nodes, r, "from", true);
+        let _ = jcmd_add_column_pos(nodes, rf, "to", true);
         let q = jcmd_add_lit(nodes, c, "query", true);
-        let _ = jcmd_add_vec2(nodes, q, "pos", true);
+        let _ = jcmd_add_column_pos(nodes, q, "pos", true);
         return true;
     }
     if nm == "random" {

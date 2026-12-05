@@ -5,6 +5,7 @@ import protocol.java_packets.constants;
 
 // Additional Java 26.3 (Protocol 777) command_argument_type parser IDs.
 const JCMD_PARSER_DOUBLE:             i32 = 2;  // brigadier:double
+const JCMD_PARSER_COLUMN_POS:         i32 = 9;  // minecraft:column_pos
 const JCMD_PARSER_VEC2:               i32 = 11; // minecraft:vec2
 const JCMD_PARSER_BLOCK_PREDICATE:    i32 = 13; // minecraft:block_predicate
 const JCMD_PARSER_COMPONENT:          i32 = 18; // minecraft:component
@@ -23,32 +24,46 @@ const JCMD_PARSER_FUNCTION:           i32 = 37; // minecraft:function
 const JCMD_PARSER_ENTITY_ANCHOR:      i32 = 38; // minecraft:entity_anchor
 const JCMD_PARSER_INT_RANGE:          i32 = 39; // minecraft:int_range
 const JCMD_PARSER_DIMENSION:          i32 = 41; // minecraft:dimension
+const JCMD_PARSER_TIME:               i32 = 43; // minecraft:time
+const JCMD_PARSER_RESOURCE_OR_TAG:    i32 = 44; // minecraft:resource_or_tag
+const JCMD_PARSER_RESOURCE_SELECTOR:  i32 = 48; // minecraft:resource_selector
 const JCMD_PARSER_HEIGHTMAP:          i32 = 51; // minecraft:heightmap
 
-const JCMD_FLAG_EXECUTABLE: u8 = 0x04;
-const JCMD_FLAG_REDIRECT:   u8 = 0x08;
-const JCMD_BOUND_MIN:       u8 = 0x01;
-const JCMD_BOUND_MAX:       u8 = 0x02;
+const JCMD_FLAG_EXECUTABLE:  u8 = 0x04;
+const JCMD_FLAG_REDIRECT:    u8 = 0x08;
+const JCMD_FLAG_SUGGESTIONS: u8 = 0x10;
+const JCMD_BOUND_MIN:        u8 = 0x01;
+const JCMD_BOUND_MAX:        u8 = 0x02;
 
 struct JavaCmdNode {
-    flags:         u8          = 0,
-    children:      i32[..128]  = [],
-    redirect_node: i32         = -1,
-    name:          const u8[:] = "",
-    parser_id:     i32         = -1,
-    prop_i32:      i32         = 0,
-    prop_str:      const u8[:] = "",
-    bounds_flags:  u8          = 0,
-    min_f32:       f32         = 0.0,
-    max_f32:       f32         = 0.0,
-    min_i32:       i32         = 0,
-    max_i32:       i32         = 0,
+    flags:            u8          = 0,
+    children:         i32[..128]  = [],
+    redirect_node:    i32         = -1,
+    name:             const u8[:] = "",
+    parser_id:        i32         = -1,
+    prop_i32:         i32         = 0,
+    prop_str:         const u8[:] = "",
+    bounds_flags:     u8          = 0,
+    min_f32:          f32         = 0.0,
+    max_f32:          f32         = 0.0,
+    min_f64:          f64         = 0.0,
+    max_f64:          f64         = 0.0,
+    min_i32:          i32         = 0,
+    max_i32:          i32         = 0,
+    suggestions_type: const u8[:] = "",
 }
 
 fn jcmd_set_redirect(nodes: JavaCmdNode[>..]&, idx: i32, target: i32) {
     if idx >= 0 && idx < nodes.len && target >= 0 && target < nodes.len {
         nodes[idx].flags = nodes[idx].flags | JCMD_FLAG_REDIRECT;
         nodes[idx].redirect_node = target;
+    }
+}
+
+fn jcmd_set_suggestions(nodes: JavaCmdNode[>..]&, idx: i32, suggestion_id: const u8[:]) {
+    if idx >= 0 && idx < nodes.len && suggestion_id.len > 0 {
+        nodes[idx].flags = nodes[idx].flags | JCMD_FLAG_SUGGESTIONS;
+        nodes[idx].suggestions_type = suggestion_id;
     }
 }
 
@@ -285,4 +300,37 @@ fn jcmd_add_dimension(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], 
 
 fn jcmd_add_heightmap(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
     return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_HEIGHTMAP, 0, "", exec);
+}
+
+fn jcmd_add_double_min(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], min_val: f64, exec: bool) -> i32 {
+    let idx = jcmd_add_arg(nodes, parent, name, JCMD_PARSER_DOUBLE, 0, "", exec);
+    nodes[idx].bounds_flags = JCMD_BOUND_MIN;
+    nodes[idx].min_f64 = min_val;
+    return idx;
+}
+
+fn jcmd_add_double_bounds(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], min_val: f64, max_val: f64, exec: bool) -> i32 {
+    let idx = jcmd_add_arg(nodes, parent, name, JCMD_PARSER_DOUBLE, 0, "", exec);
+    nodes[idx].bounds_flags = JCMD_BOUND_MIN | JCMD_BOUND_MAX;
+    nodes[idx].min_f64 = min_val;
+    nodes[idx].max_f64 = max_val;
+    return idx;
+}
+
+fn jcmd_add_time(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], min_ticks: i32, exec: bool) -> i32 {
+    let idx = jcmd_add_arg(nodes, parent, name, JCMD_PARSER_TIME, 0, "", exec);
+    nodes[idx].min_i32 = min_ticks;
+    return idx;
+}
+
+fn jcmd_add_resource_or_tag(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], registry: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_RESOURCE_OR_TAG, 0, registry, exec);
+}
+
+fn jcmd_add_resource_selector(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], registry: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_RESOURCE_SELECTOR, 0, registry, exec);
+}
+
+fn jcmd_add_column_pos(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_COLUMN_POS, 0, "", exec);
 }

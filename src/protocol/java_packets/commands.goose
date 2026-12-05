@@ -89,9 +89,9 @@ fn jcmd_attach_spec_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, sp: command::C
         let _ = jcmd_add_lit(nodes, s, "noon", true);
         let _ = jcmd_add_lit(nodes, s, "night", true);
         let _ = jcmd_add_lit(nodes, s, "midnight", true);
-        let _ = jcmd_add_int(nodes, s, "time", true);
+        let _ = jcmd_add_time(nodes, s, "time", 0, true);
         let a = jcmd_add_lit(nodes, c, "add", false);
-        let _ = jcmd_add_int(nodes, a, "time", true);
+        let _ = jcmd_add_time(nodes, a, "time", 0, true);
         return;
     }
     if nm == "weather" {
@@ -99,7 +99,7 @@ fn jcmd_attach_spec_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, sp: command::C
         let w0 = jcmd_add_lit(nodes, c, "clear", true);
         let w1 = jcmd_add_lit(nodes, c, "rain", true);
         let w2 = jcmd_add_lit(nodes, c, "thunder", true);
-        let d = jcmd_add_int(nodes, w0, "duration", true);
+        let d = jcmd_add_time(nodes, w0, "duration", 0, true);
         jcmd_add_child(nodes, w1, d);
         jcmd_add_child(nodes, w2, d);
         return;
@@ -107,6 +107,7 @@ fn jcmd_attach_spec_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, sp: command::C
     if nm == "summon" {
         let c = jcmd_add_lit(nodes, root_idx, nm, false);
         let e = jcmd_add_resource(nodes, c, "entity", "minecraft:entity_type", true);
+        jcmd_set_suggestions(nodes, e, "minecraft:summonable_entities");
         let _ = jcmd_add_vec3(nodes, e, "pos", true);
         return;
     }
@@ -198,6 +199,7 @@ fn jcmd_attach_spec_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, sp: command::C
     if nm == "playsound" {
         let c = jcmd_add_lit(nodes, root_idx, nm, false);
         let snd = jcmd_add_res_loc(nodes, c, "sound", false);
+        jcmd_set_suggestions(nodes, snd, "minecraft:available_sounds");
         let s0 = jcmd_add_lit(nodes, snd, "master", false);
         let s1 = jcmd_add_lit(nodes, snd, "music", false);
         let s2 = jcmd_add_lit(nodes, snd, "record", false);
@@ -454,15 +456,17 @@ fn encode_commands_for_level(out: u8[>..]&, op_level: u8) {
     var body: u8[>..] = [];
     codec::write_i32(body, nodes.len as i32);
     for &n in nodes {
-        body.push(n.flags);
+        let has_sugg = n.suggestions_type.len > 0;
+        let flags: u8 = if has_sugg { n.flags | JCMD_FLAG_SUGGESTIONS } else { n.flags };
+        body.push(flags);
         codec::write_i32(body, n.children.len as i32);
         for ci in n.children.len {
             codec::write_i32(body, n.children[ci]);
         }
-        if (n.flags & JCMD_FLAG_REDIRECT) != 0 {
+        if (flags & JCMD_FLAG_REDIRECT) != 0 {
             codec::write_i32(body, n.redirect_node);
         }
-        let ntype = n.flags & 0x03;
+        let ntype = flags & 0x03;
         if ntype == 1 {
             codec::write_string(body, n.name);
         } else if ntype == 2 {
@@ -477,13 +481,24 @@ fn encode_commands_for_level(out: u8[>..]&, op_level: u8) {
                 if (n.bounds_flags & JCMD_BOUND_MIN) != 0 { binary::write_i32be(body, n.min_i32); }
                 if (n.bounds_flags & JCMD_BOUND_MAX) != 0 { binary::write_i32be(body, n.max_i32); }
             } else if n.parser_id == JCMD_PARSER_DOUBLE {
-                body.push(0x00); // no min/max bounds
+                body.push(n.bounds_flags);
+                if (n.bounds_flags & JCMD_BOUND_MIN) != 0 { binary::write_f64be(body, n.min_f64); }
+                if (n.bounds_flags & JCMD_BOUND_MAX) != 0 { binary::write_f64be(body, n.max_f64); }
+            } else if n.parser_id == JCMD_PARSER_TIME {
+                binary::write_i32be(body, n.min_i32);
             } else if n.parser_id == JCMD_PARSER_STRING {
                 codec::write_i32(body, n.prop_i32); // 0 = SINGLE_WORD, 1 = QUOTABLE, 2 = GREEDY_PHRASE
             } else if n.parser_id == JCMD_PARSER_ENTITY || n.parser_id == JCMD_PARSER_SCORE_HOLDER {
                 body.push(n.prop_i32 as u8); // entity: 0x01=single,0x02=playersOnly; score_holder: 0x01=multi
-            } else if n.parser_id == JCMD_PARSER_RESOURCE || n.parser_id == JCMD_PARSER_RESOURCE_KEY || n.parser_id == JCMD_PARSER_RESOURCE_OR_TAG_KEY {
+            } else if n.parser_id == JCMD_PARSER_RESOURCE
+                || n.parser_id == JCMD_PARSER_RESOURCE_KEY
+                || n.parser_id == JCMD_PARSER_RESOURCE_OR_TAG
+                || n.parser_id == JCMD_PARSER_RESOURCE_OR_TAG_KEY
+                || n.parser_id == JCMD_PARSER_RESOURCE_SELECTOR {
                 codec::write_string(body, n.prop_str);
+            }
+            if has_sugg {
+                codec::write_string(body, n.suggestions_type);
             }
         }
     }

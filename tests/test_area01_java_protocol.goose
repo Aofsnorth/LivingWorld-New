@@ -1564,19 +1564,35 @@ fn test_java_26_3_commands_damage_and_execute_redirects() {
     assert(ok_nc && node_count > 100);
     pos += nc_n;
 
-    var node_flags:      u8[>..]  = [];
-    var node_redir:      i32[>..] = [];
-    var root_children:   i32[>..] = [];
-    var exec_children:   i32[>..] = [];
-    var ret_children:    i32[>..] = [];
-    var damage_idx:      i32      = -1;
-    var execute_idx:     i32      = -1;
-    var ret_idx:         i32      = -1;
-    var exec_run_idx:    i32      = -1;
-    var damage_amt_ok:   bool     = false;
-    var damage_res_ok:   bool     = false;
-    var return_run_ok:   bool     = false;
-    var exec_mod_redirs: i32      = 0;
+    var node_flags:         u8[>..]  = [];
+    var node_redir:         i32[>..] = [];
+    var root_children:      i32[>..] = [];
+    var exec_children:      i32[>..] = [];
+    var ret_children:       i32[>..] = [];
+    var playsound_children: i32[>..] = [];
+    var summon_children:    i32[>..] = [];
+    var time_sub_children:  i32[>..] = [];
+    var time_arg_children:  i32[>..] = [];
+    var weather_sub_kids:   i32[>..] = [];
+    var weather_arg_kids:   i32[>..] = [];
+    var wb_sub_children:    i32[>..] = [];
+    var wb_dist_children:   i32[>..] = [];
+    var fl_sub_children:    i32[>..] = [];
+    var fl_col_children:    i32[>..] = [];
+    var damage_idx:         i32      = -1;
+    var execute_idx:        i32      = -1;
+    var ret_idx:            i32      = -1;
+    var exec_run_idx:       i32      = -1;
+    var damage_amt_ok:      bool     = false;
+    var damage_res_ok:      bool     = false;
+    var return_run_ok:      bool     = false;
+    var playsound_sugg_ok:  bool     = false;
+    var summon_sugg_ok:     bool     = false;
+    var time_parser_ok:     i32      = 0;
+    var weather_parser_ok:  bool     = false;
+    var wb_double_ok:       i32      = 0;
+    var fl_col_pos_ok:      i32      = 0;
+    var exec_mod_redirs:    i32      = 0;
 
     for i in node_count {
         assert(pos < pkt.len);
@@ -1620,12 +1636,50 @@ fn test_java_26_3_commands_damage_and_execute_redirects() {
                     ret_idx = i;
                     for tc in this_children { ret_children.push(tc); }
                 }
+                if rc == i && nm == "playsound" {
+                    for tc in this_children { playsound_children.push(tc); }
+                }
+                if rc == i && nm == "summon" {
+                    for tc in this_children { summon_children.push(tc); }
+                }
+                if rc == i && nm == "time" {
+                    for tc in this_children { time_sub_children.push(tc); }
+                }
+                if rc == i && nm == "weather" {
+                    for tc in this_children { weather_sub_kids.push(tc); }
+                }
+                if rc == i && nm == "worldborder" {
+                    for tc in this_children { wb_sub_children.push(tc); }
+                }
+                if rc == i && nm == "forceload" {
+                    for tc in this_children { fl_sub_children.push(tc); }
+                }
             }
             for ec in exec_children {
                 if ec == i && nm == "run" { exec_run_idx = i; }
             }
             for rtc in ret_children {
                 if rtc == i && nm == "run" && redir == 0 { return_run_ok = true; }
+            }
+            for tsc in time_sub_children {
+                if tsc == i && (nm == "set" || nm == "add") {
+                    for tc in this_children { time_arg_children.push(tc); }
+                }
+            }
+            for wsc in weather_sub_kids {
+                if wsc == i && (nm == "clear" || nm == "rain" || nm == "thunder") {
+                    for tc in this_children { weather_arg_kids.push(tc); }
+                }
+            }
+            for wbc in wb_sub_children {
+                if wbc == i && (nm == "set" || nm == "add") {
+                    for tc in this_children { wb_dist_children.push(tc); }
+                }
+            }
+            for flc in fl_sub_children {
+                if flc == i && (nm == "add" || nm == "remove" || nm == "query") {
+                    for tc in this_children { fl_col_children.push(tc); }
+                }
             }
         } else if ntype == 2 {
             let nm, nm_n, ok_nm = codec::read_string(pkt, pos, 256);
@@ -1662,8 +1716,46 @@ fn test_java_26_3_commands_damage_and_execute_redirects() {
                 assert(pos < pkt.len);
                 let bflags = pkt[pos];
                 pos++;
-                if (bflags & 0x01) != 0 { assert(pos + 8 <= pkt.len); pos += 8; }
-                if (bflags & 0x02) != 0 { assert(pos + 8 <= pkt.len); pos += 8; }
+                var min_d: f64 = 0.0;
+                var max_d: f64 = 0.0;
+                if (bflags & 0x01) != 0 {
+                    assert(pos + 8 <= pkt.len);
+                    min_d = binary::read_f64be(pkt, pos);
+                    pos += 8;
+                }
+                if (bflags & 0x02) != 0 {
+                    assert(pos + 8 <= pkt.len);
+                    max_d = binary::read_f64be(pkt, pos);
+                    pos += 8;
+                }
+                for wbd in wb_dist_children {
+                    if wbd == i && nm == "distance" && bflags == 0x03
+                        && min_d == -59999968.0 && max_d == 59999968.0 {
+                        wb_double_ok++;
+                    }
+                }
+            } else if pid_arg == java_packets::JCMD_PARSER_TIME {
+                assert(pos + 4 <= pkt.len);
+                let min_ticks = binary::read_i32be(pkt, pos);
+                pos += 4;
+                for tac in time_arg_children {
+                    if tac == i && nm == "time" && min_ticks == 0 {
+                        time_parser_ok++;
+                    }
+                }
+                for wac in weather_arg_kids {
+                    if wac == i && nm == "duration" && min_ticks == 0 {
+                        weather_parser_ok = true;
+                    }
+                }
+            } else if pid_arg == java_packets::JCMD_PARSER_COLUMN_POS {
+                for flcol in fl_col_children {
+                    if flcol == i {
+                        fl_col_pos_ok++;
+                        for tc in this_children { fl_col_children.push(tc); }
+                        break;
+                    }
+                }
             } else if pid_arg == java_packets::JCMD_PARSER_STRING {
                 let st, st_n, ok_st = codec::read_i32(pkt, pos);
                 assert(ok_st && st >= 0 && st <= 2);
@@ -1673,12 +1765,30 @@ fn test_java_26_3_commands_damage_and_execute_redirects() {
                 pos++;
             } else if pid_arg == java_packets::JCMD_PARSER_RESOURCE
                 || pid_arg == java_packets::JCMD_PARSER_RESOURCE_KEY
-                || pid_arg == java_packets::JCMD_PARSER_RESOURCE_OR_TAG_KEY {
+                || pid_arg == java_packets::JCMD_PARSER_RESOURCE_OR_TAG
+                || pid_arg == java_packets::JCMD_PARSER_RESOURCE_OR_TAG_KEY
+                || pid_arg == java_packets::JCMD_PARSER_RESOURCE_SELECTOR {
                 let reg, reg_n, ok_reg = codec::read_string(pkt, pos, 256);
                 assert(ok_reg);
                 pos += reg_n;
                 if nm == "damageType" && reg == "minecraft:damage_type" && (fl & 0x04) != 0 {
                     damage_res_ok = true;
+                }
+            }
+
+            if (fl & java_packets::JCMD_FLAG_SUGGESTIONS) != 0 {
+                let sugg, sugg_n, ok_sugg = codec::read_string(pkt, pos, 256);
+                assert(ok_sugg);
+                pos += sugg_n;
+                for psc in playsound_children {
+                    if psc == i && nm == "sound" && sugg == "minecraft:available_sounds" {
+                        playsound_sugg_ok = true;
+                    }
+                }
+                for smc in summon_children {
+                    if smc == i && nm == "entity" && sugg == "minecraft:summonable_entities" {
+                        summon_sugg_ok = true;
+                    }
                 }
             }
         }
@@ -1699,4 +1809,10 @@ fn test_java_26_3_commands_damage_and_execute_redirects() {
     assert(exec_run_idx > 0 && (node_flags[exec_run_idx] & 0x08) != 0 && node_redir[exec_run_idx] == 0);
     assert(exec_mod_redirs >= 20);
     assert(return_run_ok);
+    assert(playsound_sugg_ok);
+    assert(summon_sugg_ok);
+    assert(time_parser_ok == 2);
+    assert(weather_parser_ok);
+    assert(wb_double_ok == 2);
+    assert(fl_col_pos_ok == 5);
 }
