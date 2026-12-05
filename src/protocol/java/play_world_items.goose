@@ -370,7 +370,7 @@ fn try_use_java_bucket(
             p.inventory[slot].count--;
             let filled_st = item::ItemStack { item_id: filled_id, count: 1 };
             if !player::give_item(p, filled_st) {
-                let _ = drops::spawn(drop_store, p.x, p.y + 0.5, p.z, filled_st);
+                let _ = drops::spawn_dim(drop_store, pdim, p.x, p.y + 0.5, p.z, filled_st);
             }
         }
         sync_hotbar(c, p);

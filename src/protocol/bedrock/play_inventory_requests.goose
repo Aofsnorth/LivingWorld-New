@@ -321,7 +321,7 @@ fn apply_item_stack_request_in_world_ex(
             var drop_st = st;
             drop_st.count = dcnt;
             let p = pmgr.players[pidx];
-            let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, drop_st);
+            let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, drop_st);
             if dcnt >= st.count {
                 set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, item::empty_stack(), containers);
             } else {

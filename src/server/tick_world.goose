@@ -138,8 +138,9 @@ fn flush_pending_redstone_dispenses(drop_store: drops::Store&) {
         let sy = pd.src_y + 0.5 + dy * 0.7 + sy_off;
         let sz = pd.src_z + 0.5 + dz * 0.7;
         let vy: f64 = if dy != 0.0 { dy * 0.25 } else { 0.2 };
-        let _ = drops::spawn_with_vel(
+        let _ = drops::spawn_with_vel_dim(
             drop_store,
+            pd.dim,
             sx,
             sy,
             sz,

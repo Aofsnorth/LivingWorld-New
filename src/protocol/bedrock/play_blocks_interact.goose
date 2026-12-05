@@ -426,7 +426,7 @@ fn try_interact_bedrock_block(
                     let rep_st = item::ItemStack { item_id: fres.replace_held_id, count: 1 };
                     if !player::give_item(pmgr.players[pidx], rep_st) {
                         let p_r = pmgr.players[pidx];
-                        let _ = drops::spawn(drop_store, p_r.x, p_r.y + 0.5, p_r.z, rep_st);
+                        let _ = drops::spawn_dim(drop_store, p_r.dim, p_r.x, p_r.y + 0.5, p_r.z, rep_st);
                     }
                 }
                 inv_dirty = true;
@@ -441,7 +441,7 @@ fn try_interact_bedrock_block(
         if fres.give_item_id != item::ITEM_AIR && fres.give_item_count > 0 {
             let gst = item::ItemStack { item_id: fres.give_item_id, count: fres.give_item_count };
             if !player::give_item(pmgr.players[pidx], gst) {
-                let _ = drops::spawn(drop_store, bx + 0.5, by + 0.8, bz + 0.5, gst);
+                let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.8, bz + 0.5, gst);
             }
             inv_dirty = true;
         }

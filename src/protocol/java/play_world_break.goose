@@ -122,7 +122,7 @@ fn handle_play_player_action(
                 if pb.drop_loot {
                     let pld = loot::eval_block_loot(pb.old_state, false, 0, w.rng_state);
                     if !item::is_empty(pld.stack) {
-                        let _ = drops::spawn(drop_store, pb.x + 0.5, pb.y + 0.5, pb.z + 0.5, pld.stack);
+                        let _ = drops::spawn_dim(drop_store, p.dim, pb.x + 0.5, pb.y + 0.5, pb.z + 0.5, pld.stack);
                     }
                 }
             }
@@ -139,7 +139,7 @@ fn handle_play_player_action(
                     for si in 27 {
                         let st = ch.slots[si];
                         if !item::is_empty(st) {
-                            let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+                            let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, st);
                         }
                     }
                     let _ = container::remove_chest(containers, bx, by, bz);
@@ -149,13 +149,13 @@ fn handle_play_player_action(
                 if fidx >= 0 && fidx < containers.furnaces.len {
                     let fn_ent .= containers.furnaces[fidx];
                     if !item::is_empty(fn_ent.input) {
-                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, fn_ent.input);
+                        let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, fn_ent.input);
                     }
                     if !item::is_empty(fn_ent.fuel) {
-                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, fn_ent.fuel);
+                        let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, fn_ent.fuel);
                     }
                     if !item::is_empty(fn_ent.output) {
-                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, fn_ent.output);
+                        let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, fn_ent.output);
                     }
                     let fxp = container::extract_furnace_xp(containers, fidx, w.rng_state);
                     if fxp > 0 {
@@ -179,7 +179,7 @@ fn handle_play_player_action(
                 for ci in _jbreak_campfire_drops.len {
                     let cd = _jbreak_campfire_drops[ci];
                     if !item::is_empty(cd.item) {
-                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, cd.item);
+                        let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, cd.item);
                     }
                 }
                 let _ = container::remove_campfire(containers, bx, by, bz);
@@ -190,7 +190,7 @@ fn handle_play_player_action(
                     for si in container::HOPPER_SLOTS {
                         let st = hp.slots[si];
                         if !item::is_empty(st) {
-                            let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+                            let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, st);
                         }
                     }
                     let _ = container::remove_hopper(containers, bx, by, bz);
@@ -202,7 +202,7 @@ fn handle_play_player_action(
                     for si in container::DISPENSER_SLOTS {
                         let st = dp.slots[si];
                         if !item::is_empty(st) {
-                            let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+                            let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, st);
                         }
                     }
                     let _ = container::remove_dispenser(containers, bx, by, bz);
@@ -214,7 +214,7 @@ fn handle_play_player_action(
                     for si in 6 {
                         let st = bs.slots[si];
                         if !item::is_empty(st) {
-                            let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+                            let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, st);
                         }
                     }
                     let _ = container::remove_bookshelf(containers, bx, by, bz);
@@ -224,7 +224,7 @@ fn handle_play_player_action(
                 if ptidx >= 0 && ptidx < containers.pots.len {
                     let st = containers.pots[ptidx].item;
                     if !item::is_empty(st) {
-                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+                        let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, st);
                     }
                     let _ = container::remove_decorated_pot(containers, bx, by, bz);
                 }
@@ -233,12 +233,12 @@ fn handle_play_player_action(
                 if be_name == "minecraft:jukebox" && redstone::get_prop_bool(cur_blk, "has_record") {
                     let disc_id = interact::take_jukebox_disc_dim(p.dim, bx, by, bz);
                     if disc_id != item::ITEM_AIR {
-                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, item::ItemStack { item_id: disc_id, count: 1 });
+                        let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, item::ItemStack { item_id: disc_id, count: 1 });
                     }
                 } else if be_name == "minecraft:lectern" && redstone::get_prop_bool(cur_blk, "has_book") {
                     let book_id = interact::take_lectern_book_dim(p.dim, bx, by, bz);
                     if book_id != item::ITEM_AIR {
-                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, item::ItemStack { item_id: book_id, count: 1 });
+                        let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, item::ItemStack { item_id: book_id, count: 1 });
                     }
                 }
             }
@@ -264,7 +264,7 @@ fn handle_play_player_action(
                     let xp = loot::eval_block_loot_with_tool(cur_blk, with_shears, false, 0, w.rng_state, _jbreak_drops_buf);
                     for ds in _jbreak_drops_buf {
                         if !item::is_empty(ds) {
-                            let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, ds);
+                            let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, ds);
                         }
                     }
                     if xp > 0 {
@@ -323,8 +323,9 @@ fn handle_play_player_action(
         if !item::is_empty(held) {
             let drop_cnt: u8 = if status == 4 { held.count } else { 1 };
             let dstack = item::ItemStack { item_id: held.item_id, count: drop_cnt, durability: held.durability, potion_id: held.potion_id };
-            let _ = drops::spawn_from_player(
+            let _ = drops::spawn_from_player_dim(
                 drop_store,
+                p.dim,
                 p.x,
                 p.y + 1.32,
                 p.z,

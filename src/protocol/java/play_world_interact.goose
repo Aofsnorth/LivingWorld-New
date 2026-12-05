@@ -478,7 +478,7 @@ fn handle_play_use_item_on_inner(
                         let rep_st = item::ItemStack { item_id: fres.replace_held_id, count: 1 };
                         if !player::give_item(pmgr.players[c.player_idx], rep_st) {
                             let p_r .= pmgr.players[c.player_idx];
-                            let _ = drops::spawn(drop_store, p_r.x, p_r.y + 0.5, p_r.z, rep_st);
+                            let _ = drops::spawn_dim(drop_store, pdim, p_r.x, p_r.y + 0.5, p_r.z, rep_st);
                         }
                     }
                     inv_dirty = true;
@@ -493,7 +493,7 @@ fn handle_play_use_item_on_inner(
             if fres.give_item_id != item::ITEM_AIR && fres.give_item_count > 0 {
                 let gst = item::ItemStack { item_id: fres.give_item_id, count: fres.give_item_count };
                 if !player::give_item(pmgr.players[c.player_idx], gst) {
-                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.8, bz + 0.5, gst);
+                    let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.8, bz + 0.5, gst);
                 }
                 inv_dirty = true;
             }

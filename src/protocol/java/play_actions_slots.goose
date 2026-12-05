@@ -315,7 +315,7 @@ fn handle_container_close(
         let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.cursor);
         if rem > 0 {
             let dstack = jslots_with_count(c.cursor, rem);
-            let _ = drops::spawn_from_player(drop_store, p_cl.x, p_cl.y + 1.32, p_cl.z, p_cl.pitch, p_cl.yaw, dstack);
+            let _ = drops::spawn_from_player_dim(drop_store, p_cl.dim, p_cl.x, p_cl.y + 1.32, p_cl.z, p_cl.pitch, p_cl.yaw, dstack);
         }
         c.cursor = item::empty_stack();
     }
@@ -324,7 +324,7 @@ fn handle_container_close(
             let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.craft_grid[i]);
             if rem > 0 {
                 let dstack = jslots_with_count(c.craft_grid[i], rem);
-                let _ = drops::spawn_from_player(drop_store, p_cl.x, p_cl.y + 1.32, p_cl.z, p_cl.pitch, p_cl.yaw, dstack);
+                let _ = drops::spawn_from_player_dim(drop_store, p_cl.dim, p_cl.x, p_cl.y + 1.32, p_cl.z, p_cl.pitch, p_cl.yaw, dstack);
             }
             c.craft_grid[i] = item::empty_stack();
         }
@@ -334,7 +334,7 @@ fn handle_container_close(
             let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.enchant_slots[ei]);
             if rem > 0 {
                 let dstack = jslots_with_count(c.enchant_slots[ei], rem);
-                let _ = drops::spawn_from_player(drop_store, p_cl.x, p_cl.y + 1.32, p_cl.z, p_cl.pitch, p_cl.yaw, dstack);
+                let _ = drops::spawn_from_player_dim(drop_store, p_cl.dim, p_cl.x, p_cl.y + 1.32, p_cl.z, p_cl.pitch, p_cl.yaw, dstack);
             }
             c.enchant_slots[ei] = item::empty_stack();
         }
@@ -373,7 +373,7 @@ fn handle_set_creative_slot(
     if wslot == -1 {
         if !item::is_empty(stack) {
             let p .= pmgr.players[c.player_idx];
-            let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, stack);
+            let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, stack);
         }
     } else {
         var idx: i64 = -1;

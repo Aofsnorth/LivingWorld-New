@@ -377,8 +377,9 @@ fn attack_minecart(
             let iname = kind_to_item_name(cart.kind);
             let iid = item::id_by_name(iname);
             if iid != item::ITEM_AIR {
-                let _ = drops::spawn(
+                let _ = drops::spawn_dim(
                     drop_store,
+                    cart.dim,
                     cart.x,
                     cart.y + 0.35,
                     cart.z,

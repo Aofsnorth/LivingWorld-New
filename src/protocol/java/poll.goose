@@ -87,6 +87,7 @@ fn disconnect_java_conn(
     if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
         // Return any held cursor/crafting/enchanting items before persisting playerdata.
         let pidx = c.player_idx;
+        let dc_dim = pmgr.players[pidx].dim;
         let dc_x = pmgr.players[pidx].x;
         let dc_y = pmgr.players[pidx].y + 1.32;
         let dc_z = pmgr.players[pidx].z;
@@ -96,7 +97,7 @@ fn disconnect_java_conn(
             let rem = player::give_item_remainder(pmgr.players[pidx], c.cursor);
             if rem > 0 {
                 let dstack = item::ItemStack { item_id: c.cursor.item_id, count: rem, durability: c.cursor.durability, potion_id: c.cursor.potion_id };
-                let _ = drops::spawn_from_player(drop_store, dc_x, dc_y, dc_z, dc_pitch, dc_yaw, dstack);
+                let _ = drops::spawn_from_player_dim(drop_store, dc_dim, dc_x, dc_y, dc_z, dc_pitch, dc_yaw, dstack);
             }
             c.cursor = item::empty_stack();
         }
@@ -105,7 +106,7 @@ fn disconnect_java_conn(
                 let rem = player::give_item_remainder(pmgr.players[pidx], c.craft_grid[gi]);
                 if rem > 0 {
                     let dstack = item::ItemStack { item_id: c.craft_grid[gi].item_id, count: rem, durability: c.craft_grid[gi].durability, potion_id: c.craft_grid[gi].potion_id };
-                    let _ = drops::spawn_from_player(drop_store, dc_x, dc_y, dc_z, dc_pitch, dc_yaw, dstack);
+                    let _ = drops::spawn_from_player_dim(drop_store, dc_dim, dc_x, dc_y, dc_z, dc_pitch, dc_yaw, dstack);
                 }
                 c.craft_grid[gi] = item::empty_stack();
             }
@@ -115,7 +116,7 @@ fn disconnect_java_conn(
                 let rem = player::give_item_remainder(pmgr.players[pidx], c.enchant_slots[ei]);
                 if rem > 0 {
                     let dstack = item::ItemStack { item_id: c.enchant_slots[ei].item_id, count: rem, durability: c.enchant_slots[ei].durability, potion_id: c.enchant_slots[ei].potion_id };
-                    let _ = drops::spawn_from_player(drop_store, dc_x, dc_y, dc_z, dc_pitch, dc_yaw, dstack);
+                    let _ = drops::spawn_from_player_dim(drop_store, dc_dim, dc_x, dc_y, dc_z, dc_pitch, dc_yaw, dstack);
                 }
                 c.enchant_slots[ei] = item::empty_stack();
             }

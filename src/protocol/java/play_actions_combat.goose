@@ -170,7 +170,7 @@ fn handle_java_attack(
             java_packets::encode_sound(bpkt, "minecraft:block.wood.break", SOUND_CAT_PLAYERS, bx, by, bz, 0.8, 1.0, 0);
             broadcast_play(s, bpkt);
             if p_atk.gamemode != GM_CREATIVE && drop_item != item::ITEM_AIR {
-                let _ = drops::spawn(drop_store, bx, by + 0.3, bz, item::ItemStack { item_id: drop_item, count: 1 });
+                let _ = drops::spawn_dim(drop_store, p_atk.dim, bx, by + 0.3, bz, item::ItemStack { item_id: drop_item, count: 1 });
             }
         } else {
             java_packets::encode_hurt_animation(bpkt, target_id, 0.0);
@@ -214,11 +214,11 @@ fn handle_java_attack(
                 let xp = loot::eval_mob_loot_all(mob::kind_to_id(mobs.mobs[midx].kind), w.rng_state, mdrops);
                 for ds in mdrops {
                     if !item::is_empty(ds) {
-                        let _ = drops::spawn(drop_store, mobs.mobs[midx].x, mobs.mobs[midx].y + 0.5, mobs.mobs[midx].z, ds);
+                        let _ = drops::spawn_dim(drop_store, mobs.mobs[midx].dim, mobs.mobs[midx].x, mobs.mobs[midx].y + 0.5, mobs.mobs[midx].z, ds);
                     }
                 }
                 if xp > 0 {
-                    let _ = drops::spawn_xp_split(drop_store, xp, mobs.mobs[midx].x, mobs.mobs[midx].y + 0.5, mobs.mobs[midx].z);
+                    let _ = drops::spawn_xp_split_dim(drop_store, mobs.mobs[midx].dim, xp, mobs.mobs[midx].x, mobs.mobs[midx].y + 0.5, mobs.mobs[midx].z);
                 }
             }
             if is_sweep {
@@ -244,11 +244,11 @@ fn handle_java_attack(
                                 let sxp = loot::eval_mob_loot_all(mob::kind_to_id(mobs.mobs[si].kind), w.rng_state, sdrops);
                                 for ds in sdrops {
                                     if !item::is_empty(ds) {
-                                        let _ = drops::spawn(drop_store, mobs.mobs[si].x, mobs.mobs[si].y + 0.5, mobs.mobs[si].z, ds);
+                                        let _ = drops::spawn_dim(drop_store, mobs.mobs[si].dim, mobs.mobs[si].x, mobs.mobs[si].y + 0.5, mobs.mobs[si].z, ds);
                                     }
                                 }
                                 if sxp > 0 {
-                                    let _ = drops::spawn_xp_split(drop_store, sxp, mobs.mobs[si].x, mobs.mobs[si].y + 0.5, mobs.mobs[si].z);
+                                    let _ = drops::spawn_xp_split_dim(drop_store, mobs.mobs[si].dim, sxp, mobs.mobs[si].x, mobs.mobs[si].y + 0.5, mobs.mobs[si].z);
                                 }
                             }
                         }

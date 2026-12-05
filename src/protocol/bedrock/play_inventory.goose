@@ -161,7 +161,7 @@ fn drop_held_bedrock_item(
     var drop_st = held;
     drop_st.count = 1;
     let p = pmgr.players[pidx];
-    let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, drop_st);
+    let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, drop_st);
     broadcast_player_swing(s, peer_idx, pmgr, pidx);
     if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
         pmgr.players[pidx].inventory[hslot].count--;

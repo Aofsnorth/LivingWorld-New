@@ -109,7 +109,7 @@ fn handle_chest_container_click(
                     let dcnt: u8 = if button == 1 { st.count } else { 1 };
                     let dstack = jslots_with_count(st, dcnt);
                     let p .= pmgr.players[c.player_idx];
-                    let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
+                    let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
                     if dcnt >= st.count {
                         pmgr.players[c.player_idx].ender_chest[slot] = item::empty_stack();
                     } else {
@@ -202,7 +202,7 @@ fn handle_chest_container_click(
                 let dcnt: u8 = if button == 1 { st.count } else { 1 };
                 let dstack = jslots_with_count(st, dcnt);
                 let p .= pmgr.players[c.player_idx];
-                let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
+                let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
                 if dcnt >= st.count {
                     containers.chests[cidx].slots[slot] = item::empty_stack();
                 } else {
@@ -257,7 +257,7 @@ fn handle_chest_container_click(
                 let dcnt: u8 = if button == 1 { st.count } else { 1 };
                 let dstack = jslots_with_count(st, dcnt);
                 let p .= pmgr.players[c.player_idx];
-                let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
+                let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
                 if dcnt >= st.count {
                     pmgr.players[c.player_idx].inventory[inv_idx] = item::empty_stack();
                 } else {
@@ -343,7 +343,7 @@ fn handle_furnace_container_click(
                 let drop_cnt: u8 = if button == 1 || out_st.count <= 1 { out_st.count } else { 1 };
                 let dstack = jslots_with_count(out_st, drop_cnt);
                 let p .= pmgr.players[c.player_idx];
-                let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
+                let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
                 if drop_cnt >= out_st.count {
                     containers.furnaces[fidx].output = item::empty_stack();
                 } else {

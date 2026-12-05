@@ -298,7 +298,7 @@ fn break_block_bedrock_with_sync(
         if pb.drop_loot {
             let pld = loot::eval_block_loot(pb.old_state, false, 0, w.rng_state);
             if !item::is_empty(pld.stack) {
-                let _ = drops::spawn(drop_store, pb.x + 0.5, pb.y + 0.5, pb.z + 0.5, pld.stack);
+                let _ = drops::spawn_dim(drop_store, pdim, pb.x + 0.5, pb.y + 0.5, pb.z + 0.5, pld.stack);
             }
         }
     }
@@ -318,7 +318,7 @@ fn break_block_bedrock_with_sync(
             for si in 27 {
                 let st = containers.chests[cidx].slots[si];
                 if !item::is_empty(st) {
-                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+                    let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, st);
                 }
             }
             let _ = container::remove_chest(containers, bx, by, bz);
@@ -327,13 +327,13 @@ fn break_block_bedrock_with_sync(
         let fidx = container::find_furnace(containers, bx, by, bz);
         if fidx >= 0 {
             if !item::is_empty(containers.furnaces[fidx].input) {
-                let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].input);
+                let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].input);
             }
             if !item::is_empty(containers.furnaces[fidx].fuel) {
-                let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].fuel);
+                let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].fuel);
             }
             if !item::is_empty(containers.furnaces[fidx].output) {
-                let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].output);
+                let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].output);
             }
             let fxp = container::extract_furnace_xp(containers, fidx, w.rng_state);
             if fxp > 0 {
@@ -357,7 +357,7 @@ fn break_block_bedrock_with_sync(
         let _ = container::campfire_pop_all(containers, bx, by, bz, g_bbrk_campfire_drops);
         for &cd in g_bbrk_campfire_drops {
             if !item::is_empty(cd.item) {
-                let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, cd.item);
+                let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, cd.item);
             }
         }
         let _ = container::remove_campfire(containers, bx, by, bz);
@@ -367,7 +367,7 @@ fn break_block_bedrock_with_sync(
             for si in container::HOPPER_SLOTS {
                 let st = containers.hoppers[hidx].slots[si];
                 if !item::is_empty(st) {
-                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+                    let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, st);
                 }
             }
             let _ = container::remove_hopper(containers, bx, by, bz);
@@ -378,7 +378,7 @@ fn break_block_bedrock_with_sync(
             for si in container::DISPENSER_SLOTS {
                 let st = containers.dispensers[didx].slots[si];
                 if !item::is_empty(st) {
-                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+                    let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, st);
                 }
             }
             let _ = container::remove_dispenser(containers, bx, by, bz);
@@ -389,7 +389,7 @@ fn break_block_bedrock_with_sync(
             for si in 6 {
                 let st = containers.bookshelves[bsidx].slots[si];
                 if !item::is_empty(st) {
-                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+                    let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, st);
                 }
             }
             let _ = container::remove_bookshelf(containers, bx, by, bz);
@@ -399,7 +399,7 @@ fn break_block_bedrock_with_sync(
         if ptidx >= 0 && ptidx < containers.pots.len {
             let st = containers.pots[ptidx].item;
             if !item::is_empty(st) {
-                let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+                let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, st);
             }
             let _ = container::remove_decorated_pot(containers, bx, by, bz);
         }
@@ -409,12 +409,12 @@ fn break_block_bedrock_with_sync(
         if g_bbrk_str == "minecraft:jukebox" && redstone::get_prop_bool(cur_blk, "has_record") {
             let disc_id = interact::take_jukebox_disc_dim(pmgr.players[pidx].dim, bx, by, bz);
             if disc_id != item::ITEM_AIR {
-                let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, item::ItemStack { item_id: disc_id, count: 1 });
+                let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, item::ItemStack { item_id: disc_id, count: 1 });
             }
         } else if g_bbrk_str == "minecraft:lectern" && redstone::get_prop_bool(cur_blk, "has_book") {
             let book_id = interact::take_lectern_book_dim(pmgr.players[pidx].dim, bx, by, bz);
             if book_id != item::ITEM_AIR {
-                let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, item::ItemStack { item_id: book_id, count: 1 });
+                let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, item::ItemStack { item_id: book_id, count: 1 });
             }
         }
     }
@@ -438,7 +438,7 @@ fn break_block_bedrock_with_sync(
             let xp = loot::eval_block_loot_with_tool(cur_blk, with_shears, false, 0, w.rng_state, out_drops);
             for ds in out_drops {
                 if !item::is_empty(ds) {
-                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, ds);
+                    let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, ds);
                 }
             }
             if xp > 0 {

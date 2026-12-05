@@ -74,8 +74,9 @@ fn apply_bedrock_sweep_mobs(
                 let sxp = loot::eval_mob_loot_all(mob::kind_to_id(mobs.mobs[si].kind), w.rng_state, g_bmelee_drops);
                 for ds in g_bmelee_drops {
                     if !item::is_empty(ds) {
-                        let _ = drops::spawn(
+                        let _ = drops::spawn_dim(
                             drop_store,
+                            mobs.mobs[si].dim,
                             mobs.mobs[si].x,
                             mobs.mobs[si].y + 0.5,
                             mobs.mobs[si].z,
@@ -84,7 +85,7 @@ fn apply_bedrock_sweep_mobs(
                     }
                 }
                 if sxp > 0 {
-                    let _ = drops::spawn_xp_split(drop_store, sxp, mobs.mobs[si].x, mobs.mobs[si].y + 0.5, mobs.mobs[si].z);
+                    let _ = drops::spawn_xp_split_dim(drop_store, mobs.mobs[si].dim, sxp, mobs.mobs[si].x, mobs.mobs[si].y + 0.5, mobs.mobs[si].z);
                 }
             }
         }
@@ -203,7 +204,7 @@ fn handle_bedrock_attack_entity(
             bedrock_packets::encode_play_sound(g_bmelee_pkt, "dig.wood", bx as f32, by as f32, bz as f32, 0.8, 1.0);
             broadcast_game_packet(s, g_bmelee_pkt);
             if atk_gm != 1 && drop_item != item::ITEM_AIR {
-                let _ = drops::spawn(drop_store, bx, by + 0.3, bz, item::ItemStack { item_id: drop_item, count: 1 });
+                let _ = drops::spawn_dim(drop_store, pmgr.players[pidx].dim, bx, by + 0.3, bz, item::ItemStack { item_id: drop_item, count: 1 });
             }
         } else {
             g_bmelee_pkt.clear();
@@ -270,11 +271,11 @@ fn handle_bedrock_attack_entity(
                 let xp = loot::eval_mob_loot_all(mob::kind_to_id(mobs.mobs[midx].kind), w.rng_state, g_bmelee_drops);
                 for ds in g_bmelee_drops {
                     if !item::is_empty(ds) {
-                        let _ = drops::spawn(drop_store, mobs.mobs[midx].x, mobs.mobs[midx].y + 0.5, mobs.mobs[midx].z, ds);
+                        let _ = drops::spawn_dim(drop_store, mobs.mobs[midx].dim, mobs.mobs[midx].x, mobs.mobs[midx].y + 0.5, mobs.mobs[midx].z, ds);
                     }
                 }
                 if xp > 0 {
-                    let _ = drops::spawn_xp_split(drop_store, xp, mobs.mobs[midx].x, mobs.mobs[midx].y + 0.5, mobs.mobs[midx].z);
+                    let _ = drops::spawn_xp_split_dim(drop_store, mobs.mobs[midx].dim, xp, mobs.mobs[midx].x, mobs.mobs[midx].y + 0.5, mobs.mobs[midx].z);
                 }
             }
             if combat::is_sweep_attack(held_id, cd_strength, atk_on_ground, is_crit, atk_sprinting) {

@@ -103,7 +103,7 @@ fn handle_brewing_stand_container_click(
                 let dcnt: u8 = if button == 1 || st.count <= 1 { st.count } else { 1 };
                 let dstack = jslots_with_count(st, dcnt);
                 let p .= pmgr.players[c.player_idx];
-                let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
+                let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
                 if dcnt >= st.count {
                     g_java_brewing_stands[bidx].bottle_items[bi] = item::empty_stack();
                 } else {

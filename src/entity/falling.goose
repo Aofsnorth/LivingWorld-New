@@ -360,7 +360,7 @@ fn pop_adjacent_cactus_on_land(w: world::World&, drop_store: drops::Store&, dim:
             let nb, ok = world::get_block_if_loaded_dim(w, dim, nx, cy, nz);
             if !ok || !is_cactus_state(nb) { break; }
             world::set_block_dim(w, dim, nx, cy, nz, blocks::AIR);
-            drop_broken_falling_block(w, drop_store, nx, cy + 0.5, nz, nb);
+            drop_broken_falling_block(w, drop_store, dim, nx, cy + 0.5, nz, nb);
             cy++;
         }
     }
@@ -393,18 +393,18 @@ fn spawn_due_from_world(s: Store&, w: world::World&) -> i32 {
 
 // Vanilla FallingBlockEntity drops blockState.getBlock().asItem() directly (e.g. gravel always
 // drops gravel, never flint; suspicious_sand/gravel shatter with no drop).
-fn drop_broken_falling_block(w: world::World&, drop_store: drops::Store&, bx: i32, drop_y: f64, bz: i32, block_state: u16) {
+fn drop_broken_falling_block(w: world::World&, drop_store: drops::Store&, dim: i32, bx: i32, drop_y: f64, bz: i32, block_state: u16) {
     if is_suspicious_block(block_state) { return; }
     g_fall_name.clear();
     blocks::append_name(block_state, g_fall_name);
     let direct_id = item::id_by_name(g_fall_name);
     if direct_id != 0 {
-        let _ = drops::spawn(drop_store, bx + 0.5, drop_y, bz + 0.5, item::ItemStack { item_id: direct_id, count: 1 });
+        let _ = drops::spawn_dim(drop_store, dim, bx + 0.5, drop_y, bz + 0.5, item::ItemStack { item_id: direct_id, count: 1 });
         return;
     }
     let res = loot::eval_block_loot(block_state, false, 0, w.rng_state);
     if !item::is_empty(res.stack) {
-        let _ = drops::spawn(drop_store, bx + 0.5, drop_y, bz + 0.5, res.stack);
+        let _ = drops::spawn_dim(drop_store, dim, bx + 0.5, drop_y, bz + 0.5, res.stack);
     }
 }
 
@@ -413,7 +413,7 @@ fn drop_broken_falling_block(w: world::World&, drop_store: drops::Store&, bx: i3
 // Landed blocks solidify back into world blocks (or drop as items if hitting a non-replaceable obstacle like a torch or bottom slab).
 fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
     for &pp in s.pending_pops {
-        drop_broken_falling_block(w, drop_store, pp.x, pp.y + 0.5, pp.z, pp.block_state);
+        drop_broken_falling_block(w, drop_store, pp.dim, pp.x, pp.y + 0.5, pp.z, pp.block_state);
     }
     s.pending_pops.clear();
     for &fb in s.blocks {
@@ -429,7 +429,7 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
             continue;
         }
         if fb.age_ticks > MAX_FALLING_TICKS {
-            drop_broken_falling_block(w, drop_store, bx, fb.y, bz, fb.block_state);
+            drop_broken_falling_block(w, drop_store, fb.dim, bx, fb.y, bz, fb.block_state);
             fb.alive = false;
             continue;
         }
@@ -490,10 +490,10 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
                     // Damaged anvil shattered completely on impact (no block placed, no item drop).
                 } else if is_partial_break_support(hit) {
                     // Landed on a non-full-top solid block (e.g. bottom slab): break at partial top height.
-                    drop_broken_falling_block(w, drop_store, bx, sy + 0.5, bz, placed_state);
+                    drop_broken_falling_block(w, drop_store, fb.dim, bx, sy + 0.5, bz, placed_state);
                 } else if !can_place_landed(dest) {
                     // Landed onto a non-replaceable obstacle (e.g. torch, flower, button): break into an item drop.
-                    drop_broken_falling_block(w, drop_store, bx, land_y, bz, placed_state);
+                    drop_broken_falling_block(w, drop_store, fb.dim, bx, land_y, bz, placed_state);
                 } else {
                     world::set_block_dim(w, fb.dim, bx, land_y, bz, placed_state);
                     if blocks::is_solid(placed_state) {

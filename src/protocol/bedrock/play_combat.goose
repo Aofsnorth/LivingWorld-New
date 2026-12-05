@@ -52,7 +52,7 @@ fn drop_bedrock_slot(
     var drop_st = st;
     drop_st.count = dcnt;
     let p = pmgr.players[pidx];
-    let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, drop_st);
+    let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, drop_st);
     broadcast_player_swing(s, peer_idx, pmgr, pidx);
     if pmgr.players[pidx].gamemode != 1 {
         if dcnt >= st.count {
@@ -156,7 +156,7 @@ fn handle_bedrock_tx_actions(
                         var drop_st = fst;
                         drop_st.count = dcnt;
                         let p = pmgr.players[pidx];
-                        let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, drop_st);
+                        let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, drop_st);
                         if dcnt >= fst.count {
                             set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, fslot, item::empty_stack(), containers);
                         } else {

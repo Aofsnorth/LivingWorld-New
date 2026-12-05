@@ -364,7 +364,7 @@ fn try_use_bedrock_bucket(
             pmgr.players[pidx].inventory[hslot].count--;
             let filled_st = item::ItemStack { item_id: filled_id, count: 1 };
             if !player::give_item(pmgr.players[pidx], filled_st) {
-                let _ = drops::spawn(drop_store, p.x, p.y + 0.5, p.z, filled_st);
+                let _ = drops::spawn_dim(drop_store, pdim, p.x, p.y + 0.5, p.z, filled_st);
             }
             sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
         }
