@@ -162,6 +162,17 @@ fn wire_conn_name(c: u8) -> const u8[:] {
 
 // --- String & blockstate helpers ---------------------------------------------------
 
+// Module-level non-aliasing scratch buffers for blockstate helpers and cache population.
+var _rstypes_needle_buf:    u8[>..] = [];
+var _rstypes_st_buf:        u8[>..] = [];
+var _rstypes_val_buf:       u8[>..] = [];
+var _rstypes_swap_st_buf:   u8[>..] = [];
+var _rstypes_swap_next_buf: u8[>..] = [];
+var _rstypes_old_prop_buf:  u8[>..] = [];
+var _rstypes_new_prop_buf:  u8[>..] = [];
+var _rstypes_int_val_buf:   u8[>..] = [];
+var _rstypes_name_buf:      u8[>..] = [];
+
 checkfree fn has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
     let nlen = needle.len;
     if nlen == 0 || hay.len < nlen { return false; }
@@ -179,15 +190,15 @@ fn is_replaceable(id: u16) -> bool {
 
 fn get_prop_value(st: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
-    var needle: u8[>..] = [];
-    needle.append(key);
-    needle.push('=');
-    let nlen = needle.len;
+    _rstypes_needle_buf.clear();
+    _rstypes_needle_buf.append(key);
+    _rstypes_needle_buf.push('=');
+    let nlen = _rstypes_needle_buf.len;
     if nlen == 0 || st.len < nlen { return false; }
     let limit = st.len - nlen + 1;
     for i in limit {
         let end0 = i + nlen;
-        if i <= end0 && end0 <= st.len && st[i..end0] == needle {
+        if i <= end0 && end0 <= st.len && st[i..end0] == _rstypes_needle_buf {
             let boundary_ok = if i == 0 {
                 true
             } else if i - 1 < st.len {
@@ -212,20 +223,20 @@ fn get_prop_value(st: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
 }
 
 fn get_prop_bool(id: u16, key: const u8[:]) -> bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    var val: u8[>..] = [];
-    if !get_prop_value(st, key, val) { return false; }
-    return val == "true";
+    _rstypes_st_buf.clear();
+    _rstypes_val_buf.clear();
+    blocks::append_canonical_state(id, _rstypes_st_buf);
+    if !get_prop_value(_rstypes_st_buf, key, _rstypes_val_buf) { return false; }
+    return _rstypes_val_buf == "true";
 }
 
 fn get_prop_int(id: u16, key: const u8[:], default_val: i32) -> i32 {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    var val: u8[>..] = [];
-    if !get_prop_value(st, key, val) || val.len == 0 { return default_val; }
+    _rstypes_st_buf.clear();
+    _rstypes_val_buf.clear();
+    blocks::append_canonical_state(id, _rstypes_st_buf);
+    if !get_prop_value(_rstypes_st_buf, key, _rstypes_val_buf) || _rstypes_val_buf.len == 0 { return default_val; }
     var acc: i32 = 0;
-    for ch in val {
+    for ch in _rstypes_val_buf {
         if ch < '0' || ch > '9' { return default_val; }
         acc = acc * 10 + (ch - '0');
     }
@@ -233,43 +244,44 @@ fn get_prop_int(id: u16, key: const u8[:], default_val: i32) -> i32 {
 }
 
 fn get_facing(id: u16) -> u8 {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    var val: u8[>..] = [];
-    if !get_prop_value(st, "facing", val) { return DIR_NONE; }
-    if val == "north" { return DIR_NORTH; }
-    if val == "south" { return DIR_SOUTH; }
-    if val == "east" { return DIR_EAST; }
-    if val == "west" { return DIR_WEST; }
-    if val == "up" { return DIR_UP; }
-    if val == "down" { return DIR_DOWN; }
+    _rstypes_st_buf.clear();
+    _rstypes_val_buf.clear();
+    blocks::append_canonical_state(id, _rstypes_st_buf);
+    if !get_prop_value(_rstypes_st_buf, "facing", _rstypes_val_buf) { return DIR_NONE; }
+    if _rstypes_val_buf == "north" { return DIR_NORTH; }
+    if _rstypes_val_buf == "south" { return DIR_SOUTH; }
+    if _rstypes_val_buf == "east" { return DIR_EAST; }
+    if _rstypes_val_buf == "west" { return DIR_WEST; }
+    if _rstypes_val_buf == "up" { return DIR_UP; }
+    if _rstypes_val_buf == "down" { return DIR_DOWN; }
     return DIR_NONE;
 }
 
 // Replace a single `key=old_val` substring inside a canonical blockstate string and resolve its ID.
 fn swap_state_prop(id: u16, old_prop: const u8[:], new_prop: const u8[:]) -> u16, bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
+    _rstypes_swap_st_buf.clear();
+    _rstypes_swap_next_buf.clear();
+    blocks::append_canonical_state(id, _rstypes_swap_st_buf);
     let olen = old_prop.len;
-    if olen == 0 || st.len < olen { return id, false; }
+    if olen == 0 || _rstypes_swap_st_buf.len < olen { return id, false; }
     var pos: i64 = -1;
-    let limit = st.len - olen + 1;
+    let limit = _rstypes_swap_st_buf.len - olen + 1;
     for i in limit {
         let end = i + olen;
-        if i <= end && end <= st.len && st[i..end] == old_prop {
+        if i <= end && end <= _rstypes_swap_st_buf.len && _rstypes_swap_st_buf[i..end] == old_prop {
             let left_ok = if i == 0 {
                 true
-            } else if i - 1 < st.len {
-                let prev = st[i - 1];
+            } else if i - 1 < _rstypes_swap_st_buf.len {
+                let prev = _rstypes_swap_st_buf[i - 1];
                 prev == '[' || prev == ','
             } else {
                 false
             };
             if left_ok {
-                let right_ok = if end == st.len {
+                let right_ok = if end == _rstypes_swap_st_buf.len {
                     true
                 } else {
-                    let nxt = st[end];
+                    let nxt = _rstypes_swap_st_buf[end];
                     nxt == ',' || nxt == ']'
                 };
                 if right_ok {
@@ -280,33 +292,32 @@ fn swap_state_prop(id: u16, old_prop: const u8[:], new_prop: const u8[:]) -> u16
         }
     }
     let end_pos = pos + olen;
-    if pos < 0 || pos > st.len || end_pos < pos || end_pos > st.len { return id, false; }
-    var next: u8[>..] = [];
-    next.append(st[..pos]);
-    next.append(new_prop);
-    next.append(st[end_pos..]);
-    let nid = blocks::id_by_state_str(next);
+    if pos < 0 || pos > _rstypes_swap_st_buf.len || end_pos < pos || end_pos > _rstypes_swap_st_buf.len { return id, false; }
+    _rstypes_swap_next_buf.append(_rstypes_swap_st_buf[..pos]);
+    _rstypes_swap_next_buf.append(new_prop);
+    _rstypes_swap_next_buf.append(_rstypes_swap_st_buf[end_pos..]);
+    let nid = blocks::id_by_state_str(_rstypes_swap_next_buf);
     if nid >= 0 { return nid as u16, true; }
     return id, false;
 }
 
 fn set_prop_str(id: u16, key: const u8[:], new_val: const u8[:]) -> u16, bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    var cur_val: u8[>..] = [];
-    if !get_prop_value(st, key, cur_val) { return id, false; }
-    if cur_val == new_val { return id, false; }
-    var old_p: u8[>..] = [];
-    format(old_p, key, "=", cur_val);
-    var new_p: u8[>..] = [];
-    format(new_p, key, "=", new_val);
-    return swap_state_prop(id, old_p, new_p);
+    _rstypes_st_buf.clear();
+    _rstypes_val_buf.clear();
+    _rstypes_old_prop_buf.clear();
+    _rstypes_new_prop_buf.clear();
+    blocks::append_canonical_state(id, _rstypes_st_buf);
+    if !get_prop_value(_rstypes_st_buf, key, _rstypes_val_buf) { return id, false; }
+    if _rstypes_val_buf == new_val { return id, false; }
+    format(_rstypes_old_prop_buf, key, "=", _rstypes_val_buf);
+    format(_rstypes_new_prop_buf, key, "=", new_val);
+    return swap_state_prop(id, _rstypes_old_prop_buf, _rstypes_new_prop_buf);
 }
 
 fn set_prop_int(id: u16, key: const u8[:], new_val: i32) -> u16, bool {
-    var nv: u8[>..] = [];
-    format(nv, new_val);
-    return set_prop_str(id, key, nv);
+    _rstypes_int_val_buf.clear();
+    format(_rstypes_int_val_buf, new_val);
+    return set_prop_str(id, key, _rstypes_int_val_buf);
 }
 
 fn set_bool_prop(id: u16, key: const u8[:], val: bool) -> u16, bool {
@@ -314,13 +325,13 @@ fn set_bool_prop(id: u16, key: const u8[:], val: bool) -> u16, bool {
 }
 
 fn toggle_bool_prop(id: u16, prop_key: const u8[:]) -> u16, bool {
-    var t_str: u8[>..] = [];
-    format(t_str, prop_key, "=true");
-    var f_str: u8[>..] = [];
-    format(f_str, prop_key, "=false");
-    let s1, ok1 = swap_state_prop(id, f_str, t_str);
+    _rstypes_new_prop_buf.clear();
+    _rstypes_old_prop_buf.clear();
+    format(_rstypes_new_prop_buf, prop_key, "=true");
+    format(_rstypes_old_prop_buf, prop_key, "=false");
+    let s1, ok1 = swap_state_prop(id, _rstypes_old_prop_buf, _rstypes_new_prop_buf);
     if ok1 { return s1, true; }
-    return swap_state_prop(id, t_str, f_str);
+    return swap_state_prop(id, _rstypes_new_prop_buf, _rstypes_old_prop_buf);
 }
 
 // --- Lazy O(1) block classification cache ------------------------------------------
@@ -358,42 +369,42 @@ fn rs_ensure_cached(id: u16) -> u16 {
             return cached;
         }
     }
-    var flags: u8      = RS_CACHED;
-    var kind:  u8      = RSK_NONE;
-    var name:  u8[>..] = [];
-    blocks::append_name(id, name);
+    var flags: u8 = RS_CACHED;
+    var kind:  u8 = RSK_NONE;
+    _rstypes_name_buf.clear();
+    blocks::append_name(id, _rstypes_name_buf);
 
-    if id == blocks::REDSTONE_WIRE || name == "minecraft:redstone_wire" { kind = RSK_WIRE; }
-    else if id == blocks::REDSTONE_TORCH || name == "minecraft:redstone_torch" { kind = RSK_FLOOR_TORCH; }
-    else if name == "minecraft:redstone_wall_torch" { kind = RSK_WALL_TORCH; }
-    else if name == "minecraft:redstone_block" { kind = RSK_REDSTONE_BLK; }
-    else if name == "minecraft:repeater" { kind = RSK_REPEATER; }
-    else if name == "minecraft:comparator" { kind = RSK_COMPARATOR; }
-    else if name == "minecraft:observer" { kind = RSK_OBSERVER; }
-    else if name == "minecraft:piston" { kind = RSK_PISTON; }
-    else if name == "minecraft:sticky_piston" { kind = RSK_STICKY_PISTON; }
-    else if name == "minecraft:piston_head" { kind = RSK_PISTON_HEAD; }
-    else if name == "minecraft:bell" { kind = RSK_BELL; }
+    if id == blocks::REDSTONE_WIRE || _rstypes_name_buf == "minecraft:redstone_wire" { kind = RSK_WIRE; }
+    else if id == blocks::REDSTONE_TORCH || _rstypes_name_buf == "minecraft:redstone_torch" { kind = RSK_FLOOR_TORCH; }
+    else if _rstypes_name_buf == "minecraft:redstone_wall_torch" { kind = RSK_WALL_TORCH; }
+    else if _rstypes_name_buf == "minecraft:redstone_block" { kind = RSK_REDSTONE_BLK; }
+    else if _rstypes_name_buf == "minecraft:repeater" { kind = RSK_REPEATER; }
+    else if _rstypes_name_buf == "minecraft:comparator" { kind = RSK_COMPARATOR; }
+    else if _rstypes_name_buf == "minecraft:observer" { kind = RSK_OBSERVER; }
+    else if _rstypes_name_buf == "minecraft:piston" { kind = RSK_PISTON; }
+    else if _rstypes_name_buf == "minecraft:sticky_piston" { kind = RSK_STICKY_PISTON; }
+    else if _rstypes_name_buf == "minecraft:piston_head" { kind = RSK_PISTON_HEAD; }
+    else if _rstypes_name_buf == "minecraft:bell" { kind = RSK_BELL; }
 
-    if has_sub(name, "_door") && !has_sub(name, "_trapdoor") && !has_sub(name, "trapdoor") { flags |= RS_DOOR; }
-    if has_sub(name, "trapdoor") { flags |= RS_TRAPDOOR; }
-    if has_sub(name, "fence_gate") { flags |= RS_FENCE_GATE; }
-    if name == "minecraft:lever" { flags |= RS_LEVER; }
-    if has_sub(name, "_button") { flags |= RS_BUTTON; }
-    if has_sub(name, "pressure_plate") { flags |= RS_PRESSURE_PLATE; }
+    if has_sub(_rstypes_name_buf, "_door") && !has_sub(_rstypes_name_buf, "_trapdoor") && !has_sub(_rstypes_name_buf, "trapdoor") { flags |= RS_DOOR; }
+    if has_sub(_rstypes_name_buf, "trapdoor") { flags |= RS_TRAPDOOR; }
+    if has_sub(_rstypes_name_buf, "fence_gate") { flags |= RS_FENCE_GATE; }
+    if _rstypes_name_buf == "minecraft:lever" { flags |= RS_LEVER; }
+    if has_sub(_rstypes_name_buf, "_button") { flags |= RS_BUTTON; }
+    if has_sub(_rstypes_name_buf, "pressure_plate") { flags |= RS_PRESSURE_PLATE; }
 
     if (flags & 0x3F) != 0 || kind != RSK_NONE ||
        id == blocks::REDSTONE_LAMP || id == blocks::REDSTONE_LAMP_LIT || id == blocks::TNT ||
-       name == "minecraft:daylight_detector" || name == "minecraft:note_block" ||
-       name == "minecraft:target" || name == "minecraft:redstone_lamp" {
+       _rstypes_name_buf == "minecraft:daylight_detector" || _rstypes_name_buf == "minecraft:note_block" ||
+       _rstypes_name_buf == "minecraft:target" || _rstypes_name_buf == "minecraft:redstone_lamp" {
         flags |= RS_REDSTONE_ANY;
     }
 
     if !blocks::is_air_like(id) && !blocks::is_fluid(id) && blocks::is_redstone_solid(id) &&
        id != blocks::GLASS && id != blocks::GLOWSTONE && id != blocks::ICE && id != blocks::TNT &&
-       !has_sub(name, "glass") && !has_sub(name, "leaves") && !has_sub(name, "slab") &&
-       !has_sub(name, "stairs") && !has_sub(name, "fence") && !has_sub(name, "wall") &&
-       !has_sub(name, "piston") && kind != RSK_OBSERVER && kind != RSK_REDSTONE_BLK && kind != RSK_BELL {
+       !has_sub(_rstypes_name_buf, "glass") && !has_sub(_rstypes_name_buf, "leaves") && !has_sub(_rstypes_name_buf, "slab") &&
+       !has_sub(_rstypes_name_buf, "stairs") && !has_sub(_rstypes_name_buf, "fence") && !has_sub(_rstypes_name_buf, "wall") &&
+       !has_sub(_rstypes_name_buf, "piston") && kind != RSK_OBSERVER && kind != RSK_REDSTONE_BLK && kind != RSK_BELL {
         kind |= RSK_OPAQUE_COND;
     }
 

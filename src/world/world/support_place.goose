@@ -20,6 +20,11 @@ import world.world.chunks;
 // ============================================================================
 import world.world.support_predicates;
 
+// Module-level scratch buffers for transient block name and canonical state lookups.
+var _supp_place_name_buf:     u8[>..] = [];
+var _supp_place_adj_name_buf: u8[>..] = [];
+var _supp_place_state_buf:    u8[>..] = [];
+
 fn is_full_side_support(id: u16) -> bool {
     return is_full_solid_block(id);
 }
@@ -38,39 +43,40 @@ fn can_place_block_support_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, stat
     if y < chunk::MIN_Y || y > chunk::MAX_Y { return false; }
     if blocks::is_air_like(state) { return true; }
 
-    var name: u8[>..] = [];
-    blocks::append_name(state, name);
+    _supp_place_name_buf.clear();
+    blocks::append_name(state, _supp_place_name_buf);
     let below = if y > chunk::MIN_Y { get_block_dim(w, dim, x, y - 1, z) } else { blocks::AIR };
     let above = if y < chunk::MAX_Y { get_block_dim(w, dim, x, y + 1, z) } else { blocks::AIR };
 
     // 1. Saplings, mangrove propagules, and azaleas -> valid soil only
-    if is_sapling_or_azalea_name(name) {
+    if is_sapling_or_azalea_name(_supp_place_name_buf) {
         return y > chunk::MIN_Y && is_valid_soil_block(below);
     }
 
     // 2. Bamboo -> valid soil, sand, red_sand, gravel, or bamboo
-    if name == "minecraft:bamboo" || name == "minecraft:bamboo_sapling" {
+    if _supp_place_name_buf == "minecraft:bamboo" || _supp_place_name_buf == "minecraft:bamboo_sapling" {
         if y <= chunk::MIN_Y { return false; }
         if is_valid_soil_block(below) || below == blocks::SAND || below == blocks::RED_SAND || below == blocks::GRAVEL {
             return true;
         }
-        var bname: u8[>..] = [];
-        blocks::append_name(below, bname);
-        return bname == "minecraft:bamboo" || bname == "minecraft:bamboo_sapling";
+        _supp_place_adj_name_buf.clear();
+        blocks::append_name(below, _supp_place_adj_name_buf);
+        return _supp_place_adj_name_buf == "minecraft:bamboo"
+            || _supp_place_adj_name_buf == "minecraft:bamboo_sapling";
     }
 
     // 3. Crops -> farmland only
-    if is_crop_block_name(name) {
+    if is_crop_block_name(_supp_place_name_buf) {
         return y > chunk::MIN_Y && is_farmland_block(below);
     }
 
     // 4. Nether wart -> soul_sand only
-    if name == "minecraft:nether_wart" {
+    if _supp_place_name_buf == "minecraft:nether_wart" {
         return y > chunk::MIN_Y && below == blocks::SOUL_SAND;
     }
 
     // 5. Sugar cane -> sugar_cane OR (soil/sand/mud adjacent to water)
-    if name == "minecraft:sugar_cane" {
+    if _supp_place_name_buf == "minecraft:sugar_cane" {
         if y <= chunk::MIN_Y { return false; }
         if is_sugar_cane_block(below) { return true; }
         let soil_ok = (is_valid_soil_block(below) && !is_farmland_block(below))
@@ -82,15 +88,15 @@ fn can_place_block_support_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, stat
         for d in 4 {
             let nb = get_block_dim(w, dim, x + dx4[d], y - 1, z + dz4[d]);
             if is_water_state(nb) { return true; }
-            var nname: u8[>..] = [];
-            blocks::append_name(nb, nname);
-            if nname == "minecraft:frosted_ice" { return true; }
+            _supp_place_adj_name_buf.clear();
+            blocks::append_name(nb, _supp_place_adj_name_buf);
+            if _supp_place_adj_name_buf == "minecraft:frosted_ice" { return true; }
         }
         return false;
     }
 
     // 6. Cactus -> sand/red_sand/cactus only, and no solid/lava/cactus horizontal neighbor
-    if name == "minecraft:cactus" {
+    if _supp_place_name_buf == "minecraft:cactus" {
         if y <= chunk::MIN_Y { return false; }
         if below != blocks::SAND && below != blocks::RED_SAND && !is_cactus_block(below) {
             return false;
@@ -107,27 +113,27 @@ fn can_place_block_support_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, stat
     }
 
     // 7. Lily pad -> on top of water or ice, into air
-    if name == "minecraft:lily_pad" {
+    if _supp_place_name_buf == "minecraft:lily_pad" {
         if y <= chunk::MIN_Y { return false; }
         let existing = get_block_dim(w, dim, x, y, z);
         if !blocks::is_air_like(existing) { return false; }
         if (blocks::is_water(below) && !blocks::is_waterlogged(below)) || below == blocks::ICE {
             return true;
         }
-        var bname: u8[>..] = [];
-        blocks::append_name(below, bname);
-        return bname == "minecraft:frosted_ice";
+        _supp_place_adj_name_buf.clear();
+        blocks::append_name(below, _supp_place_adj_name_buf);
+        return _supp_place_adj_name_buf == "minecraft:frosted_ice";
     }
 
     // 8. Mushrooms -> full solid block + (mycelium/podzol/nylium OR light < 13)
-    if name == "minecraft:brown_mushroom" || name == "minecraft:red_mushroom" {
+    if _supp_place_name_buf == "minecraft:brown_mushroom" || _supp_place_name_buf == "minecraft:red_mushroom" {
         if y <= chunk::MIN_Y || !is_full_solid_block(below) { return false; }
         if below == blocks::MYCELIUM { return true; }
-        var bname: u8[>..] = [];
-        blocks::append_name(below, bname);
-        if bname == "minecraft:podzol"
-            || bname == "minecraft:crimson_nylium"
-            || bname == "minecraft:warped_nylium" {
+        _supp_place_adj_name_buf.clear();
+        blocks::append_name(below, _supp_place_adj_name_buf);
+        if _supp_place_adj_name_buf == "minecraft:podzol"
+            || _supp_place_adj_name_buf == "minecraft:crimson_nylium"
+            || _supp_place_adj_name_buf == "minecraft:warped_nylium" {
             return true;
         }
         let sky = get_sky_light_if_loaded_dim(w, dim, x, y, z);
@@ -137,34 +143,36 @@ fn can_place_block_support_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, stat
     }
 
     // 9. Dead bush / dry grass / wither rose / nether roots & fungi / general flowers & foliage
-    if name == "minecraft:dead_bush" || name == "minecraft:short_dry_grass" || name == "minecraft:tall_dry_grass" {
+    if _supp_place_name_buf == "minecraft:dead_bush"
+        || _supp_place_name_buf == "minecraft:short_dry_grass"
+        || _supp_place_name_buf == "minecraft:tall_dry_grass" {
         if y <= chunk::MIN_Y { return false; }
         if below == blocks::SAND || below == blocks::RED_SAND || is_valid_soil_block(below) { return true; }
-        var bname: u8[>..] = [];
-        blocks::append_name(below, bname);
-        return is_terracotta_name(bname);
+        _supp_place_adj_name_buf.clear();
+        blocks::append_name(below, _supp_place_adj_name_buf);
+        return is_terracotta_name(_supp_place_adj_name_buf);
     }
-    if name == "minecraft:wither_rose" {
+    if _supp_place_name_buf == "minecraft:wither_rose" {
         if y <= chunk::MIN_Y { return false; }
         if is_valid_soil_block(below) || below == blocks::NETHERRACK || below == blocks::SOUL_SAND { return true; }
-        var bname: u8[>..] = [];
-        blocks::append_name(below, bname);
-        return bname == "minecraft:soul_soil";
+        _supp_place_adj_name_buf.clear();
+        blocks::append_name(below, _supp_place_adj_name_buf);
+        return _supp_place_adj_name_buf == "minecraft:soul_soil";
     }
-    if name == "minecraft:crimson_fungus"
-        || name == "minecraft:warped_fungus"
-        || name == "minecraft:crimson_roots"
-        || name == "minecraft:warped_roots"
-        || name == "minecraft:nether_sprouts" {
+    if _supp_place_name_buf == "minecraft:crimson_fungus"
+        || _supp_place_name_buf == "minecraft:warped_fungus"
+        || _supp_place_name_buf == "minecraft:crimson_roots"
+        || _supp_place_name_buf == "minecraft:warped_roots"
+        || _supp_place_name_buf == "minecraft:nether_sprouts" {
         if y <= chunk::MIN_Y { return false; }
         if is_valid_soil_block(below) || below == blocks::MYCELIUM { return true; }
-        var bname: u8[>..] = [];
-        blocks::append_name(below, bname);
-        return bname == "minecraft:crimson_nylium"
-            || bname == "minecraft:warped_nylium"
-            || bname == "minecraft:soul_soil";
+        _supp_place_adj_name_buf.clear();
+        blocks::append_name(below, _supp_place_adj_name_buf);
+        return _supp_place_adj_name_buf == "minecraft:crimson_nylium"
+            || _supp_place_adj_name_buf == "minecraft:warped_nylium"
+            || _supp_place_adj_name_buf == "minecraft:soul_soil";
     }
-    if is_plant_ground_name(name) {
+    if is_plant_ground_name(_supp_place_name_buf) {
         if y <= chunk::MIN_Y || !is_valid_soil_block(below) { return false; }
         if blocks::is_double_plant(state) {
             return y < chunk::MAX_Y && blocks::is_replaceable(above);
@@ -173,135 +181,137 @@ fn can_place_block_support_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, stat
     }
 
     // 10. Wall torches -> sturdy full side face behind facing
-    if name == "minecraft:wall_torch"
-        || name == "minecraft:soul_wall_torch"
-        || name == "minecraft:redstone_wall_torch"
-        || name == "minecraft:copper_wall_torch" {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        let fdx, fdz, ok_f = state_facing_xz(st);
+    if _supp_place_name_buf == "minecraft:wall_torch"
+        || _supp_place_name_buf == "minecraft:soul_wall_torch"
+        || _supp_place_name_buf == "minecraft:redstone_wall_torch"
+        || _supp_place_name_buf == "minecraft:copper_wall_torch" {
+        _supp_place_state_buf.clear();
+        blocks::append_canonical_state(state, _supp_place_state_buf);
+        let fdx, fdz, ok_f = state_facing_xz(_supp_place_state_buf);
         if !ok_f { return false; }
         let sup = get_block_dim(w, dim, x - fdx, y, z - fdz);
         return is_full_side_support(sup);
     }
 
     // 11. Floor torches -> center top support below
-    if name == "minecraft:torch"
-        || name == "minecraft:soul_torch"
-        || name == "minecraft:redstone_torch"
-        || name == "minecraft:copper_torch" {
+    if _supp_place_name_buf == "minecraft:torch"
+        || _supp_place_name_buf == "minecraft:soul_torch"
+        || _supp_place_name_buf == "minecraft:redstone_torch"
+        || _supp_place_name_buf == "minecraft:copper_torch" {
         return y > chunk::MIN_Y && is_center_top_support(below);
     }
 
     // 12. Lanterns -> center bottom support when hanging, center top support when standing
-    if (name == "minecraft:lantern" || name == "minecraft:soul_lantern" || sup_str_ends_with(name, "_lantern"))
-        && name != "minecraft:sea_lantern"
-        && name != "minecraft:jack_o_lantern" {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        if sup_str_has_sub(st, "hanging=true") {
+    if (_supp_place_name_buf == "minecraft:lantern"
+        || _supp_place_name_buf == "minecraft:soul_lantern"
+        || sup_str_ends_with(_supp_place_name_buf, "_lantern"))
+        && _supp_place_name_buf != "minecraft:sea_lantern"
+        && _supp_place_name_buf != "minecraft:jack_o_lantern" {
+        _supp_place_state_buf.clear();
+        blocks::append_canonical_state(state, _supp_place_state_buf);
+        if sup_str_has_sub(_supp_place_state_buf, "hanging=true") {
             return y < chunk::MAX_Y && is_center_bottom_support(above);
         }
         return y > chunk::MIN_Y && is_center_top_support(below);
     }
 
     // 13. Redstone wire, repeaters, comparators, rails -> sturdy full top face below
-    if name == "minecraft:redstone_wire"
-        || name == "minecraft:repeater"
-        || name == "minecraft:comparator"
-        || name == "minecraft:rail"
-        || name == "minecraft:powered_rail"
-        || name == "minecraft:detector_rail"
-        || name == "minecraft:activator_rail" {
+    if _supp_place_name_buf == "minecraft:redstone_wire"
+        || _supp_place_name_buf == "minecraft:repeater"
+        || _supp_place_name_buf == "minecraft:comparator"
+        || _supp_place_name_buf == "minecraft:rail"
+        || _supp_place_name_buf == "minecraft:powered_rail"
+        || _supp_place_name_buf == "minecraft:detector_rail"
+        || _supp_place_name_buf == "minecraft:activator_rail" {
         return y > chunk::MIN_Y && is_sturdy_top_support(below);
     }
 
     // 14. Carpets -> non-air, non-fluid block below
-    if sup_str_ends_with(name, "_carpet") {
+    if sup_str_ends_with(_supp_place_name_buf, "_carpet") {
         return y > chunk::MIN_Y && !blocks::is_air_like(below) && !blocks::is_fluid(below);
     }
 
     // 15. Pressure plates -> center top support below
-    if sup_str_ends_with(name, "_pressure_plate") {
+    if sup_str_ends_with(_supp_place_name_buf, "_pressure_plate") {
         return y > chunk::MIN_Y && is_center_top_support(below);
     }
 
     // 16. Doors -> sturdy top support below + replaceable cell above
-    if sup_str_ends_with(name, "_door") && !sup_str_ends_with(name, "_trapdoor") {
+    if sup_str_ends_with(_supp_place_name_buf, "_door") && !sup_str_ends_with(_supp_place_name_buf, "_trapdoor") {
         return y > chunk::MIN_Y && y < chunk::MAX_Y
             && is_sturdy_top_support(below)
             && blocks::is_replaceable(above);
     }
 
     // 17. Beds -> replaceable head cell in facing direction
-    if sup_str_ends_with(name, "_bed") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        let fdx, fdz, ok_f = state_facing_xz(st);
+    if sup_str_ends_with(_supp_place_name_buf, "_bed") {
+        _supp_place_state_buf.clear();
+        blocks::append_canonical_state(state, _supp_place_state_buf);
+        let fdx, fdz, ok_f = state_facing_xz(_supp_place_state_buf);
         if !ok_f { return false; }
         let head_blk = get_block_dim(w, dim, x + fdx, y, z + fdz);
         return blocks::is_replaceable(head_blk);
     }
 
     // 18. Levers and buttons -> sturdy supporting face matching floor/ceiling/wall
-    if name == "minecraft:lever" || sup_str_ends_with(name, "_button") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        if sup_str_has_sub(st, "face=floor") {
+    if _supp_place_name_buf == "minecraft:lever" || sup_str_ends_with(_supp_place_name_buf, "_button") {
+        _supp_place_state_buf.clear();
+        blocks::append_canonical_state(state, _supp_place_state_buf);
+        if sup_str_has_sub(_supp_place_state_buf, "face=floor") {
             return y > chunk::MIN_Y && is_sturdy_top_support(below);
         }
-        if sup_str_has_sub(st, "face=ceiling") {
+        if sup_str_has_sub(_supp_place_state_buf, "face=ceiling") {
             return y < chunk::MAX_Y && is_sturdy_bottom_support(above);
         }
-        let fdx, fdz, ok_f = state_facing_xz(st);
+        let fdx, fdz, ok_f = state_facing_xz(_supp_place_state_buf);
         if !ok_f { return false; }
         let sup = get_block_dim(w, dim, x - fdx, y, z - fdz);
         return is_full_side_support(sup);
     }
 
     // 19. Ladders -> wall-only, full sturdy side face behind facing
-    if name == "minecraft:ladder" {
+    if _supp_place_name_buf == "minecraft:ladder" {
         if face == 0 || face == 1 { return false; }
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        let fdx, fdz, ok_f = state_facing_xz(st);
+        _supp_place_state_buf.clear();
+        blocks::append_canonical_state(state, _supp_place_state_buf);
+        let fdx, fdz, ok_f = state_facing_xz(_supp_place_state_buf);
         if !ok_f { return false; }
         let sup = get_block_dim(w, dim, x - fdx, y, z - fdz);
         return is_full_side_support(sup);
     }
 
     // 20. Signs and banners -> valid supporting block
-    if sup_str_ends_with(name, "_wall_hanging_sign") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        let fdx, fdz, ok_f = state_facing_xz(st);
+    if sup_str_ends_with(_supp_place_name_buf, "_wall_hanging_sign") {
+        _supp_place_state_buf.clear();
+        blocks::append_canonical_state(state, _supp_place_state_buf);
+        let fdx, fdz, ok_f = state_facing_xz(_supp_place_state_buf);
         if !ok_f { return false; }
         let s1 = get_block_dim(w, dim, x + fdz, y, z + fdx);
         let s2 = get_block_dim(w, dim, x - fdz, y, z - fdx);
         return blocks::is_solid(s1) || blocks::is_solid(s2);
     }
-    if sup_str_ends_with(name, "_hanging_sign") {
+    if sup_str_ends_with(_supp_place_name_buf, "_hanging_sign") {
         return y < chunk::MAX_Y && is_center_bottom_support(above);
     }
-    if sup_str_ends_with(name, "_wall_sign") || sup_str_ends_with(name, "_wall_banner") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        let fdx, fdz, ok_f = state_facing_xz(st);
+    if sup_str_ends_with(_supp_place_name_buf, "_wall_sign") || sup_str_ends_with(_supp_place_name_buf, "_wall_banner") {
+        _supp_place_state_buf.clear();
+        blocks::append_canonical_state(state, _supp_place_state_buf);
+        let fdx, fdz, ok_f = state_facing_xz(_supp_place_state_buf);
         if !ok_f { return false; }
         let sup = get_block_dim(w, dim, x - fdx, y, z - fdz);
         return blocks::is_solid(sup);
     }
-    if sup_str_ends_with(name, "_sign") || sup_str_ends_with(name, "_banner") {
+    if sup_str_ends_with(_supp_place_name_buf, "_sign") || sup_str_ends_with(_supp_place_name_buf, "_banner") {
         return y > chunk::MIN_Y && blocks::is_solid(below);
     }
 
     // 21. Vines -> adjacent full side support, or full solid / vine above
-    if name == "minecraft:vine" {
+    if _supp_place_name_buf == "minecraft:vine" {
         if y < chunk::MAX_Y {
             if is_full_side_support(above) { return true; }
-            var aname: u8[>..] = [];
-            blocks::append_name(above, aname);
-            if aname == "minecraft:vine" { return true; }
+            _supp_place_adj_name_buf.clear();
+            blocks::append_name(above, _supp_place_adj_name_buf);
+            if _supp_place_adj_name_buf == "minecraft:vine" { return true; }
         }
         let dx4: i32[4] = [1, -1, 0, 0];
         let dz4: i32[4] = [0, 0, 1, -1];
@@ -313,13 +323,17 @@ fn can_place_block_support_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, stat
     }
 
     // 22. Snow layers -> sturdy top support below (not ice, packed_ice, or barrier)
-    if name == "minecraft:snow" {
+    if _supp_place_name_buf == "minecraft:snow" {
         if y <= chunk::MIN_Y { return false; }
         if below == blocks::ICE { return false; }
-        var bname: u8[>..] = [];
-        blocks::append_name(below, bname);
-        if bname == "minecraft:packed_ice" || bname == "minecraft:barrier" { return false; }
-        if bname == "minecraft:honey_block" || bname == "minecraft:mud" || below == blocks::SOUL_SAND {
+        _supp_place_adj_name_buf.clear();
+        blocks::append_name(below, _supp_place_adj_name_buf);
+        if _supp_place_adj_name_buf == "minecraft:packed_ice" || _supp_place_adj_name_buf == "minecraft:barrier" {
+            return false;
+        }
+        if _supp_place_adj_name_buf == "minecraft:honey_block"
+            || _supp_place_adj_name_buf == "minecraft:mud"
+            || below == blocks::SOUL_SAND {
             return true;
         }
         return is_sturdy_top_support(below);
