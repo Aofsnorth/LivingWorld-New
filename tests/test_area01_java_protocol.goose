@@ -531,9 +531,15 @@ fn test_strict_protocol_admission_and_handshake_gates() {
     assert(net::tcp_send(c_slp, req) == req.len);
     var slp_rx: u8[>..] = [];
     var tries = 0;
-    while slp_rx.len == 0 && tries < 200 {
+    var slp_done = false;
+    while !slp_done && tries < 500 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
-        let _ = net::tcp_recv(c_slp, slp_rx, 2048);
+        let got = net::tcp_recv(c_slp, slp_rx, 2048);
+        if slp_rx.len > 0 {
+            let flen, fn0, fok = codec::read_i32(slp_rx, 0);
+            if fok && fn0 + flen <= slp_rx.len { slp_done = true; }
+        }
+        if !slp_done && got <= 0 { sleep_ms(1); }
         tries++;
     }
     assert(slp_rx.len > 16);
@@ -552,9 +558,15 @@ fn test_strict_protocol_admission_and_handshake_gates() {
     assert(net::tcp_send(c_slp, ping_wire) == ping_wire.len);
     var pong_rx: u8[>..] = [];
     tries = 0;
-    while pong_rx.len == 0 && tries < 200 {
+    var pong_done = false;
+    while !pong_done && tries < 500 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
-        let _ = net::tcp_recv(c_slp, pong_rx, 256);
+        let got = net::tcp_recv(c_slp, pong_rx, 256);
+        if pong_rx.len > 0 {
+            let flen, fn0, fok = codec::read_i32(pong_rx, 0);
+            if fok && fn0 + flen <= pong_rx.len { pong_done = true; }
+        }
+        if !pong_done && got <= 0 { sleep_ms(1); }
         tries++;
     }
     let plen_p, pn0, pok0 = codec::read_i32(pong_rx, 0);
@@ -571,9 +583,15 @@ fn test_strict_protocol_admission_and_handshake_gates() {
     send_handshake_packet(c_old, 776, 27005, java_packets::HS_INTENT_LOGIN);
     var old_rx: u8[>..] = [];
     tries = 0;
-    while old_rx.len == 0 && tries < 200 {
+    var old_done = false;
+    while !old_done && tries < 500 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
-        let _ = net::tcp_recv(c_old, old_rx, 1024);
+        let got = net::tcp_recv(c_old, old_rx, 1024);
+        if old_rx.len > 0 {
+            let flen, fn0, fok = codec::read_i32(old_rx, 0);
+            if fok && fn0 + flen <= old_rx.len { old_done = true; }
+        }
+        if !old_done && got <= 0 { sleep_ms(1); }
         tries++;
     }
     assert(old_rx.len > 0);
@@ -593,9 +611,15 @@ fn test_strict_protocol_admission_and_handshake_gates() {
     send_handshake_packet(c_tr, 777, 27005, java_packets::HS_INTENT_TRANSFER);
     var tr_rx: u8[>..] = [];
     tries = 0;
-    while tr_rx.len == 0 && tries < 200 {
+    var tr_done = false;
+    while !tr_done && tries < 500 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
-        let _ = net::tcp_recv(c_tr, tr_rx, 1024);
+        let got = net::tcp_recv(c_tr, tr_rx, 1024);
+        if tr_rx.len > 0 {
+            let flen, fn0, fok = codec::read_i32(tr_rx, 0);
+            if fok && fn0 + flen <= tr_rx.len { tr_done = true; }
+        }
+        if !tr_done && got <= 0 { sleep_ms(1); }
         tries++;
     }
     assert(tr_rx.len > 0);
@@ -614,8 +638,9 @@ fn test_strict_protocol_admission_and_handshake_gates() {
     assert(c_inv >= 0);
     send_handshake_packet(c_inv, 777, 27005, 99);
     tries = 0;
-    while jsrv.conns.len < 4 || (jsrv.conns[jsrv.conns.len - 1].state != java_proto::ConnState.Closed && tries < 200) {
+    while tries < 500 && (jsrv.conns.len < 4 || jsrv.conns[jsrv.conns.len - 1].state != java_proto::ConnState.Closed) {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if jsrv.conns.len < 4 || jsrv.conns[jsrv.conns.len - 1].state != java_proto::ConnState.Closed { sleep_ms(1); }
         tries++;
     }
     assert(jsrv.conns[jsrv.conns.len - 1].state == java_proto::ConnState.Closed);
@@ -632,9 +657,10 @@ fn test_strict_protocol_admission_and_handshake_gates() {
     assert(net::tcp_send(c_pre, ls_wire) == ls_wire.len);
     var l_rx: u8[>..] = [];
     tries = 0;
-    while l_rx.len <= 16 && tries < 200 {
+    while l_rx.len <= 16 && tries < 500 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
-        let _ = net::tcp_recv(c_pre, l_rx, 1024);
+        let got = net::tcp_recv(c_pre, l_rx, 1024);
+        if got <= 0 && l_rx.len <= 16 { sleep_ms(1); }
         tries++;
     }
     var ack_w: u8[>..] = [];
@@ -642,8 +668,9 @@ fn test_strict_protocol_admission_and_handshake_gates() {
     codec::frame_java_packet(ack_w, java_packets::SB_CFG_FINISH, empty);
     assert(net::tcp_send(c_pre, ack_w) == ack_w.len);
     tries = 0;
-    while jsrv.conns[jsrv.conns.len - 1].state != java_proto::ConnState.Closed && tries < 200 {
+    while jsrv.conns[jsrv.conns.len - 1].state != java_proto::ConnState.Closed && tries < 500 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if jsrv.conns[jsrv.conns.len - 1].state != java_proto::ConnState.Closed { sleep_ms(1); }
         tries++;
     }
     assert(jsrv.conns[jsrv.conns.len - 1].state == java_proto::ConnState.Closed);
@@ -816,8 +843,9 @@ fn test_use_item_on_resync_and_window_id_increment() {
     assert(cli >= 0);
     var srv_fd: i64 = -1;
     var tries:  i32 = 0;
-    while srv_fd < 0 && tries < 200 {
+    while srv_fd < 0 && tries < 500 {
         srv_fd = net::tcp_accept(lfd);
+        if srv_fd < 0 { sleep_ms(1); }
         tries++;
     }
     assert(srv_fd >= 0);
@@ -950,8 +978,9 @@ fn send_compressed_frame_and_expect_disconnect(port: i32, data_len: i32, payload
     assert(cli >= 0);
     var srv_fd: i64 = -1;
     var tries:  i32 = 0;
-    while srv_fd < 0 && tries < 200 {
+    while srv_fd < 0 && tries < 500 {
         srv_fd = net::tcp_accept(lfd);
+        if srv_fd < 0 { sleep_ms(1); }
         tries++;
     }
     assert(srv_fd >= 0);
@@ -1186,13 +1215,13 @@ fn test_contact_delta_movement_and_t1_motion_sync() {
     assert(owner_cli >= 0);
     var owner_srv: i64 = -1;
     var tries:     i32 = 0;
-    while owner_srv < 0 && tries < 200 { owner_srv = net::tcp_accept(lfd); tries++; }
+    while owner_srv < 0 && tries < 500 { owner_srv = net::tcp_accept(lfd); if owner_srv < 0 { sleep_ms(1); } tries++; }
     assert(owner_srv >= 0);
     let obs_cli = net::tcp_connect("127.0.0.1", 39271);
     assert(obs_cli >= 0);
     var obs_srv: i64 = -1;
     tries = 0;
-    while obs_srv < 0 && tries < 200 { obs_srv = net::tcp_accept(lfd); tries++; }
+    while obs_srv < 0 && tries < 500 { obs_srv = net::tcp_accept(lfd); if obs_srv < 0 { sleep_ms(1); } tries++; }
     assert(obs_srv >= 0);
     var jsrv = java_proto::Server {};
     let veid = pmgr.players[vidx].entity_id;
@@ -1441,8 +1470,9 @@ fn test_java_26_3_chunk_batching_and_received_ack() {
     assert(cli >= 0);
     var srv_fd: i64 = -1;
     var tries:  i32 = 0;
-    while srv_fd < 0 && tries < 200 {
+    while srv_fd < 0 && tries < 500 {
         srv_fd = net::tcp_accept(lfd);
+        if srv_fd < 0 { sleep_ms(1); }
         tries++;
     }
     assert(srv_fd >= 0);
@@ -1519,8 +1549,9 @@ fn test_java_26_3_gamemode_player_info_and_respawn_bundles() {
     assert(cli >= 0);
     var srv_fd: i64 = -1;
     var tries:  i32 = 0;
-    while srv_fd < 0 && tries < 200 {
+    while srv_fd < 0 && tries < 500 {
         srv_fd = net::tcp_accept(lfd);
+        if srv_fd < 0 { sleep_ms(1); }
         tries++;
     }
     assert(srv_fd >= 0);
