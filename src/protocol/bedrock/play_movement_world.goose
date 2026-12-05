@@ -220,9 +220,9 @@ fn check_bedrock_pressure_plate(
         let old_blk = world::get_block_dim(w, pdim, ox, oy, oz);
         if redstone::is_pressure_plate(old_blk) {
             let rem = count_bedrock_players_on_plate(pmgr, pdim, ox, oy, oz);
-            if redstone::release_pressure_plate(w, ox, oy, oz, rem, true) {
+            if redstone::release_pressure_plate_dim(w, pdim, ox, oy, oz, rem, true) {
                 emit_block_change(s, ox, oy, oz, world::get_block_dim(w, pdim, ox, oy, oz));
-                trigger_redstone_and_tnt(s, w, pmgr, ox, oy, oz);
+                trigger_redstone_and_tnt_dim(s, w, pmgr, pdim, ox, oy, oz);
             }
         }
     }
@@ -235,13 +235,13 @@ fn check_bedrock_pressure_plate(
 
     let cnt = count_bedrock_players_on_plate(pmgr, pdim, px, py, pz);
     let eff_cnt: i32 = if cnt > 0 { cnt } else { 1 };
-    if redstone::press_pressure_plate(w, px, py, pz, eff_cnt, true) {
+    if redstone::press_pressure_plate_dim(w, pdim, px, py, pz, eff_cnt, true) {
         let new_st = world::get_block_dim(w, pdim, px, py, pz);
         emit_block_change(s, px, py, pz, new_st);
         g_bmvw_pkt.clear();
         bedrock_packets::encode_play_sound(g_bmvw_pkt, "random.click", px + 0.5, py + 0.5, pz + 0.5, 0.3, 0.6);
         broadcast_game_packet(s, g_bmvw_pkt);
-        trigger_redstone_and_tnt(s, w, pmgr, px, py, pz);
+        trigger_redstone_and_tnt_dim(s, w, pmgr, pdim, px, py, pz);
     }
 }
 

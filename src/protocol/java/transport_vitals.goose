@@ -49,10 +49,10 @@ fn broadcast_block_update(s: Server&, x: i32, y: i32, z: i32, state: u16) {
     }
 }
 
-fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&, x: i32, y: i32, z: i32) {
+fn trigger_redstone_and_tnt_dim(s: Server&, w: world::World&, pmgr: player::Manager&, dim: i32, x: i32, y: i32, z: i32) {
     g_rs_changed.clear();
     g_rs_tnt.clear();
-    let _ = redstone::propagate_collect(w, x, y, z, g_rs_changed, g_rs_tnt);
+    let _ = redstone::propagate_collect_dim(w, dim, x, y, z, g_rs_changed, g_rs_tnt);
     for ch in g_rs_changed {
         broadcast_block_update(s, ch.x, ch.y, ch.z, ch.state);
         if redstone::is_bell(ch.state) && redstone::get_prop_bool(ch.state, "powered") {
@@ -77,9 +77,13 @@ fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&
         }
     }
     for tnt in g_rs_tnt {
-        let _ = combat_sim::spawn_primed_tnt_default(combat_sim::g_primed_tnt, w, tnt.x, tnt.y, tnt.z);
+        let _ = combat_sim::spawn_primed_tnt_default_dim(combat_sim::g_primed_tnt, w, dim, tnt.x, tnt.y, tnt.z);
         broadcast_block_update(s, tnt.x, tnt.y, tnt.z, blocks::AIR);
     }
+}
+
+fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&, x: i32, y: i32, z: i32) {
+    trigger_redstone_and_tnt_dim(s, w, pmgr, world::DIM_OVERWORLD, x, y, z);
 }
 
 // Single-packet full player inventory sync (ContainerSetContent, ID 18) instead of 41 per-slot packets/allocations.

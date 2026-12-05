@@ -416,7 +416,7 @@ fn place_java_block(
     pmgr.players[c.player_idx].pending_swing = true;
 
     if redstone::is_redstone_block(final_id) {
-        trigger_redstone_and_tnt(s, w, pmgr, px, py, pz);
+        trigger_redstone_and_tnt_dim(s, w, pmgr, pdim, px, py, pz);
     }
     if pmgr.players[c.player_idx].gamemode != GM_CREATIVE && pmgr.players[c.player_idx].inventory[slot].count > 0 {
         pmgr.players[c.player_idx].inventory[slot].count--;

@@ -557,8 +557,8 @@ fn handle_play_use_item_on_inner(
                     broadcast_play(s, g_pwi_pkt);
                 }
             }
-            if fres.trigger_redstone && pdim == world::DIM_OVERWORLD {
-                trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
+            if fres.trigger_redstone {
+                trigger_redstone_and_tnt_dim(s, w, pmgr, pdim, bx, by, bz);
             }
             g_pwi_pkt.clear();
             java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
@@ -586,7 +586,7 @@ fn handle_play_use_item_on_inner(
                 return;
             }
         }
-        if redstone::interact_block(w, bx, by, bz) {
+        if redstone::interact_block_dim(w, pdim, bx, by, bz) {
             let new_st = world::get_block_dim(w, pdim, bx, by, bz);
             broadcast_block_update(s, bx, by, bz, new_st);
             g_pwi_name.clear();
@@ -613,7 +613,7 @@ fn handle_play_use_item_on_inner(
             java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
             broadcast_play_except(s, c.fd, g_pwi_pkt);
             pmgr.players[c.player_idx].pending_swing = true;
-            trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
+            trigger_redstone_and_tnt_dim(s, w, pmgr, pdim, bx, by, bz);
             send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
             return;
         }

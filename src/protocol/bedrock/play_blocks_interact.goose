@@ -502,7 +502,7 @@ fn try_interact_bedrock_block(
             }
         }
         if fres.trigger_redstone {
-            trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
+            trigger_redstone_and_tnt_dim(s, w, pmgr, pdim, bx, by, bz);
         }
         broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
         return true;
@@ -524,8 +524,8 @@ fn try_interact_bedrock_block(
     }
 
     // Interact with redstone/doors/trapdoors/fence gates/levers when not sneaking with an item
-    if redstone::interact_block(w, bx, by, bz) {
-        let rdim = pmgr.players[pidx].dim;
+    let rdim = pmgr.players[pidx].dim;
+    if redstone::interact_block_dim(w, rdim, bx, by, bz) {
         let new_st = world::get_block_dim(w, rdim, bx, by, bz);
         emit_block_change(s, bx, by, bz, new_st);
         g_bint_name.clear();
@@ -549,7 +549,7 @@ fn try_interact_bedrock_block(
             }
         }
         broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
-        trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
+        trigger_redstone_and_tnt_dim(s, w, pmgr, rdim, bx, by, bz);
         return true;
     }
     return false;

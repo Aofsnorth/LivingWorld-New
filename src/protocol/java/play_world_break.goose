@@ -127,7 +127,7 @@ fn handle_play_player_action(
                 }
             }
             if redstone::is_redstone_block(cur_blk) {
-                trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
+                trigger_redstone_and_tnt_dim(s, w, pmgr, p.dim, bx, by, bz);
             }
             if randomticks::is_log_block(cur_blk) {
                 randomticks::notify_log_broken(w, p.dim, bx, by, bz);

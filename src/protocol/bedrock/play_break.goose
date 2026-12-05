@@ -303,7 +303,7 @@ fn break_block_bedrock_with_sync(
         }
     }
     if redstone::is_redstone_block(cur_blk) {
-        trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
+        trigger_redstone_and_tnt_dim(s, w, pmgr, pdim, bx, by, bz);
     }
     if pmgr.players[pidx].gamemode != 1 {
         g_bbrk_str.clear();

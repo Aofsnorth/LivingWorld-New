@@ -269,7 +269,7 @@ fn handle_bedrock_click_block(
             send_reliable(s, peer_idx, g_bblk_psnd);
             broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
             if redstone::is_redstone_block(place_id) {
-                trigger_redstone_and_tnt(s, w, pmgr, px, py, pz);
+                trigger_redstone_and_tnt_dim(s, w, pmgr, pdim, px, py, pz);
             }
             if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
                 pmgr.players[pidx].inventory[hslot].count--;

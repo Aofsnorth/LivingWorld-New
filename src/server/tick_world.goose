@@ -71,9 +71,9 @@ fn drain_redstone_queues(
     for i in g_rs_tnt_ignitions.len {
         let ign = g_rs_tnt_ignitions[i];
         if command::g_gamerules.tnt_explodes {
-            let _ = combat_sim::spawn_primed_tnt(combat_sim::g_primed_tnt, w, ign.x, ign.y, ign.z, ign.fuse_ticks);
+            let _ = combat_sim::spawn_primed_tnt_dim(combat_sim::g_primed_tnt, w, ign.dim, ign.x, ign.y, ign.z, ign.fuse_ticks);
         } else {
-            world::set_block(w, ign.x, ign.y, ign.z, blocks::TNT);
+            world::set_block_dim(w, ign.dim, ign.x, ign.y, ign.z, blocks::TNT);
         }
     }
 

@@ -423,9 +423,9 @@ fn check_java_pressure_plate(
             let old_blk = world::get_block_or_air_dim(w, dim, ox, oy, oz);
             if old_blk != blocks::AIR && redstone::is_pressure_plate(old_blk) {
                 let rem = count_java_players_on_plate(pmgr, dim, ox, oy, oz);
-                if redstone::release_pressure_plate(w, ox, oy, oz, rem, true) {
+                if redstone::release_pressure_plate_dim(w, dim, ox, oy, oz, rem, true) {
                     broadcast_block_update(s, ox, oy, oz, world::get_block_dim(w, dim, ox, oy, oz));
-                    trigger_redstone_and_tnt(s, w, pmgr, ox, oy, oz);
+                    trigger_redstone_and_tnt_dim(s, w, pmgr, dim, ox, oy, oz);
                 }
             }
         }
@@ -436,14 +436,14 @@ fn check_java_pressure_plate(
 
     let cnt = count_java_players_on_plate(pmgr, dim, px, py, pz);
     let eff_cnt: i32 = if cnt > 0 { cnt } else { 1 };
-    if redstone::press_pressure_plate(w, px, py, pz, eff_cnt, true) {
+    if redstone::press_pressure_plate_dim(w, dim, px, py, pz, eff_cnt, true) {
         let new_st = world::get_block_dim(w, dim, px, py, pz);
         broadcast_block_update(s, px, py, pz, new_st);
         g_pw_pkt.clear();
         let sname = java_plate_sound(new_st, true);
         java_packets::encode_sound(g_pw_pkt, sname, SOUND_CAT_BLOCKS, px + 0.5, py + 0.5, pz + 0.5, 0.3, 1.0, 0);
         broadcast_play(s, g_pw_pkt);
-        trigger_redstone_and_tnt(s, w, pmgr, px, py, pz);
+        trigger_redstone_and_tnt_dim(s, w, pmgr, dim, px, py, pz);
     }
 }
 

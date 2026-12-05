@@ -29,42 +29,42 @@ checkfree fn find_wire_idx(wires: const WirePos[:], x: i32, y: i32, z: i32) -> i
 }
 
 // Discovers all redstone wires connected to (wx, wy, wz) including step-up and step-down 1 block.
-fn collect_wire_component(w: world::World&, seed_x: i32, seed_y: i32, seed_z: i32, wires: WirePos[>..]&) {
+fn collect_wire_component_dim(w: world::World&, dim: i32, seed_x: i32, seed_y: i32, seed_z: i32, wires: WirePos[>..]&) {
     if find_wire_idx(wires, seed_x, seed_y, seed_z) >= 0 { return; }
-    if !is_redstone_wire(world::get_block(w, seed_x, seed_y, seed_z)) { return; }
+    if !is_redstone_wire(world::get_block_dim(w, dim, seed_x, seed_y, seed_z)) { return; }
 
     var head = wires.len;
-    let cn0, ce0, cs0, cw0 = compute_wire_connections(w, seed_x, seed_y, seed_z);
+    let cn0, ce0, cs0, cw0 = compute_wire_connections_dim(w, dim, seed_x, seed_y, seed_z);
     wires.push(WirePos { x: seed_x, y: seed_y, z: seed_z, power: 0, n: cn0, e: ce0, s: cs0, w: cw0 });
 
     let hdirs: u8[4] = [DIR_NORTH, DIR_EAST, DIR_SOUTH, DIR_WEST];
     while head < wires.len && wires.len < 256 {
         let cur = wires[head];
         head++;
-        let above_opaque = is_opaque_conductor(world::get_block(w, cur.x, cur.y + 1, cur.z));
+        let above_opaque = is_opaque_conductor(world::get_block_dim(w, dim, cur.x, cur.y + 1, cur.z));
         for d in hdirs {
             let nx = cur.x + dir_dx(d);
             let nz = cur.z + dir_dz(d);
-            let nb = world::get_block(w, nx, cur.y, nz);
+            let nb = world::get_block_dim(w, dim, nx, cur.y, nz);
 
             // Same-level wire
             if is_redstone_wire(nb) && find_wire_idx(wires, nx, cur.y, nz) < 0 {
-                let cn, ce, cs, cw = compute_wire_connections(w, nx, cur.y, nz);
+                let cn, ce, cs, cw = compute_wire_connections_dim(w, dim, nx, cur.y, nz);
                 wires.push(WirePos { x: nx, y: cur.y, z: nz, power: 0, n: cn, e: ce, s: cs, w: cw });
             }
             // Step-up wire (blocked if block above cur is opaque)
             if !above_opaque {
-                let nb_up = world::get_block(w, nx, cur.y + 1, nz);
+                let nb_up = world::get_block_dim(w, dim, nx, cur.y + 1, nz);
                 if is_redstone_wire(nb_up) && find_wire_idx(wires, nx, cur.y + 1, nz) < 0 {
-                    let cn, ce, cs, cw = compute_wire_connections(w, nx, cur.y + 1, nz);
+                    let cn, ce, cs, cw = compute_wire_connections_dim(w, dim, nx, cur.y + 1, nz);
                     wires.push(WirePos { x: nx, y: cur.y + 1, z: nz, power: 0, n: cn, e: ce, s: cs, w: cw });
                 }
             }
             // Step-down wire (blocked if block at (nx, cur.y, nz) is opaque)
             if !is_opaque_conductor(nb) {
-                let nb_dn = world::get_block(w, nx, cur.y - 1, nz);
+                let nb_dn = world::get_block_dim(w, dim, nx, cur.y - 1, nz);
                 if is_redstone_wire(nb_dn) && find_wire_idx(wires, nx, cur.y - 1, nz) < 0 {
-                    let cn, ce, cs, cw = compute_wire_connections(w, nx, cur.y - 1, nz);
+                    let cn, ce, cs, cw = compute_wire_connections_dim(w, dim, nx, cur.y - 1, nz);
                     wires.push(WirePos { x: nx, y: cur.y - 1, z: nz, power: 0, n: cn, e: ce, s: cs, w: cw });
                 }
             }
@@ -72,7 +72,11 @@ fn collect_wire_component(w: world::World&, seed_x: i32, seed_y: i32, seed_z: i3
     }
 }
 
-fn collect_affected_around(w: world::World&, cx: i32, cy: i32, cz: i32, targets: BlockPos[>..]&) {
+fn collect_wire_component(w: world::World&, seed_x: i32, seed_y: i32, seed_z: i32, wires: WirePos[>..]&) {
+    collect_wire_component_dim(w, world::DIM_OVERWORLD, seed_x, seed_y, seed_z, wires);
+}
+
+fn collect_affected_around_dim(w: world::World&, dim: i32, cx: i32, cy: i32, cz: i32, targets: BlockPos[>..]&) {
     push_unique_pos(targets, cx, cy, cz);
     for d in 6 {
         let dir = d as u8;
@@ -80,7 +84,7 @@ fn collect_affected_around(w: world::World&, cx: i32, cy: i32, cz: i32, targets:
         let ny = cy + dir_dy(dir);
         let nz = cz + dir_dz(dir);
         push_unique_pos(targets, nx, ny, nz);
-        let nb = world::get_block(w, nx, ny, nz);
+        let nb = world::get_block_dim(w, dim, nx, ny, nz);
         // Also check mechanisms touching an adjacent opaque conductor block
         if is_opaque_conductor(nb) {
             for d2 in 6 {
@@ -91,11 +95,16 @@ fn collect_affected_around(w: world::World&, cx: i32, cy: i32, cz: i32, targets:
     }
 }
 
+fn collect_affected_around(w: world::World&, cx: i32, cy: i32, cz: i32, targets: BlockPos[>..]&) {
+    collect_affected_around_dim(w, world::DIM_OVERWORLD, cx, cy, cz, targets);
+}
+
 // Propagates redstone power (0..15) from (sx, sy, sz), updating wire power & directional
 // connections, lamps, doors/trapdoors/fence gates, TNT hits, torches, repeaters, comparators,
 // and pistons/sticky pistons.
-fn propagate_collect(
+fn propagate_collect_dim(
     w:        world::World&,
+    dim:      i32,
     sx:       i32,
     sy:       i32,
     sz:       i32,
@@ -104,7 +113,7 @@ fn propagate_collect(
 ) -> i32 {
     var seeds: BlockPos[>..] = [];
     seeds.push(BlockPos { x: sx, y: sy, z: sz });
-    let _ = notify_observers(w, sx, sy, sz);
+    let _ = notify_observers_dim(w, dim, sx, sy, sz);
     var seed_idx:      i64 = 0;
     var lamps_updated: i32 = 0;
 
@@ -116,27 +125,27 @@ fn propagate_collect(
 
         // Pre-update a daylight detector at the seed position before Phase 2 wire relaxation
         // so adjacent wires immediately observe its computed power on placement/update.
-        let seed_blk = world::get_block(w, cur_sx, cur_sy, cur_sz);
+        let seed_blk = world::get_block_dim(w, dim, cur_sx, cur_sy, cur_sz);
         if is_daylight_detector(seed_blk) {
-            if update_daylight_detector(w, world::DIM_OVERWORLD, cur_sx, cur_sy, cur_sz) {
-                let after = world::get_block(w, cur_sx, cur_sy, cur_sz);
+            if update_daylight_detector(w, dim, cur_sx, cur_sy, cur_sz) {
+                let after = world::get_block_dim(w, dim, cur_sx, cur_sy, cur_sz);
                 changed.push(ChangedBlock { x: cur_sx, y: cur_sy, z: cur_sz, state: after });
             }
-            schedule_daylight_detector_tick(w, world::DIM_OVERWORLD, cur_sx, cur_sy, cur_sz);
+            schedule_daylight_detector_tick(w, dim, cur_sx, cur_sy, cur_sz);
         }
 
         // Phase 1: Discover all connected wire components touching (cur_sx, cur_sy, cur_sz) or its conducted blocks
         var raw_wires: WirePos[>..] = [];
-        collect_wire_component(w, cur_sx, cur_sy, cur_sz, raw_wires);
+        collect_wire_component_dim(w, dim, cur_sx, cur_sy, cur_sz, raw_wires);
         for d in 6 {
             let dir = d as u8;
             let nx = cur_sx + dir_dx(dir);
             let ny = cur_sy + dir_dy(dir);
             let nz = cur_sz + dir_dz(dir);
-            collect_wire_component(w, nx, ny, nz, raw_wires);
+            collect_wire_component_dim(w, dim, nx, ny, nz, raw_wires);
             for d2 in 6 {
                 let dir2 = d2 as u8;
-                collect_wire_component(w, nx + dir_dx(dir2), ny + dir_dy(dir2), nz + dir_dz(dir2), raw_wires);
+                collect_wire_component_dim(w, dim, nx + dir_dx(dir2), ny + dir_dy(dir2), nz + dir_dz(dir2), raw_wires);
             }
         }
 
@@ -145,9 +154,9 @@ fn propagate_collect(
         var broken_wires: BlockPos[>..] = [];
         var wires:        WirePos[>..]  = [];
         for wp in raw_wires {
-            let cur = world::get_block(w, wp.x, wp.y, wp.z);
-            if !can_survive(w, wp.x, wp.y, wp.z, cur) {
-                world::set_block(w, wp.x, wp.y, wp.z, blocks::AIR);
+            let cur = world::get_block_dim(w, dim, wp.x, wp.y, wp.z);
+            if !can_survive_dim(w, dim, wp.x, wp.y, wp.z, cur) {
+                world::set_block_dim(w, dim, wp.x, wp.y, wp.z, blocks::AIR);
                 changed.push(ChangedBlock { x: wp.x, y: wp.y, z: wp.z, state: blocks::AIR });
                 push_unique_pos(broken_wires, wp.x, wp.y, wp.z);
             } else {
@@ -156,7 +165,7 @@ fn propagate_collect(
         }
         if broken_wires.len > 0 {
             for &wp in wires {
-                let cn, ce, cs, cw = compute_wire_connections(w, wp.x, wp.y, wp.z);
+                let cn, ce, cs, cw = compute_wire_connections_dim(w, dim, wp.x, wp.y, wp.z);
                 wp.n = cn;
                 wp.e = ce;
                 wp.s = cs;
@@ -166,7 +175,7 @@ fn propagate_collect(
 
         // Phase 2: Multi-source relaxation across wire component (0..15)
         for &wp in wires {
-            wp.power = get_wire_external_power(w, wp.x, wp.y, wp.z);
+            wp.power = get_wire_external_power_dim(w, dim, wp.x, wp.y, wp.z);
         }
 
         let wslice: WirePos[:] = wires;
@@ -183,7 +192,7 @@ fn propagate_collect(
                 let cx = wslice[i].x;
                 let cy = wslice[i].y;
                 let cz = wslice[i].z;
-                let above_opaque = is_opaque_conductor(world::get_block(w, cx, cy + 1, cz));
+                let above_opaque = is_opaque_conductor(world::get_block_dim(w, dim, cx, cy + 1, cz));
 
                 for d in hdirs {
                     let nx = cx + dir_dx(d);
@@ -201,7 +210,7 @@ fn propagate_collect(
                             relaxed = true;
                         }
                     }
-                    if wire_can_propagate_down(w, cx, cy, cz, d) {
+                    if wire_can_propagate_down_dim(w, dim, cx, cy, cz, d) {
                         let idx_d = find_wire_idx(wslice, nx, cy - 1, nz);
                         if idx_d >= 0 && idx_d < wslice.len && wslice[idx_d].power < next_p {
                             wslice[idx_d].power = next_p;
@@ -214,43 +223,43 @@ fn propagate_collect(
 
         // Phase 3: Commit updated wire states (connections + power) once per wire
         for wp in wires {
-            let cur = world::get_block(w, wp.x, wp.y, wp.z);
+            let cur = world::get_block_dim(w, dim, wp.x, wp.y, wp.z);
             let next, ok = build_wire_state(wp.n, wp.e, wp.s, wp.w, wp.power);
             if ok && next != cur {
-                world::set_block(w, wp.x, wp.y, wp.z, next);
+                world::set_block_dim(w, dim, wp.x, wp.y, wp.z, next);
                 changed.push(ChangedBlock { x: wp.x, y: wp.y, z: wp.z, state: next });
             }
         }
 
         // Phase 4: Gather affected non-wire mechanisms & update them
         var targets: BlockPos[>..] = [];
-        collect_affected_around(w, cur_sx, cur_sy, cur_sz, targets);
+        collect_affected_around_dim(w, dim, cur_sx, cur_sy, cur_sz, targets);
         for wp in wires {
-            collect_affected_around(w, wp.x, wp.y, wp.z, targets);
+            collect_affected_around_dim(w, dim, wp.x, wp.y, wp.z, targets);
         }
         for bw in broken_wires {
-            collect_affected_around(w, bw.x, bw.y, bw.z, targets);
+            collect_affected_around_dim(w, dim, bw.x, bw.y, bw.z, targets);
         }
 
         for tp in targets {
             let tx = tp.x;
             let ty = tp.y;
             let tz = tp.z;
-            let blk = world::get_block(w, tx, ty, tz);
+            let blk = world::get_block_dim(w, dim, tx, ty, tz);
             if blocks::is_air_like(blk) || is_redstone_wire(blk) { continue; }
 
             if is_redstone_lamp(blk) {
-                if update_redstone_lamp(w, tx, ty, tz) {
-                    changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: world::get_block(w, tx, ty, tz) });
+                if update_redstone_lamp_dim(w, dim, tx, ty, tz) {
+                    changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: world::get_block_dim(w, dim, tx, ty, tz) });
                     lamps_updated++;
                 }
             } else if is_tnt(blk) {
-                var ignited = get_power_into_component(w, tx, ty, tz, DIR_NONE) > 0;
+                var ignited = get_power_into_component_dim(w, dim, tx, ty, tz, DIR_NONE) > 0;
                 if !ignited {
                     // Also allow adjacent powered wire to ignite TNT
                     for d in 6 {
                         let dir = d as u8;
-                        let nb = world::get_block(w, tx + dir_dx(dir), ty + dir_dy(dir), tz + dir_dz(dir));
+                        let nb = world::get_block_dim(w, dim, tx + dir_dx(dir), ty + dir_dy(dir), tz + dir_dz(dir));
                         if is_redstone_wire(nb) && wire_power_of(nb) > 0 {
                             ignited = true;
                             break;
@@ -270,12 +279,12 @@ fn propagate_collect(
                     }
                 }
             } else if is_door(blk) {
-                let powered = get_power_into_component(w, tx, ty, tz, DIR_NONE) > 0;
+                let powered = get_power_into_component_dim(w, dim, tx, ty, tz, DIR_NONE) > 0;
                 var st: u8[>..] = [];
                 blocks::append_canonical_state(blk, st);
                 let other_y = if has_sub(st, "half=lower") { ty + 1 } else { ty - 1 };
-                let other = world::get_block(w, tx, other_y, tz);
-                let other_powered = is_door(other) && get_power_into_component(w, tx, other_y, tz, DIR_NONE) > 0;
+                let other = world::get_block_dim(w, dim, tx, other_y, tz);
+                let other_powered = is_door(other) && get_power_into_component_dim(w, dim, tx, other_y, tz, DIR_NONE) > 0;
                 let want_powered = powered || other_powered;
                 let cur_powered = get_prop_bool(blk, "powered");
                 let other_cur_powered = is_door(other) && get_prop_bool(other, "powered");
@@ -288,7 +297,7 @@ fn propagate_collect(
                     let p2, ok2 = set_bool_prop(cur_b, "open", want_powered);
                     if ok2 { cur_b = p2; }
                     if cur_b != blk {
-                        world::set_block(w, tx, ty, tz, cur_b);
+                        world::set_block_dim(w, dim, tx, ty, tz, cur_b);
                         changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: cur_b });
                     }
                     if is_door(other) {
@@ -298,13 +307,13 @@ fn propagate_collect(
                         let o2, ook2 = set_bool_prop(cur_o, "open", want_powered);
                         if ook2 { cur_o = o2; }
                         if cur_o != other {
-                            world::set_block(w, tx, other_y, tz, cur_o);
+                            world::set_block_dim(w, dim, tx, other_y, tz, cur_o);
                             changed.push(ChangedBlock { x: tx, y: other_y, z: tz, state: cur_o });
                         }
                     }
                 }
             } else if is_trapdoor(blk) || is_fence_gate(blk) {
-                let want_powered = get_power_into_component(w, tx, ty, tz, DIR_NONE) > 0;
+                let want_powered = get_power_into_component_dim(w, dim, tx, ty, tz, DIR_NONE) > 0;
                 let cur_powered = get_prop_bool(blk, "powered");
                 if want_powered != cur_powered {
                     var cur_b = blk;
@@ -313,72 +322,72 @@ fn propagate_collect(
                     let p2, ok2 = set_bool_prop(cur_b, "open", want_powered);
                     if ok2 { cur_b = p2; }
                     if cur_b != blk {
-                        world::set_block(w, tx, ty, tz, cur_b);
+                        world::set_block_dim(w, dim, tx, ty, tz, cur_b);
                         changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: cur_b });
                     }
                 }
             } else if is_bell(blk) {
-                let want_powered = get_power_into_component(w, tx, ty, tz, DIR_NONE) > 0;
+                let want_powered = get_power_into_component_dim(w, dim, tx, ty, tz, DIR_NONE) > 0;
                 let cur_powered = get_prop_bool(blk, "powered");
                 if want_powered != cur_powered {
                     let next, ok = set_bool_prop(blk, "powered", want_powered);
                     if ok && next != blk {
-                        world::set_block(w, tx, ty, tz, next);
+                        world::set_block_dim(w, dim, tx, ty, tz, next);
                         changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: next });
                     }
                 }
             } else if is_redstone_torch(blk) {
-                schedule_torch_check(w, tx, ty, tz);
+                schedule_torch_check_dim(w, dim, tx, ty, tz);
             } else if is_repeater(blk) {
-                if update_repeater_state(w, tx, ty, tz, changed) {
+                if update_repeater_state_dim(w, dim, tx, ty, tz, changed) {
                     push_unique_pos(seeds, tx, ty, tz);
                 }
             } else if is_comparator(blk) {
-                if !can_survive(w, tx, ty, tz, blk) {
-                    world::set_block(w, tx, ty, tz, blocks::AIR);
-                    set_comparator_output(world::DIM_OVERWORLD, tx, ty, tz, 0);
+                if !can_survive_dim(w, dim, tx, ty, tz, blk) {
+                    world::set_block_dim(w, dim, tx, ty, tz, blocks::AIR);
+                    set_comparator_output(dim, tx, ty, tz, 0);
                     changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: blocks::AIR });
                     push_unique_pos(seeds, tx, ty, tz);
                 } else {
-                    schedule_comparator_check(w, tx, ty, tz);
+                    schedule_comparator_check_dim(w, dim, tx, ty, tz);
                 }
             } else if is_daylight_detector(blk) {
-                if update_daylight_detector(w, world::DIM_OVERWORLD, tx, ty, tz) {
-                    let after = world::get_block(w, tx, ty, tz);
+                if update_daylight_detector(w, dim, tx, ty, tz) {
+                    let after = world::get_block_dim(w, dim, tx, ty, tz);
                     changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: after });
                     push_unique_pos(seeds, tx, ty, tz);
                 }
-                schedule_daylight_detector_tick(w, world::DIM_OVERWORLD, tx, ty, tz);
+                schedule_daylight_detector_tick(w, dim, tx, ty, tz);
             } else if is_dispenser_or_dropper(blk) {
-                let _ = update_dispenser_or_dropper(w, tx, ty, tz);
-                let after = world::get_block(w, tx, ty, tz);
+                let _ = update_dispenser_or_dropper_dim(w, dim, tx, ty, tz);
+                let after = world::get_block_dim(w, dim, tx, ty, tz);
                 if after != blk {
                     changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: after });
                 }
             } else if is_copper_bulb(blk) {
-                if update_copper_bulb(w, tx, ty, tz) {
-                    let after = world::get_block(w, tx, ty, tz);
+                if update_copper_bulb_dim(w, dim, tx, ty, tz) {
+                    let after = world::get_block_dim(w, dim, tx, ty, tz);
                     changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: after });
                     push_unique_pos(seeds, tx, ty, tz);
                 }
             } else if is_note_block(blk) {
-                let _ = update_note_block_redstone(w, tx, ty, tz);
-                let after = world::get_block(w, tx, ty, tz);
+                let _ = update_note_block_redstone_dim(w, dim, tx, ty, tz);
+                let after = world::get_block_dim(w, dim, tx, ty, tz);
                 if after != blk {
                     changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: after });
                 }
             } else if is_hopper(blk) {
-                if update_hopper_blockstate_lock(w, tx, ty, tz) {
-                    let after = world::get_block(w, tx, ty, tz);
+                if update_hopper_blockstate_lock_dim(w, dim, tx, ty, tz) {
+                    let after = world::get_block_dim(w, dim, tx, ty, tz);
                     changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: after });
                 }
             } else if is_crafter(blk) {
-                if update_crafter_redstone(w, tx, ty, tz) {
-                    let after = world::get_block(w, tx, ty, tz);
+                if update_crafter_redstone_dim(w, dim, tx, ty, tz) {
+                    let after = world::get_block_dim(w, dim, tx, ty, tz);
                     changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: after });
                 }
             } else if is_any_piston(blk) {
-                update_piston(w, tx, ty, tz, changed);
+                update_piston_dim(w, dim, tx, ty, tz, changed);
             }
         }
     }
@@ -386,10 +395,25 @@ fn propagate_collect(
     return lamps_updated;
 }
 
-fn propagate_from(w: world::World&, sx: i32, sy: i32, sz: i32) -> i32 {
+fn propagate_collect(
+    w:        world::World&,
+    sx:       i32,
+    sy:       i32,
+    sz:       i32,
+    changed:  ChangedBlock[>..]&,
+    tnt_hits: ChangedBlock[>..]&,
+) -> i32 {
+    return propagate_collect_dim(w, world::DIM_OVERWORLD, sx, sy, sz, changed, tnt_hits);
+}
+
+fn propagate_from_dim(w: world::World&, dim: i32, sx: i32, sy: i32, sz: i32) -> i32 {
     var changed:  ChangedBlock[>..] = [];
     var tnt_hits: ChangedBlock[>..] = [];
-    return propagate_collect(w, sx, sy, sz, changed, tnt_hits);
+    return propagate_collect_dim(w, dim, sx, sy, sz, changed, tnt_hits);
+}
+
+fn propagate_from(w: world::World&, sx: i32, sy: i32, sz: i32) -> i32 {
+    return propagate_from_dim(w, world::DIM_OVERWORLD, sx, sy, sz);
 }
 
 fn push_changed_dedup(changed: ChangedBlock[>..]&, x: i32, y: i32, z: i32, state: u16) {
@@ -402,20 +426,25 @@ fn push_changed_dedup(changed: ChangedBlock[>..]&, x: i32, y: i32, z: i32, state
     changed.push(ChangedBlock { x: x, y: y, z: z, state: state });
 }
 
-fn has_adjacent_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+fn has_adjacent_redstone_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     for d in 6 {
         let dir = d as u8;
-        let nb = world::get_block(w, x + dir_dx(dir), y + dir_dy(dir), z + dir_dz(dir));
+        let nb = world::get_block_dim(w, dim, x + dir_dx(dir), y + dir_dy(dir), z + dir_dz(dir));
         if is_redstone_block(nb) { return true; }
     }
     return false;
 }
 
+fn has_adjacent_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return has_adjacent_redstone_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
 // Propagates redstone wire shapes, signal levels, and mechanism states across all blocks in
 // an axis-aligned region [x1..x2, y1..y2, z1..z2] (e.g. after `/fill`), ensuring even
 // disconnected wire segments compute cardinal connections and emit deduplicated updates.
-fn propagate_region_collect(
+fn propagate_region_collect_dim(
     w:        world::World&,
+    dim:      i32,
     x1:       i32,
     y1:       i32,
     z1:       i32,
@@ -448,19 +477,19 @@ fn propagate_region_collect(
         while y <= max_y && runs < 64 {
             var z = min_z;
             while z <= max_z && runs < 64 {
-                let blk = world::get_block(w, x, y, z);
+                let blk = world::get_block_dim(w, dim, x, y, z);
                 var should_run = false;
                 if is_redstone_wire(blk) {
                     if find_wire_idx(seen_wires, x, y, z) < 0 {
-                        collect_wire_component(w, x, y, z, seen_wires);
+                        collect_wire_component_dim(w, dim, x, y, z, seen_wires);
                         should_run = true;
                     }
-                } else if is_redstone_block(blk) || has_adjacent_redstone(w, x, y, z) {
+                } else if is_redstone_block(blk) || has_adjacent_redstone_dim(w, dim, x, y, z) {
                     should_run = true;
                 }
                 if should_run {
                     local_changed.clear();
-                    total_lamps += propagate_collect(w, x, y, z, local_changed, tnt_hits);
+                    total_lamps += propagate_collect_dim(w, dim, x, y, z, local_changed, tnt_hits);
                     for ch in local_changed {
                         push_changed_dedup(changed, ch.x, ch.y, ch.z, ch.state);
                     }
@@ -475,8 +504,26 @@ fn propagate_region_collect(
     return total_lamps;
 }
 
-fn propagate_region(w: world::World&, x1: i32, y1: i32, z1: i32, x2: i32, y2: i32, z2: i32) -> i32 {
+fn propagate_region_collect(
+    w:        world::World&,
+    x1:       i32,
+    y1:       i32,
+    z1:       i32,
+    x2:       i32,
+    y2:       i32,
+    z2:       i32,
+    changed:  ChangedBlock[>..]&,
+    tnt_hits: ChangedBlock[>..]&,
+) -> i32 {
+    return propagate_region_collect_dim(w, world::DIM_OVERWORLD, x1, y1, z1, x2, y2, z2, changed, tnt_hits);
+}
+
+fn propagate_region_dim(w: world::World&, dim: i32, x1: i32, y1: i32, z1: i32, x2: i32, y2: i32, z2: i32) -> i32 {
     var changed:  ChangedBlock[>..] = [];
     var tnt_hits: ChangedBlock[>..] = [];
-    return propagate_region_collect(w, x1, y1, z1, x2, y2, z2, changed, tnt_hits);
+    return propagate_region_collect_dim(w, dim, x1, y1, z1, x2, y2, z2, changed, tnt_hits);
+}
+
+fn propagate_region(w: world::World&, x1: i32, y1: i32, z1: i32, x2: i32, y2: i32, z2: i32) -> i32 {
+    return propagate_region_dim(w, world::DIM_OVERWORLD, x1, y1, z1, x2, y2, z2);
 }

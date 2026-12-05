@@ -334,7 +334,7 @@ fn handle_java_chat_cmd(
                 } else {
                     broadcast_block_update(s, res.x1, res.y1, res.z1, res.block_id);
                 }
-                trigger_redstone_and_tnt(s, w, pmgr, res.x1, res.y1, res.z1);
+                trigger_redstone_and_tnt_dim(s, w, pmgr, pmgr.players[c.player_idx].dim, res.x1, res.y1, res.z1);
             },
             FillRegion => {
                 for bc in w.block_changes {

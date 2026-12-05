@@ -704,10 +704,10 @@ fn emit_block_change(s: Server&, x: i32, y: i32, z: i32, state: u16) {
     }
 }
 
-fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&, x: i32, y: i32, z: i32) {
+fn trigger_redstone_and_tnt_dim(s: Server&, w: world::World&, pmgr: player::Manager&, dim: i32, x: i32, y: i32, z: i32) {
     g_bed_rs_changed.clear();
     g_bed_rs_tnt.clear();
-    let _ = redstone::propagate_collect(w, x, y, z, g_bed_rs_changed, g_bed_rs_tnt);
+    let _ = redstone::propagate_collect_dim(w, dim, x, y, z, g_bed_rs_changed, g_bed_rs_tnt);
     let can_broadcast = s.udp_fd >= 0 && has_spawned_peers(s);
     if can_broadcast {
         sess_batch_begin();
@@ -739,7 +739,7 @@ fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&
         }
     }
     for tnt in g_bed_rs_tnt {
-        let _ = combat_sim::spawn_primed_tnt_default(combat_sim::g_primed_tnt, w, tnt.x, tnt.y, tnt.z);
+        let _ = combat_sim::spawn_primed_tnt_default_dim(combat_sim::g_primed_tnt, w, dim, tnt.x, tnt.y, tnt.z);
         if can_broadcast {
             g_sess_pkt.clear();
             bedrock_packets::encode_update_block(g_sess_pkt, tnt.x, tnt.y, tnt.z, blocks::AIR);
@@ -752,4 +752,8 @@ fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&
     if can_broadcast {
         sess_batch_flush_broadcast(s);
     }
+}
+
+fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&, x: i32, y: i32, z: i32) {
+    trigger_redstone_and_tnt_dim(s, w, pmgr, world::DIM_OVERWORLD, x, y, z);
 }
