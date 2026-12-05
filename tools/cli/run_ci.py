@@ -49,6 +49,7 @@ STANDALONE_GOOSE_TESTS: tuple[str, ...] = (
     "tests/test_area07_it78_projectiles_misc.goose",
     "tests/test_area07_items.goose",
     "tests/test_area08_mobs.goose",
+    "tests/test_area09_combat.goose",
     "tests/test_area09_villagers_bosses.goose",
     "tests/test_area10_player.goose",
     "tests/test_area11_commands.goose",

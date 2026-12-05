@@ -233,6 +233,37 @@ fn build_swing(held_item: u16, full_charge: bool, is_crit: bool, sprinting: bool
     };
 }
 
+// Reports whether item_id is a vanilla mace.
+fn is_mace_item(item_id: u16) -> bool {
+    if item_id == item::ITEM_AIR { return false; }
+    return item::props(item_id).name == "minecraft:mace";
+}
+
+// Vanilla Java 26.3 MaceItem.canSmashAttack: mace held, fallDistance > 1.5, and not fall-flying (Elytra).
+fn can_mace_smash(item_id: u16, fall_distance: f64, is_fall_flying: bool) -> bool {
+    return is_mace_item(item_id) && !is_fall_flying && fall_distance > 1.5;
+}
+
+// Vanilla Java 26.3 Mace smash bonus damage (MaceItem.getAttackDamageBonus):
+// - Requires fall_distance > 1.5 blocks; otherwise 0.0.
+// - Piecewise linear: 4.0/block for first 3 blocks, 2.0/block for next 5 (3..8], 1.0/block beyond 8.
+// - Density enchantment adds 0.5 * density_level * fall_distance when smash triggers.
+fn mace_smash_bonus_damage(fall_distance: f64, density_level: i32) -> f64 {
+    if fall_distance <= 1.5 { return 0.0; }
+    var bonus: f64 = 0.0;
+    if fall_distance <= 3.0 {
+        bonus = 4.0 * fall_distance;
+    } else if fall_distance <= 8.0 {
+        bonus = 12.0 + 2.0 * (fall_distance - 3.0);
+    } else {
+        bonus = 22.0 + (fall_distance - 8.0);
+    }
+    if density_level > 0 {
+        bonus += 0.5 * density_level * fall_distance;
+    }
+    return bonus;
+}
+
 // Vanilla 1.9+ sweep attack eligibility: sword held, cooldown > 0.9, on ground, not critical, not sprinting.
 // Disabled in Bedrock mechanics mode (Bedrock Edition has no sweep attack).
 fn is_sweep_attack(

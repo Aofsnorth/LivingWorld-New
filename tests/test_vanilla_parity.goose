@@ -5,6 +5,7 @@ namespace test_vanilla_parity;
 import std;
 import binary;
 import lw.world.world;
+import lw.entity.mob.vanilla_registry;
 import lw.gameplay.item;
 import lw.command.data.advancement_data;
 import lw.command.state.advancement;
@@ -19,6 +20,7 @@ fn run_all() {
     test_announce_advancements_gamerule();
     test_skin_and_cape_codecs();
     test_bedrock_creative_content();
+    test_vanilla_mob_stats();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -249,4 +251,35 @@ fn test_bedrock_creative_content() {
     assert(cc_ok && pk_id == bedrock_packets::PK_CREATIVE_CONTENT);
     let grp_cnt, _, ok_g = codec::read_i32(pk_body, 0);
     assert(ok_g && grp_cnt == 4);
+}
+
+fn test_vanilla_mob_stats() {
+    // Representative canonical Java 26.3 max_health & movement_speed overrides
+    assert(mob::vanilla_entity_max_health(146) == 500.0 && mob::vanilla_entity_move_speed(146) == 0.3);  // warden
+    assert(mob::vanilla_entity_max_health(31) == 1.0 && mob::vanilla_entity_move_speed(31) == 0.4);      // creaking
+    assert(mob::vanilla_entity_max_health(19) == 32.0 && mob::vanilla_entity_move_speed(19) == 0.09);    // camel
+    assert(mob::vanilla_entity_max_health(122) == 14.0 && mob::vanilla_entity_move_speed(122) == 0.09);  // sniffer
+    assert(mob::vanilla_entity_max_health(4) == 12.0 && mob::vanilla_entity_move_speed(4) == 0.14);      // armadillo
+    assert(mob::vanilla_entity_max_health(56) == 10.0 && mob::vanilla_entity_move_speed(56) == 0.25);    // frog
+    assert(mob::vanilla_entity_max_health(59) == 20.0 && mob::vanilla_entity_move_speed(59) == 0.05);    // happy_ghast
+    assert(mob::vanilla_entity_max_health(65) == 40.0 && mob::vanilla_entity_move_speed(65) == 0.3);     // hoglin
+    assert(mob::vanilla_entity_max_health(153) == 40.0 && mob::vanilla_entity_move_speed(153) == 0.3);   // zoglin
+    assert(mob::vanilla_entity_max_health(132) == 20.0 && mob::vanilla_entity_move_speed(132) == 0.175); // strider
+    assert(mob::vanilla_entity_max_health(2) == 20.0 && mob::vanilla_entity_move_speed(2) == 0.1);       // allay
+    assert(mob::vanilla_entity_max_health(7) == 14.0 && mob::vanilla_entity_move_speed(7) == 1.0);       // axolotl
+    assert(mob::vanilla_entity_max_health(62) == 10.0 && mob::vanilla_entity_move_speed(62) == 0.7);     // glow_squid
+    assert(mob::vanilla_entity_max_health(63) == 10.0 && mob::vanilla_entity_move_speed(63) == 0.4);     // goat
+    assert(mob::vanilla_entity_max_health(47) == 24.0 && mob::vanilla_entity_move_speed(47) == 0.5);     // evoker
+    assert(mob::vanilla_entity_max_health(144) == 24.0 && mob::vanilla_entity_move_speed(144) == 0.35);  // vindicator
+    assert(mob::vanilla_entity_max_health(142) == 14.0 && mob::vanilla_entity_move_speed(142) == 1.0);   // vex
+    assert(mob::vanilla_entity_max_health(36) == 10.0 && mob::vanilla_entity_move_speed(36) == 1.2);     // dolphin
+    assert(mob::vanilla_entity_max_health(141) == 30.0 && mob::vanilla_entity_move_speed(141) == 0.25);  // turtle
+    assert(mob::vanilla_entity_max_health(99) == 6.0 && mob::vanilla_entity_move_speed(99) == 0.4);      // parrot
+    assert(mob::vanilla_entity_max_health(67) == 53.0 && mob::vanilla_entity_move_speed(67) == 0.225);   // horse
+    assert(mob::vanilla_entity_max_health(37) == 53.0 && mob::vanilla_entity_move_speed(37) == 0.175);   // donkey
+    assert(mob::vanilla_entity_max_health(88) == 53.0 && mob::vanilla_entity_move_speed(88) == 0.175);   // mule
+    assert(mob::vanilla_entity_max_health(79) == 30.0 && mob::vanilla_entity_move_speed(79) == 0.175);   // llama
+    assert(mob::vanilla_entity_max_health(16) == 16.0 && mob::vanilla_entity_move_speed(16) == 0.25);    // bogged
+    assert(mob::vanilla_entity_max_health(102) == 16.0 && mob::vanilla_entity_move_speed(102) == 0.35);  // piglin
+    assert(mob::vanilla_entity_max_health(39) == 20.0 && mob::vanilla_entity_move_speed(39) == 0.23);    // drowned
 }

@@ -1,5 +1,5 @@
 {
-  "index_sha256": "72f402a0f73017d703f039cf6c1cb0f611ec6b2bb26640c4d9529a12506aab78",
+  "index_sha256": "fef73debac39c730bb3ac71f0878352d7d9ee69c2bbf66de88419bfc36925524",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -263,7 +263,9 @@
       "src/protocol/bedrock_packets/handshake_cmd_specs.goose",
       "src/protocol/bedrock_packets/handshake_commands.goose",
       "src/protocol/bedrock_packets/handshake_login.goose",
+      "src/protocol/bedrock_packets/player_state.goose",
       "src/protocol/bedrock_packets/raknet.goose",
+      "src/protocol/bedrock_packets/scoreboard.goose",
       "src/protocol/bedrock_packets/subchunk_enc.goose",
       "src/protocol/blockconv.goose",
       "src/protocol/codec.goose",
@@ -472,6 +474,7 @@
       "tests/test_area07_it78_projectiles_misc.goose",
       "tests/test_area07_items.goose",
       "tests/test_area08_mobs.goose",
+      "tests/test_area09_combat.goose",
       "tests/test_area09_villagers_bosses.goose",
       "tests/test_area10_player.goose",
       "tests/test_area11_commands.goose",
@@ -491,6 +494,7 @@
       "tests/test_async_terrain.goose",
       "tests/test_bedrock_chunk_queue.goose",
       "tests/test_bedrock_dimension.goose",
+      "tests/test_bedrock_icr_bs07_05.goose",
       "tests/test_bedrock_portal_loop.goose",
       "tests/test_bedrock_session_coalesce.goose",
       "tests/test_bedrock_subchunk_enc.goose",
@@ -533,5 +537,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 512
+  "total_goose_files": 516
 }

@@ -53,20 +53,20 @@ fn skip_night_sleep(w: World&) -> bool {
     return true;
 }
 
-// Combined vanilla sky darkness (0 = bright noon, up to 11 = midnight / heavy storm).
+// Exact vanilla Java Edition celestial angle (`DimensionType.timeOfDay`) and sky darkening
+// (`Level.updateSkyBrightness`): returns bounded [0..11] (0 = bright noon, 11 = midnight / storm).
 fn sky_darkness(w: World&) -> i32 {
-    let tod = w.daytime % DAY_LENGTH_TICKS;
-    // Approximate vanilla solar daylight curve in [0.0, 1.0]:
-    // Day [0..12000]: 1.0, Dusk [12000..13500]: 1.0 -> 0.0, Night [13500..22500]: 0.0, Dawn [22500..24000]: 0.0 -> 1.0.
-    var sun: f32 = 1.0;
-    if tod >= 13500 && tod <= 22500 {
-        sun = 0.0;
-    } else if tod > 12000 && tod < 13500 {
-        sun = (13500 - tod) / 1500.0;
-    } else if tod > 22500 {
-        sun = (tod - 22500) / 1500.0;
-    }
-    let wf = weather::sky_brightness_factor(w.weather_state);
+    var tod = w.daytime % DAY_LENGTH_TICKS;
+    if tod < 0 { tod += DAY_LENGTH_TICKS; }
+    let raw = (tod as f64) / 24000.0 - 0.25;
+    let d0 = raw - floor(raw);
+    let pi: f64 = 3.14159265358979323846;
+    let d1 = 0.5 - cos(d0 * pi) * 0.5;
+    let angle = (d0 * 2.0 + d1) / 3.0;
+    var c = cos(angle * 2.0 * pi);
+    if c < -0.25 { c = -0.25; } else if c > 0.25 { c = 0.25; }
+    let sun = 0.5 + 2.0 * c;
+    let wf = weather::sky_brightness_factor(w.weather_state) as f64;
     let d = ((1.0 - sun * wf) * 11.0) as i32;
     return if d < 0 { 0 } else if d > 11 { 11 } else { d };
 }

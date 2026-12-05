@@ -544,30 +544,98 @@ fn is_vanilla_entity_living(vanilla_id: i32) -> bool {
 
 fn vanilla_entity_max_health(vanilla_id: i32) -> f32 {
     return match vanilla_id {
-        17 => 30.0,
-        43 => 8.0,
-        44 => 200.0,
-        103 => 50.0,
-        104 => 24.0,
-        112 => 100.0,
-        115 => 30.0,
-        145 => 20.0,
-        149 => 300.0,
+        2 => 20.0,    // allay
+        4 => 12.0,    // armadillo
+        7 => 14.0,    // axolotl
+        11 => 10.0,   // bee
+        16 => 16.0,   // bogged
+        17 => 30.0,   // breeze
+        19 => 32.0,   // camel
+        21 => 10.0,   // cat
+        31 => 1.0,    // creaking
+        36 => 10.0,   // dolphin
+        37 => 53.0,   // donkey
+        39 => 20.0,   // drowned
+        43 => 8.0,    // endermite
+        44 => 200.0,  // ender_dragon
+        47 => 24.0,   // evoker
+        55 => 10.0,   // fox
+        56 => 10.0,   // frog
+        59 => 20.0,   // happy_ghast
+        62 => 10.0,   // glow_squid
+        63 => 10.0,   // goat
+        65 => 40.0,   // hoglin
+        67 => 53.0,   // horse
+        79 => 30.0,   // llama
+        88 => 53.0,   // mule
+        92 => 10.0,   // ocelot
+        97 => 20.0,   // panda
+        99 => 6.0,    // parrot
+        100 => 20.0,  // phantom
+        102 => 16.0,  // piglin
+        103 => 50.0,  // piglin_brute
+        104 => 24.0,  // pillager
+        105 => 30.0,  // polar_bear
+        112 => 100.0, // ravager
+        115 => 30.0,  // shulker
+        122 => 14.0,  // sniffer
+        132 => 20.0,  // strider
+        141 => 30.0,  // turtle
+        142 => 14.0,  // vex
+        144 => 24.0,  // vindicator
+        145 => 20.0,  // wandering_trader
+        146 => 500.0, // warden
+        149 => 300.0, // wither
+        153 => 40.0,  // zoglin
         _ => 20.0,
     };
 }
 
 fn vanilla_entity_move_speed(vanilla_id: i32) -> f64 {
     return match vanilla_id {
-        17 => 0.6,
-        43 => 0.25,
-        44 => 0.7,
-        103 => 0.35,
-        104 => 0.35,
-        112 => 0.3,
-        115 => 0.0,
-        145 => 0.5,
-        149 => 0.6,
+        2 => 0.1,     // allay
+        4 => 0.14,    // armadillo
+        7 => 1.0,     // axolotl
+        11 => 0.3,    // bee
+        16 => 0.25,   // bogged
+        17 => 0.6,    // breeze
+        19 => 0.09,   // camel
+        21 => 0.3,    // cat
+        31 => 0.4,    // creaking
+        36 => 1.2,    // dolphin
+        37 => 0.175,  // donkey
+        39 => 0.23,   // drowned
+        43 => 0.25,   // endermite
+        44 => 0.7,    // ender_dragon
+        47 => 0.5,    // evoker
+        55 => 0.3,    // fox
+        56 => 0.25,   // frog
+        59 => 0.05,   // happy_ghast
+        62 => 0.7,    // glow_squid
+        63 => 0.4,    // goat
+        65 => 0.3,    // hoglin
+        67 => 0.225,  // horse
+        79 => 0.175,  // llama
+        88 => 0.175,  // mule
+        92 => 0.3,    // ocelot
+        97 => 0.15,   // panda
+        99 => 0.4,    // parrot
+        100 => 0.7,   // phantom
+        102 => 0.35,  // piglin
+        103 => 0.35,  // piglin_brute
+        104 => 0.35,  // pillager
+        105 => 0.25,  // polar_bear
+        112 => 0.3,   // ravager
+        115 => 0.0,   // shulker
+        122 => 0.09,  // sniffer
+        132 => 0.175, // strider
+        141 => 0.25,  // turtle
+        142 => 1.0,   // vex
+        144 => 0.35,  // vindicator
+        145 => 0.5,   // wandering_trader
+        146 => 0.3,   // warden
+        149 => 0.6,   // wither
+        153 => 0.3,   // zoglin
         _ => 0.25,
     };
 }

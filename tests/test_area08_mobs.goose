@@ -25,6 +25,8 @@ import lw.entity.pathfind;
 import lw.entity.spatial;
 import lw.entity.boat;
 import lw.entity.vehicle.minecart;
+import lw.protocol.codec;
+import lw.protocol.java_packets;
 
 fn run_all() {
     test_mob_registry_tags_and_attributes();
@@ -48,6 +50,7 @@ fn run_all() {
     test_mb11_caps_despawn_slime_chunks_and_spawners();
     test_mb12_mb13_loot_predicates_boats_and_mounts();
     test_wired_hostile_b_witch_and_enderman_parity();
+    test_java26_species_mob_metadata();
     print("[PASS] test_area08_mobs");
 }
 
@@ -1410,4 +1413,87 @@ fn test_wired_hostile_b_witch_and_enderman_parity() {
     assert(mob::find_staring_player(s.mobs[eidx], w, pmgr) == pidx);
     pmgr.players[pidx].inventory[player::SLOT_HELMET] = item::ItemStack { item_id: item::id_by_name("minecraft:carved_pumpkin"), count: 1 };
     assert(mob::find_staring_player(s.mobs[eidx], w, pmgr) == -1);
+}
+
+fn meta_has_seq(buf: u8[>..]&, pat: const u8[:]) -> bool {
+    if pat.len == 0 || buf.len < pat.len { return false; }
+    for i in 0..(buf.len - pat.len + 1) {
+        var ok = true;
+        for j in 0..pat.len {
+            if buf[i + j] != pat[j] {
+                ok = false;
+                break;
+            }
+        }
+        if ok { return true; }
+    }
+    return false;
+}
+
+fn test_java26_species_mob_metadata() {
+    var wire: u8[>..] = [];
+
+    // 1. Baby AgeableMob (Cow) & Baby Zombie: index 16, META_TYPE_BOOL (8), value 1
+    var baby_cow = mob::MobEntity { entity_id: 101, species: mob::MOB_COW, is_living: true, health: 10.0, baby: true };
+    java_packets::encode_mob_metadata(wire, baby_cow);
+    let pat_baby: u8[3] = [16, 8, 1];
+    assert(meta_has_seq(wire, pat_baby));
+    assert(wire[wire.len - 1] == 0xFF);
+
+    wire.clear();
+    var baby_zombie = mob::MobEntity { entity_id: 102, species: mob::MOB_ZOMBIE, is_living: true, health: 20.0, baby: true };
+    java_packets::encode_mob_metadata(wire, baby_zombie);
+    assert(meta_has_seq(wire, pat_baby));
+
+    // 2. Slime & MagmaCube size: index 16, META_TYPE_VARINT (1), value = size
+    wire.clear();
+    var slime = mob::MobEntity { entity_id: 103, species: mob::MOB_SLIME, is_living: true, size: 4, health: 16.0 };
+    java_packets::encode_mob_metadata(wire, slime);
+    let pat_slime4: u8[3] = [16, 1, 4];
+    assert(meta_has_seq(wire, pat_slime4));
+
+    wire.clear();
+    var magma = mob::MobEntity { entity_id: 104, species: mob::MOB_MAGMA_CUBE, is_living: true, size: 2, health: 4.0 };
+    java_packets::encode_mob_metadata(wire, magma);
+    let pat_magma2: u8[3] = [16, 1, 2];
+    assert(meta_has_seq(wire, pat_magma2));
+
+    // 3. Creeper DATA_SWELL_DIR (index 16, VarInt: 1 swelling / -1 calm) + ignited (index 18, Bool)
+    wire.clear();
+    var creeper_calm = mob::MobEntity { entity_id: 105, species: mob::MOB_CREEPER, is_living: true, health: 20.0, fuse_progress: 0 };
+    java_packets::encode_mob_metadata(wire, creeper_calm);
+    var pat_swell_calm: u8[>..] = [];
+    pat_swell_calm.push(16);
+    codec::write_i32(pat_swell_calm, 1);
+    codec::write_i32(pat_swell_calm, -1);
+    pat_swell_calm.push(18);
+    codec::write_i32(pat_swell_calm, 8);
+    pat_swell_calm.push(0);
+    assert(meta_has_seq(wire, pat_swell_calm));
+
+    wire.clear();
+    var creeper_swell = mob::MobEntity { entity_id: 106, species: mob::MOB_CREEPER, is_living: true, health: 20.0, fuse_progress: 12 };
+    java_packets::encode_mob_metadata(wire, creeper_swell);
+    let pat_swell_active: u8[6] = [16, 1, 1, 18, 8, 1];
+    assert(meta_has_seq(wire, pat_swell_active));
+
+    // 4. Sheared Sheep: index 17, META_TYPE_BYTE (0), value 0x10
+    wire.clear();
+    var sheep = mob::MobEntity { entity_id: 107, species: mob::MOB_SHEEP, is_living: true, health: 8.0, sheared: true };
+    java_packets::encode_mob_metadata(wire, sheep);
+    let pat_sheared: u8[3] = [17, 0, 0x10];
+    assert(meta_has_seq(wire, pat_sheared));
+
+    // 5. Wolf tamed (0x04) & tamed+sitting (0x05): index 17, META_TYPE_BYTE (0)
+    wire.clear();
+    var wolf_tamed = mob::MobEntity { entity_id: 108, species: mob::MOB_WOLF, is_living: true, health: 40.0, tamed: true, sitting: false };
+    java_packets::encode_mob_metadata(wire, wolf_tamed);
+    let pat_wolf_tamed: u8[3] = [17, 0, 0x04];
+    assert(meta_has_seq(wire, pat_wolf_tamed));
+
+    wire.clear();
+    var wolf_sitting = mob::MobEntity { entity_id: 109, species: mob::MOB_WOLF, is_living: true, health: 40.0, tamed: true, sitting: true };
+    java_packets::encode_mob_metadata(wire, wolf_sitting);
+    let pat_wolf_sit: u8[3] = [17, 0, 0x05];
+    assert(meta_has_seq(wire, pat_wolf_sit));
 }

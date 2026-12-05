@@ -14,8 +14,9 @@ import gameplay.combat.types;
 // reduced = dmg * (1 - min(20, max(def/5, def - 4*dmg/(tough+8))) / 25)
 fn after_armor(damage: f64, armor_points: f64, armor_toughness: f64) -> f64 {
     if damage <= 0.0 { return 0.0; }
+    let tough = if armor_toughness < 0.0 { 0.0 } else { armor_toughness };
     let a = armor_points / 5.0;
-    let b = armor_points - (4.0 * damage) / (armor_toughness + 8.0);
+    let b = armor_points - (4.0 * damage) / (tough + 8.0);
     var m = if a > b { a } else { b };
     if m < 0.0 { m = 0.0; }
     let reduction = if m < ARMOR_REDUCTION_CAP { m } else { ARMOR_REDUCTION_CAP };
@@ -31,6 +32,7 @@ fn after_protection(damage: f64, epf: i32) -> f64 {
 
 // Vanilla Resistance effect: each level cuts damage by 20%; level >= 5 = immune.
 fn after_resistance(damage: f64, level: i32) -> f64 {
+    if damage <= 0.0 { return 0.0; }
     if level <= 0 { return damage; }
     let factor = 1.0 - RESISTANCE_REDUCTION_PER_LEVEL * level;
     if factor > 0.0 { return damage * factor; }
@@ -39,6 +41,7 @@ fn after_resistance(damage: f64, level: i32) -> f64 {
 
 // Vanilla critical hit multiplier (1.5x).
 fn critical(damage: f64) -> f64 {
+    if damage <= 0.0 { return 0.0; }
     return damage * CRIT_DAMAGE_MULTIPLIER;
 }
 
