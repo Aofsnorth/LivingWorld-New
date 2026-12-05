@@ -383,6 +383,9 @@ fn test_wave74_75_mob_iframe_and_multidim() {
     world::set_block_dim(w, world::DIM_OVERWORLD, 30, 66, 30, blocks::AIR);
     world::set_block_dim(w, world::DIM_OVERWORLD, 30, 65, 30, blocks::AIR);
     world::set_block_dim(w, world::DIM_OVERWORLD, 30, 64, 30, blocks::AIR);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 30, 63, 30, blocks::STONE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 30, 62, 30, blocks::STONE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 30, 61, 30, blocks::STONE);
     world::set_block_dim(w, world::DIM_NETHER, 30, 66, 30, blocks::AIR);
     world::set_block_dim(w, world::DIM_NETHER, 30, 65, 30, blocks::AIR);
     world::set_block_dim(w, world::DIM_NETHER, 30, 64, 30, blocks::LAVA);
