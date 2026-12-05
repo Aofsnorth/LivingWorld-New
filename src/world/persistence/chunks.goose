@@ -15,6 +15,25 @@ import world.chunk;
 
 import world.persistence.meta;
 
+// Module-level reusable non-aliasing scratch buffers for chunk serialization,
+// zlib compression/decompression, and LWR2 region I/O (zero per-chunk heap churn).
+var g_pchk_err:      u8[>..]  = [];
+var g_pchk_enc_raw:  u8[>..]  = [];
+var g_pchk_enc_comp: u8[>..]  = [];
+var g_pchk_dec_raw:  u8[>..]  = [];
+var g_pchk_q_rdir:   u8[>..]  = [];
+var g_pchk_q_orig:   u8[>..]  = [];
+var g_pchk_q_dir:    u8[>..]  = [];
+var g_pchk_q_path:   u8[>..]  = [];
+var g_pchk_rdir:     u8[>..]  = [];
+var g_pchk_path:     u8[>..]  = [];
+var g_pchk_existing: u8[>..]  = [];
+var g_pchk_new_blob: u8[>..]  = [];
+var g_pchk_out_lis:  u16[>..] = [];
+var g_pchk_out_refs: i64[>..] = [];
+var g_pchk_reg_out:  u8[>..]  = [];
+var g_pchk_reg_raw:  u8[>..]  = [];
+
 fn is_zlib_blob(blob: const u8[:]) -> bool {
     if blob.len < 2 || blob[0] != 0x78 { return false; }
     let hdr: u32 = ((blob[0] as u32) << 8) | blob[1];
@@ -130,8 +149,8 @@ fn decode_chunk_v5_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
 }
 
 fn decode_chunk_v5(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
-    var err: u8[>..] = [];
-    return decode_chunk_v5_checked(raw, cx, cz, c, err);
+    g_pchk_err.clear();
+    return decode_chunk_v5_checked(raw, cx, cz, c, g_pchk_err);
 }
 
 // LivingWorld Chunk v6 binary format (paletted & uniform sections):
@@ -390,8 +409,8 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
 }
 
 fn decode_chunk_v6(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
-    var err: u8[>..] = [];
-    return decode_chunk_v6_checked(raw, cx, cz, c, err);
+    g_pchk_err.clear();
+    return decode_chunk_v6_checked(raw, cx, cz, c, g_pchk_err);
 }
 
 // Default chunk encoder (writes compact paletted/uniform v6 format).
@@ -416,37 +435,37 @@ fn decode_chunk_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&, er
 }
 
 fn decode_chunk(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
-    var err: u8[>..] = [];
-    return decode_chunk_checked(raw, cx, cz, c, err);
+    g_pchk_err.clear();
+    return decode_chunk_checked(raw, cx, cz, c, g_pchk_err);
 }
 
 // Encodes a single chunk as a zlib-compressed v6 blob (backward-compatible reader accepts v5 & v6).
 fn encode_chunk_lwr2(c: chunk::Chunk&, out: u8[>..]&) {
-    var raw: u8[>..] = [];
-    encode_chunk(c, raw);
-    var comp: u8[>..] = [];
-    if net::zlib_compress(raw, comp) && comp.len > 0 {
-        out.append(comp);
+    g_pchk_enc_raw.clear();
+    encode_chunk(c, g_pchk_enc_raw);
+    g_pchk_enc_comp.clear();
+    if net::zlib_compress(g_pchk_enc_raw, g_pchk_enc_comp) && g_pchk_enc_comp.len > 0 {
+        out.append(g_pchk_enc_comp);
     } else {
-        out.append(raw);
+        out.append(g_pchk_enc_raw);
     }
 }
 
 fn decode_chunk_lwr2_checked(blob: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&, err_out: u8[>..]&) -> bool {
     if is_zlib_blob(blob) {
-        var raw: u8[>..] = [];
-        if !net::zlib_decompress(blob, raw) {
+        g_pchk_dec_raw.clear();
+        if !net::zlib_decompress(blob, g_pchk_dec_raw) {
             err_out.append("failed to decompress LWR2 zlib chunk blob");
             return false;
         }
-        return decode_chunk_checked(raw, cx, cz, c, err_out);
+        return decode_chunk_checked(g_pchk_dec_raw, cx, cz, c, err_out);
     }
     return decode_chunk_checked(blob, cx, cz, c, err_out);
 }
 
 fn decode_chunk_lwr2_at(blob: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
-    var err: u8[>..] = [];
-    return decode_chunk_lwr2_checked(blob, cx, cz, c, err);
+    g_pchk_err.clear();
+    return decode_chunk_lwr2_checked(blob, cx, cz, c, g_pchk_err);
 }
 
 fn decode_chunk_lwr2(blob: const u8[:], c: chunk::Chunk&) -> bool {
@@ -462,18 +481,18 @@ fn region_file_path(dim_dir: const u8[:], rx: i32, rz: i32, out: u8[>..]&) {
 }
 
 fn quarantine_region(dim_dir: const u8[:], rx: i32, rz: i32) {
-    var rdir: u8[>..] = [];
-    region_dir_path(dim_dir, rdir);
-    var orig: u8[>..] = [];
-    region_file_path(dim_dir, rx, rz, orig);
-    if !file_exists(orig) { return; }
-    var qdir: u8[>..] = [];
-    format(qdir, rdir, "/quarantine");
-    let _ = make_dir(qdir);
+    g_pchk_q_rdir.clear();
+    region_dir_path(dim_dir, g_pchk_q_rdir);
+    g_pchk_q_orig.clear();
+    region_file_path(dim_dir, rx, rz, g_pchk_q_orig);
+    if !file_exists(g_pchk_q_orig) { return; }
+    g_pchk_q_dir.clear();
+    format(g_pchk_q_dir, g_pchk_q_rdir, "/quarantine");
+    let _ = make_dir(g_pchk_q_dir);
     let stamp = time_ns();
-    var qpath: u8[>..] = [];
-    format(qpath, qdir, "/", stamp, ".r.", rx, ".", rz, ".lwr.bad");
-    let _ = rename_file(orig, qpath);
+    g_pchk_q_path.clear();
+    format(g_pchk_q_path, g_pchk_q_dir, "/", stamp, ".r.", rx, ".", rz, ".lwr.bad");
+    let _ = rename_file(g_pchk_q_orig, g_pchk_q_path);
 }
 
 struct RegionEntry {
@@ -481,6 +500,8 @@ struct RegionEntry {
     off: i64 = 0,
     len: i64 = 0,
 }
+
+var g_pchk_entries: RegionEntry[>..] = [];
 
 // Parses LivingWorld LWR2 region index table:
 //   "LWR2" (4) | count: u32le | count * (li: u16le, len: u32le) | count * blob
@@ -509,74 +530,74 @@ fn parse_lwr2_index(raw: const u8[:], entries: RegionEntry[>..]&) -> bool {
 // Untouched chunks in the same region are copied verbatim without decompressing/recompressing.
 fn save_region_chunk(dim_dir: const u8[:], c: chunk::Chunk&) -> bool {
     let _ = make_dir(dim_dir);
-    var rdir: u8[>..] = [];
-    region_dir_path(dim_dir, rdir);
-    let _ = make_dir(rdir);
+    g_pchk_rdir.clear();
+    region_dir_path(dim_dir, g_pchk_rdir);
+    let _ = make_dir(g_pchk_rdir);
 
     let rx = floor_div32(c.cx);
     let rz = floor_div32(c.cz);
     let target_li = region_slot(c.cx, c.cz);
 
-    var path: u8[>..] = [];
-    region_file_path(dim_dir, rx, rz, path);
+    g_pchk_path.clear();
+    region_file_path(dim_dir, rx, rz, g_pchk_path);
 
-    var existing:    u8[>..]          = [];
-    var old_entries: RegionEntry[>..] = [];
-    if read_file(path, existing) {
-        if !parse_lwr2_index(existing, old_entries) {
-            old_entries.clear();
+    g_pchk_existing.clear();
+    g_pchk_entries.clear();
+    if read_file(g_pchk_path, g_pchk_existing) {
+        if !parse_lwr2_index(g_pchk_existing, g_pchk_entries) {
+            g_pchk_entries.clear();
             quarantine_region(dim_dir, rx, rz);
         }
     }
 
-    var new_blob: u8[>..] = [];
-    encode_chunk_lwr2(c, new_blob);
+    g_pchk_new_blob.clear();
+    encode_chunk_lwr2(c, g_pchk_new_blob);
 
     // Build sorted merged list (ascending by local index `li`, exact LivingWorld order)
-    var out_lis:  u16[>..] = [];
-    var out_refs: i64[>..] = []; // -1 = new_blob, >= 0 = index into old_entries
+    g_pchk_out_lis.clear();
+    g_pchk_out_refs.clear(); // -1 = g_pchk_new_blob, >= 0 = index into g_pchk_entries
     var inserted = false;
-    for i in old_entries.len {
-        let e = old_entries[i];
+    for i in g_pchk_entries.len {
+        let e = g_pchk_entries[i];
         if e.li == target_li {
-            out_lis.push(target_li);
-            out_refs.push(-1);
+            g_pchk_out_lis.push(target_li);
+            g_pchk_out_refs.push(-1);
             inserted = true;
         } else {
             if !inserted && target_li < e.li {
-                out_lis.push(target_li);
-                out_refs.push(-1);
+                g_pchk_out_lis.push(target_li);
+                g_pchk_out_refs.push(-1);
                 inserted = true;
             }
-            out_lis.push(e.li);
-            out_refs.push(i);
+            g_pchk_out_lis.push(e.li);
+            g_pchk_out_refs.push(i);
         }
     }
     if !inserted {
-        out_lis.push(target_li);
-        out_refs.push(-1);
+        g_pchk_out_lis.push(target_li);
+        g_pchk_out_refs.push(-1);
     }
 
-    var out: u8[>..] = [];
-    out.append(REGION_MAGIC);
-    binary::write_u32le(out, out_lis.len as u32);
-    for i in out_lis.len {
-        binary::write_u16le(out, out_lis[i]);
-        let r = out_refs[i];
-        let blen: u32 = if r < 0 { new_blob.len as u32 } else { old_entries[r].len as u32 };
-        binary::write_u32le(out, blen);
+    g_pchk_reg_out.clear();
+    g_pchk_reg_out.append(REGION_MAGIC);
+    binary::write_u32le(g_pchk_reg_out, g_pchk_out_lis.len as u32);
+    for i in g_pchk_out_lis.len {
+        binary::write_u16le(g_pchk_reg_out, g_pchk_out_lis[i]);
+        let r = g_pchk_out_refs[i];
+        let blen: u32 = if r < 0 { g_pchk_new_blob.len as u32 } else { g_pchk_entries[r].len as u32 };
+        binary::write_u32le(g_pchk_reg_out, blen);
     }
-    for i in out_lis.len {
-        let r = out_refs[i];
+    for i in g_pchk_out_lis.len {
+        let r = g_pchk_out_refs[i];
         if r < 0 {
-            out.append(new_blob);
+            g_pchk_reg_out.append(g_pchk_new_blob);
         } else {
-            let e = old_entries[r];
-            out.append(existing[e.off..e.off + e.len]);
+            let e = g_pchk_entries[r];
+            g_pchk_reg_out.append(g_pchk_existing[e.off..e.off + e.len]);
         }
     }
 
-    let ok = write_file_atomic(path, out);
+    let ok = write_file_atomic(g_pchk_path, g_pchk_reg_out);
     if ok { c.dirty = false; }
     return ok;
 }
@@ -586,25 +607,25 @@ fn load_region_chunk_checked(dim_dir: const u8[:], cx: i32, cz: i32, c: chunk::C
     let rz = floor_div32(cz);
     let target_li = region_slot(cx, cz);
 
-    var path: u8[>..] = [];
-    region_file_path(dim_dir, rx, rz, path);
+    g_pchk_path.clear();
+    region_file_path(dim_dir, rx, rz, g_pchk_path);
 
-    var raw: u8[>..] = [];
-    if !read_file(path, raw) {
+    g_pchk_reg_raw.clear();
+    if !read_file(g_pchk_path, g_pchk_reg_raw) {
         err_out.append("region file not found");
         return false;
     }
 
-    var entries: RegionEntry[>..] = [];
-    if !parse_lwr2_index(raw, entries) {
+    g_pchk_entries.clear();
+    if !parse_lwr2_index(g_pchk_reg_raw, g_pchk_entries) {
         quarantine_region(dim_dir, rx, rz);
         err_out.append("corrupt LWR2 region index (quarantined)");
         return false;
     }
 
-    for e in entries {
+    for e in g_pchk_entries {
         if e.li == target_li {
-            return decode_chunk_lwr2_checked(raw[e.off..e.off + e.len], cx, cz, c, err_out);
+            return decode_chunk_lwr2_checked(g_pchk_reg_raw[e.off..e.off + e.len], cx, cz, c, err_out);
         }
     }
     err_out.append("chunk not present in region");
@@ -612,8 +633,8 @@ fn load_region_chunk_checked(dim_dir: const u8[:], cx: i32, cz: i32, c: chunk::C
 }
 
 fn load_region_chunk(dim_dir: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
-    var err: u8[>..] = [];
-    return load_region_chunk_checked(dim_dir, cx, cz, c, err);
+    g_pchk_err.clear();
+    return load_region_chunk_checked(dim_dir, cx, cz, c, g_pchk_err);
 }
 
 fn save_chunk_file(dim_dir: const u8[:], c: chunk::Chunk&) -> bool {

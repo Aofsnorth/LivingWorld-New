@@ -21,6 +21,21 @@ import world.world.chunks;
 import world.world.support_predicates;
 import world.world.support_place;
 
+// Hoisted non-aliasing module-level scratch buffers for zero-allocation observer & block-support checks.
+var g_sup_obs_name:       u8[>..]          = [];
+var g_sup_obs_state:      u8[>..]          = [];
+var g_sup_obs_trig_state: u8[>..]          = [];
+var g_sup_obs_step_state: u8[>..]          = [];
+var g_sup_obs_next_state: u8[>..]          = [];
+var g_sup_surv_name:      u8[>..]          = [];
+var g_sup_surv_state:     u8[>..]          = [];
+var g_sup_surv_nb_name:   u8[>..]          = [];
+var g_sup_surv_nb_state:  u8[>..]          = [];
+var g_sup_portal_name:    u8[>..]          = [];
+var g_sup_dep_name:       u8[>..]          = [];
+var g_sup_dep_state:      u8[>..]          = [];
+var g_sup_break_queue:    NeighborPos[>..] = [];
+
 fn collect_neighbor_updates(
     w:        World&,
     dim:      i32,
@@ -53,15 +68,15 @@ fn collect_neighbor_updates(
 
 fn is_observer_block(state: u16) -> bool {
     if blocks::is_air_like(state) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(state, name);
-    return name == "minecraft:observer";
+    g_sup_obs_name.clear();
+    blocks::append_name(state, g_sup_obs_name);
+    return g_sup_obs_name == "minecraft:observer";
 }
 
 fn observer_is_powered(state: u16) -> bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(state, st);
-    return sup_str_has_sub(st, "powered=true");
+    g_sup_obs_state.clear();
+    blocks::append_canonical_state(state, g_sup_obs_state);
+    return sup_str_has_sub(g_sup_obs_state, "powered=true");
 }
 
 // Checks all 6 neighbors around (bx, by, bz) in vanilla WEST, EAST, DOWN, UP, NORTH, SOUTH
@@ -77,12 +92,12 @@ fn trigger_adjacent_observers_dim(w: World&, dim: i32, bx: i32, by: i32, bz: i32
         let oz = bz + off.dz;
         let ob, ok = get_block_if_loaded_dim(w, dim, ox, oy, oz);
         if !ok || !is_observer_block(ob) { continue; }
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(ob, st);
-        let facing, ok_f = neighbor_dir_from_state(st);
+        g_sup_obs_trig_state.clear();
+        blocks::append_canonical_state(ob, g_sup_obs_trig_state);
+        let facing, ok_f = neighbor_dir_from_state(g_sup_obs_trig_state);
         if !ok_f { continue; }
         // Observer at (bx + off) watches (bx, by, bz) iff facing == opposite(off.dir).
-        if facing == neighbor_dir_opposite(off.dir) && !sup_str_has_sub(st, "powered=true") {
+        if facing == neighbor_dir_opposite(off.dir) && !sup_str_has_sub(g_sup_obs_trig_state, "powered=true") {
             if !has_scheduled_tick(w, dim, ox, oy, oz, TICK_KIND_REDSTONE) {
                 schedule_tick_priority(w, dim, ox, oy, oz, 2, TICK_KIND_REDSTONE, TickPriority.Normal);
                 triggered++;
@@ -102,19 +117,19 @@ fn trigger_adjacent_observers(w: World&, bx: i32, by: i32, bz: i32) -> i32 {
 fn step_observer_pulse_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let cur, ok = get_block_if_loaded_dim(w, dim, x, y, z);
     if !ok || !is_observer_block(cur) { return false; }
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(cur, st);
-    let facing, ok_f = neighbor_dir_from_state(st);
+    g_sup_obs_step_state.clear();
+    blocks::append_canonical_state(cur, g_sup_obs_step_state);
+    let facing, ok_f = neighbor_dir_from_state(g_sup_obs_step_state);
     if !ok_f { return false; }
-    let was_powered = sup_str_has_sub(st, "powered=true");
+    let was_powered = sup_str_has_sub(g_sup_obs_step_state, "powered=true");
 
-    var next_str: u8[>..] = [];
+    g_sup_obs_next_state.clear();
     if was_powered {
-        format(next_str, "minecraft:observer[facing=", neighbor_dir_name(facing), ",powered=false]");
+        format(g_sup_obs_next_state, "minecraft:observer[facing=", neighbor_dir_name(facing), ",powered=false]");
     } else {
-        format(next_str, "minecraft:observer[facing=", neighbor_dir_name(facing), ",powered=true]");
+        format(g_sup_obs_next_state, "minecraft:observer[facing=", neighbor_dir_name(facing), ",powered=true]");
     }
-    let next_id = blocks::id_by_state_str(next_str);
+    let next_id = blocks::id_by_state_str(g_sup_obs_next_state);
     if next_id < 0 { return false; }
     let _ = set_block_dim_raw(w, dim, x, y, z, next_id as u16);
     if !was_powered {
@@ -172,32 +187,32 @@ fn can_survive_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) -> b
     if y < chunk::MIN_Y || y > chunk::MAX_Y { return false; }
     if blocks::is_air_like(state) { return true; }
 
-    var name: u8[>..] = [];
-    blocks::append_name(state, name);
+    g_sup_surv_name.clear();
+    blocks::append_name(state, g_sup_surv_name);
     let below = if y > chunk::MIN_Y { get_block_dim(w, dim, x, y - 1, z) } else { blocks::AIR };
     let above = if y < chunk::MAX_Y { get_block_dim(w, dim, x, y + 1, z) } else { blocks::AIR };
 
     // 1. Floor torches -> center top support below
-    if sup_is_torch_name(name) {
+    if sup_is_torch_name(g_sup_surv_name) {
         return y > chunk::MIN_Y && is_center_top_support(below);
     }
 
     // 2. Wall torches -> full side support behind facing
-    if sup_is_wall_torch_name(name) {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        let fdx, fdz, ok_f = state_facing_xz(st);
+    if sup_is_wall_torch_name(g_sup_surv_name) {
+        g_sup_surv_state.clear();
+        blocks::append_canonical_state(state, g_sup_surv_state);
+        let fdx, fdz, ok_f = state_facing_xz(g_sup_surv_state);
         if !ok_f { return false; }
         let sup = get_block_dim(w, dim, x - fdx, y, z - fdz);
         return is_full_side_support(sup);
     }
 
     // 3. Rails -> sturdy top support below + ascending slope side sturdy top support
-    if sup_is_rail_name(name) {
+    if sup_is_rail_name(g_sup_surv_name) {
         if y <= chunk::MIN_Y || !is_sturdy_top_support(below) { return false; }
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        let adx, adz, is_asc = sup_ascending_rail_offset(st);
+        g_sup_surv_state.clear();
+        blocks::append_canonical_state(state, g_sup_surv_state);
+        let adx, adz, is_asc = sup_ascending_rail_offset(g_sup_surv_state);
         if is_asc {
             let slope_sup = get_block_dim(w, dim, x + adx, y, z + adz);
             return is_sturdy_top_support(slope_sup);
@@ -206,78 +221,79 @@ fn can_survive_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) -> b
     }
 
     // 4. Carpets -> Java CarpetBlock.canSurvive: !level.isEmptyBlock(below)
-    if sup_str_ends_with(name, "_carpet") {
+    if sup_str_ends_with(g_sup_surv_name, "_carpet") {
         return y > chunk::MIN_Y && !blocks::is_air_like(below);
     }
 
     // 5. Signs & Banners (wall hanging, ceiling hanging, wall, standing)
-    if sup_str_ends_with(name, "_wall_hanging_sign") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        let fdx, fdz, ok_f = state_facing_xz(st);
+    if sup_str_ends_with(g_sup_surv_name, "_wall_hanging_sign") {
+        g_sup_surv_state.clear();
+        blocks::append_canonical_state(state, g_sup_surv_state);
+        let fdx, fdz, ok_f = state_facing_xz(g_sup_surv_state);
         if !ok_f { return false; }
         let s1 = get_block_dim(w, dim, x + fdz, y, z + fdx);
         let s2 = get_block_dim(w, dim, x - fdz, y, z - fdx);
         return blocks::is_solid(s1) || blocks::is_solid(s2);
     }
-    if sup_str_ends_with(name, "_hanging_sign") {
+    if sup_str_ends_with(g_sup_surv_name, "_hanging_sign") {
         return y < chunk::MAX_Y && is_center_bottom_support(above);
     }
-    if sup_str_ends_with(name, "_wall_sign") || sup_str_ends_with(name, "_wall_banner") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        let fdx, fdz, ok_f = state_facing_xz(st);
+    if sup_str_ends_with(g_sup_surv_name, "_wall_sign") || sup_str_ends_with(g_sup_surv_name, "_wall_banner") {
+        g_sup_surv_state.clear();
+        blocks::append_canonical_state(state, g_sup_surv_state);
+        let fdx, fdz, ok_f = state_facing_xz(g_sup_surv_state);
         if !ok_f { return false; }
         let sup = get_block_dim(w, dim, x - fdx, y, z - fdz);
         return blocks::is_solid(sup);
     }
-    if sup_str_ends_with(name, "_sign") || sup_str_ends_with(name, "_banner") {
+    if sup_str_ends_with(g_sup_surv_name, "_sign") || sup_str_ends_with(g_sup_surv_name, "_banner") {
         return y > chunk::MIN_Y && blocks::is_solid(below);
     }
 
     // 6. Redstone dust, repeaters, comparators -> sturdy top support below
-    if name == "minecraft:redstone_wire" || name == "minecraft:repeater" || name == "minecraft:comparator" {
+    if g_sup_surv_name == "minecraft:redstone_wire" || g_sup_surv_name == "minecraft:repeater"
+        || g_sup_surv_name == "minecraft:comparator" {
         return y > chunk::MIN_Y && is_sturdy_top_support(below);
     }
 
     // 7. Buttons & levers -> sturdy face matching face=floor / face=ceiling / face=wall
-    if name == "minecraft:lever" || sup_str_ends_with(name, "_button") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        if sup_str_has_sub(st, "face=floor") {
+    if g_sup_surv_name == "minecraft:lever" || sup_str_ends_with(g_sup_surv_name, "_button") {
+        g_sup_surv_state.clear();
+        blocks::append_canonical_state(state, g_sup_surv_state);
+        if sup_str_has_sub(g_sup_surv_state, "face=floor") {
             return y > chunk::MIN_Y && is_sturdy_top_support(below);
         }
-        if sup_str_has_sub(st, "face=ceiling") {
+        if sup_str_has_sub(g_sup_surv_state, "face=ceiling") {
             return y < chunk::MAX_Y && is_sturdy_bottom_support(above);
         }
-        let fdx, fdz, ok_f = state_facing_xz(st);
+        let fdx, fdz, ok_f = state_facing_xz(g_sup_surv_state);
         if !ok_f { return false; }
         let sup = get_block_dim(w, dim, x - fdx, y, z - fdz);
         return is_full_side_support(sup);
     }
 
     // 8. Ladders -> full sturdy side support behind facing
-    if name == "minecraft:ladder" {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        let fdx, fdz, ok_f = state_facing_xz(st);
+    if g_sup_surv_name == "minecraft:ladder" {
+        g_sup_surv_state.clear();
+        blocks::append_canonical_state(state, g_sup_surv_state);
+        let fdx, fdz, ok_f = state_facing_xz(g_sup_surv_state);
         if !ok_f { return false; }
         let sup = get_block_dim(w, dim, x - fdx, y, z - fdz);
         return is_full_side_support(sup);
     }
 
     // 9. Crops -> farmland below
-    if is_crop_block_name(name) {
+    if is_crop_block_name(g_sup_surv_name) {
         return y > chunk::MIN_Y && is_farmland_block(below);
     }
 
     // 10. Saplings & azaleas -> valid soil below
-    if is_sapling_or_azalea_name(name) {
+    if is_sapling_or_azalea_name(g_sup_surv_name) {
         return y > chunk::MIN_Y && is_valid_soil_block(below);
     }
 
     // 11. Sugar cane -> sugar cane below OR (valid non-farmland soil/sand adjacent to water/frosted_ice)
-    if name == "minecraft:sugar_cane" {
+    if g_sup_surv_name == "minecraft:sugar_cane" {
         if y <= chunk::MIN_Y { return false; }
         if is_sugar_cane_block(below) { return true; }
         let soil_ok = (is_valid_soil_block(below) && !is_farmland_block(below))
@@ -289,15 +305,15 @@ fn can_survive_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) -> b
         for d in 4 {
             let nb = get_block_dim(w, dim, x + dx4[d], y - 1, z + dz4[d]);
             if is_water_state(nb) { return true; }
-            var nname: u8[>..] = [];
-            blocks::append_name(nb, nname);
-            if nname == "minecraft:frosted_ice" { return true; }
+            g_sup_surv_nb_name.clear();
+            blocks::append_name(nb, g_sup_surv_nb_name);
+            if g_sup_surv_nb_name == "minecraft:frosted_ice" { return true; }
         }
         return false;
     }
 
     // 12. Cactus -> sand/red_sand/cactus below AND no solid/lava/cactus horizontal neighbor
-    if name == "minecraft:cactus" {
+    if g_sup_surv_name == "minecraft:cactus" {
         if y <= chunk::MIN_Y { return false; }
         if below != blocks::SAND && below != blocks::RED_SAND && !is_cactus_block(below) {
             return false;
@@ -314,67 +330,69 @@ fn can_survive_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) -> b
     }
 
     // 13. Flowers, grasses, ferns, bushes, double plants
-    if name == "minecraft:wither_rose" {
+    if g_sup_surv_name == "minecraft:wither_rose" {
         if y <= chunk::MIN_Y { return false; }
         if is_valid_soil_block(below) || below == blocks::NETHERRACK || below == blocks::SOUL_SAND { return true; }
-        var bname: u8[>..] = [];
-        blocks::append_name(below, bname);
-        return bname == "minecraft:soul_soil";
+        g_sup_surv_nb_name.clear();
+        blocks::append_name(below, g_sup_surv_nb_name);
+        return g_sup_surv_nb_name == "minecraft:soul_soil";
     }
-    if name == "minecraft:dead_bush" || name == "minecraft:short_dry_grass" || name == "minecraft:tall_dry_grass" {
+    if g_sup_surv_name == "minecraft:dead_bush" || g_sup_surv_name == "minecraft:short_dry_grass"
+        || g_sup_surv_name == "minecraft:tall_dry_grass" {
         if y <= chunk::MIN_Y { return false; }
         if below == blocks::SAND || below == blocks::RED_SAND || is_valid_soil_block(below) { return true; }
-        var bname: u8[>..] = [];
-        blocks::append_name(below, bname);
-        return is_terracotta_name(bname);
+        g_sup_surv_nb_name.clear();
+        blocks::append_name(below, g_sup_surv_nb_name);
+        return is_terracotta_name(g_sup_surv_nb_name);
     }
-    if is_plant_ground_name(name) {
+    if is_plant_ground_name(g_sup_surv_name) {
         if y <= chunk::MIN_Y { return false; }
         if blocks::is_double_plant(state) {
-            var st: u8[>..] = [];
-            blocks::append_canonical_state(state, st);
-            if sup_str_has_sub(st, "half=upper") {
-                var bname: u8[>..] = [];
-                blocks::append_name(below, bname);
-                if bname != name { return false; }
-                var bst: u8[>..] = [];
-                blocks::append_canonical_state(below, bst);
-                return sup_str_has_sub(bst, "half=lower");
+            g_sup_surv_state.clear();
+            blocks::append_canonical_state(state, g_sup_surv_state);
+            if sup_str_has_sub(g_sup_surv_state, "half=upper") {
+                g_sup_surv_nb_name.clear();
+                blocks::append_name(below, g_sup_surv_nb_name);
+                if g_sup_surv_nb_name != g_sup_surv_name { return false; }
+                g_sup_surv_nb_state.clear();
+                blocks::append_canonical_state(below, g_sup_surv_nb_state);
+                return sup_str_has_sub(g_sup_surv_nb_state, "half=lower");
             }
         }
         return is_valid_soil_block(below);
     }
 
     // 14. Snow layers -> sturdy top support below (plus honey_block/mud/soul_sand; rejects ice/packed_ice/barrier)
-    if name == "minecraft:snow" {
+    if g_sup_surv_name == "minecraft:snow" {
         if y <= chunk::MIN_Y { return false; }
         if below == blocks::ICE { return false; }
-        var bname: u8[>..] = [];
-        blocks::append_name(below, bname);
-        if bname == "minecraft:packed_ice" || bname == "minecraft:barrier" { return false; }
-        if bname == "minecraft:honey_block" || bname == "minecraft:mud" || below == blocks::SOUL_SAND {
+        g_sup_surv_nb_name.clear();
+        blocks::append_name(below, g_sup_surv_nb_name);
+        if g_sup_surv_nb_name == "minecraft:packed_ice" || g_sup_surv_nb_name == "minecraft:barrier" { return false; }
+        if g_sup_surv_nb_name == "minecraft:honey_block" || g_sup_surv_nb_name == "minecraft:mud"
+            || below == blocks::SOUL_SAND {
             return true;
         }
         return is_sturdy_top_support(below);
     }
 
     // 15. Fire & Soul Fire -> sturdy top support below (soul_fire requires soul_sand/soul_soil)
-    if name == "minecraft:soul_fire" {
+    if g_sup_surv_name == "minecraft:soul_fire" {
         if y <= chunk::MIN_Y { return false; }
         if below == blocks::SOUL_SAND { return true; }
-        var bname: u8[>..] = [];
-        blocks::append_name(below, bname);
-        return bname == "minecraft:soul_soil";
+        g_sup_surv_nb_name.clear();
+        blocks::append_name(below, g_sup_surv_nb_name);
+        return g_sup_surv_nb_name == "minecraft:soul_soil";
     }
-    if name == "minecraft:fire" {
+    if g_sup_surv_name == "minecraft:fire" {
         return y > chunk::MIN_Y && is_sturdy_top_support(below);
     }
 
     // 16. Nether Portal -> requires obsidian or nether_portal on both vertical and axis-aligned horizontal neighbors
-    if name == "minecraft:nether_portal" {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        let axis_z = sup_str_has_sub(st, "axis=z");
+    if g_sup_surv_name == "minecraft:nether_portal" {
+        g_sup_surv_state.clear();
+        blocks::append_canonical_state(state, g_sup_surv_state);
+        let axis_z = sup_str_has_sub(g_sup_surv_state, "axis=z");
         let n1 = if axis_z { get_block_dim(w, dim, x, y, z - 1) } else { get_block_dim(w, dim, x - 1, y, z) };
         let n2 = if axis_z { get_block_dim(w, dim, x, y, z + 1) } else { get_block_dim(w, dim, x + 1, y, z) };
         return sup_is_portal_frame_or_portal(below)
@@ -384,28 +402,28 @@ fn can_survive_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) -> b
     }
 
     // 17. Frogspawn -> water source below and air above
-    if name == "minecraft:frogspawn" {
+    if g_sup_surv_name == "minecraft:frogspawn" {
         return y > chunk::MIN_Y && below == blocks::WATER && (y >= chunk::MAX_Y || blocks::is_air_like(above));
     }
 
     // 18. Multiface blocks (glow_lichen, sculk_vein) -> at least one active face backed by a full sturdy block
-    if name == "minecraft:glow_lichen" || name == "minecraft:sculk_vein" {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        if sup_str_has_sub(st, "down=true") && y > chunk::MIN_Y && is_sturdy_top_support(below) { return true; }
-        if sup_str_has_sub(st, "up=true") && y < chunk::MAX_Y && is_sturdy_bottom_support(above) { return true; }
-        if sup_str_has_sub(st, "north=true") && is_full_side_support(get_block_dim(w, dim, x, y, z - 1)) { return true; }
-        if sup_str_has_sub(st, "south=true") && is_full_side_support(get_block_dim(w, dim, x, y, z + 1)) { return true; }
-        if sup_str_has_sub(st, "west=true") && is_full_side_support(get_block_dim(w, dim, x - 1, y, z)) { return true; }
-        if sup_str_has_sub(st, "east=true") && is_full_side_support(get_block_dim(w, dim, x + 1, y, z)) { return true; }
+    if g_sup_surv_name == "minecraft:glow_lichen" || g_sup_surv_name == "minecraft:sculk_vein" {
+        g_sup_surv_state.clear();
+        blocks::append_canonical_state(state, g_sup_surv_state);
+        if sup_str_has_sub(g_sup_surv_state, "down=true") && y > chunk::MIN_Y && is_sturdy_top_support(below) { return true; }
+        if sup_str_has_sub(g_sup_surv_state, "up=true") && y < chunk::MAX_Y && is_sturdy_bottom_support(above) { return true; }
+        if sup_str_has_sub(g_sup_surv_state, "north=true") && is_full_side_support(get_block_dim(w, dim, x, y, z - 1)) { return true; }
+        if sup_str_has_sub(g_sup_surv_state, "south=true") && is_full_side_support(get_block_dim(w, dim, x, y, z + 1)) { return true; }
+        if sup_str_has_sub(g_sup_surv_state, "west=true") && is_full_side_support(get_block_dim(w, dim, x - 1, y, z)) { return true; }
+        if sup_str_has_sub(g_sup_surv_state, "east=true") && is_full_side_support(get_block_dim(w, dim, x + 1, y, z)) { return true; }
         return false;
     }
 
     // 19. Amethyst buds & clusters -> 6-way facing attachment face must be sturdy
-    if sup_is_amethyst_bud_name(name) {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        let facing, ok_f = neighbor_dir_from_state(st);
+    if sup_is_amethyst_bud_name(g_sup_surv_name) {
+        g_sup_surv_state.clear();
+        blocks::append_canonical_state(state, g_sup_surv_state);
+        let facing, ok_f = neighbor_dir_from_state(g_sup_surv_state);
         if !ok_f { return false; }
         if facing == NEIGHBOR_DIR_UP { return y > chunk::MIN_Y && is_sturdy_top_support(below); }
         if facing == NEIGHBOR_DIR_DOWN { return y < chunk::MAX_Y && is_sturdy_bottom_support(above); }
@@ -428,9 +446,9 @@ fn can_survive_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) -> b
 fn sup_is_portal_frame_or_portal(id: u16) -> bool {
     if id == blocks::OBSIDIAN { return true; }
     if blocks::is_air_like(id) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:nether_portal";
+    g_sup_portal_name.clear();
+    blocks::append_name(id, g_sup_portal_name);
+    return g_sup_portal_name == "minecraft:nether_portal";
 }
 
 fn sup_is_amethyst_bud_name(name: const u8[:]) -> bool {
@@ -445,27 +463,27 @@ fn sup_is_amethyst_bud_name(name: const u8[:]) -> bool {
 // block's support/survival, preventing unrelated neighbor edits from popping attached blocks.
 fn sup_depends_on_changed_dir(state: u16, changed_dir: u8) -> bool {
     if blocks::is_air_like(state) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(state, name);
+    g_sup_dep_name.clear();
+    blocks::append_name(state, g_sup_dep_name);
 
     // Wall-mounted single-face blocks (attachment is opposite of facing)
-    if sup_is_wall_torch_name(name)
-        || sup_str_ends_with(name, "_wall_banner")
-        || sup_str_ends_with(name, "_wall_sign")
-        || name == "minecraft:ladder"
-        || sup_is_amethyst_bud_name(name) {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        let facing, ok_f = neighbor_dir_from_state(st);
+    if sup_is_wall_torch_name(g_sup_dep_name)
+        || sup_str_ends_with(g_sup_dep_name, "_wall_banner")
+        || sup_str_ends_with(g_sup_dep_name, "_wall_sign")
+        || g_sup_dep_name == "minecraft:ladder"
+        || sup_is_amethyst_bud_name(g_sup_dep_name) {
+        g_sup_dep_state.clear();
+        blocks::append_canonical_state(state, g_sup_dep_state);
+        let facing, ok_f = neighbor_dir_from_state(g_sup_dep_state);
         if !ok_f { return true; }
         return changed_dir == neighbor_dir_opposite(facing);
     }
 
     // Wall hanging signs attach to either perpendicular horizontal axis
-    if sup_str_ends_with(name, "_wall_hanging_sign") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        let facing, ok_f = neighbor_dir_from_state(st);
+    if sup_str_ends_with(g_sup_dep_name, "_wall_hanging_sign") {
+        g_sup_dep_state.clear();
+        blocks::append_canonical_state(state, g_sup_dep_state);
+        let facing, ok_f = neighbor_dir_from_state(g_sup_dep_state);
         if !ok_f { return true; }
         if facing == NEIGHBOR_DIR_NORTH || facing == NEIGHBOR_DIR_SOUTH {
             return changed_dir == NEIGHBOR_DIR_WEST || changed_dir == NEIGHBOR_DIR_EAST;
@@ -474,58 +492,59 @@ fn sup_depends_on_changed_dir(state: u16, changed_dir: u8) -> bool {
     }
 
     // Ceiling hanging signs
-    if sup_str_ends_with(name, "_hanging_sign") {
+    if sup_str_ends_with(g_sup_dep_name, "_hanging_sign") {
         return changed_dir == NEIGHBOR_DIR_UP;
     }
 
     // Lanterns (hanging=true -> UP, hanging=false -> DOWN)
-    if name == "minecraft:lantern" || name == "minecraft:soul_lantern" || sup_str_ends_with(name, "_lantern") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        return if sup_str_has_sub(st, "hanging=true") { changed_dir == NEIGHBOR_DIR_UP } else { changed_dir == NEIGHBOR_DIR_DOWN };
+    if g_sup_dep_name == "minecraft:lantern" || g_sup_dep_name == "minecraft:soul_lantern"
+        || sup_str_ends_with(g_sup_dep_name, "_lantern") {
+        g_sup_dep_state.clear();
+        blocks::append_canonical_state(state, g_sup_dep_state);
+        return if sup_str_has_sub(g_sup_dep_state, "hanging=true") { changed_dir == NEIGHBOR_DIR_UP } else { changed_dir == NEIGHBOR_DIR_DOWN };
     }
 
     // Buttons & levers (face=floor / ceiling / wall)
-    if name == "minecraft:lever" || sup_str_ends_with(name, "_button") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        if sup_str_has_sub(st, "face=floor") { return changed_dir == NEIGHBOR_DIR_DOWN; }
-        if sup_str_has_sub(st, "face=ceiling") { return changed_dir == NEIGHBOR_DIR_UP; }
-        let facing, ok_f = neighbor_dir_from_state(st);
+    if g_sup_dep_name == "minecraft:lever" || sup_str_ends_with(g_sup_dep_name, "_button") {
+        g_sup_dep_state.clear();
+        blocks::append_canonical_state(state, g_sup_dep_state);
+        if sup_str_has_sub(g_sup_dep_state, "face=floor") { return changed_dir == NEIGHBOR_DIR_DOWN; }
+        if sup_str_has_sub(g_sup_dep_state, "face=ceiling") { return changed_dir == NEIGHBOR_DIR_UP; }
+        let facing, ok_f = neighbor_dir_from_state(g_sup_dep_state);
         if !ok_f { return true; }
         return changed_dir == neighbor_dir_opposite(facing);
     }
 
     // Rails (DOWN + ascending slope side)
-    if sup_is_rail_name(name) {
+    if sup_is_rail_name(g_sup_dep_name) {
         if changed_dir == NEIGHBOR_DIR_DOWN { return true; }
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        if sup_str_has_sub(st, "shape=ascending_east") { return changed_dir == NEIGHBOR_DIR_EAST; }
-        if sup_str_has_sub(st, "shape=ascending_west") { return changed_dir == NEIGHBOR_DIR_WEST; }
-        if sup_str_has_sub(st, "shape=ascending_north") { return changed_dir == NEIGHBOR_DIR_NORTH; }
-        if sup_str_has_sub(st, "shape=ascending_south") { return changed_dir == NEIGHBOR_DIR_SOUTH; }
+        g_sup_dep_state.clear();
+        blocks::append_canonical_state(state, g_sup_dep_state);
+        if sup_str_has_sub(g_sup_dep_state, "shape=ascending_east") { return changed_dir == NEIGHBOR_DIR_EAST; }
+        if sup_str_has_sub(g_sup_dep_state, "shape=ascending_west") { return changed_dir == NEIGHBOR_DIR_WEST; }
+        if sup_str_has_sub(g_sup_dep_state, "shape=ascending_north") { return changed_dir == NEIGHBOR_DIR_NORTH; }
+        if sup_str_has_sub(g_sup_dep_state, "shape=ascending_south") { return changed_dir == NEIGHBOR_DIR_SOUTH; }
         return false;
     }
 
     // Floor-attached blocks (only DOWN neighbor changes trigger survival pop)
-    if sup_is_torch_name(name)
-        || sup_str_ends_with(name, "_banner")
-        || sup_str_ends_with(name, "_sign")
-        || sup_str_ends_with(name, "_pressure_plate")
-        || sup_str_ends_with(name, "_carpet")
-        || name == "minecraft:redstone_wire"
-        || name == "minecraft:repeater"
-        || name == "minecraft:comparator"
-        || name == "minecraft:snow"
-        || name == "minecraft:frogspawn"
-        || is_crop_block_name(name)
-        || is_sapling_or_azalea_name(name) {
+    if sup_is_torch_name(g_sup_dep_name)
+        || sup_str_ends_with(g_sup_dep_name, "_banner")
+        || sup_str_ends_with(g_sup_dep_name, "_sign")
+        || sup_str_ends_with(g_sup_dep_name, "_pressure_plate")
+        || sup_str_ends_with(g_sup_dep_name, "_carpet")
+        || g_sup_dep_name == "minecraft:redstone_wire"
+        || g_sup_dep_name == "minecraft:repeater"
+        || g_sup_dep_name == "minecraft:comparator"
+        || g_sup_dep_name == "minecraft:snow"
+        || g_sup_dep_name == "minecraft:frogspawn"
+        || is_crop_block_name(g_sup_dep_name)
+        || is_sapling_or_azalea_name(g_sup_dep_name) {
         return changed_dir == NEIGHBOR_DIR_DOWN;
     }
 
     // Cactus depends on DOWN and horizontal neighbors (not UP)
-    if name == "minecraft:cactus" {
+    if g_sup_dep_name == "minecraft:cactus" {
         return changed_dir != NEIGHBOR_DIR_UP;
     }
 
@@ -570,14 +589,14 @@ fn find_unsupported_neighbors_dim(
 // Returns total count of unsupported blocks broken (set to blocks::AIR).
 fn break_unsupported_neighbors_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, max_breaks: i32) -> i32 {
     let limit = if max_breaks > 0 { max_breaks } else { 512 };
-    var queue: NeighborPos[>..] = [];
-    queue.push(NeighborPos { dim: dim, x: x, y: y, z: z, dir: 0 });
+    g_sup_break_queue.clear();
+    g_sup_break_queue.push(NeighborPos { dim: dim, x: x, y: y, z: z, dir: 0 });
     var head:   i64 = 0;
     var broken: i32 = 0;
     let order = neighbor_update_order();
 
-    while head < queue.len && broken < limit {
-        let src = queue[head];
+    while head < g_sup_break_queue.len && broken < limit {
+        let src = g_sup_break_queue[head];
         head++;
         for i in 6 {
             if broken >= limit { break; }
@@ -593,7 +612,7 @@ fn break_unsupported_neighbors_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, 
                 let _ = set_block_dim_raw(w, dim, nx, ny, nz, blocks::AIR);
                 let _ = trigger_adjacent_observers_dim(w, dim, nx, ny, nz);
                 broken++;
-                queue.push(NeighborPos { dim: dim, x: nx, y: ny, z: nz, dir: off.dir });
+                g_sup_break_queue.push(NeighborPos { dim: dim, x: nx, y: ny, z: nz, dir: off.dir });
             }
         }
     }
@@ -613,6 +632,7 @@ struct PendingSupportCheck {
 }
 
 var g_pending_support_checks: PendingSupportCheck[>..<] = [];
+var g_sup_pending_copy:       PendingSupportCheck[>..]  = [];
 
 fn queue_support_check_dim(dim: i32, x: i32, y: i32, z: i32, cactus_only: bool) {
     for i in g_pending_support_checks.len {
@@ -637,11 +657,12 @@ fn queue_support_check_dim(dim: i32, x: i32, y: i32, z: i32, cactus_only: bool) 
 
 fn process_pending_support_checks(w: World&) -> i32 {
     if g_pending_support_checks.len == 0 { return 0; }
-    var checks: PendingSupportCheck[>..] = [];
-    for c in g_pending_support_checks { checks.push(c); }
+    g_sup_pending_copy.clear();
+    for c in g_pending_support_checks { g_sup_pending_copy.push(c); }
     g_pending_support_checks.clear();
     var total: i32 = 0;
-    for c in checks {
+    for idx in g_sup_pending_copy.len {
+        let c = g_sup_pending_copy[idx];
         if c.cactus_only {
             let order = neighbor_update_order();
             for i in 6 {
