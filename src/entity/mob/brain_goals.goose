@@ -354,7 +354,7 @@ fn tick_mob_melee_and_passive_goals(
                     m.attack_cooldown = def.attack_cooldown;
                     return;
                 }
-                let dealt, blocked = player::apply_melee_damage(tp, eff_dmg, false, 0);
+                let dealt, blocked = player::apply_melee_damage_from(tp, eff_dmg, false, 0, m.x, m.z);
                 if dealt > 0.0 {
                     let klen = sqrt(dist_sq);
                     tp.pending_hurt = true;

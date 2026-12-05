@@ -305,7 +305,7 @@ fn handle_bedrock_attack_entity(
                     pmgr.players[pidx].meta_dirty = true;
                 }
                 player::record_damage_cause(pmgr.players[ti], "player", pmgr.players[pidx].username);
-                let dealt, _ = player::apply_melee_damage(pmgr.players[ti], scaled_dmg, is_crit, held_id);
+                let dealt, _ = player::apply_melee_damage_from(pmgr.players[ti], scaled_dmg, is_crit, held_id, atk_x, atk_z);
                 if dealt > 0.0 {
                     if pmgr.players[pidx].gamemode != 1 {
                         let wear = bedrock_melee_tool_wear(held_id);
@@ -337,7 +337,7 @@ fn handle_bedrock_attack_entity(
                                 let sdz = pmgr.players[oi].z - vt_z;
                                 if sdx * sdx + sdz * sdz > 1.0 { continue; }
                                 player::record_damage_cause(pmgr.players[oi], "player", pmgr.players[pidx].username);
-                                let sdealt, _ = player::apply_melee_damage(pmgr.players[oi], sw_dmg, false, held_id);
+                                let sdealt, _ = player::apply_melee_damage_from(pmgr.players[oi], sw_dmg, false, held_id, atk_x, atk_z);
                                 if sdealt > 0.0 {
                                     pmgr.players[oi].pending_hurt = true;
                                     pmgr.players[oi].pending_hurt_yaw = pmgr.players[pidx].yaw;

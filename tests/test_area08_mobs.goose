@@ -61,7 +61,7 @@ fn main() {
 }
 
 fn test_mob_registry_tags_and_attributes() {
-    assert(mob::MOB_SPECIES_COUNT == 29);
+    assert(mob::MOB_SPECIES_COUNT == 30);
     for id in mob::MOB_SPECIES_COUNT {
         let def = mob::def_by_id(id as u8);
         assert(def.max_health > 0.0);

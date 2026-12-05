@@ -16,12 +16,13 @@ import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
 import protocol.bedrock_packets.chunks_block_actors;
 
-var g_bc_body:    u8[>..]   = [];
-var g_bc_payload: u8[>..]   = [];
-var g_bc_palette: u32[>..]  = [];
-var g_bc_indices: u16[4096] = [0; 4096];
-var g_bc_hm:      i16[256]  = [0; 256];
-var g_bc_sub_map: i8[256]   = [0; 256];
+var g_bc_body:            u8[>..]   = [];
+var g_bc_payload:         u8[>..]   = [];
+var g_bc_palette:         u32[>..]  = [];
+var g_bc_indices:         u16[4096] = [0; 4096];
+var g_bc_biome_cell_pidx: u16[64]   = [0; 64];
+var g_bc_hm:              i16[256]  = [0; 256];
+var g_bc_sub_map:         i8[256]   = [0; 256];
 
 // Zero-allocation scratch tables for O(1) subchunk palette lookup & single-pass v9 encoding.
 const BC_RAW_CACHE_SIZE: i64 = 512;
@@ -456,11 +457,71 @@ fn encode_subchunk_v9(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
 }
 
 // Encode Bedrock 24-section 3D biomes into `payload` using pooled chunk biome sections.
+// Each 16x16x16 section expands the chunk's 4x4x4 quart biome grid (`off = by*16 + bz*4 + bx`)
+// into Bedrock runtime PalettedStorage in XZY order (`idx = (x << 8) | (z << 4) | y`):
+// - Uniform section (pooled uniform or all 64 cells mapping to one Bedrock biome): explicit
+//   0-bit single-value storage (`0x01` + ZigZag32 biome runtime ID; avoids `0xFF` copy-previous).
+// - Multi-biome section (2..64 distinct Bedrock biomes): minimal adaptive bpb via
+//   `write_paletted_storage` (`(bpb << 1) | 1`, padded u32le words, ZigZag32 length + entries).
 fn encode_bedrock_biomes_24(payload: u8[>..]&, c: chunk::Chunk&) {
     for s in 24 {
-        let b0 = blockconv::java_biome_to_bedrock(chunk::get_biome_sec_cell(c, s as i32, 0));
-        payload.push(0x01); // 0-bit uniform section biome
-        codec::write_zigzag32(payload, b0 as! i32);
+        let sec = s as i32;
+        let is_uni, uni_java = chunk::is_section_uniform_biome(c, sec);
+        if is_uni {
+            let b0 = blockconv::java_biome_to_bedrock(uni_java);
+            payload.push(0x01); // 0-bit uniform section biome
+            codec::write_zigzag32(payload, b0 as! i32);
+            continue;
+        }
+
+        bc_begin_palette_scan();
+        for cell in 64 {
+            let br_id = blockconv::java_biome_to_bedrock(chunk::get_biome_sec_cell(c, sec, cell));
+            g_bc_biome_cell_pidx[cell] = bc_intern_rid(br_id);
+        }
+
+        if g_bc_palette.len == 1 {
+            payload.push(0x01); // 0-bit uniform section biome (all 64 cells share one Bedrock ID)
+            codec::write_zigzag32(payload, g_bc_palette[0] as! i32);
+            continue;
+        }
+
+        // Expand 4x4x4 quart cell palette indices into 16x16x16 Bedrock XZY order:
+        // cell = (by << 4) | (bz << 2) | bx, wi = (lx << 8) | (lz << 4) | ly.
+        for bx in 4 {
+            let x0 = bx << 2;
+            for bz in 4 {
+                let col = (bz << 2) | bx;
+                let p0 = g_bc_biome_cell_pidx[col];
+                let p1 = g_bc_biome_cell_pidx[16 | col];
+                let p2 = g_bc_biome_cell_pidx[32 | col];
+                let p3 = g_bc_biome_cell_pidx[48 | col];
+                let z0 = bz << 2;
+                for dx in 4 {
+                    let x_base = (x0 + dx) << 8;
+                    for dz in 4 {
+                        let base = x_base | ((z0 + dz) << 4);
+                        g_bc_indices[base] = p0;
+                        g_bc_indices[base + 1] = p0;
+                        g_bc_indices[base + 2] = p0;
+                        g_bc_indices[base + 3] = p0;
+                        g_bc_indices[base + 4] = p1;
+                        g_bc_indices[base + 5] = p1;
+                        g_bc_indices[base + 6] = p1;
+                        g_bc_indices[base + 7] = p1;
+                        g_bc_indices[base + 8] = p2;
+                        g_bc_indices[base + 9] = p2;
+                        g_bc_indices[base + 10] = p2;
+                        g_bc_indices[base + 11] = p2;
+                        g_bc_indices[base + 12] = p3;
+                        g_bc_indices[base + 13] = p3;
+                        g_bc_indices[base + 14] = p3;
+                        g_bc_indices[base + 15] = p3;
+                    }
+                }
+            }
+        }
+        write_paletted_storage(payload, g_bc_indices, g_bc_palette);
     }
 }
 

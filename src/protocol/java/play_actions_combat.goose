@@ -282,7 +282,8 @@ fn handle_java_attack(
                     pmgr.players[pidx].meta_dirty = true;
                 }
                 player::record_damage_cause(pmgr.players[ti], "player", pmgr.players[pidx].username);
-                let dealt, _ = player::apply_melee_damage(pmgr.players[ti], scaled_dmg, is_crit, held_id);
+                // Pass attacker world X/Z for vanilla 180-degree frontal shield blocking & axe disable.
+                let dealt, _ = player::apply_melee_damage_from(pmgr.players[ti], scaled_dmg, is_crit, held_id, atk_x, atk_z);
                 let is_knockback = atk_sprinting && cd_strength > combat::ATTACK_COOLDOWN_CRIT_THRESHOLD;
                 if dealt > 0.0 {
                     apply_melee_weapon_wear(s, c, pmgr.players[pidx], atk_slot);

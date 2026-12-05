@@ -75,6 +75,22 @@ fn pwi_is_seed_item(id: u16) -> bool {
         || id == g_pwi_nether_wart;
 }
 
+// Dimension-aware UseItemOn resync helper reusing g_pwi_pkt so Nether/End functional
+// interactions do not overwrite client blocks with Overworld state at the same coordinates.
+fn send_use_item_on_resync_dim(c: JavaConn&, w: world::World&, dim: i32, bx: i32, by: i32, bz: i32, face: i32) {
+    if dim == world::DIM_OVERWORLD {
+        send_use_item_on_resync(c, w, bx, by, bz, face);
+        return;
+    }
+    let ax, ay, az = java_offset_by_face(bx, by, bz, face);
+    g_pwi_pkt.clear();
+    java_packets::encode_block_update(g_pwi_pkt, bx, by, bz, world::get_block_dim(w, dim, bx, by, bz));
+    if ax != bx || ay != by || az != bz {
+        java_packets::encode_block_update(g_pwi_pkt, ax, ay, az, world::get_block_dim(w, dim, ax, ay, az));
+    }
+    send_conn(c, g_pwi_pkt);
+}
+
 fn handle_play_use_item_on_inner(
     s:          Server&,
     c:          JavaConn&,
@@ -104,7 +120,8 @@ fn handle_play_use_item_on_inner(
         // when out of interact reach without emitting BlockUpdate resync packets (ICR-S9-01).
         return;
     }
-    let target_blk = world::get_block(w, bx, by, bz);
+    let pdim = pmgr.players[c.player_idx].dim;
+    let target_blk = world::get_block_dim(w, pdim, bx, by, bz);
     let sneaking = pmgr.players[c.player_idx].sneaking;
     let slot_pre = pmgr.players[c.player_idx].selected_slot as i64;
     let has_held_item = slot_pre >= 0 && slot_pre < player::HOTBAR_SIZE && !item::is_empty(pmgr.players[c.player_idx].inventory[slot_pre]);
@@ -346,8 +363,10 @@ fn handle_play_use_item_on_inner(
         } else {
             item::ITEM_AIR
         };
-        let fres = interact::interact_functional_block(
+        let bc_before = w.block_changes.len;
+        let fres = interact::interact_functional_block_dim(
             w,
+            pdim,
             bx,
             by,
             bz,
@@ -357,13 +376,44 @@ fn handle_play_use_item_on_inner(
             false,
         );
         if fres.handled {
+            var all_relayed = true;
             if fres.block_changed {
+                if pdim == world::DIM_OVERWORLD && s.pending_blocks.len >= MAX_PENDING_RELAYS {
+                    all_relayed = false;
+                }
                 broadcast_block_update(s, bx, by, bz, fres.new_state);
             }
             if fres.has_second_block {
+                if pdim == world::DIM_OVERWORLD && s.pending_blocks.len >= MAX_PENDING_RELAYS {
+                    all_relayed = false;
+                }
                 broadcast_block_update(s, fres.second_x, fres.second_y, fres.second_z, fres.second_state);
             }
-            if fres.has_sound && fres.java_sound.len > 0 {
+            // Broadcast additional block changes emitted by functional interactions (e.g., the 9
+            // minecraft:end_portal interior blocks on End Portal Frame ignition) immediately before
+            // BlockChangedAck and across all dimensions (Phase-0 sync_world only drains Overworld).
+            let bc_after = w.block_changes.len;
+            for bi in bc_before..bc_after {
+                let bc = w.block_changes[bi];
+                if bc.dim != pdim {
+                    all_relayed = false;
+                    continue;
+                }
+                if fres.block_changed && bc.x == bx && bc.y == by && bc.z == bz { continue; }
+                if fres.has_second_block && bc.x == fres.second_x && bc.y == fres.second_y && bc.z == fres.second_z { continue; }
+                if bc.dim == world::DIM_OVERWORLD && s.pending_blocks.len >= MAX_PENDING_RELAYS {
+                    all_relayed = false;
+                }
+                broadcast_block_update(s, bc.x, bc.y, bc.z, bc.new_state);
+            }
+            if all_relayed && bc_after > bc_before {
+                while w.block_changes.len > bc_before {
+                    let _ = w.block_changes.pop();
+                }
+            }
+            // Skip standalone sound packet when trigger_explosion fires because encode_explode
+            // already embeds minecraft:entity.generic.explode with playSound = true.
+            if fres.has_sound && fres.java_sound.len > 0 && !fres.trigger_explosion {
                 g_pwi_pkt.clear();
                 java_packets::encode_sound(g_pwi_pkt, fres.java_sound, SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, fres.sound_volume, fres.sound_pitch, 0);
                 broadcast_play(s, g_pwi_pkt);
@@ -442,14 +492,62 @@ fn handle_play_use_item_on_inner(
                     let _ = command::trigger_inventory_changed(command::g_advancements, pmgr.players[c.player_idx].username, g_pwi_name);
                 }
             }
-            if fres.trigger_redstone {
+            if fres.trigger_explosion {
+                let exp_x = bx + 0.5;
+                let exp_y = by + 0.5;
+                let exp_z = bz + 0.5;
+                let exp_power: f32 = if fres.explosion_power > 0.0 { fres.explosion_power } else { 5.0 };
+                // combat_sim::explode_internal currently reads/writes Overworld blocks without a dim
+                // parameter, so gate block destruction on Overworld to avoid damaging Overworld terrain
+                // when a Respawn Anchor detonates in the End.
+                let break_blocks = pdim == world::DIM_OVERWORLD;
+                let exp_bc_before = w.block_changes.len;
+                let eres = combat_sim::explode_detailed(w, pmgr, mobs, exp_x, exp_y, exp_z, exp_power, break_blocks);
+                if break_blocks {
+                    for tnt_hit in eres.tnt_ignitions {
+                        let _ = combat_sim::spawn_primed_tnt_chain(combat_sim::g_primed_tnt, w, tnt_hit.x, tnt_hit.y, tnt_hit.z);
+                    }
+                }
+                if s.conns.len > 0 && eres.blocks.len > 0 {
+                    g_pwi_pkt.clear();
+                    for eb in eres.blocks {
+                        java_packets::encode_block_update(g_pwi_pkt, eb.x, eb.y, eb.z, blocks::AIR);
+                    }
+                    broadcast_play(s, g_pwi_pkt);
+                }
+                var exp_all_relayed = eres.blocks.len == eres.destroyed;
+                for eb in eres.blocks {
+                    if s.pending_blocks.len < MAX_PENDING_RELAYS {
+                        s.pending_blocks.push(JavaBlockRelay { x: eb.x, y: eb.y, z: eb.z, state: blocks::AIR });
+                    } else {
+                        exp_all_relayed = false;
+                        break;
+                    }
+                }
+                if exp_all_relayed && w.block_changes.len > exp_bc_before {
+                    while w.block_changes.len > exp_bc_before {
+                        let _ = w.block_changes.pop();
+                    }
+                }
+                for ph in eres.players {
+                    if ph.damage > 0.0 && ph.player_idx >= 0 && ph.player_idx < pmgr.players.len {
+                        sync_player_health(s, ph.entity_id, pmgr.players[ph.player_idx]);
+                    }
+                }
+                if s.conns.len > 0 {
+                    g_pwi_pkt.clear();
+                    java_packets::encode_explode(g_pwi_pkt, exp_x, exp_y, exp_z, exp_power);
+                    broadcast_play(s, g_pwi_pkt);
+                }
+            }
+            if fres.trigger_redstone && pdim == world::DIM_OVERWORLD {
                 trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
             }
             g_pwi_pkt.clear();
             java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
             broadcast_play_except(s, c.fd, g_pwi_pkt);
             pmgr.players[c.player_idx].pending_swing = true;
-            send_use_item_on_resync(c, w, bx, by, bz, face);
+            send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
             return;
         }
         if redstone::interact_block(w, bx, by, bz) {

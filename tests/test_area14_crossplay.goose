@@ -633,7 +633,8 @@ fn test_java_drop_pickup_vanilla_packet_order() {
         assert(okp);
         if pid == java_packets::CB_PLAY_TAKE_ITEM_ENTITY && idx_take < 0 { idx_take = pkt_i; }
         if pid == java_packets::CB_PLAY_REMOVE_ENTITIES && idx_remove < 0 { idx_remove = pkt_i; }
-        if pid == java_packets::CB_PLAY_SET_SLOT && idx_slot < 0 { idx_slot = pkt_i; }
+        // sync_hotbar emits single-packet ContainerSetContent (ID 18) since f3652eb.
+        if (pid == java_packets::CB_PLAY_SET_CONTENT || pid == java_packets::CB_PLAY_SET_SLOT) && idx_slot < 0 { idx_slot = pkt_i; }
         if pid == java_packets::CB_PLAY_SET_EQUIPMENT && idx_equip < 0 { idx_equip = pkt_i; }
         off += nl + flen;
         pkt_i++;

@@ -1,4 +1,4 @@
-// Edition-agnostic 28-species (all 24 Go LivingWorld species + 4 legacy extras) Mob registry,
+// Edition-agnostic 30-species (IDs 0..29) Mob registry,
 // Goal/Target Selector + Brain AI engine, wired O(N log N) A* pathfinding, real movement physics
 // (walk/hop/fly/hover/climb/swim, gravity, water buoyancy, step-up, door breaking), ranged
 // projectile queue, Creeper swell/detonation queue, natural despawn, and structured sound events.
@@ -54,7 +54,7 @@ const MOB_ZOMBIFIED_PIGLIN: u8 = 28;
 const MOB_SNOW_GOLEM:       u8 = 29;
 const MOB_VANILLA_GENERIC:  u8 = 250;
 
-const MOB_SPECIES_COUNT:             i32 = 29;
+const MOB_SPECIES_COUNT:             i32 = 30;
 const VANILLA_ENTITY_COUNT:          i32 = 161;
 const VANILLA_ENTITY_PLAYER:         i32 = 159;
 const VANILLA_ENTITY_FISHING_BOBBER: i32 = 160;

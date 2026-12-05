@@ -29,6 +29,125 @@ import protocol.crossplay;
 import server.tick_state;
 import server.tick_boss_raid;
 
+// Reusable module-level scratch buffers for scheduled redstone drain queues (zero per-tick heap allocs).
+var g_rs_tnt_ignitions:   redstone::TntIgnition[>..]     = [];
+var g_rs_dispenses:       redstone::PendingDispense[>..] = [];
+var g_rs_released_plates: redstone::ReleasedPlate[>..]   = [];
+var g_rs_plate_name_buf:  u8[>..]                        = [];
+
+fn has_online_player_in_dim(players: player::Manager&, dim: i32) -> bool {
+    for &p in players.players {
+        if p.online && p.dim == dim { return true; }
+    }
+    return false;
+}
+
+fn plate_release_java_sound(block_id: u16) -> const u8[:] {
+    g_rs_plate_name_buf.clear();
+    blocks::append_name(block_id, g_rs_plate_name_buf);
+    if g_rs_plate_name_buf == "minecraft:light_weighted_pressure_plate"
+        || g_rs_plate_name_buf == "minecraft:heavy_weighted_pressure_plate"
+    {
+        return "minecraft:block.metal_pressure_plate.click_off";
+    }
+    if g_rs_plate_name_buf == "minecraft:stone_pressure_plate"
+        || g_rs_plate_name_buf == "minecraft:polished_blackstone_pressure_plate"
+    {
+        return "minecraft:block.stone_pressure_plate.click_off";
+    }
+    return "minecraft:block.wooden_pressure_plate.click_off";
+}
+
+fn drain_redstone_queues(
+    rt:       Runtime&,
+    w:        world::World&,
+    players:  player::Manager&,
+    java_srv: java_proto::Server&,
+) {
+    // 1. Redstone-ignited TNT (80-tick default fuse; restore block if tntExplodes is false).
+    g_rs_tnt_ignitions.clear();
+    redstone::drain_pending_tnt_ignitions(w, g_rs_tnt_ignitions);
+    for i in g_rs_tnt_ignitions.len {
+        let ign = g_rs_tnt_ignitions[i];
+        if command::g_gamerules.tnt_explodes {
+            let _ = combat_sim::spawn_primed_tnt(combat_sim::g_primed_tnt, w, ign.x, ign.y, ign.z, ign.fuse_ticks);
+        } else {
+            world::set_block(w, ign.x, ign.y, ign.z, blocks::TNT);
+        }
+    }
+
+    // 2. Fired dispenser/dropper results: emit click sound immediately and hold for drop spawning
+    //    in the next phase that owns `drop_store` (keeps `tick_world_phase` signature unchanged).
+    g_rs_dispenses.clear();
+    redstone::drain_pending_dispenses(g_rs_dispenses);
+    for i in g_rs_dispenses.len {
+        let pd = g_rs_dispenses[i];
+        if pd.result.fired && has_online_player_in_dim(players, pd.dim) {
+            crossplay::broadcast_named_sound(
+                java_srv,
+                rt.bedrock_srv,
+                "minecraft:block.dispenser.dispense",
+                "random.click",
+                pd.src_x + 0.5,
+                pd.src_y + 0.5,
+                pd.src_z + 0.5,
+                1.0,
+                1.0,
+            );
+        }
+    }
+
+    // 3. Multi-dimension released pressure plates (Overworld, Nether, End).
+    g_rs_released_plates.clear();
+    redstone::drain_released_plates_dim(g_rs_released_plates);
+    for i in g_rs_released_plates.len {
+        let rp = g_rs_released_plates[i];
+        if !has_online_player_in_dim(players, rp.dim) { continue; }
+        let pblk = world::get_block_dim(w, rp.dim, rp.x, rp.y, rp.z);
+        let jsound = plate_release_java_sound(pblk);
+        crossplay::broadcast_named_sound(
+            java_srv,
+            rt.bedrock_srv,
+            jsound,
+            "random.click",
+            rp.x + 0.5,
+            rp.y + 0.5,
+            rp.z + 0.5,
+            0.3,
+            0.5,
+        );
+    }
+}
+
+fn flush_pending_redstone_dispenses(drop_store: drops::Store&) {
+    if g_rs_dispenses.len == 0 { return; }
+    for i in g_rs_dispenses.len {
+        let pd = g_rs_dispenses[i];
+        let dr = pd.result;
+        if !dr.fired || dr.transferred_to_container || dr.item_id == item::ITEM_AIR { continue; }
+        let dx = (dr.target_x - pd.src_x) as f64;
+        let dy = (dr.target_y - pd.src_y) as f64;
+        let dz = (dr.target_z - pd.src_z) as f64;
+        let sx = pd.src_x + 0.5 + dx * 0.7;
+        let sy_off: f64 = if dy != 0.0 { -0.125 } else { -0.15625 };
+        let sy = pd.src_y + 0.5 + dy * 0.7 + sy_off;
+        let sz = pd.src_z + 0.5 + dz * 0.7;
+        let vy: f64 = if dy != 0.0 { dy * 0.25 } else { 0.2 };
+        let _ = drops::spawn_with_vel(
+            drop_store,
+            sx,
+            sy,
+            sz,
+            dx * 0.25,
+            vy,
+            dz * 0.25,
+            item::ItemStack { item_id: dr.item_id, count: 1, durability: dr.durability },
+            10,
+        );
+    }
+    g_rs_dispenses.clear();
+}
+
 fn tick_due_fire(w: world::World&, players: player::Manager&) {
     g_due_fire.clear();
     world::drain_due_fire(w, g_due_fire);
@@ -90,6 +209,7 @@ fn tick_world_phase(
     }
     if w.due_redstone.len > 0 {
         let _ = redstone::tick_scheduled_with_containers(w, containers);
+        drain_redstone_queues(rt, w, players, java_srv);
     }
     if w.due_fluids.len > 0 {
         let _ = fluid::tick_scheduled(w);
@@ -123,6 +243,7 @@ fn tick_random_ticks_phase(
     has_online:    bool,
     tick_start_ns: i64,
 ) {
+    flush_pending_redstone_dispenses(drop_store);
     if !(has_online && w.random_tick_speed > 0 && w.chunks.len > 0 && (clock_ns() - tick_start_ns) < RANDOM_TICK_BUDGET_NS) {
         return;
     }
@@ -268,6 +389,7 @@ fn tick_entities_phase(
     has_online:    bool,
     tick_start_ns: i64,
 ) {
+    flush_pending_redstone_dispenses(drop_store);
     if mobs.mobs.len > 0 {
         mob::tick_all(mobs, w, players, w.rng_state);
         for &m in mobs.mobs {

@@ -510,18 +510,21 @@ fn test_bedrock_raknet_and_subchunk_packets() {
     let oc = world::ensure_chunk(ow, 0, 0);
     var olc: u8[>..] = [];
     bedrock_packets::encode_level_chunk_column(olc, ow.chunks[oc]);
-    assert(olc.len > 40 && olc[0] == bedrock_packets::RAK_GAME_BATCH);
+    assert(olc.len > 2 && olc[0] == bedrock_packets::RAK_GAME_BATCH);
+    var olc_inner: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(olc, olc_inner));
+    assert(olc_inner.len > 40);
     // Verify LevelChunk wire header (Protocol 2225 SubChunk-request mode):
-    // batch(0xFE) + len + id(0x3A) + cx(0) + cz(0) + dim(0) + subchunk_cnt(0) + SubChunkLimit(Some=1, highest) + CacheEnabled(0) + BlobHashes(0)
-    let _, boff_lc, _, _, ok_lc = bedrock_packets::unwrap_game_batch_at(olc, 2);
-    assert(ok_lc);
-    let lcx, n_cx, ok_cx = codec::read_zigzag32(olc, boff_lc);
-    let lcz, n_cz, ok_cz = codec::read_zigzag32(olc, boff_lc + n_cx);
-    let ldim, n_dim, ok_dim = codec::read_zigzag32(olc, boff_lc + n_cx + n_cz);
-    let lsc, n_sc, ok_sc = codec::read_i32(olc, boff_lc + n_cx + n_cz + n_dim);
+    // batch(0xFE) + alg(0x00 flate | 0xFF none) + len + id(0x3A) + cx(0) + cz(0) + dim(0) + subchunk_cnt(0) + SubChunkLimit(Some=1, highest) + CacheEnabled(0) + BlobHashes(0)
+    let lpk, boff_lc, _, _, ok_lc = bedrock_packets::unwrap_game_batch_at(olc_inner, 0);
+    assert(ok_lc && lpk == bedrock_packets::PK_LEVEL_CHUNK);
+    let lcx, n_cx, ok_cx = codec::read_zigzag32(olc_inner, boff_lc);
+    let lcz, n_cz, ok_cz = codec::read_zigzag32(olc_inner, boff_lc + n_cx);
+    let ldim, n_dim, ok_dim = codec::read_zigzag32(olc_inner, boff_lc + n_cx + n_cz);
+    let lsc, n_sc, ok_sc = codec::read_i32(olc_inner, boff_lc + n_cx + n_cz + n_dim);
     let h_tail = boff_lc + n_cx + n_cz + n_dim + n_sc;
     assert(ok_cx && ok_cz && ok_dim && ok_sc && lcx == 0 && lcz == 0 && ldim == 0 && lsc == 0);
-    assert(olc[h_tail] == 1); // Optional SubChunkLimit present
+    assert(olc_inner[h_tail] == 1); // Optional SubChunkLimit present
 
     // Verify SubChunk v9 encoding (storage version 9 + layer count + y_idx)
     // section_idx=8 => base_y = -64 + 8*16 = 64 => y_idx = 4

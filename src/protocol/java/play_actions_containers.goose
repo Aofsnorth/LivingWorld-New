@@ -67,6 +67,31 @@ fn close_open_barrel_for_conn(
     let _ = set_barrel_open_state(s, w, bx, by, bz, false);
 }
 
+// Deliver crafting container remainders (e.g. empty buckets, glass bottles) to player inventory,
+// dropping exact leftovers into the world when full (matching handle_container_close).
+// Returns true if any remainder entered the player's inventory.
+fn give_or_drop_craft_remainders(
+    p:          player::Player&,
+    drop_store: drops::Store&,
+    rems:       const item::ItemStack[:],
+    rem_count:  i32,
+) -> bool {
+    var added_to_inv = false;
+    for ri in rem_count {
+        let r = rems[ri as i64];
+        if item::is_empty(r) { continue; }
+        let leftover = player::give_item_remainder(p, r);
+        if leftover < r.count {
+            added_to_inv = true;
+        }
+        if leftover > 0 {
+            let dstack = item::ItemStack { item_id: r.item_id, count: leftover, durability: r.durability };
+            let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
+        }
+    }
+    return added_to_inv;
+}
+
 fn handle_player_or_crafting_click(
     s:             Server&,
     c:             JavaConn&,
@@ -95,14 +120,18 @@ fn handle_player_or_crafting_click(
         // Crafting output slot: shift-click crafts batch into hotbar reversed (44..36) then main reversed (35..9)
         if mode == CLICK_MODE_QUICK_MOVE {
             var crafted_any = false;
+            var rems: item::ItemStack[9] = [item::ItemStack {}; 9];
             for _ in 64 {
                 let prev = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
                 if item::is_empty(prev) || !can_fit_all_in_player_inv(pmgr.players[c.player_idx], prev) {
                     break;
                 }
-                var crafted, crafted_ok = crafting::craft_once(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+                var crafted, crafted_ok, rem_cnt = crafting::craft_once_with_remainders(c.craft_grid[..grid_cnt as i64], grid_w, grid_h, rems[..]);
                 if !crafted_ok { break; }
                 let _ = quick_move_to_player_inv_hotbar_rev(pmgr.players[c.player_idx], crafted);
+                if rem_cnt > 0 {
+                    let _ = give_or_drop_craft_remainders(pmgr.players[c.player_idx], drop_store, rems[..], rem_cnt);
+                }
                 crafted_any = true;
             }
             if crafted_any {
@@ -123,12 +152,17 @@ fn handle_player_or_crafting_click(
             let prev = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
             let can_take = !item::is_empty(prev) && (item::is_empty(c.cursor) || (c.cursor.item_id == prev.item_id && c.cursor.count + prev.count <= item::props(prev.item_id).max_stack));
             if can_take {
-                let crafted, crafted_ok = crafting::craft_once(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+                var rems: item::ItemStack[9] = [item::ItemStack {}; 9];
+                let crafted, crafted_ok, rem_cnt = crafting::craft_once_with_remainders(c.craft_grid[..grid_cnt as i64], grid_w, grid_h, rems[..]);
                 if crafted_ok {
                     if item::is_empty(c.cursor) {
                         c.cursor = crafted;
                     } else {
                         c.cursor.count += crafted.count;
+                    }
+                    var rem_inv_dirty = false;
+                    if rem_cnt > 0 {
+                        rem_inv_dirty = give_or_drop_craft_remainders(pmgr.players[c.player_idx], drop_store, rems[..], rem_cnt);
                     }
                     let next_out = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
                     var spkt: u8[>..] = [];
@@ -138,6 +172,13 @@ fn handle_player_or_crafting_click(
                         java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, gi + 1, c.craft_grid[gi as i64]);
                     }
                     send_conn(c, spkt);
+                    if rem_inv_dirty {
+                        if is_table {
+                            sync_open_window_player_inv(c, win_id, 10, 37, pmgr.players[c.player_idx]);
+                        } else {
+                            sync_player_inv_and_cursor(c, pmgr.players[c.player_idx]);
+                        }
+                    }
                 }
             }
         }

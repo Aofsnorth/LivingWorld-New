@@ -61,14 +61,11 @@ fn apply_item_stack_request_in_world(
                 let total: u8 = if total_i > 64 { 64 } else { total_i as u8 };
                 s.peers[peer_idx].created_output = item::ItemStack { item_id: out_id, count: total };
             } else {
-                // Fallback: match the current 3x3 (or 2x2) crafting grid directly
-                var g3: u16[9] = [0; 9];
-                for gi in 9 { g3[gi] = s.peers[peer_idx].craft_grid[gi].item_id; }
-                var matched = crafting::match_grid(g3, 3, 3);
+                // Fallback: preview live ItemStacks on the 3x3 (or 2x2) crafting grid so
+                // shapeless gear repair enforces the vanilla RepairItemRecipe 5% bonus formula.
+                var matched = crafting::preview_stacks(s.peers[peer_idx].craft_grid[..9], 3, 3);
                 if item::is_empty(matched) {
-                    var g2: u16[4] = [0; 4];
-                    for gi in 4 { g2[gi] = s.peers[peer_idx].craft_grid[gi].item_id; }
-                    matched = crafting::match_grid(g2, 2, 2);
+                    matched = crafting::preview_stacks(s.peers[peer_idx].craft_grid[..4], 2, 2);
                 }
                 if !item::is_empty(matched) {
                     let total_i = (matched.count as i32) * times;

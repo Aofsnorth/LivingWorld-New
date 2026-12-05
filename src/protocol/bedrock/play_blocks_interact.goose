@@ -5,9 +5,9 @@ import gameplay.blocks;
 import gameplay.item;
 import entity.drops;
 import entity.mob;
+import entity.combat_sim;
 import gameplay.container;
 import world.world;
-import world.weather;
 import world.hunger;
 import world.redstone;
 import world.interact;
@@ -73,6 +73,8 @@ fn try_open_bedrock_container_or_bed(
             containers.dirty = true;
         }
         s.peers[peer_idx].open_window_id = WINDOW_ID_CHEST;
+        // Bedrock ContainerOpen (0x2E) uses CONTAINER_TYPE_CHEST (0) for shulker boxes;
+        // bedrock_packets::CONTAINER_SHULKER_BOX (30) is an ItemStackRequest ContainerEnumName only.
         s.peers[peer_idx].open_container_type = CONTAINER_TYPE_CHEST;
         s.peers[peer_idx].open_bx = bx;
         s.peers[peer_idx].open_by = by;
@@ -149,8 +151,9 @@ fn try_open_bedrock_container_or_bed(
         return true;
     }
     if player::is_bed_block(target_blk) {
-        let tod = w.daytime % world::DAY_LENGTH_TICKS;
-        let is_night = (tod >= 12541 && tod <= 23458) || w.weather_state.phase == weather::Phase.Thunder;
+        // Canonical helper wraps w.daytime modulo world::DAY_LENGTH_TICKS (including negative values)
+        // and enforces vanilla Clear/Rain/Thunder sleep windows.
+        let is_night = world::can_sleep(w);
         let _ = player::start_sleep(pmgr.players[pidx], bx, by, bz, target_blk, is_night);
         g_bint_pkt.clear();
         bedrock_packets::encode_text(g_bint_pkt, bedrock_packets::TEXT_MESSAGE_ONLY, "", "Respawn point set");
@@ -222,8 +225,11 @@ fn try_interact_bedrock_block(
     }
 
     let held_id: u16 = if has_held_item { pmgr.players[pidx].inventory[hslot].item_id } else { item::ITEM_AIR };
-    let fres = interact::interact_functional_block(
+    let pdim = pmgr.players[pidx].dim;
+    let bc_before = w.block_changes.len;
+    let fres = interact::interact_functional_block_dim(
         w,
+        pdim,
         bx,
         by,
         bz,
@@ -238,6 +244,15 @@ fn try_interact_bedrock_block(
         }
         if fres.has_second_block {
             emit_block_change(s, fres.second_x, fres.second_y, fres.second_z, fres.second_state);
+        }
+        // Sync extra world block changes (such as the 3x3 End Portal interior placed on ring ignition).
+        let bc_after_interact = w.block_changes.len;
+        for bci in bc_before..bc_after_interact {
+            let bc = w.block_changes[bci];
+            if bc.dim != pdim { continue; }
+            if fres.block_changed && bc.x == bx && bc.y == by && bc.z == bz { continue; }
+            if fres.has_second_block && bc.x == fres.second_x && bc.y == fres.second_y && bc.z == fres.second_z { continue; }
+            emit_block_change(s, bc.x, bc.y, bc.z, bc.new_state);
         }
         if fres.has_sound && fres.bedrock_sound.len > 0 {
             g_bint_pkt.clear();
@@ -300,6 +315,61 @@ fn try_interact_bedrock_block(
         }
         if inv_dirty {
             sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
+        }
+        if fres.trigger_explosion {
+            let ex:    f64 = bx + 0.5;
+            let ey:    f64 = by + 0.5;
+            let ez:    f64 = bz + 0.5;
+            let power: f32 = if fres.explosion_power > 0.0 { fres.explosion_power } else { 5.0 };
+            let bc_before_exp = w.block_changes.len;
+            // Guard block destruction to Overworld while combat_sim::explode_internal uses Overworld-only
+            // get_block/set_block, preventing End respawn-anchor detonations from carving Overworld chunks.
+            var empty_mobs = mob::Store {};
+            let eres = combat_sim::explode_detailed(w, pmgr, empty_mobs, ex, ey, ez, power, pdim == world::DIM_OVERWORLD);
+            let bc_after_exp = w.block_changes.len;
+            for bci in bc_before_exp..bc_after_exp {
+                let bc = w.block_changes[bci];
+                if bc.dim != pdim { continue; }
+                emit_block_change(s, bc.x, bc.y, bc.z, bc.new_state);
+            }
+            let bdim: u8 = if pdim == world::DIM_NETHER {
+                bedrock_packets::BEDROCK_DIM_NETHER as u8
+            } else if pdim == world::DIM_END {
+                bedrock_packets::BEDROCK_DIM_END as u8
+            } else {
+                bedrock_packets::BEDROCK_DIM_OVERWORLD as u8
+            };
+            g_bint_pkt.clear();
+            bedrock_packets::encode_spawn_particle_effect(
+                g_bint_pkt,
+                bdim,
+                -1,
+                ex as f32,
+                ey as f32,
+                ez as f32,
+                "minecraft:huge_explosion_emitter",
+            );
+            broadcast_game_packet(s, g_bint_pkt);
+            if !fres.has_sound || fres.bedrock_sound.len == 0 {
+                g_bint_pkt.clear();
+                bedrock_packets::encode_level_sound_event(
+                    g_bint_pkt,
+                    "explode",
+                    ex as f32,
+                    ey as f32,
+                    ez as f32,
+                    -1,
+                    "",
+                    -1,
+                );
+                broadcast_game_packet(s, g_bint_pkt);
+            }
+            for hi in eres.players.len {
+                let hp_idx = eres.players[hi].player_idx;
+                if hp_idx >= 0 && hp_idx < pmgr.players.len && pmgr.players[hp_idx].online {
+                    sync_player_vitals(s, pmgr.players[hp_idx], w.age as! u64, true, true);
+                }
+            }
         }
         if fres.trigger_redstone {
             trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
