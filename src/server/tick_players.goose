@@ -373,6 +373,7 @@ fn tick_overworld_sleep_skip(
         for &p in players.players {
             if p.online && p.dim == world::DIM_OVERWORLD && p.sleeping {
                 player::wake_up(p);
+                crossplay::broadcast_wake_up_dim(java_srv, rt.bedrock_srv, players, world::DIM_OVERWORLD, p.entity_id);
             }
         }
         return false;
@@ -404,6 +405,7 @@ fn tick_overworld_sleep_skip(
     for &p in players.players {
         if p.online && p.dim == world::DIM_OVERWORLD && p.sleeping {
             player::wake_up(p);
+            crossplay::broadcast_wake_up_dim(java_srv, rt.bedrock_srv, players, world::DIM_OVERWORLD, p.entity_id);
         }
     }
     crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, do_daylight && !w.tick_frozen);

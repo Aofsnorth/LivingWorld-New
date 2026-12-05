@@ -4,8 +4,10 @@ namespace test_vanilla_parity;
 
 import std;
 import binary;
+import lw.world.chunk;
 import lw.world.world;
 import lw.world.persistence;
+import lw.world.persistence_upgrade;
 import lw.world.fluid;
 import lw.world.terrain;
 import lw.world.dimension;
@@ -32,6 +34,7 @@ import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.container;
 import lw.gameplay.permission;
+import lw.gameplay.anticheat;
 import lw.plugin.plugin;
 import lw.command.command;
 import lw.command.data.advancement_data;
@@ -85,6 +88,7 @@ fn run_all() {
     test_wave100_parity();
     test_wave101_parity();
     test_wave102_parity();
+    test_wave103_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -3265,6 +3269,8 @@ fn test_wave100_parity() {
 
     let r_sp = command::dispatch("ExecOp", true, "/execute in minecraft:the_nether run spreadplayers 0 0 1 5 false @a", w, pmgr, perms);
     assert(r_sp.ok && r_sp.dim == world::DIM_NETHER);
+    assert(pmgr.players[0].dim == world::DIM_NETHER);
+    pmgr.players[0].dim = world::DIM_OVERWORLD;
     let r_sp_ne = command::dispatch("NeSender", true, "/spreadplayers 0 0 1 5 false NeSender", w, pmgr, perms);
     assert(r_sp_ne.ok && r_sp_ne.dim == world::DIM_NETHER);
 
@@ -3683,4 +3689,146 @@ fn test_wave102_parity() {
     var popped: crack::PoppedBlock[>..] = [];
     let n_pop = crack::cascade_support_break_collect_dim(w, world::DIM_NETHER, 48, 64, 48, popped);
     assert(n_pop >= 1 && popped[0].dim == world::DIM_NETHER);
+}
+
+fn test_wave103_parity() {
+    // 1. mob::find_by_entity_id_dim isolates alive mobs per dimension.
+    var ms = mob::Store {};
+    ms.mobs.push(mob::MobEntity { entity_id: 10351, alive: true, dim: world::DIM_NETHER });
+    ms.mobs.push(mob::MobEntity { entity_id: 10352, alive: false, dim: world::DIM_END });
+    assert(mob::find_by_entity_id_dim(ms, world::DIM_NETHER, 10351) == 0);
+    assert(mob::find_by_entity_id_dim(ms, world::DIM_OVERWORLD, 10351) == -1);
+    assert(mob::find_by_entity_id_dim(ms, world::DIM_END, 10351) == -1);
+    assert(mob::find_by_entity_id_dim(ms, world::DIM_END, 10352) == -1);
+
+    // 2. player::is_player_extinguished_by_rain: Overworld sky-exposed rain only (never Nether/End or indoors).
+    var w = world::World {};
+    w.seed = 103;
+    world::set_block_dim(w, world::DIM_OVERWORLD, 4, 63, 4, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 4, 63, 4, blocks::STONE);
+    world::set_block_dim(w, world::DIM_END, 4, 63, 4, blocks::STONE);
+    let bid_plains = blocks::biome_id_by_name("minecraft:plains");
+    let bid_nether = blocks::biome_id_by_name("minecraft:nether_wastes");
+    let ow_cidx = world::find_chunk_dim(w, world::DIM_OVERWORLD, 0, 0);
+    let ne_cidx = world::find_chunk_dim(w, world::DIM_NETHER, 0, 0);
+    assert(ow_cidx >= 0 && ne_cidx >= 0);
+    chunk::fill_biomes(w.chunks[ow_cidx], bid_plains);
+    chunk::fill_biomes(w.chunks[ne_cidx], bid_nether);
+
+    let mb_ow = chunk::motion_blocking_y(w.chunks[ow_cidx], 4, 4);
+    let rain_y = if mb_ow + 2 > 140 { mb_ow + 2 } else { 140 };
+    weather::set_phase(w.weather_state, weather::Phase.Rain, 6000);
+    var p_ow = player::Player { entity_id: 10360, username: "RainOw", dim: world::DIM_OVERWORLD, x: 4.5, y: rain_y, z: 4.5, alive: true, online: true };
+    var p_ne = player::Player { entity_id: 10361, username: "RainNe", dim: world::DIM_NETHER, x: 4.5, y: rain_y, z: 4.5, alive: true, online: true };
+    var p_en = player::Player { entity_id: 10362, username: "RainEn", dim: world::DIM_END, x: 4.5, y: rain_y, z: 4.5, alive: true, online: true };
+    assert(player::is_player_extinguished_by_rain(w, p_ow));
+    assert(!player::is_player_extinguished_by_rain(w, p_ne));
+    assert(!player::is_player_extinguished_by_rain(w, p_en));
+    world::set_block_dim(w, world::DIM_OVERWORLD, 4, rain_y + 6, 4, blocks::STONE);
+    assert(!player::is_player_extinguished_by_rain(w, p_ow));
+    world::set_block_dim(w, world::DIM_OVERWORLD, 4, rain_y + 6, 4, blocks::AIR);
+    assert(player::is_player_extinguished_by_rain(w, p_ow));
+    weather::set_phase(w.weather_state, weather::Phase.Clear, 6000);
+    assert(!player::is_player_extinguished_by_rain(w, p_ow));
+
+    // 3. anticheat *_dim helpers reject cross-dimension targets even at identical coordinates.
+    var ac_prof = anticheat::Profile {};
+    var ac_exempt = anticheat::Profile { exempt: true };
+    assert(anticheat::check_reach_dim(world::DIM_OVERWORLD, 0.0, 64.0, 0.0, world::DIM_OVERWORLD, 1.0, 64.0, 0.0, false, ac_prof));
+    assert(!anticheat::check_reach_dim(world::DIM_OVERWORLD, 0.0, 64.0, 0.0, world::DIM_NETHER, 0.0, 64.0, 0.0, false, ac_prof));
+    assert(ac_prof.violations == 1);
+    assert(!anticheat::check_reach_dim(world::DIM_NETHER, 0.0, 64.0, 0.0, world::DIM_END, 0.0, 64.0, 0.0, true, ac_exempt));
+    assert(ac_exempt.violations == 0);
+    assert(anticheat::check_player_attack_dim("w103_atk", world::DIM_NETHER, 0.0, 64.0, 0.0, 0.0, 0.0, world::DIM_NETHER, 1.0, 64.0, 0.0, true));
+    assert(!anticheat::check_player_attack_dim("w103_atk", world::DIM_OVERWORLD, 0.0, 64.0, 0.0, 0.0, 0.0, world::DIM_NETHER, 0.0, 64.0, 0.0, true));
+    assert(!anticheat::check_player_attack_dim("w103_atk", world::DIM_OVERWORLD, 0.0, 64.0, 0.0, 0.0, 0.0, world::DIM_END, 0.0, 64.0, 0.0, false));
+    assert(anticheat::check_player_block_reach_dim(world::DIM_NETHER, 0.0, 64.0, 0.0, world::DIM_NETHER, 1, 65, 0, false, ac_prof));
+    assert(!anticheat::check_player_block_reach_dim(world::DIM_OVERWORLD, 0.0, 64.0, 0.0, world::DIM_NETHER, 0, 65, 0, false, ac_prof));
+    assert(!anticheat::check_player_block_reach_dim(world::DIM_NETHER, 0.0, 64.0, 0.0, world::DIM_END, 0, 65, 0, true, ac_exempt));
+
+    // 4. interact_functional_blocks_part3 forwards dim to interact_bed (explodes in Nether & End, not Overworld).
+    let bed_st = blocks::id_by_state_str("minecraft:red_bed[facing=north,occupied=false,part=head]");
+    assert(bed_st >= 0);
+    world::set_block_dim(w, world::DIM_NETHER, 12, 64, 12, bed_st as u16);
+    let r_bed_ne = interact::interact_functional_blocks_part3(w, world::DIM_NETHER, 12, 64, 12, bed_st as u16, "minecraft:red_bed", item::ITEM_AIR, "", false, false, false);
+    assert(r_bed_ne.handled && r_bed_ne.trigger_explosion && r_bed_ne.explosion_power == 5.0);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 12, 64, 12) == blocks::AIR);
+    world::set_block_dim(w, world::DIM_END, 14, 64, 12, bed_st as u16);
+    let r_bed_en = interact::interact_functional_blocks_part3(w, world::DIM_END, 14, 64, 12, bed_st as u16, "minecraft:red_bed", item::ITEM_AIR, "", false, false, false);
+    assert(r_bed_en.handled && r_bed_en.trigger_explosion && r_bed_en.explosion_power == 5.0);
+    assert(world::get_block_dim(w, world::DIM_END, 14, 64, 12) == blocks::AIR);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 12, 64, 12, bed_st as u16);
+    let r_bed_ow = interact::interact_functional_blocks_part3(w, world::DIM_OVERWORLD, 12, 64, 12, bed_st as u16, "minecraft:red_bed", item::ITEM_AIR, "", false, false, false);
+    assert(!r_bed_ow.trigger_explosion);
+
+    // 5. /execute in ... if|unless loaded & if|unless biome honor context dimension.
+    var pmgr = player::Manager {};
+    pmgr.players.push(p_ow);
+    var perms = permission::Engine {};
+    let gold_id = blocks::id_by_name("minecraft:gold_block");
+    let diamond_id = blocks::id_by_name("minecraft:diamond_block");
+    let iron_id = blocks::id_by_name("minecraft:iron_block");
+    world::set_block_dim(w, world::DIM_OVERWORLD, 160, 64, 160, blocks::STONE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 0, 65, 0, blocks::AIR);
+    world::set_block_dim(w, world::DIM_NETHER, 0, 65, 0, blocks::AIR);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 1, 65, 0, blocks::AIR);
+    world::set_block_dim(w, world::DIM_NETHER, 1, 65, 0, blocks::AIR);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 2, 65, 0, blocks::AIR);
+
+    let _ = command::dispatch("RainOw", true, "/execute in minecraft:the_nether if loaded 160 64 160 run setblock 0 65 0 minecraft:gold_block", w, pmgr, perms);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 0, 65, 0) == blocks::AIR);
+    let _ = command::dispatch("RainOw", true, "/execute in minecraft:the_nether unless loaded 160 64 160 run setblock 0 65 0 minecraft:gold_block", w, pmgr, perms);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 0, 65, 0) == gold_id);
+    let _ = command::dispatch("RainOw", true, "/execute in minecraft:overworld if loaded 160 64 160 run setblock 0 65 0 minecraft:diamond_block", w, pmgr, perms);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 65, 0) == diamond_id);
+
+    let _ = command::dispatch("RainOw", true, "/execute in minecraft:the_nether if biome 4 65 4 minecraft:plains run setblock 1 65 0 minecraft:gold_block", w, pmgr, perms);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 1, 65, 0) == blocks::AIR);
+    let _ = command::dispatch("RainOw", true, "/execute in minecraft:the_nether if biome 4 65 4 minecraft:nether_wastes run setblock 1 65 0 minecraft:gold_block", w, pmgr, perms);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 1, 65, 0) == gold_id);
+    let _ = command::dispatch("RainOw", true, "/execute in minecraft:overworld if biome 4 65 4 minecraft:plains run setblock 1 65 0 minecraft:diamond_block", w, pmgr, perms);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 1, 65, 0) == diamond_id);
+    let _ = command::dispatch("RainOw", true, "/execute in minecraft:overworld unless biome 4 65 4 minecraft:nether_wastes run setblock 2 65 0 minecraft:iron_block", w, pmgr, perms);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 2, 65, 0) == iron_id);
+
+    // 6. Bedrock per-peer break/open container dimension side-tables & stale-id fallback.
+    var bsrv = bedrock_proto::Server {};
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39951, spawned: true, open_window_id: 1, open_bx: 8, open_by: 64, open_bz: 8, entity_id: 10371, active: true, current_dim: world::DIM_OVERWORLD });
+    bedrock_proto::record_peer_break_dim(bsrv, 0, world::DIM_NETHER);
+    assert(bedrock_proto::peer_break_dim(bsrv, 0, world::DIM_OVERWORLD) == world::DIM_NETHER);
+    bsrv.peers[0].entity_id = 10372;
+    assert(bedrock_proto::peer_break_dim(bsrv, 0, world::DIM_END) == world::DIM_END);
+    bsrv.peers[0].entity_id = 10371;
+
+    bedrock_proto::record_peer_open_dim(bsrv, 0, world::DIM_NETHER);
+    assert(bedrock_proto::peer_open_dim(bsrv, 0) == world::DIM_NETHER);
+    bsrv.peers[0].open_window_id = 2;
+    assert(bedrock_proto::peer_open_dim(bsrv, 0) == world::DIM_OVERWORLD);
+    bsrv.peers[0].open_window_id = 1;
+    assert(bedrock_proto::peer_open_dim(bsrv, 0) == world::DIM_NETHER);
+    bedrock_proto::clear_peer_open_dim(0);
+    assert(bedrock_proto::peer_open_dim(bsrv, 0) == world::DIM_OVERWORLD);
+
+    // 7. persistence_upgrade .dim defaults, terrain::async_gen *_dim dedup isolation & monotonic sleep skip.
+    let ep_def = persistence_upgrade::EntityPersistData {};
+    let be_def = persistence_upgrade::BlockEntityPersistData {};
+    assert(ep_def.dim == 0 && be_def.dim == 0);
+    let ep_ne = persistence_upgrade::EntityPersistData { dim: world::DIM_NETHER };
+    let be_en = persistence_upgrade::BlockEntityPersistData { dim: world::DIM_END };
+    assert(ep_ne.dim == world::DIM_NETHER && be_en.dim == world::DIM_END);
+
+    var agq = terrain::AsyncChunkGenQueue {};
+    let _ = terrain::async_gen_enqueue_dim(agq, 103, world::DIM_OVERWORLD, 2, -3, 1);
+    let _ = terrain::async_gen_enqueue_dim(agq, 103, world::DIM_NETHER, 2, -3, 1);
+    assert(terrain::async_gen_has_inflight_dim(agq, 103, world::DIM_OVERWORLD, 2, -3));
+    assert(terrain::async_gen_has_inflight_dim(agq, 103, world::DIM_NETHER, 2, -3));
+    assert(!terrain::async_gen_has_inflight_dim(agq, 103, world::DIM_END, 2, -3));
+    assert(terrain::async_gen_cancel_dim(agq, 103, world::DIM_OVERWORLD, 2, -3));
+    assert(!terrain::async_gen_has_inflight_dim(agq, 103, world::DIM_OVERWORLD, 2, -3));
+    assert(terrain::async_gen_has_inflight_dim(agq, 103, world::DIM_NETHER, 2, -3));
+
+    world::set_daytime(w, 13000);
+    w.day_night_cycle = true;
+    w.always_day = false;
+    assert(world::skip_night_sleep(w) && w.daytime == 24000);
 }

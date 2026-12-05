@@ -438,6 +438,7 @@ fn sync_player_fall_damage(s: Server&, pmgr: player::Manager&, idx: i64, fdmg: f
 
 // Observed Java 26.3 LivingEntity.tickDeath() at tick 20:
 // entity_event(60) death smoke particles to observers+owner, then remove_entities to observers only.
+// Legacy non-_dim wrapper (0 callers; no pmgr / JavaConn lacks cached dim) — prefer sync_player_death_poof_dim.
 fn sync_player_death_poof(s: Server&, entity_id: i32) {
     if s.conns.len == 0 { return; }
     g_transport_pkt.clear();

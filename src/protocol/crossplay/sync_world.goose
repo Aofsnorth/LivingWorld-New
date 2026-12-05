@@ -3,6 +3,7 @@
 namespace crossplay;
 
 import entity.player;
+import entity.sound;
 import protocol.java;
 import protocol.java_packets;
 import protocol.bedrock;
@@ -169,16 +170,7 @@ fn broadcast_weather_dim(
         java_proto::broadcast_play_dim(jsrv, pmgr, dim, g_sync_jpkt);
     }
     if has_active_bedrock(bsrv) {
-        let rain_ev = if raining { bedrock_packets::LEVEL_EVENT_START_RAIN } else { bedrock_packets::LEVEL_EVENT_STOP_RAIN };
-        let rain_data = if raining { bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA } else { 0 };
-        g_sync_bpkt.clear();
-        bedrock_packets::encode_level_event(g_sync_bpkt, rain_ev, 0.0, 0.0, 0.0, rain_data);
-        bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_sync_bpkt);
-        let th_ev = if raining && thundering { bedrock_packets::LEVEL_EVENT_START_THUNDER } else { bedrock_packets::LEVEL_EVENT_STOP_THUNDER };
-        let th_data = if raining && thundering { bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA } else { 0 };
-        g_sync_bpkt.clear();
-        bedrock_packets::encode_level_event(g_sync_bpkt, th_ev, 0.0, 0.0, 0.0, th_data);
-        bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_sync_bpkt);
+        bedrock_proto::broadcast_weather_dim(bsrv, dim, raining, thundering);
     }
 }
 
@@ -205,6 +197,26 @@ fn broadcast_weather_levels_dim(
         g_sync_jpkt.clear();
         java_packets::encode_weather_levels(g_sync_jpkt, ws.rain_level_changed, ws.rain_level, ws.thunder_level_changed, ws.thunder_level);
         java_proto::broadcast_play_dim(jsrv, pmgr, dim, g_sync_jpkt);
+    }
+}
+
+// Dimension-scoped wake-up animation broadcast (Java Leave Bed action=2, Bedrock Animate action=3).
+fn broadcast_wake_up_dim(
+    jsrv:      java_proto::Server&,
+    bsrv:      bedrock_proto::Server&,
+    pmgr:      player::Manager&,
+    dim:       i32,
+    entity_id: i32,
+) {
+    if has_active_java(jsrv) {
+        g_sync_jpkt.clear();
+        java_packets::encode_animate_effect(g_sync_jpkt, entity_id, sound::ANIM_WAKE_UP);
+        java_proto::broadcast_play_dim(jsrv, pmgr, dim, g_sync_jpkt);
+    }
+    if has_active_bedrock(bsrv) {
+        g_sync_bpkt.clear();
+        bedrock_packets::encode_animate(g_sync_bpkt, sound::BEDROCK_ANIM_WAKE_UP, entity_id as! u64, "");
+        bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_sync_bpkt);
     }
 }
 

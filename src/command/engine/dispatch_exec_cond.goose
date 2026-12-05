@@ -10,6 +10,7 @@ import gameplay.item;
 import gameplay.permission;
 import plugin.types;
 import plugin.coexistence;
+import world.chunk;
 import world.world;
 import entity.player;
 import entity.mob;
@@ -502,6 +503,55 @@ fn eval_execute_if_unless(
         }
         ctxs = next;
         idx += 3;
+        return true;
+    }
+
+    if cond == "loaded" {
+        if idx + 4 >= args.tokens.len { let _ = fail_cmd(res, "Usage: if|unless loaded <x> <y> <z>"); return false; }
+        var next: ExecuteContext[..64] = [];
+        for c in ctxs {
+            let bx, _, bz, ok_pos = parse_block_pos_ctx(args.tokens[idx + 2], args.tokens[idx + 3], args.tokens[idx + 4], c);
+            if !ok_pos { let _ = fail_cmd(res, "Invalid coordinates in /execute if loaded"); return false; }
+            let matched = world::is_chunk_loaded_dim(w, c.dim, world::floor_div16(bx), world::floor_div16(bz));
+            let pass = if negate { !matched } else { matched };
+            if pass {
+                next.push(c);
+            } else if c.store_mode != EXEC_STORE_NONE {
+                set_score(c.store_tgt, c.store_obj, 0);
+            }
+        }
+        ctxs = next;
+        idx += 5;
+        return true;
+    }
+
+    if cond == "biome" {
+        if idx + 5 >= args.tokens.len { let _ = fail_cmd(res, "Usage: if|unless biome <x> <y> <z> <biome>"); return false; }
+        var biome_canon: u8[>..] = [];
+        let target_bid, ok_b = resolve_world_biome_id(args.tokens[idx + 5], biome_canon);
+        if !ok_b { let _ = fail_cmd(res, "Unknown biome in /execute if biome"); return false; }
+        var next: ExecuteContext[..64] = [];
+        for c in ctxs {
+            let bx, by, bz, ok_pos = parse_block_pos_ctx(args.tokens[idx + 2], args.tokens[idx + 3], args.tokens[idx + 4], c);
+            if !ok_pos { let _ = fail_cmd(res, "Invalid coordinates in /execute if biome"); return false; }
+            let cx = world::floor_div16(bx);
+            let cz = world::floor_div16(bz);
+            let cidx = world::find_chunk_dim(w, c.dim, cx, cz);
+            var matched = false;
+            if cidx >= 0 {
+                let lx = bx - cx * 16;
+                let lz = bz - cz * 16;
+                matched = chunk::get_biome_3d(w.chunks[cidx], lx, by, lz) == target_bid;
+            }
+            let pass = if negate { !matched } else { matched };
+            if pass {
+                next.push(c);
+            } else if c.store_mode != EXEC_STORE_NONE {
+                set_score(c.store_tgt, c.store_obj, 0);
+            }
+        }
+        ctxs = next;
+        idx += 6;
         return true;
     }
 

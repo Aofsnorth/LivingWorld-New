@@ -361,6 +361,7 @@ fn dispatch_execute_impl(
         }
         res.ok = true;
         res.action = CommandActionKind.ExecuteRun;
+        res.dim = ctxs[ctxs.len - 1].dim;
         res.arg_i32 = passed_count;
         var buf: u8[>..] = [];
         format(buf, "Test passed, count: ", passed_count);

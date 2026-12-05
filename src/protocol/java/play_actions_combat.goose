@@ -142,13 +142,10 @@ fn handle_java_attack(
         return;
     }
 
-    let bidx = boat::find_by_entity_id(target_id);
+    let bidx = boat::find_by_entity_id_dim(p_atk.dim, target_id);
     if bidx >= 0 {
         let bt = boat::g_boats[bidx];
         let bdim = bt.dim;
-        if bdim != p_atk.dim {
-            return;
-        }
         let bdx = bt.x - p_atk.x;
         let bdy = bt.y - p_atk.y;
         let bdz = bt.z - p_atk.z;
@@ -156,8 +153,9 @@ fn handle_java_attack(
             return;
         }
         pmgr.players[c.player_idx].attack_ticks = 0;
-        let broken, old_rider, drop_item, bx, by, bz = boat::damage_boat(
+        let broken, old_rider, drop_item, bx, by, bz = boat::damage_boat_dim(
             bidx,
+            p_atk.dim,
             final_dmg as f32,
             p_atk.gamemode == GM_CREATIVE,
             boat::ORIGIN_JAVA,

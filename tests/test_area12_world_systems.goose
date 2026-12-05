@@ -271,11 +271,11 @@ fn test_day_night_cycle_and_sleep_skip() {
     assert(!world::can_sleep(w));
     assert(!world::skip_night_sleep(w));
 
-    // Night + clear -> skip to morning (0)
+    // Night + clear -> skip to morning (24000)
     world::set_daytime(w, 13000);
     assert(world::can_sleep(w));
     assert(world::skip_night_sleep(w));
-    assert(w.daytime == 0);
+    assert(w.daytime == 24000);
 
     // Daytime thunderstorm -> sleepable, resets rain/thunder & advances to morning
     world::set_daytime(w, 6000);
@@ -284,7 +284,7 @@ fn test_day_night_cycle_and_sleep_skip() {
     w.weather_state.thunder_level = 1.0;
     assert(world::can_sleep(w));
     assert(world::skip_night_sleep(w));
-    assert(w.daytime == 0);
+    assert(w.daytime == 24000);
     assert(w.weather_state.phase == weather::Phase.Clear);
     assert(w.weather_state.rain_level == 0.0 && w.weather_state.thunder_level == 0.0);
     assert(w.weather_changed);
@@ -295,7 +295,7 @@ fn test_day_night_cycle_and_sleep_skip() {
     world::set_do_weather_cycle(w, false);
     assert(world::can_sleep(w));
     assert(world::skip_night_sleep(w));
-    assert(w.daytime == 0);
+    assert(w.daytime == 24000);
     assert(w.weather_state.phase == weather::Phase.Rain);
 }
 

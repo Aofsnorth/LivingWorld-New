@@ -576,7 +576,9 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
     let use_bedrock = bedrock_cap_mode || w.spawn_mode == "bedrock";
 
     var spawned: i32 = 0;
-    let is_night = w.daytime >= 13000 && w.daytime <= 23000;
+    var tod = w.daytime % 24000;
+    if tod < 0 { tod += 24000; }
+    let is_night = tod >= 13000 && tod <= 23000;
     let is_peaceful = w.difficulty <= 0;
 
     g_spawn_seen_dim.clear();

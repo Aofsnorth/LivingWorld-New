@@ -10,6 +10,8 @@ import gameplay.blocks;
 import gameplay.permission;
 import command.command;
 import plugin.plugin;
+import world.chunk;
+import world.terrain;
 import world.world;
 import entity.player;
 import entity.mob;
@@ -20,11 +22,13 @@ import protocol.java_packets;
 import protocol.java.types;
 import protocol.java.transport;
 import protocol.java.chunks;
+import protocol.java.respawn;
 import protocol.java.play_actions_quickmove;
 
 const TP_GRACE_NS_COMMAND:   i64 = 1000000000;
 const TP_ID_COMMAND:         i32 = 2;
 const CB_PLAY_CHUNKS_BIOMES: i32 = 13; // MC 26.3 play/clientbound/minecraft:chunks_biomes
+const RESPAWN_KEEP_ALL_DATA: u8  = 3;  // 0x01 KEEP_ATTRIBUTES | 0x02 KEEP_ENTITY_DATA
 
 // Hoisted non-aliasing module-level scratch buffers for Java chat, command, and /fillbiome packet encoding.
 var _chat_bpal_buf:       u8[>..] = [];
@@ -270,6 +274,87 @@ fn handle_java_chat_msg(s: Server&, c: JavaConn&, payload: const u8[:]) {
     }
 }
 
+fn sync_java_conn_teleport(
+    s:           Server&,
+    tc:          JavaConn&,
+    w:           world::World&,
+    pmgr:        player::Manager&,
+    pidx:        i64,
+    dim_changed: bool,
+) -> i64 {
+    let p .= pmgr.players[pidx];
+    let new_dim = p.dim;
+    player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_COMMAND);
+    let ncx = world::floor_div16(floor(p.x) as i32);
+    let ncz = world::floor_div16(floor(p.z) as i32);
+    tc.last_cx = ncx;
+    tc.last_cz = ncz;
+    if dim_changed {
+        p.meta_dirty = true;
+        p.bedrock_spawned = false;
+        p.motion_y = 0.0;
+        tc.tracked_motion = [0.0; 3];
+        tc.respawn_tick = s.tick_count;
+        tc.loaded_chunks.clear();
+        tc.chunk_queue.clear();
+        tc.chunk_q_head = 0;
+        tc.open_window_id = 0;
+        let respawn_sea_level = if new_dim == world::DIM_OVERWORLD {
+            if w.is_superflat { chunk::MIN_Y + 1 } else { terrain::SEA_LEVEL }
+        } else {
+            java_packets::java_dimension_sea_level(new_dim)
+        };
+        _chat_pkt_buf.clear();
+        java_packets::encode_respawn_dim(_chat_pkt_buf, java_packets::RespawnInfo {
+            hashed_seed:       respawn_seed_hash(w.seed),
+            gamemode:          p.gamemode,
+            previous_gamemode: p.previous_gamemode,
+            is_flat:           new_dim == world::DIM_OVERWORLD && w.is_superflat,
+            has_death_pos:     p.has_last_death,
+            death_pos:         p.last_death_pos,
+            death_dim:         p.last_death_dim,
+            sea_level:         respawn_sea_level,
+            data_kept:         RESPAWN_KEEP_ALL_DATA,
+        }, new_dim);
+        java_packets::encode_player_abilities(_chat_pkt_buf, p.gamemode);
+        java_packets::encode_sync_player_pos(_chat_pkt_buf, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_COMMAND);
+        java_packets::encode_change_difficulty(_chat_pkt_buf, s.difficulty, false);
+        java_packets::encode_set_experience(_chat_pkt_buf, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
+        java_packets::encode_respawn_world_clocks(_chat_pkt_buf, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
+        java_packets::encode_game_event(_chat_pkt_buf, 13, 0.0); // start waiting for level chunks
+        java_packets::encode_ticking_state(_chat_pkt_buf, w.tick_rate, w.tick_frozen);
+        java_packets::encode_ticking_step(_chat_pkt_buf, w.tick_step_remaining);
+        java_packets::encode_set_container_content_player(_chat_pkt_buf, tc.state_id, p, tc.cursor);
+        send_conn(tc, _chat_pkt_buf);
+    } else {
+        _chat_pkt_buf.clear();
+        java_packets::encode_sync_player_pos(_chat_pkt_buf, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_COMMAND);
+        send_conn(tc, _chat_pkt_buf);
+    }
+    update_chunk_window(s, tc, ncx, ncz);
+    pump_chunk_queue_dim(tc, w, new_dim, 9);
+    return tc.fd;
+}
+
+fn broadcast_java_dim_transfer_observers(
+    s:       Server&,
+    pmgr:    player::Manager&,
+    pidx:    i64,
+    old_dim: i32,
+    new_dim: i32,
+    skip_fd: i64,
+) {
+    let p .= pmgr.players[pidx];
+    _chat_pkt_buf.clear();
+    java_packets::encode_remove_entity(_chat_pkt_buf, p.entity_id);
+    broadcast_play_except_dim(s, pmgr, old_dim, skip_fd, _chat_pkt_buf);
+    if p.alive {
+        _chat_pkt_buf.clear();
+        encode_respawn_pairing(_chat_pkt_buf, p);
+        broadcast_play_except_dim(s, pmgr, new_dim, skip_fd, _chat_pkt_buf);
+    }
+}
+
 fn handle_java_chat_cmd(
     s:       Server&,
     c:       JavaConn&,
@@ -288,12 +373,21 @@ fn handle_java_chat_cmd(
     var prev_gms:     i32[..64] = [];
     var prev_hps:     f32[..64] = [];
     var prev_max_hps: f32[..64] = [];
+    var prev_dims:    i32[..64] = [];
+    var prev_xs:      f64[..64] = [];
+    var prev_ys:      f64[..64] = [];
+    var prev_zs:      f64[..64] = [];
     let gm_snap_n = if pmgr.players.len < 64 { pmgr.players.len } else { 64 };
     for pi in gm_snap_n {
         prev_gms.push(pmgr.players[pi].gamemode);
         prev_hps.push(pmgr.players[pi].health);
         prev_max_hps.push(pmgr.players[pi].max_health);
+        prev_dims.push(pmgr.players[pi].dim);
+        prev_xs.push(pmgr.players[pi].x);
+        prev_ys.push(pmgr.players[pi].y);
+        prev_zs.push(pmgr.players[pi].z);
     }
+    let prev_self_dim = pmgr.players[c.player_idx].dim;
     let prev_x = pmgr.players[c.player_idx].x;
     let prev_y = pmgr.players[c.player_idx].y;
     let prev_z = pmgr.players[c.player_idx].z;
@@ -334,18 +428,64 @@ fn handle_java_chat_cmd(
             broadcast_play(s, _chat_pkt_buf);
         }
     }
-    if pmgr.players[c.player_idx].x != prev_x || pmgr.players[c.player_idx].y != prev_y || pmgr.players[c.player_idx].z != prev_z {
-        let p .= pmgr.players[c.player_idx];
-        player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_COMMAND);
-        _chat_pkt_buf.clear();
-        java_packets::encode_sync_player_pos(_chat_pkt_buf, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_COMMAND);
-        send_conn(c, _chat_pkt_buf);
-        let ncx = world::floor_div16(floor(p.x) as i32);
-        let ncz = world::floor_div16(floor(p.z) as i32);
-        c.last_cx = ncx;
-        c.last_cz = ncz;
-        update_chunk_window(s, c, ncx, ncz);
-        pump_chunk_queue_dim(c, w, p.dim, 9);
+    // Sync same-dim and cross-dim teleports across sender and all snapshotted Java players (e.g. /tp @a, /tp <target>, /execute in ... run tp)
+    for pi in prev_dims.len {
+        if pi >= pmgr.players.len { break; }
+        let old_dim = prev_dims[pi];
+        let new_dim = pmgr.players[pi].dim;
+        let dim_changed = new_dim != old_dim;
+        let pos_changed = pmgr.players[pi].x != prev_xs[pi]
+            || pmgr.players[pi].y != prev_ys[pi]
+            || pmgr.players[pi].z != prev_zs[pi];
+        if !dim_changed && !pos_changed { continue; }
+        if pi == c.player_idx {
+            let self_fd = sync_java_conn_teleport(s, c, w, pmgr, pi, dim_changed);
+            if dim_changed && self_fd >= 0 {
+                broadcast_java_dim_transfer_observers(s, pmgr, pi, old_dim, new_dim, self_fd);
+            }
+        } else {
+            var target_ci: i64 = -1;
+            for ci in s.conns.len {
+                if s.conns[ci].fd >= 0 && s.conns[ci].state == ConnState.Play && s.conns[ci].player_idx == pi {
+                    target_ci = ci;
+                    break;
+                }
+            }
+            if target_ci >= 0 {
+                let tc_fd = sync_java_conn_teleport(s, s.conns[target_ci], w, pmgr, pi, dim_changed);
+                if dim_changed && tc_fd >= 0 {
+                    broadcast_java_dim_transfer_observers(s, pmgr, pi, old_dim, new_dim, tc_fd);
+                }
+            }
+        }
+    }
+    if c.player_idx >= prev_dims.len {
+        let new_dim = pmgr.players[c.player_idx].dim;
+        let dim_changed = new_dim != prev_self_dim;
+        let pos_changed = pmgr.players[c.player_idx].x != prev_x
+            || pmgr.players[c.player_idx].y != prev_y
+            || pmgr.players[c.player_idx].z != prev_z;
+        if dim_changed || pos_changed {
+            let self_fd = sync_java_conn_teleport(s, c, w, pmgr, c.player_idx, dim_changed);
+            if dim_changed && self_fd >= 0 {
+                broadcast_java_dim_transfer_observers(s, pmgr, c.player_idx, prev_self_dim, new_dim, self_fd);
+            }
+        }
+    }
+    if res.ok && res.action == command::CommandActionKind.Teleport && res.target_name.len > 0 {
+        let tidx = player::find_by_name(pmgr, res.target_name);
+        if tidx >= prev_dims.len && tidx != c.player_idx && tidx < pmgr.players.len && pmgr.players[tidx].online {
+            var target_ci: i64 = -1;
+            for ci in s.conns.len {
+                if s.conns[ci].fd >= 0 && s.conns[ci].state == ConnState.Play && s.conns[ci].player_idx == tidx {
+                    target_ci = ci;
+                    break;
+                }
+            }
+            if target_ci >= 0 {
+                let _ = sync_java_conn_teleport(s, s.conns[target_ci], w, pmgr, tidx, false);
+            }
+        }
     }
     if w.daytime != prev_time {
         _chat_pkt_buf.clear();

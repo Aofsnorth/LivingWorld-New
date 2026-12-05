@@ -120,11 +120,11 @@ fn handle_play_player_action(
             _jbreak_popped_buf.clear();
             let _ = crack::cascade_support_break_collect_dim(w, p.dim, bx, by, bz, _jbreak_popped_buf);
             for pb in _jbreak_popped_buf {
-                broadcast_block_update_dim(s, pmgr, p.dim, pb.x, pb.y, pb.z, blocks::AIR);
+                broadcast_block_update_dim(s, pmgr, pb.dim, pb.x, pb.y, pb.z, blocks::AIR);
                 if pb.drop_loot {
                     let pld = loot::eval_block_loot(pb.old_state, false, 0, w.rng_state);
                     if !item::is_empty(pld.stack) {
-                        let _ = drops::spawn_dim(drop_store, p.dim, pb.x + 0.5, pb.y + 0.5, pb.z + 0.5, pld.stack);
+                        let _ = drops::spawn_dim(drop_store, pb.dim, pb.x + 0.5, pb.y + 0.5, pb.z + 0.5, pld.stack);
                     }
                 }
             }

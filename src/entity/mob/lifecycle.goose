@@ -228,6 +228,16 @@ fn find_by_entity_id(s: Store&, eid: i32) -> i64 {
     return -1;
 }
 
+// Dimension-aware sibling of `find_by_entity_id`; ignores mobs alive in other dimensions.
+fn find_by_entity_id_dim(s: Store&, dim: i32, entity_id: i32) -> i64 {
+    for i in s.mobs.len {
+        if s.mobs[i].alive && s.mobs[i].entity_id == entity_id && s.mobs[i].dim == dim {
+            return i;
+        }
+    }
+    return -1;
+}
+
 fn alive_count(s: Store&) -> i64 {
     var c: i64 = 0;
     for m in s.mobs {
@@ -426,7 +436,7 @@ fn flush_pending_bee_anger(s: Store&) {
             let off_x = ((si as f64) - 1.0) * 0.35;
             let off_z = if (si & 1) == 0 { 0.3 } else { -0.3 };
             let eid = spawn_with_options_dim(s, MOB_BEE, cx + off_x, cy + 0.2, cz + off_z, 1, false, ev.dim);
-            let midx = find_by_entity_id(s, eid);
+            let midx = find_by_entity_id_dim(s, ev.dim, eid);
             if midx >= 0 && midx < s.mobs.len {
                 let m .= s.mobs[midx];
                 m.provoked = true;

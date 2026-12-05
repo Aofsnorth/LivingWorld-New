@@ -50,6 +50,7 @@ struct AsyncGenMeta {
     priority:     i32  = 0,
     used_steelmc: bool = false,
     gen_ns:       i64  = 0,
+    dim:          i32  = 0,
 }
 
 struct ChunkGenCompleted {
@@ -159,9 +160,22 @@ fn async_gen_find_pending(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32) -
     return async_gen_find_pending_dim(q, seed, 0, cx, cz);
 }
 
-fn async_gen_find_completed(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32) -> i64 {
+fn async_gen_find_completed_dim(q: AsyncChunkGenQueue&, seed: i64, dim: i32, cx: i32, cz: i32) -> i64 {
     for i in q.completed.len {
-        if q.completed[i].meta.seed == seed && q.completed[i].meta.cx == cx && q.completed[i].meta.cz == cz {
+        if q.completed[i].meta.seed == seed && q.completed[i].meta.dim == dim && q.completed[i].meta.cx == cx && q.completed[i].meta.cz == cz {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn async_gen_find_completed(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32) -> i64 {
+    return async_gen_find_completed_dim(q, seed, 0, cx, cz);
+}
+
+fn async_gen_find_inflight_dim(q: AsyncChunkGenQueue&, seed: i64, dim: i32, cx: i32, cz: i32) -> i64 {
+    for i in q.inflight.len {
+        if q.inflight[i].seed == seed && q.inflight[i].dim == dim && q.inflight[i].cx == cx && q.inflight[i].cz == cz {
             return i;
         }
     }
@@ -169,17 +183,12 @@ fn async_gen_find_completed(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32)
 }
 
 fn async_gen_find_inflight(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32) -> i64 {
-    for i in q.inflight.len {
-        if q.inflight[i].seed == seed && q.inflight[i].cx == cx && q.inflight[i].cz == cz {
-            return i;
-        }
-    }
-    return -1;
+    return async_gen_find_inflight_dim(q, seed, 0, cx, cz);
 }
 
-fn async_gen_take_inflight_coords(q: AsyncChunkGenQueue&, cx: i32, cz: i32) -> ChunkGenRequest, bool {
+fn async_gen_take_inflight_coords_dim(q: AsyncChunkGenQueue&, dim: i32, cx: i32, cz: i32) -> ChunkGenRequest, bool {
     for i in q.inflight.len {
-        if q.inflight[i].cx == cx && q.inflight[i].cz == cz {
+        if q.inflight[i].dim == dim && q.inflight[i].cx == cx && q.inflight[i].cz == cz {
             let req = q.inflight[i];
             var j = i;
             while j + 1 < q.inflight.len {
@@ -193,8 +202,16 @@ fn async_gen_take_inflight_coords(q: AsyncChunkGenQueue&, cx: i32, cz: i32) -> C
     return ChunkGenRequest {}, false;
 }
 
+fn async_gen_take_inflight_coords(q: AsyncChunkGenQueue&, cx: i32, cz: i32) -> ChunkGenRequest, bool {
+    return async_gen_take_inflight_coords_dim(q, 0, cx, cz);
+}
+
+fn async_gen_has_inflight_dim(q: AsyncChunkGenQueue&, seed: i64, dim: i32, cx: i32, cz: i32) -> bool {
+    return async_gen_find_pending_dim(q, seed, dim, cx, cz) >= 0 || async_gen_find_inflight_dim(q, seed, dim, cx, cz) >= 0 || async_gen_find_completed_dim(q, seed, dim, cx, cz) >= 0;
+}
+
 fn async_gen_has_inflight(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32) -> bool {
-    return async_gen_find_pending(q, seed, cx, cz) >= 0 || async_gen_find_inflight(q, seed, cx, cz) >= 0 || async_gen_find_completed(q, seed, cx, cz) >= 0;
+    return async_gen_has_inflight_dim(q, seed, 0, cx, cz);
 }
 
 // Strict deterministic ordering: lower priority first, then lower submission sequence number.
@@ -203,10 +220,10 @@ fn async_gen_comes_before(p_a: i32, seq_a: u64, p_b: i32, seq_b: u64) -> bool {
     return seq_a < seq_b;
 }
 
-// Non-blocking request enqueue with deduplication and bounded backpressure.
-// If the same (seed, cx, cz) is already pending with a worse priority, upgrades its priority in place.
-fn async_gen_enqueue(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32, priority: i32) -> u8 {
-    let pend_idx = async_gen_find_pending(q, seed, cx, cz);
+// Non-blocking request enqueue with dimension-scoped deduplication and bounded backpressure.
+// If the same `(seed, dim, cx, cz)` is already pending with a worse priority, upgrades its priority in place.
+fn async_gen_enqueue_dim(q: AsyncChunkGenQueue&, seed: i64, dim: i32, cx: i32, cz: i32, priority: i32) -> u8 {
+    let pend_idx = async_gen_find_pending_dim(q, seed, dim, cx, cz);
     if pend_idx >= 0 {
         if priority < q.pending[pend_idx].priority {
             q.pending[pend_idx].priority = priority;
@@ -214,7 +231,7 @@ fn async_gen_enqueue(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32, priori
         q.total_deduped++;
         return ASYNC_ENQUEUE_DUPLICATE;
     }
-    if async_gen_find_inflight(q, seed, cx, cz) >= 0 || async_gen_find_completed(q, seed, cx, cz) >= 0 {
+    if async_gen_find_inflight_dim(q, seed, dim, cx, cz) >= 0 || async_gen_find_completed_dim(q, seed, dim, cx, cz) >= 0 {
         q.total_deduped++;
         return ASYNC_ENQUEUE_DUPLICATE;
     }
@@ -225,9 +242,14 @@ fn async_gen_enqueue(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32, priori
     }
     let seq = q.next_seq;
     q.next_seq++;
-    q.pending.push(ChunkGenRequest { seq: seq, seed: seed, cx: cx, cz: cz, priority: priority });
+    q.pending.push(ChunkGenRequest { seq: seq, seed: seed, cx: cx, cz: cz, priority: priority, dim: dim });
     q.total_enqueued++;
     return ASYNC_ENQUEUE_OK;
+}
+
+// Enqueues an Overworld (`dim = 0`) chunk generation request (legacy wrapper).
+fn async_gen_enqueue(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32, priority: i32) -> u8 {
+    return async_gen_enqueue_dim(q, seed, 0, cx, cz, priority);
 }
 
 // Cancels a pending chunk generation request for `(seed, dim, cx, cz)` (e.g., player moved out of view distance).
@@ -315,6 +337,8 @@ fn async_gen_step_budgeted(q: AsyncChunkGenQueue&, max_chunks: i32, budget_ns: i
         }
         let req, ok = async_gen_pop_next_pending(q);
         if !ok { break; }
+        // Async terrain worker currently supports Overworld (dim == 0) only.
+        if req.dim != 0 { continue; }
 
         let t0 = clock_ns();
         let steel_active = ensure_steel_ready(req.seed);
@@ -327,8 +351,9 @@ fn async_gen_step_budgeted(q: AsyncChunkGenQueue&, max_chunks: i32, budget_ns: i
                 priority:     req.priority,
                 used_steelmc: steel_active,
                 gen_ns:       0,
+                dim:          req.dim,
             },
-            chunk_data: chunk::Chunk { cx: req.cx, cz: req.cz },
+            chunk_data: chunk::Chunk { dim: req.dim, cx: req.cx, cz: req.cz },
         };
         generate_overworld(entry.chunk_data, req.seed, req.cx, req.cz);
         let elapsed = clock_ns() - t0;
@@ -372,7 +397,7 @@ fn async_gen_step_nonblocking(q: AsyncChunkGenQueue&, max_chunks: i32, budget_ns
             let t0 = clock_ns();
             let st = blocks::steel_async_poll(coords, tmp_blocks, tmp_biomes);
             if st == 0 { break; }
-            let req, found = async_gen_take_inflight_coords(q, coords[0], coords[1]);
+            let req, found = async_gen_take_inflight_coords_dim(q, 0, coords[0], coords[1]);
             if !found { continue; }
             var entry = ChunkGenCompleted {
                 meta: AsyncGenMeta {
@@ -383,8 +408,9 @@ fn async_gen_step_nonblocking(q: AsyncChunkGenQueue&, max_chunks: i32, budget_ns
                     priority:     req.priority,
                     used_steelmc: false,
                     gen_ns:       0,
+                    dim:          req.dim,
                 },
-                chunk_data: chunk::Chunk { cx: req.cx, cz: req.cz },
+                chunk_data: chunk::Chunk { dim: req.dim, cx: req.cx, cz: req.cz },
             };
             if st > 0 && steel_validate_decoded_chunk(tmp_blocks, tmp_biomes) {
                 chunk::load_from_flat_blocks(entry.chunk_data, tmp_blocks);
@@ -413,6 +439,8 @@ fn async_gen_step_nonblocking(q: AsyncChunkGenQueue&, max_chunks: i32, budget_ns
     while q.pending.len > 0 && q.inflight.len < 16 {
         let req, ok = async_gen_pop_next_pending(q);
         if !ok { break; }
+        // Native SteelMC background worker generates Overworld (dim == 0) terrain only.
+        if req.dim != 0 { continue; }
         if blocks::steel_async_submit(req.seed, req.cx, req.cz, det) {
             q.inflight.push(req);
         } else {
@@ -440,18 +468,19 @@ fn async_gen_poll(q: AsyncChunkGenQueue&, out_chunk: chunk::Chunk&, out_meta: As
     return true;
 }
 
-// Extracts a specific already-completed `(seed, cx, cz)` chunk if present in `q.completed`,
+// Extracts a specific already-completed `(seed, dim, cx, cz)` chunk if present in `q.completed`,
 // transferring sparse section pool ownership to `out_chunk` so callers (e.g. `ensure_chunk_dim`)
 // reuse completed async terrain without regenerating it.
-fn async_gen_take_completed(
+fn async_gen_take_completed_dim(
     q:         AsyncChunkGenQueue&,
     seed:      i64,
+    dim:       i32,
     cx:        i32,
     cz:        i32,
     out_chunk: chunk::Chunk&,
     out_meta:  AsyncGenMeta&,
 ) -> bool {
-    let idx = async_gen_find_completed(q, seed, cx, cz);
+    let idx = async_gen_find_completed_dim(q, seed, dim, cx, cz);
     if idx < 0 { return false; }
     chunk::release_sections(out_chunk);
     out_chunk = q.completed[idx].chunk_data;
@@ -464,6 +493,18 @@ fn async_gen_take_completed(
     let _ = q.completed.pop();
     q.total_drained++;
     return true;
+}
+
+// Extracts an already-completed Overworld (`dim = 0`) chunk (legacy wrapper).
+fn async_gen_take_completed(
+    q:         AsyncChunkGenQueue&,
+    seed:      i64,
+    cx:        i32,
+    cz:        i32,
+    out_chunk: chunk::Chunk&,
+    out_meta:  AsyncGenMeta&,
+) -> bool {
+    return async_gen_take_completed_dim(q, seed, 0, cx, cz, out_chunk, out_meta);
 }
 
 // Drains up to `max_drain` completed chunks in deterministic order into caller-owned arrays.
@@ -489,7 +530,7 @@ fn async_gen_drain_into(
 // Byte-for-byte / block-for-block equality check across all 98,304 blocks, 1,536 3D biomes,
 // and 512 heightmap entries (WORLD_SURFACE + MOTION_BLOCKING).
 fn chunks_exact_equal(a: chunk::Chunk&, b: chunk::Chunk&) -> bool {
-    if a.cx != b.cx || a.cz != b.cz { return false; }
+    if a.dim != b.dim || a.cx != b.cx || a.cz != b.cz { return false; }
     if a.generated != b.generated || a.dirty != b.dirty || a.light_dirty != b.light_dirty {
         return false;
     }

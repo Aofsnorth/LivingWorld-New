@@ -46,6 +46,7 @@ struct EntityPersistData {
     portal_cooldown:           i32      = 0,
     data_version:              i32      = 5023,
     upgraded_from_legacy_uuid: bool     = false,
+    dim:                       i32      = 0,
 }
 
 // Canonical Java 26.3 (DataVersion 5023) BlockEntity persistence record.
@@ -58,6 +59,7 @@ struct BlockEntityPersistData {
     has_components:  bool      = false,
     components_snbt: u8[..512] = "",
     data_version:    i32       = 5023,
+    dim:             i32       = 0,
 }
 
 fn copy_to_64(dst: u8[..64]&, src: const u8[:]) {

@@ -8,7 +8,6 @@ import gameplay.container;
 import command.state.advancement;
 import world.chunk;
 import world.world;
-import world.weather;
 import world.hunger;
 import world.redstone;
 import world.interact;
@@ -299,9 +298,8 @@ fn handle_play_use_item_on_inner(
             send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
             return;
         }
-        if player::is_bed_block(target_blk) {
-            let tod = w.daytime % world::DAY_LENGTH_TICKS;
-            let is_night = (tod >= 12541 && tod <= 23458) || w.weather_state.phase == weather::Phase.Thunder;
+        if player::is_bed_block(target_blk) && pdim == world::DIM_OVERWORLD {
+            let is_night = world::can_sleep(w);
             let _ = player::start_sleep(pmgr.players[c.player_idx], bx, by, bz, target_blk, is_night);
             let _ = command::trigger_sleep_in_bed(command::g_advancements, pmgr.players[c.player_idx].username);
             g_pwi_pkt.clear();
@@ -380,17 +378,21 @@ fn handle_play_use_item_on_inner(
             item::ITEM_AIR
         };
         let bc_before = w.block_changes.len;
-        let fres = interact::interact_functional_block_dim(
-            w,
-            pdim,
-            bx,
-            by,
-            bz,
-            held_id,
-            pmgr.players[c.player_idx].hunger_state.food,
-            pmgr.players[c.player_idx].gamemode == GM_CREATIVE,
-            false,
-        );
+        let fres = if player::is_bed_block(target_blk) && pdim != world::DIM_OVERWORLD {
+            interact::interact_bed(w, pdim, bx, by, bz)
+        } else {
+            interact::interact_functional_block_dim(
+                w,
+                pdim,
+                bx,
+                by,
+                bz,
+                held_id,
+                pmgr.players[c.player_idx].hunger_state.food,
+                pmgr.players[c.player_idx].gamemode == GM_CREATIVE,
+                false,
+            )
+        };
         if fres.handled {
             var all_relayed = true;
             if fres.block_changed {

@@ -6,12 +6,26 @@ import math;
 import gameplay.blocks;
 import gameplay.combat;
 import world.chunk;
+import world.fire;
 import world.world;
 import entity.player.types;
 import entity.player.effects;
 import entity.player.vitals_damage;
 
 import entity.player.vitals_spawn;
+
+// Returns true when Overworld rain/thunder reaches the player's sky-exposed column
+// in a rain-precipitating biome (never true in Nether/End, indoors, or in dry/snowy biomes).
+fn is_player_extinguished_by_rain(w: world::World&, p: Player&) -> bool {
+    if p.dim != world::DIM_OVERWORLD { return false; }
+    let bx = floor(p.x) as i32;
+    let bz = floor(p.z) as i32;
+    let feet_y = floor(p.y) as i32;
+    if fire::is_raining_at(w, p.dim, bx, feet_y, bz) { return true; }
+    let head_height = if p.swimming { 0.6 } else if p.sneaking { 1.5 } else { 1.8 };
+    let top_y = floor(p.y + head_height) as i32;
+    return top_y != feet_y && fire::is_raining_at(w, p.dim, bx, top_y, bz);
+}
 
 fn tick_player_motion_and_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
     if uses_java_player_mechanics() && p.online && p.alive {
@@ -351,9 +365,9 @@ fn tick_player_environment_cached_chunk(
         }
     }
 
-    // 3. Water extinguishes fire immediately
+    // 3. Water or sky-exposed Overworld rain extinguishes fire immediately
+    let cleared_fire_ticks: i32 = cleared_fire_ticks_for();
     if in_water || eye_in_water {
-        let cleared_fire_ticks: i32 = cleared_fire_ticks_for();
         if p.fire_ticks != cleared_fire_ticks || p.on_fire {
             if p.on_fire {
                 out.fire_extinguished = true;
@@ -362,6 +376,13 @@ fn tick_player_environment_cached_chunk(
             p.fire_ticks = cleared_fire_ticks;
             p.on_fire = false;
         }
+    } else if !in_lava && (p.fire_ticks > 0 || p.on_fire) && is_player_extinguished_by_rain(w, p) {
+        if p.on_fire {
+            out.fire_extinguished = true;
+            out.meta_changed = true;
+        }
+        p.fire_ticks = cleared_fire_ticks;
+        p.on_fire = false;
     }
 
     // 4. Lava contact damage & fire ignition (4 HP per 10 ticks + 15s fire)

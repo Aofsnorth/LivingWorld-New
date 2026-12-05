@@ -1,16 +1,23 @@
 // Cross-edition admin & player command synchronization (kick, gamemode, teleport, inventory, XP, op, whisper).
 namespace crossplay;
 
+import math;
 import protocol.java;
 import protocol.java_packets;
 import protocol.bedrock;
 import protocol.bedrock_packets;
+import protocol.crossplay.common;
 import protocol.crossplay.chat_ui;
 import protocol.crossplay.chat_bossbar;
 import protocol.crossplay.chat_pl9;
 import entity.player;
+import world.world;
 
 const JAVA_GAME_EVENT_CHANGE_GAMEMODE: u8  = 3;
+const JAVA_GAME_EVENT_WAIT_CHUNKS:     u8  = 13;
+const JAVA_RESPAWN_KEEP_ALL_DATA:      u8  = 3;
+const JAVA_SUPERFLAT_SEA_LEVEL:        i32 = -63;
+const JAVA_DIM_TP_CHUNK_BATCH:         i32 = 9;
 const JAVA_TELEPORT_SYNC_ID:           i32 = 998;
 const TELEPORT_GRACE_NS:               i64 = 1000000000;
 const CMD_BEDROCK_EYE_HEIGHT:          f64 = 1.62;
@@ -74,6 +81,30 @@ fn sync_player_gamemode(
     }
 }
 
+fn send_bedrock_teleport_pkt(
+    bsrv:     bedrock_proto::Server&,
+    peer_idx: i64,
+    eid:      i32,
+    px:       f64,
+    py:       f64,
+    pz:       f64,
+    ppitch:   f32,
+    pyaw:     f32,
+) {
+    g_cc_bpkt.clear();
+    bedrock_packets::encode_move_player_teleport(
+        g_cc_bpkt,
+        eid as! u64,
+        px as f32,
+        (py + CMD_BEDROCK_EYE_HEIGHT) as f32,
+        pz as f32,
+        ppitch,
+        pyaw,
+    );
+    bedrock_proto::send_reliable(bsrv, peer_idx, g_cc_bpkt);
+}
+
+// Legacy same-dimension teleport sync (prefer `sync_player_teleport_dim` when `w` and `old_dim` are available).
 fn sync_player_teleport(
     jsrv:     java_proto::Server&,
     bsrv:     bedrock_proto::Server&,
@@ -97,20 +128,159 @@ fn sync_player_teleport(
             }
         },
         Bedrock => {
-            g_cc_bpkt.clear();
-            bedrock_packets::encode_move_player_teleport(
-                g_cc_bpkt,
-                p.entity_id as! u64,
-                p.x as f32,
-                (p.y + CMD_BEDROCK_EYE_HEIGHT) as f32,
-                p.z as f32,
-                p.pitch,
-                p.yaw,
-            );
             for i in bsrv.peers.len {
                 if bsrv.peers[i].active && bsrv.peers[i].player_idx == pidx {
-                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt);
+                    send_bedrock_teleport_pkt(bsrv, i, p.entity_id, p.x, p.y, p.z, p.pitch, p.yaw);
                     break;
+                }
+            }
+        },
+    }
+}
+
+// Dimension-aware teleport sync for console / plugin / remote teleports.
+// Transitions Java peers via `encode_respawn_dim` + chunk queue reset when `old_dim != p.dim`,
+// transitions Bedrock peers via `initiate_bedrock_dimension_change(..., false)` when `current_dim != p.dim`,
+// and updates same-edition & cross-edition observer visibility across `old_dim` -> `new_dim`.
+fn sync_player_teleport_dim(
+    jsrv:     java_proto::Server&,
+    bsrv:     bedrock_proto::Server&,
+    w:        world::World&,
+    pmgr:     player::Manager&,
+    username: const u8[:],
+    old_dim:  i32,
+) {
+    let pidx = player::find_by_name(pmgr, username);
+    if pidx < 0 { return; }
+    if !pmgr.players[pidx].online { return; }
+    let edition = pmgr.players[pidx].edition;
+    let eid = pmgr.players[pidx].entity_id;
+    let new_dim = pmgr.players[pidx].dim;
+    let px = pmgr.players[pidx].x;
+    let py = pmgr.players[pidx].y;
+    let pz = pmgr.players[pidx].z;
+    let pyaw = pmgr.players[pidx].yaw;
+    let ppitch = pmgr.players[pidx].pitch;
+    let dim_changed = old_dim != new_dim;
+    player::mark_server_teleport(pmgr.players[pidx], px, py, pz, TELEPORT_GRACE_NS);
+    match edition {
+        Java => {
+            var conn_fd: i64 = -1;
+            for ci in jsrv.conns.len {
+                if jsrv.conns[ci].fd >= 0 && jsrv.conns[ci].entity_id == eid {
+                    conn_fd = jsrv.conns[ci].fd;
+                    let ncx = world::floor_div16(floor(px) as i32);
+                    let ncz = world::floor_div16(floor(pz) as i32);
+                    if dim_changed {
+                        jsrv.conns[ci].last_cx = ncx;
+                        jsrv.conns[ci].last_cz = ncz;
+                        jsrv.conns[ci].loaded_chunks.clear();
+                        jsrv.conns[ci].chunk_queue.clear();
+                        jsrv.conns[ci].chunk_q_head = 0;
+                        jsrv.conns[ci].open_window_id = 0;
+                        jsrv.conns[ci].open_window_type = 0;
+                        pmgr.players[pidx].meta_dirty = true;
+                        let sea_level = if new_dim == world::DIM_OVERWORLD && w.is_superflat {
+                            JAVA_SUPERFLAT_SEA_LEVEL
+                        } else {
+                            java_packets::java_dimension_sea_level(new_dim)
+                        };
+                        g_cc_jpkt.clear();
+                        java_packets::encode_respawn_dim(g_cc_jpkt, java_packets::RespawnInfo {
+                            hashed_seed:       java_proto::respawn_seed_hash(w.seed),
+                            gamemode:          pmgr.players[pidx].gamemode,
+                            previous_gamemode: pmgr.players[pidx].previous_gamemode,
+                            is_flat:           new_dim == world::DIM_OVERWORLD && w.is_superflat,
+                            has_death_pos:     pmgr.players[pidx].has_last_death,
+                            death_pos:         pmgr.players[pidx].last_death_pos,
+                            death_dim:         pmgr.players[pidx].last_death_dim,
+                            sea_level:         sea_level,
+                            data_kept:         JAVA_RESPAWN_KEEP_ALL_DATA,
+                        }, new_dim);
+                        java_packets::encode_player_abilities(g_cc_jpkt, pmgr.players[pidx].gamemode);
+                        java_packets::encode_change_difficulty(g_cc_jpkt, jsrv.difficulty, false);
+                        java_packets::encode_sync_player_pos(g_cc_jpkt, px, py, pz, pyaw, ppitch, JAVA_TELEPORT_SYNC_ID);
+                        java_packets::encode_respawn_world_clocks(
+                            g_cc_jpkt,
+                            w.age,
+                            w.daytime,
+                            w.day_night_cycle && !w.always_day && !w.tick_frozen,
+                        );
+                        java_packets::encode_game_event(g_cc_jpkt, JAVA_GAME_EVENT_WAIT_CHUNKS, 0.0);
+                        java_proto::send_conn(jsrv.conns[ci], g_cc_jpkt);
+                        java_proto::update_chunk_window(jsrv, jsrv.conns[ci], ncx, ncz);
+                        java_proto::pump_chunk_queue_dim(jsrv.conns[ci], w, new_dim, JAVA_DIM_TP_CHUNK_BATCH);
+                    } else {
+                        g_cc_jpkt.clear();
+                        java_packets::encode_sync_player_pos(g_cc_jpkt, px, py, pz, pyaw, ppitch, JAVA_TELEPORT_SYNC_ID);
+                        java_proto::send_conn(jsrv.conns[ci], g_cc_jpkt);
+                        if ncx != jsrv.conns[ci].last_cx || ncz != jsrv.conns[ci].last_cz {
+                            jsrv.conns[ci].last_cx = ncx;
+                            jsrv.conns[ci].last_cz = ncz;
+                            java_proto::update_chunk_window(jsrv, jsrv.conns[ci], ncx, ncz);
+                            java_proto::pump_chunk_queue_dim(jsrv.conns[ci], w, new_dim, JAVA_DIM_TP_CHUNK_BATCH);
+                        }
+                    }
+                    break;
+                }
+            }
+            if dim_changed {
+                if conn_fd >= 0 {
+                    g_cc_jpkt.clear();
+                    java_packets::encode_remove_entity(g_cc_jpkt, eid);
+                    java_proto::broadcast_play_except_dim(jsrv, pmgr, old_dim, conn_fd, g_cc_jpkt);
+                    g_cc_jpkt.clear();
+                    java_proto::encode_respawn_pairing(g_cc_jpkt, pmgr.players[pidx]);
+                    java_proto::broadcast_play_except_dim(jsrv, pmgr, new_dim, conn_fd, g_cc_jpkt);
+                }
+                if pmgr.players[pidx].bedrock_spawned && has_active_bedrock(bsrv) {
+                    g_cc_bpkt.clear();
+                    bedrock_packets::encode_remove_actor(g_cc_bpkt, eid);
+                    bedrock_proto::broadcast_game_packet_dim(bsrv, old_dim, g_cc_bpkt);
+                    g_cc_bpkt.clear();
+                    bedrock_packets::encode_add_player(
+                        g_cc_bpkt,
+                        pmgr.players[pidx].uuid,
+                        pmgr.players[pidx].username,
+                        eid,
+                        px as f32,
+                        py as f32,
+                        pz as f32,
+                        ppitch,
+                        pyaw,
+                        pmgr.players[pidx].gamemode,
+                    );
+                    bedrock_proto::broadcast_game_packet_dim(bsrv, new_dim, g_cc_bpkt);
+                }
+            }
+        },
+        Bedrock => {
+            var remove_dim = old_dim;
+            var peer_dim_changed = false;
+            for i in bsrv.peers.len {
+                if bsrv.peers[i].active && bsrv.peers[i].player_idx == pidx {
+                    let prev_peer_dim = bsrv.peers[i].current_dim;
+                    if prev_peer_dim != new_dim {
+                        remove_dim = prev_peer_dim;
+                        if bedrock_proto::initiate_bedrock_dimension_change(bsrv, i, w, pmgr, new_dim, px, py, pz, false) {
+                            peer_dim_changed = true;
+                        }
+                    }
+                    if !peer_dim_changed {
+                        send_bedrock_teleport_pkt(bsrv, i, eid, px, py, pz, ppitch, pyaw);
+                    }
+                    break;
+                }
+            }
+            if remove_dim != new_dim {
+                pmgr.players[pidx].meta_dirty = true;
+                if pmgr.players[pidx].java_spawned && has_active_java(jsrv) {
+                    g_cc_jpkt.clear();
+                    java_packets::encode_remove_entity(g_cc_jpkt, eid);
+                    java_proto::broadcast_play_dim(jsrv, pmgr, remove_dim, g_cc_jpkt);
+                    g_cc_jpkt.clear();
+                    java_proto::encode_respawn_pairing(g_cc_jpkt, pmgr.players[pidx]);
+                    java_proto::broadcast_play_dim(jsrv, pmgr, new_dim, g_cc_jpkt);
                 }
             }
         },

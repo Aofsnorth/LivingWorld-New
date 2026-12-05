@@ -24,6 +24,7 @@ const DEFAULT_MOB_EFFECT_FLAGS:  u8  = 0x06;
 var g_rs_changed: redstone::ChangedBlock[>..] = [];
 var g_rs_tnt:     redstone::ChangedBlock[>..] = [];
 
+// Legacy non-_dim wrapper (no pmgr; JavaConn lacks cached dim) — prefer broadcast_weather_dim.
 fn broadcast_weather(s: Server&, raining: bool, rain_level: f32, thunder_level: f32) {
     if s.conns.len == 0 { return; }
     g_transport_pkt.clear();
@@ -31,6 +32,15 @@ fn broadcast_weather(s: Server&, raining: bool, rain_level: f32, thunder_level: 
     broadcast_play(s, g_transport_pkt);
 }
 
+// Dimension-scoped weather broadcast (Vanilla rain/thunder applies only in Overworld).
+fn broadcast_weather_dim(s: Server&, pmgr: player::Manager&, dim: i32, raining: bool, rain_level: f32, thunder_level: f32) {
+    if dim != world::DIM_OVERWORLD || s.conns.len == 0 { return; }
+    g_transport_pkt.clear();
+    java_packets::encode_weather(g_transport_pkt, raining, rain_level, thunder_level);
+    broadcast_play_dim(s, pmgr, dim, g_transport_pkt);
+}
+
+// Legacy non-_dim wrapper (no pmgr; JavaConn lacks cached dim) — prefer broadcast_weather_levels_dim.
 fn broadcast_weather_levels(s: Server&, rain_changed: bool, rain_level: f32, thunder_changed: bool, thunder_level: f32) {
     if s.conns.len == 0 || (!rain_changed && !thunder_changed) { return; }
     g_transport_pkt.clear();
@@ -38,6 +48,15 @@ fn broadcast_weather_levels(s: Server&, rain_changed: bool, rain_level: f32, thu
     broadcast_play(s, g_transport_pkt);
 }
 
+// Dimension-scoped weather level interpolation broadcast (Vanilla rain/thunder applies only in Overworld).
+fn broadcast_weather_levels_dim(s: Server&, pmgr: player::Manager&, dim: i32, rain_changed: bool, rain_level: f32, thunder_changed: bool, thunder_level: f32) {
+    if dim != world::DIM_OVERWORLD || s.conns.len == 0 || (!rain_changed && !thunder_changed) { return; }
+    g_transport_pkt.clear();
+    java_packets::encode_weather_levels(g_transport_pkt, rain_changed, rain_level, thunder_changed, thunder_level);
+    broadcast_play_dim(s, pmgr, dim, g_transport_pkt);
+}
+
+// Legacy non-_dim wrapper (no pmgr; JavaConn lacks cached dim) — prefer broadcast_block_update_dim.
 fn broadcast_block_update(s: Server&, x: i32, y: i32, z: i32, state: u16) {
     if s.conns.len > 0 {
         g_transport_pkt.clear();
@@ -45,7 +64,7 @@ fn broadcast_block_update(s: Server&, x: i32, y: i32, z: i32, state: u16) {
         broadcast_play(s, g_transport_pkt);
     }
     if s.pending_blocks.len < MAX_PENDING_RELAYS {
-        s.pending_blocks.push(JavaBlockRelay { x: x, y: y, z: z, state: state });
+        s.pending_blocks.push(JavaBlockRelay { x: x, y: y, z: z, state: state, dim: world::DIM_OVERWORLD });
     }
 }
 

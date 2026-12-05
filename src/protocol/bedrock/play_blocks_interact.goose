@@ -97,6 +97,7 @@ fn try_open_bedrock_container_or_bed(
             s.peers[peer_idx].open_bx = bx;
             s.peers[peer_idx].open_by = by;
             s.peers[peer_idx].open_bz = bz;
+            record_peer_open_dim(s, peer_idx, pmgr.players[pidx].dim);
             resync_block_to_peer_dim(s, peer_idx, w, pmgr.players[pidx].dim, bx, by, bz);
             g_bint_pkt.clear();
             bedrock_packets::encode_container_open(g_bint_pkt, WINDOW_ID_CHEST, CONTAINER_TYPE_CHEST, bx, by, bz, -1);
@@ -161,6 +162,7 @@ fn try_open_bedrock_container_or_bed(
         s.peers[peer_idx].open_bx = bx;
         s.peers[peer_idx].open_by = by;
         s.peers[peer_idx].open_bz = bz;
+        record_peer_open_dim(s, peer_idx, pmgr.players[pidx].dim);
         resync_block_to_peer_dim(s, peer_idx, w, pmgr.players[pidx].dim, bx, by, bz);
         if partner_idx >= 0 {
             let ptx = containers.chests[partner_idx].x;
@@ -239,6 +241,7 @@ fn try_open_bedrock_container_or_bed(
         s.peers[peer_idx].open_bx = bx;
         s.peers[peer_idx].open_by = by;
         s.peers[peer_idx].open_bz = bz;
+        record_peer_open_dim(s, peer_idx, pmgr.players[pidx].dim);
         resync_block_to_peer_dim(s, peer_idx, w, pmgr.players[pidx].dim, bx, by, bz);
         g_bint_pkt.clear();
         bedrock_packets::encode_container_open(g_bint_pkt, WINDOW_ID_FURNACE, ctype, bx, by, bz, -1);
@@ -261,13 +264,41 @@ fn try_open_bedrock_container_or_bed(
         return true;
     }
     if player::is_bed_block(target_blk) {
+        let pdim = pmgr.players[pidx].dim;
+        if pdim != world::DIM_OVERWORLD {
+            // Nether/End beds fall through to try_interact_bedrock_block_with_mobs for vanilla explosion.
+            return false;
+        }
+        if !pmgr.players[pidx].alive || pmgr.players[pidx].gamemode == 3 {
+            return true;
+        }
         // Canonical helper wraps w.daytime modulo world::DAY_LENGTH_TICKS (including negative values)
         // and enforces vanilla Clear/Rain/Thunder sleep windows.
         let is_night = world::can_sleep(w);
+        let prev_has_rp = pmgr.players[pidx].has_respawn_point;
+        let prev_rdim = pmgr.players[pidx].respawn_dim;
+        let prev_rx = pmgr.players[pidx].respawn_x;
+        let prev_ry = pmgr.players[pidx].respawn_y;
+        let prev_rz = pmgr.players[pidx].respawn_z;
         let _ = player::start_sleep(pmgr.players[pidx], bx, by, bz, target_blk, is_night);
-        g_bint_pkt.clear();
-        bedrock_packets::encode_text(g_bint_pkt, bedrock_packets::TEXT_MESSAGE_ONLY, "", "Respawn point set");
-        send_reliable(s, peer_idx, g_bint_pkt);
+        let target_rx: f64 = bx + 0.5;
+        let target_ry: f64 = by + 1.0;
+        let target_rz: f64 = bz + 0.5;
+        let respawn_changed = pmgr.players[pidx].has_respawn_point
+            && pmgr.players[pidx].respawn_dim == world::DIM_OVERWORLD
+            && pmgr.players[pidx].respawn_x == target_rx
+            && pmgr.players[pidx].respawn_y == target_ry
+            && pmgr.players[pidx].respawn_z == target_rz
+            && (!prev_has_rp
+                || prev_rdim != world::DIM_OVERWORLD
+                || prev_rx != target_rx
+                || prev_ry != target_ry
+                || prev_rz != target_rz);
+        if respawn_changed {
+            g_bint_pkt.clear();
+            bedrock_packets::encode_text(g_bint_pkt, bedrock_packets::TEXT_MESSAGE_ONLY, "", "Respawn point set");
+            send_reliable(s, peer_idx, g_bint_pkt);
+        }
         return true;
     }
     return false;
@@ -354,6 +385,7 @@ fn try_interact_bedrock_block_with_mobs(
         s.peers[peer_idx].open_is_ender_chest = false;
         s.peers[peer_idx].open_partner_checked = false;
         s.peers[peer_idx].open_has_partner = false;
+        record_peer_open_dim(s, peer_idx, pmgr.players[pidx].dim);
         g_bint_pkt.clear();
         bedrock_packets::encode_container_open(g_bint_pkt, WINDOW_ID_WORKSTATION, CONTAINER_TYPE_ENCHANTMENT, bx, by, bz, -1);
         send_reliable(s, peer_idx, g_bint_pkt);
@@ -370,6 +402,7 @@ fn try_interact_bedrock_block_with_mobs(
         s.peers[peer_idx].open_is_ender_chest = false;
         s.peers[peer_idx].open_partner_checked = false;
         s.peers[peer_idx].open_has_partner = false;
+        record_peer_open_dim(s, peer_idx, pmgr.players[pidx].dim);
         g_bint_pkt.clear();
         bedrock_packets::encode_container_open(g_bint_pkt, WINDOW_ID_WORKSTATION, ws_btype, bx, by, bz, -1);
         send_reliable(s, peer_idx, g_bint_pkt);
@@ -381,17 +414,22 @@ fn try_interact_bedrock_block_with_mobs(
     let held_id: u16 = if has_held_item { pmgr.players[pidx].inventory[hslot].item_id } else { item::ITEM_AIR };
     let pdim = pmgr.players[pidx].dim;
     let bc_before = w.block_changes.len;
-    let fres = interact::interact_functional_block_dim(
-        w,
-        pdim,
-        bx,
-        by,
-        bz,
-        held_id,
-        pmgr.players[pidx].hunger_state.food,
-        pmgr.players[pidx].gamemode == 1,
-        false,
-    );
+    // interact_functional_blocks_part3 calls interact_bed with DIM_OVERWORLD; dispatch Nether/End beds with pdim directly.
+    let fres = if pdim != world::DIM_OVERWORLD && player::is_bed_block(target_blk) {
+        interact::interact_bed(w, pdim, bx, by, bz)
+    } else {
+        interact::interact_functional_block_dim(
+            w,
+            pdim,
+            bx,
+            by,
+            bz,
+            held_id,
+            pmgr.players[pidx].hunger_state.food,
+            pmgr.players[pidx].gamemode == 1,
+            false,
+        )
+    };
     if fres.handled {
         if fres.block_changed {
             emit_block_change_dim(s, pdim, bx, by, bz, fres.new_state);
@@ -526,6 +564,31 @@ fn try_interact_bedrock_block_with_mobs(
                 let hp_idx = eres.players[hi].player_idx;
                 if hp_idx >= 0 && hp_idx < pmgr.players.len && pmgr.players[hp_idx].online {
                     sync_player_vitals(s, pmgr.players[hp_idx], w.age as! u64, true, true);
+                }
+            }
+            for mi_hit in eres.mobs.len {
+                let mh = eres.mobs[mi_hit];
+                if mh.damage <= 0.0 || mh.mob_idx < 0 || mh.mob_idx >= mobs.mobs.len { continue; }
+                let m .= mobs.mobs[mh.mob_idx];
+                if m.entity_id != mh.entity_id || m.dim != pdim { continue; }
+                g_bint_pkt.clear();
+                bedrock_packets::encode_actor_event(g_bint_pkt, mh.entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
+                broadcast_game_packet_dim(s, pdim, g_bint_pkt);
+                if m.alive {
+                    g_bint_pkt.clear();
+                    bedrock_packets::encode_set_actor_motion(
+                        g_bint_pkt,
+                        mh.entity_id as! u64,
+                        m.vx as f32,
+                        m.vy as f32,
+                        m.vz as f32,
+                        w.age as! u64,
+                    );
+                    broadcast_game_packet_dim(s, pdim, g_bint_pkt);
+                } else if !m.death_notified {
+                    g_bint_pkt.clear();
+                    bedrock_packets::encode_actor_event(g_bint_pkt, mh.entity_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
+                    broadcast_game_packet_dim(s, pdim, g_bint_pkt);
                 }
             }
         }

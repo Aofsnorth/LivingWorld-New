@@ -302,6 +302,7 @@ fn dispatch_parity_player(
             p.x = nx;
             p.y = ny;
             p.z = nz;
+            p.dim = dim;
             p.fall_distance = 0.0;
             moved++;
         }
@@ -362,9 +363,17 @@ fn dispatch_parity_player(
             format(err, pmgr.players[sidx].username, " must be in spectator mode");
             return fail_cmd(res, err);
         }
-        pmgr.players[sidx].x = pmgr.players[tidx].x;
-        pmgr.players[sidx].y = pmgr.players[tidx].y;
-        pmgr.players[sidx].z = pmgr.players[tidx].z;
+        let tx = pmgr.players[tidx].x;
+        let ty = pmgr.players[tidx].y;
+        let tz = pmgr.players[tidx].z;
+        let tdim = pmgr.players[tidx].dim;
+        pmgr.players[sidx].x = tx;
+        pmgr.players[sidx].y = ty;
+        pmgr.players[sidx].z = tz;
+        pmgr.players[sidx].dim = tdim;
+        pmgr.players[sidx].yaw = pmgr.players[tidx].yaw;
+        pmgr.players[sidx].pitch = pmgr.players[tidx].pitch;
+        pmgr.players[sidx].fall_distance = 0.0;
         var updated = false;
         for &se in g_parity_store.spectates {
             if eq_ci(se.player, pmgr.players[sidx].username) {
@@ -379,6 +388,12 @@ fn dispatch_parity_player(
             copy_p32(se.target, pmgr.players[tidx].username);
             g_parity_store.spectates.push(se);
         }
+        res.action = CommandActionKind.Teleport;
+        set_target(res, pmgr.players[sidx].username);
+        res.fx = tx;
+        res.fy = ty;
+        res.fz = tz;
+        res.dim = tdim;
         res.arg_i32 = 1;
         var buf: u8[>..] = [];
         format(buf, pmgr.players[sidx].username, " is now spectating ", pmgr.players[tidx].username);

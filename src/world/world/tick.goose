@@ -66,12 +66,13 @@ fn can_sleep(w: World&) -> bool {
     return tod >= 12542 && tod <= 23459;
 }
 
-// Vanilla night-skip on sleep: advances daytime to morning (0) when doDaylightCycle is true
-// and clears rain/thunder when doWeatherCycle is true.
+// Vanilla night-skip on sleep: advances daytime monotonically to the next 24000-tick morning
+// boundary (preserving day count and moon phase, matching `weather::perform_sleep_skip`) when
+// doDaylightCycle is true, and clears rain/thunder when doWeatherCycle is true.
 fn skip_night_sleep(w: World&) -> bool {
     if !can_sleep(w) { return false; }
     if w.day_night_cycle && !w.always_day {
-        w.daytime = 0;
+        w.daytime = weather::next_morning_time(w.daytime);
     }
     if weather::reset_on_sleep(w.weather_state, w.rng_state) {
         w.weather_changed = true;

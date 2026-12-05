@@ -68,6 +68,15 @@ var g_sess_last_pump_eid: i32[32] = [0; 32];
 var g_sess_last_cx:       i32[32] = [0; 32];
 var g_sess_last_cz:       i32[32] = [0; 32];
 
+// Per-peer open-container dimension side-table (0 allocs; mirrors JavaConn.open_dim without altering BedrockPeer).
+var g_sess_open_dim:     i32[32]  = [0; 32];
+var g_sess_open_dim_set: bool[32] = [false; 32];
+var g_sess_open_eid:     i32[32]  = [0; 32];
+var g_sess_open_wid:     u8[32]   = [0; 32];
+var g_sess_open_bx:      i32[32]  = [0; 32];
+var g_sess_open_by:      i32[32]  = [0; 32];
+var g_sess_open_bz:      i32[32]  = [0; 32];
+
 // Deterministic TX & poll-coalescing telemetry counters (0 allocs).
 var g_sess_stat_tx_flushes:        u64 = 0;
 var g_sess_stat_tx_pkts_in:        u64 = 0;
@@ -93,6 +102,13 @@ fn reset_session_tx_state() {
         g_sess_last_pump_eid[i] = 0;
         g_sess_last_cx[i] = 0;
         g_sess_last_cz[i] = 0;
+        g_sess_open_dim[i] = 0;
+        g_sess_open_dim_set[i] = false;
+        g_sess_open_eid[i] = 0;
+        g_sess_open_wid[i] = 0;
+        g_sess_open_bx[i] = 0;
+        g_sess_open_by[i] = 0;
+        g_sess_open_bz[i] = 0;
     }
     g_sess_stat_tx_flushes = 0;
     g_sess_stat_tx_pkts_in = 0;
@@ -576,11 +592,74 @@ fn sync_player_xp_packet(s: Server&, entity_id: i32, pkt: const u8[:]) {
     }
 }
 
+fn record_peer_open_dim(s: Server&, peer_idx: i64, dim: i32) {
+    if peer_idx < 0 || peer_idx >= 32 || peer_idx >= s.peers.len { return; }
+    g_sess_open_dim[peer_idx] = dim;
+    g_sess_open_dim_set[peer_idx] = true;
+    g_sess_open_eid[peer_idx] = s.peers[peer_idx].entity_id;
+    g_sess_open_wid[peer_idx] = s.peers[peer_idx].open_window_id;
+    g_sess_open_bx[peer_idx] = s.peers[peer_idx].open_bx;
+    g_sess_open_by[peer_idx] = s.peers[peer_idx].open_by;
+    g_sess_open_bz[peer_idx] = s.peers[peer_idx].open_bz;
+}
+
+fn clear_peer_open_dim(peer_idx: i64) {
+    if peer_idx < 0 || peer_idx >= 32 { return; }
+    g_sess_open_dim[peer_idx] = 0;
+    g_sess_open_dim_set[peer_idx] = false;
+    g_sess_open_eid[peer_idx] = 0;
+    g_sess_open_wid[peer_idx] = 0;
+    g_sess_open_bx[peer_idx] = 0;
+    g_sess_open_by[peer_idx] = 0;
+    g_sess_open_bz[peer_idx] = 0;
+}
+
+fn peer_open_dim(s: Server&, peer_idx: i64) -> i32 {
+    if peer_idx >= 0 && peer_idx < 32 && peer_idx < s.peers.len
+        && g_sess_open_dim_set[peer_idx]
+        && g_sess_open_eid[peer_idx] == s.peers[peer_idx].entity_id
+        && g_sess_open_wid[peer_idx] == s.peers[peer_idx].open_window_id
+        && g_sess_open_bx[peer_idx] == s.peers[peer_idx].open_bx
+        && g_sess_open_by[peer_idx] == s.peers[peer_idx].open_by
+        && g_sess_open_bz[peer_idx] == s.peers[peer_idx].open_bz {
+        return g_sess_open_dim[peer_idx];
+    }
+    return s.peers[peer_idx].current_dim;
+}
+
+fn close_peer_open_container(s: Server&, peer_idx: i64) {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
+    let wid = s.peers[peer_idx].open_window_id;
+    let ctype = s.peers[peer_idx].open_container_type;
+    clear_peer_open_dim(peer_idx);
+    if wid == WINDOW_ID_INVENTORY { return; }
+    s.peers[peer_idx].inv_opened = false;
+    s.peers[peer_idx].open_window_id = 0;
+    s.peers[peer_idx].open_container_type = 0;
+    s.peers[peer_idx].open_is_ender_chest = false;
+    s.peers[peer_idx].open_partner_checked = false;
+    s.peers[peer_idx].open_has_partner = false;
+    g_sess_pkt.clear();
+    bedrock_packets::encode_container_close(g_sess_pkt, wid, ctype, true);
+    send_reliable(s, peer_idx, g_sess_pkt);
+}
+
 fn sync_open_furnaces(s: Server&, containers: container::Store&) {
     for i in s.peers.len {
         if !s.peers[i].active || !s.peers[i].spawned { continue; }
+        if s.peers[i].open_window_id == WINDOW_ID_INVENTORY {
+            if i < 32 && g_sess_open_dim_set[i] {
+                clear_peer_open_dim(i);
+            }
+            continue;
+        }
+        let open_dim = peer_open_dim(s, i);
+        if s.peers[i].current_dim != open_dim {
+            close_peer_open_container(s, i);
+            continue;
+        }
         if s.peers[i].open_window_id != WINDOW_ID_FURNACE { continue; }
-        let fidx = container::find_furnace_dim(containers, s.peers[i].current_dim, s.peers[i].open_bx, s.peers[i].open_by, s.peers[i].open_bz);
+        let fidx = container::find_furnace_dim(containers, open_dim, s.peers[i].open_bx, s.peers[i].open_by, s.peers[i].open_bz);
         if fidx < 0 { continue; }
         let f = containers.furnaces[fidx];
         var f_ids: u16[3] = [f.input.item_id, f.fuel.item_id, f.output.item_id];

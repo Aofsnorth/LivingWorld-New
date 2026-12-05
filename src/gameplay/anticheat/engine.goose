@@ -220,11 +220,11 @@ fn check_reach_dim(
     creative: bool,
     prof:     Profile&,
 ) -> bool {
-    if prof.exempt { return true; }
     if p_dim != t_dim {
-        prof.violations++;
+        if !prof.exempt { prof.violations++; }
         return false;
     }
+    if prof.exempt { return true; }
     return check_reach(px, py, pz, tx, ty, tz, creative, prof);
 }
 
@@ -431,6 +431,7 @@ fn check_player_attack_dim(
     tz:     f64,
     exempt: bool,
 ) -> bool {
+    if p_dim != t_dim && (!g_engine.cfg.enabled || exempt) { return false; }
     if !g_engine.cfg.enabled || exempt { return true; }
     let ctx = make_ctx_dim(key, px, py, pz, yaw, pitch, false, true, exempt, p_dim);
     var ev = AttackEvent {
@@ -488,6 +489,7 @@ fn check_player_block_reach_dim(
     creative: bool,
     prof:     Profile&,
 ) -> bool {
+    if p_dim != b_dim && (!g_engine.cfg.enabled || prof.exempt) { return false; }
     if !g_engine.cfg.enabled || prof.exempt { return true; }
     return check_reach_dim(p_dim, px, py + 1.62, pz, b_dim, bx + 0.5, by + 0.5, bz + 0.5, creative, prof);
 }

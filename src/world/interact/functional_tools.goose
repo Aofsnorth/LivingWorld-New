@@ -210,9 +210,9 @@ fn interact_functional_blocks_part3(
         return res;
     }
 
-    // 16b. Beds (Overworld default; callers in Nether/End should call interact_bed with dim)
+    // 16b. Beds
     if str_has_suffix(bname, "_bed") {
-        return interact_bed(w, world::DIM_OVERWORLD, x, y, z);
+        return interact_bed(w, dim, x, y, z);
     }
 
     // 17. Chiseled Bookshelf (insert / pickup books in slots 0..5)
