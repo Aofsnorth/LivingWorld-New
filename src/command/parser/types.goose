@@ -87,6 +87,7 @@ struct CommandResult {
     fx:             f64               = 0.0,
     fy:             f64               = 0.0,
     fz:             f64               = 0.0,
+    dim:            i32               = 0,
 }
 
 struct ArgList {

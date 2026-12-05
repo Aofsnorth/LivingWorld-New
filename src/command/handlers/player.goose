@@ -96,6 +96,7 @@ fn dispatch_player(
             res.fx = tx;
             res.fy = ty;
             res.fz = tz;
+            res.dim = pmgr.players[tidx].dim;
             var buf: u8[>..] = [];
             format(buf, "Teleported ", pmgr.players[sidx].username, " to ", pmgr.players[tidx].username);
             set_out(res, buf);
@@ -135,6 +136,7 @@ fn dispatch_player(
             res.fx = tx;
             res.fy = ty;
             res.fz = tz;
+            res.dim = pmgr.players[p2].dim;
             res.arg_i32 = src_targets.indices.len as i32;
             var buf: u8[>..] = [];
             if src_targets.indices.len == 1 {
@@ -173,6 +175,7 @@ fn dispatch_player(
             res.fx = nx;
             res.fy = ny;
             res.fz = nz;
+            res.dim = sender_dim(pmgr, sender);
             var buf: u8[>..] = [];
             format(buf, "Teleported ", pmgr.players[sidx].username, " to ", nx, " ", ny, " ", nz);
             set_out(res, buf);
@@ -234,6 +237,7 @@ fn dispatch_player(
             res.fx = nx;
             res.fy = ny;
             res.fz = nz;
+            res.dim = sender_dim(pmgr, sender);
             res.arg_i32 = targets.indices.len as i32;
             var buf: u8[>..] = [];
             if targets.indices.len == 1 {

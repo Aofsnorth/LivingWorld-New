@@ -481,7 +481,7 @@ fn process_mob_explosions_collect(
     for q in mstore.pending_explosions { pending.push(q); }
     mstore.pending_explosions.clear();
     for q in pending {
-        let q_dim = queued_explosion_dim(mstore, q.mob_id);
+        let q_dim = if q.dim != world::DIM_OVERWORLD { q.dim } else { queued_explosion_dim(mstore, q.mob_id) };
         let _ = explode_detailed_dim(w, q_dim, pmgr, mstore, q.x, q.y, q.z, q.power, break_blocks);
         var q_out = q;
         q_out.dim = q_dim;

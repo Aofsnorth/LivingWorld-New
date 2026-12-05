@@ -536,6 +536,7 @@ fn dispatch_player_inv(
         res.fx = sx;
         res.fy = sy;
         res.fz = sz;
+        res.dim = sender_dim(pmgr, sender);
         var buf: u8[>..] = [];
         format(buf, "Set spawn point to ", sx, " ", sy, " ", sz, " for ", targets.indices.len, " player(s)");
         set_out(res, buf);

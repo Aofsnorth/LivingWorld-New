@@ -142,13 +142,14 @@ fn crosshair_nearest_living_dist(
     p:  player::Player&, pidx: i64, pmgr: player::Manager&, mobs: mob::Store&,
     ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, max_reach: f64,
 ) -> f64 {
+    let pdim = p.dim;
     let pre_r:  f64 = max_reach + 3.0;
     let pre_r2: f64 = pre_r * pre_r;
     var best: f64 = -1.0;
 
     for mi in mobs.mobs.len {
         let m .= mobs.mobs[mi];
-        if !m.alive || m.health <= 0.0 { continue; }
+        if !m.alive || m.health <= 0.0 || m.dim != pdim { continue; }
         if p.riding_entity_id > 0 && m.entity_id == p.riding_entity_id { continue; }
         let mx = m.x - ox;
         let my = m.y - oy;
@@ -165,7 +166,7 @@ fn crosshair_nearest_living_dist(
     for ti in pmgr.players.len {
         if ti == pidx { continue; }
         let vp .= pmgr.players[ti];
-        if !vp.online || !vp.alive || vp.health <= 0.0 || vp.gamemode == 3 { continue; }
+        if !vp.online || !vp.alive || vp.health <= 0.0 || vp.gamemode == 3 || vp.dim != pdim { continue; }
         let vx = vp.x - ox;
         let vy = vp.y - oy;
         let vz = vp.z - oz;

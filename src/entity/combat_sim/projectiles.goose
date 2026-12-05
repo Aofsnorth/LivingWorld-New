@@ -48,8 +48,9 @@ fn segment_hits_aabb(
     return true;
 }
 
-fn apply_splash_potion(
+fn apply_splash_potion_dim(
     pmgr:             player::Manager&,
+    dim:              i32,
     cx:               f64,
     cy:               f64,
     cz:               f64,
@@ -61,7 +62,7 @@ fn apply_splash_potion(
 ) {
     let r2 = SPLASH_RADIUS * SPLASH_RADIUS;
     for &p in pmgr.players {
-        if !p.online || !p.alive || p.gamemode == 3 { continue; }
+        if !p.online || !p.alive || p.gamemode == 3 || p.dim != dim { continue; }
         let dx = p.x - cx;
         let dy = (p.y + 0.9) - cy;
         let dz = p.z - cz;
@@ -89,8 +90,23 @@ fn apply_splash_potion(
     }
 }
 
-fn apply_splash_potion_by_id(
+fn apply_splash_potion(
     pmgr:             player::Manager&,
+    cx:               f64,
+    cy:               f64,
+    cz:               f64,
+    eff_id:           u8,
+    eff_amp:          u8,
+    eff_ticks:        i32,
+    dmg:              f64,
+    direct_target_id: i32,
+) {
+    apply_splash_potion_dim(pmgr, world::DIM_OVERWORLD, cx, cy, cz, eff_id, eff_amp, eff_ticks, dmg, direct_target_id);
+}
+
+fn apply_splash_potion_by_id_dim(
+    pmgr:             player::Manager&,
+    dim:              i32,
     cx:               f64,
     cy:               f64,
     cz:               f64,
@@ -107,7 +123,7 @@ fn apply_splash_potion_by_id(
     let eid2 = if spec.count >= 2 { player::effect_id_by_name(spec.effect2) } else { player::EFFECT_NONE };
     let r2 = SPLASH_RADIUS * SPLASH_RADIUS;
     for &p in pmgr.players {
-        if !p.online || !p.alive || p.gamemode == 3 { continue; }
+        if !p.online || !p.alive || p.gamemode == 3 || p.dim != dim { continue; }
         let dx = p.x - cx;
         let dy = (p.y + 0.9) - cy;
         let dz = p.z - cz;
@@ -133,6 +149,18 @@ fn apply_splash_potion_by_id(
     }
 }
 
+fn apply_splash_potion_by_id(
+    pmgr:             player::Manager&,
+    cx:               f64,
+    cy:               f64,
+    cz:               f64,
+    potion_id:        i16,
+    is_lingering:     bool,
+    direct_target_id: i32,
+) {
+    apply_splash_potion_by_id_dim(pmgr, world::DIM_OVERWORLD, cx, cy, cz, potion_id, is_lingering, direct_target_id);
+}
+
 fn projectile_already_pierced(pr: const Projectile&, entity_id: i32) -> bool {
     for pid in pr.pierced_ids {
         if pid == entity_id { return true; }
@@ -148,8 +176,8 @@ fn projectile_record_pierce(pr: Projectile&, entity_id: i32) -> bool {
     return pr.pierce_level > 0 && pr.pierced_count <= pr.pierce_level;
 }
 
-// Side-table tracking explicit non-Overworld dimensions per Projectile.id because
-// `struct Projectile` lives in `entity.combat_sim.types` (swap to `pr.dim` once `dim: i32 = 0` is added there).
+// Side-table tracking explicit non-Overworld dimensions per Projectile.id for legacy ID-only
+// callers (`set_projectile_dim`); authoritative dimension is also stored/latched in `pr.dim`.
 struct ProjDimEntry {
     id:  i32,
     dim: i32,
@@ -186,9 +214,19 @@ fn set_projectile_dim(proj_id: i32, dim: i32) {
     g_proj_dims.push(ProjDimEntry { id: proj_id, dim: dim });
 }
 
+fn projectile_side_dim(proj_id: i32, fallback_dim: i32) -> i32 {
+    for e in g_proj_dims {
+        if e.id == proj_id { return e.dim; }
+    }
+    return fallback_dim;
+}
+
 fn projectile_dim(pr: const Projectile&, pmgr: player::Manager&, mstore: mob::Store&, check_mobs: bool) -> i32 {
     for e in g_proj_dims {
         if e.id == pr.id { return e.dim; }
+    }
+    if pr.dim != world::DIM_OVERWORLD {
+        return pr.dim;
     }
     if pr.shooter_is_mob {
         if check_mobs {
@@ -225,7 +263,14 @@ fn tick_projectiles_internal(
             continue;
         }
 
-        let pr_dim = projectile_dim(pr, pmgr, mstore, check_mobs);
+        // Resolve and latch dimension on the first simulation tick so later shooter
+        // portal travel, respawn, disconnect, or despawn cannot pull projectiles across dims.
+        let pr_dim = if pr.age_ticks == 1 {
+            projectile_dim(pr, pmgr, mstore, check_mobs)
+        } else {
+            projectile_side_dim(pr.id, pr.dim)
+        };
+        pr.dim = pr_dim;
         let grav = gravity_for_kind(pr.kind);
         let sub_dx = pr.vx / PROJ_SUBSTEPS;
         let sub_dy = pr.vy / PROJ_SUBSTEPS;
@@ -262,14 +307,15 @@ fn tick_projectiles_internal(
                     y:           ny,
                     z:           nz,
                     damage:      0.0,
+                    dim:         pr_dim,
                 });
                 if pr.kind == PROJ_FIREBALL && pr.blast_power > 0.0 {
                     let _ = explode_internal_dim(w, pr_dim, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
                 } else if pr.kind == PROJ_SPLASH_POTION {
                     if pr.potion_id >= 0 {
-                        apply_splash_potion_by_id(pmgr, nx, ny, nz, pr.potion_id, pr.is_lingering, -1);
+                        apply_splash_potion_by_id_dim(pmgr, pr_dim, nx, ny, nz, pr.potion_id, pr.is_lingering, -1);
                     } else {
-                        apply_splash_potion(pmgr, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, pr.damage, -1);
+                        apply_splash_potion_dim(pmgr, pr_dim, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, pr.damage, -1);
                     }
                 }
                 break;
@@ -289,9 +335,9 @@ fn tick_projectiles_internal(
                     var eff_dmg = pr.damage + (if pr.is_crit { pr.crit_bonus } else { 0.0 });
                     if pr.kind == PROJ_SPLASH_POTION {
                         if pr.potion_id >= 0 {
-                            apply_splash_potion_by_id(pmgr, nx, ny, nz, pr.potion_id, pr.is_lingering, p.entity_id);
+                            apply_splash_potion_by_id_dim(pmgr, pr_dim, nx, ny, nz, pr.potion_id, pr.is_lingering, p.entity_id);
                         } else {
-                            apply_splash_potion(pmgr, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, eff_dmg, p.entity_id);
+                            apply_splash_potion_dim(pmgr, pr_dim, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, eff_dmg, p.entity_id);
                         }
                     } else if p.gamemode != 1 {
                         // Vanilla Java 26.3: Piercing (>0) bypasses shields; axe-disabled shields cannot block.
@@ -362,6 +408,7 @@ fn tick_projectiles_internal(
                         y:           ny,
                         z:           nz,
                         damage:      eff_dmg,
+                        dim:         pr_dim,
                     });
                     let keep_piercing = (pr.kind == PROJ_ARROW || pr.kind == PROJ_SPECTRAL_ARROW)
                         && projectile_record_pierce(pr, p.entity_id);
@@ -411,9 +458,9 @@ fn tick_projectiles_internal(
                         }
                         if pr.kind == PROJ_SPLASH_POTION {
                             if pr.potion_id >= 0 {
-                                apply_splash_potion_by_id(pmgr, nx, ny, nz, pr.potion_id, pr.is_lingering, -1);
+                                apply_splash_potion_by_id_dim(pmgr, pr_dim, nx, ny, nz, pr.potion_id, pr.is_lingering, -1);
                             } else {
-                                apply_splash_potion(pmgr, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, dmg, -1);
+                                apply_splash_potion_dim(pmgr, pr_dim, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, dmg, -1);
                             }
                         }
                         let _, _, _ = mob::damage_mob_by_attacker(mstore, mi, pr.shooter, dmg as f32, kb_x, kb_z);
@@ -431,6 +478,7 @@ fn tick_projectiles_internal(
                             y:           ny,
                             z:           nz,
                             damage:      dmg,
+                            dim:         pr_dim,
                         });
                         let keep_piercing = (pr.kind == PROJ_ARROW || pr.kind == PROJ_SPECTRAL_ARROW)
                             && projectile_record_pierce(pr, mob_eid);

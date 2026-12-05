@@ -147,6 +147,7 @@ fn apply_damage_to_player(
     }
 
     res.action = CommandActionKind.DamageTarget;
+    res.dim = p.dim;
     set_target(res, p.username);
     set_extra(res, parsed.dtype);
     res.arg_i32 = 1;
@@ -207,6 +208,7 @@ fn apply_damage_to_mob(
     let mx = mobs.mobs[midx].x;
     let my = mobs.mobs[midx].y;
     let mz = mobs.mobs[midx].z;
+    let mdim = mobs.mobs[midx].dim;
     let prev_invuln = mobs.mobs[midx].invuln_ticks;
     if bypass_invuln {
         mobs.mobs[midx].invuln_ticks = 0;
@@ -223,6 +225,7 @@ fn apply_damage_to_mob(
     }
 
     res.action = CommandActionKind.DamageTarget;
+    res.dim = mdim;
     set_target(res, mob_name);
     set_extra(res, parsed.dtype);
     res.arg_i32 = 1;

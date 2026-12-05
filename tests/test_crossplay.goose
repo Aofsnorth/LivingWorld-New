@@ -73,6 +73,7 @@ fn run_all() {
     test_wave97_crossplay_dim();
     test_wave98_crossplay_dim();
     test_wave99_crossplay_dim();
+    test_wave100_crossplay_dim();
     print("[PASS] test_crossplay");
 }
 
@@ -295,6 +296,7 @@ fn test_java_tcp_slp_and_login() {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         let got = net::tcp_recv(pcli, cfg_resp, 4096);
         if got <= 0 && cfg_resp.len > 3000 { break; }
+        if got <= 0 { sleep_ms(1); }
         tries++;
     }
     assert(cfg_resp.len > 3000 && java_registries::REGISTRY_COUNT == 32);
@@ -314,6 +316,7 @@ fn test_java_tcp_slp_and_login() {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         let got = net::tcp_recv(pcli, play_resp, 4096);
         if got <= 0 && play_resp.len > 500 { break; }
+        if got <= 0 { sleep_ms(1); }
         tries++;
     }
     assert(play_resp.len > 500);
@@ -4431,5 +4434,170 @@ fn test_wave99_crossplay_dim() {
     net::close(ow2_cli); net::close(ow2_srv);
     net::close(ne_cli); net::close(ne_srv);
     net::close(en_cli); net::close(en_srv);
+    net::close(lfd); net::close(udp_fd);
+}
+
+fn count_java_wire_packets(raw: const u8[:]) -> i32, i32, i32 {
+    var weather_events: i32 = 0;
+    var spawn_entities: i32 = 0;
+    var player_info:    i32 = 0;
+    var off:            i64 = 0;
+    while off < raw.len {
+        let pkt_len, n_len, ok_len = codec::read_i32(raw, off);
+        if !ok_len || pkt_len <= 0 || off + n_len + pkt_len > raw.len { break; }
+        let body_start = off + n_len;
+        let pid, n_pid, ok_pid = codec::read_i32(raw, body_start);
+        if ok_pid {
+            if pid == java_packets::CB_PLAY_GAME_EVENT && body_start + n_pid < body_start + pkt_len {
+                let ev = raw[body_start + n_pid];
+                if ev == 1 || ev == 2 || ev == 7 || ev == 8 {
+                    weather_events++;
+                }
+            } else if pid == java_packets::CB_PLAY_SPAWN_ENTITY {
+                spawn_entities++;
+            } else if pid == java_packets::CB_PLAY_PLAYER_INFO_ADD {
+                player_info++;
+            }
+        }
+        off = body_start + pkt_len;
+    }
+    return weather_events, spawn_entities, player_info;
+}
+
+fn test_wave100_crossplay_dim() {
+    // 1. Java send_initial_play & sync_player_respawn (ticks_seen >= 4) dimension isolation
+    let lfd = net::tcp_listen("127.0.0.1", 27837);
+    assert(lfd >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", 27837);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    var tries:  i32 = 0;
+    while ow_srv < 0 && tries < 500 { ow_srv = net::tcp_accept(lfd); if ow_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ow_srv >= 0);
+    let ne_cli = net::tcp_connect("127.0.0.1", 27837);
+    assert(ne_cli >= 0);
+    var ne_srv: i64 = -1;
+    tries = 0;
+    while ne_srv < 0 && tries < 500 { ne_srv = net::tcp_accept(lfd); if ne_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ne_srv >= 0);
+
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 100);
+    w.weather_state.phase = weather::Phase.Rain;
+    w.weather_state.rain_level = 1.0;
+    w.weather_state.thunder_level = 0.75;
+
+    var pmgr = player::Manager {};
+    pmgr.players.push(player::Player { entity_id: 10001, username: "OwJava", dim: world::DIM_OVERWORLD, x: 2.0, y: 64.0, z: 0.0, health: 20.0, alive: true, online: true });
+    pmgr.players.push(player::Player { entity_id: 10002, username: "NeJava", dim: world::DIM_NETHER, x: 0.0, y: 64.0, z: 0.0, health: 20.0, alive: true, online: true });
+
+    var mobs = mob::Store {};
+    let _ = mob::spawn_by_id_dim(mobs, mob::MOB_ZOMBIE, 3.0, 64.0, 0.0, world::DIM_OVERWORLD);
+    var drop_store = drops::Store {};
+    let stone_id = item::id_by_name("minecraft:stone");
+    let _ = drops::spawn_dim(drop_store, world::DIM_OVERWORLD, 4.0, 64.0, 0.0, item::ItemStack { item_id: stone_id, count: 1 });
+
+    var jsrv = java_proto::Server {};
+    jsrv.conns.push(java_proto::JavaConn { fd: ow_srv, state: java_proto::ConnState.Play, player_idx: 0, entity_id: 10001, username: "OwJava", compression_threshold: -1 });
+    var ne_conn = java_proto::JavaConn { fd: ne_srv, state: java_proto::ConnState.Play, player_idx: 1, entity_id: 10002, username: "NeJava", compression_threshold: -1 };
+
+    java_proto::send_initial_play(jsrv, ne_conn, w, pmgr, mobs, drop_store);
+    java_proto::flush_tx(ne_conn);
+    java_proto::flush_tx(jsrv.conns[0]);
+
+    var ne_rx: u8[>..] = [];
+    var ow_rx: u8[>..] = [];
+    tries = 0;
+    while tries < 400 {
+        let g1 = net::tcp_recv(ne_cli, ne_rx, 16384);
+        let g2 = net::tcp_recv(ow_cli, ow_rx, 4096);
+        if g1 <= 0 && g2 <= 0 && ne_rx.len > 64 && ow_rx.len > 0 { break; }
+        if g1 <= 0 && g2 <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    let ne_weather, ne_spawn, ne_info = count_java_wire_packets(ne_rx);
+    assert(ne_weather == 0 && ne_spawn == 0 && ne_info >= 1);
+    let _, ow_spawn, ow_info = count_java_wire_packets(ow_rx);
+    assert(ow_spawn == 0 && ow_info >= 1);
+
+    // sync_player_respawn at ticks_seen >= 4 must skip Overworld entities for Nether player.
+    ne_rx.clear();
+    jsrv.tick_count = 10;
+    ne_conn.respawn_tick = 6;
+    java_proto::sync_player_respawn(jsrv, ne_conn, pmgr, mobs, drop_store);
+    java_proto::flush_tx(ne_conn);
+    sleep_ms(3);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 4096);
+    assert(ne_conn.respawn_tick == -1 && ne_rx.len == 0);
+
+    // Spawning a Nether mob should be delivered on respawn sync.
+    let _ = mob::spawn_by_id_dim(mobs, mob::MOB_PIGLIN, 2.5, 64.0, 0.0, world::DIM_NETHER);
+    ne_conn.respawn_tick = 6;
+    java_proto::sync_player_respawn(jsrv, ne_conn, pmgr, mobs, drop_store);
+    java_proto::flush_tx(ne_conn);
+    tries = 0;
+    while ne_rx.len == 0 && tries < 300 {
+        let got = net::tcp_recv(ne_cli, ne_rx, 4096);
+        if got <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    let _, ne_resp_spawn, _ = count_java_wire_packets(ne_rx);
+    assert(ne_resp_spawn >= 1);
+
+    // 2. Bedrock send_spawn_bootstrap & crosshair_nearest_living_dist dimension isolation
+    let udp_fd = net::udp_bind("127.0.0.1", 0);
+    assert(udp_fd >= 0);
+
+    var w_clear = world::World {};
+    world::init(w_clear, config::WorldConfig { world_type: "superflat", persistence: false }, 100);
+    var empty_mobs = mob::Store {};
+    var empty_drops = drops::Store {};
+    boat::reset();
+
+    var bsrv_base = bedrock_proto::Server {};
+    bsrv_base.udp_fd = udp_fd;
+    bsrv_base.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39931, spawned: false, player_idx: 1, entity_id: 10002, active: true, current_dim: world::DIM_OVERWORLD });
+    bedrock_proto::send_spawn_bootstrap(bsrv_base, 0, w_clear, pmgr, empty_drops, empty_mobs, false);
+    assert(bsrv_base.peers[0].current_dim == world::DIM_NETHER);
+    let base_ne_seq = bsrv_base.peers[0].send_seq;
+
+    // Populate Overworld-only rain/thunder, mob, boat, drop (plus existing Overworld player at idx 0).
+    var ow_mobs = mob::Store {};
+    let _ = mob::spawn_by_id_dim(ow_mobs, mob::MOB_ZOMBIE, 3.0, 64.0, 0.0, world::DIM_OVERWORLD);
+    let _ = boat::spawn(item::id_by_name("minecraft:oak_boat"), false, 0, 5.0, 64.0, 0.0, 0.0, boat::ORIGIN_JAVA);
+
+    var bsrv_rain = bedrock_proto::Server {};
+    bsrv_rain.udp_fd = udp_fd;
+    bsrv_rain.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39932, spawned: false, player_idx: 1, entity_id: 10002, active: true, current_dim: world::DIM_OVERWORLD });
+    bedrock_proto::send_spawn_bootstrap(bsrv_rain, 0, w, pmgr, drop_store, ow_mobs, false);
+    assert(bsrv_rain.peers[0].current_dim == world::DIM_NETHER);
+    // Nether peer receives 0 extra packets from Overworld weather, mob, boat, or drop.
+    assert(bsrv_rain.peers[0].send_seq == base_ne_seq);
+
+    // Overworld peer DOES receive Overworld weather + mob + boat + drop.
+    var bsrv_ow = bedrock_proto::Server {};
+    bsrv_ow.udp_fd = udp_fd;
+    bsrv_ow.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39933, spawned: false, player_idx: 0, entity_id: 10001, active: true, current_dim: world::DIM_NETHER });
+    bedrock_proto::send_spawn_bootstrap(bsrv_ow, 0, w, pmgr, drop_store, ow_mobs, false);
+    assert(bsrv_ow.peers[0].current_dim == world::DIM_OVERWORLD);
+    assert(bsrv_ow.peers[0].send_seq > base_ne_seq);
+    boat::reset();
+
+    // crosshair_nearest_living_dist ignores Overworld player/mob when viewer is in DIM_NETHER.
+    var ne_view = pmgr.players[1];
+    let d_miss = bedrock_proto::crosshair_nearest_living_dist(
+        ne_view, 1, pmgr, ow_mobs,
+        0.0, 65.0, 0.0, 1.0, 0.0, 0.0, 6.0,
+    );
+    assert(d_miss < 0.0);
+    let _ = mob::spawn_by_id_dim(ow_mobs, mob::MOB_PIGLIN, 3.0, 64.0, 0.0, world::DIM_NETHER);
+    let d_hit = bedrock_proto::crosshair_nearest_living_dist(
+        ne_view, 1, pmgr, ow_mobs,
+        0.0, 65.0, 0.0, 1.0, 0.0, 0.0, 6.0,
+    );
+    assert(d_hit > 0.0 && d_hit < 4.0);
+
+    net::close(ow_cli); net::close(ow_srv);
+    net::close(ne_cli); net::close(ne_srv);
     net::close(lfd); net::close(udp_fd);
 }

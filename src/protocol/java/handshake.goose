@@ -194,6 +194,7 @@ fn send_initial_play(
         let _ = try_apply_cached_java_skin(s, pmgr, c.player_idx, c.username);
     }
     let p .= pmgr.players[c.player_idx];
+    let pdim = p.dim;
     let scx = world::floor_div16(floor(p.x) as i32);
     let scz = world::floor_div16(floor(p.z) as i32);
     c.last_cx = scx;
@@ -220,8 +221,10 @@ fn send_initial_play(
     if w.tick_step_remaining > 0 {
         java_packets::encode_ticking_step(g_jhs_play_wire, w.tick_step_remaining);
     }
-    let raining = w.weather_state.phase != weather::Phase.Clear;
-    java_packets::encode_weather(g_jhs_play_wire, raining, w.weather_state.rain_level, w.weather_state.thunder_level);
+    if pdim == world::DIM_OVERWORLD {
+        let raining = w.weather_state.phase != weather::Phase.Clear;
+        java_packets::encode_weather(g_jhs_play_wire, raining, w.weather_state.rain_level, w.weather_state.thunder_level);
+    }
     java_packets::encode_sync_player_pos(g_jhs_play_wire, p.x, p.y, p.z, p.yaw, p.pitch, 1);
     pmgr.players[c.player_idx].last_move_ns = clock_ns();
     java_packets::encode_set_health(g_jhs_play_wire, p.health, p.hunger_state.food, p.hunger_state.saturation);
@@ -247,7 +250,7 @@ fn send_initial_play(
 
     // Queue full viewDistance nearest-first and send the immediate spawn batch (3x3 = 9 chunks)
     update_chunk_window(s, c, scx, scz);
-    pump_chunk_queue_dim(c, w, p.dim, 9);
+    pump_chunk_queue_dim(c, w, pdim, 9);
 
     // Introduce existing online players to the newcomer, and broadcast newcomer to others
     // Tab list update is global; entity spawn + metadata are scoped to the newcomer's dimension.
@@ -257,24 +260,26 @@ fn send_initial_play(
     g_jhs_play_wire.clear();
     java_packets::encode_spawn_player_entity(g_jhs_play_wire, pmgr.players[c.player_idx]);
     java_packets::encode_player_metadata(g_jhs_play_wire, pmgr.players[c.player_idx]);
-    broadcast_play_except_dim(s, pmgr, p.dim, c.fd, g_jhs_play_wire);
+    broadcast_play_except_dim(s, pmgr, pdim, c.fd, g_jhs_play_wire);
 
     g_jhs_play_wire.clear();
     for i in pmgr.players.len {
         if i != c.player_idx && pmgr.players[i].online {
             java_packets::encode_player_info_add_pooled(g_jhs_play_wire, pmgr, i);
-            java_packets::encode_spawn_player_entity(g_jhs_play_wire, pmgr.players[i]);
-            java_packets::encode_player_metadata(g_jhs_play_wire, pmgr.players[i]);
+            if pmgr.players[i].dim == pdim {
+                java_packets::encode_spawn_player_entity(g_jhs_play_wire, pmgr.players[i]);
+                java_packets::encode_player_metadata(g_jhs_play_wire, pmgr.players[i]);
+            }
         }
     }
     if g_jhs_play_wire.len > 0 {
         send_conn(c, g_jhs_play_wire);
     }
 
-    // Spawn all currently alive mobs and dropped items for the joining player
+    // Spawn all currently alive mobs, dropped items, and boats in the joining player's dimension
     g_jhs_play_wire.clear();
     for &m in mobs.mobs {
-        if m.alive {
+        if m.alive && m.dim == pdim {
             java_packets::encode_spawn_mob(g_jhs_play_wire, m);
             java_packets::encode_mob_metadata(g_jhs_play_wire, m);
             if m.species == mob::MOB_WOLF && mob::is_mob_angry(m) {
@@ -283,12 +288,12 @@ fn send_initial_play(
         }
     }
     for d in drop_store.items {
-        if d.alive {
+        if d.alive && d.dim == pdim {
             java_packets::encode_spawn_item_entity(g_jhs_play_wire, d.id as i32, d.x, d.y, d.z, d.stack);
         }
     }
     for b in boat::g_boats {
-        if b.alive {
+        if b.alive && b.dim == pdim {
             g_jhs_text_buf.clear();
             item::append_name(b.item_id, g_jhs_text_buf);
             let etype = java_packets::java_boat_entity_type(g_jhs_text_buf);

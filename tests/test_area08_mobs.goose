@@ -1318,10 +1318,12 @@ fn test_wired_piglin_wolf_boat_parity() {
     assert(s.mobs[pig_idx].admiring_gold);
     for _ in 120 { mob::tick_all(s, w, pmgr, r); }
     assert(!s.mobs[pig_idx].admiring_gold && s.mobs[pig_idx].barters_done == 1 && s.pending_barters.len == 1);
-    let aggro_blk = mob::notify_piglin_block_break(s, peid, 5.0, -60.0, 0.5, "minecraft:gold_block");
+    assert(mob::notify_piglin_block_break(s, peid, 5.0, -60.0, 0.5, "minecraft:gold_block") == 0);
+    let aggro_blk = mob::notify_piglin_block_break_dim(s, peid, 5.0, -60.0, 0.5, "minecraft:gold_block", world::DIM_NETHER);
     assert(aggro_blk == 1 && s.mobs[pig_idx].provoked && s.mobs[pig_idx].anger_target_id == peid);
     s.mobs[pig_idx].provoked = false; s.mobs[pig_idx].anger_target_id = -1;
-    let aggro_cnt = mob::notify_piglin_container_open(s, peid, 5.0, -60.0, 0.5, "minecraft:chest");
+    assert(mob::notify_piglin_container_open(s, peid, 5.0, -60.0, 0.5, "minecraft:chest") == 0);
+    let aggro_cnt = mob::notify_piglin_container_open_dim(s, peid, 5.0, -60.0, 0.5, "minecraft:chest", world::DIM_NETHER);
     assert(aggro_cnt == 1 && s.mobs[pig_idx].provoked && s.mobs[pig_idx].anger_target_id == peid);
     s.mobs[pig_idx].dim = world::DIM_OVERWORLD; s.mobs[pig_idx].provoked = false; s.mobs[pig_idx].anger_target_id = -1;
     for _ in 305 { mob::tick_all(s, w, pmgr, r); }

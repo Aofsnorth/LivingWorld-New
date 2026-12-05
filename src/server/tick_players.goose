@@ -72,7 +72,7 @@ fn apply_console_command_result(
                     crossplay::broadcast_block_changes_dim(java_srv, rt.bedrock_srv, players, w.block_changes);
                     w.block_changes.clear();
                 } else {
-                    crossplay::broadcast_block_change_dim(java_srv, rt.bedrock_srv, players, world::DIM_OVERWORLD, res.x1, res.y1, res.z1, res.block_id);
+                    crossplay::broadcast_block_change_dim(java_srv, rt.bedrock_srv, players, res.dim, res.x1, res.y1, res.z1, res.block_id);
                 }
             },
             FillRegion => {
@@ -85,11 +85,11 @@ fn apply_console_command_result(
                     let _ = falling::spawn(g_falling, floor(res.fx) as i32, floor(res.fy) as i32, floor(res.fz) as i32, bstate);
                     crossplay::sync_new_falling_blocks_dim(java_srv, rt.bedrock_srv, players, g_falling);
                 } else if res.target_name == "wither" || res.target_name == "minecraft:wither" {
-                    start_wither_summoned(g_boss_raid, res.fx, res.fy, res.fz);
+                    start_wither_summoned_dim(g_boss_raid, res.fx, res.fy, res.fz, res.dim);
                 } else if res.target_name == "ender_dragon" || res.target_name == "minecraft:ender_dragon" {
-                    start_ender_dragon(g_boss_raid, false);
+                    start_ender_dragon_dim(g_boss_raid, false, res.dim);
                 } else {
-                    let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                    let _ = mob::spawn_by_name_dim(mobs, res.target_name, res.fx, res.fy, res.fz, res.dim);
                 }
             },
             OpChange => {
@@ -104,9 +104,8 @@ fn apply_console_command_result(
                 if affects_hp && res.target_name.len > 0 {
                     let tidx = player::find_by_name(players, res.target_name);
                     if tidx >= 0 && players.players[tidx].online && players.players[tidx].edition == version::Edition.Java {
-                        let tp .= players.players[tidx];
-                        if eid != 0 || tp.absorption == tp.synced_absorption {
-                            java_proto::sync_player_health(java_srv, tp.entity_id, tp);
+                        if eid != 0 || players.players[tidx].absorption == players.players[tidx].synced_absorption {
+                            java_proto::sync_player_health_by_idx_dim(java_srv, players, tidx);
                         }
                     }
                 }
@@ -141,31 +140,35 @@ fn tick_command_instant_health(java_srv: java_proto::Server&, players: player::M
         }
     }
     if players.players.len == 0 { return; }
-    for &p in players.players {
-        let state .= p.command_instant_health;
-        if !state.pending_add && !state.active && !state.pending_remove && !state.particles && !state.health_dirty { continue; }
-        let phase = player::prepare_command_instant_health_tick(p, simulate);
-        if !p.online { continue; }
+    for pi in players.players.len {
+        if !players.players[pi].command_instant_health.pending_add
+            && !players.players[pi].command_instant_health.active
+            && !players.players[pi].command_instant_health.pending_remove
+            && !players.players[pi].command_instant_health.particles
+            && !players.players[pi].command_instant_health.health_dirty { continue; }
+        let phase = player::prepare_command_instant_health_tick(players.players[pi], simulate);
+        if !players.players[pi].online { continue; }
+        let peid = players.players[pi].entity_id;
         if phase.publish_health || phase.clear_particles {
-            java_proto::send_command_health_metadata(java_srv, p, phase.publish_health, false, phase.clear_particles);
+            java_proto::send_command_health_metadata_by_idx_dim(java_srv, players, pi, phase.publish_health, false, phase.clear_particles);
         }
         if phase.remove {
-            java_proto::send_command_instant_health_effect(java_srv, p.entity_id, 0, 0, true);
+            java_proto::send_command_instant_health_effect(java_srv, peid, 0, 0, true);
         }
         if phase.add {
-            java_proto::send_command_instant_health_effect(java_srv, p.entity_id, phase.amplifier, phase.duration_ticks, false);
+            java_proto::send_command_instant_health_effect(java_srv, peid, phase.amplifier, phase.duration_ticks, false);
         }
         if !phase.apply { continue; }
         if phase.start_particles {
-            java_proto::send_command_health_metadata(java_srv, p, false, true, true);
+            java_proto::send_command_health_metadata_by_idx_dim(java_srv, players, pi, false, true, true);
         }
-        if java_proto::g_damage_trace_enabled { java_proto::damage_trace_player(p, "command_effect:before"); }
-        let outcome = player::tick_command_instant_health(p);
+        if java_proto::g_damage_trace_enabled { java_proto::damage_trace_player(players.players[pi], "command_effect:before"); }
+        let outcome = player::tick_command_instant_health(players.players[pi]);
         if outcome.expired {
-            java_proto::send_command_instant_health_effect(java_srv, p.entity_id, 0, 0, true);
+            java_proto::send_command_instant_health_effect(java_srv, peid, 0, 0, true);
         }
-        if outcome.health_changed { java_proto::sync_player_health(java_srv, p.entity_id, p); }
-        if java_proto::g_damage_trace_enabled { java_proto::damage_trace_player(p, "command_effect:after"); }
+        if outcome.health_changed { java_proto::sync_player_health_by_idx_dim(java_srv, players, pi); }
+        if java_proto::g_damage_trace_enabled { java_proto::damage_trace_player(players.players[pi], "command_effect:after"); }
     }
 }
 

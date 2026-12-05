@@ -135,7 +135,8 @@ fn dispatch_parity_world(
         if nargs < 1 {
             return fail_cmd(res, "Usage: /forceload <add <from> [to] | remove (<from> [to] | all) | query [pos]>");
         }
-        let dim = if g_exec_override.active { g_exec_override.dim } else { world::DIM_OVERWORLD };
+        let dim = sender_dim(pmgr, sender);
+        res.dim = dim;
         let sub = lower_copy32(args.tokens[1]);
         let sx, _, sz = sender_pos(pmgr, sender);
 

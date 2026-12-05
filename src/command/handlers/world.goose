@@ -394,6 +394,7 @@ fn dispatch_world(
             res.fx = sx;
             res.fy = sy;
             res.fz = sz;
+            res.dim = sender_dim(pmgr, sender);
             res.block_id = blocks::SAND;
             res.arg_i32 = blocks::SAND;
             set_target(res, "falling_block");
@@ -443,6 +444,7 @@ fn dispatch_world(
         res.fx = sx;
         res.fy = sy;
         res.fz = sz;
+        res.dim = sender_dim(pmgr, sender);
         set_target(res, short_name);
         g_cmd_world_p0.clear();
         format(g_cmd_world_p0, "minecraft:", short_name);
@@ -498,14 +500,7 @@ fn dispatch_world(
             set_out(res, "Too many blocks in the specified area (max 32768)");
             return true;
         }
-        let fb_idx = find_player_ci(pmgr, sender);
-        let dim = if g_exec_override.active {
-            g_exec_override.dim
-        } else if fb_idx >= 0 {
-            pmgr.players[fb_idx].dim
-        } else {
-            world::DIM_OVERWORLD
-        };
+        let dim = sender_dim(pmgr, sender);
         var changed: i32 = 0;
         var bz = min_z;
         while bz <= max_z {
@@ -526,6 +521,7 @@ fn dispatch_world(
             }
             bz += 4;
         }
+        res.dim = dim;
         res.arg_i32 = changed;
         set_extra(res, g_cmd_world_canon);
         g_cmd_world_buf.clear();
@@ -559,14 +555,7 @@ fn dispatch_world(
             let sx, _, sz = sender_pos(pmgr, sender);
             let scx = world::floor_div16(sx as i32);
             let scz = world::floor_div16(sz as i32);
-            let loc_idx = find_player_ci(pmgr, sender);
-            let loc_dim = if g_exec_override.active {
-                g_exec_override.dim
-            } else if loc_idx >= 0 {
-                pmgr.players[loc_idx].dim
-            } else {
-                world::DIM_OVERWORLD
-            };
+            let loc_dim = sender_dim(pmgr, sender);
             var found = false;
             var fx: i32 = sx as i32;
             var fz: i32 = sz as i32;
@@ -583,6 +572,7 @@ fn dispatch_world(
                     break;
                 }
             }
+            res.dim = loc_dim;
             set_extra(res, g_cmd_world_canon);
             g_cmd_world_buf.clear();
             if found {
@@ -600,6 +590,7 @@ fn dispatch_world(
             return true;
         }
         let sx, _, sz = sender_pos(pmgr, sender);
+        res.dim = sender_dim(pmgr, sender);
         set_extra(res, g_cmd_world_canon);
         g_cmd_world_buf.clear();
         format(g_cmd_world_buf, "The nearest ", g_cmd_world_canon, " is at [", sx as i32, ", ~, ", sz as i32, "] (0 blocks away)");

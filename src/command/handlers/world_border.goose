@@ -118,14 +118,7 @@ fn dispatch_world_border_data(
         if sx_len > MAX_FILL_VOLUME || sy_len > MAX_FILL_VOLUME || sz_len > MAX_FILL_VOLUME || sx_len * sy_len > MAX_FILL_VOLUME || sx_len * sy_len * sz_len > MAX_FILL_VOLUME {
             return fail_cmd(res, "Too many blocks to clone");
         }
-        let cdim_idx = find_player_ci(pmgr, sender);
-        let cdim = if g_exec_override.active {
-            g_exec_override.dim
-        } else if cdim_idx >= 0 {
-            pmgr.players[cdim_idx].dim
-        } else {
-            world::DIM_OVERWORLD
-        };
+        let cdim = sender_dim(pmgr, sender);
         var snap: u16[>..] = [];
         var x = x1;
         while x <= x2 {
@@ -185,6 +178,7 @@ fn dispatch_world_border_data(
         res.x2 = dx + (x2 - x1);
         res.y2 = dy + (y2 - y1);
         res.z2 = dz + (z2 - z1);
+        res.dim = cdim;
         res.arg_i32 = copied;
         var buf: u8[>..] = [];
         format(buf, "Cloned ", copied, " block(s)");
@@ -303,6 +297,7 @@ fn dispatch_world_border_data(
         res.x1 = sx;
         res.y1 = sy;
         res.z1 = sz;
+        res.dim = sender_dim(pmgr, sender);
         var buf: u8[>..] = [];
         format(buf, "Set the world spawn point to ", sx, ", ", sy, ", ", sz);
         set_out(res, buf);

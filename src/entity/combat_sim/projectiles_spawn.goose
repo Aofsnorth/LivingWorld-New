@@ -297,12 +297,18 @@ fn drain_mob_projectiles(mstore: mob::Store&, pstore: ProjectileStore&) -> i32 {
             mob::RANGED_SPLASH_POTION => PROJ_SPLASH_POTION,
             _ => PROJ_ARROW,
         };
-        let _ = spawn_projectile_aimed(
+        let pid = spawn_projectile_aimed(
             pstore, q.shooter_id, true, pkind,
             q.x, q.y, q.z, q.yaw, q.pitch,
             q.damage, q.blast_power,
             q.effect_id, q.effect_amp, q.effect_ticks,
         );
+        for i in pstore.items.len {
+            if pstore.items[i].id == pid {
+                pstore.items[i].dim = q.dim;
+                break;
+            }
+        }
         spawned++;
     }
     mstore.pending_projectiles.clear();

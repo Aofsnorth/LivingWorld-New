@@ -100,6 +100,7 @@ struct Projectile {
     flame:          bool     = false,
     age_ticks:      i32      = 0,
     alive:          bool     = true,
+    dim:            i32      = 0,
 }
 
 struct ProjectileHit {
@@ -112,6 +113,7 @@ struct ProjectileHit {
     y:           f64           = 0.0,
     z:           f64           = 0.0,
     damage:      f64           = 0.0,
+    dim:         i32           = 0,
 }
 
 root struct ProjectileStore {
@@ -177,6 +179,7 @@ struct PrimedTnt {
     alive:            bool = true,
     spawned_net:      bool = false,
     despawn_notified: bool = false,
+    dim:              i32  = 0,
 }
 
 root struct PrimedTntStore {

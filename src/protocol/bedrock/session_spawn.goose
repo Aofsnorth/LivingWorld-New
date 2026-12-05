@@ -41,8 +41,10 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let p = pmgr.players[pidx];
+    let join_dim = p.dim;
     let scx = world::floor_div16(floor(p.x) as i32);
     let scz = world::floor_div16(floor(p.z) as i32);
+    s.peers[peer_idx].current_dim = join_dim;
     s.peers[peer_idx].last_cx = scx;
     s.peers[peer_idx].last_cz = scz;
     let eye_y: f32 = (p.y + 1.62) as f32;
@@ -55,10 +57,10 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     bedrock_packets::encode_voxel_shapes(g_spawn_pkt);
     send_reliable(s, peer_idx, g_spawn_pkt);
 
-    let sg_rain:    f32 = w.weather_state.rain_level;
-    let sg_thunder: f32 = w.weather_state.thunder_level;
+    let sg_rain:    f32 = if join_dim == world::DIM_OVERWORLD { w.weather_state.rain_level } else { 0.0 };
+    let sg_thunder: f32 = if join_dim == world::DIM_OVERWORLD { w.weather_state.thunder_level } else { 0.0 };
     g_spawn_pkt.clear();
-    bedrock_packets::encode_start_game_with_weather_dim(g_spawn_pkt, p.entity_id, spawn_wire_gamemode(p.gamemode), p.x as f32, eye_y, p.z as f32, w.seed, s.world_name, sg_rain, sg_thunder, spawn_wire_bedrock_dim(p.dim));
+    bedrock_packets::encode_start_game_with_weather_dim(g_spawn_pkt, p.entity_id, spawn_wire_gamemode(p.gamemode), p.x as f32, eye_y, p.z as f32, w.seed, s.world_name, sg_rain, sg_thunder, spawn_wire_bedrock_dim(join_dim));
     send_reliable(s, peer_idx, g_spawn_pkt);
 
     g_spawn_pkt.clear();
@@ -74,6 +76,8 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let p = pmgr.players[pidx];
+    let join_dim = p.dim;
+    s.peers[peer_idx].current_dim = join_dim;
     let eye_y: f32 = (p.y + 1.62) as f32;
 
     g_spawn_pkt.clear();
@@ -183,8 +187,8 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     bedrock_packets::encode_set_time(g_spawn_pkt, w.daytime as i32);
     send_reliable(s, peer_idx, g_spawn_pkt);
 
-    // Sync active rain/thunder weather state on join (matches Java handshake.goose & Go weather.go)
-    if w.weather_state.phase != weather::Phase.Clear {
+    // Sync active rain/thunder weather state on join (Overworld only; matches Java handshake.goose & Go weather.go)
+    if join_dim == world::DIM_OVERWORLD && w.weather_state.phase != weather::Phase.Clear {
         let max_w: f32 = bedrock_packets::LEVEL_EVENT_WEATHER_MAX_DATA;
         let scaled_rain = (w.weather_state.rain_level * max_w) as i32;
         let rain_data = if scaled_rain > 0 { scaled_rain } else { bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA };
@@ -277,30 +281,32 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
                 );
             }
             send_reliable(s, peer_idx, g_spawn_pkt);
-            g_spawn_pkt.clear();
-            bedrock_packets::encode_add_player(g_spawn_pkt, op_uuid, op.username, op.entity_id, op.x as f32, op.y as f32, op.z as f32, op.pitch, op.yaw, spawn_wire_gamemode(op.gamemode));
-            send_reliable(s, peer_idx, g_spawn_pkt);
-            let ohs = if op.selected_slot < 9 { op.selected_slot } else { 0 };
-            let ohst = op.inventory[ohs];
-            if ohst.item_id != item::ITEM_AIR && ohst.count > 0 {
+            if op.dim == join_dim {
                 g_spawn_pkt.clear();
-                bedrock_packets::encode_mob_equipment(g_spawn_pkt, op.entity_id as! u64, ohst.item_id, ohst.count, ohs, ohs, WINDOW_ID_INVENTORY);
+                bedrock_packets::encode_add_player(g_spawn_pkt, op_uuid, op.username, op.entity_id, op.x as f32, op.y as f32, op.z as f32, op.pitch, op.yaw, spawn_wire_gamemode(op.gamemode));
                 send_reliable(s, peer_idx, g_spawn_pkt);
-            }
-            if op.sneaking || op.sprinting || op.swimming || op.on_fire {
-                g_spawn_pkt.clear();
-                bedrock_packets::encode_set_actor_data_player(
-                    g_spawn_pkt,
-                    op.entity_id as! u64,
-                    op.air_supply,
-                    op.breathing,
-                    op.sneaking,
-                    op.sprinting,
-                    op.swimming,
-                    op.on_fire,
-                    w.age as! u64,
-                );
-                send_reliable(s, peer_idx, g_spawn_pkt);
+                let ohs = if op.selected_slot < 9 { op.selected_slot } else { 0 };
+                let ohst = op.inventory[ohs];
+                if ohst.item_id != item::ITEM_AIR && ohst.count > 0 {
+                    g_spawn_pkt.clear();
+                    bedrock_packets::encode_mob_equipment(g_spawn_pkt, op.entity_id as! u64, ohst.item_id, ohst.count, ohs, ohs, WINDOW_ID_INVENTORY);
+                    send_reliable(s, peer_idx, g_spawn_pkt);
+                }
+                if op.sneaking || op.sprinting || op.swimming || op.on_fire {
+                    g_spawn_pkt.clear();
+                    bedrock_packets::encode_set_actor_data_player(
+                        g_spawn_pkt,
+                        op.entity_id as! u64,
+                        op.air_supply,
+                        op.breathing,
+                        op.sneaking,
+                        op.sprinting,
+                        op.swimming,
+                        op.on_fire,
+                        w.age as! u64,
+                    );
+                    send_reliable(s, peer_idx, g_spawn_pkt);
+                }
             }
             if player::has_skin_slot(pmgr, oi) {
                 let oslot = pmgr.players[oi].skin_slot;
@@ -330,7 +336,7 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
 
     // Introduce all already-alive mobs within 80-block AOI (matches Go spawnExistingMobs in mobs.go:301)
     for &m in mobs.mobs {
-        if !m.alive || !m.spawned_net { continue; }
+        if !m.alive || !m.spawned_net || m.dim != join_dim { continue; }
         let dx = m.x - p.x;
         let dz = m.z - p.z;
         if dx * dx + dz * dz > 6400.0 { continue; }
@@ -356,7 +362,7 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
 
     // Introduce all already-alive boats within 80-block AOI
     for b in boat::g_boats {
-        if !b.alive { continue; }
+        if !b.alive || b.dim != join_dim { continue; }
         let dx = b.x - p.x;
         let dz = b.z - p.z;
         if dx * dx + dz * dz > 6400.0 { continue; }
@@ -381,7 +387,7 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
 
     // Introduce all already-alive item drops within 80-block AOI (matches Go spawnExistingDropsFor in drops.go:728)
     for d in drop_store.items {
-        if !d.alive || !d.spawned_net { continue; }
+        if !d.alive || !d.spawned_net || d.dim != join_dim { continue; }
         let dx = d.x - p.x;
         let dz = d.z - p.z;
         if dx * dx + dz * dz > 6400.0 { continue; }

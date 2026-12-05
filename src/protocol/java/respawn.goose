@@ -82,10 +82,11 @@ fn begin_player_respawn(
     let _ = enable_waypoint_receiver(s, pmgr, c);
     java_packets::encode_set_container_content_player(owner, c.state_id, p, c.cursor);
     send_conn(c, owner);
-    pump_chunk_queue_dim(c, w, p.dim, 9);
+    let new_dim = p.dim;
+    pump_chunk_queue_dim(c, w, new_dim, 9);
 
     var observers: u8[>..] = [];
-    if remove_old_entity && old_dim != p.dim {
+    if remove_old_entity && old_dim != new_dim {
         java_packets::encode_remove_entity(observers, p.entity_id);
         broadcast_play_except_dim(s, pmgr, old_dim, c.fd, observers);
         observers.clear();
@@ -93,7 +94,7 @@ fn begin_player_respawn(
         java_packets::encode_remove_entity(observers, p.entity_id);
     }
     encode_respawn_pairing(observers, p);
-    broadcast_play_except_dim(s, pmgr, p.dim, c.fd, observers);
+    broadcast_play_except_dim(s, pmgr, new_dim, c.fd, observers);
 }
 
 // Bracket each newly tracked player's spawn data as one client update.
@@ -115,15 +116,15 @@ fn sync_player_respawn(s: Server&, c: JavaConn&, pmgr: player::Manager&, mobs: m
         c.respawn_tick = -1;
         return;
     }
+    let pdim = p.dim;
     let ticks_seen = s.tick_count - c.respawn_tick;
     var pkt: u8[>..] = [];
     if ticks_seen == 1 {
         java_packets::encode_spawn_position_delta(pkt, p.entity_id, false);
-        broadcast_play_except_dim(s, pmgr, p.dim, c.fd, pkt);
+        broadcast_play_except_dim(s, pmgr, pdim, c.fd, pkt);
         pkt.clear();
         java_packets::encode_respawn_player_metadata(pkt, p);
         java_packets::encode_respawn_player_attributes(pkt, p, false);
-        let pdim = p.dim;
         let peid = p.entity_id;
         send_observers_then_owner_dim(s, pmgr, pdim, peid, pkt);
         let _ = publish_player_waypoint(s, pmgr, c.player_idx);
@@ -133,17 +134,17 @@ fn sync_player_respawn(s: Server&, c: JavaConn&, pmgr: player::Manager&, mobs: m
     } else if ticks_seen == 2 {
         java_packets::encode_respawn_position_sync(pkt, p);
         java_packets::encode_rotate_head(pkt, p.entity_id, p.yaw);
-        broadcast_play_except_dim(s, pmgr, p.dim, c.fd, pkt);
+        broadcast_play_except_dim(s, pmgr, pdim, c.fd, pkt);
         return;
     } else if ticks_seen >= 4 {
         c.respawn_tick = -1;
         for i in pmgr.players.len {
-            if i == c.player_idx || !pmgr.players[i].online || !pmgr.players[i].alive { continue; }
+            if i == c.player_idx || !pmgr.players[i].online || !pmgr.players[i].alive || pmgr.players[i].dim != pdim { continue; }
             let other .= pmgr.players[i];
             encode_respawn_pairing(pkt, other);
         }
         for &m in mobs.mobs {
-            if m.alive {
+            if m.alive && m.dim == pdim {
                 java_packets::encode_spawn_mob(pkt, m);
                 if m.species == mob::MOB_WOLF && mob::is_mob_angry(m) {
                     java_packets::encode_wolf_anger_metadata(pkt, m.entity_id, true);
@@ -151,7 +152,7 @@ fn sync_player_respawn(s: Server&, c: JavaConn&, pmgr: player::Manager&, mobs: m
             }
         }
         for &d in drop_store.items {
-            if d.alive { java_packets::encode_spawn_item_entity(pkt, d.id as i32, d.x, d.y, d.z, d.stack); }
+            if d.alive && d.dim == pdim { java_packets::encode_spawn_item_entity(pkt, d.id as i32, d.x, d.y, d.z, d.stack); }
         }
     }
     if pkt.len > 0 { send_conn(c, pkt); }

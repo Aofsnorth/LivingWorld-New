@@ -287,7 +287,7 @@ fn dispatch_parity_player(
         if !ok_sel || targets.indices.len == 0 {
             return fail_cmd(res, "No entity was found");
         }
-        let dim = if g_exec_override.active { g_exec_override.dim } else { world::DIM_OVERWORLD };
+        let dim = sender_dim(pmgr, sender);
         var seed_acc: u64 = (w.seed as u64) ^ parity_splitmix64((cx as i64) as u64) ^ parity_splitmix64((cz as i64) as u64);
         var moved:    i32 = 0;
         for tidx in targets.indices {
@@ -306,6 +306,7 @@ fn dispatch_parity_player(
             moved++;
         }
         res.action = CommandActionKind.Teleport;
+        res.dim = dim;
         res.arg_i32 = moved;
         var buf: u8[>..] = [];
         format(buf, "Spread ", moved, " player(s) around ", cx, ", ", cz);

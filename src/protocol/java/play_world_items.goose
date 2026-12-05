@@ -220,7 +220,7 @@ fn try_use_java_spawn_egg(
         return true;
     }
 
-    let _ = mob::spawn_by_id(mobs, sp, px + 0.5, py, pz + 0.5);
+    let _ = mob::spawn_by_id_dim(mobs, sp, px + 0.5, py, pz + 0.5, p.dim);
 
     p.pending_swing = true;
     var anim: u8[>..] = [];

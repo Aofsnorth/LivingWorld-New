@@ -164,47 +164,55 @@ fn sync_player_effects(
     pmgr: player::Manager&,
     tick: u64,
 ) {
-    for &p in pmgr.players {
-        if !p.online { continue; }
-        if p.effects.len == 0 && p.synced_effect_mask == 0
-            && p.absorption == p.synced_absorption && p.max_absorption == p.synced_max_absorption {
+    for pi in pmgr.players.len {
+        if !pmgr.players[pi].online { continue; }
+        if pmgr.players[pi].effects.len == 0 && pmgr.players[pi].synced_effect_mask == 0
+            && pmgr.players[pi].absorption == pmgr.players[pi].synced_absorption && pmgr.players[pi].max_absorption == pmgr.players[pi].synced_max_absorption {
             continue;
         }
+        let peid = pmgr.players[pi].entity_id;
+        let pedition = pmgr.players[pi].edition;
+        let synced_mask = pmgr.players[pi].synced_effect_mask;
         var cur_mask: u64 = 0;
-        for eff in p.effects {
-            if eff.effect_id >= 1 && eff.effect_id <= player::EFFECT_MAX && (eff.infinite || eff.duration_ticks > 0) {
-                let bit: u64 = (1 as u64) << eff.effect_id;
+        for ei in pmgr.players[pi].effects.len {
+            let eff_id = pmgr.players[pi].effects[ei].effect_id;
+            let eff_inf = pmgr.players[pi].effects[ei].infinite;
+            let eff_dur = pmgr.players[pi].effects[ei].duration_ticks;
+            if eff_id >= 1 && eff_id <= player::EFFECT_MAX && (eff_inf || eff_dur > 0) {
+                let eff_amp = pmgr.players[pi].effects[ei].amplifier;
+                let eff_particles = pmgr.players[pi].effects[ei].show_particles;
+                let bit: u64 = (1 as u64) << eff_id;
                 cur_mask = cur_mask | bit;
-                if (p.synced_effect_mask & bit) == 0 {
-                    let wire_dur = if eff.infinite { player::EFFECT_DURATION_INFINITE } else { eff.duration_ticks };
-                    let java_flags: u8 = if eff.show_particles { 0x06 } else { 0x04 };
-                    match p.edition {
+                if (synced_mask & bit) == 0 {
+                    let wire_dur = if eff_inf { player::EFFECT_DURATION_INFINITE } else { eff_dur };
+                    let java_flags: u8 = if eff_particles { 0x06 } else { 0x04 };
+                    match pedition {
                         Java => {
-                            if eff.effect_id == player::EFFECT_ABSORPTION {
-                                let abs_flags: u8 = if eff.show_particles { java_packets::COMMAND_EFFECT_FLAGS } else { java_packets::COMMAND_EFFECT_FLAGS & (~0x02 as u8) };
-                                java_proto::send_absorption_mob_effect_flags(jsrv, p.entity_id, eff.amplifier, wire_dur, false, abs_flags);
-                                java_proto::send_absorption_grant_sync(jsrv, p);
+                            if eff_id == player::EFFECT_ABSORPTION {
+                                let abs_flags: u8 = if eff_particles { java_packets::COMMAND_EFFECT_FLAGS } else { java_packets::COMMAND_EFFECT_FLAGS & (~0x02 as u8) };
+                                java_proto::send_absorption_mob_effect_flags(jsrv, peid, eff_amp, wire_dur, false, abs_flags);
+                                java_proto::send_absorption_grant_sync_by_idx_dim(jsrv, pmgr, pi);
                             } else {
-                                let proto_id = player::effect_protocol_id(eff.effect_id);
+                                let proto_id = player::effect_protocol_id(eff_id);
                                 if proto_id >= 0 {
-                                    java_proto::send_mob_effect_flags(jsrv, p.entity_id, proto_id, eff.amplifier, wire_dur, false, java_flags);
+                                    java_proto::send_mob_effect_flags(jsrv, peid, proto_id, eff_amp, wire_dur, false, java_flags);
                                 }
                             }
                         },
                         Bedrock => {
-                            var dur_sec = if eff.infinite { -1 } else { eff.duration_ticks / TICKS_PER_SECOND };
-                            if !eff.infinite && dur_sec < 1 { dur_sec = 1; }
-                            bedrock_proto::send_mob_effect_opts(bsrv, p.entity_id, BEDROCK_EFFECT_ACT_ADD, eff.effect_id, eff.amplifier, eff.show_particles, dur_sec, tick);
+                            var dur_sec = if eff_inf { -1 } else { eff_dur / TICKS_PER_SECOND };
+                            if !eff_inf && dur_sec < 1 { dur_sec = 1; }
+                            bedrock_proto::send_mob_effect_opts(bsrv, peid, BEDROCK_EFFECT_ACT_ADD, eff_id, eff_amp, eff_particles, dur_sec, tick);
                         },
                     }
-                } else if eff.effect_id == player::EFFECT_ABSORPTION {
-                    match p.edition {
+                } else if eff_id == player::EFFECT_ABSORPTION {
+                    match pedition {
                         Java => {
-                            if p.absorption != p.synced_absorption {
-                                java_proto::send_absorption_metadata(jsrv, p);
+                            if pmgr.players[pi].absorption != pmgr.players[pi].synced_absorption {
+                                java_proto::send_absorption_metadata_by_idx_dim(jsrv, pmgr, pi);
                             }
-                            if p.max_absorption != p.synced_max_absorption {
-                                java_proto::send_absorption_attribute_update(jsrv, p);
+                            if pmgr.players[pi].max_absorption != pmgr.players[pi].synced_max_absorption {
+                                java_proto::send_absorption_attribute_update_by_idx_dim(jsrv, pmgr, pi);
                             }
                         },
                         Bedrock => {},
@@ -212,39 +220,39 @@ fn sync_player_effects(
                 }
             }
         }
-        let removed = p.synced_effect_mask & (~cur_mask);
+        let removed = synced_mask & (~cur_mask);
         if removed != 0 {
             var eid: u64 = 1;
             while eid <= player::EFFECT_MAX {
                 if (removed & ((1 as u64) << eid)) != 0 {
-                    match p.edition {
+                    match pedition {
                         Java => {
                             if (eid as u8) == player::EFFECT_ABSORPTION {
-                                java_proto::send_absorption_mob_effect(jsrv, p.entity_id, 0, 0, true);
-                                java_proto::send_absorption_clear_sync(jsrv, p);
+                                java_proto::send_absorption_mob_effect(jsrv, peid, 0, 0, true);
+                                java_proto::send_absorption_clear_sync_by_idx_dim(jsrv, pmgr, pi);
                             } else {
                                 let proto_id = player::effect_protocol_id(eid as u8);
                                 if proto_id >= 0 {
-                                    java_proto::send_mob_effect(jsrv, p.entity_id, proto_id, 0, 0, true);
+                                    java_proto::send_mob_effect(jsrv, peid, proto_id, 0, 0, true);
                                 }
                             }
                         },
                         Bedrock => {
-                            bedrock_proto::send_mob_effect(bsrv, p.entity_id, BEDROCK_EFFECT_ACT_REMOVE, eid as i32, 0, 0, tick);
+                            bedrock_proto::send_mob_effect(bsrv, peid, BEDROCK_EFFECT_ACT_REMOVE, eid as i32, 0, 0, tick);
                         },
                     }
                 }
                 eid++;
             }
         }
-        p.synced_effect_mask = cur_mask;
-        match p.edition {
+        pmgr.players[pi].synced_effect_mask = cur_mask;
+        match pedition {
             Java => {
-                if p.absorption != p.synced_absorption {
-                    java_proto::send_absorption_metadata(jsrv, p);
+                if pmgr.players[pi].absorption != pmgr.players[pi].synced_absorption {
+                    java_proto::send_absorption_metadata_by_idx_dim(jsrv, pmgr, pi);
                 }
-                if p.max_absorption != p.synced_max_absorption {
-                    java_proto::send_absorption_attribute_update(jsrv, p);
+                if pmgr.players[pi].max_absorption != pmgr.players[pi].synced_max_absorption {
+                    java_proto::send_absorption_attribute_update_by_idx_dim(jsrv, pmgr, pi);
                 }
             },
             Bedrock => {},

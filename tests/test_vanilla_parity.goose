@@ -79,6 +79,7 @@ fn run_all() {
     test_wave97_parity();
     test_wave98_parity();
     test_wave99_parity();
+    test_wave100_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -3221,4 +3222,179 @@ fn test_wave99_parity() {
     assert(drained[0].kind == boss::BOSS_SUMMON_WITHER && drained[0].dim == world::DIM_NETHER);
     assert(drained[1].kind == boss::BOSS_SUMMON_ENDER_DRAGON && drained[1].dim == world::DIM_END);
     assert(!boss::has_pending_boss_summons());
+}
+
+fn test_wave100_parity() {
+    // 1. CommandResult.dim end-to-end across /execute in minecraft:the_nether & Nether sender.
+    var w = world::World {};
+    w.seed = 100;
+    var bx: i32 = -8;
+    while bx <= 8 {
+        var bz: i32 = -8;
+        while bz <= 8 {
+            world::set_block_dim(w, world::DIM_NETHER, bx, 63, bz, blocks::STONE);
+            world::set_block_dim(w, world::DIM_OVERWORLD, bx, 63, bz, blocks::STONE);
+            bz++;
+        }
+        bx++;
+    }
+    w.block_changes.clear();
+
+    var pmgr = player::Manager {};
+    pmgr.players.push(player::Player { entity_id: 10101, username: "ExecOp", dim: world::DIM_OVERWORLD, x: 0.0, y: 64.0, z: 0.0, health: 20.0, alive: true, online: true });
+    pmgr.players.push(player::Player { entity_id: 10102, username: "NeSender", dim: world::DIM_NETHER, x: 0.0, y: 64.0, z: 0.0, health: 20.0, alive: true, online: true });
+    var perms = permission::Engine {};
+
+    let r_sum = command::dispatch("ExecOp", true, "/execute in minecraft:the_nether run summon zombie 4 64 4", w, pmgr, perms);
+    assert(r_sum.ok && r_sum.action == command::CommandActionKind.SummonMob && r_sum.dim == world::DIM_NETHER);
+
+    let r_set = command::dispatch("ExecOp", true, "/execute in minecraft:the_nether run setblock 5 64 5 stone", w, pmgr, perms);
+    assert(r_set.ok && r_set.action == command::CommandActionKind.SetBlock && r_set.dim == world::DIM_NETHER);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 5, 64, 5) == blocks::STONE);
+    w.block_changes.clear();
+
+    let r_fill = command::dispatch("ExecOp", true, "/execute in minecraft:the_nether run fill 1 64 1 2 64 2 stone", w, pmgr, perms);
+    assert(r_fill.ok && r_fill.action == command::CommandActionKind.FillRegion && r_fill.dim == world::DIM_NETHER);
+    w.block_changes.clear();
+
+    let r_sp = command::dispatch("ExecOp", true, "/execute in minecraft:the_nether run spreadplayers 0 0 1 5 false @a", w, pmgr, perms);
+    assert(r_sp.ok && r_sp.dim == world::DIM_NETHER);
+    let r_sp_ne = command::dispatch("NeSender", true, "/spreadplayers 0 0 1 5 false NeSender", w, pmgr, perms);
+    assert(r_sp_ne.ok && r_sp_ne.dim == world::DIM_NETHER);
+
+    let r_fl = command::dispatch("ExecOp", true, "/execute in minecraft:the_nether run forceload add 0 0", w, pmgr, perms);
+    assert(r_fl.ok && r_fl.dim == world::DIM_NETHER);
+    let r_fl_ne = command::dispatch("NeSender", true, "/forceload query", w, pmgr, perms);
+    assert(r_fl_ne.ok && r_fl_ne.dim == world::DIM_NETHER);
+    let _ = command::dispatch("ExecOp", true, "/execute in minecraft:the_nether run forceload remove all", w, pmgr, perms);
+
+    // Wire isolation check on TCP port 27838 using CommandResult.dim from SetBlock.
+    let lfd = net::tcp_listen("127.0.0.1", 27838);
+    assert(lfd >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", 27838);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    var tries:  i32 = 0;
+    while ow_srv < 0 && tries < 500 { ow_srv = net::tcp_accept(lfd); if ow_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ow_srv >= 0);
+    let ne_cli = net::tcp_connect("127.0.0.1", 27838);
+    assert(ne_cli >= 0);
+    var ne_srv: i64 = -1;
+    tries = 0;
+    while ne_srv < 0 && tries < 500 { ne_srv = net::tcp_accept(lfd); if ne_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ne_srv >= 0);
+    let udp_fd = net::udp_bind("127.0.0.1", 0);
+    assert(udp_fd >= 0);
+
+    var jsrv = java_proto::Server {};
+    jsrv.conns.push(java_proto::JavaConn { fd: ow_srv, state: java_proto::ConnState.Play, player_idx: 0, entity_id: 10101, compression_threshold: -1 });
+    jsrv.conns.push(java_proto::JavaConn { fd: ne_srv, state: java_proto::ConnState.Play, player_idx: 1, entity_id: 10102, compression_threshold: -1 });
+    var bsrv = bedrock_proto::Server {};
+    bsrv.udp_fd = udp_fd;
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39941, spawned: true, entity_id: 10111, active: true, current_dim: world::DIM_OVERWORLD });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39942, spawned: true, entity_id: 10112, active: true, current_dim: world::DIM_NETHER });
+
+    crossplay::broadcast_block_change_dim(jsrv, bsrv, pmgr, r_set.dim, r_set.x1, r_set.y1, r_set.z1, r_set.block_id);
+    assert(bsrv.peers[0].send_seq == 0 && bsrv.peers[1].send_seq == 1);
+    java_proto::flush_tx(jsrv.conns[0]);
+    java_proto::flush_tx(jsrv.conns[1]);
+    var ow_rx: u8[>..] = [];
+    var ne_rx: u8[>..] = [];
+    tries = 0;
+    while ne_rx.len == 0 && tries < 400 {
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+        if ne_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    assert(ne_rx.len > 0 && ow_rx.len == 0);
+    net::close(ow_cli); net::close(ow_srv);
+    net::close(ne_cli); net::close(ne_srv);
+    net::close(lfd); net::close(udp_fd);
+
+    // 2. apply_splash_potion_dim cross-dimension isolation.
+    var pmgr2 = player::Manager {};
+    pmgr2.players.push(player::Player { entity_id: 10201, username: "OwVic", dim: world::DIM_OVERWORLD, x: 0.0, y: 64.0, z: 0.0, health: 20.0, max_health: 20.0, alive: true, online: true });
+    pmgr2.players.push(player::Player { entity_id: 10202, username: "NeVic", dim: world::DIM_NETHER, x: 0.0, y: 64.0, z: 0.0, health: 20.0, max_health: 20.0, alive: true, online: true });
+    combat_sim::apply_splash_potion_dim(pmgr2, world::DIM_NETHER, 0.0, 64.9, 0.0, player::EFFECT_NONE, 0, 0, 6.0, -1);
+    assert(pmgr2.players[0].health == 20.0 && pmgr2.players[1].health < 20.0);
+
+    // 3. Projectile.dim tick-1 latch & ProjectileHit.dim stamping (shooter moves dim mid-flight).
+    var pstore = combat_sim::ProjectileStore {};
+    var mstore = mob::Store {};
+    world::set_block_dim(w, world::DIM_NETHER, 12, 70, 0, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 12, 69, 0, blocks::STONE);
+    let arr_id = combat_sim::spawn_projectile(pstore, 10202, 10.2, 70.5, 0.5, 1.0, 0.0, 0.0, 4.0);
+    let _ = combat_sim::tick_projectiles_full(pstore, w, pmgr2, mstore);
+    var latched_dim: i32 = 99;
+    for pi in pstore.items.len {
+        if pstore.items[pi].id == arr_id { latched_dim = pstore.items[pi].dim; }
+    }
+    assert(latched_dim == world::DIM_NETHER);
+    // Shooter changes dimension mid-flight -> projectile stays latched in DIM_NETHER and hits Nether wall.
+    pmgr2.players[1].dim = world::DIM_OVERWORLD;
+    var step: i32 = 0;
+    while step < 5 && pstore.hits.len == 0 {
+        let _ = combat_sim::tick_projectiles_full(pstore, w, pmgr2, mstore);
+        step++;
+    }
+    latched_dim = 99;
+    for pi in pstore.items.len {
+        if pstore.items[pi].id == arr_id { latched_dim = pstore.items[pi].dim; }
+    }
+    assert(latched_dim == world::DIM_NETHER);
+    assert(pstore.hits.len >= 1 && pstore.hits[pstore.hits.len - 1].dim == world::DIM_NETHER);
+
+    // 4. drain_mob_projectiles inherits q.dim even when shooter mob is no longer in mstore.
+    mstore.pending_projectiles.push(mob::QueuedProjectile {
+        shooter_id:  99999,
+        target_id:   10201,
+        ranged_kind: mob::RANGED_ARROW,
+        x:           0.0,
+        y:           75.0,
+        z:           0.0,
+        yaw:         0.0,
+        pitch:       0.0,
+        damage:      4.0,
+        dim:         world::DIM_END,
+    });
+    let drained_cnt = combat_sim::drain_mob_projectiles(mstore, pstore);
+    assert(drained_cnt == 1 && mstore.pending_projectiles.len == 0);
+    var found_end_proj = false;
+    for pi in pstore.items.len {
+        if pstore.items[pi].shooter == 99999 && pstore.items[pi].dim == world::DIM_END {
+            found_end_proj = true;
+        }
+    }
+    assert(found_end_proj);
+
+    // 5. PrimedTnt.dim stamping.
+    var tnt_store = combat_sim::PrimedTntStore {};
+    let tid = combat_sim::spawn_primed_tnt_dim(tnt_store, w, world::DIM_NETHER, 20, 65, 20, 40);
+    var found_tnt_dim = false;
+    for ti in tnt_store.items.len {
+        if tnt_store.items[ti].id == tid && tnt_store.items[ti].dim == world::DIM_NETHER {
+            found_tnt_dim = true;
+        }
+    }
+    assert(found_tnt_dim);
+
+    // 6. process_mob_explosions_collect honors q.dim even when shooter mob is already removed/compacted.
+    world::set_block_dim(w, world::DIM_OVERWORLD, 30, 65, 30, blocks::DIRT);
+    world::set_block_dim(w, world::DIM_NETHER, 30, 65, 30, blocks::DIRT);
+    mstore.pending_explosions.push(mob::QueuedExplosion {
+        mob_id: 88888,
+        x:      30.5,
+        y:      65.5,
+        z:      30.5,
+        power:  3.0,
+        dim:    world::DIM_NETHER,
+    });
+    var out_exps: mob::QueuedExplosion[>..] = [];
+    let exp_cnt = combat_sim::process_mob_explosions_collect(mstore, w, pmgr2, true, out_exps);
+    assert(exp_cnt == 1 && out_exps.len == 1 && out_exps[0].dim == world::DIM_NETHER);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 30, 65, 30) == blocks::AIR);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 30, 65, 30) == blocks::DIRT);
 }

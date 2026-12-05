@@ -23,8 +23,8 @@ fn tnt_rand_unit(state: u64&) -> f64 {
     return v / 2097152.0;
 }
 
-// Side-table tracking non-Overworld dimensions per PrimedTnt.id because `struct PrimedTnt`
-// lives in `entity.combat_sim.types` (swap to `t.dim` once `dim: i32 = 0` is added there).
+// Side-table tracking non-Overworld dimensions per PrimedTnt.id for legacy ID-only callers
+// (`primed_tnt_dim`/`set_primed_tnt_dim`); authoritative dimension is also stored in `t.dim`.
 struct TntDimEntry {
     id:  i32,
     dim: i32,
@@ -32,11 +32,15 @@ struct TntDimEntry {
 
 var g_tnt_dims: TntDimEntry[>..] = [];
 
-fn primed_tnt_dim(tnt_id: i32) -> i32 {
+fn primed_tnt_dim_or(tnt_id: i32, fallback_dim: i32) -> i32 {
     for e in g_tnt_dims {
         if e.id == tnt_id { return e.dim; }
     }
-    return world::DIM_OVERWORLD;
+    return fallback_dim;
+}
+
+fn primed_tnt_dim(tnt_id: i32) -> i32 {
+    return primed_tnt_dim_or(tnt_id, world::DIM_OVERWORLD);
 }
 
 fn clear_primed_tnt_dim(tnt_id: i32) {
@@ -100,6 +104,7 @@ fn spawn_primed_tnt_dim(
         fuse_ticks: fuse,
         on_ground:  false,
         alive:      true,
+        dim:        dim,
     });
     return id;
 }
@@ -203,7 +208,8 @@ fn tick_primed_tnt(
             i++;
             continue;
         }
-        let t_dim = primed_tnt_dim(t.id);
+        let t_dim = primed_tnt_dim_or(t.id, t.dim);
+        t.dim = t_dim;
         // 1. Gravity
         t.vy -= TNT_GRAVITY;
 

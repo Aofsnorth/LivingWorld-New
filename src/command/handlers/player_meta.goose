@@ -310,6 +310,7 @@ fn dispatch_player_meta(
         let first_p = targets.indices[0];
         res.action = CommandActionKind.KillTarget;
         set_target(res, pmgr.players[first_p].username);
+        res.dim = pmgr.players[first_p].dim;
         res.arg_i32 = targets.indices.len as i32;
         var buf: u8[>..] = [];
         if targets.indices.len == 1 {

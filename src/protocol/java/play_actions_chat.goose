@@ -315,15 +315,15 @@ fn handle_java_chat_cmd(
                         });
                     }
                 } else if res.target_name == "wither" || res.target_name == "minecraft:wither" {
-                    let pdim = pmgr.players[c.player_idx].dim;
+                    let pdim = res.dim;
                     let _ = boss::enqueue_boss_summon_dim(boss::BOSS_SUMMON_WITHER, res.fx, res.fy, res.fz, pdim);
                     let _ = mob::spawn_by_name_dim(mobs, "wither", res.fx, res.fy, res.fz, pdim);
                 } else if res.target_name == "ender_dragon" || res.target_name == "minecraft:ender_dragon" {
-                    let pdim = pmgr.players[c.player_idx].dim;
+                    let pdim = res.dim;
                     let _ = boss::enqueue_boss_summon_dim(boss::BOSS_SUMMON_ENDER_DRAGON, res.fx, res.fy, res.fz, pdim);
                     let _ = mob::spawn_by_name_dim(mobs, "ender_dragon", res.fx, res.fy, res.fz, pdim);
                 } else {
-                    let _ = mob::spawn_by_name_dim(mobs, res.target_name, res.fx, res.fy, res.fz, pmgr.players[c.player_idx].dim);
+                    let _ = mob::spawn_by_name_dim(mobs, res.target_name, res.fx, res.fy, res.fz, res.dim);
                 }
             },
             SetBlock => {
@@ -333,9 +333,9 @@ fn handle_java_chat_cmd(
                     }
                     w.block_changes.clear();
                 } else {
-                    broadcast_block_update_dim(s, pmgr, pmgr.players[c.player_idx].dim, res.x1, res.y1, res.z1, res.block_id);
+                    broadcast_block_update_dim(s, pmgr, res.dim, res.x1, res.y1, res.z1, res.block_id);
                 }
-                trigger_redstone_and_tnt_dim(s, w, pmgr, pmgr.players[c.player_idx].dim, res.x1, res.y1, res.z1);
+                trigger_redstone_and_tnt_dim(s, w, pmgr, res.dim, res.x1, res.y1, res.z1);
             },
             FillRegion => {
                 for bc in w.block_changes {
@@ -438,9 +438,8 @@ fn handle_java_chat_cmd(
             EffectChange => {
                 for pi in prev_hps.len {
                     if pi < pmgr.players.len && pmgr.players[pi].online {
-                        let tp .= pmgr.players[pi];
-                        if tp.health != prev_hps[pi] || tp.max_health != prev_max_hps[pi] {
-                            sync_player_health(s, tp.entity_id, tp);
+                        if pmgr.players[pi].health != prev_hps[pi] || pmgr.players[pi].max_health != prev_max_hps[pi] {
+                            sync_player_health_by_idx_dim(s, pmgr, pi);
                         }
                     }
                 }

@@ -322,14 +322,7 @@ fn dispatch_world_blocks(
                 return true;
             }
         }
-        let sidx = find_player_ci(pmgr, sender);
-        let sdim = if g_exec_override.active {
-            g_exec_override.dim
-        } else if sidx >= 0 {
-            pmgr.players[sidx].dim
-        } else {
-            world::DIM_OVERWORLD
-        };
+        let sdim = sender_dim(pmgr, sender);
         let old_bid = world::get_block_dim(w, sdim, x, y, z);
         if mode == "keep" && old_bid != blocks::AIR {
             res.ok = false;
@@ -350,6 +343,7 @@ fn dispatch_world_blocks(
         res.x1 = x;
         res.y1 = y;
         res.z1 = z;
+        res.dim = sdim;
         res.block_id = world::get_block_dim(w, sdim, x, y, z);
         g_wb_out_buf.clear();
         format(g_wb_out_buf, "Set block at ", x, " ", y, " ", z);
@@ -422,14 +416,7 @@ fn dispatch_world_blocks(
             set_out(res, g_wb_out_buf);
             return true;
         }
-        let fidx = find_player_ci(pmgr, sender);
-        let fdim = if g_exec_override.active {
-            g_exec_override.dim
-        } else if fidx >= 0 {
-            pmgr.players[fidx].dim
-        } else {
-            world::DIM_OVERWORLD
-        };
+        let fdim = sender_dim(pmgr, sender);
         let filter_def = if has_filter { blocks::default_state_id(filter_bid) } else { blocks::AIR };
         var placed: i64 = 0;
         var x = x1;
@@ -476,6 +463,7 @@ fn dispatch_world_blocks(
         res.x2 = x2;
         res.y2 = y2;
         res.z2 = z2;
+        res.dim = fdim;
         res.block_id = bid;
         res.arg_i32 = placed as i32;
         g_wb_out_buf.clear();
@@ -664,14 +652,7 @@ fn dispatch_world_blocks(
         }
         var placed: i32 = 0;
         if kind == "feature" && (g_wb_place_canon_id == "minecraft:oak" || g_wb_place_canon_id == "minecraft:fancy_oak") {
-            let pdim_idx = find_player_ci(pmgr, sender);
-            let pdim = if g_exec_override.active {
-                g_exec_override.dim
-            } else if pdim_idx >= 0 {
-                pmgr.players[pdim_idx].dim
-            } else {
-                world::DIM_OVERWORLD
-            };
+            let pdim = sender_dim(pmgr, sender);
             placed = place_oak_feature_dim(w, pdim, px, py, pz);
             res.action = CommandActionKind.FillRegion;
             res.x1 = px - 2;
@@ -680,6 +661,7 @@ fn dispatch_world_blocks(
             res.x2 = px + 2;
             res.y2 = py + 6;
             res.z2 = pz + 2;
+            res.dim = pdim;
         }
         res.arg_i32 = placed;
         set_extra(res, g_wb_place_canon_id);
