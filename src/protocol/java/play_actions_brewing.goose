@@ -17,24 +17,30 @@ import protocol.java.play_actions_slots;
 // Per-block Brewing Stand slot state backing Java 26.3 ContainerClick mutations
 // and has_bottle_0/1/2 block-state synchronization via container::brewing_bottle_mask.
 struct JavaBrewingStandState {
+    dim:          i32                         = 0,
     data:         container::BrewingStandData = container::BrewingStandData {},
     bottle_items: item::ItemStack[3]          = [item::ItemStack {}; 3],
 }
 
 var g_java_brewing_stands: JavaBrewingStandState[>..] = [];
 
-fn ensure_java_brewing_stand(x: i32, y: i32, z: i32) -> i64 {
+fn ensure_java_brewing_stand_dim(dim: i32, x: i32, y: i32, z: i32) -> i64 {
     for i in g_java_brewing_stands.len {
         let d = g_java_brewing_stands[i].data;
-        if d.active && d.x == x && d.y == y && d.z == z {
+        if d.active && g_java_brewing_stands[i].dim == dim && d.x == x && d.y == y && d.z == z {
             return i;
         }
     }
     let idx = g_java_brewing_stands.len;
     g_java_brewing_stands.push(JavaBrewingStandState {
+        dim:  dim,
         data: container::BrewingStandData { x: x, y: y, z: z, active: true },
     });
     return idx;
+}
+
+fn ensure_java_brewing_stand(x: i32, y: i32, z: i32) -> i64 {
+    return ensure_java_brewing_stand_dim(world::DIM_OVERWORLD, x, y, z);
 }
 
 // Recompute brewing stand has_bottle_0/1/2 block state from container::brewing_bottle_mask
@@ -47,16 +53,17 @@ fn sync_brewing_stand_block_state(s: Server&, w: world::World&, bidx: i64) {
     let mask = container::brewing_bottle_mask(g_java_brewing_stands[bidx].data);
     let target = brewing_stand_state_for_mask(mask);
     if target < 0 { return; }
+    let bdim = g_java_brewing_stands[bidx].dim;
     let bx = g_java_brewing_stands[bidx].data.x;
     let by = g_java_brewing_stands[bidx].data.y;
     let bz = g_java_brewing_stands[bidx].data.z;
-    let cur = world::get_block(w, bx, by, bz);
+    let cur = world::get_block_dim(w, bdim, bx, by, bz);
     var bname: u8[>..] = [];
     blocks::append_name(cur, bname);
     if bname != "minecraft:brewing_stand" { return; }
     let next_st = target as u16;
     if cur != next_st {
-        world::set_block(w, bx, by, bz, next_st);
+        world::set_block_dim(w, bdim, bx, by, bz, next_st);
         broadcast_block_update(s, bx, by, bz, next_st);
     }
 }
@@ -75,7 +82,7 @@ fn handle_brewing_stand_container_click(
     pmgr:       player::Manager&,
     drop_store: drops::Store&,
 ) {
-    let bidx = ensure_java_brewing_stand(c.open_bx, c.open_by, c.open_bz);
+    let bidx = ensure_java_brewing_stand_dim(c.open_dim, c.open_bx, c.open_by, c.open_bz);
     if mode == CLICK_MODE_PICKUP_ALL {
         apply_double_click_player_inv(c, pmgr.players[c.player_idx]);
         sync_open_window_player_inv(c, win_id, 5, 32, pmgr.players[c.player_idx]);

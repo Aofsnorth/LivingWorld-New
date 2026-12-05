@@ -18,8 +18,33 @@ import protocol.java.play_actions_slots;
 import protocol.java.play_actions_brewing;
 import protocol.java.play_actions_container_workstations;
 
-// Toggle a minecraft:barrel block's `open` blockstate property (preserving facing) and
+// Toggle a minecraft:barrel block's `open` blockstate property (preserving facing) in `dim` and
 // broadcast the block update + barrel open/close sound when the state transitions.
+fn set_barrel_open_state_dim(
+    s:    Server&,
+    w:    world::World&,
+    dim:  i32,
+    bx:   i32,
+    by:   i32,
+    bz:   i32,
+    open: bool,
+) -> bool {
+    let cur = world::get_block_dim(w, dim, bx, by, bz);
+    var bname: u8[>..] = [];
+    blocks::append_name(cur, bname);
+    if bname != "minecraft:barrel" { return false; }
+    let target_val: const u8[:] = if open { "true" } else { "false" };
+    let next_sid, changed = redstone::set_prop_str(cur, "open", target_val);
+    if !changed { return false; }
+    world::set_block_dim(w, dim, bx, by, bz, next_sid);
+    broadcast_block_update(s, bx, by, bz, next_sid);
+    var snd_pkt: u8[>..] = [];
+    let snd_name: const u8[:] = if open { "minecraft:block.barrel.open" } else { "minecraft:block.barrel.close" };
+    java_packets::encode_sound(snd_pkt, snd_name, SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, 0.5, 0.95, 0);
+    broadcast_play(s, snd_pkt);
+    return true;
+}
+
 fn set_barrel_open_state(
     s:    Server&,
     w:    world::World&,
@@ -28,20 +53,7 @@ fn set_barrel_open_state(
     bz:   i32,
     open: bool,
 ) -> bool {
-    let cur = world::get_block(w, bx, by, bz);
-    var bname: u8[>..] = [];
-    blocks::append_name(cur, bname);
-    if bname != "minecraft:barrel" { return false; }
-    let target_val: const u8[:] = if open { "true" } else { "false" };
-    let next_sid, changed = redstone::set_prop_str(cur, "open", target_val);
-    if !changed { return false; }
-    world::set_block(w, bx, by, bz, next_sid);
-    broadcast_block_update(s, bx, by, bz, next_sid);
-    var snd_pkt: u8[>..] = [];
-    let snd_name: const u8[:] = if open { "minecraft:block.barrel.open" } else { "minecraft:block.barrel.close" };
-    java_packets::encode_sound(snd_pkt, snd_name, SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, 0.5, 0.95, 0);
-    broadcast_play(s, snd_pkt);
-    return true;
+    return set_barrel_open_state_dim(s, w, world::DIM_OVERWORLD, bx, by, bz, open);
 }
 
 // Close a previously opened minecraft:barrel for `c` (setting open=false) if no other
@@ -53,18 +65,19 @@ fn close_open_barrel_for_conn(
 ) {
     if c.open_window_id <= 0 { return; }
     if c.open_window_type != MENU_TYPE_GENERIC_9X3 || c.open_is_ender_chest { return; }
+    let bdim = c.open_dim;
     let bx = c.open_bx;
     let by = c.open_by;
     let bz = c.open_bz;
     for i in s.conns.len {
         if s.conns[i].fd >= 0 && s.conns[i].fd != c.fd && s.conns[i].state == ConnState.Play
             && s.conns[i].open_window_id > 0 && s.conns[i].open_window_type == MENU_TYPE_GENERIC_9X3
-            && s.conns[i].open_bx == bx && s.conns[i].open_by == by && s.conns[i].open_bz == bz
+            && s.conns[i].open_dim == bdim && s.conns[i].open_bx == bx && s.conns[i].open_by == by && s.conns[i].open_bz == bz
         {
             return;
         }
     }
-    let _ = set_barrel_open_state(s, w, bx, by, bz, false);
+    let _ = set_barrel_open_state_dim(s, w, bdim, bx, by, bz, false);
 }
 
 // Deliver crafting container remainders (e.g. empty buckets, glass bottles) to player inventory,

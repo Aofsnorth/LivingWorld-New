@@ -168,27 +168,27 @@ struct PoppedBlock {
     drop_loot: bool,
 }
 
-fn has_any_solid_neighbor(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    return blocks::is_solid(world::get_block(w, x + 1, y, z)) ||
-           blocks::is_solid(world::get_block(w, x - 1, y, z)) ||
-           blocks::is_solid(world::get_block(w, x, y, z + 1)) ||
-           blocks::is_solid(world::get_block(w, x, y, z - 1));
+fn has_any_solid_neighbor_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    return blocks::is_solid(world::get_block_dim(w, dim, x + 1, y, z)) ||
+           blocks::is_solid(world::get_block_dim(w, dim, x - 1, y, z)) ||
+           blocks::is_solid(world::get_block_dim(w, dim, x, y, z + 1)) ||
+           blocks::is_solid(world::get_block_dim(w, dim, x, y, z - 1));
 }
 
-fn is_cactus_crowded(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    let n1 = world::get_block(w, x + 1, y, z);
-    let n2 = world::get_block(w, x - 1, y, z);
-    let n3 = world::get_block(w, x, y, z + 1);
-    let n4 = world::get_block(w, x, y, z - 1);
+fn is_cactus_crowded_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let n1 = world::get_block_dim(w, dim, x + 1, y, z);
+    let n2 = world::get_block_dim(w, dim, x - 1, y, z);
+    let n3 = world::get_block_dim(w, dim, x, y, z + 1);
+    let n4 = world::get_block_dim(w, dim, x, y, z - 1);
     return blocks::is_solid(n1) || n1 == blocks::CACTUS ||
            blocks::is_solid(n2) || n2 == blocks::CACTUS ||
            blocks::is_solid(n3) || n3 == blocks::CACTUS ||
            blocks::is_solid(n4) || n4 == blocks::CACTUS;
 }
 
-// 6-directional BFS support cascade from changed block (x, y, z).
+// 6-directional BFS support cascade from changed block (x, y, z) in `dim`.
 // Appends exact coordinates and prior state of every broken block into `out`.
-fn cascade_support_break_collect(w: world::World&, x: i32, y: i32, z: i32, out: PoppedBlock[>..]&) -> i32 {
+fn cascade_support_break_collect_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, out: PoppedBlock[>..]&) -> i32 {
     var queue: SupportPos[>..] = [];
     queue.push(SupportPos { x: x, y: y, z: z });
 
@@ -206,7 +206,7 @@ fn cascade_support_break_collect(w: world::World&, x: i32, y: i32, z: i32, out: 
             let ny = cur.y + dy6[d];
             let nz = cur.z + dz6[d];
             if ny < -64 || ny > 319 { continue; }
-            let nb = world::get_block(w, nx, ny, nz);
+            let nb = world::get_block_dim(w, dim, nx, ny, nz);
             if blocks::is_air_like(nb) { continue; }
 
             var unsupported = false;
@@ -217,7 +217,7 @@ fn cascade_support_break_collect(w: world::World&, x: i32, y: i32, z: i32, out: 
                 var st: u8[>..] = [];
                 blocks::append_canonical_state(nb, st);
                 if has_substring(st, "half=upper") {
-                    let below = world::get_block(w, nx, ny - 1, nz);
+                    let below = world::get_block_dim(w, dim, nx, ny - 1, nz);
                     var bst: u8[>..] = [];
                     blocks::append_canonical_state(below, bst);
                     if !same_block_name(below, nb) || !has_substring(bst, "half=lower") {
@@ -225,12 +225,12 @@ fn cascade_support_break_collect(w: world::World&, x: i32, y: i32, z: i32, out: 
                         drop_loot = false;
                     }
                 } else {
-                    let below = world::get_block(w, nx, ny - 1, nz);
+                    let below = world::get_block_dim(w, dim, nx, ny - 1, nz);
                     if !is_support_below(below) {
                         unsupported = true;
                         drop_loot = true;
                     } else {
-                        let above = world::get_block(w, nx, ny + 1, nz);
+                        let above = world::get_block_dim(w, dim, nx, ny + 1, nz);
                         var ast: u8[>..] = [];
                         blocks::append_canonical_state(above, ast);
                         if !same_block_name(above, nb) || !has_substring(ast, "half=upper") {
@@ -245,13 +245,13 @@ fn cascade_support_break_collect(w: world::World&, x: i32, y: i32, z: i32, out: 
                 let fdx, _, fdz = facing_offset_from_state(st);
                 if fdx != 0 || fdz != 0 {
                     if has_substring(st, "part=foot") {
-                        let head_b = world::get_block(w, nx + fdx, ny, nz + fdz);
+                        let head_b = world::get_block_dim(w, dim, nx + fdx, ny, nz + fdz);
                         if !same_block_name(head_b, nb) {
                             unsupported = true;
                             drop_loot = false;
                         }
                     } else if has_substring(st, "part=head") {
-                        let foot_b = world::get_block(w, nx - fdx, ny, nz - fdz);
+                        let foot_b = world::get_block_dim(w, dim, nx - fdx, ny, nz - fdz);
                         if !same_block_name(foot_b, nb) {
                             unsupported = true;
                             drop_loot = false;
@@ -262,16 +262,16 @@ fn cascade_support_break_collect(w: world::World&, x: i32, y: i32, z: i32, out: 
                 var st: u8[>..] = [];
                 blocks::append_canonical_state(nb, st);
                 if has_substring(st, "face=floor") {
-                    if !is_support_below(world::get_block(w, nx, ny - 1, nz)) {
+                    if !is_support_below(world::get_block_dim(w, dim, nx, ny - 1, nz)) {
                         unsupported = true;
                     }
                 } else if has_substring(st, "face=ceiling") {
-                    if !blocks::is_solid(world::get_block(w, nx, ny + 1, nz)) {
+                    if !blocks::is_solid(world::get_block_dim(w, dim, nx, ny + 1, nz)) {
                         unsupported = true;
                     }
                 } else {
                     let fdx, _, fdz = facing_offset_from_state(st);
-                    if (fdx != 0 || fdz != 0) && !blocks::is_solid(world::get_block(w, nx - fdx, ny, nz - fdz)) {
+                    if (fdx != 0 || fdz != 0) && !blocks::is_solid(world::get_block_dim(w, dim, nx - fdx, ny, nz - fdz)) {
                         unsupported = true;
                     }
                 }
@@ -279,12 +279,12 @@ fn cascade_support_break_collect(w: world::World&, x: i32, y: i32, z: i32, out: 
                 var st: u8[>..] = [];
                 blocks::append_canonical_state(nb, st);
                 if has_substring(st, "hanging=true") {
-                    let above = world::get_block(w, nx, ny + 1, nz);
+                    let above = world::get_block_dim(w, dim, nx, ny + 1, nz);
                     if blocks::is_air_like(above) || blocks::is_fluid(above) {
                         unsupported = true;
                     }
                 } else {
-                    if !is_support_below(world::get_block(w, nx, ny - 1, nz)) {
+                    if !is_support_below(world::get_block_dim(w, dim, nx, ny - 1, nz)) {
                         unsupported = true;
                     }
                 }
@@ -293,36 +293,36 @@ fn cascade_support_break_collect(w: world::World&, x: i32, y: i32, z: i32, out: 
                 blocks::append_canonical_state(nb, st);
                 let fdx, _, fdz = facing_offset_from_state(st);
                 if fdx != 0 || fdz != 0 {
-                    if !blocks::is_solid(world::get_block(w, nx - fdx, ny, nz - fdz)) {
+                    if !blocks::is_solid(world::get_block_dim(w, dim, nx - fdx, ny, nz - fdz)) {
                         unsupported = true;
                     }
-                } else if !has_any_solid_neighbor(w, nx, ny, nz) {
+                } else if !has_any_solid_neighbor_dim(w, dim, nx, ny, nz) {
                     unsupported = true;
                 }
             } else if (cf & CF_VINE) != 0 {
-                let above = world::get_block(w, nx, ny + 1, nz);
-                if !has_any_solid_neighbor(w, nx, ny, nz) && !same_block_name(above, nb) && !blocks::is_solid(above) {
+                let above = world::get_block_dim(w, dim, nx, ny + 1, nz);
+                if !has_any_solid_neighbor_dim(w, dim, nx, ny, nz) && !same_block_name(above, nb) && !blocks::is_solid(above) {
                     unsupported = true;
                     drop_loot = false;
                 }
             } else if nb == blocks::CACTUS {
-                let below = world::get_block(w, nx, ny - 1, nz);
-                if (!blocks::is_solid(below) && below != blocks::CACTUS) || is_cactus_crowded(w, nx, ny, nz) {
+                let below = world::get_block_dim(w, dim, nx, ny - 1, nz);
+                if (!blocks::is_solid(below) && below != blocks::CACTUS) || is_cactus_crowded_dim(w, dim, nx, ny, nz) {
                     unsupported = true;
                 }
             } else if (cf & CF_REQ_SOLID) != 0 {
-                let below = world::get_block(w, nx, ny - 1, nz);
+                let below = world::get_block_dim(w, dim, nx, ny - 1, nz);
                 if !is_support_below(below) && !same_block_name(below, nb) {
                     unsupported = true;
                 }
             } else if (cf & CF_REQ_ABOVE) != 0 {
-                let above = world::get_block(w, nx, ny + 1, nz);
+                let above = world::get_block_dim(w, dim, nx, ny + 1, nz);
                 if !blocks::is_solid(above) && !same_block_name(above, nb) {
                     unsupported = true;
                 }
             }
             if unsupported {
-                world::set_block(w, nx, ny, nz, blocks::AIR);
+                world::set_block_dim(w, dim, nx, ny, nz, blocks::AIR);
                 out.push(PoppedBlock { x: nx, y: ny, z: nz, old_state: nb, drop_loot: drop_loot });
                 popped++;
                 queue.push(SupportPos { x: nx, y: ny, z: nz });
@@ -332,8 +332,18 @@ fn cascade_support_break_collect(w: world::World&, x: i32, y: i32, z: i32, out: 
     return popped;
 }
 
-// 6-directional BFS support cascade from broken block (x, y, z). Returns count of popped blocks.
-fn cascade_support_break(w: world::World&, x: i32, y: i32, z: i32) -> i32 {
+// 6-directional BFS support cascade from changed block (x, y, z) in Overworld.
+fn cascade_support_break_collect(w: world::World&, x: i32, y: i32, z: i32, out: PoppedBlock[>..]&) -> i32 {
+    return cascade_support_break_collect_dim(w, world::DIM_OVERWORLD, x, y, z, out);
+}
+
+// 6-directional BFS support cascade from broken block (x, y, z) in `dim`. Returns count of popped blocks.
+fn cascade_support_break_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> i32 {
     var popped_list: PoppedBlock[>..] = [];
-    return cascade_support_break_collect(w, x, y, z, popped_list);
+    return cascade_support_break_collect_dim(w, dim, x, y, z, popped_list);
+}
+
+// 6-directional BFS support cascade from broken block (x, y, z) in Overworld. Returns count of popped blocks.
+fn cascade_support_break(w: world::World&, x: i32, y: i32, z: i32) -> i32 {
+    return cascade_support_break_dim(w, world::DIM_OVERWORLD, x, y, z);
 }

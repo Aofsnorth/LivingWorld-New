@@ -397,6 +397,7 @@ fn java_plate_sound(blk: u16, on: bool) -> const u8[:] {
 
 fn check_java_pressure_plate(
     s:           Server&,
+    dim:         i32,
     old_x:       f64,
     old_y:       f64,
     old_z:       f64,
@@ -423,7 +424,7 @@ fn check_java_pressure_plate(
             if old_blk != blocks::AIR && redstone::is_pressure_plate(old_blk) {
                 let rem = count_java_players_on_plate(pmgr, ox, oy, oz);
                 if redstone::release_pressure_plate(w, ox, oy, oz, rem, true) {
-                    broadcast_block_update(s, ox, oy, oz, world::get_block(w, ox, oy, oz));
+                    broadcast_block_update(s, ox, oy, oz, world::get_block_dim(w, dim, ox, oy, oz));
                     trigger_redstone_and_tnt(s, w, pmgr, ox, oy, oz);
                 }
             }
@@ -436,7 +437,7 @@ fn check_java_pressure_plate(
     let cnt = count_java_players_on_plate(pmgr, px, py, pz);
     let eff_cnt: i32 = if cnt > 0 { cnt } else { 1 };
     if redstone::press_pressure_plate(w, px, py, pz, eff_cnt, true) {
-        let new_st = world::get_block(w, px, py, pz);
+        let new_st = world::get_block_dim(w, dim, px, py, pz);
         broadcast_block_update(s, px, py, pz, new_st);
         g_pw_pkt.clear();
         let sname = java_plate_sound(new_st, true);
@@ -562,7 +563,7 @@ fn finish_java_move(
     } else {
         blocks::AIR
     };
-    check_java_pressure_plate(s, old_x, old_y, old_z, ny, px, feet_y, pz, feet_blk, can_trigger, pos_changed, w, pmgr);
+    check_java_pressure_plate(s, p.dim, old_x, old_y, old_z, ny, px, feet_y, pz, feet_blk, can_trigger, pos_changed, w, pmgr);
     check_java_big_dripleaf(s, old_x, old_y, old_z, px, below_y, feet_y, pz, feet_blk, below_blk, can_trigger, pos_changed, w, pmgr);
     if player::advance_step_distance(p, old_x, old_z, nx, nz, on_ground) {
         let step_y = floor(ny - 0.2) as i32;

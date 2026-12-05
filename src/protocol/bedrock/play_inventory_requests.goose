@@ -486,7 +486,7 @@ fn handle_bedrock_block_pick_request(
     let bx, by, bz, _add_user_data, req_hotbar_slot, ok = bedrock_packets::decode_block_pick_request(body);
     if !ok { return; }
 
-    let block_state = world::get_block(w, bx, by, bz);
+    let block_state = world::get_block_dim(w, pmgr.players[pidx].dim, bx, by, bz);
     let picked_id = bedrock_pick_block_item(block_state);
     if picked_id == item::ITEM_AIR { return; }
 

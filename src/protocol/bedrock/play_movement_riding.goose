@@ -16,12 +16,12 @@ import protocol.bedrock.play_movement_world;
 
 var g_bride_pkt: u8[>..] = [];
 
-fn horse_can_occupy(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+fn horse_can_occupy(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
     let bx = floor(x) as i32;
     let by = floor(y) as i32;
     let bz = floor(z) as i32;
-    if is_solid_support_block(world::get_block(w, bx, by, bz)) { return false; }
-    if is_solid_support_block(world::get_block(w, bx, by + 1, bz)) { return false; }
+    if is_solid_support_block(world::get_block_dim(w, dim, bx, by, bz)) { return false; }
+    if is_solid_support_block(world::get_block_dim(w, dim, bx, by + 1, bz)) { return false; }
     return true;
 }
 
@@ -61,14 +61,15 @@ fn handle_bedrock_riding_input(
         let ny = bt.y;
         var nz = bt.z;
         if move_z > 0.05 || move_z < -0.05 {
-            let b_under = world::get_block(w, floor(bt.x) as i32, floor(bt.y - 0.5) as i32, floor(bt.z) as i32);
-            let b_here = world::get_block(w, floor(bt.x) as i32, floor(bt.y) as i32, floor(bt.z) as i32);
+            let bdim = pmgr.players[pidx].dim;
+            let b_under = world::get_block_dim(w, bdim, floor(bt.x) as i32, floor(bt.y - 0.5) as i32, floor(bt.z) as i32);
+            let b_here = world::get_block_dim(w, bdim, floor(bt.x) as i32, floor(bt.y) as i32, floor(bt.z) as i32);
             let in_water = b_under == blocks::WATER || b_here == blocks::WATER;
             let speed: f64 = if in_water { 0.35 } else { 0.12 };
             let rad:   f64 = nyaw * 0.017453292519943295;
             let cand_x = bt.x - sin(rad) * move_z * speed;
             let cand_z = bt.z + cos(rad) * move_z * speed;
-            let dst_blk = world::get_block(w, floor(cand_x) as i32, floor(bt.y + 0.2) as i32, floor(cand_z) as i32);
+            let dst_blk = world::get_block_dim(w, bdim, floor(cand_x) as i32, floor(bt.y + 0.2) as i32, floor(cand_z) as i32);
             if !is_solid_support_block(dst_blk) {
                 nx = cand_x;
                 nz = cand_z;
@@ -151,25 +152,26 @@ fn handle_bedrock_riding_input(
             let cand_z = hz + dz;
             let step_y = floor(hy) + 1.0;
 
-            if horse_can_occupy(w, cand_x, hy, cand_z) {
+            let hdim = pmgr.players[pidx].dim;
+            if horse_can_occupy(w, hdim, cand_x, hy, cand_z) {
                 nx = cand_x;
                 nz = cand_z;
-            } else if mobs.mobs[midx].on_ground && horse_can_occupy(w, cand_x, step_y, cand_z) {
+            } else if mobs.mobs[midx].on_ground && horse_can_occupy(w, hdim, cand_x, step_y, cand_z) {
                 // Vanilla horse 1.0 full-block auto step-up.
                 nx = cand_x;
                 ny = step_y;
                 nz = cand_z;
             } else {
                 // Slide smoothly along individual axes when brushing against a wall.
-                if horse_can_occupy(w, cand_x, hy, hz) {
+                if horse_can_occupy(w, hdim, cand_x, hy, hz) {
                     nx = cand_x;
-                } else if mobs.mobs[midx].on_ground && horse_can_occupy(w, cand_x, step_y, hz) {
+                } else if mobs.mobs[midx].on_ground && horse_can_occupy(w, hdim, cand_x, step_y, hz) {
                     nx = cand_x;
                     ny = step_y;
                 }
-                if horse_can_occupy(w, nx, ny, cand_z) {
+                if horse_can_occupy(w, hdim, nx, ny, cand_z) {
                     nz = cand_z;
-                } else if mobs.mobs[midx].on_ground && horse_can_occupy(w, nx, step_y, cand_z) {
+                } else if mobs.mobs[midx].on_ground && horse_can_occupy(w, hdim, nx, step_y, cand_z) {
                     nz = cand_z;
                     ny = step_y;
                 }

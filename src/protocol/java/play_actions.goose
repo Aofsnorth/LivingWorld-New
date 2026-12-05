@@ -121,15 +121,14 @@ fn handle_java_pick_block(
     if payload.len < 8 { return; }
     let packed, ok = binary::read_u64be(payload, 0);
     if !ok { return; }
-    let bx, by, bz = codec::unpack_pos(packed);
-    let blk = world::get_block(w, bx, by, bz);
-    if blocks::is_air(blk) { return; }
-    let item_id = block_name_to_pick_item_id(blocks::props(blk).name);
-    if item_id == item::ITEM_AIR { return; }
-
     let pidx = c.player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let p .= pmgr.players[pidx];
+    let bx, by, bz = codec::unpack_pos(packed);
+    let blk = world::get_block_dim(w, p.dim, bx, by, bz);
+    if blocks::is_air(blk) { return; }
+    let item_id = block_name_to_pick_item_id(blocks::props(blk).name);
+    if item_id == item::ITEM_AIR { return; }
     // 1. If already in hotbar (0..8), select that slot and notify client + equipment observers.
     for i in player::HOTBAR_SIZE {
         if !item::is_empty(p.inventory[i]) && p.inventory[i].item_id == item_id {

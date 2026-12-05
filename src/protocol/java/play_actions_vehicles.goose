@@ -71,17 +71,21 @@ fn resync_java_vehicle(
     send_conn(c, g_veh_pkt);
 }
 
-fn compute_safe_dismount_y(w: world::World&, vx: f64, vy: f64, vz: f64) -> f64 {
+fn compute_safe_dismount_y_dim(w: world::World&, dim: i32, vx: f64, vy: f64, vz: f64) -> f64 {
     let bx = floor(vx) as i32;
     let by = floor(vy) as i32;
     let bz = floor(vz) as i32;
-    if blocks::is_solid(world::get_block(w, bx, by, bz)) {
+    if blocks::is_solid(world::get_block_dim(w, dim, bx, by, bz)) {
         return by + 1.0;
     }
-    if blocks::is_solid(world::get_block(w, bx, by - 1, bz)) {
+    if blocks::is_solid(world::get_block_dim(w, dim, bx, by - 1, bz)) {
         return by;
     }
     return vy + 0.5;
+}
+
+fn compute_safe_dismount_y(w: world::World&, vx: f64, vy: f64, vz: f64) -> f64 {
+    return compute_safe_dismount_y_dim(w, world::DIM_OVERWORLD, vx, vy, vz);
 }
 
 fn handle_java_entity_interact(
@@ -338,7 +342,7 @@ fn handle_java_vehicle_input(
                 }
             }
         }
-        let safe_y = compute_safe_dismount_y(w, vx, vy, vz);
+        let safe_y = compute_safe_dismount_y_dim(w, pmgr.players[pidx].dim, vx, vy, vz);
         let dismounted_boat = boat::dismount_player(pmgr.players[pidx].entity_id, boat::ORIGIN_JAVA);
         if dismounted_boat > 0 {
             pmgr.players[pidx].riding_entity_id = -1;

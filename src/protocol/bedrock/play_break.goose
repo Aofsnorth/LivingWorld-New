@@ -130,7 +130,7 @@ fn bedrock_break_ticks(w: world::World&, p: player::Player&, block_id: u16) -> i
     var bt = blocks::break_ticks(block_id, tk, tier, spd);
     if bt < 1 { return bt; }
     let eye_off = if p.swimming { 0.4 } else { 1.62 };
-    let eye_blk = world::get_block(w, floor(p.x) as i32, floor(p.y + eye_off) as i32, floor(p.z) as i32);
+    let eye_blk = world::get_block_dim(w, p.dim, floor(p.x) as i32, floor(p.y + eye_off) as i32, floor(p.z) as i32);
     if blocks::is_water(eye_blk) { bt *= 5; }
     if !p.on_ground { bt *= 5; }
     let eff_mult = player::mining_speed_multiplier(p);
@@ -169,7 +169,7 @@ fn refresh_peer_crack_on_tool_change(s: Server&, peer_idx: i64, pidx: i64, w: wo
     let bx = s.peers[peer_idx].break_x;
     let by = s.peers[peer_idx].break_y;
     let bz = s.peers[peer_idx].break_z;
-    let cur_blk = world::get_block(w, bx, by, bz);
+    let cur_blk = world::get_block_dim(w, pmgr.players[pidx].dim, bx, by, bz);
     if cur_blk == blocks::AIR {
         clear_peer_crack(s, peer_idx, pmgr, pidx);
         return;
@@ -221,9 +221,10 @@ fn break_block_bedrock_with_sync(
     drop_store:     drops::Store&,
     containers:     container::Store&,
 ) {
-    let cur_blk = world::get_block(w, bx, by, bz);
+    let pdim = pmgr.players[pidx].dim;
+    let cur_blk = world::get_block_dim(w, pdim, bx, by, bz);
     if cur_blk == blocks::AIR { return; }
-    if pmgr.players[pidx].gamemode == 2 {
+    if pmgr.players[pidx].gamemode == 2 || pmgr.players[pidx].gamemode == 3 {
         emit_block_change(s, bx, by, bz, cur_blk);
         return;
     }
@@ -242,7 +243,7 @@ fn break_block_bedrock_with_sync(
         emit_block_change(s, bx, by, bz, cur_blk);
         return;
     }
-    world::set_block(w, bx, by, bz, blocks::AIR);
+    world::set_block_dim(w, pdim, bx, by, bz, blocks::AIR);
     emit_block_change(s, bx, by, bz, blocks::AIR);
     // Clear crack overlay and play native Bedrock break particles + break sound (LevelEvent 2001)
     g_bbrk_pkt.clear();
@@ -261,7 +262,7 @@ fn break_block_bedrock_with_sync(
 
     // Queue nearby leaves for vanilla decay when a log/wood/stem is chopped.
     if randomticks::is_log_block(cur_blk) {
-        randomticks::notify_log_broken(w, world::DIM_OVERWORLD, bx, by, bz);
+        randomticks::notify_log_broken(w, pdim, bx, by, bz);
     }
 
     // Clear paired upper/lower half of 2-block-tall plants.
@@ -272,12 +273,12 @@ fn break_block_bedrock_with_sync(
         for di in 2 {
             let oy = by + dys[di];
             if oy < -64 || oy > 319 { continue; }
-            let ob = world::get_block(w, bx, oy, bz);
+            let ob = world::get_block_dim(w, pdim, bx, oy, bz);
             if ob == blocks::AIR { continue; }
             g_bbrk_str2.clear();
             blocks::append_name(ob, g_bbrk_str2);
             if g_bbrk_str2 == g_bbrk_str {
-                world::set_block(w, bx, oy, bz, blocks::AIR);
+                world::set_block_dim(w, pdim, bx, oy, bz, blocks::AIR);
                 emit_block_change(s, bx, oy, bz, blocks::AIR);
                 g_bbrk_pkt.clear();
                 let obrid = blockconv::canonical_to_bedrock(ob) as! i32;
@@ -291,7 +292,7 @@ fn break_block_bedrock_with_sync(
     }
 
     var popped_list: crack::PoppedBlock[>..] = [];
-    let _ = crack::cascade_support_break_collect(w, bx, by, bz, popped_list);
+    let _ = crack::cascade_support_break_collect_dim(w, pdim, bx, by, bz, popped_list);
     for pb in popped_list {
         emit_block_change(s, pb.x, pb.y, pb.z, blocks::AIR);
         if pb.drop_loot {
@@ -517,8 +518,12 @@ fn handle_bedrock_break_action_with_sync(
 ) {
     if act == bedrock_packets::PLAYER_ACTION_START_BREAK {
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
-        let cur_blk = world::get_block(w, bx, by, bz);
+        let cur_blk = world::get_block_dim(w, pmgr.players[pidx].dim, bx, by, bz);
         if cur_blk == blocks::AIR { return; }
+        if pmgr.players[pidx].gamemode == 2 || pmgr.players[pidx].gamemode == 3 {
+            emit_block_change(s, bx, by, bz, cur_blk);
+            return;
+        }
         let h = blocks::hardness(cur_blk);
         if pmgr.players[pidx].gamemode == 1 || h == 0.0 {
             clear_peer_crack(s, peer_idx, pmgr, pidx);
@@ -547,8 +552,12 @@ fn handle_bedrock_break_action_with_sync(
         }
     } else if act == bedrock_packets::PLAYER_ACTION_CONTINUE_DESTROY {
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
-        let cur_blk = world::get_block(w, bx, by, bz);
+        let cur_blk = world::get_block_dim(w, pmgr.players[pidx].dim, bx, by, bz);
         if cur_blk == blocks::AIR { return; }
+        if pmgr.players[pidx].gamemode == 2 || pmgr.players[pidx].gamemode == 3 {
+            emit_block_change(s, bx, by, bz, cur_blk);
+            return;
+        }
         let bt = bedrock_break_ticks(w, pmgr.players[pidx], cur_blk);
         if bt <= 0 { return; }
         var speed: i32 = 65535 / bt;
@@ -593,7 +602,7 @@ fn handle_bedrock_break_action_with_sync(
         }
     } else if act == bedrock_packets::PLAYER_ACTION_CRACK_BREAK {
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
-        let cur_blk = world::get_block(w, bx, by, bz);
+        let cur_blk = world::get_block_dim(w, pmgr.players[pidx].dim, bx, by, bz);
         if cur_blk != blocks::AIR {
             let f = if face >= 0 && face <= 5 { face } else { 1 };
             let brid = blockconv::canonical_to_bedrock(cur_blk) as! i32;
@@ -635,7 +644,7 @@ fn handle_bedrock_break_action_with_sync(
         if s.pending_effects.len < 32 {
             s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: 10 });
         }
-        resync_block_to_peer(s, peer_idx, w, bx, by, bz);
+        resync_block_to_peer_dim(s, peer_idx, w, pmgr.players[pidx].dim, bx, by, bz);
     } else if act == bedrock_packets::PLAYER_ACTION_STOP_BREAK {
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
         if s.peers[peer_idx].breaking {

@@ -124,9 +124,9 @@ fn encode_furnace_content(
 fn send_use_item_on_resync(c: JavaConn&, w: world::World&, bx: i32, by: i32, bz: i32, face: i32) {
     let ax, ay, az = java_offset_by_face(bx, by, bz, face);
     g_jp_resync_pkt.clear();
-    java_packets::encode_block_update(g_jp_resync_pkt, bx, by, bz, world::get_block(w, bx, by, bz));
+    java_packets::encode_block_update(g_jp_resync_pkt, bx, by, bz, world::get_block_dim(w, world::DIM_OVERWORLD, bx, by, bz));
     if ax != bx || ay != by || az != bz {
-        java_packets::encode_block_update(g_jp_resync_pkt, ax, ay, az, world::get_block(w, ax, ay, az));
+        java_packets::encode_block_update(g_jp_resync_pkt, ax, ay, az, world::get_block_dim(w, world::DIM_OVERWORLD, ax, ay, az));
     }
     send_conn(c, g_jp_resync_pkt);
 }
@@ -223,14 +223,15 @@ fn reject_java_placement(
     sz:         i32,
 ) {
     g_jp_reject_pkt.clear();
+    let rdim = pmgr.players[c.player_idx].dim;
     if py >= chunk::MIN_Y && py <= chunk::MAX_Y {
-        java_packets::encode_block_update(g_jp_reject_pkt, px, py, pz, world::get_block(w, px, py, pz));
+        java_packets::encode_block_update(g_jp_reject_pkt, px, py, pz, world::get_block_dim(w, rdim, px, py, pz));
     }
     if (bx != px || by != py || bz != pz) && by >= chunk::MIN_Y && by <= chunk::MAX_Y {
-        java_packets::encode_block_update(g_jp_reject_pkt, bx, by, bz, world::get_block(w, bx, by, bz));
+        java_packets::encode_block_update(g_jp_reject_pkt, bx, by, bz, world::get_block_dim(w, rdim, bx, by, bz));
     }
     if has_second && sy >= chunk::MIN_Y && sy <= chunk::MAX_Y {
-        java_packets::encode_block_update(g_jp_reject_pkt, sx, sy, sz, world::get_block(w, sx, sy, sz));
+        java_packets::encode_block_update(g_jp_reject_pkt, sx, sy, sz, world::get_block_dim(w, rdim, sx, sy, sz));
     }
     if g_jp_reject_pkt.len > 0 {
         send_conn(c, g_jp_reject_pkt);
@@ -270,12 +271,13 @@ fn place_java_block(
     blocks::append_name(base_place, g_jp_place_bname);
     // 1. Try double-slab merge on clicked block first
     let merged = blocks::try_merge_double_slab(target_blk, g_jp_place_bname, face, cy);
+    let pdim = pmgr.players[c.player_idx].dim;
     if merged >= 0 {
         if !player::can_place_block_at(pmgr, bx, by, bz, merged as u16) {
             reject_java_placement(c, w, pmgr, bx, by, bz, bx, by, bz, false, 0, 0, 0);
             return;
         }
-        world::set_block(w, bx, by, bz, merged as u16);
+        world::set_block_dim(w, pdim, bx, by, bz, merged as u16);
         broadcast_block_update(s, bx, by, bz, merged as u16);
         if pmgr.players[c.player_idx].gamemode != GM_CREATIVE && pmgr.players[c.player_idx].inventory[slot].count > 0 {
             pmgr.players[c.player_idx].inventory[slot].count--;
@@ -304,7 +306,7 @@ fn place_java_block(
         reject_java_placement(c, w, pmgr, px, py, pz, bx, by, bz, false, 0, 0, 0);
         return;
     }
-    let existing = world::get_block(w, px, py, pz);
+    let existing = world::get_block_dim(w, pdim, px, py, pz);
     let is_door = is_java_door_name(g_jp_place_bname);
     let is_bed = is_java_bed_name(g_jp_place_bname);
     if !blocks::is_replaceable(existing) {
@@ -332,7 +334,7 @@ fn place_java_block(
         pmgr.players[c.player_idx].gamemode == GM_CREATIVE,
         pmgr.players[c.player_idx].ac_profile,
     );
-    let support_ok = world::can_place_block_support(w, px, py, pz, final_id, face);
+    let support_ok = world::can_place_block_support_dim(w, pdim, px, py, pz, final_id, face);
     let is_double = blocks::is_double_plant(final_id);
 
     if is_door {
@@ -348,15 +350,15 @@ fn place_java_block(
             reject_java_placement(c, w, pmgr, px, py, pz, bx, by, bz, true, px, py + 1, pz);
             return;
         }
-        world::set_block(w, px, py, pz, final_id);
-        world::set_block(w, px, py + 1, pz, upper_id);
+        world::set_block_dim(w, pdim, px, py, pz, final_id);
+        world::set_block_dim(w, pdim, px, py + 1, pz, upper_id);
         broadcast_block_update(s, px, py, pz, final_id);
         broadcast_block_update(s, px, py + 1, pz, upper_id);
     } else if is_bed {
         let head_id, hdx, hdz, head_ok = resolve_bed_head_half(final_id);
         let hx = px + hdx;
         let hz = pz + hdz;
-        let head_existing = world::get_block(w, hx, py, hz);
+        let head_existing = world::get_block_dim(w, pdim, hx, py, hz);
         let can_both = player::can_place_block_at(pmgr, px, py, pz, final_id)
             && player::can_place_block_at(pmgr, hx, py, hz, head_id);
         if !place_reach_ok
@@ -368,8 +370,8 @@ fn place_java_block(
             reject_java_placement(c, w, pmgr, px, py, pz, bx, by, bz, head_ok, hx, py, hz);
             return;
         }
-        world::set_block(w, px, py, pz, final_id);
-        world::set_block(w, hx, py, hz, head_id);
+        world::set_block_dim(w, pdim, px, py, pz, final_id);
+        world::set_block_dim(w, pdim, hx, py, hz, head_id);
         broadcast_block_update(s, px, py, pz, final_id);
         broadcast_block_update(s, hx, py, hz, head_id);
     } else if is_double {
@@ -383,8 +385,8 @@ fn place_java_block(
             reject_java_placement(c, w, pmgr, px, py, pz, bx, by, bz, true, px, py + 1, pz);
             return;
         }
-        world::set_block(w, px, py, pz, final_id);
-        world::set_block(w, px, py + 1, pz, upper_id);
+        world::set_block_dim(w, pdim, px, py, pz, final_id);
+        world::set_block_dim(w, pdim, px, py + 1, pz, upper_id);
         broadcast_block_update(s, px, py, pz, final_id);
         broadcast_block_update(s, px, py + 1, pz, upper_id);
     } else {
@@ -395,7 +397,7 @@ fn place_java_block(
             reject_java_placement(c, w, pmgr, px, py, pz, bx, by, bz, false, 0, 0, 0);
             return;
         }
-        world::set_block(w, px, py, pz, final_id);
+        world::set_block_dim(w, pdim, px, py, pz, final_id);
         broadcast_block_update(s, px, py, pz, final_id);
         if g_jp_place_bname == "minecraft:furnace" {
             let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.Regular);

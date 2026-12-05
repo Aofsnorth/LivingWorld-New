@@ -40,7 +40,7 @@ fn try_place_java_minecart(
     item::append_name(held.item_id, iname);
     if !minecart::is_minecart_item(iname) { return false; }
 
-    let target_blk = world::get_block(w, bx, by, bz);
+    let target_blk = world::get_block_dim(w, p.dim, bx, by, bz);
     if !minecart::is_rail_state(target_blk) {
         return true;
     }
@@ -102,7 +102,7 @@ fn try_place_java_boat(
         rbz = fz;
         placed = true;
     } else if has_block {
-        let target_blk = world::get_block(w, bx, by, bz);
+        let target_blk = world::get_block_dim(w, p.dim, bx, by, bz);
         if target_blk == blocks::WATER {
             sx = bx + 0.5;
             sy = by + 0.9;
@@ -110,7 +110,7 @@ fn try_place_java_boat(
             placed = true;
         } else {
             let ox, oy, oz = java_offset_by_face(bx, by, bz, face);
-            let adj = world::get_block(w, ox, oy, oz);
+            let adj = world::get_block_dim(w, p.dim, ox, oy, oz);
             if adj == blocks::WATER {
                 sx = ox + 0.5;
                 sy = oy + 0.9;
@@ -201,7 +201,7 @@ fn try_use_java_spawn_egg(
         return true;
     }
 
-    let target_blk = world::get_block(w, bx, by, bz);
+    let target_blk = world::get_block_dim(w, p.dim, bx, by, bz);
     var px = bx;
     var py = by;
     var pz = bz;

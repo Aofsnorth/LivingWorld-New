@@ -87,7 +87,8 @@ fn handle_bedrock_click_block(
         };
     }
 
-    let target_blk = world::get_block(w, bx, by, bz);
+    let pdim = pmgr.players[pidx].dim;
+    let target_blk = world::get_block_dim(w, pdim, bx, by, bz);
     if try_open_bedrock_container_or_bed(s, peer_idx, pidx, bx, by, bz, target_blk, w, pmgr, containers) {
         return;
     }
@@ -130,11 +131,11 @@ fn handle_bedrock_click_block(
         let merged = blocks::try_merge_double_slab(target_blk, g_bblk_bname, face, 0.5);
         if merged >= 0 {
             if !player::can_place_block_at(pmgr, bx, by, bz, merged as u16) {
-                resync_block_to_peer(s, peer_idx, w, bx, by, bz);
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
                 resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
                 return;
             }
-            world::set_block(w, bx, by, bz, merged as u16);
+            world::set_block_dim(w, pdim, bx, by, bz, merged as u16);
             emit_block_change(s, bx, by, bz, merged as u16);
             g_bblk_psnd.clear();
             bedrock_packets::encode_play_sound(g_bblk_psnd, bedrock_packets::place_sound_for_block(g_bblk_bname), bx + 0.5, by + 0.5, bz + 0.5, 1.0, 0.79);
@@ -168,7 +169,7 @@ fn handle_bedrock_click_block(
             return;
         }
         let is_door = is_door_name(g_bblk_bname);
-        let existing = world::get_block(w, px, py, pz);
+        let existing = world::get_block_dim(w, pdim, px, py, pz);
         if blocks::is_replaceable(existing) {
             let resolved = blocks::resolve_placement_state(
                 g_bblk_bname,
@@ -180,23 +181,23 @@ fn handle_bedrock_click_block(
                 0.5,
             );
             let place_id = if resolved != blocks::AIR { resolved } else { base_place };
-            if !can_place_vanilla_block(w, px, py, pz, face, g_bblk_bname, place_id, existing) {
-                resync_block_to_peer(s, peer_idx, w, px, py, pz);
+            if !can_place_vanilla_block_dim(w, pdim, px, py, pz, face, g_bblk_bname, place_id, existing) {
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py, pz);
                 if (is_door || blocks::is_double_plant(place_id)) && py + 1 <= 319 {
-                    resync_block_to_peer(s, peer_idx, w, px, py + 1, pz);
+                    resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py + 1, pz);
                 }
                 resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
                 return;
             }
             var door_upper_id: u16 = blocks::AIR;
             if is_door {
-                let below = if py > -64 { world::get_block(w, px, py - 1, pz) } else { blocks::AIR };
+                let below = if py > -64 { world::get_block_dim(w, pdim, px, py - 1, pz) } else { blocks::AIR };
                 let support_ok = py > -64 && is_solid_top_support(below);
-                let above_ok = py + 1 <= 319 && blocks::is_replaceable(world::get_block(w, px, py + 1, pz));
+                let above_ok = py + 1 <= 319 && blocks::is_replaceable(world::get_block_dim(w, pdim, px, py + 1, pz));
                 door_upper_id = resolve_door_upper_state(place_id);
                 if !support_ok || !above_ok || door_upper_id == blocks::AIR {
-                    resync_block_to_peer(s, peer_idx, w, px, py, pz);
-                    if py + 1 <= 319 { resync_block_to_peer(s, peer_idx, w, px, py + 1, pz); }
+                    resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py, pz);
+                    if py + 1 <= 319 { resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py + 1, pz); }
                     resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
                     return;
                 }
@@ -216,15 +217,15 @@ fn handle_bedrock_click_block(
                 || !player::can_place_block_at(pmgr, px, py, pz, place_id)
                 || !upper_place_ok
                 || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[pidx].username, px, py, pz, place_id) {
-                resync_block_to_peer(s, peer_idx, w, px, py, pz);
-                if is_door && py + 1 <= 319 { resync_block_to_peer(s, peer_idx, w, px, py + 1, pz); }
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py, pz);
+                if is_door && py + 1 <= 319 { resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py + 1, pz); }
                 resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
                 return;
             }
-            world::set_block(w, px, py, pz, place_id);
+            world::set_block_dim(w, pdim, px, py, pz, place_id);
             emit_block_change(s, px, py, pz, place_id);
             if s.udp_fd < 0 {
-                resync_block_to_peer(s, peer_idx, w, px, py, pz);
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py, pz);
             }
             if g_bblk_bname == "minecraft:furnace" {
                 let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.Regular);
@@ -235,7 +236,7 @@ fn handle_bedrock_click_block(
             } else if g_bblk_bname == "minecraft:chest" || g_bblk_bname == "minecraft:trapped_chest" || g_bblk_bname == "minecraft:barrel" {
                 let _ = container::ensure_chest(containers, px, py, pz);
                 if g_bblk_bname == "minecraft:chest" || g_bblk_bname == "minecraft:trapped_chest" {
-                    let pidx_pair = find_matching_bedrock_chest_partner(w, containers, px, py, pz, g_bblk_bname);
+                    let pidx_pair = find_matching_bedrock_chest_partner_dim(w, pdim, containers, px, py, pz, g_bblk_bname);
                     if pidx_pair >= 0 {
                         let ptx = containers.chests[pidx_pair].x;
                         let pty = containers.chests[pidx_pair].y;
@@ -251,7 +252,7 @@ fn handle_bedrock_click_block(
                 }
             }
             if is_door {
-                world::set_block(w, px, py + 1, pz, door_upper_id);
+                world::set_block_dim(w, pdim, px, py + 1, pz, door_upper_id);
                 emit_block_change(s, px, py + 1, pz, door_upper_id);
             }
             // Guaranteed place-sound + local/foreign arm swing (mirrors Go handler_packets.go)
@@ -281,7 +282,7 @@ fn handle_bedrock_click_block(
         } else {
             emit_block_change(s, px, py, pz, existing);
             if is_door && py + 1 <= 319 {
-                resync_block_to_peer(s, peer_idx, w, px, py + 1, pz);
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py + 1, pz);
             }
             resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
         }

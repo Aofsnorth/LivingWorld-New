@@ -5,6 +5,7 @@ namespace test_vanilla_parity;
 import std;
 import binary;
 import lw.world.world;
+import lw.world.crack;
 import lw.world.fluid_flow;
 import lw.world.interact;
 import lw.entity.player;
@@ -36,6 +37,7 @@ fn run_all() {
     test_wave76_parity();
     test_wave77_parity();
     test_wave78_parity();
+    test_wave79_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -810,4 +812,61 @@ fn test_wave78_parity() {
     assert(world::get_block_dim(w, world::DIM_NETHER, 14, 64, 14) != cauldron_id);
     assert(world::get_block_dim(w, world::DIM_OVERWORLD, 14, 64, 14) == cauldron_id);
     interact::reset_functional_state();
+}
+
+fn test_wave79_parity() {
+    var w = world::World {};
+    let stone_id = blocks::id_by_state_str("minecraft:stone") as u16;
+    let torch_id = blocks::id_by_state_str("minecraft:torch") as u16;
+    let oak_lo = blocks::id_by_state_str("minecraft:oak_door[facing=north,half=lower,hinge=left,open=false,powered=false]") as u16;
+    let oak_hi = blocks::id_by_state_str("minecraft:oak_door[facing=north,half=upper,hinge=left,open=false,powered=false]") as u16;
+    assert(stone_id != blocks::AIR && torch_id != blocks::AIR);
+
+    // 1. cascade_support_break_collect_dim in Nether pops torch + oak door without affecting Overworld.
+    world::set_block_dim(w, world::DIM_OVERWORLD, 16, 64, 16, stone_id);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 16, 65, 16, torch_id);
+    world::set_block_dim(w, world::DIM_NETHER, 16, 64, 16, stone_id);
+    world::set_block_dim(w, world::DIM_NETHER, 16, 65, 16, torch_id);
+    world::set_block_dim(w, world::DIM_NETHER, 16, 64, 16, blocks::AIR);
+    var popped: crack::PoppedBlock[>..] = [];
+    let cnt_torch = crack::cascade_support_break_collect_dim(w, world::DIM_NETHER, 16, 64, 16, popped);
+    assert(cnt_torch >= 1 && popped.len >= 1);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 16, 65, 16) == blocks::AIR);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 16, 64, 16) == stone_id);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 16, 65, 16) == torch_id);
+
+    world::set_block_dim(w, world::DIM_OVERWORLD, 18, 64, 18, stone_id);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 18, 65, 18, oak_lo);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 18, 66, 18, oak_hi);
+    world::set_block_dim(w, world::DIM_NETHER, 18, 64, 18, stone_id);
+    world::set_block_dim(w, world::DIM_NETHER, 18, 65, 18, oak_lo);
+    world::set_block_dim(w, world::DIM_NETHER, 18, 66, 18, oak_hi);
+    world::set_block_dim(w, world::DIM_NETHER, 18, 64, 18, blocks::AIR);
+    popped.clear();
+    let cnt_door = crack::cascade_support_break_collect_dim(w, world::DIM_NETHER, 18, 64, 18, popped);
+    assert(cnt_door >= 2);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 18, 65, 18) == blocks::AIR);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 18, 66, 18) == blocks::AIR);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 18, 65, 18) == oak_lo);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 18, 66, 18) == oak_hi);
+
+    // 2. cascade_support_break_dim in End leaves Overworld and Nether intact.
+    world::set_block_dim(w, world::DIM_OVERWORLD, 22, 64, 22, stone_id);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 22, 65, 22, torch_id);
+    world::set_block_dim(w, world::DIM_NETHER, 22, 64, 22, stone_id);
+    world::set_block_dim(w, world::DIM_NETHER, 22, 65, 22, torch_id);
+    world::set_block_dim(w, world::DIM_END, 22, 64, 22, stone_id);
+    world::set_block_dim(w, world::DIM_END, 22, 65, 22, torch_id);
+    world::set_block_dim(w, world::DIM_END, 22, 64, 22, blocks::AIR);
+    let cnt_end = crack::cascade_support_break_dim(w, world::DIM_END, 22, 64, 22);
+    assert(cnt_end >= 1);
+    assert(world::get_block_dim(w, world::DIM_END, 22, 65, 22) == blocks::AIR);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 22, 65, 22) == torch_id);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 22, 65, 22) == torch_id);
+
+    // 3. can_place_block_support_dim allows torch on stone in Nether while rejecting air below in Overworld.
+    world::set_block_dim(w, world::DIM_OVERWORLD, 26, 64, 26, blocks::AIR);
+    world::set_block_dim(w, world::DIM_NETHER, 26, 64, 26, stone_id);
+    assert(world::can_place_block_support_dim(w, world::DIM_NETHER, 26, 65, 26, torch_id, 1));
+    assert(!world::can_place_block_support_dim(w, world::DIM_OVERWORLD, 26, 65, 26, torch_id, 1));
 }

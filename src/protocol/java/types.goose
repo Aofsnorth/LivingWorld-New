@@ -59,6 +59,7 @@ struct JavaConn {
     open_bx:               i32                = 0,
     open_by:               i32                = 0,
     open_bz:               i32                = 0,
+    open_dim:              i32                = 0,
     state_id:              i32                = 1,
     cursor:                item::ItemStack    = item::ItemStack {},
     drag_active:           bool               = false,

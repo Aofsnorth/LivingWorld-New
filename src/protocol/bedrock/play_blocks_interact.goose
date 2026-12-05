@@ -27,8 +27,9 @@ var g_bint_name:      u8[>..]  = [];
 var g_bint_state:     u8[>..]  = [];
 var g_bint_near_blks: u16[>..] = [];
 
-fn find_matching_bedrock_chest_partner(
+fn find_matching_bedrock_chest_partner_dim(
     w:           world::World&,
+    dim:         i32,
     containers:  container::Store&,
     bx:          i32,
     by:          i32,
@@ -43,7 +44,7 @@ fn find_matching_bedrock_chest_partner(
         let nz = bz + dzs[di];
         let pidx = container::find_chest(containers, nx, by, nz);
         if pidx < 0 { continue; }
-        let nb = world::get_block(w, nx, by, nz);
+        let nb = world::get_block_dim(w, dim, nx, by, nz);
         g_bint_state.clear();
         blocks::append_name(nb, g_bint_state);
         if g_bint_state == target_name {
@@ -51,6 +52,17 @@ fn find_matching_bedrock_chest_partner(
         }
     }
     return -1;
+}
+
+fn find_matching_bedrock_chest_partner(
+    w:           world::World&,
+    containers:  container::Store&,
+    bx:          i32,
+    by:          i32,
+    bz:          i32,
+    target_name: const u8[:],
+) -> i64 {
+    return find_matching_bedrock_chest_partner_dim(w, world::DIM_OVERWORLD, containers, bx, by, bz, target_name);
 }
 
 fn try_open_bedrock_container_or_bed(
@@ -85,7 +97,7 @@ fn try_open_bedrock_container_or_bed(
             s.peers[peer_idx].open_bx = bx;
             s.peers[peer_idx].open_by = by;
             s.peers[peer_idx].open_bz = bz;
-            resync_block_to_peer(s, peer_idx, w, bx, by, bz);
+            resync_block_to_peer_dim(s, peer_idx, w, pmgr.players[pidx].dim, bx, by, bz);
             g_bint_pkt.clear();
             bedrock_packets::encode_container_open(g_bint_pkt, WINDOW_ID_CHEST, CONTAINER_TYPE_CHEST, bx, by, bz, -1);
             send_reliable(s, peer_idx, g_bint_pkt);
@@ -114,7 +126,7 @@ fn try_open_bedrock_container_or_bed(
                     var dx: i32 = -2;
                     while dx <= 2 {
                         if dx != 0 || dy != 0 || dz != 0 {
-                            g_bint_near_blks.push(world::get_block(w, bx + dx, by + dy, bz + dz));
+                            g_bint_near_blks.push(world::get_block_dim(w, pmgr.players[pidx].dim, bx + dx, by + dy, bz + dz));
                         }
                         dx++;
                     }
@@ -130,7 +142,7 @@ fn try_open_bedrock_container_or_bed(
             || g_bint_name == "minecraft:chest"
             || g_bint_name == "minecraft:trapped_chest";
         let partner_idx: i64 = if is_chest_block {
-            find_matching_bedrock_chest_partner(w, containers, bx, by, bz, g_bint_name)
+            find_matching_bedrock_chest_partner_dim(w, pmgr.players[pidx].dim, containers, bx, by, bz, g_bint_name)
         } else {
             -1
         };
@@ -149,7 +161,7 @@ fn try_open_bedrock_container_or_bed(
         s.peers[peer_idx].open_bx = bx;
         s.peers[peer_idx].open_by = by;
         s.peers[peer_idx].open_bz = bz;
-        resync_block_to_peer(s, peer_idx, w, bx, by, bz);
+        resync_block_to_peer_dim(s, peer_idx, w, pmgr.players[pidx].dim, bx, by, bz);
         if partner_idx >= 0 {
             let ptx = containers.chests[partner_idx].x;
             let pty = containers.chests[partner_idx].y;
@@ -227,7 +239,7 @@ fn try_open_bedrock_container_or_bed(
         s.peers[peer_idx].open_bx = bx;
         s.peers[peer_idx].open_by = by;
         s.peers[peer_idx].open_bz = bz;
-        resync_block_to_peer(s, peer_idx, w, bx, by, bz);
+        resync_block_to_peer_dim(s, peer_idx, w, pmgr.players[pidx].dim, bx, by, bz);
         g_bint_pkt.clear();
         bedrock_packets::encode_container_open(g_bint_pkt, WINDOW_ID_FURNACE, ctype, bx, by, bz, -1);
         send_reliable(s, peer_idx, g_bint_pkt);
@@ -513,7 +525,8 @@ fn try_interact_bedrock_block(
 
     // Interact with redstone/doors/trapdoors/fence gates/levers when not sneaking with an item
     if redstone::interact_block(w, bx, by, bz) {
-        let new_st = world::get_block(w, bx, by, bz);
+        let rdim = pmgr.players[pidx].dim;
+        let new_st = world::get_block_dim(w, rdim, bx, by, bz);
         emit_block_change(s, bx, by, bz, new_st);
         g_bint_name.clear();
         blocks::append_name(new_st, g_bint_name);
@@ -522,7 +535,7 @@ fn try_interact_bedrock_block(
         if is_door_name(g_bint_name) {
             let other_y = if name_contains(g_bint_state, "half=lower") { by + 1 } else { by - 1 };
             if other_y >= -64 && other_y <= 319 {
-                emit_block_change(s, bx, other_y, bz, world::get_block(w, bx, other_y, bz));
+                emit_block_change(s, bx, other_y, bz, world::get_block_dim(w, rdim, bx, other_y, bz));
             }
         }
         let is_open_now = name_contains(g_bint_state, "open=true");

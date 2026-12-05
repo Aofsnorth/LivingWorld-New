@@ -171,11 +171,11 @@ fn is_solid_face_support(blk: u16) -> bool {
     return blocks::is_solid(blk);
 }
 
-fn has_adjacent_water(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+fn has_adjacent_water(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let dx: i32[4] = [1, -1, 0, 0];
     let dz: i32[4] = [0, 0, 1, -1];
     for i in 4 {
-        let nb = world::get_block(w, x + dx[i], y, z + dz[i]);
+        let nb = world::get_block_dim(w, dim, x + dx[i], y, z + dz[i]);
         if blocks::is_water(nb) || blocks::is_waterlogged(nb) {
             return true;
         }
@@ -188,11 +188,11 @@ fn has_adjacent_water(w: world::World&, x: i32, y: i32, z: i32) -> bool {
     return false;
 }
 
-fn has_cactus_blocking_neighbor(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+fn has_cactus_blocking_neighbor(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let dx: i32[4] = [1, -1, 0, 0];
     let dz: i32[4] = [0, 0, 1, -1];
     for i in 4 {
-        let nb = world::get_block(w, x + dx[i], y, z + dz[i]);
+        let nb = world::get_block_dim(w, dim, x + dx[i], y, z + dz[i]);
         if blocks::is_solid(nb) || blocks::is_lava(nb) {
             return true;
         }
@@ -205,24 +205,25 @@ fn has_cactus_blocking_neighbor(w: world::World&, x: i32, y: i32, z: i32) -> boo
     return false;
 }
 
-fn support_block_for_face(w: world::World&, px: i32, py: i32, pz: i32, face: i32) -> u16, bool {
+fn support_block_for_face(w: world::World&, dim: i32, px: i32, py: i32, pz: i32, face: i32) -> u16, bool {
     if face == 0 {
         if py + 1 > 319 { return blocks::AIR, false; }
-        return world::get_block(w, px, py + 1, pz), true;
+        return world::get_block_dim(w, dim, px, py + 1, pz), true;
     }
     if face == 1 {
         if py - 1 < -64 { return blocks::AIR, false; }
-        return world::get_block(w, px, py - 1, pz), true;
+        return world::get_block_dim(w, dim, px, py - 1, pz), true;
     }
-    if face == 2 { return world::get_block(w, px, py, pz + 1), true; }
-    if face == 3 { return world::get_block(w, px, py, pz - 1), true; }
-    if face == 4 { return world::get_block(w, px + 1, py, pz), true; }
-    if face == 5 { return world::get_block(w, px - 1, py, pz), true; }
+    if face == 2 { return world::get_block_dim(w, dim, px, py, pz + 1), true; }
+    if face == 3 { return world::get_block_dim(w, dim, px, py, pz - 1), true; }
+    if face == 4 { return world::get_block_dim(w, dim, px + 1, py, pz), true; }
+    if face == 5 { return world::get_block_dim(w, dim, px - 1, py, pz), true; }
     return blocks::AIR, false;
 }
 
-fn can_place_vanilla_block(
+fn can_place_vanilla_block_dim(
     w:        world::World&,
+    dim:      i32,
     px:       i32,
     py:       i32,
     pz:       i32,
@@ -234,7 +235,7 @@ fn can_place_vanilla_block(
     if py < -64 || py > 319 { return false; }
 
     let has_below = py > -64;
-    let below = if has_below { world::get_block(w, px, py - 1, pz) } else { blocks::AIR };
+    let below = if has_below { world::get_block_dim(w, dim, px, py - 1, pz) } else { blocks::AIR };
     var below_name: u8[>..] = [];
     if has_below { blocks::append_name(below, below_name); }
 
@@ -253,7 +254,7 @@ fn can_place_vanilla_block(
                     || below_name == "minecraft:soul_soil"));
         if !soil_ok { return false; }
         if blocks::is_double_plant(place_id) {
-            return py + 1 <= 319 && blocks::is_replaceable(world::get_block(w, px, py + 1, pz));
+            return py + 1 <= 319 && blocks::is_replaceable(world::get_block_dim(w, dim, px, py + 1, pz));
         }
         return true;
     }
@@ -267,7 +268,7 @@ fn can_place_vanilla_block(
     if bname == "minecraft:sugar_cane" {
         if !has_below { return false; }
         if below_name == "minecraft:sugar_cane" { return true; }
-        return is_sugar_cane_ground_name(below_name) && has_adjacent_water(w, px, py - 1, pz);
+        return is_sugar_cane_ground_name(below_name) && has_adjacent_water(w, dim, px, py - 1, pz);
     }
 
     // Cactus: on sand/red_sand/cactus with no horizontally adjacent solid blocks or lava
@@ -276,7 +277,7 @@ fn can_place_vanilla_block(
         let ground_ok = below_name == "minecraft:sand"
             || below_name == "minecraft:red_sand"
             || below_name == "minecraft:cactus";
-        return ground_ok && !has_cactus_blocking_neighbor(w, px, py, pz);
+        return ground_ok && !has_cactus_blocking_neighbor(w, dim, px, py, pz);
     }
 
     // Lily pad: on water (or ice/frosted_ice), never submerged inside water
@@ -303,7 +304,7 @@ fn can_place_vanilla_block(
         || place_name == "minecraft:wall_torch" {
         if name_contains(place_name, "wall_torch") {
             if face < 2 || face > 5 { return false; }
-            let sup, ok = support_block_for_face(w, px, py, pz, face);
+            let sup, ok = support_block_for_face(w, dim, px, py, pz, face);
             return ok && is_solid_face_support(sup);
         }
         return has_below
@@ -355,16 +356,29 @@ fn can_place_vanilla_block(
         if face == 1 {
             return has_below && is_solid_top_support(below);
         }
-        let sup, ok = support_block_for_face(w, px, py, pz, face);
+        let sup, ok = support_block_for_face(w, dim, px, py, pz, face);
         return ok && is_solid_face_support(sup);
     }
 
     // Ladders: ONLY on horizontal solid wall faces (never floor or ceiling)
     if bname == "minecraft:ladder" {
         if face < 2 || face > 5 { return false; }
-        let sup, ok = support_block_for_face(w, px, py, pz, face);
+        let sup, ok = support_block_for_face(w, dim, px, py, pz, face);
         return ok && is_solid_face_support(sup);
     }
 
     return true;
+}
+
+fn can_place_vanilla_block(
+    w:        world::World&,
+    px:       i32,
+    py:       i32,
+    pz:       i32,
+    face:     i32,
+    bname:    const u8[:],
+    place_id: u16,
+    existing: u16,
+) -> bool {
+    return can_place_vanilla_block_dim(w, world::DIM_OVERWORLD, px, py, pz, face, bname, place_id, existing);
 }

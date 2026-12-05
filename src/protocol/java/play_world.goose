@@ -282,12 +282,13 @@ fn handle_play_world(
         }
     } else if pid == java_packets::SB_PLAY_PLAYER_ACTION {
         let act_st, abx, aby, abz, _, _, act_ok = java_packets::decode_player_action(payload);
+        let p_dim = pmgr.players[pidx].dim;
         var prev_blk: u16 = blocks::AIR;
         if act_ok && (act_st == PLAYER_ACTION_START_DESTROY || act_st == PLAYER_ACTION_STOP_DESTROY) {
-            prev_blk = world::get_block(w, abx, aby, abz);
+            prev_blk = world::get_block_dim(w, p_dim, abx, aby, abz);
         }
         handle_play_player_action(s, c, payload, w, pmgr, drop_store, containers);
-        if act_ok && !blocks::is_air_like(prev_blk) && world::get_block(w, abx, aby, abz) == blocks::AIR {
+        if act_ok && !blocks::is_air_like(prev_blk) && world::get_block_dim(w, p_dim, abx, aby, abz) == blocks::AIR {
             let prev_name = blocks::props(prev_blk).name;
             let p .= pmgr.players[pidx];
             if prev_name == "minecraft:stone" {
@@ -311,7 +312,7 @@ fn handle_play_world(
             let in_reach = hand == 0 && within_block_interact_reach(p, bx, by, bz);
             let prev_next_wid = c.next_window_id;
             let prev_swing = p.pending_swing;
-            let target_blk = if in_reach { world::get_block(w, bx, by, bz) } else { blocks::AIR };
+            let target_blk = if in_reach { world::get_block_dim(w, p.dim, bx, by, bz) } else { blocks::AIR };
             if in_reach && empty_hand {
                 p.pending_swing = false;
             }
@@ -325,7 +326,7 @@ fn handle_play_world(
                     p_after.pending_swing = true;
                 }
                 if !interacted {
-                    send_use_item_on_resync(c, w, bx, by, bz, face);
+                    send_use_item_on_resync_dim(c, w, p_after.dim, bx, by, bz, face);
                 }
             }
             // Send BlockChangedAck AFTER all BlockUpdate / container / inventory sync packets so

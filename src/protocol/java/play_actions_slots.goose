@@ -245,7 +245,7 @@ fn handle_quick_craft_drag(
                     }
                 }
             } else if is_brewing {
-                let bidx = ensure_java_brewing_stand(c.open_bx, c.open_by, c.open_bz);
+                let bidx = ensure_java_brewing_stand_dim(c.open_dim, c.open_bx, c.open_by, c.open_bz);
                 if sl == BREWING_SLOT_INGREDIENT {
                     if is_brewing_ingredient_item(c.cursor.item_id) && apply_drag_add(g_java_brewing_stands[bidx].data.ingredient, c.cursor, per_slot) {
                         let st = g_java_brewing_stands[bidx].data.ingredient;

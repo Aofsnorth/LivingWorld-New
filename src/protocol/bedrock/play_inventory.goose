@@ -70,11 +70,23 @@ fn broadcast_bedrock_equipment(s: Server&, peer_idx: i64, p: player::Player&) {
     broadcast_game_packet_except(s, peer_idx, g_play_inv_equip_pkt);
 }
 
-fn resync_block_to_peer(s: Server&, peer_idx: i64, w: world::World&, bx: i32, by: i32, bz: i32) {
-    let cur = world::get_block(w, bx, by, bz);
+fn resync_block_to_peer_dim(
+    s:        Server&,
+    peer_idx: i64,
+    w:        world::World&,
+    dim:      i32,
+    bx:       i32,
+    by:       i32,
+    bz:       i32,
+) {
+    let cur = world::get_block_dim(w, dim, bx, by, bz);
     g_play_inv_block_pkt.clear();
     bedrock_packets::encode_update_block(g_play_inv_block_pkt, bx, by, bz, cur);
     send_reliable(s, peer_idx, g_play_inv_block_pkt);
+}
+
+fn resync_block_to_peer(s: Server&, peer_idx: i64, w: world::World&, bx: i32, by: i32, bz: i32) {
+    resync_block_to_peer_dim(s, peer_idx, w, world::DIM_OVERWORLD, bx, by, bz);
 }
 
 fn resync_hotbar_slot_to_peer(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64, hslot: i64) {

@@ -141,7 +141,7 @@ fn handle_player_auth_input(
     let prev_y = pmgr.players[pidx].y;
     let prev_z = pmgr.players[pidx].z;
     let ascending = (feet_y > prev_y + 0.02) || (pmgr.players[pidx].fall_distance == 0.0 && flag_start_jump);
-    let solid_below = is_solid_ground_at(w, ai.x, feet_y, ai.z);
+    let solid_below = is_solid_ground_at_dim(w, pmgr.players[pidx].dim, ai.x, feet_y, ai.z);
     let on_ground = !ascending && solid_below && (flag_vert_coll || feet_y <= prev_y + 0.02);
 
     var move_dt = (tick_delta as f64) * 0.05;
