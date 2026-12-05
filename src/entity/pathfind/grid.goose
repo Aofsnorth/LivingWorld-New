@@ -155,14 +155,18 @@ fn block_malus(id: u16, prof: NavProfile) -> f32 {
     return 0.0;
 }
 
-fn has_adjacent_solid_wall(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    return blocks::is_solid(world::get_block(w, x + 1, y, z))
-        || blocks::is_solid(world::get_block(w, x - 1, y, z))
-        || blocks::is_solid(world::get_block(w, x, y, z + 1))
-        || blocks::is_solid(world::get_block(w, x, y, z - 1));
+fn has_adjacent_solid_wall_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    return blocks::is_solid(world::get_block_dim(w, dim, x + 1, y, z))
+        || blocks::is_solid(world::get_block_dim(w, dim, x - 1, y, z))
+        || blocks::is_solid(world::get_block_dim(w, dim, x, y, z + 1))
+        || blocks::is_solid(world::get_block_dim(w, dim, x, y, z - 1));
 }
 
-fn adjacent_danger_malus(w: world::World&, x: i32, y: i32, z: i32, prof: NavProfile) -> f32 {
+fn has_adjacent_solid_wall(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return has_adjacent_solid_wall_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
+fn adjacent_danger_malus_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, prof: NavProfile) -> f32 {
     if prof.danger_fire_malus <= 0.0 && prof.danger_other_malus <= 0.0 {
         return 0.0;
     }
@@ -170,7 +174,7 @@ fn adjacent_danger_malus(w: world::World&, x: i32, y: i32, z: i32, prof: NavProf
     let dz4: i32[4] = [0, 0, 1, -1];
     var best: f32 = 0.0;
     for d in 4 {
-        let nb = world::get_block(w, x + dx4[d], y, z + dz4[d]);
+        let nb = world::get_block_dim(w, dim, x + dx4[d], y, z + dz4[d]);
         if nb == blocks::AIR || is_plain_terrain_block(nb) { continue; }
         if blocks::is_lava(nb) || is_fire_hazard_block(nb) {
             if prof.danger_fire_malus > best { best = prof.danger_fire_malus; }
@@ -181,10 +185,14 @@ fn adjacent_danger_malus(w: world::World&, x: i32, y: i32, z: i32, prof: NavProf
     return best;
 }
 
-fn cell_cost_and_walkable(w: world::World&, x: i32, y: i32, z: i32, prof: NavProfile, is_goal: bool) -> f32, bool {
-    let feet = world::get_block(w, x, y, z);
-    let head = world::get_block(w, x, y + 1, z);
-    let below = world::get_block(w, x, y - 1, z);
+fn adjacent_danger_malus(w: world::World&, x: i32, y: i32, z: i32, prof: NavProfile) -> f32 {
+    return adjacent_danger_malus_dim(w, world::DIM_OVERWORLD, x, y, z, prof);
+}
+
+fn cell_cost_and_walkable_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, prof: NavProfile, is_goal: bool) -> f32, bool {
+    let feet = world::get_block_dim(w, dim, x, y, z);
+    let head = world::get_block_dim(w, dim, x, y + 1, z);
+    let below = world::get_block_dim(w, dim, x, y - 1, z);
 
     if !is_passable_for_profile(feet, prof) || !is_passable_for_profile(head, prof) {
         return 0.0, false;
@@ -196,7 +204,7 @@ fn cell_cost_and_walkable(w: world::World&, x: i32, y: i32, z: i32, prof: NavPro
         }
         let climb_supported = blocks::is_climbable(feet)
             || blocks::is_climbable(below)
-            || (prof.can_climb && has_adjacent_solid_wall(w, x, y, z));
+            || (prof.can_climb && has_adjacent_solid_wall_dim(w, dim, x, y, z));
         if !blocks::is_solid(below)
             && !blocks::is_water(below)
             && !blocks::is_waterlogged(below)
@@ -216,16 +224,24 @@ fn cell_cost_and_walkable(w: world::World&, x: i32, y: i32, z: i32, prof: NavPro
 
     var malus: f32 = 0.0;
     if !is_goal {
-        let adj = adjacent_danger_malus(w, x, y, z, prof);
+        let adj = adjacent_danger_malus_dim(w, dim, x, y, z, prof);
         if adj > m { m = adj; }
         malus = m;
     }
     return 1.0 + malus, true;
 }
 
+fn cell_cost_and_walkable(w: world::World&, x: i32, y: i32, z: i32, prof: NavProfile, is_goal: bool) -> f32, bool {
+    return cell_cost_and_walkable_dim(w, world::DIM_OVERWORLD, x, y, z, prof, is_goal);
+}
+
+fn terrain_malus_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> f32, bool {
+    return cell_cost_and_walkable_dim(w, dim, x, y, z, default_land_profile(), false);
+}
+
 // Backwards-compatible terrain check using default land profile.
 fn terrain_malus(w: world::World&, x: i32, y: i32, z: i32) -> f32, bool {
-    return cell_cost_and_walkable(w, x, y, z, default_land_profile(), false);
+    return terrain_malus_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 fn heuristic(x1: i32, y1: i32, z1: i32, x2: i32, y2: i32, z2: i32) -> f32 {
@@ -371,7 +387,7 @@ fn smooth_path_collinear(in_path: const Waypoint[:]) -> Waypoint[>..] {
 
 // Walks the horizontal segment between a and b (same Y) to verify every cell along the
 // bounding corridor is walkable without hazards, so line-of-sight pruning never cuts into walls.
-fn has_walkable_los(w: world::World&, a: Waypoint, b: Waypoint, prof: NavProfile) -> bool {
+fn has_walkable_los_dim(w: world::World&, dim: i32, a: Waypoint, b: Waypoint, prof: NavProfile) -> bool {
     if a.y != b.y { return false; }
     let dx = (b.x - a.x) as f64;
     let dz = (b.z - a.z) as f64;
@@ -385,7 +401,7 @@ fn has_walkable_los(w: world::World&, a: Waypoint, b: Waypoint, prof: NavProfile
         let fz = a.z + 0.5 + dz * t;
         let bx = floor(fx) as i32;
         let bz = floor(fz) as i32;
-        let c0, ok = cell_cost_and_walkable(w, bx, y, bz, prof, false);
+        let c0, ok = cell_cost_and_walkable_dim(w, dim, bx, y, bz, prof, false);
         if !ok || c0 > 1.01 { return false; }
         // Check a small +/-0.28 mob half-width margin so corners are never clipped.
         let bx_lo = floor(fx - 0.28) as i32;
@@ -393,28 +409,33 @@ fn has_walkable_los(w: world::World&, a: Waypoint, b: Waypoint, prof: NavProfile
         let bz_lo = floor(fz - 0.28) as i32;
         let bz_hi = floor(fz + 0.28) as i32;
         if bx_lo != bx {
-            let c2, ok2 = cell_cost_and_walkable(w, bx_lo, y, bz, prof, false);
+            let c2, ok2 = cell_cost_and_walkable_dim(w, dim, bx_lo, y, bz, prof, false);
             if !ok2 || c2 > 1.01 { return false; }
         }
         if bx_hi != bx {
-            let c2, ok2 = cell_cost_and_walkable(w, bx_hi, y, bz, prof, false);
+            let c2, ok2 = cell_cost_and_walkable_dim(w, dim, bx_hi, y, bz, prof, false);
             if !ok2 || c2 > 1.01 { return false; }
         }
         if bz_lo != bz {
-            let c2, ok2 = cell_cost_and_walkable(w, bx, y, bz_lo, prof, false);
+            let c2, ok2 = cell_cost_and_walkable_dim(w, dim, bx, y, bz_lo, prof, false);
             if !ok2 || c2 > 1.01 { return false; }
         }
         if bz_hi != bz {
-            let c2, ok2 = cell_cost_and_walkable(w, bx, y, bz_hi, prof, false);
+            let c2, ok2 = cell_cost_and_walkable_dim(w, dim, bx, y, bz_hi, prof, false);
             if !ok2 || c2 > 1.01 { return false; }
         }
     }
     return true;
 }
 
+fn has_walkable_los(w: world::World&, a: Waypoint, b: Waypoint, prof: NavProfile) -> bool {
+    return has_walkable_los_dim(w, world::DIM_OVERWORLD, a, b, prof);
+}
+
 // Allocation-free line-of-sight string-pulling path smoothing into caller-provided scratch buffers.
-fn smooth_path_los_into(
+fn smooth_path_los_into_dim(
     w:       world::World&,
+    dim:     i32,
     in_path: const Waypoint[:],
     prof:    NavProfile,
     los_buf: Waypoint[>..<]&,
@@ -432,7 +453,7 @@ fn smooth_path_los_into(
         var furthest = anchor + 1;
         var probe = in_path.len - 1;
         while probe > anchor + 1 && probe < in_path.len {
-            if has_walkable_los(w, in_path[anchor], in_path[probe], prof) {
+            if has_walkable_los_dim(w, dim, in_path[anchor], in_path[probe], prof) {
                 furthest = probe;
                 break;
             }
@@ -446,8 +467,18 @@ fn smooth_path_los_into(
     smooth_path_collinear_into(los_buf, out);
 }
 
+fn smooth_path_los_into(
+    w:       world::World&,
+    in_path: const Waypoint[:],
+    prof:    NavProfile,
+    los_buf: Waypoint[>..<]&,
+    out:     Waypoint[>..<]&,
+) {
+    smooth_path_los_into_dim(w, world::DIM_OVERWORLD, in_path, prof, los_buf, out);
+}
+
 // Line-of-sight string-pulling path smoothing over a raw or collinear-pruned A* path.
-fn smooth_path_los(w: world::World&, in_path: const Waypoint[:], prof: NavProfile) -> Waypoint[>..] {
+fn smooth_path_los_dim(w: world::World&, dim: i32, in_path: const Waypoint[:], prof: NavProfile) -> Waypoint[>..] {
     var out: Waypoint[>..] = [];
     if in_path.len <= 2 {
         for p in in_path { out.push(p); }
@@ -460,7 +491,7 @@ fn smooth_path_los(w: world::World&, in_path: const Waypoint[:], prof: NavProfil
         var furthest = anchor + 1;
         var probe = in_path.len - 1;
         while probe > anchor + 1 && probe < in_path.len {
-            if has_walkable_los(w, in_path[anchor], in_path[probe], prof) {
+            if has_walkable_los_dim(w, dim, in_path[anchor], in_path[probe], prof) {
                 furthest = probe;
                 break;
             }
@@ -473,6 +504,10 @@ fn smooth_path_los(w: world::World&, in_path: const Waypoint[:], prof: NavProfil
     }
     out.append(smooth_path_collinear(los));
     return out;
+}
+
+fn smooth_path_los(w: world::World&, in_path: const Waypoint[:], prof: NavProfile) -> Waypoint[>..] {
+    return smooth_path_los_dim(w, world::DIM_OVERWORLD, in_path, prof);
 }
 
 // Full O(N log N) A* search with navigation profile, dictionary open/closed indexing,

@@ -54,7 +54,7 @@ fn look_at(m: MobEntity&, def: MobDef, tx: f64, ty: f64, tz: f64, turn_body: boo
     }
 }
 
-fn solid_at_footprint(w: world::World&, x: f64, by: i32, z: f64, half_w: f64) -> bool {
+fn solid_at_footprint_dim(w: world::World&, dim: i32, x: f64, by: i32, z: f64, half_w: f64) -> bool {
     let min_x = floor(x - half_w) as i32;
     let max_x = floor(x + half_w) as i32;
     let min_z = floor(z - half_w) as i32;
@@ -63,7 +63,7 @@ fn solid_at_footprint(w: world::World&, x: f64, by: i32, z: f64, half_w: f64) ->
     while bx <= max_x {
         var bz = min_z;
         while bz <= max_z {
-            if blocks::is_solid(world::get_block(w, bx, by, bz)) {
+            if blocks::is_solid(world::get_block_dim(w, dim, bx, by, bz)) {
                 return true;
             }
             bz++;
@@ -73,7 +73,11 @@ fn solid_at_footprint(w: world::World&, x: f64, by: i32, z: f64, half_w: f64) ->
     return false;
 }
 
-fn has_line_of_sight(w: world::World&, x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64) -> bool {
+fn solid_at_footprint(w: world::World&, x: f64, by: i32, z: f64, half_w: f64) -> bool {
+    return solid_at_footprint_dim(w, world::DIM_OVERWORLD, x, by, z, half_w);
+}
+
+fn has_line_of_sight_dim(w: world::World&, dim: i32, x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64) -> bool {
     let dx = x1 - x0;
     let dy = y1 - y0;
     let dz = z1 - z0;
@@ -86,11 +90,15 @@ fn has_line_of_sight(w: world::World&, x0: f64, y0: f64, z0: f64, x1: f64, y1: f
         let bx = floor(x0 + dx * t) as i32;
         let by = floor(y0 + dy * t) as i32;
         let bz = floor(z0 + dz * t) as i32;
-        if blocks::is_solid(world::get_block(w, bx, by, bz)) {
+        if blocks::is_solid(world::get_block_dim(w, dim, bx, by, bz)) {
             return false;
         }
     }
     return true;
+}
+
+fn has_line_of_sight(w: world::World&, x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64) -> bool {
+    return has_line_of_sight_dim(w, world::DIM_OVERWORLD, x0, y0, z0, x1, y1, z1);
 }
 
 fn jump_mob(m: MobEntity&) {
@@ -119,12 +127,12 @@ fn knockback_system(m: MobEntity&, w: world::World&) {
         let nx = m.x + m.kb_vx * 0.45;
         let nz = m.z + m.kb_vz * 0.45;
         let fy = floor(m.y) as i32;
-        if !solid_at_footprint(w, nx, fy, m.z, MOB_HALF_WIDTH) && !solid_at_footprint(w, nx, fy + 1, m.z, MOB_HALF_WIDTH) {
+        if !solid_at_footprint_dim(w, m.dim, nx, fy, m.z, MOB_HALF_WIDTH) && !solid_at_footprint_dim(w, m.dim, nx, fy + 1, m.z, MOB_HALF_WIDTH) {
             m.x = nx;
         } else {
             m.kb_vx = 0.0;
         }
-        if !solid_at_footprint(w, m.x, fy, nz, MOB_HALF_WIDTH) && !solid_at_footprint(w, m.x, fy + 1, nz, MOB_HALF_WIDTH) {
+        if !solid_at_footprint_dim(w, m.dim, m.x, fy, nz, MOB_HALF_WIDTH) && !solid_at_footprint_dim(w, m.dim, m.x, fy + 1, nz, MOB_HALF_WIDTH) {
             m.z = nz;
         } else {
             m.kb_vz = 0.0;
@@ -166,8 +174,9 @@ fn finish_mob_landing(s: Store&, idx: i64, def: MobDef, w: world::World&, land_y
     let lx = floor(s.mobs[idx].x) as i32;
     let ly = floor(land_y) as i32;
     let lz = floor(s.mobs[idx].z) as i32;
-    let landing_blk = world::get_block(w, lx, ly, lz);
-    let below_blk = world::get_block(w, lx, ly - 1, lz);
+    let mdim = s.mobs[idx].dim;
+    let landing_blk = world::get_block_dim(w, mdim, lx, ly, lz);
+    let below_blk = world::get_block_dim(w, mdim, lx, ly - 1, lz);
     if blocks::is_water(landing_blk) || blocks::is_fall_reset(landing_blk) || blocks::is_fall_reset(below_blk) {
         return false;
     }
@@ -198,8 +207,8 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
     let fx = floor(m.x) as i32;
     let fy = floor(m.y) as i32;
     let fz = floor(m.z) as i32;
-    let feet_blk = world::get_block(w, fx, fy, fz);
-    let mid_blk = world::get_block(w, fx, floor(m.y + 0.4) as i32, fz);
+    let feet_blk = world::get_block_dim(w, m.dim, fx, fy, fz);
+    let mid_blk = world::get_block_dim(w, m.dim, fx, floor(m.y + 0.4) as i32, fz);
     let in_water = is_block_wet(feet_blk) || is_block_wet(mid_blk);
     let in_lava = !in_water && (blocks::is_lava(feet_blk) || blocks::is_lava(mid_blk));
 
@@ -213,7 +222,7 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
                 if m.vy > 0.08 { m.vy = 0.08; }
                 let next_y = m.y + m.vy;
                 let check_y = floor(next_y) as i32;
-                if m.vy <= 0.0 && solid_at_footprint(w, m.x, check_y, m.z, MOB_HALF_WIDTH) {
+                if m.vy <= 0.0 && solid_at_footprint_dim(w, m.dim, m.x, check_y, m.z, MOB_HALF_WIDTH) {
                     m.y = check_y + 1;
                     m.vy = 0.0;
                     m.on_ground = true;
@@ -232,7 +241,7 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
         // Flying mobs (Phantom/Blaze/Bee) control vertical position directly without gravity.
         // Only enforce minimum hover altitude when idle so pursuing bees/phantoms can swoop to ground targets.
         if m.target_entity_id < 0 {
-            let sy = world::surface_y(w, fx, fz) + 1;
+            let sy = world::surface_y_dim(w, m.dim, fx, fz) + 1;
             let min_alt = (sy as f64) + 1.5;
             if m.y < min_alt {
                 m.y += 0.08;
@@ -270,7 +279,7 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
         }
         // Soul Sand (upward) & Magma Block (downward) bubble column forces
         if blocks::is_bubble_up(feet_blk) || blocks::is_bubble_up(mid_blk) {
-            let above_air = !is_block_wet(world::get_block(w, fx, floor(m.y + def.height) as i32, fz));
+            let above_air = !is_block_wet(world::get_block_dim(w, m.dim, fx, floor(m.y + def.height) as i32, fz));
             let max_up: f64 = if above_air { 0.72 } else { 0.55 };
             m.vy += 0.08;
             if m.vy > max_up { m.vy = max_up; }
@@ -282,7 +291,7 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
         // Aquatic mobs stay submerged instead of bouncing above the water surface.
         if def.movement_mode == MOVE_SWIM && m.vy > 0.0 {
             let surf_check_y = floor(next_y + def.height * 0.5) as i32;
-            if !is_block_wet(world::get_block(w, fx, surf_check_y, fz)) {
+            if !is_block_wet(world::get_block_dim(w, m.dim, fx, surf_check_y, fz)) {
                 m.vy = 0.0;
                 next_y = m.y;
             }
@@ -290,14 +299,14 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
         // Prevent swimming upward into solid ceilings.
         if m.vy > 0.0 {
             let head_y = floor(next_y + def.height - 0.1) as i32;
-            if head_y > fy && solid_at_footprint(w, m.x, head_y, m.z, MOB_HALF_WIDTH) {
+            if head_y > fy && solid_at_footprint_dim(w, m.dim, m.x, head_y, m.z, MOB_HALF_WIDTH) {
                 m.vy = 0.0;
                 next_y = m.y;
             }
         }
         if m.vy <= 0.0 {
             let check_y = floor(next_y) as i32;
-            if solid_at_footprint(w, m.x, check_y, m.z, MOB_HALF_WIDTH) {
+            if solid_at_footprint_dim(w, m.dim, m.x, check_y, m.z, MOB_HALF_WIDTH) {
                 m.y = check_y + 1;
                 m.vy = 0.0;
                 m.on_ground = true;
@@ -320,14 +329,14 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
         var next_y = m.y + m.vy;
         if m.vy > 0.0 {
             let head_y = floor(next_y + def.height - 0.1) as i32;
-            if head_y > fy && solid_at_footprint(w, m.x, head_y, m.z, MOB_HALF_WIDTH) {
+            if head_y > fy && solid_at_footprint_dim(w, m.dim, m.x, head_y, m.z, MOB_HALF_WIDTH) {
                 m.vy = 0.0;
                 next_y = m.y;
             }
         }
         if m.vy <= 0.0 {
             let check_y = floor(next_y) as i32;
-            if solid_at_footprint(w, m.x, check_y, m.z, MOB_HALF_WIDTH) {
+            if solid_at_footprint_dim(w, m.dim, m.x, check_y, m.z, MOB_HALF_WIDTH) {
                 m.y = check_y + 1;
                 m.vy = 0.0;
                 m.on_ground = true;
@@ -345,7 +354,7 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
 
     if def.movement_mode == MOVE_HOVER {
         // Ghast gently hovers above terrain with reduced vertical drift.
-        let sy = world::surface_y(w, fx, fz) + 1;
+        let sy = world::surface_y_dim(w, m.dim, fx, fz) + 1;
         let desired_y = (sy as f64) + 4.0;
         if m.y < desired_y { m.vy += 0.02; } else { m.vy -= 0.02; }
         if m.vy > 0.08 { m.vy = 0.08; }
@@ -366,7 +375,7 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
     m.vy = (m.vy - AIR_GRAVITY) * AIR_DRAG_Y;
 
     let new_head_y = (floor(m.y) as i32) + 1;
-    if m.vy > 0.0 && new_head_y > fy + 1 && solid_at_footprint(w, m.x, new_head_y, m.z, MOB_HALF_WIDTH) {
+    if m.vy > 0.0 && new_head_y > fy + 1 && solid_at_footprint_dim(w, m.dim, m.x, new_head_y, m.z, MOB_HALF_WIDTH) {
         m.vy = 0.0;
         m.y = prev_y;
     }
@@ -377,13 +386,13 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
         if end_y > start_y { start_y = end_y; }
         var check_y = start_y;
         while check_y >= end_y {
-            if solid_at_footprint(w, m.x, check_y, m.z, MOB_HALF_WIDTH) {
+            if solid_at_footprint_dim(w, m.dim, m.x, check_y, m.z, MOB_HALF_WIDTH) {
                 return finish_mob_landing(s, idx, def, w, check_y + 1, prev_y);
             }
             check_y--;
         }
         let below_y = end_y - 1;
-        if m.y <= end_y + 0.0001 && solid_at_footprint(w, m.x, below_y, m.z, MOB_HALF_WIDTH) {
+        if m.y <= end_y + 0.0001 && solid_at_footprint_dim(w, m.dim, m.x, below_y, m.z, MOB_HALF_WIDTH) {
             return finish_mob_landing(s, idx, def, w, below_y + 1, prev_y);
         }
     }

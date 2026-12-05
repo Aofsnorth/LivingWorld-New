@@ -263,6 +263,7 @@ fn tick_boss_raid_and_spawners(
     }
 
     var villager_cnt: i32 = 0;
+    var vdim:         i32 = world::DIM_OVERWORLD;
     var vx:           f64 = 0.0;
     var vy:           f64 = 64.0;
     var vz:           f64 = 0.0;
@@ -270,6 +271,7 @@ fn tick_boss_raid_and_spawners(
         for &m in mobs.mobs {
             if m.alive && m.species == mob::MOB_VILLAGER {
                 if villager_cnt == 0 {
+                    vdim = m.dim;
                     vx = m.x;
                     vy = m.y;
                     vz = m.z;
@@ -352,7 +354,7 @@ fn tick_boss_raid_and_spawners(
         if st.golem_check_ticks >= VILLAGE_GOLEM_CHECK_INTERVAL {
             st.golem_check_ticks = 0;
             if villager_cnt >= mob::IRON_GOLEM_MIN_VILLAGERS {
-                let gid = mob::try_spawn_village_iron_golem(mobs, w, vx, vy, vz, villager_cnt, true, true, st.rng_state);
+                let gid = mob::try_spawn_village_iron_golem_dim(mobs, w, vdim, vx, vy, vz, villager_cnt, true, true, st.rng_state);
                 if gid >= 0 {
                     st.golems_spawned++;
                 }

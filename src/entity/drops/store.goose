@@ -53,6 +53,7 @@ struct DropEntity {
     last_sync_x:      f64  = 0.0,
     last_sync_y:      f64  = 0.0,
     last_sync_z:      f64  = 0.0,
+    dim:              i32  = 0,
 }
 
 struct XPOrb {
@@ -70,6 +71,7 @@ struct XPOrb {
     alive:            bool = true,
     spawned_net:      bool = false,
     despawn_notified: bool = false,
+    dim:              i32  = 0,
 }
 
 root struct Store {

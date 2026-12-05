@@ -84,16 +84,16 @@ fn tick_minecart_on_rail(m: Minecart&, w: world::World&, bx: i32, by: i32, bz: i
                     _ => false,
                 };
                 if is_ew {
-                    let west_solid = blocks::is_solid(world::get_block(w, bx - 1, by, bz));
-                    let east_solid = blocks::is_solid(world::get_block(w, bx + 1, by, bz));
+                    let west_solid = blocks::is_solid(world::get_block_dim(w, m.dim, bx - 1, by, bz));
+                    let east_solid = blocks::is_solid(world::get_block_dim(w, m.dim, bx + 1, by, bz));
                     if west_solid && !east_solid {
                         m.vx = 0.02;
                     } else if east_solid && !west_solid {
                         m.vx = -0.02;
                     }
                 } else {
-                    let north_solid = blocks::is_solid(world::get_block(w, bx, by, bz - 1));
-                    let south_solid = blocks::is_solid(world::get_block(w, bx, by, bz + 1));
+                    let north_solid = blocks::is_solid(world::get_block_dim(w, m.dim, bx, by, bz - 1));
+                    let south_solid = blocks::is_solid(world::get_block_dim(w, m.dim, bx, by, bz + 1));
                     if north_solid && !south_solid {
                         m.vz = 0.02;
                     } else if south_solid && !north_solid {
@@ -122,7 +122,7 @@ fn tick_minecart_on_rail(m: Minecart&, w: world::World&, bx: i32, by: i32, bz: i
     let nbx = floor(next_x) as i32;
     let nbz = floor(next_z) as i32;
     if (nbx != bx || nbz != bz) && !is_ascending_shape(shape) {
-        let next_blk = world::get_block(w, nbx, by, nbz);
+        let next_blk = world::get_block_dim(w, m.dim, nbx, by, nbz);
         if blocks::is_solid(next_blk) && !is_rail_state(next_blk) {
             m.vx = 0.0;
             m.vz = 0.0;
@@ -202,7 +202,7 @@ fn tick_minecart_off_rail(m: Minecart&, w: world::World&) {
     let bx = floor(next_x) as i32;
     let by = floor(next_y) as i32;
     let bz = floor(next_z) as i32;
-    let below = world::get_block(w, bx, by, bz);
+    let below = world::get_block_dim(w, m.dim, bx, by, bz);
     if blocks::is_solid(below) && m.vy <= 0.0 {
         m.y = by + 1;
         m.vy = 0.0;
@@ -216,7 +216,7 @@ fn tick_minecart_off_rail(m: Minecart&, w: world::World&) {
         m.vy *= MINECART_AIR_DRAG;
         m.vz *= MINECART_AIR_DRAG;
     }
-    let side_blk = world::get_block(w, bx, floor(m.y + 0.1) as i32, bz);
+    let side_blk = world::get_block_dim(w, m.dim, bx, floor(m.y + 0.1) as i32, bz);
     if !blocks::is_solid(side_blk) || is_rail_state(side_blk) {
         m.x = next_x;
         m.z = next_z;
@@ -241,7 +241,7 @@ fn tick_all(store: Store&, w: world::World&, pmgr: player::Manager&) {
 
         // Player-to-minecart push when walking into an unoccupied or occupied cart
         for &p in pmgr.players {
-            if !p.online || !p.alive || p.gamemode == 3 { continue; }
+            if !p.online || !p.alive || p.gamemode == 3 || p.dim != m.dim { continue; }
             if p.entity_id == m.rider_entity_id { continue; }
             let pdx = m.x - p.x;
             let pdz = m.z - p.z;
@@ -262,9 +262,9 @@ fn tick_all(store: Store&, w: world::World&, pmgr: player::Manager&) {
         let bx = floor(m.x) as i32;
         var by = floor(m.y) as i32;
         let bz = floor(m.z) as i32;
-        var blk = world::get_block(w, bx, by, bz);
+        var blk = world::get_block_dim(w, m.dim, bx, by, bz);
         if !is_rail_state(blk) {
-            let below = world::get_block(w, bx, by - 1, bz);
+            let below = world::get_block_dim(w, m.dim, bx, by - 1, bz);
             if is_rail_state(below) && (m.y - by) <= 0.35 {
                 by = by - 1;
                 blk = below;

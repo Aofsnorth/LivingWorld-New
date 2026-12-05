@@ -69,6 +69,7 @@ struct Minecart {
     alive:                bool         = true,
     spawned_net:          bool         = false,
     despawn_notified:     bool         = false,
+    dim:                  i32          = 0,
 }
 
 root struct Store {
@@ -239,17 +240,18 @@ fn active_count(store: Store&) -> i64 {
     return cnt;
 }
 
-// Place a minecart on a rail block at (bx, by, bz). Returns spawned entity_id or -1 if not a rail.
-fn place_on_rail(
+// Place a minecart on a rail block at (bx, by, bz) in the given dimension. Returns spawned entity_id or -1 if not a rail.
+fn place_on_rail_dim(
     store:     Store&,
     w:         world::World&,
+    dim:       i32,
     bx:        i32,
     by:        i32,
     bz:        i32,
     item_name: const u8[:],
 ) -> i32 {
     if !is_minecart_item(item_name) { return -1; }
-    let blk = world::get_block(w, bx, by, bz);
+    let blk = world::get_block_dim(w, dim, bx, by, bz);
     if !is_rail_state(blk) { return -1; }
 
     let shape = rail_shape_from_state(blk);
@@ -271,8 +273,21 @@ fn place_on_rail(
         on_rail:         true,
         moved_this_tick: true,
         alive:           true,
+        dim:             dim,
     });
     return eid;
+}
+
+// Place a minecart on a rail block at (bx, by, bz) in Overworld. Returns spawned entity_id or -1 if not a rail.
+fn place_on_rail(
+    store:     Store&,
+    w:         world::World&,
+    bx:        i32,
+    by:        i32,
+    bz:        i32,
+    item_name: const u8[:],
+) -> i32 {
+    return place_on_rail_dim(store, w, world::DIM_OVERWORLD, bx, by, bz, item_name);
 }
 
 // Mount a player into a regular minecart. Returns true on success.

@@ -375,10 +375,10 @@ fn tick_falling_blocks_phase(
     crossplay::sync_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
 }
 
-fn snow_golem_biome_temp(w: world::World&, bx: i32, by: i32, bz: i32) -> f32 {
+fn snow_golem_biome_temp(w: world::World&, dim: i32, bx: i32, by: i32, bz: i32) -> f32 {
     let cx = world::floor_div16(bx);
     let cz = world::floor_div16(bz);
-    let cidx = world::find_chunk(w, cx, cz);
+    let cidx = world::find_chunk_dim(w, dim, cx, cz);
     if cidx < 0 || cidx >= w.chunks.len { return 0.5; }
     let biome = chunk::get_biome_3d(w.chunks[cidx], bx - cx * 16, by, bz - cz * 16);
     // Vanilla Java 26.3 hot biomes (> 1.0 melt, > 0.8 no snow trail).
@@ -425,8 +425,8 @@ fn tick_entities_phase(
                 let bx = floor(m.x) as i32;
                 let by = floor(m.y) as i32;
                 let bz = floor(m.z) as i32;
-                let btemp = snow_golem_biome_temp(w, bx, by, bz);
-                var sg = mob::make_snow_golem(m.entity_id, m.x, m.y, m.z);
+                let btemp = snow_golem_biome_temp(w, m.dim, bx, by, bz);
+                var sg = mob::make_snow_golem_dim(m.entity_id, m.dim, m.x, m.y, m.z);
                 sg.health = m.health;
                 sg.alive = m.alive;
                 if command::g_gamerules.mob_griefing {

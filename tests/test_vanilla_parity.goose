@@ -16,6 +16,8 @@ import lw.entity.player.persistence;
 import lw.entity.drops;
 import lw.entity.mob;
 import lw.entity.mob.vanilla_registry;
+import lw.entity.pathfind;
+import lw.entity.vehicle.minecart;
 import lw.entity.combat_sim;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
@@ -43,6 +45,7 @@ fn run_all() {
     test_wave79_parity();
     test_wave80_parity();
     test_wave81_parity();
+    test_wave82_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -1041,4 +1044,163 @@ fn test_wave81_parity() {
     world::set_block_dim(w, world::DIM_OVERWORLD, 45, 140, 45, exposed_id);
     assert(randomticks::copper_oxidation_chance_dim(w, world::DIM_NETHER, 45, 140, 45, 1) == 0.0);
     assert(randomticks::copper_oxidation_chance_dim(w, world::DIM_OVERWORLD, 45, 140, 45, 1) > 0.0);
+}
+
+fn test_wave82_parity() {
+    var w = world::World { is_superflat: true };
+    var r = rng { 8282 };
+    let rail_id = blocks::id_by_name("minecraft:rail");
+    let cactus_id = blocks::CACTUS;
+    assert(rail_id != blocks::AIR && cactus_id != blocks::AIR);
+
+    // 1. player::movement_anticheat_mult checks ice in the player's own dimension.
+    world::set_block_dim(w, world::DIM_NETHER, 10, 139, 10, blocks::ICE);
+    var p_nether = player::Player { dim: world::DIM_NETHER, x: 10.5, y: 140.0, z: 10.5 };
+    var p_ow = player::Player { dim: world::DIM_OVERWORLD, x: 10.5, y: 140.0, z: 10.5 };
+    assert(player::movement_anticheat_mult(p_nether, w) > player::movement_anticheat_mult(p_ow, w));
+
+    // 2. pathfind::find_path_into_scratch_dim isolates End bridge from Overworld void.
+    for dx in 6 {
+        world::set_block_dim(w, world::DIM_END, 15 + (dx as i32), 139, 15, blocks::STONE);
+    }
+    var sc = pathfind::AStarScratch {};
+    let prof = pathfind::default_land_profile();
+    let found_end, _, _ = pathfind::find_path_into_scratch_dim(w, world::DIM_END, 15, 140, 15, 20, 140, 15, 128, prof, sc);
+    let found_ow, _, _ = pathfind::find_path_into_scratch_dim(w, world::DIM_OVERWORLD, 15, 140, 15, 20, 140, 15, 128, prof, sc);
+    assert(found_end);
+    assert(!found_ow);
+
+    // 3. minecart::place_on_rail_dim stores .dim and ignores cross-dim player pushes.
+    world::set_block_dim(w, world::DIM_NETHER, 25, 139, 25, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 25, 140, 25, rail_id);
+    var mc_store = minecart::Store {};
+    assert(minecart::place_on_rail_dim(mc_store, w, world::DIM_OVERWORLD, 25, 140, 25, "minecraft:minecart") == -1);
+    let cid = minecart::place_on_rail_dim(mc_store, w, world::DIM_NETHER, 25, 140, 25, "minecraft:minecart");
+    assert(cid > 0);
+    assert(mc_store.items[0].dim == world::DIM_NETHER);
+    var pmgr = player::Manager {};
+    pmgr.players.push(player::Player { dim: world::DIM_OVERWORLD, x: 25.2, y: 140.0, z: 25.5, alive: true, online: true });
+    minecart::tick_all(mc_store, w, pmgr);
+    assert(mc_store.items[0].vx == 0.0 && mc_store.items[0].vz == 0.0);
+    pmgr.players[0].dim = world::DIM_NETHER;
+    minecart::tick_all(mc_store, w, pmgr);
+    assert(mc_store.items[0].vx != 0.0 || mc_store.items[0].vz != 0.0);
+
+    // 4. drops cactus damage, merge isolation, pickup_dim, and XP orb magnet/pickup_dim.
+    world::set_block_dim(w, world::DIM_NETHER, 30, 139, 30, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 30, 140, 30, cactus_id);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 30, 139, 30, blocks::STONE);
+    var dstore = drops::Store {};
+    let st_one = item::ItemStack { item_id: 1, count: 1 };
+    let dn_id = drops::spawn_with_vel(dstore, 30.5, 140.2, 30.5, 0.0, 0.0, 0.0, st_one, 10);
+    let do_id = drops::spawn_with_vel(dstore, 30.5, 140.2, 30.5, 0.0, 0.0, 0.0, st_one, 10);
+    let dn_idx = drops::find_drop(dstore, dn_id);
+    let do_idx = drops::find_drop(dstore, do_id);
+    assert(dn_idx != do_idx);
+    dstore.items[dn_idx].dim = world::DIM_NETHER;
+    dstore.items[do_idx].dim = world::DIM_OVERWORLD;
+
+    world::set_block_dim(w, world::DIM_OVERWORLD, 32, 139, 32, blocks::STONE);
+    world::set_block_dim(w, world::DIM_END, 32, 139, 32, blocks::STONE);
+    let m1_id = drops::spawn_with_vel(dstore, 32.5, 140.0, 32.5, 0.0, 0.0, 0.0, st_one, 10);
+    let m2_id = drops::spawn_with_vel(dstore, 32.5, 140.0, 32.5, 0.0, 0.0, 0.0, st_one, 0);
+    let m1_idx = drops::find_drop(dstore, m1_id);
+    let m2_idx = drops::find_drop(dstore, m2_id);
+    assert(m1_idx != m2_idx);
+    dstore.items[m1_idx].dim = world::DIM_OVERWORLD;
+    dstore.items[m2_idx].dim = world::DIM_END;
+
+    drops::tick_world(dstore, w);
+    assert(drops::find_drop(dstore, dn_id) == -1);
+    assert(drops::find_drop(dstore, do_id) >= 0);
+    assert(drops::find_drop(dstore, m1_id) >= 0);
+    let m2_after = drops::find_drop(dstore, m2_id);
+    assert(m2_after >= 0);
+    assert(drops::find_pickup_index_dim(dstore, world::DIM_NETHER, 32.5, 140.0, 32.5) == -1);
+    assert(drops::find_pickup_index_dim(dstore, world::DIM_END, 32.5, 140.0, 32.5) == m2_after);
+
+    let orb_id = drops::spawn_xp(dstore, 7, 34.5, 140.5, 34.5);
+    let orb_idx = drops::find_orb(dstore, orb_id);
+    dstore.orbs[orb_idx].dim = world::DIM_NETHER;
+    dstore.orbs[orb_idx].pickup_delay = 0;
+    assert(drops::tick_orbs_for_player_dim(dstore, world::DIM_OVERWORLD, 34.5, 140.0, 34.5) == 0);
+    assert(drops::tick_orbs_for_player_dim(dstore, world::DIM_NETHER, 34.5, 140.0, 34.5) == 7);
+
+    // 5. mob::is_raining_at_dim & sunburn_system are Overworld-only (y=140 above Nether roof).
+    w.weather_state.phase = weather::Phase.Rain;
+    assert(mob::is_raining_at_dim(w, world::DIM_OVERWORLD, 35.5, 140.0, 35.5));
+    assert(!mob::is_raining_at_dim(w, world::DIM_NETHER, 35.5, 140.0, 35.5));
+    assert(!mob::is_raining_at_dim(w, world::DIM_END, 35.5, 140.0, 35.5));
+    w.weather_state.phase = weather::Phase.Clear;
+    var mstore = mob::Store {};
+    let z_ow_eid = mob::spawn_with_options(mstore, mob::MOB_ZOMBIE, 36.5, 140.0, 36.5, 0, false);
+    let z_ne_eid = mob::spawn_with_options(mstore, mob::MOB_ZOMBIE, 36.5, 140.0, 36.5, 0, false);
+    let z_ow_idx = mob::find_by_entity_id(mstore, z_ow_eid);
+    let z_ne_idx = mob::find_by_entity_id(mstore, z_ne_eid);
+    mstore.mobs[z_ow_idx].dim = world::DIM_OVERWORLD;
+    mstore.mobs[z_ne_idx].dim = world::DIM_NETHER;
+    let zdef = mob::mob_def(mstore.mobs[z_ow_idx].kind);
+    let _ = mob::sunburn_system(mstore, z_ow_idx, zdef, w, true);
+    let _ = mob::sunburn_system(mstore, z_ne_idx, zdef, w, true);
+    assert(mstore.mobs[z_ow_idx].fire_ticks > 0);
+    assert(mstore.mobs[z_ne_idx].fire_ticks == 0);
+
+    // 6. mob cactus & lava hazard dim isolation.
+    world::set_block_dim(w, world::DIM_END, 40, 140, 40, cactus_id);
+    let c_end_eid = mob::spawn_with_options(mstore, mob::MOB_ZOMBIE, 40.5, 140.0, 40.5, 0, false);
+    let c_ow_eid = mob::spawn_with_options(mstore, mob::MOB_ZOMBIE, 40.5, 140.0, 40.5, 0, false);
+    let c_end_idx = mob::find_by_entity_id(mstore, c_end_eid);
+    let c_ow_idx = mob::find_by_entity_id(mstore, c_ow_eid);
+    mstore.mobs[c_end_idx].dim = world::DIM_END;
+    mstore.mobs[c_ow_idx].dim = world::DIM_OVERWORLD;
+    let c_end_hp0 = mstore.mobs[c_end_idx].health;
+    let c_ow_hp0 = mstore.mobs[c_ow_idx].health;
+    let _ = mob::cactus_damage_system(mstore, c_end_idx, zdef, w);
+    let _ = mob::cactus_damage_system(mstore, c_ow_idx, zdef, w);
+    assert(mstore.mobs[c_end_idx].health < c_end_hp0);
+    assert(mstore.mobs[c_ow_idx].health == c_ow_hp0);
+
+    world::set_block_dim(w, world::DIM_NETHER, 42, 140, 42, blocks::LAVA);
+    let l_ne_eid = mob::spawn_with_options(mstore, mob::MOB_ZOMBIE, 42.5, 140.0, 42.5, 0, false);
+    let l_end_eid = mob::spawn_with_options(mstore, mob::MOB_ZOMBIE, 42.5, 140.0, 42.5, 0, false);
+    let l_ne_idx = mob::find_by_entity_id(mstore, l_ne_eid);
+    let l_end_idx = mob::find_by_entity_id(mstore, l_end_eid);
+    mstore.mobs[l_ne_idx].dim = world::DIM_NETHER;
+    mstore.mobs[l_end_idx].dim = world::DIM_END;
+    let l_ne_hp0 = mstore.mobs[l_ne_idx].health;
+    let l_end_hp0 = mstore.mobs[l_end_idx].health;
+    let _ = mob::lava_and_fire_damage_system(mstore, l_ne_idx, zdef, w);
+    let _ = mob::lava_and_fire_damage_system(mstore, l_end_idx, zdef, w);
+    assert(mstore.mobs[l_ne_idx].health < l_ne_hp0 && mstore.mobs[l_ne_idx].fire_ticks > 0);
+    assert(mstore.mobs[l_end_idx].health == l_end_hp0 && mstore.mobs[l_end_idx].fire_ticks == 0);
+
+    // 7. Village iron golem spawn_dim propagation, nearby isolation, & snow golem trail dim.
+    for gx in 17 {
+        for gz in 17 {
+            world::set_block_dim(w, world::DIM_END, 42 + (gx as i32), 139, 42 + (gz as i32), blocks::STONE);
+        }
+    }
+    let ig_eid = mob::try_spawn_village_iron_golem_dim(mstore, w, world::DIM_END, 50.5, 140.0, 50.5, 3, true, true, r);
+    assert(ig_eid > 0);
+    let ig_idx = mob::find_by_entity_id(mstore, ig_eid);
+    assert(mstore.mobs[ig_idx].dim == world::DIM_END);
+    assert(mob::has_nearby_iron_golem_dim(mstore, world::DIM_END, 50.5, 140.0, 50.5));
+    assert(!mob::has_nearby_iron_golem_dim(mstore, world::DIM_OVERWORLD, 50.5, 140.0, 50.5));
+
+    world::set_block_dim(w, world::DIM_NETHER, 60, 139, 60, blocks::STONE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 60, 139, 60, blocks::STONE);
+    var sg = mob::make_snow_golem_dim(9001, world::DIM_NETHER, 60.5, 140.0, 60.5);
+    assert(mob::tick_snow_golem_trail(sg, w, 0.2, true) > 0);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 60, 140, 60) != blocks::AIR);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 60, 140, 60) == blocks::AIR);
+
+    // 8. mob::despawn_system ignores online players in other dimensions.
+    var d_pmgr = player::Manager {};
+    d_pmgr.players.push(player::Player { dim: world::DIM_OVERWORLD, x: 270.5, y: 140.0, z: 70.5, alive: true, online: true });
+    let dm_eid = mob::spawn_natural(mstore, mob::MOB_ZOMBIE, 70.5, 140.0, 70.5, r);
+    let dm_idx = mob::find_by_entity_id(mstore, dm_eid);
+    mstore.mobs[dm_idx].dim = world::DIM_NETHER;
+    assert(!mob::despawn_system(mstore.mobs[dm_idx], zdef, d_pmgr, r));
+    d_pmgr.players[0].dim = world::DIM_NETHER;
+    assert(mob::despawn_system(mstore.mobs[dm_idx], zdef, d_pmgr, r));
 }

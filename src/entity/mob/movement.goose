@@ -33,8 +33,8 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
     let fx = floor(m.x) as i32;
     let fy = floor(m.y) as i32;
     let fz = floor(m.z) as i32;
-    let feet_blk = world::get_block(w, fx, fy, fz);
-    let mid_blk = world::get_block(w, fx, floor(m.y + 0.4) as i32, fz);
+    let feet_blk = world::get_block_dim(w, m.dim, fx, fy, fz);
+    let mid_blk = world::get_block_dim(w, m.dim, fx, floor(m.y + 0.4) as i32, fz);
     let in_water = is_block_wet(feet_blk) || is_block_wet(mid_blk);
     let in_lava = !in_water && (blocks::is_lava(feet_blk) || blocks::is_lava(mid_blk));
     if in_water && def.movement_mode != MOVE_SWIM {
@@ -59,7 +59,7 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
 
     let base_y = floor(m.y) as i32;
     if def.movement_mode == MOVE_CLIMB {
-        if solid_at_footprint(w, nx, base_y, nz, MOB_HALF_WIDTH) || solid_at_footprint(w, nx, base_y + 1, nz, MOB_HALF_WIDTH) {
+        if solid_at_footprint_dim(w, m.dim, nx, base_y, nz, MOB_HALF_WIDTH) || solid_at_footprint_dim(w, m.dim, nx, base_y + 1, nz, MOB_HALF_WIDTH) {
             if m.jump_cooldown == 0 {
                 m.vy = 0.32;
                 m.on_ground = false;
@@ -73,8 +73,8 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
 
     let probe_x = floor(nx + copysign(MOB_HALF_WIDTH, dx)) as i32;
     let probe_z = floor(nz + copysign(MOB_HALF_WIDTH, dz)) as i32;
-    let blocked_feet = solid_at_footprint(w, nx, eff_y, nz, MOB_HALF_WIDTH);
-    let blocked_head = solid_at_footprint(w, nx, eff_y + 1, nz, MOB_HALF_WIDTH);
+    let blocked_feet = solid_at_footprint_dim(w, m.dim, nx, eff_y, nz, MOB_HALF_WIDTH);
+    let blocked_head = solid_at_footprint_dim(w, m.dim, nx, eff_y + 1, nz, MOB_HALF_WIDTH);
 
     if !blocked_feet && !blocked_head {
         m.stuck_ticks = 0;
@@ -89,9 +89,9 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
 
     // Zombie-family door breaking on Hard difficulty (w.difficulty == 3).
     if blocked_feet && def.breaks_doors && w.difficulty >= 3 {
-        let probe_blk = world::get_block(w, probe_x, base_y, probe_z);
+        let probe_blk = world::get_block_dim(w, m.dim, probe_x, base_y, probe_z);
         if pathfind::is_door_block(probe_blk) {
-            world::set_block(w, probe_x, base_y, probe_z, blocks::AIR);
+            world::set_block_dim(w, m.dim, probe_x, base_y, probe_z, blocks::AIR);
             if s.pending_door_breaks.len >= MAX_QUEUE_LEN { s.pending_door_breaks.clear(); }
             s.pending_door_breaks.push(QueuedDoorBreak { mob_id: m.entity_id, x: probe_x, y: base_y, z: probe_z });
             if s.pending_sounds.len >= MAX_QUEUE_LEN { s.pending_sounds.clear(); }
@@ -115,20 +115,20 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
 
     // Axis-independent wall sliding
     var slid = false;
-    if abs(dx) > 0.0001 && !solid_at_footprint(w, nx, eff_y, m.z, MOB_HALF_WIDTH) && !solid_at_footprint(w, nx, eff_y + 1, m.z, MOB_HALF_WIDTH) {
+    if abs(dx) > 0.0001 && !solid_at_footprint_dim(w, m.dim, nx, eff_y, m.z, MOB_HALF_WIDTH) && !solid_at_footprint_dim(w, m.dim, nx, eff_y + 1, m.z, MOB_HALF_WIDTH) {
         m.x = nx;
         slid = true;
     }
-    if abs(dz) > 0.0001 && !solid_at_footprint(w, m.x, eff_y, nz, MOB_HALF_WIDTH) && !solid_at_footprint(w, m.x, eff_y + 1, nz, MOB_HALF_WIDTH) {
+    if abs(dz) > 0.0001 && !solid_at_footprint_dim(w, m.dim, m.x, eff_y, nz, MOB_HALF_WIDTH) && !solid_at_footprint_dim(w, m.dim, m.x, eff_y + 1, nz, MOB_HALF_WIDTH) {
         m.z = nz;
         slid = true;
     }
 
     // 1-block step-up (direct step for >=1.0 step-height mobs like Horse/Iron Golem; jump for 0.6-step land mobs)
     if blocked_feet {
-        let can_step_up = !solid_at_footprint(w, nx, base_y + 1, nz, MOB_HALF_WIDTH)
-            && !solid_at_footprint(w, nx, base_y + 2, nz, MOB_HALF_WIDTH)
-            && !solid_at_footprint(w, m.x, base_y + 2, m.z, MOB_HALF_WIDTH);
+        let can_step_up = !solid_at_footprint_dim(w, m.dim, nx, base_y + 1, nz, MOB_HALF_WIDTH)
+            && !solid_at_footprint_dim(w, m.dim, nx, base_y + 2, nz, MOB_HALF_WIDTH)
+            && !solid_at_footprint_dim(w, m.dim, m.x, base_y + 2, m.z, MOB_HALF_WIDTH);
         if can_step_up && m.on_ground && mob_step_height(def) >= 1.0 {
             m.x = nx;
             m.z = nz;
@@ -187,7 +187,7 @@ fn replan_path_with_scratch(s: Store&, idx: i64, def: MobDef, w: world::World&, 
     let sy = floor(m.y) as i32;
     let sz = floor(m.z) as i32;
     let prof = pathfind::nav_profile_for_species(def.name);
-    let found, _, _ = pathfind::find_path_into_scratch(w, sx, sy, sz, gx, gy, gz, 256, prof, sc);
+    let found, _, _ = pathfind::find_path_into_scratch_dim(w, m.dim, sx, sy, sz, gx, gy, gz, 256, prof, sc);
     m.path_idx = 0;
     if found && sc.smoothed.len > 0 {
         var slot = m.path_slot;
@@ -244,8 +244,8 @@ fn navigate_to_with_scratch(
         let fx = floor(m.x) as i32;
         let fy = floor(m.y) as i32;
         let fz = floor(m.z) as i32;
-        let in_water = is_block_wet(world::get_block(w, fx, fy, fz))
-            || is_block_wet(world::get_block(w, fx, floor(m.y + 0.4) as i32, fz));
+        let in_water = is_block_wet(world::get_block_dim(w, m.dim, fx, fy, fz))
+            || is_block_wet(world::get_block_dim(w, m.dim, fx, floor(m.y + 0.4) as i32, fz));
         if in_water {
             // Aquatic 3D swimming: adjust vertical velocity smoothly toward target without bouncing out of water.
             let dy = ty - m.y;
@@ -326,8 +326,8 @@ fn wander_step(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rng&) {
     let fx0 = floor(m.x) as i32;
     let fy0 = floor(m.y) as i32;
     let fz0 = floor(m.z) as i32;
-    let in_water_cur = is_block_wet(world::get_block(w, fx0, fy0, fz0))
-        || is_block_wet(world::get_block(w, fx0, floor(m.y + 0.4) as i32, fz0));
+    let in_water_cur = is_block_wet(world::get_block_dim(w, m.dim, fx0, fy0, fz0))
+        || is_block_wet(world::get_block_dim(w, m.dim, fx0, floor(m.y + 0.4) as i32, fz0));
 
     // Pure aquatic fish/sea mobs (non-undead MOVE_SWIM) flop helplessly on dry land.
     if def.movement_mode == MOVE_SWIM && !def.is_undead && !in_water_cur {
@@ -376,15 +376,15 @@ fn wander_step(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rng&) {
         if def.movement_mode == MOVE_SWIM && in_water_cur {
             let ahead_x = floor(m.x + dx * 0.9) as i32;
             let ahead_z = floor(m.z + dz * 0.9) as i32;
-            let ahead_wet = is_block_wet(world::get_block(w, ahead_x, fy0, ahead_z))
-                || is_block_wet(world::get_block(w, ahead_x, fy0 + 1, ahead_z));
+            let ahead_wet = is_block_wet(world::get_block_dim(w, m.dim, ahead_x, fy0, ahead_z))
+                || is_block_wet(world::get_block_dim(w, m.dim, ahead_x, fy0 + 1, ahead_z));
             if !ahead_wet {
                 set_body_yaw(m, (m.yaw as f64) + 120.0 + r.rand_flt() * 120.0);
                 m.walk_ticks = 0;
                 return;
             }
-            let above_wet = is_block_wet(world::get_block(w, fx0, fy0 + 2, fz0));
-            let below_solid = blocks::is_solid(world::get_block(w, fx0, fy0 - 1, fz0));
+            let above_wet = is_block_wet(world::get_block_dim(w, m.dim, fx0, fy0 + 2, fz0));
+            let below_solid = blocks::is_solid(world::get_block_dim(w, m.dim, fx0, fy0 - 1, fz0));
             if !above_wet {
                 m.vy -= 0.015;
             } else if below_solid {
@@ -399,11 +399,11 @@ fn wander_step(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rng&) {
         if def.movement_mode != MOVE_SWIM && def.movement_mode != MOVE_FLY && def.movement_mode != MOVE_HOVER {
             let ahead_x = floor(m.x + dx * 0.8) as i32;
             let ahead_z = floor(m.z + dz * 0.8) as i32;
-            let ahead_water = is_block_wet(world::get_block(w, ahead_x, fy0, ahead_z))
-                || is_block_wet(world::get_block(w, ahead_x, fy0 - 1, ahead_z));
-            let has_ground = blocks::is_solid(world::get_block(w, ahead_x, fy0, ahead_z))
-                || blocks::is_solid(world::get_block(w, ahead_x, fy0 - 1, ahead_z))
-                || blocks::is_solid(world::get_block(w, ahead_x, fy0 - 2, ahead_z));
+            let ahead_water = is_block_wet(world::get_block_dim(w, m.dim, ahead_x, fy0, ahead_z))
+                || is_block_wet(world::get_block_dim(w, m.dim, ahead_x, fy0 - 1, ahead_z));
+            let has_ground = blocks::is_solid(world::get_block_dim(w, m.dim, ahead_x, fy0, ahead_z))
+                || blocks::is_solid(world::get_block_dim(w, m.dim, ahead_x, fy0 - 1, ahead_z))
+                || blocks::is_solid(world::get_block_dim(w, m.dim, ahead_x, fy0 - 2, ahead_z));
             if (!in_water_cur && ahead_water) || (!in_water_cur && !has_ground) {
                 set_body_yaw(m, (m.yaw as f64) + 120.0 + r.rand_flt() * 120.0);
                 m.walk_ticks = 0;

@@ -45,6 +45,7 @@ struct SnowGolem {
     alive:       bool = true,
     has_pumpkin: bool = true,
     melt_ticks:  i32  = 0,
+    dim:         i32  = 0,
 }
 
 struct SnowballHit {
@@ -93,9 +94,9 @@ fn iron_golem_roll_attack_damage(difficulty: u8, r: rng&) -> f32 {
     return base;
 }
 
-fn has_nearby_iron_golem(s: Store&, cx: f64, cy: f64, cz: f64) -> bool {
+fn has_nearby_iron_golem_dim(s: Store&, dim: i32, cx: f64, cy: f64, cz: f64) -> bool {
     for i in s.mobs.len {
-        if !s.mobs[i].alive || s.mobs[i].species != MOB_IRON_GOLEM { continue; }
+        if !s.mobs[i].alive || s.mobs[i].species != MOB_IRON_GOLEM || s.mobs[i].dim != dim { continue; }
         let dx = s.mobs[i].x - cx;
         let dy = s.mobs[i].y - cy;
         let dz = s.mobs[i].z - cz;
@@ -106,20 +107,29 @@ fn has_nearby_iron_golem(s: Store&, cx: f64, cy: f64, cz: f64) -> bool {
     return false;
 }
 
-fn is_valid_golem_spawn_pos(w: world::World&, bx: i32, by: i32, bz: i32) -> bool {
-    let below = world::get_block(w, bx, by - 1, bz);
+fn has_nearby_iron_golem(s: Store&, cx: f64, cy: f64, cz: f64) -> bool {
+    return has_nearby_iron_golem_dim(s, world::DIM_OVERWORLD, cx, cy, cz);
+}
+
+fn is_valid_golem_spawn_pos_dim(w: world::World&, dim: i32, bx: i32, by: i32, bz: i32) -> bool {
+    let below = world::get_block_dim(w, dim, bx, by - 1, bz);
     if !blocks::is_solid(below) { return false; }
-    let b0 = world::get_block(w, bx, by, bz);
-    let b1 = world::get_block(w, bx, by + 1, bz);
-    let b2 = world::get_block(w, bx, by + 2, bz);
+    let b0 = world::get_block_dim(w, dim, bx, by, bz);
+    let b1 = world::get_block_dim(w, dim, bx, by + 1, bz);
+    let b2 = world::get_block_dim(w, dim, bx, by + 2, bz);
     return !blocks::is_solid(b0) && !blocks::is_solid(b1) && !blocks::is_solid(b2);
+}
+
+fn is_valid_golem_spawn_pos(w: world::World&, bx: i32, by: i32, bz: i32) -> bool {
+    return is_valid_golem_spawn_pos_dim(w, world::DIM_OVERWORLD, bx, by, bz);
 }
 
 // Vanilla Villager.spawnGolemIfNeeded: requires >=3 villagers who slept recently and
 // gossiped/panicked, no existing Iron Golem within 16 blocks, searches 16x13x16 box.
-fn try_spawn_village_iron_golem(
+fn try_spawn_village_iron_golem_dim(
     s:               Store&,
     w:               world::World&,
+    dim:             i32,
     vx:              f64,
     vy:              f64,
     vz:              f64,
@@ -131,7 +141,7 @@ fn try_spawn_village_iron_golem(
     if villager_count < IRON_GOLEM_MIN_VILLAGERS || !slept_recently || !panic_or_gossip {
         return -1;
     }
-    if has_nearby_iron_golem(s, vx, vy, vz) {
+    if has_nearby_iron_golem_dim(s, dim, vx, vy, vz) {
         return -1;
     }
     let base_x = floor(vx) as i32;
@@ -143,17 +153,38 @@ fn try_spawn_village_iron_golem(
         // Scan vertical column within [-6..+6] (13 blocks tall) for first valid floor.
         for dy_off in 13 {
             let sy = base_y + (IRON_GOLEM_SPAWN_HALF_Y - (dy_off as i32));
-            if is_valid_golem_spawn_pos(w, sx, sy, sz) {
-                return spawn_by_id(s, MOB_IRON_GOLEM, sx + 0.5, sy, sz + 0.5);
+            if is_valid_golem_spawn_pos_dim(w, dim, sx, sy, sz) {
+                let eid = spawn_by_id(s, MOB_IRON_GOLEM, sx + 0.5, sy, sz + 0.5);
+                if eid >= 0 {
+                    let mi = find_by_entity_id(s, eid);
+                    if mi >= 0 && mi < s.mobs.len {
+                        s.mobs[mi].dim = dim;
+                    }
+                }
+                return eid;
             }
         }
     }
     return -1;
 }
 
+fn try_spawn_village_iron_golem(
+    s:               Store&,
+    w:               world::World&,
+    vx:              f64,
+    vy:              f64,
+    vz:              f64,
+    villager_count:  i32,
+    slept_recently:  bool,
+    panic_or_gossip: bool,
+    r:               rng&,
+) -> i32 {
+    return try_spawn_village_iron_golem_dim(s, w, world::DIM_OVERWORLD, vx, vy, vz, villager_count, slept_recently, panic_or_gossip, r);
+}
+
 // --- Snow Golem ---
 
-fn make_snow_golem(entity_id: i32, x: f64, y: f64, z: f64) -> SnowGolem {
+fn make_snow_golem_dim(entity_id: i32, dim: i32, x: f64, y: f64, z: f64) -> SnowGolem {
     return SnowGolem {
         entity_id:   entity_id,
         x:           x,
@@ -164,7 +195,12 @@ fn make_snow_golem(entity_id: i32, x: f64, y: f64, z: f64) -> SnowGolem {
         alive:       true,
         has_pumpkin: true,
         melt_ticks:  0,
+        dim:         dim,
     };
+}
+
+fn make_snow_golem(entity_id: i32, x: f64, y: f64, z: f64) -> SnowGolem {
+    return make_snow_golem_dim(entity_id, world::DIM_OVERWORLD, x, y, z);
 }
 
 // Places snow layers at the 4 foot corners (x +- 0.25, y, z +- 0.25) when mobGriefing is
@@ -181,12 +217,12 @@ fn tick_snow_golem_trail(sg: SnowGolem&, w: world::World&, biome_temp: f32, mob_
     for i in 4 {
         let bx = floor(sg.x + offsets_x[i]) as i32;
         let bz = floor(sg.z + offsets_z[i]) as i32;
-        let below = world::get_block(w, bx, by - 1, bz);
-        if world::get_block(w, bx, by, bz) == blocks::AIR && blocks::is_solid(below) {
-            world::set_block(w, bx, by, bz, snow_state);
+        let below = world::get_block_dim(w, sg.dim, bx, by - 1, bz);
+        if world::get_block_dim(w, sg.dim, bx, by, bz) == blocks::AIR && blocks::is_solid(below) {
+            world::set_block_dim(w, sg.dim, bx, by, bz, snow_state);
             if below == blocks::GRASS_BLOCK {
                 // Vanilla MC 26.3: grass_block[snowy=true] is state ID 8 (GRASS_BLOCK - 1).
-                world::set_block(w, bx, by - 1, bz, blocks::GRASS_BLOCK - 1);
+                world::set_block_dim(w, sg.dim, bx, by - 1, bz, blocks::GRASS_BLOCK - 1);
             }
             placed++;
         }

@@ -17,8 +17,9 @@ import entity.pathfind.grid;
 
 // Zero-allocation 3D A* pathfinder: writes final smoothed waypoints directly into sc.smoothed.
 // Returns (found, expansions, budget_hit).
-fn find_path_into_scratch(
+fn find_path_into_scratch_dim(
     w:         world::World&,
+    dim:       i32,
     sx:        i32,
     sy:        i32,
     sz:        i32,
@@ -99,7 +100,7 @@ fn find_path_into_scratch(
             var step_cost: f32 = 1.0;
 
             // 1) Same level
-            let c0, ok0 = cell_cost_and_walkable(w, nx, cur.y, nz, prof, nx == gx && cur.y == gy && nz == gz);
+            let c0, ok0 = cell_cost_and_walkable_dim(w, dim, nx, cur.y, nz, prof, nx == gx && cur.y == gy && nz == gz);
             if ok0 {
                 ny = cur.y;
                 step_cost = c0;
@@ -110,11 +111,11 @@ fn find_path_into_scratch(
             if !found_y {
                 var up: i32 = 1;
                 while up <= prof.max_step_up {
-                    if !prof.can_fly && !is_passable_for_profile(world::get_block(w, cur.x, cur.y + 1 + up, cur.z), prof) {
+                    if !prof.can_fly && !is_passable_for_profile(world::get_block_dim(w, dim, cur.x, cur.y + 1 + up, cur.z), prof) {
                         break;
                     }
                     let cy = cur.y + up;
-                    let cu, oku = cell_cost_and_walkable(w, nx, cy, nz, prof, nx == gx && cy == gy && nz == gz);
+                    let cu, oku = cell_cost_and_walkable_dim(w, dim, nx, cy, nz, prof, nx == gx && cy == gy && nz == gz);
                     if oku {
                         ny = cy;
                         step_cost = cu + 0.5;
@@ -127,16 +128,16 @@ fn find_path_into_scratch(
 
             // 3) Step down up to prof.max_step_down (require passable entry column at cur.y/cur.y+1 so mob never phases through walls)
             if !found_y {
-                let entry_ok = is_passable_for_profile(world::get_block(w, nx, cur.y, nz), prof)
-                    && is_passable_for_profile(world::get_block(w, nx, cur.y + 1, nz), prof);
+                let entry_ok = is_passable_for_profile(world::get_block_dim(w, dim, nx, cur.y, nz), prof)
+                    && is_passable_for_profile(world::get_block_dim(w, dim, nx, cur.y + 1, nz), prof);
                 if entry_ok {
                     var dn: i32 = 1;
                     while dn <= prof.max_step_down {
                         let cy = cur.y - dn;
-                        if !is_passable_for_profile(world::get_block(w, nx, cy, nz), prof) {
+                        if !is_passable_for_profile(world::get_block_dim(w, dim, nx, cy, nz), prof) {
                             break;
                         }
-                        let cd, okd = cell_cost_and_walkable(w, nx, cy, nz, prof, nx == gx && cy == gy && nz == gz);
+                        let cd, okd = cell_cost_and_walkable_dim(w, dim, nx, cy, nz, prof, nx == gx && cy == gy && nz == gz);
                         if okd {
                             ny = cy;
                             step_cost = cd + 0.5;
@@ -193,14 +194,14 @@ fn find_path_into_scratch(
         }
 
         // Flying, swimming, ladder/vine-climbing, and wall-climbing mobs can move vertically in place.
-        let can_climb_here = blocks::is_climbable(world::get_block(w, cur.x, cur.y, cur.z))
-            || blocks::is_climbable(world::get_block(w, cur.x, cur.y + 1, cur.z))
-            || (prof.can_climb && has_adjacent_solid_wall(w, cur.x, cur.y, cur.z));
+        let can_climb_here = blocks::is_climbable(world::get_block_dim(w, dim, cur.x, cur.y, cur.z))
+            || blocks::is_climbable(world::get_block_dim(w, dim, cur.x, cur.y + 1, cur.z))
+            || (prof.can_climb && has_adjacent_solid_wall_dim(w, dim, cur.x, cur.y, cur.z));
         if prof.can_fly || prof.can_swim || can_climb_here {
             let dy_vert: i32[2] = [1, -1];
             for v in 2 {
                 let ny = cur.y + dy_vert[v];
-                let cv, okv = cell_cost_and_walkable(w, cur.x, ny, cur.z, prof, cur.x == gx && ny == gy && cur.z == gz);
+                let cv, okv = cell_cost_and_walkable_dim(w, dim, cur.x, ny, cur.z, prof, cur.x == gx && ny == gy && cur.z == gz);
                 if !okv { continue; }
                 let ng = cur.g_cost + cv + 0.25;
                 let key = PosKey { x: cur.x, y: ny, z: cur.z };
@@ -261,8 +262,44 @@ fn find_path_into_scratch(
         i--;
         sc.raw.push(sc.rev[i]);
     }
-    smooth_path_los_into(w, sc.raw, prof, sc.los, sc.smoothed);
+    smooth_path_los_into_dim(w, dim, sc.raw, prof, sc.los, sc.smoothed);
     return found, expansions, budget_hit;
+}
+
+fn find_path_into_scratch(
+    w:         world::World&,
+    sx:        i32,
+    sy:        i32,
+    sz:        i32,
+    gx:        i32,
+    gy:        i32,
+    gz:        i32,
+    max_nodes: i32,
+    prof:      NavProfile,
+    sc:        AStarScratch&,
+) -> bool, i32, bool {
+    return find_path_into_scratch_dim(w, world::DIM_OVERWORLD, sx, sy, sz, gx, gy, gz, max_nodes, prof, sc);
+}
+
+fn find_path_with_scratch_dim(
+    w:         world::World&,
+    dim:       i32,
+    sx:        i32,
+    sy:        i32,
+    sz:        i32,
+    gx:        i32,
+    gy:        i32,
+    gz:        i32,
+    max_nodes: i32,
+    prof:      NavProfile,
+    sc:        AStarScratch&,
+) -> PathResult {
+    let found, expansions, budget_hit = find_path_into_scratch_dim(w, dim, sx, sy, sz, gx, gy, gz, max_nodes, prof, sc);
+    var res = PathResult { found: found, expansions: expansions, budget_hit: budget_hit };
+    for wp in sc.smoothed {
+        res.nodes.push(wp);
+    }
+    return res;
 }
 
 fn find_path_with_scratch(
@@ -277,12 +314,23 @@ fn find_path_with_scratch(
     prof:      NavProfile,
     sc:        AStarScratch&,
 ) -> PathResult {
-    let found, expansions, budget_hit = find_path_into_scratch(w, sx, sy, sz, gx, gy, gz, max_nodes, prof, sc);
-    var res = PathResult { found: found, expansions: expansions, budget_hit: budget_hit };
-    for wp in sc.smoothed {
-        res.nodes.push(wp);
-    }
-    return res;
+    return find_path_with_scratch_dim(w, world::DIM_OVERWORLD, sx, sy, sz, gx, gy, gz, max_nodes, prof, sc);
+}
+
+fn find_path_with_profile_dim(
+    w:         world::World&,
+    dim:       i32,
+    sx:        i32,
+    sy:        i32,
+    sz:        i32,
+    gx:        i32,
+    gy:        i32,
+    gz:        i32,
+    max_nodes: i32,
+    prof:      NavProfile,
+) -> PathResult {
+    var sc = AStarScratch {};
+    return find_path_with_scratch_dim(w, dim, sx, sy, sz, gx, gy, gz, max_nodes, prof, sc);
 }
 
 fn find_path_with_profile(
@@ -296,12 +344,15 @@ fn find_path_with_profile(
     max_nodes: i32,
     prof:      NavProfile,
 ) -> PathResult {
-    var sc = AStarScratch {};
-    return find_path_with_scratch(w, sx, sy, sz, gx, gy, gz, max_nodes, prof, sc);
+    return find_path_with_profile_dim(w, world::DIM_OVERWORLD, sx, sy, sz, gx, gy, gz, max_nodes, prof);
+}
+
+fn find_path_dim(w: world::World&, dim: i32, sx: i32, sy: i32, sz: i32, gx: i32, gy: i32, gz: i32, max_nodes: i32) -> Waypoint[>..] {
+    let res = find_path_with_profile_dim(w, dim, sx, sy, sz, gx, gy, gz, max_nodes, default_land_profile());
+    return copy(res.nodes);
 }
 
 // Backwards-compatible A* entry point using default land profile + LOS smoothing.
 fn find_path(w: world::World&, sx: i32, sy: i32, sz: i32, gx: i32, gy: i32, gz: i32, max_nodes: i32) -> Waypoint[>..] {
-    let res = find_path_with_profile(w, sx, sy, sz, gx, gy, gz, max_nodes, default_land_profile());
-    return copy(res.nodes);
+    return find_path_dim(w, world::DIM_OVERWORLD, sx, sy, sz, gx, gy, gz, max_nodes);
 }

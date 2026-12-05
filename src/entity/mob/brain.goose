@@ -237,7 +237,7 @@ fn tick_single_mob_with_scratch(
         let sub_off = if mob_eye_height(m, def) < 0.9 { 0.35 } else { 0.45 };
         let fx = floor(m.x) as i32;
         let fz = floor(m.z) as i32;
-        if is_block_wet(world::get_block(w, fx, floor(m.y + sub_off) as i32, fz))
+        if is_block_wet(world::get_block_dim(w, m.dim, fx, floor(m.y + sub_off) as i32, fz))
             && try_acquire_goal(m, GoalKind.Float) {
             if m.vy < WATER_SWIM_MAX_VY {
                 m.vy += WATER_SWIM_IMPULSE;
@@ -282,7 +282,7 @@ fn tick_single_mob_with_scratch(
             let in_start_range = !armed_now && d_xz_sq <= 9.0 && abs(dy) <= 3.0;
             let keep_swell = armed_now && d3_sq <= 49.0;
             let los = if in_start_range || keep_swell {
-                has_line_of_sight(w, m.x, m.y + 1.0, m.z, tx, ty + 1.0, tz)
+                has_line_of_sight_dim(w, m.dim, m.x, m.y + 1.0, m.z, tx, ty + 1.0, tz)
             } else {
                 false
             };
@@ -331,7 +331,7 @@ fn tick_single_mob_with_scratch(
         look_at(m, def, tx, ty + PLAYER_EYE_HEIGHT, tz, false);
         let in_range = dist_sq <= def.attack_range_sq;
         let los = if in_range {
-            has_line_of_sight(w, m.x, m.y + 1.6, m.z, tx, ty + 1.0, tz)
+            has_line_of_sight_dim(w, m.dim, m.x, m.y + 1.6, m.z, tx, ty + 1.0, tz)
         } else {
             false
         };

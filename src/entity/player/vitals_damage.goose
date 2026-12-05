@@ -389,7 +389,7 @@ fn movement_anticheat_mult(p: Player&, w: world::World&) -> f64 {
     let bx = floor(p.x) as i32;
     let by = floor(p.y - 0.1) as i32;
     let bz = floor(p.z) as i32;
-    let below, ok = world::get_block_if_loaded(w, bx, by, bz);
+    let below, ok = world::get_block_if_loaded_dim(w, p.dim, bx, by, bz);
     if ok && is_ice_block(below) {
         mult *= 1.8;
     }

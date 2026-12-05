@@ -14,7 +14,7 @@ fn is_cactus_block(blk: u16) -> bool {
     return blk >= blocks::CACTUS && blk < blocks::CACTUS + 16;
 }
 
-fn is_drop_touching_cactus(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+fn is_drop_touching_cactus_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
     let min_x = floor(x - 0.16) as i32;
     let max_x = floor(x + 0.16) as i32;
     let min_y = floor(y - 0.05) as i32;
@@ -27,7 +27,7 @@ fn is_drop_touching_cactus(w: world::World&, x: f64, y: f64, z: f64) -> bool {
         while by <= max_y {
             var bz = min_z;
             while bz <= max_z {
-                if is_cactus_block(world::get_block(w, bx, by, bz)) {
+                if is_cactus_block(world::get_block_dim(w, dim, bx, by, bz)) {
                     return true;
                 }
                 bz++;
@@ -37,6 +37,10 @@ fn is_drop_touching_cactus(w: world::World&, x: f64, y: f64, z: f64) -> bool {
         bx++;
     }
     return false;
+}
+
+fn is_drop_touching_cactus(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+    return is_drop_touching_cactus_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 fn is_fire_or_lava_block(blk: u16) -> bool {
@@ -73,7 +77,7 @@ fn merge_nearby_drops(s: Store&) {
         if s.items[i].stack.count >= max_st { continue; }
         var j = i + 1;
         while j < n {
-            if s.items[j].alive && s.items[j].stack.item_id == iid && s.items[j].stack.durability == dur && s.items[j].stack.potion_id == pid {
+            if s.items[j].alive && s.items[j].dim == s.items[i].dim && s.items[j].stack.item_id == iid && s.items[j].stack.durability == dur && s.items[j].stack.potion_id == pid {
                 let dx = s.items[i].x - s.items[j].x;
                 let dy = s.items[i].y - s.items[j].y;
                 let dz = s.items[i].z - s.items[j].z;
@@ -236,18 +240,18 @@ fn tick_world(s: Store&, w: world::World&) {
             d.alive = false;
             continue;
         }
-        let cur_blk = world::get_block(w, floor(d.x) as i32, floor(d.y) as i32, floor(d.z) as i32);
+        let cur_blk = world::get_block_dim(w, d.dim, floor(d.x) as i32, floor(d.y) as i32, floor(d.z) as i32);
         if is_fire_or_lava_block(cur_blk) {
             if !item::is_fire_resistant(d.stack.item_id) {
                 d.alive = false;
                 continue;
             }
         }
-        if is_drop_touching_cactus(w, d.x, d.y, d.z) {
+        if is_drop_touching_cactus_dim(w, d.dim, d.x, d.y, d.z) {
             d.alive = false;
             continue;
         }
-        let below_blk = world::get_block(w, floor(d.x) as i32, floor(d.y - 0.05) as i32, floor(d.z) as i32);
+        let below_blk = world::get_block_dim(w, d.dim, floor(d.x) as i32, floor(d.y - 0.05) as i32, floor(d.z) as i32);
         let below_solid = !blocks::is_air_like(below_blk) && blocks::is_solid(below_blk);
         if d.on_ground && d.vx == 0.0 && d.vy == 0.0 && d.vz == 0.0 && below_solid {
             continue;
@@ -256,7 +260,7 @@ fn tick_world(s: Store&, w: world::World&) {
         d.vy -= DROP_GRAVITY;
 
         let next_y = d.y + d.vy;
-        let fy_blk = world::get_block(w, floor(d.x) as i32, floor(next_y) as i32, floor(d.z) as i32);
+        let fy_blk = world::get_block_dim(w, d.dim, floor(d.x) as i32, floor(next_y) as i32, floor(d.z) as i32);
         if d.vy < 0.0 && !blocks::is_air_like(fy_blk) && blocks::is_solid(fy_blk) {
             d.y = floor(next_y) + 1.0;
             d.vy = 0.0;
@@ -267,14 +271,14 @@ fn tick_world(s: Store&, w: world::World&) {
         }
 
         let next_x = d.x + d.vx;
-        let fx_blk = world::get_block(w, floor(next_x) as i32, floor(d.y) as i32, floor(d.z) as i32);
+        let fx_blk = world::get_block_dim(w, d.dim, floor(next_x) as i32, floor(d.y) as i32, floor(d.z) as i32);
         if blocks::is_air_like(fx_blk) || !blocks::is_solid(fx_blk) {
             d.x = next_x;
         } else {
             d.vx = 0.0;
         }
         let next_z = d.z + d.vz;
-        let fz_blk = world::get_block(w, floor(d.x) as i32, floor(d.y) as i32, floor(next_z) as i32);
+        let fz_blk = world::get_block_dim(w, d.dim, floor(d.x) as i32, floor(d.y) as i32, floor(next_z) as i32);
         if blocks::is_air_like(fz_blk) || !blocks::is_solid(fz_blk) {
             d.z = next_z;
         } else {
@@ -306,7 +310,7 @@ fn tick_world(s: Store&, w: world::World&) {
             o.alive = false;
             continue;
         }
-        let below_blk = world::get_block(w, floor(o.x) as i32, floor(o.y - 0.05) as i32, floor(o.z) as i32);
+        let below_blk = world::get_block_dim(w, o.dim, floor(o.x) as i32, floor(o.y - 0.05) as i32, floor(o.z) as i32);
         let below_solid = !blocks::is_air_like(below_blk) && blocks::is_solid(below_blk);
         if o.on_ground && o.vx == 0.0 && o.vy == 0.0 && o.vz == 0.0 && below_solid {
             continue;
@@ -315,7 +319,7 @@ fn tick_world(s: Store&, w: world::World&) {
         o.vy -= ORB_GRAVITY;
 
         let next_y = o.y + o.vy;
-        let fy_blk = world::get_block(w, floor(o.x) as i32, floor(next_y) as i32, floor(o.z) as i32);
+        let fy_blk = world::get_block_dim(w, o.dim, floor(o.x) as i32, floor(next_y) as i32, floor(o.z) as i32);
         if o.vy < 0.0 && !blocks::is_air_like(fy_blk) && blocks::is_solid(fy_blk) {
             o.y = floor(next_y) + 1.0;
             o.vy = 0.0;
@@ -326,14 +330,14 @@ fn tick_world(s: Store&, w: world::World&) {
         }
 
         let next_x = o.x + o.vx;
-        let fx_blk = world::get_block(w, floor(next_x) as i32, floor(o.y) as i32, floor(o.z) as i32);
+        let fx_blk = world::get_block_dim(w, o.dim, floor(next_x) as i32, floor(o.y) as i32, floor(o.z) as i32);
         if blocks::is_air_like(fx_blk) || !blocks::is_solid(fx_blk) {
             o.x = next_x;
         } else {
             o.vx = 0.0;
         }
         let next_z = o.z + o.vz;
-        let fz_blk = world::get_block(w, floor(o.x) as i32, floor(o.y) as i32, floor(next_z) as i32);
+        let fz_blk = world::get_block_dim(w, o.dim, floor(o.x) as i32, floor(o.y) as i32, floor(next_z) as i32);
         if blocks::is_air_like(fz_blk) || !blocks::is_solid(fz_blk) {
             o.z = next_z;
         } else {
@@ -366,7 +370,7 @@ fn merge_nearby_orbs(s: Store&) {
         if !s.orbs[i].alive { continue; }
         var j = i + 1;
         while j < n {
-            if s.orbs[j].alive {
+            if s.orbs[j].alive && s.orbs[j].dim == s.orbs[i].dim {
                 let dx = s.orbs[i].x - s.orbs[j].x;
                 let dy = s.orbs[i].y - s.orbs[j].y;
                 let dz = s.orbs[i].z - s.orbs[j].z;
@@ -412,9 +416,9 @@ fn active_orb_count(s: Store&) -> i64 {
     return c;
 }
 
-fn find_pickup_index(s: Store&, px: f64, py: f64, pz: f64) -> i64 {
+fn find_pickup_index_dim(s: Store&, dim: i32, px: f64, py: f64, pz: f64) -> i64 {
     for i in s.items.len {
-        if !s.items[i].alive || s.items[i].pickup_delay > 0 { continue; }
+        if !s.items[i].alive || s.items[i].dim != dim || s.items[i].pickup_delay > 0 { continue; }
         let dx = s.items[i].x - px;
         let dy = s.items[i].y - py;
         let dz = s.items[i].z - pz;
@@ -425,19 +429,27 @@ fn find_pickup_index(s: Store&, px: f64, py: f64, pz: f64) -> i64 {
     return -1;
 }
 
+fn find_pickup_index(s: Store&, px: f64, py: f64, pz: f64) -> i64 {
+    return find_pickup_index_dim(s, world::DIM_OVERWORLD, px, py, pz);
+}
+
 fn claim_drop_at(s: Store&, idx: i64) {
     if idx < 0 || idx >= s.items.len { return; }
     s.items[idx].alive = false;
     s.items[idx].despawn_notified = true;
 }
 
-fn try_pickup(s: Store&, px: f64, py: f64, pz: f64) -> item::ItemStack, bool {
-    let _, st, ok = try_pickup_with_id(s, px, py, pz);
+fn try_pickup_dim(s: Store&, dim: i32, px: f64, py: f64, pz: f64) -> item::ItemStack, bool {
+    let _, st, ok = try_pickup_with_id_dim(s, dim, px, py, pz);
     return st, ok;
 }
 
-fn try_pickup_with_id(s: Store&, px: f64, py: f64, pz: f64) -> i64, item::ItemStack, bool {
-    let idx = find_pickup_index(s, px, py, pz);
+fn try_pickup(s: Store&, px: f64, py: f64, pz: f64) -> item::ItemStack, bool {
+    return try_pickup_dim(s, world::DIM_OVERWORLD, px, py, pz);
+}
+
+fn try_pickup_with_id_dim(s: Store&, dim: i32, px: f64, py: f64, pz: f64) -> i64, item::ItemStack, bool {
+    let idx = find_pickup_index_dim(s, dim, px, py, pz);
     if idx < 0 { return 0, item::empty_stack(), false; }
     let id = s.items[idx].id;
     let st = s.items[idx].stack;
@@ -445,13 +457,17 @@ fn try_pickup_with_id(s: Store&, px: f64, py: f64, pz: f64) -> i64, item::ItemSt
     return id, st, true;
 }
 
-// Pull XP orbs within 8 blocks toward a player and pick up any within 1.5 blocks.
+fn try_pickup_with_id(s: Store&, px: f64, py: f64, pz: f64) -> i64, item::ItemStack, bool {
+    return try_pickup_with_id_dim(s, world::DIM_OVERWORLD, px, py, pz);
+}
+
+// Pull XP orbs within 8 blocks toward a player in the same dimension and pick up any within 1.5 blocks.
 // Returns total XP collected this tick.
-fn tick_orbs_for_player(s: Store&, px: f64, py: f64, pz: f64) -> i32 {
+fn tick_orbs_for_player_dim(s: Store&, dim: i32, px: f64, py: f64, pz: f64) -> i32 {
     var collected: i32 = 0;
     let target_y = py + 0.5;
     for &o in s.orbs {
-        if !o.alive || o.pickup_delay > 0 { continue; }
+        if !o.alive || o.dim != dim || o.pickup_delay > 0 { continue; }
         let dx = px - o.x;
         let dy = target_y - o.y;
         let dz = pz - o.z;
@@ -473,4 +489,8 @@ fn tick_orbs_for_player(s: Store&, px: f64, py: f64, pz: f64) -> i32 {
         }
     }
     return collected;
+}
+
+fn tick_orbs_for_player(s: Store&, px: f64, py: f64, pz: f64) -> i32 {
+    return tick_orbs_for_player_dim(s, world::DIM_OVERWORLD, px, py, pz);
 }

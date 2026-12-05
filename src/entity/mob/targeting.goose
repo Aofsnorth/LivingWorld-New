@@ -34,8 +34,8 @@ fn is_valid_combat_target(p: player::Player&) -> bool {
 }
 
 fn is_spider_bright_daylight(m: MobEntity&, def: MobDef, w: world::World&, is_day: bool) -> bool {
-    if !def.aggressive_at_night || !is_day { return false; }
-    return is_sky_exposed(w, m.x, m.y, m.z);
+    if !def.aggressive_at_night || !is_day || m.dim != world::DIM_OVERWORLD { return false; }
+    return is_sky_exposed_dim(w, m.dim, m.x, m.y, m.z);
 }
 
 fn player_wearing_gold_for_piglin(p: player::Player&) -> bool {
@@ -55,7 +55,7 @@ fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) 
     for i in pmgr.players.len {
         if i >= pmgr.players.len { break; }
         let p .= pmgr.players[i];
-        if !is_valid_combat_target(p) { continue; }
+        if !is_valid_combat_target(p) || p.dim != m.dim { continue; }
         let helm = p.inventory[player::SLOT_HELMET];
         let wearing_pumpkin = !item::is_empty(helm) && pumpkin_id != 0 && helm.item_id == pumpkin_id;
         let ex = p.x;
@@ -73,7 +73,7 @@ fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) 
         let ly = -sin(pitch_r);
         let lz = cos(yaw_r) * cos(pitch_r);
         let dot = (dx * lx + dy * ly + dz * lz) / dist;
-        if !enderman_is_stared_at(wearing_pumpkin, dot, dist, has_line_of_sight(w, ex, ey, ez, hx, hy, hz)) {
+        if !enderman_is_stared_at(wearing_pumpkin, dot, dist, has_line_of_sight_dim(w, m.dim, ex, ey, ez, hx, hy, hz)) {
             continue;
         }
         best_idx = i;
@@ -209,8 +209,9 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
                     let dz = cp.z - m.z;
                     let max_r = def.follow_range + 4.0;
                     if keep_gold_ok && (dx * dx + dz * dz) <= max_r * max_r {
-                        let cur_los = has_line_of_sight(
+                        let cur_los = has_line_of_sight_dim(
                             w,
+                            m.dim,
                             m.x,
                             m.y + 1.0,
                             m.z,
@@ -258,7 +259,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
             let dist_sq = dx * dx + dy * dy + dz * dz;
             let eff_r = def.follow_range * mod;
             if dist_sq > eff_r * eff_r || dist_sq >= best_dist_sq { continue; }
-            if !has_line_of_sight(w, mx, my, mz, p.x, p.y + 1.0, p.z) {
+            if !has_line_of_sight_dim(w, m.dim, mx, my, mz, p.x, p.y + 1.0, p.z) {
                 continue;
             }
             best_dist_sq = dist_sq;

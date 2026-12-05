@@ -264,7 +264,7 @@ fn tick_mob_melee_and_passive_goals(
 
     // Vanilla 26.3 Witch self-defense potion drinking (FireResistance / Healing).
     if def.species_id == MOB_WITCH && m.alive {
-        let in_water = is_block_wet(world::get_block(w, floor(m.x) as i32, floor(m.y + 1.0) as i32, floor(m.z) as i32));
+        let in_water = is_block_wet(world::get_block_dim(w, m.dim, floor(m.x) as i32, floor(m.y + 1.0) as i32, floor(m.z) as i32));
         let t_sq = if target_idx >= 0 && target_idx < pmgr.players.len { nearest_sq } else { 0.0 };
         let self_pot = witch_choose_self_potion(in_water, m.fire_ticks > 0, m.health, m.max_health, t_sq, false, r);
         if self_pot == WitchPotionKind.FireResistance {
@@ -306,7 +306,7 @@ fn tick_mob_melee_and_passive_goals(
         let eff_range_sq = if def.attack_range_sq < vanilla_reach_sq { def.attack_range_sq } else { vanilla_reach_sq };
         let y_overlap = m.y <= ty + 1.8 && ty <= m.y + mh;
         let can_hit = !def.has_explosion && dist_sq <= eff_range_sq && y_overlap
-            && has_line_of_sight(w, m.x, m.y + 1.0, m.z, tx, ty + 1.0, tz);
+            && has_line_of_sight_dim(w, m.dim, m.x, m.y + 1.0, m.z, tx, ty + 1.0, tz);
         if !can_hit {
             m.ai_state = AIState.Pursue;
             navigate_to_with_scratch(s, idx, def, w, tx, ty, tz, def.chase_speed, astar_sc);
@@ -323,7 +323,7 @@ fn tick_mob_melee_and_passive_goals(
                 let max_vy: f64 = 0.16;
                 let step_y = if dy_fly > max_vy { max_vy } else if dy_fly < -max_vy { -max_vy } else { dy_fly };
                 let ny = m.y + step_y;
-                if !solid_at_footprint(w, m.x, floor(ny) as i32, m.z, MOB_HALF_WIDTH) {
+                if !solid_at_footprint_dim(w, m.dim, m.x, floor(ny) as i32, m.z, MOB_HALF_WIDTH) {
                     m.y = ny;
                 }
             }
@@ -482,7 +482,7 @@ fn tick_mob_melee_and_passive_goals(
                     // Teleport near owner if >12 blocks away
                     let tx = floor(ox) as i32;
                     let tz = floor(oz) as i32;
-                    let sy = world::surface_y(w, tx, tz) + 1;
+                    let sy = world::surface_y_dim(w, m.dim, tx, tz) + 1;
                     m.x = ox;
                     m.y = sy;
                     m.z = oz;
@@ -510,8 +510,8 @@ fn tick_mob_melee_and_passive_goals(
         for oi in 4 {
             let cx = bx + offs[oi * 2];
             let cz = bz + offs[oi * 2 + 1];
-            let cblk = world::get_block(w, cx, by, cz);
-            if !is_sky_exposed(w, cx + 0.5, by, cz + 0.5) || is_block_wet(cblk) {
+            let cblk = world::get_block_dim(w, m.dim, cx, by, cz);
+            if !is_sky_exposed_dim(w, m.dim, cx + 0.5, by, cz + 0.5) || is_block_wet(cblk) {
                 sx = cx + 0.5;
                 sz = cz + 0.5;
                 shade_found = true;
@@ -543,8 +543,8 @@ fn tick_mob_melee_and_passive_goals(
             let gx = floor(m.x) as i32;
             let gy = (floor(m.y) as i32) - 1;
             let gz = floor(m.z) as i32;
-            if world::get_block(w, gx, gy, gz) == blocks::GRASS_BLOCK && try_acquire_goal(m, GoalKind.EatGrass) {
-                world::set_block(w, gx, gy, gz, blocks::DIRT);
+            if world::get_block_dim(w, m.dim, gx, gy, gz) == blocks::GRASS_BLOCK && try_acquire_goal(m, GoalKind.EatGrass) {
+                world::set_block_dim(w, m.dim, gx, gy, gz, blocks::DIRT);
                 m.sheared = false;
                 m.eat_grass_cd = 40;
                 if m.baby {

@@ -16,16 +16,24 @@ import entity.mob.lifecycle;
 
 import entity.mob.physics_motion;
 
-fn is_sky_exposed(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+fn is_sky_exposed_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
     let bx = floor(x) as i32;
     let bz = floor(z) as i32;
-    let sy = world::surface_y(w, bx, bz);
+    let sy = world::surface_y_dim(w, dim, bx, bz);
     return y >= sy;
 }
 
+fn is_sky_exposed(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+    return is_sky_exposed_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
+fn is_raining_at_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
+    if dim != world::DIM_OVERWORLD || w.weather_state.phase == weather::Phase.Clear { return false; }
+    return is_sky_exposed_dim(w, dim, x, y, z);
+}
+
 fn is_raining_at(w: world::World&, x: f64, y: f64, z: f64) -> bool {
-    if w.weather_state.phase == weather::Phase.Clear { return false; }
-    return is_sky_exposed(w, x, y, z);
+    return is_raining_at_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 fn sunburn_system(s: Store&, idx: i64, def: MobDef, w: world::World&, is_day: bool) -> bool {
@@ -34,9 +42,9 @@ fn sunburn_system(s: Store&, idx: i64, def: MobDef, w: world::World&, is_day: bo
     let fx = floor(m.x) as i32;
     let fy = floor(m.y) as i32;
     let fz = floor(m.z) as i32;
-    let wet = is_block_wet(world::get_block(w, fx, fy, fz))
-        || is_block_wet(world::get_block(w, fx, fy + 1, fz))
-        || is_raining_at(w, m.x, m.y, m.z);
+    let wet = is_block_wet(world::get_block_dim(w, m.dim, fx, fy, fz))
+        || is_block_wet(world::get_block_dim(w, m.dim, fx, fy + 1, fz))
+        || is_raining_at_dim(w, m.dim, m.x, m.y, m.z);
     if wet {
         if !def.fire_immune && m.fire_ticks > 0 {
             m.fire_ticks = 0;
@@ -44,9 +52,9 @@ fn sunburn_system(s: Store&, idx: i64, def: MobDef, w: world::World&, is_day: bo
         }
         return false;
     }
-    if !def.burns_in_daylight || def.fire_immune || !is_day { return false; }
+    if m.dim != world::DIM_OVERWORLD || !def.burns_in_daylight || def.fire_immune || !is_day { return false; }
     if m.has_helmet { return false; }
-    if !is_sky_exposed(w, m.x, m.y, m.z) { return false; }
+    if !is_sky_exposed_dim(w, m.dim, m.x, m.y, m.z) { return false; }
 
     if m.fire_ticks < 60 { m.fire_ticks = 60; }
     return false;
@@ -59,8 +67,8 @@ fn lava_and_fire_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World
     let fx = floor(m.x) as i32;
     let fy = floor(m.y) as i32;
     let fz = floor(m.z) as i32;
-    let in_lava = blocks::is_lava(world::get_block(w, fx, fy, fz))
-        || blocks::is_lava(world::get_block(w, fx, floor(m.y + 0.4) as i32, fz));
+    let in_lava = blocks::is_lava(world::get_block_dim(w, m.dim, fx, fy, fz))
+        || blocks::is_lava(world::get_block_dim(w, m.dim, fx, floor(m.y + 0.4) as i32, fz));
     if in_lava {
         if m.fire_ticks < LAVA_FIRE_TICKS {
             m.fire_ticks = LAVA_FIRE_TICKS;
@@ -104,12 +112,12 @@ fn teleport_enderman_random(s: Store&, idx: i64, w: world::World&, r: rng&) -> b
         let tx = ox + (r.rand_int(span) as i32) - radius;
         let tz = oz + (r.rand_int(span) as i32) - radius;
         if tx == ox && tz == oz { continue; }
-        let sy = world::surface_y(w, tx, tz);
-        let ground, ok_g = world::get_block_if_loaded(w, tx, sy, tz);
+        let sy = world::surface_y_dim(w, m.dim, tx, tz);
+        let ground, ok_g = world::get_block_if_loaded_dim(w, m.dim, tx, sy, tz);
         if !ok_g || !blocks::is_solid(ground) || is_block_wet(ground) { continue; }
-        let b0 = world::get_block(w, tx, sy + 1, tz);
-        let b1 = world::get_block(w, tx, sy + 2, tz);
-        let b2 = world::get_block(w, tx, sy + 3, tz);
+        let b0 = world::get_block_dim(w, m.dim, tx, sy + 1, tz);
+        let b1 = world::get_block_dim(w, m.dim, tx, sy + 2, tz);
+        let b2 = world::get_block_dim(w, m.dim, tx, sy + 3, tz);
         if blocks::is_solid(b0) || blocks::is_solid(b1) || blocks::is_solid(b2) { continue; }
         if blocks::is_fluid(b0) || blocks::is_fluid(b1) || blocks::is_fluid(b2) { continue; }
         if is_block_wet(b0) || is_block_wet(b1) || is_block_wet(b2) { continue; }
@@ -141,13 +149,13 @@ fn water_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rn
     let fx = floor(m.x) as i32;
     let fy = floor(m.y) as i32;
     let fz = floor(m.z) as i32;
-    var wet = is_block_wet(world::get_block(w, fx, fy, fz))
-        || is_block_wet(world::get_block(w, fx, fy + 1, fz));
+    var wet = is_block_wet(world::get_block_dim(w, m.dim, fx, fy, fz))
+        || is_block_wet(world::get_block_dim(w, m.dim, fx, fy + 1, fz));
     if !wet && def.height >= 2.0 {
-        wet = is_block_wet(world::get_block(w, fx, fy + 2, fz));
+        wet = is_block_wet(world::get_block_dim(w, m.dim, fx, fy + 2, fz));
     }
     if !wet {
-        wet = is_raining_at(w, m.x, m.y, m.z);
+        wet = is_raining_at_dim(w, m.dim, m.x, m.y, m.z);
     }
     if !wet {
         m.water_dmg_tick = 0;
@@ -193,7 +201,7 @@ fn cactus_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> b
         while by <= max_y && !touching {
             var bz = min_z;
             while bz <= max_z && !touching {
-                let blk = world::get_block(w, bx, by, bz);
+                let blk = world::get_block_dim(w, m.dim, bx, by, bz);
                 if blk >= blocks::CACTUS && blk < blocks::CACTUS + 16 {
                     touching = true;
                 }
@@ -241,11 +249,16 @@ fn can_overworld_monster_spawn_light(block_light: u8, sky_light: u8) -> bool {
         && sky_light <= OVERWORLD_MONSTER_MAX_SKY_LIGHT;
 }
 
+// World-backed monster light-level check in the specified dimension using loaded-chunk light guards.
+fn can_overworld_monster_spawn_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let bl = world::get_block_light_if_loaded_dim(w, dim, x, y, z);
+    let sl = world::get_sky_light_if_loaded_dim(w, dim, x, y, z);
+    return can_overworld_monster_spawn_light(bl, sl);
+}
+
 // World-backed Overworld monster light-level check using loaded-chunk light guards.
 fn can_overworld_monster_spawn_at(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    let bl = world::get_block_light_if_loaded(w, x, y, z);
-    let sl = world::get_sky_light_if_loaded(w, x, y, z);
-    return can_overworld_monster_spawn_light(bl, sl);
+    return can_overworld_monster_spawn_at_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 // Persistent/nametagged, tamed, or ridden mobs are exempt from natural despawn.
@@ -290,7 +303,7 @@ fn despawn_system(m: MobEntity&, def: MobDef, pmgr: player::Manager&, r: rng&) -
     var has_online = false;
     var nearest_sq: f64 = 1.0e18;
     for &p in pmgr.players {
-        if !p.online { continue; }
+        if !p.online || p.dim != m.dim { continue; }
         has_online = true;
         let dx = p.x - m.x;
         let dy = p.y - m.y;
@@ -304,11 +317,11 @@ fn despawn_system(m: MobEntity&, def: MobDef, pmgr: player::Manager&, r: rng&) -
 fn try_nudge_xz(m: MobEntity&, w: world::World&, dx: f64, dz: f64) {
     let fy = floor(m.y) as i32;
     let nx = m.x + dx;
-    if !solid_at_footprint(w, nx, fy, m.z, MOB_HALF_WIDTH) && !solid_at_footprint(w, nx, fy + 1, m.z, MOB_HALF_WIDTH) {
+    if !solid_at_footprint_dim(w, m.dim, nx, fy, m.z, MOB_HALF_WIDTH) && !solid_at_footprint_dim(w, m.dim, nx, fy + 1, m.z, MOB_HALF_WIDTH) {
         m.x = nx;
     }
     let nz = m.z + dz;
-    if !solid_at_footprint(w, m.x, fy, nz, MOB_HALF_WIDTH) && !solid_at_footprint(w, m.x, fy + 1, nz, MOB_HALF_WIDTH) {
+    if !solid_at_footprint_dim(w, m.dim, m.x, fy, nz, MOB_HALF_WIDTH) && !solid_at_footprint_dim(w, m.dim, m.x, fy + 1, nz, MOB_HALF_WIDTH) {
         m.z = nz;
     }
 }

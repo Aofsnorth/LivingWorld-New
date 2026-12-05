@@ -45,7 +45,7 @@ fn try_place_java_minecart(
         return true;
     }
 
-    let eid = minecart::place_on_rail(minecart::g_minecarts, w, bx, by, bz, iname);
+    let eid = minecart::place_on_rail_dim(minecart::g_minecarts, w, p.dim, bx, by, bz, iname);
     if eid < 0 { return true; }
 
     var sw_pkt: u8[>..] = [];
