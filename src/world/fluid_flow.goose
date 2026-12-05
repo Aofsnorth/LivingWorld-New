@@ -19,6 +19,8 @@ import world.world;
 
 import world.fluid_state;
 
+var g_fluid_due_scratch: world::ScheduledTick[>..] = [];
+
 fn try_react_lava(w: world::World&, dim: i32, x: i32, y: i32, z: i32, cur: u16) -> bool {
     if !is_lava_liquid(cur) { return false; }
     let dx5: i32[5] = [0, 1, -1, 0, 0];
@@ -354,14 +356,15 @@ fn tick_fluid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
 // Process all due TICK_KIND_FLUID ticks popped by world::tick.
 fn tick_scheduled(w: world::World&) -> i32 {
     if w.due_fluids.len == 0 { return 0; }
-    var due: world::ScheduledTick[>..] = [];
-    world::drain_due_fluids(w, due);
+    g_fluid_due_scratch.clear();
+    world::drain_due_fluids(w, g_fluid_due_scratch);
     var processed: i32 = 0;
-    for st in due {
+    for st in g_fluid_due_scratch {
         if tick_fluid_at(w, st.dim, st.x, st.y, st.z) {
             processed++;
         }
     }
+    g_fluid_due_scratch.clear();
     return processed;
 }
 
