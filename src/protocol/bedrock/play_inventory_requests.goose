@@ -16,6 +16,13 @@ import protocol.bedrock.raknet;
 import protocol.bedrock.session;
 import protocol.bedrock.play_inventory;
 
+// Reusable non-aliasing per-request scratch buffers (cleared before reuse).
+var g_br_inv_req_pkt:    u8[>..]                             = [];
+var g_br_inv_req_rslots: bedrock_packets::StackRespSlot[>..] = [];
+var g_br_inv_reqs:       bedrock_packets::StackRequest[>..]  = [];
+var g_br_pick_bname:     u8[>..]                             = [];
+var g_br_pick_pkt:       u8[>..]                             = [];
+
 fn apply_item_stack_request_in_world(
     s:          Server&,
     peer_idx:   i64,
@@ -184,9 +191,9 @@ fn apply_item_stack_request_in_world(
     }
     s.peers[peer_idx].created_output = item::empty_stack();
     if req_failed {
-        var err_resp: u8[>..] = [];
-        bedrock_packets::encode_item_stack_response_err(err_resp, req.request_id);
-        send_reliable(s, peer_idx, err_resp);
+        g_br_inv_req_pkt.clear();
+        bedrock_packets::encode_item_stack_response_err(g_br_inv_req_pkt, req.request_id);
+        send_reliable(s, peer_idx, g_br_inv_req_pkt);
         sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
         return;
     }
@@ -196,7 +203,7 @@ fn apply_item_stack_request_in_world(
             award_bedrock_furnace_xp(s, peer_idx, pmgr.players[pidx], containers, fidx, r, tick);
         }
     }
-    var rslots: bedrock_packets::StackRespSlot[>..] = [];
+    g_br_inv_req_rslots.clear();
     for ti in touched_cid.len {
         let cid = touched_cid[ti];
         let sl = touched_slot[ti];
@@ -204,7 +211,7 @@ fn apply_item_stack_request_in_world(
         let st = get_bedrock_slot_ext(s, peer_idx, pmgr, pidx, islot, containers);
         let nid:      i32 = if !item::is_empty(st) && islot >= 0 { (islot as i32) + 1 } else { 0 };
         let dur_corr: i32 = if !item::is_empty(st) && st.durability > 0 { st.durability } else { 0 };
-        rslots.push(bedrock_packets::StackRespSlot {
+        g_br_inv_req_rslots.push(bedrock_packets::StackRespSlot {
             container_id:          cid,
             slot:                  sl,
             count:                 st.count,
@@ -212,9 +219,9 @@ fn apply_item_stack_request_in_world(
             durability_correction: dur_corr,
         });
     }
-    var resp: u8[>..] = [];
-    bedrock_packets::encode_item_stack_response_ok(resp, req.request_id, rslots);
-    send_reliable(s, peer_idx, resp);
+    g_br_inv_req_pkt.clear();
+    bedrock_packets::encode_item_stack_response_ok(g_br_inv_req_pkt, req.request_id, g_br_inv_req_rslots);
+    send_reliable(s, peer_idx, g_br_inv_req_pkt);
 }
 
 fn apply_item_stack_request(
@@ -241,9 +248,9 @@ fn handle_item_stack_request(
 ) {
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
-    var reqs: bedrock_packets::StackRequest[>..] = [];
-    if !bedrock_packets::decode_item_stack_requests(body, reqs) { return; }
-    for req in reqs {
+    g_br_inv_reqs.clear();
+    if !bedrock_packets::decode_item_stack_requests(body, g_br_inv_reqs) { return; }
+    for req in g_br_inv_reqs {
         apply_item_stack_request_in_world(s, peer_idx, pidx, req, pmgr, drop_store, containers, w.rng_state, w.age as! u64);
     }
     // Sync held/offhand/armor items visually without sending full InventoryContent (which resets crafting/cursor state).
@@ -259,27 +266,27 @@ fn bedrock_pick_block_item(block_state: u16) -> u16 {
     if self_item != item::ITEM_AIR {
         return self_item;
     }
-    var bname: u8[>..] = [];
-    blocks::append_name(block_state, bname);
-    let direct = item::id_by_name(bname);
+    g_br_pick_bname.clear();
+    blocks::append_name(block_state, g_br_pick_bname);
+    let direct = item::id_by_name(g_br_pick_bname);
     if direct != item::ITEM_AIR {
         return direct;
     }
     // Common vanilla wall/crop/redstone block -> item mappings where block name differs from item name.
-    if bname == "minecraft:wall_torch" { return item::id_by_name("minecraft:torch"); }
-    if bname == "minecraft:soul_wall_torch" { return item::id_by_name("minecraft:soul_torch"); }
-    if bname == "minecraft:redstone_wall_torch" { return item::id_by_name("minecraft:redstone_torch"); }
-    if bname == "minecraft:redstone_wire" { return item::id_by_name("minecraft:redstone"); }
-    if bname == "minecraft:tripwire" { return item::id_by_name("minecraft:string"); }
-    if bname == "minecraft:wheat" { return item::id_by_name("minecraft:wheat_seeds"); }
-    if bname == "minecraft:carrots" { return item::id_by_name("minecraft:carrot"); }
-    if bname == "minecraft:potatoes" { return item::id_by_name("minecraft:potato"); }
-    if bname == "minecraft:beetroots" { return item::id_by_name("minecraft:beetroot_seeds"); }
-    if bname == "minecraft:sweet_berry_bush" { return item::id_by_name("minecraft:sweet_berries"); }
-    if bname == "minecraft:cocoa" { return item::id_by_name("minecraft:cocoa_beans"); }
-    if bname == "minecraft:bamboo_sapling" { return item::id_by_name("minecraft:bamboo"); }
-    if bname == "minecraft:kelp_plant" { return item::id_by_name("minecraft:kelp"); }
-    if bname == "minecraft:powder_snow" { return item::id_by_name("minecraft:powder_snow_bucket"); }
+    if g_br_pick_bname == "minecraft:wall_torch" { return item::id_by_name("minecraft:torch"); }
+    if g_br_pick_bname == "minecraft:soul_wall_torch" { return item::id_by_name("minecraft:soul_torch"); }
+    if g_br_pick_bname == "minecraft:redstone_wall_torch" { return item::id_by_name("minecraft:redstone_torch"); }
+    if g_br_pick_bname == "minecraft:redstone_wire" { return item::id_by_name("minecraft:redstone"); }
+    if g_br_pick_bname == "minecraft:tripwire" { return item::id_by_name("minecraft:string"); }
+    if g_br_pick_bname == "minecraft:wheat" { return item::id_by_name("minecraft:wheat_seeds"); }
+    if g_br_pick_bname == "minecraft:carrots" { return item::id_by_name("minecraft:carrot"); }
+    if g_br_pick_bname == "minecraft:potatoes" { return item::id_by_name("minecraft:potato"); }
+    if g_br_pick_bname == "minecraft:beetroots" { return item::id_by_name("minecraft:beetroot_seeds"); }
+    if g_br_pick_bname == "minecraft:sweet_berry_bush" { return item::id_by_name("minecraft:sweet_berries"); }
+    if g_br_pick_bname == "minecraft:cocoa" { return item::id_by_name("minecraft:cocoa_beans"); }
+    if g_br_pick_bname == "minecraft:bamboo_sapling" { return item::id_by_name("minecraft:bamboo"); }
+    if g_br_pick_bname == "minecraft:kelp_plant" { return item::id_by_name("minecraft:kelp"); }
+    if g_br_pick_bname == "minecraft:powder_snow" { return item::id_by_name("minecraft:powder_snow_bucket"); }
     return item::ITEM_AIR;
 }
 
@@ -308,9 +315,9 @@ fn handle_bedrock_block_pick_request(
                 pmgr.players[pidx].attack_ticks = 0;
             }
             pmgr.players[pidx].selected_slot = hi as u8;
-            var eq_self: u8[>..] = [];
+            g_br_pick_pkt.clear();
             bedrock_packets::encode_mob_equipment_damaged(
-                eq_self,
+                g_br_pick_pkt,
                 pmgr.players[pidx].entity_id as! u64,
                 st.item_id,
                 st.count,
@@ -319,7 +326,7 @@ fn handle_bedrock_block_pick_request(
                 hi as u8,
                 WINDOW_ID_INVENTORY,
             );
-            send_reliable(s, peer_idx, eq_self);
+            send_reliable(s, peer_idx, g_br_pick_pkt);
             broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
             return;
         }
@@ -350,9 +357,9 @@ fn handle_bedrock_block_pick_request(
             pmgr.players[pidx].attack_ticks = 0;
             sync_inv_slot_to_peer(s, peer_idx, pmgr, pidx, target_slot);
             sync_inv_slot_to_peer(s, peer_idx, pmgr, pidx, inv_i);
-            var eq_self: u8[>..] = [];
+            g_br_pick_pkt.clear();
             bedrock_packets::encode_mob_equipment_damaged(
-                eq_self,
+                g_br_pick_pkt,
                 pmgr.players[pidx].entity_id as! u64,
                 st.item_id,
                 st.count,
@@ -361,7 +368,7 @@ fn handle_bedrock_block_pick_request(
                 target_slot as u8,
                 WINDOW_ID_INVENTORY,
             );
-            send_reliable(s, peer_idx, eq_self);
+            send_reliable(s, peer_idx, g_br_pick_pkt);
             broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
             return;
         }
@@ -384,9 +391,9 @@ fn handle_bedrock_block_pick_request(
     pmgr.players[pidx].selected_slot = target_slot as u8;
     pmgr.players[pidx].attack_ticks = 0;
     sync_inv_slot_to_peer(s, peer_idx, pmgr, pidx, target_slot);
-    var eq_self: u8[>..] = [];
+    g_br_pick_pkt.clear();
     bedrock_packets::encode_mob_equipment(
-        eq_self,
+        g_br_pick_pkt,
         pmgr.players[pidx].entity_id as! u64,
         picked_id,
         1,
@@ -394,6 +401,6 @@ fn handle_bedrock_block_pick_request(
         target_slot as u8,
         WINDOW_ID_INVENTORY,
     );
-    send_reliable(s, peer_idx, eq_self);
+    send_reliable(s, peer_idx, g_br_pick_pkt);
     broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
 }

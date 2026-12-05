@@ -15,17 +15,22 @@ import protocol.java.transport;
 import protocol.java.play_actions_quickmove;
 import protocol.java.play_actions_enchant;
 
+// Hoisted non-aliasing module-level scratch buffers for Java container slot/drag/close packet assembly.
+var g_jslots_eq_pkt:    u8[>..] = [];
+var g_jslots_drag_pkt:  u8[>..] = [];
+var g_jslots_close_pkt: u8[>..] = [];
+
 // Broadcast mainhand, offhand, and armor equipment updates immediately to all other Java players.
 fn broadcast_player_equipment(s: Server&, c: JavaConn&, p: player::Player&) {
     let slot = if p.selected_slot < player::HOTBAR_SIZE { p.selected_slot as i64 } else { 0 };
-    var eq: u8[>..] = [];
-    java_packets::encode_set_equipment(eq, p.entity_id, 0, p.inventory[slot]);
-    java_packets::encode_set_equipment(eq, p.entity_id, 1, p.inventory[player::SLOT_OFFHAND_LEGACY]);
-    java_packets::encode_set_equipment(eq, p.entity_id, 2, p.inventory[player::SLOT_BOOTS]);
-    java_packets::encode_set_equipment(eq, p.entity_id, 3, p.inventory[player::SLOT_LEGGINGS]);
-    java_packets::encode_set_equipment(eq, p.entity_id, 4, p.inventory[player::SLOT_CHESTPLATE]);
-    java_packets::encode_set_equipment(eq, p.entity_id, 5, p.inventory[player::SLOT_HELMET]);
-    broadcast_play_except(s, c.fd, eq);
+    g_jslots_eq_pkt.clear();
+    java_packets::encode_set_equipment(g_jslots_eq_pkt, p.entity_id, 0, p.inventory[slot]);
+    java_packets::encode_set_equipment(g_jslots_eq_pkt, p.entity_id, 1, p.inventory[player::SLOT_OFFHAND_LEGACY]);
+    java_packets::encode_set_equipment(g_jslots_eq_pkt, p.entity_id, 2, p.inventory[player::SLOT_BOOTS]);
+    java_packets::encode_set_equipment(g_jslots_eq_pkt, p.entity_id, 3, p.inventory[player::SLOT_LEGGINGS]);
+    java_packets::encode_set_equipment(g_jslots_eq_pkt, p.entity_id, 4, p.inventory[player::SLOT_CHESTPLATE]);
+    java_packets::encode_set_equipment(g_jslots_eq_pkt, p.entity_id, 5, p.inventory[player::SLOT_HELMET]);
+    broadcast_play_except(s, c.fd, g_jslots_eq_pkt);
 }
 
 // Apply vanilla left-click (merge/swap) and right-click (split-half / place-1) container slot click.
@@ -170,7 +175,7 @@ fn handle_quick_craft_drag(
     } else {
         c.cursor.count / nslots
     };
-    var spkt: u8[>..] = [];
+    g_jslots_drag_pkt.clear();
     if per_slot > 0 {
         for s_raw in c.drag_slots {
             if item::is_empty(c.cursor) { break; }
@@ -181,7 +186,7 @@ fn handle_quick_craft_drag(
                     if apply_drag_add(containers.chests[cidx].slots[sl], c.cursor, per_slot) {
                         containers.dirty = true;
                         let st = containers.chests[cidx].slots[sl];
-                        java_packets::encode_set_container_slot(spkt, win_id, c.state_id, sl, st.item_id, st.count);
+                        java_packets::encode_set_container_slot(g_jslots_drag_pkt, win_id, c.state_id, sl, st.item_id, st.count);
                     }
                 } else {
                     var inv_idx: i64 = -1;
@@ -191,7 +196,7 @@ fn handle_quick_craft_drag(
                         let armor_ok = inv_idx < player::SLOT_BOOTS || inv_idx > player::SLOT_HELMET || can_place_in_armor_slot(inv_idx, c.cursor.item_id);
                         if armor_ok && apply_drag_add(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, per_slot) {
                             let st = pmgr.players[c.player_idx].inventory[inv_idx];
-                            java_packets::encode_set_container_slot(spkt, win_id, c.state_id, sl, st.item_id, st.count);
+                            java_packets::encode_set_container_slot(g_jslots_drag_pkt, win_id, c.state_id, sl, st.item_id, st.count);
                         }
                     }
                 }
@@ -201,13 +206,13 @@ fn handle_quick_craft_drag(
                     if apply_drag_add(containers.furnaces[fidx].input, c.cursor, per_slot) {
                         containers.dirty = true;
                         let st = containers.furnaces[fidx].input;
-                        java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 0, st.item_id, st.count);
+                        java_packets::encode_set_container_slot(g_jslots_drag_pkt, win_id, c.state_id, 0, st.item_id, st.count);
                     }
                 } else if sl == 1 {
                     if apply_drag_add(containers.furnaces[fidx].fuel, c.cursor, per_slot) {
                         containers.dirty = true;
                         let st = containers.furnaces[fidx].fuel;
-                        java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 1, st.item_id, st.count);
+                        java_packets::encode_set_container_slot(g_jslots_drag_pkt, win_id, c.state_id, 1, st.item_id, st.count);
                     }
                 } else {
                     var inv_idx: i64 = -1;
@@ -215,7 +220,7 @@ fn handle_quick_craft_drag(
                     else if sl >= 3 && sl <= 29 { inv_idx = sl + 6; }
                     if inv_idx >= 0 && inv_idx <= player::SLOT_OFFHAND_LEGACY && apply_drag_add(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, per_slot) {
                         let st = pmgr.players[c.player_idx].inventory[inv_idx];
-                        java_packets::encode_set_container_slot(spkt, win_id, c.state_id, sl, st.item_id, st.count);
+                        java_packets::encode_set_container_slot(g_jslots_drag_pkt, win_id, c.state_id, sl, st.item_id, st.count);
                     }
                 }
             } else if is_brewing {
@@ -223,18 +228,18 @@ fn handle_quick_craft_drag(
                 if sl == BREWING_SLOT_INGREDIENT {
                     if is_brewing_ingredient_item(c.cursor.item_id) && apply_drag_add(g_java_brewing_stands[bidx].data.ingredient, c.cursor, per_slot) {
                         let st = g_java_brewing_stands[bidx].data.ingredient;
-                        java_packets::encode_set_container_slot(spkt, win_id, c.state_id, sl, st.item_id, st.count);
+                        java_packets::encode_set_container_slot(g_jslots_drag_pkt, win_id, c.state_id, sl, st.item_id, st.count);
                     }
                 } else if sl == BREWING_SLOT_FUEL {
                     if is_brewing_fuel_item(c.cursor.item_id) && apply_drag_add(g_java_brewing_stands[bidx].data.fuel, c.cursor, per_slot) {
                         let st = g_java_brewing_stands[bidx].data.fuel;
-                        java_packets::encode_set_container_slot(spkt, win_id, c.state_id, sl, st.item_id, st.count);
+                        java_packets::encode_set_container_slot(g_jslots_drag_pkt, win_id, c.state_id, sl, st.item_id, st.count);
                     }
                 } else if sl >= 5 && sl <= 40 {
                     let inv_idx: i64 = if sl >= 32 { sl - 32 } else { sl + 4 };
                     if apply_drag_add(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, per_slot) {
                         let st = pmgr.players[c.player_idx].inventory[inv_idx];
-                        java_packets::encode_set_container_slot(spkt, win_id, c.state_id, sl, st.item_id, st.count);
+                        java_packets::encode_set_container_slot(g_jslots_drag_pkt, win_id, c.state_id, sl, st.item_id, st.count);
                     }
                 }
             } else if is_player_win || is_table {
@@ -243,7 +248,7 @@ fn handle_quick_craft_drag(
                     let gidx = (sl - 1) as i64;
                     if apply_drag_add(c.craft_grid[gidx], c.cursor, per_slot) {
                         let st = c.craft_grid[gidx];
-                        java_packets::encode_set_container_slot(spkt, win_id, c.state_id, sl, st.item_id, st.count);
+                        java_packets::encode_set_container_slot(g_jslots_drag_pkt, win_id, c.state_id, sl, st.item_id, st.count);
                     }
                 } else {
                     var inv_idx: i64 = -1;
@@ -258,7 +263,7 @@ fn handle_quick_craft_drag(
                     }
                     if inv_idx >= 0 && inv_idx <= player::SLOT_OFFHAND_LEGACY && apply_drag_add(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, per_slot) {
                         let st = pmgr.players[c.player_idx].inventory[inv_idx];
-                        java_packets::encode_set_container_slot(spkt, win_id, c.state_id, sl, st.item_id, st.count);
+                        java_packets::encode_set_container_slot(g_jslots_drag_pkt, win_id, c.state_id, sl, st.item_id, st.count);
                     }
                 }
             }
@@ -269,10 +274,10 @@ fn handle_quick_craft_drag(
         let grid_h:   i32 = if is_table { 3 } else { 2 };
         let grid_cnt: i64 = if is_table { 9 } else { 4 };
         let preview = crafting::preview_stacks(c.craft_grid[..grid_cnt], grid_w, grid_h);
-        java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 0, preview.item_id, preview.count);
+        java_packets::encode_set_container_slot(g_jslots_drag_pkt, win_id, c.state_id, 0, preview.item_id, preview.count);
     }
-    java_packets::encode_set_cursor_item(spkt, c.cursor);
-    send_conn(c, spkt);
+    java_packets::encode_set_cursor_item(g_jslots_drag_pkt, c.cursor);
+    send_conn(c, g_jslots_drag_pkt);
     c.drag_active = false;
     c.drag_slots.clear();
 }
@@ -318,14 +323,14 @@ fn handle_container_close(
     c.open_window_id = 0;
     c.open_window_type = 0;
     c.state_id++;
-    var clpkt: u8[>..] = [];
+    g_jslots_close_pkt.clear();
     // Always send SetCursorItem(empty) (Protocol 777 ID 98) and clear crafting slots 0..4 on
     // container close so the client never retains a ghost carried or crafting item.
-    java_packets::encode_set_cursor_item(clpkt, item::empty_stack());
+    java_packets::encode_set_cursor_item(g_jslots_close_pkt, item::empty_stack());
     for gi in 5 {
-        java_packets::encode_set_container_slot(clpkt, 0, c.state_id, gi as i16, item::ITEM_AIR, 0);
+        java_packets::encode_set_container_slot(g_jslots_close_pkt, 0, c.state_id, gi as i16, item::ITEM_AIR, 0);
     }
-    send_conn(c, clpkt);
+    send_conn(c, g_jslots_close_pkt);
     sync_hotbar(c, pmgr.players[c.player_idx]);
 }
 

@@ -19,6 +19,18 @@ import protocol.java.play_actions_quickmove;
 const CHEST_CONTENT_SLOT_COUNT:   i32 = 63; // 27 chest + 27 main + 9 hotbar
 const FURNACE_CONTENT_SLOT_COUNT: i32 = 39; // 3 furnace + 27 main + 9 hotbar
 
+// Hoisted non-aliasing module-level scratch buffers for zero-allocation Play placement & container packets.
+var g_jp_chest_body:   u8[>..] = [];
+var g_jp_furnace_body: u8[>..] = [];
+var g_jp_resync_pkt:   u8[>..] = [];
+var g_jp_prop_next:    u8[>..] = [];
+var g_jp_door_st:      u8[>..] = [];
+var g_jp_bed_st:       u8[>..] = [];
+var g_jp_reject_pkt:   u8[>..] = [];
+var g_jp_place_bname:  u8[>..] = [];
+var g_jp_sw_pkt:       u8[>..] = [];
+var g_jp_eq_pkt:       u8[>..] = [];
+
 fn within_block_interact_reach(p: player::Player&, bx: i32, by: i32, bz: i32) -> bool {
     let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
     let ex = p.x;
@@ -59,15 +71,15 @@ fn encode_chest_content(
     p:        player::Player&,
     carried:  item::ItemStack,
 ) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, win_id);
-    codec::write_i32(body, state_id);
-    codec::write_i32(body, CHEST_CONTENT_SLOT_COUNT);
-    for i in CHEST_SLOT_COUNT { java_packets::write_slot_stack(body, ch.slots[i]); }
-    for i in CHEST_SLOT_COUNT { java_packets::write_slot_stack(body, p.inventory[player::HOTBAR_SIZE + i]); }
-    for i in player::HOTBAR_SIZE { java_packets::write_slot_stack(body, p.inventory[i]); }
-    java_packets::write_slot_stack(body, carried);
-    codec::frame_java_packet(out, java_packets::CB_PLAY_SET_CONTENT, body);
+    g_jp_chest_body.clear();
+    codec::write_i32(g_jp_chest_body, win_id);
+    codec::write_i32(g_jp_chest_body, state_id);
+    codec::write_i32(g_jp_chest_body, CHEST_CONTENT_SLOT_COUNT);
+    for i in CHEST_SLOT_COUNT { java_packets::write_slot_stack(g_jp_chest_body, ch.slots[i]); }
+    for i in CHEST_SLOT_COUNT { java_packets::write_slot_stack(g_jp_chest_body, p.inventory[player::HOTBAR_SIZE + i]); }
+    for i in player::HOTBAR_SIZE { java_packets::write_slot_stack(g_jp_chest_body, p.inventory[i]); }
+    java_packets::write_slot_stack(g_jp_chest_body, carried);
+    codec::frame_java_packet(out, java_packets::CB_PLAY_SET_CONTENT, g_jp_chest_body);
 }
 
 fn encode_furnace_content(
@@ -78,27 +90,27 @@ fn encode_furnace_content(
     p:        player::Player&,
     carried:  item::ItemStack,
 ) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, win_id);
-    codec::write_i32(body, state_id);
-    codec::write_i32(body, FURNACE_CONTENT_SLOT_COUNT);
-    java_packets::write_slot_stack(body, f.input);
-    java_packets::write_slot_stack(body, f.fuel);
-    java_packets::write_slot_stack(body, f.output);
-    for i in CHEST_SLOT_COUNT { java_packets::write_slot_stack(body, p.inventory[player::HOTBAR_SIZE + i]); }
-    for i in player::HOTBAR_SIZE { java_packets::write_slot_stack(body, p.inventory[i]); }
-    java_packets::write_slot_stack(body, carried);
-    codec::frame_java_packet(out, java_packets::CB_PLAY_SET_CONTENT, body);
+    g_jp_furnace_body.clear();
+    codec::write_i32(g_jp_furnace_body, win_id);
+    codec::write_i32(g_jp_furnace_body, state_id);
+    codec::write_i32(g_jp_furnace_body, FURNACE_CONTENT_SLOT_COUNT);
+    java_packets::write_slot_stack(g_jp_furnace_body, f.input);
+    java_packets::write_slot_stack(g_jp_furnace_body, f.fuel);
+    java_packets::write_slot_stack(g_jp_furnace_body, f.output);
+    for i in CHEST_SLOT_COUNT { java_packets::write_slot_stack(g_jp_furnace_body, p.inventory[player::HOTBAR_SIZE + i]); }
+    for i in player::HOTBAR_SIZE { java_packets::write_slot_stack(g_jp_furnace_body, p.inventory[i]); }
+    java_packets::write_slot_stack(g_jp_furnace_body, carried);
+    codec::frame_java_packet(out, java_packets::CB_PLAY_SET_CONTENT, g_jp_furnace_body);
 }
 
 fn send_use_item_on_resync(c: JavaConn&, w: world::World&, bx: i32, by: i32, bz: i32, face: i32) {
     let ax, ay, az = java_offset_by_face(bx, by, bz, face);
-    var resync: u8[>..] = [];
-    java_packets::encode_block_update(resync, bx, by, bz, world::get_block(w, bx, by, bz));
+    g_jp_resync_pkt.clear();
+    java_packets::encode_block_update(g_jp_resync_pkt, bx, by, bz, world::get_block(w, bx, by, bz));
     if ax != bx || ay != by || az != bz {
-        java_packets::encode_block_update(resync, ax, ay, az, world::get_block(w, ax, ay, az));
+        java_packets::encode_block_update(g_jp_resync_pkt, ax, ay, az, world::get_block(w, ax, ay, az));
     }
-    send_conn(c, resync);
+    send_conn(c, g_jp_resync_pkt);
 }
 
 fn java_offset_by_face(bx: i32, by: i32, bz: i32, face: i32) -> i32, i32, i32 {
@@ -152,27 +164,27 @@ fn replace_canonical_prop(st: const u8[:], old_prop: const u8[:], new_prop: cons
         i++;
     }
     if pos < 0 { return blocks::AIR, false; }
-    var next: u8[>..] = [];
-    next.append(st[..pos]);
-    next.append(new_prop);
-    next.append(st[pos + old_prop.len..]);
-    let nid = blocks::id_by_state_str(next);
+    g_jp_prop_next.clear();
+    g_jp_prop_next.append(st[..pos]);
+    g_jp_prop_next.append(new_prop);
+    g_jp_prop_next.append(st[pos + old_prop.len..]);
+    let nid = blocks::id_by_state_str(g_jp_prop_next);
     if nid >= 0 { return nid as u16, true; }
     return blocks::AIR, false;
 }
 
 fn resolve_door_upper_half(lower_id: u16) -> u16, bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(lower_id, st);
-    return replace_canonical_prop(st, "half=lower", "half=upper");
+    g_jp_door_st.clear();
+    blocks::append_canonical_state(lower_id, g_jp_door_st);
+    return replace_canonical_prop(g_jp_door_st, "half=lower", "half=upper");
 }
 
 fn resolve_bed_head_half(foot_id: u16) -> u16, i32, i32, bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(foot_id, st);
-    let fdx, fdz, ok_f = world::state_facing_xz(st);
+    g_jp_bed_st.clear();
+    blocks::append_canonical_state(foot_id, g_jp_bed_st);
+    let fdx, fdz, ok_f = world::state_facing_xz(g_jp_bed_st);
     if !ok_f { return blocks::AIR, 0, 0, false; }
-    let nid, ok = replace_canonical_prop(st, "part=foot", "part=head");
+    let nid, ok = replace_canonical_prop(g_jp_bed_st, "part=foot", "part=head");
     if ok { return nid, fdx, fdz, true; }
     return blocks::AIR, 0, 0, false;
 }
@@ -192,18 +204,18 @@ fn reject_java_placement(
     sy:         i32,
     sz:         i32,
 ) {
-    var rb: u8[>..] = [];
+    g_jp_reject_pkt.clear();
     if py >= chunk::MIN_Y && py <= chunk::MAX_Y {
-        java_packets::encode_block_update(rb, px, py, pz, world::get_block(w, px, py, pz));
+        java_packets::encode_block_update(g_jp_reject_pkt, px, py, pz, world::get_block(w, px, py, pz));
     }
     if (bx != px || by != py || bz != pz) && by >= chunk::MIN_Y && by <= chunk::MAX_Y {
-        java_packets::encode_block_update(rb, bx, by, bz, world::get_block(w, bx, by, bz));
+        java_packets::encode_block_update(g_jp_reject_pkt, bx, by, bz, world::get_block(w, bx, by, bz));
     }
     if has_second && sy >= chunk::MIN_Y && sy <= chunk::MAX_Y {
-        java_packets::encode_block_update(rb, sx, sy, sz, world::get_block(w, sx, sy, sz));
+        java_packets::encode_block_update(g_jp_reject_pkt, sx, sy, sz, world::get_block(w, sx, sy, sz));
     }
-    if rb.len > 0 {
-        send_conn(c, rb);
+    if g_jp_reject_pkt.len > 0 {
+        send_conn(c, g_jp_reject_pkt);
     }
     sync_hotbar(c, pmgr.players[c.player_idx]);
 }
@@ -236,10 +248,10 @@ fn place_java_block(
     let base_place = if !item::is_empty(held) { item::props(held.item_id).places_block } else { blocks::AIR };
     if base_place == blocks::AIR { return; }
 
-    var bname: u8[>..] = [];
-    blocks::append_name(base_place, bname);
+    g_jp_place_bname.clear();
+    blocks::append_name(base_place, g_jp_place_bname);
     // 1. Try double-slab merge on clicked block first
-    let merged = blocks::try_merge_double_slab(target_blk, bname, face, cy);
+    let merged = blocks::try_merge_double_slab(target_blk, g_jp_place_bname, face, cy);
     if merged >= 0 {
         if !player::can_place_block_at(pmgr, bx, by, bz, merged as u16) {
             reject_java_placement(c, w, pmgr, bx, by, bz, bx, by, bz, false, 0, 0, 0);
@@ -262,7 +274,7 @@ fn place_java_block(
     var px = bx;
     var py = by;
     var pz = bz;
-    if bname == "minecraft:lily_pad" && blocks::is_water(target_blk) && !blocks::is_waterlogged(target_blk) {
+    if g_jp_place_bname == "minecraft:lily_pad" && blocks::is_water(target_blk) && !blocks::is_waterlogged(target_blk) {
         py = by + 1;
     } else if !blocks::is_replaceable(target_blk) {
         let ox, oy, oz = java_offset_by_face(bx, by, bz, face);
@@ -275,15 +287,15 @@ fn place_java_block(
         return;
     }
     let existing = world::get_block(w, px, py, pz);
-    let is_door = is_java_door_name(bname);
-    let is_bed = is_java_bed_name(bname);
+    let is_door = is_java_door_name(g_jp_place_bname);
+    let is_bed = is_java_bed_name(g_jp_place_bname);
     if !blocks::is_replaceable(existing) {
         reject_java_placement(c, w, pmgr, px, py, pz, bx, by, bz, is_door, px, py + 1, pz);
         return;
     }
 
     let resolved = blocks::resolve_placement_state(
-        bname,
+        g_jp_place_bname,
         pmgr.players[c.player_idx].yaw,
         pmgr.players[c.player_idx].pitch,
         face,
@@ -367,20 +379,20 @@ fn place_java_block(
         }
         world::set_block(w, px, py, pz, final_id);
         broadcast_block_update(s, px, py, pz, final_id);
-        if bname == "minecraft:furnace" {
+        if g_jp_place_bname == "minecraft:furnace" {
             let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.Regular);
-        } else if bname == "minecraft:blast_furnace" {
+        } else if g_jp_place_bname == "minecraft:blast_furnace" {
             let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.BlastFurnace);
-        } else if bname == "minecraft:smoker" {
+        } else if g_jp_place_bname == "minecraft:smoker" {
             let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.Smoker);
-        } else if bname == "minecraft:chest" || bname == "minecraft:trapped_chest" || bname == "minecraft:barrel" || bname == "minecraft:ender_chest" {
+        } else if g_jp_place_bname == "minecraft:chest" || g_jp_place_bname == "minecraft:trapped_chest" || g_jp_place_bname == "minecraft:barrel" || g_jp_place_bname == "minecraft:ender_chest" {
             let _ = container::ensure_chest(containers, px, py, pz);
         }
     }
 
-    var sw_pkt: u8[>..] = [];
-    java_packets::encode_entity_animation(sw_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
-    broadcast_play_except(s, c.fd, sw_pkt);
+    g_jp_sw_pkt.clear();
+    java_packets::encode_entity_animation(g_jp_sw_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
+    broadcast_play_except(s, c.fd, g_jp_sw_pkt);
     pmgr.players[c.player_idx].pending_swing = true;
 
     if redstone::is_redstone_block(final_id) {
@@ -393,8 +405,8 @@ fn place_java_block(
         }
         c.state_id++;
         sync_hotbar(c, pmgr.players[c.player_idx]);
-        var eq_pkt: u8[>..] = [];
-        java_packets::encode_set_equipment(eq_pkt, pmgr.players[c.player_idx].entity_id, 0, pmgr.players[c.player_idx].inventory[slot]);
-        broadcast_play_except(s, c.fd, eq_pkt);
+        g_jp_eq_pkt.clear();
+        java_packets::encode_set_equipment(g_jp_eq_pkt, pmgr.players[c.player_idx].entity_id, 0, pmgr.players[c.player_idx].inventory[slot]);
+        broadcast_play_except(s, c.fd, g_jp_eq_pkt);
     }
 }

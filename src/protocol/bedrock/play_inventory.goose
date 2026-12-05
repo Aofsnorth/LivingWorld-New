@@ -25,47 +25,56 @@ const BEDROCK_SLOT_FURNACE_FUEL:   i64 = 81;
 const BEDROCK_SLOT_FURNACE_OUTPUT: i64 = 82;
 const BEDROCK_SLOT_CHEST_BASE:     i64 = 100;
 
+// Module-level non-aliasing scratch buffers for Bedrock inventory/play packet encoding.
+var g_play_inv_anim_pkt:     u8[>..] = [];
+var g_play_inv_equip_pkt:    u8[>..] = [];
+var g_play_inv_block_pkt:    u8[>..] = [];
+var g_play_inv_slot_pkt:     u8[>..] = [];
+var g_play_inv_gamemode_pkt: u8[>..] = [];
+var g_play_inv_xp_pkt:       u8[>..] = [];
+var g_play_inv_vitals_pkt:   u8[>..] = [];
+
 fn broadcast_player_swing(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64) {
     pmgr.players[pidx].pending_swing = true;
-    var an_pkt: u8[>..] = [];
-    bedrock_packets::encode_animate(an_pkt, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "attack");
-    broadcast_game_packet_except(s, peer_idx, an_pkt);
+    g_play_inv_anim_pkt.clear();
+    bedrock_packets::encode_animate(g_play_inv_anim_pkt, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "attack");
+    broadcast_game_packet_except(s, peer_idx, g_play_inv_anim_pkt);
 }
 
 fn broadcast_player_build_swing(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64) {
     pmgr.players[pidx].pending_swing = true;
-    var an_pkt: u8[>..] = [];
-    bedrock_packets::encode_animate(an_pkt, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "build");
-    broadcast_game_packet_except(s, peer_idx, an_pkt);
+    g_play_inv_anim_pkt.clear();
+    bedrock_packets::encode_animate(g_play_inv_anim_pkt, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "build");
+    broadcast_game_packet_except(s, peer_idx, g_play_inv_anim_pkt);
 }
 
 fn broadcast_bedrock_equipment(s: Server&, peer_idx: i64, p: player::Player&) {
     let hs = if p.selected_slot < 9 { p.selected_slot } else { 0 };
     let hst = p.inventory[hs];
-    var eq_pkt: u8[>..] = [];
-    bedrock_packets::encode_mob_equipment(eq_pkt, p.entity_id as! u64, hst.item_id, hst.count, hs, hs, WINDOW_ID_INVENTORY);
-    broadcast_game_packet_except(s, peer_idx, eq_pkt);
+    g_play_inv_equip_pkt.clear();
+    bedrock_packets::encode_mob_equipment(g_play_inv_equip_pkt, p.entity_id as! u64, hst.item_id, hst.count, hs, hs, WINDOW_ID_INVENTORY);
+    broadcast_game_packet_except(s, peer_idx, g_play_inv_equip_pkt);
     let off = player::offhand_item(p);
-    var off_pkt: u8[>..] = [];
-    bedrock_packets::encode_mob_equipment(off_pkt, p.entity_id as! u64, off.item_id, off.count, 0, 0, WINDOW_ID_OFFHAND);
-    broadcast_game_packet_except(s, peer_idx, off_pkt);
-    var arm_pkt: u8[>..] = [];
+    g_play_inv_equip_pkt.clear();
+    bedrock_packets::encode_mob_equipment(g_play_inv_equip_pkt, p.entity_id as! u64, off.item_id, off.count, 0, 0, WINDOW_ID_OFFHAND);
+    broadcast_game_packet_except(s, peer_idx, g_play_inv_equip_pkt);
+    g_play_inv_equip_pkt.clear();
     bedrock_packets::encode_mob_armour_equipment(
-        arm_pkt,
+        g_play_inv_equip_pkt,
         p.entity_id as! u64,
         p.inventory[player::SLOT_HELMET].item_id,
         p.inventory[player::SLOT_CHESTPLATE].item_id,
         p.inventory[player::SLOT_LEGGINGS].item_id,
         p.inventory[player::SLOT_BOOTS].item_id,
     );
-    broadcast_game_packet_except(s, peer_idx, arm_pkt);
+    broadcast_game_packet_except(s, peer_idx, g_play_inv_equip_pkt);
 }
 
 fn resync_block_to_peer(s: Server&, peer_idx: i64, w: world::World&, bx: i32, by: i32, bz: i32) {
     let cur = world::get_block(w, bx, by, bz);
-    var ub: u8[>..] = [];
-    bedrock_packets::encode_update_block(ub, bx, by, bz, cur);
-    send_reliable(s, peer_idx, ub);
+    g_play_inv_block_pkt.clear();
+    bedrock_packets::encode_update_block(g_play_inv_block_pkt, bx, by, bz, cur);
+    send_reliable(s, peer_idx, g_play_inv_block_pkt);
 }
 
 fn resync_hotbar_slot_to_peer(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64, hslot: i64) {
@@ -73,9 +82,9 @@ fn resync_hotbar_slot_to_peer(s: Server&, peer_idx: i64, pmgr: player::Manager&,
     let st = pmgr.players[pidx].inventory[hslot];
     let net_id: i32 = if !item::is_empty(st) { (hslot as! i32) + 1 } else { 0 };
     let dmg:    i32 = if st.durability > 0 { st.durability } else { 0 };
-    var spkt: u8[>..] = [];
-    bedrock_packets::encode_inventory_slot_damaged(spkt, WINDOW_ID_INVENTORY, hslot as! u32, st.item_id, st.count, net_id, dmg);
-    send_reliable(s, peer_idx, spkt);
+    g_play_inv_slot_pkt.clear();
+    bedrock_packets::encode_inventory_slot_damaged(g_play_inv_slot_pkt, WINDOW_ID_INVENTORY, hslot as! u32, st.item_id, st.count, net_id, dmg);
+    send_reliable(s, peer_idx, g_play_inv_slot_pkt);
 }
 
 fn sync_inv_slot_to_peer(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64, slot: i64) {
@@ -83,19 +92,19 @@ fn sync_inv_slot_to_peer(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx
     let st = pmgr.players[pidx].inventory[slot];
     let net_id: i32 = if !item::is_empty(st) { (slot as i32) + 1 } else { 0 };
     let dmg:    i32 = if st.durability > 0 { st.durability } else { 0 };
-    var spkt: u8[>..] = [];
-    bedrock_packets::encode_inventory_slot_damaged(spkt, WINDOW_ID_INVENTORY, slot as! u32, st.item_id, st.count, net_id, dmg);
-    send_reliable(s, peer_idx, spkt);
+    g_play_inv_slot_pkt.clear();
+    bedrock_packets::encode_inventory_slot_damaged(g_play_inv_slot_pkt, WINDOW_ID_INVENTORY, slot as! u32, st.item_id, st.count, net_id, dmg);
+    send_reliable(s, peer_idx, g_play_inv_slot_pkt);
 }
 
 fn send_authoritative_gamemode(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64, perms: permission::Engine&) {
     let gm = pmgr.players[pidx].gamemode;
-    var gt: u8[>..] = [];
-    bedrock_packets::encode_set_player_game_type(gt, gm);
-    send_reliable(s, peer_idx, gt);
-    var ab: u8[>..] = [];
-    bedrock_packets::encode_update_abilities(ab, pmgr.players[pidx].entity_id, gm, permission::is_op(perms, pmgr.players[pidx].username));
-    send_reliable(s, peer_idx, ab);
+    g_play_inv_gamemode_pkt.clear();
+    bedrock_packets::encode_set_player_game_type(g_play_inv_gamemode_pkt, gm);
+    send_reliable(s, peer_idx, g_play_inv_gamemode_pkt);
+    g_play_inv_gamemode_pkt.clear();
+    bedrock_packets::encode_update_abilities(g_play_inv_gamemode_pkt, pmgr.players[pidx].entity_id, gm, permission::is_op(perms, pmgr.players[pidx].username));
+    send_reliable(s, peer_idx, g_play_inv_gamemode_pkt);
 }
 
 fn name_contains(hay: const u8[:], needle: const u8[:]) -> bool {
@@ -199,14 +208,14 @@ fn award_bedrock_furnace_xp(
     let prev_lvl = p.xp_state.level;
     p.xp_state = experience::add_points(p.xp_state, gained);
     let xs = p.xp_state;
-    var xpkt: u8[>..] = [];
-    bedrock_packets::encode_update_xp_attributes(xpkt, p.entity_id as! u64, xs.level, xs.progress, tick);
-    send_reliable(s, peer_idx, xpkt);
+    g_play_inv_xp_pkt.clear();
+    bedrock_packets::encode_update_xp_attributes(g_play_inv_xp_pkt, p.entity_id as! u64, xs.level, xs.progress, tick);
+    send_reliable(s, peer_idx, g_play_inv_xp_pkt);
     let sname: const u8[:] = if xs.level > prev_lvl { "random.levelup" } else { "random.orb" };
     let svol:  f32         = if xs.level > prev_lvl { 0.75 } else { 0.2 };
-    var xsnd: u8[>..] = [];
-    bedrock_packets::encode_play_sound(xsnd, sname, p.x as f32, p.y as f32, p.z as f32, svol, 1.0);
-    send_reliable(s, peer_idx, xsnd);
+    g_play_inv_xp_pkt.clear();
+    bedrock_packets::encode_play_sound(g_play_inv_xp_pkt, sname, p.x as f32, p.y as f32, p.z as f32, svol, 1.0);
+    send_reliable(s, peer_idx, g_play_inv_xp_pkt);
 }
 
 fn open_bedrock_chest_idx(s: Server&, peer_idx: i64, containers: container::Store&) -> i64 {
@@ -486,10 +495,10 @@ fn try_eat_bedrock_food(
         resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
         broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
     }
-    var attrs: u8[>..] = [];
+    g_play_inv_vitals_pkt.clear();
     let ep = pmgr.players[pidx];
     bedrock_packets::encode_update_vitals_attributes(
-        attrs,
+        g_play_inv_vitals_pkt,
         ep.entity_id as! u64,
         ep.health,
         ep.max_health,
@@ -497,6 +506,6 @@ fn try_eat_bedrock_food(
         ep.hunger_state.saturation,
         w.age as! u64,
     );
-    send_reliable(s, peer_idx, attrs);
+    send_reliable(s, peer_idx, g_play_inv_vitals_pkt);
     return true;
 }

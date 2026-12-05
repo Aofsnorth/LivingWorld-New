@@ -32,6 +32,10 @@ struct BedrockClickDedup {
 
 var g_bedrock_last_click: BedrockClickDedup[32] = [BedrockClickDedup {}; 32];
 
+// Module-level reusable scratch buffers for zero-allocation Bedrock block-placement paths.
+var g_bblk_bname: u8[>..] = [];
+var g_bblk_psnd:  u8[>..] = [];
+
 fn handle_bedrock_click_block(
     s:           Server&,
     peer_idx:    i64,
@@ -120,10 +124,10 @@ fn handle_bedrock_click_block(
     let held = pmgr.players[pidx].inventory[hslot];
     let base_place = if !item::is_empty(held) { item::props(held.item_id).places_block } else { blocks::AIR };
     if base_place != blocks::AIR {
-        var bname: u8[>..] = [];
-        blocks::append_name(base_place, bname);
+        g_bblk_bname.clear();
+        blocks::append_name(base_place, g_bblk_bname);
         // 1. Try double-slab merge on clicked block first
-        let merged = blocks::try_merge_double_slab(target_blk, bname, face, 0.5);
+        let merged = blocks::try_merge_double_slab(target_blk, g_bblk_bname, face, 0.5);
         if merged >= 0 {
             if !player::can_place_block_at(pmgr, bx, by, bz, merged as u16) {
                 resync_block_to_peer(s, peer_idx, w, bx, by, bz);
@@ -132,9 +136,9 @@ fn handle_bedrock_click_block(
             }
             world::set_block(w, bx, by, bz, merged as u16);
             emit_block_change(s, bx, by, bz, merged as u16);
-            var psnd_m: u8[>..] = [];
-            bedrock_packets::encode_play_sound(psnd_m, bedrock_packets::place_sound_for_block(bname), bx + 0.5, by + 0.5, bz + 0.5, 1.0, 0.79);
-            send_reliable(s, peer_idx, psnd_m);
+            g_bblk_psnd.clear();
+            bedrock_packets::encode_play_sound(g_bblk_psnd, bedrock_packets::place_sound_for_block(g_bblk_bname), bx + 0.5, by + 0.5, bz + 0.5, 1.0, 0.79);
+            send_reliable(s, peer_idx, g_bblk_psnd);
             broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
             if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
                 pmgr.players[pidx].inventory[hslot].count--;
@@ -149,7 +153,7 @@ fn handle_bedrock_click_block(
         var px = bx;
         var py = by;
         var pz = bz;
-        if bname == "minecraft:lily_pad" && blocks::is_water(target_blk) && !blocks::is_waterlogged(target_blk) {
+        if g_bblk_bname == "minecraft:lily_pad" && blocks::is_water(target_blk) && !blocks::is_waterlogged(target_blk) {
             py = by + 1;
         } else if !blocks::is_replaceable(target_blk) {
             if face == 0 { py--; }
@@ -163,11 +167,11 @@ fn handle_bedrock_click_block(
             resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
             return;
         }
-        let is_door = is_door_name(bname);
+        let is_door = is_door_name(g_bblk_bname);
         let existing = world::get_block(w, px, py, pz);
         if blocks::is_replaceable(existing) {
             let resolved = blocks::resolve_placement_state(
-                bname,
+                g_bblk_bname,
                 pmgr.players[pidx].yaw,
                 pmgr.players[pidx].pitch,
                 face,
@@ -176,7 +180,7 @@ fn handle_bedrock_click_block(
                 0.5,
             );
             let place_id = if resolved != blocks::AIR { resolved } else { base_place };
-            if !can_place_vanilla_block(w, px, py, pz, face, bname, place_id, existing) {
+            if !can_place_vanilla_block(w, px, py, pz, face, g_bblk_bname, place_id, existing) {
                 resync_block_to_peer(s, peer_idx, w, px, py, pz);
                 if (is_door || blocks::is_double_plant(place_id)) && py + 1 <= 319 {
                     resync_block_to_peer(s, peer_idx, w, px, py + 1, pz);
@@ -222,13 +226,13 @@ fn handle_bedrock_click_block(
             if s.udp_fd < 0 {
                 resync_block_to_peer(s, peer_idx, w, px, py, pz);
             }
-            if bname == "minecraft:furnace" {
+            if g_bblk_bname == "minecraft:furnace" {
                 let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.Regular);
-            } else if bname == "minecraft:blast_furnace" {
+            } else if g_bblk_bname == "minecraft:blast_furnace" {
                 let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.BlastFurnace);
-            } else if bname == "minecraft:smoker" {
+            } else if g_bblk_bname == "minecraft:smoker" {
                 let _ = container::ensure_furnace_kind(containers, px, py, pz, container::FurnaceKind.Smoker);
-            } else if bname == "minecraft:chest" || bname == "minecraft:trapped_chest" || bname == "minecraft:barrel" || bname == "minecraft:ender_chest" {
+            } else if g_bblk_bname == "minecraft:chest" || g_bblk_bname == "minecraft:trapped_chest" || g_bblk_bname == "minecraft:barrel" || g_bblk_bname == "minecraft:ender_chest" {
                 let _ = container::ensure_chest(containers, px, py, pz);
             }
             if is_door {
@@ -236,17 +240,17 @@ fn handle_bedrock_click_block(
                 emit_block_change(s, px, py + 1, pz, door_upper_id);
             }
             // Guaranteed place-sound + local/foreign arm swing (mirrors Go handler_packets.go)
-            var psnd: u8[>..] = [];
+            g_bblk_psnd.clear();
             bedrock_packets::encode_play_sound(
-                psnd,
-                bedrock_packets::place_sound_for_block(bname),
+                g_bblk_psnd,
+                bedrock_packets::place_sound_for_block(g_bblk_bname),
                 px + 0.5,
                 py + 0.5,
                 pz + 0.5,
                 1.0,
                 0.79,
             );
-            send_reliable(s, peer_idx, psnd);
+            send_reliable(s, peer_idx, g_bblk_psnd);
             broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
             if redstone::is_redstone_block(place_id) {
                 trigger_redstone_and_tnt(s, w, pmgr, px, py, pz);

@@ -67,6 +67,10 @@ const PLAYER_CMD_START_RIDING_JUMP: i32 = 3;
 const PLAYER_ACTION_START_DESTROY:  i32 = 0;
 const PLAYER_ACTION_STOP_DESTROY:   i32 = 3;
 
+// Hoisted non-aliasing module-level scratch buffers for Java container inventory/cursor sync packets.
+var g_jqm_cursor_pkt: u8[>..] = [];
+var g_jqm_win_pkt:    u8[>..] = [];
+
 fn qm_ends_with(hay: const u8[:], suffix: const u8[:]) -> bool {
     if suffix.len == 0 || hay.len < suffix.len { return false; }
     let base = hay.len - suffix.len;
@@ -236,14 +240,14 @@ fn quick_move_to_craft_grid(c: JavaConn&, grid_cnt: i64, src: item::ItemStack&) 
 
 fn sync_player_inv_and_cursor(c: JavaConn&, p: player::Player&) {
     sync_hotbar(c, p);
-    var cpkt: u8[>..] = [];
+    g_jqm_cursor_pkt.clear();
     let preview = crafting::preview_stacks(c.craft_grid[..4], 2, 2);
-    java_packets::encode_set_container_slot_stack(cpkt, 0, c.state_id, 0, preview);
+    java_packets::encode_set_container_slot_stack(g_jqm_cursor_pkt, 0, c.state_id, 0, preview);
     for gi in 4 {
-        java_packets::encode_set_container_slot_stack(cpkt, 0, c.state_id, (gi + 1) as i16, c.craft_grid[gi]);
+        java_packets::encode_set_container_slot_stack(g_jqm_cursor_pkt, 0, c.state_id, (gi + 1) as i16, c.craft_grid[gi]);
     }
-    java_packets::encode_set_cursor_item(cpkt, c.cursor);
-    send_conn(c, cpkt);
+    java_packets::encode_set_cursor_item(g_jqm_cursor_pkt, c.cursor);
+    send_conn(c, g_jqm_cursor_pkt);
 }
 
 fn sync_open_window_player_inv(
@@ -253,15 +257,15 @@ fn sync_open_window_player_inv(
     hotbar_start: i16,
     p:            player::Player&,
 ) {
-    var wpkt: u8[>..] = [];
+    g_jqm_win_pkt.clear();
     for i in CHEST_SLOT_COUNT {
-        java_packets::encode_set_container_slot_stack(wpkt, win_id, c.state_id, main_start + (i as i16), p.inventory[player::HOTBAR_SIZE + i]);
+        java_packets::encode_set_container_slot_stack(g_jqm_win_pkt, win_id, c.state_id, main_start + (i as i16), p.inventory[player::HOTBAR_SIZE + i]);
     }
     for i in player::HOTBAR_SIZE {
-        java_packets::encode_set_container_slot_stack(wpkt, win_id, c.state_id, hotbar_start + (i as i16), p.inventory[i]);
+        java_packets::encode_set_container_slot_stack(g_jqm_win_pkt, win_id, c.state_id, hotbar_start + (i as i16), p.inventory[i]);
     }
-    java_packets::encode_set_cursor_item(wpkt, c.cursor);
-    send_conn(c, wpkt);
+    java_packets::encode_set_cursor_item(g_jqm_win_pkt, c.cursor);
+    send_conn(c, g_jqm_win_pkt);
     sync_hotbar(c, p);
 }
 
