@@ -44,7 +44,7 @@ fn crafter_comparator_signal(c: CrafterData&) -> i32 {
 // non-full matching enabled stack.
 fn crafter_insert_one(c: CrafterData&, item_id: u16) -> bool {
     if item_id == item::ITEM_AIR { return false; }
-    let max_st = item::props(item_id).max_stack as i32;
+    let max_st = item::max_stack(item_id) as i32;
     var best_slot: i32 = -1;
     var best_cnt:  i32 = 999;
 
@@ -67,22 +67,55 @@ fn crafter_insert_one(c: CrafterData&, item_id: u16) -> bool {
     return false;
 }
 
+// Lazily cached item IDs for vanilla crafting container remainders (zero per-call string/heap work).
+var g_crafter_rem_inited:         bool = false;
+var g_crafter_id_milk_bucket:     u16  = 0;
+var g_crafter_id_water_bucket:    u16  = 0;
+var g_crafter_id_lava_bucket:     u16  = 0;
+var g_crafter_id_powder_snow_bkt: u16  = 0;
+var g_crafter_id_bucket:          u16  = 0;
+var g_crafter_id_honey_bottle:    u16  = 0;
+var g_crafter_id_dragon_breath:   u16  = 0;
+var g_crafter_id_glass_bottle:    u16  = 0;
+var g_crafter_id_mushroom_stew:   u16  = 0;
+var g_crafter_id_rabbit_stew:     u16  = 0;
+var g_crafter_id_beetroot_soup:   u16  = 0;
+var g_crafter_id_suspicious_stew: u16  = 0;
+var g_crafter_id_bowl:            u16  = 0;
+
+fn crafter_init_remainder_ids() {
+    if g_crafter_rem_inited { return; }
+    g_crafter_id_milk_bucket = item::id_by_name("minecraft:milk_bucket");
+    g_crafter_id_water_bucket = item::id_by_name("minecraft:water_bucket");
+    g_crafter_id_lava_bucket = item::id_by_name("minecraft:lava_bucket");
+    g_crafter_id_powder_snow_bkt = item::id_by_name("minecraft:powder_snow_bucket");
+    g_crafter_id_bucket = item::id_by_name("minecraft:bucket");
+    g_crafter_id_honey_bottle = item::id_by_name("minecraft:honey_bottle");
+    g_crafter_id_dragon_breath = item::id_by_name("minecraft:dragon_breath");
+    g_crafter_id_glass_bottle = item::id_by_name("minecraft:glass_bottle");
+    g_crafter_id_mushroom_stew = item::id_by_name("minecraft:mushroom_stew");
+    g_crafter_id_rabbit_stew = item::id_by_name("minecraft:rabbit_stew");
+    g_crafter_id_beetroot_soup = item::id_by_name("minecraft:beetroot_soup");
+    g_crafter_id_suspicious_stew = item::id_by_name("minecraft:suspicious_stew");
+    g_crafter_id_bowl = item::id_by_name("minecraft:bowl");
+    g_crafter_rem_inited = true;
+}
+
 // Vanilla container remainder item left behind in a crafting slot (e.g., milk_bucket -> bucket,
 // honey_bottle -> glass_bottle, stew/soup -> bowl).
 fn crafter_remaining_item(item_id: u16) -> u16 {
     if item_id == item::ITEM_AIR { return item::ITEM_AIR; }
-    var name: u8[>..] = [];
-    item::append_name(item_id, name);
-    if name == "minecraft:milk_bucket" || name == "minecraft:water_bucket"
-        || name == "minecraft:lava_bucket" || name == "minecraft:powder_snow_bucket" {
-        return item::id_by_name("minecraft:bucket");
+    if !g_crafter_rem_inited { crafter_init_remainder_ids(); }
+    if item_id == g_crafter_id_milk_bucket || item_id == g_crafter_id_water_bucket
+        || item_id == g_crafter_id_lava_bucket || item_id == g_crafter_id_powder_snow_bkt {
+        return g_crafter_id_bucket;
     }
-    if name == "minecraft:honey_bottle" || name == "minecraft:dragon_breath" {
-        return item::id_by_name("minecraft:glass_bottle");
+    if item_id == g_crafter_id_honey_bottle || item_id == g_crafter_id_dragon_breath {
+        return g_crafter_id_glass_bottle;
     }
-    if name == "minecraft:mushroom_stew" || name == "minecraft:rabbit_stew"
-        || name == "minecraft:beetroot_soup" || name == "minecraft:suspicious_stew" {
-        return item::id_by_name("minecraft:bowl");
+    if item_id == g_crafter_id_mushroom_stew || item_id == g_crafter_id_rabbit_stew
+        || item_id == g_crafter_id_beetroot_soup || item_id == g_crafter_id_suspicious_stew {
+        return g_crafter_id_bowl;
     }
     return item::ITEM_AIR;
 }
@@ -114,7 +147,7 @@ struct CrafterEjectResult {
 // Returns the number of items inserted into `dst`.
 fn crafter_insert_into_slots(dst: item::ItemStack[:], stack: item::ItemStack) -> u8 {
     if item::is_empty(stack) { return 0; }
-    let max_st = item::props(stack.item_id).max_stack;
+    let max_st = item::max_stack(stack.item_id);
     var rem = stack.count;
     // Pass 1: merge into existing matching stacks with same durability.
     for i in dst.len {

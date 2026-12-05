@@ -18,6 +18,17 @@ import entity.mob.hostile_b;
 
 // --- Target Acquisition Goals (TargetSelector) ---
 
+var g_carved_pumpkin_cached: bool = false;
+var g_carved_pumpkin_id:     u16  = 0;
+
+fn carved_pumpkin_item_id() -> u16 {
+    if !g_carved_pumpkin_cached {
+        g_carved_pumpkin_id = item::id_by_name("minecraft:carved_pumpkin");
+        g_carved_pumpkin_cached = true;
+    }
+    return g_carved_pumpkin_id;
+}
+
 fn is_valid_combat_target(p: player::Player&) -> bool {
     return p.online && p.alive && p.health > 0.0 && p.gamemode != 1 && p.gamemode != 3;
 }
@@ -37,7 +48,7 @@ fn player_wearing_gold_for_piglin(p: player::Player&) -> bool {
 fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) -> i64 {
     var best_idx: i64 = -1;
     var best_dist_sq = GAZE_MAX_DIST * GAZE_MAX_DIST;
-    let pumpkin_id = item::id_by_name("minecraft:carved_pumpkin");
+    let pumpkin_id = carved_pumpkin_item_id();
     let hx = m.x;
     let hy = m.y + 1.5;
     let hz = m.z;
@@ -271,13 +282,14 @@ fn player_holds_food(p: player::Player&, food_name: const u8[:]) -> bool {
     let held = player::held_item(p);
     if item::is_empty(held) { return false; }
     let target_id = item::id_by_name(food_name);
-    if target_id != 0 && held.item_id == target_id { return true; }
+    if target_id != 0 { return held.item_id == target_id; }
     let nm = item::props(held.item_id).name;
     return nm == food_name;
 }
 
 fn find_tempting_player(m: MobEntity&, def: MobDef, pmgr: player::Manager&) -> i64 {
     if def.food_item.len == 0 { return -1; }
+    let target_id = item::id_by_name(def.food_item);
     var best_idx: i64 = -1;
     var best_sq = TEMPT_RANGE_SQ;
     for i in pmgr.players.len {
@@ -285,7 +297,15 @@ fn find_tempting_player(m: MobEntity&, def: MobDef, pmgr: player::Manager&) -> i
         let dx = pmgr.players[i].x - m.x;
         let dz = pmgr.players[i].z - m.z;
         let sq = dx * dx + dz * dz;
-        if sq <= best_sq && player_holds_food(pmgr.players[i], def.food_item) {
+        if sq > best_sq { continue; }
+        let held = player::held_item(pmgr.players[i]);
+        if item::is_empty(held) { continue; }
+        let matches = if target_id != 0 {
+            held.item_id == target_id
+        } else {
+            item::props(held.item_id).name == def.food_item
+        };
+        if matches {
             best_sq = sq;
             best_idx = i;
         }
