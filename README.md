@@ -9,7 +9,7 @@ Java Edition `26.3` (Protocol `777`, Data Version `5023`, Data Pack `121.0`) · 
 [![CI](https://github.com/Aofsnorth/LivingWorld-New/actions/workflows/ci.yml/badge.svg)](https://github.com/Aofsnorth/LivingWorld-New/actions/workflows/ci.yml)
 [![Status: Active WIP](https://img.shields.io/badge/status-active%20WIP%20(experimental)-f59e0b?style=flat-square)](#-project-status--known-issues)
 [![Developed By: AI](https://img.shields.io/badge/developed%20by-AI%20Assisted%20%2F%20AI%20Built-8b5cf6?style=flat-square)](#-ai-development-disclosure)
-[![Language: Goose](https://img.shields.io/badge/language-Goose%20v2026.4-f59e0b?style=flat-square)](https://aardappel.github.io/goose/)
+[![Language: Goose](https://img.shields.io/badge/language-Goose%20v2026.5-f59e0b?style=flat-square)](https://aardappel.github.io/goose/)
 [![Java Edition](https://img.shields.io/badge/Java%20Edition-26.3%20(777)-22c55e?style=flat-square)](#-protocol-compatibility)
 [![Bedrock Edition](https://img.shields.io/badge/Bedrock%20Edition-26.66%20(2225)-38bdf8?style=flat-square)](#-protocol-compatibility)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](./LICENSE)
@@ -239,7 +239,7 @@ LivingWorld-New/
 ## 🚀 Quick Start
 
 ### Prerequisites
-- **[Goose](https://aardappel.github.io/goose/)** `v2026.4` or newer (`goose version`)
+- **[Goose](https://aardappel.github.io/goose/)** `v2026.5` or newer (`goose version`)
 - **Python 3.10+** (for `tools/cli/run_ci.py`, `check_deps.py`, and codegen/difftest harnesses)
 - A C99 compiler for `goose build`:
   - **Windows**: MSVC Build Tools (`cl.exe` / Visual Studio)
@@ -410,7 +410,7 @@ The local verification gate covers the following checks. [Local CI runner](tools
 
 ### GitHub Actions Workflow
 
-Every push to `main` and pull request runs 7 hardened jobs in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) (40-char SHA-pinned actions, least-privilege permissions, SHA-256 verified Goose `v2026.4` downloads):
+Every push to `main` and pull request runs 7 hardened jobs in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) (40-char SHA-pinned actions, least-privilege permissions, SHA-256 verified Goose `v2026.5` downloads):
 
 | # | Job | Runner | What It Verifies |
 | ---: | :--- | :--- | :--- |

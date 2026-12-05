@@ -2,13 +2,13 @@
 
 - **Audit Date:** `2026-12-03`
 - **Baseline Commit:** `2d33fde` (`staging/w8-batch1`)
-- **Host Toolchain:** Windows 11 AMD64, Goose `v2026.4` (`C:\Dev\Goose\goose.exe`), Python `3.12.10`, OpenJDK `25.0.4.1 LTS` (oracle-only, never shipped)
+- **Host Toolchain:** Windows 11 AMD64, Goose `v2026.5` (`C:\Dev\Goose\goose.exe`), Python `3.12.10`, OpenJDK `25.0.4.1 LTS` (oracle-only, never shipped)
 
 ## 1. Runtime Dependencies
 
 | Component | Type | Location / Pin | Purpose | Risk & Audit Status |
 | --- | --- | --- | --- | --- |
-| Goose Standard Library (`std`) | Language stdlib | Bundled with Goose `v2026.4` | Core I/O, sockets, zlib/DEFLATE, threading, queues | **Low** — First-party compiler stdlib, zero external package registry |
+| Goose Standard Library (`std`) | Language stdlib | Bundled with Goose `v2026.5` | Core I/O, sockets, zlib/DEFLATE, threading, queues | **Low** — First-party compiler stdlib, zero external package registry |
 | `steel_bridge.dll` | Native FFI (optional/Overworld worldgen) | Local runtime bridge (`src/native/`, not committed in git) | Offloaded Overworld `26.3` terrain generation | **Medium** — Prebuilt binary; Overworld-only with `~0.2771%` residual block-state delta (`docs/BLOCKERS.md`). Pin SHA-256 and build provenance before public distribution. |
 | OS Networking & Crypto APIs | Host OS | Windows Winsock / POSIX sockets | TCP (Java `25565`) & UDP/NetherNet (Bedrock `19132`) | **Low** — Standard OS runtime |
 
