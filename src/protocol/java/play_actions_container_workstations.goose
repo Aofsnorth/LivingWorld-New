@@ -14,6 +14,20 @@ import protocol.java.play_actions_quickmove;
 import protocol.java.play_actions_enchant;
 import protocol.java.play_actions_slots;
 
+// Reusable non-aliasing per-packet scratch buffers (cleared before each reuse).
+var g_jws_xp_pkt:        u8[>..] = [];
+var g_jws_slot_pkt:      u8[>..] = [];
+var g_jws_lapis_cached:  bool    = false;
+var g_jws_lapis_item_id: u16     = 0;
+
+fn jws_lapis_lazuli_id() -> u16 {
+    if !g_jws_lapis_cached {
+        g_jws_lapis_item_id = item::id_by_name("minecraft:lapis_lazuli");
+        g_jws_lapis_cached = true;
+    }
+    return g_jws_lapis_item_id;
+}
+
 // Extract accumulated smelting XP from a furnace, award it to the Java player,
 // sync SetExperience, and play the vanilla XP orb pickup or level-up sound.
 fn award_java_furnace_xp(
@@ -28,14 +42,14 @@ fn award_java_furnace_xp(
     let prev_level = p.xp_state.level;
     p.xp_state = experience::add_points(p.xp_state, gained);
     let xs = p.xp_state;
-    var xpkt: u8[>..] = [];
-    java_packets::encode_set_experience(xpkt, xs.progress, xs.level, xs.total_xp);
+    g_jws_xp_pkt.clear();
+    java_packets::encode_set_experience(g_jws_xp_pkt, xs.progress, xs.level, xs.total_xp);
     if xs.level > prev_level {
-        java_packets::encode_sound(xpkt, "minecraft:entity.player.levelup", SOUND_CAT_PLAYERS, p.x, p.y, p.z, 0.75, 1.0, 0);
+        java_packets::encode_sound(g_jws_xp_pkt, "minecraft:entity.player.levelup", SOUND_CAT_PLAYERS, p.x, p.y, p.z, 0.75, 1.0, 0);
     } else {
-        java_packets::encode_sound(xpkt, "minecraft:entity.experience_orb.pickup", SOUND_CAT_PLAYERS, p.x, p.y, p.z, 0.2, 1.0, 0);
+        java_packets::encode_sound(g_jws_xp_pkt, "minecraft:entity.experience_orb.pickup", SOUND_CAT_PLAYERS, p.x, p.y, p.z, 0.2, 1.0, 0);
     }
-    send_conn(c, xpkt);
+    send_conn(c, g_jws_xp_pkt);
 }
 
 fn handle_chest_container_click(
@@ -65,11 +79,11 @@ fn handle_chest_container_click(
                 }
             }
             apply_double_click_player_inv(c, pmgr.players[c.player_idx]);
-            var spkt: u8[>..] = [];
+            g_jws_slot_pkt.clear();
             for ci in CHEST_SLOT_COUNT {
-                java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, ci as i16, containers.chests[cidx].slots[ci]);
+                java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, ci as i16, containers.chests[cidx].slots[ci]);
             }
-            send_conn(c, spkt);
+            send_conn(c, g_jws_slot_pkt);
             sync_open_window_player_inv(c, win_id, 27, 54, pmgr.players[c.player_idx]);
         }
         return;
@@ -80,9 +94,9 @@ fn handle_chest_container_click(
             if quick_move_to_player_inv_hotbar_rev(pmgr.players[c.player_idx], containers.chests[cidx].slots[slot]) {
                 containers.dirty = true;
             }
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, containers.chests[cidx].slots[slot]);
-            send_conn(c, spkt);
+            g_jws_slot_pkt.clear();
+            java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, slot, containers.chests[cidx].slots[slot]);
+            send_conn(c, g_jws_slot_pkt);
             sync_open_window_player_inv(c, win_id, 27, 54, pmgr.players[c.player_idx]);
         } else if mode == CLICK_MODE_SWAP && ((button >= 0 && button < player::HOTBAR_SIZE) || button == SWAP_BUTTON_OFFHAND) {
             let hidx: i64 = if button == SWAP_BUTTON_OFFHAND { player::SLOT_OFFHAND_LEGACY } else { button };
@@ -90,9 +104,9 @@ fn handle_chest_container_click(
             containers.chests[cidx].slots[slot] = pmgr.players[c.player_idx].inventory[hidx];
             pmgr.players[c.player_idx].inventory[hidx] = tmp;
             containers.dirty = true;
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, containers.chests[cidx].slots[slot]);
-            send_conn(c, spkt);
+            g_jws_slot_pkt.clear();
+            java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, slot, containers.chests[cidx].slots[slot]);
+            send_conn(c, g_jws_slot_pkt);
             sync_open_window_player_inv(c, win_id, 27, 54, pmgr.players[c.player_idx]);
         } else if mode == CLICK_MODE_THROW {
             let st = containers.chests[cidx].slots[slot];
@@ -107,17 +121,17 @@ fn handle_chest_container_click(
                     containers.chests[cidx].slots[slot].count -= dcnt;
                 }
                 containers.dirty = true;
-                var spkt: u8[>..] = [];
-                java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, containers.chests[cidx].slots[slot]);
-                send_conn(c, spkt);
+                g_jws_slot_pkt.clear();
+                java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, slot, containers.chests[cidx].slots[slot]);
+                send_conn(c, g_jws_slot_pkt);
             }
         } else {
             apply_slot_click(containers.chests[cidx].slots[slot], c.cursor, button);
             containers.dirty = true;
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, containers.chests[cidx].slots[slot]);
-            java_packets::encode_set_cursor_item(spkt, c.cursor);
-            send_conn(c, spkt);
+            g_jws_slot_pkt.clear();
+            java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, slot, containers.chests[cidx].slots[slot]);
+            java_packets::encode_set_cursor_item(g_jws_slot_pkt, c.cursor);
+            send_conn(c, g_jws_slot_pkt);
             if g_java_pending_chest_slots.len < 32 {
                 g_java_pending_chest_slots.push(JavaContainerSlotRelay {
                     bx:    c.open_bx,
@@ -135,13 +149,13 @@ fn handle_chest_container_click(
             if quick_move_to_chest(containers.chests[cidx], pmgr.players[c.player_idx].inventory[inv_idx]) {
                 containers.dirty = true;
             }
-            var spkt: u8[>..] = [];
+            g_jws_slot_pkt.clear();
             for ci in CHEST_SLOT_COUNT {
-                java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, ci as i16, containers.chests[cidx].slots[ci]);
+                java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, ci as i16, containers.chests[cidx].slots[ci]);
             }
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, pmgr.players[c.player_idx].inventory[inv_idx]);
-            java_packets::encode_set_cursor_item(spkt, c.cursor);
-            send_conn(c, spkt);
+            java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, slot, pmgr.players[c.player_idx].inventory[inv_idx]);
+            java_packets::encode_set_cursor_item(g_jws_slot_pkt, c.cursor);
+            send_conn(c, g_jws_slot_pkt);
             sync_hotbar(c, pmgr.players[c.player_idx]);
         } else if mode == CLICK_MODE_SWAP && ((button >= 0 && button < player::HOTBAR_SIZE) || button == SWAP_BUTTON_OFFHAND) {
             let hidx: i64 = if button == SWAP_BUTTON_OFFHAND { player::SLOT_OFFHAND_LEGACY } else { button };
@@ -165,10 +179,10 @@ fn handle_chest_container_click(
             }
         } else {
             apply_slot_click(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, button);
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, pmgr.players[c.player_idx].inventory[inv_idx]);
-            java_packets::encode_set_cursor_item(spkt, c.cursor);
-            send_conn(c, spkt);
+            g_jws_slot_pkt.clear();
+            java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, slot, pmgr.players[c.player_idx].inventory[inv_idx]);
+            java_packets::encode_set_cursor_item(g_jws_slot_pkt, c.cursor);
+            send_conn(c, g_jws_slot_pkt);
         }
     }
 }
@@ -195,34 +209,34 @@ fn handle_furnace_container_click(
             if quick_move_to_player_inv_main_first(pmgr.players[c.player_idx], containers.furnaces[fidx].input) {
                 containers.dirty = true;
             }
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, containers.furnaces[fidx].input);
-            send_conn(c, spkt);
+            g_jws_slot_pkt.clear();
+            java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, 0, containers.furnaces[fidx].input);
+            send_conn(c, g_jws_slot_pkt);
             sync_open_window_player_inv(c, win_id, 3, 30, pmgr.players[c.player_idx]);
         } else {
             apply_slot_click(containers.furnaces[fidx].input, c.cursor, button);
             containers.dirty = true;
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, containers.furnaces[fidx].input);
-            java_packets::encode_set_cursor_item(spkt, c.cursor);
-            send_conn(c, spkt);
+            g_jws_slot_pkt.clear();
+            java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, 0, containers.furnaces[fidx].input);
+            java_packets::encode_set_cursor_item(g_jws_slot_pkt, c.cursor);
+            send_conn(c, g_jws_slot_pkt);
         }
     } else if slot == 1 {
         if mode == CLICK_MODE_QUICK_MOVE {
             if quick_move_to_player_inv_main_first(pmgr.players[c.player_idx], containers.furnaces[fidx].fuel) {
                 containers.dirty = true;
             }
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 1, containers.furnaces[fidx].fuel);
-            send_conn(c, spkt);
+            g_jws_slot_pkt.clear();
+            java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, 1, containers.furnaces[fidx].fuel);
+            send_conn(c, g_jws_slot_pkt);
             sync_open_window_player_inv(c, win_id, 3, 30, pmgr.players[c.player_idx]);
         } else {
             apply_slot_click(containers.furnaces[fidx].fuel, c.cursor, button);
             containers.dirty = true;
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 1, containers.furnaces[fidx].fuel);
-            java_packets::encode_set_cursor_item(spkt, c.cursor);
-            send_conn(c, spkt);
+            g_jws_slot_pkt.clear();
+            java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, 1, containers.furnaces[fidx].fuel);
+            java_packets::encode_set_cursor_item(g_jws_slot_pkt, c.cursor);
+            send_conn(c, g_jws_slot_pkt);
         }
     } else if slot == 2 {
         // Furnace output is take-only (supports shift-click, hotbar swap, drop key, and cursor take/merge)
@@ -231,9 +245,9 @@ fn handle_furnace_container_click(
             if mode == CLICK_MODE_QUICK_MOVE {
                 if quick_move_to_player_inv_hotbar_rev(pmgr.players[c.player_idx], containers.furnaces[fidx].output) {
                     containers.dirty = true;
-                    var spkt: u8[>..] = [];
-                    java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 2, containers.furnaces[fidx].output);
-                    send_conn(c, spkt);
+                    g_jws_slot_pkt.clear();
+                    java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, 2, containers.furnaces[fidx].output);
+                    send_conn(c, g_jws_slot_pkt);
                     sync_open_window_player_inv(c, win_id, 3, 30, pmgr.players[c.player_idx]);
                     award_java_furnace_xp(c, pmgr.players[c.player_idx], containers, fidx, w);
                 }
@@ -248,9 +262,9 @@ fn handle_furnace_container_click(
                     containers.furnaces[fidx].output.count -= drop_cnt;
                 }
                 containers.dirty = true;
-                var spkt: u8[>..] = [];
-                java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 2, containers.furnaces[fidx].output);
-                send_conn(c, spkt);
+                g_jws_slot_pkt.clear();
+                java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, 2, containers.furnaces[fidx].output);
+                send_conn(c, g_jws_slot_pkt);
                 award_java_furnace_xp(c, pmgr.players[c.player_idx], containers, fidx, w);
             } else if mode == CLICK_MODE_SWAP && button >= 0 && button < player::HOTBAR_SIZE {
                 let hidx = button as i64;
@@ -258,9 +272,9 @@ fn handle_furnace_container_click(
                     pmgr.players[c.player_idx].inventory[hidx] = out_st;
                     containers.furnaces[fidx].output = item::empty_stack();
                     containers.dirty = true;
-                    var spkt: u8[>..] = [];
-                    java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 2, item::ITEM_AIR, 0);
-                    send_conn(c, spkt);
+                    g_jws_slot_pkt.clear();
+                    java_packets::encode_set_container_slot(g_jws_slot_pkt, win_id, c.state_id, 2, item::ITEM_AIR, 0);
+                    send_conn(c, g_jws_slot_pkt);
                     sync_open_window_player_inv(c, win_id, 3, 30, pmgr.players[c.player_idx]);
                     award_java_furnace_xp(c, pmgr.players[c.player_idx], containers, fidx, w);
                 }
@@ -268,10 +282,10 @@ fn handle_furnace_container_click(
                 c.cursor = out_st;
                 containers.furnaces[fidx].output = item::empty_stack();
                 containers.dirty = true;
-                var spkt: u8[>..] = [];
-                java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 2, item::ITEM_AIR, 0);
-                java_packets::encode_set_cursor_item(spkt, c.cursor);
-                send_conn(c, spkt);
+                g_jws_slot_pkt.clear();
+                java_packets::encode_set_container_slot(g_jws_slot_pkt, win_id, c.state_id, 2, item::ITEM_AIR, 0);
+                java_packets::encode_set_cursor_item(g_jws_slot_pkt, c.cursor);
+                send_conn(c, g_jws_slot_pkt);
                 award_java_furnace_xp(c, pmgr.players[c.player_idx], containers, fidx, w);
             } else if c.cursor.item_id == out_st.item_id {
                 let max_st = item::props(out_st.item_id).max_stack;
@@ -279,10 +293,10 @@ fn handle_furnace_container_click(
                     c.cursor.count += out_st.count;
                     containers.furnaces[fidx].output = item::empty_stack();
                     containers.dirty = true;
-                    var spkt: u8[>..] = [];
-                    java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 2, item::ITEM_AIR, 0);
-                    java_packets::encode_set_cursor_item(spkt, c.cursor);
-                    send_conn(c, spkt);
+                    g_jws_slot_pkt.clear();
+                    java_packets::encode_set_container_slot(g_jws_slot_pkt, win_id, c.state_id, 2, item::ITEM_AIR, 0);
+                    java_packets::encode_set_cursor_item(g_jws_slot_pkt, c.cursor);
+                    send_conn(c, g_jws_slot_pkt);
                     award_java_furnace_xp(c, pmgr.players[c.player_idx], containers, fidx, w);
                 }
             }
@@ -314,18 +328,18 @@ fn handle_furnace_container_click(
                         let _ = quick_move_into_inv_range(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx], 0, player::HOTBAR_SIZE, false);
                     }
                 }
-                var spkt: u8[>..] = [];
-                java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, containers.furnaces[fidx].input);
-                java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 1, containers.furnaces[fidx].fuel);
-                send_conn(c, spkt);
+                g_jws_slot_pkt.clear();
+                java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, 0, containers.furnaces[fidx].input);
+                java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, 1, containers.furnaces[fidx].fuel);
+                send_conn(c, g_jws_slot_pkt);
                 sync_open_window_player_inv(c, win_id, 3, 30, pmgr.players[c.player_idx]);
             }
         } else {
             apply_slot_click(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, button);
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, pmgr.players[c.player_idx].inventory[inv_idx]);
-            java_packets::encode_set_cursor_item(spkt, c.cursor);
-            send_conn(c, spkt);
+            g_jws_slot_pkt.clear();
+            java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, slot, pmgr.players[c.player_idx].inventory[inv_idx]);
+            java_packets::encode_set_cursor_item(g_jws_slot_pkt, c.cursor);
+            send_conn(c, g_jws_slot_pkt);
         }
     }
 }
@@ -348,16 +362,16 @@ fn handle_enchant_container_click(
         let eidx = slot as i64;
         if mode == CLICK_MODE_QUICK_MOVE {
             let _ = quick_move_to_player_inv_main_first(pmgr.players[c.player_idx], c.enchant_slots[eidx]);
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, c.enchant_slots[eidx]);
-            send_conn(c, spkt);
+            g_jws_slot_pkt.clear();
+            java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, slot, c.enchant_slots[eidx]);
+            send_conn(c, g_jws_slot_pkt);
             sync_open_window_player_inv(c, win_id, 2, 29, pmgr.players[c.player_idx]);
         } else {
             apply_slot_click(c.enchant_slots[eidx], c.cursor, button);
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, c.enchant_slots[eidx]);
-            java_packets::encode_set_cursor_item(spkt, c.cursor);
-            send_conn(c, spkt);
+            g_jws_slot_pkt.clear();
+            java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, slot, c.enchant_slots[eidx]);
+            java_packets::encode_set_cursor_item(g_jws_slot_pkt, c.cursor);
+            send_conn(c, g_jws_slot_pkt);
         }
         if slot == 0 {
             refresh_enchant_offers(c, w);
@@ -369,7 +383,7 @@ fn handle_enchant_container_click(
             if !item::is_empty(st) {
                 var moved = false;
                 var touched_slot0 = false;
-                if st.item_id == item::id_by_name("minecraft:lapis_lazuli") {
+                if st.item_id == jws_lapis_lazuli_id() {
                     moved = merge_into_slot(c.enchant_slots[1], pmgr.players[c.player_idx].inventory[inv_idx])
                         || place_into_empty_slot(c.enchant_slots[1], pmgr.players[c.player_idx].inventory[inv_idx]);
                 } else if item::is_empty(c.enchant_slots[0]) {
@@ -389,10 +403,10 @@ fn handle_enchant_container_click(
                         let _ = quick_move_into_inv_range(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx], 0, player::HOTBAR_SIZE, false);
                     }
                 }
-                var spkt: u8[>..] = [];
-                java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, c.enchant_slots[0]);
-                java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 1, c.enchant_slots[1]);
-                send_conn(c, spkt);
+                g_jws_slot_pkt.clear();
+                java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, 0, c.enchant_slots[0]);
+                java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, 1, c.enchant_slots[1]);
+                send_conn(c, g_jws_slot_pkt);
                 sync_open_window_player_inv(c, win_id, 2, 29, pmgr.players[c.player_idx]);
                 if touched_slot0 {
                     refresh_enchant_offers(c, w);
@@ -400,10 +414,10 @@ fn handle_enchant_container_click(
             }
         } else {
             apply_slot_click(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, button);
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, pmgr.players[c.player_idx].inventory[inv_idx]);
-            java_packets::encode_set_cursor_item(spkt, c.cursor);
-            send_conn(c, spkt);
+            g_jws_slot_pkt.clear();
+            java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, slot, pmgr.players[c.player_idx].inventory[inv_idx]);
+            java_packets::encode_set_cursor_item(g_jws_slot_pkt, c.cursor);
+            send_conn(c, g_jws_slot_pkt);
         }
     }
 }

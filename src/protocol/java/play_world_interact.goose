@@ -29,6 +29,52 @@ import protocol.java.play_world_move;
 // EFFECT_RELAY_BELL_RING is defined in protocol.java.transport_vitals.
 const EFFECT_RELAY_DOOR_TOGGLE: u8 = 5;
 
+// Reusable scratch buffers for handle_play_use_item_on_inner (non-reentrant packet handler).
+var g_pwi_tname:     u8[>..]  = [];
+var g_pwi_name:      u8[>..]  = [];
+var g_pwi_canon:     u8[>..]  = [];
+var g_pwi_pkt:       u8[>..]  = [];
+var g_pwi_near_blks: u16[>..] = [];
+
+// Lazily cached item IDs and advancement index for hotpath interaction checks.
+var g_pwi_ids_init:          bool = false;
+var g_pwi_flint_and_steel:   u16  = 0;
+var g_pwi_fire_charge:       u16  = 0;
+var g_pwi_wheat_seeds:       u16  = 0;
+var g_pwi_pumpkin_seeds:     u16  = 0;
+var g_pwi_melon_seeds:       u16  = 0;
+var g_pwi_beetroot_seeds:    u16  = 0;
+var g_pwi_torchflower_seeds: u16  = 0;
+var g_pwi_pitcher_pod:       u16  = 0;
+var g_pwi_nether_wart:       u16  = 0;
+var g_pwi_adv_honey_idx:     i64  = -2;
+
+fn pwi_ensure_item_ids() {
+    if g_pwi_ids_init { return; }
+    g_pwi_flint_and_steel = item::id_by_name("minecraft:flint_and_steel");
+    g_pwi_fire_charge = item::id_by_name("minecraft:fire_charge");
+    g_pwi_wheat_seeds = item::id_by_name("minecraft:wheat_seeds");
+    g_pwi_pumpkin_seeds = item::id_by_name("minecraft:pumpkin_seeds");
+    g_pwi_melon_seeds = item::id_by_name("minecraft:melon_seeds");
+    g_pwi_beetroot_seeds = item::id_by_name("minecraft:beetroot_seeds");
+    g_pwi_torchflower_seeds = item::id_by_name("minecraft:torchflower_seeds");
+    g_pwi_pitcher_pod = item::id_by_name("minecraft:pitcher_pod");
+    g_pwi_nether_wart = item::id_by_name("minecraft:nether_wart");
+    g_pwi_ids_init = true;
+}
+
+fn pwi_is_seed_item(id: u16) -> bool {
+    if id == item::ITEM_AIR { return false; }
+    pwi_ensure_item_ids();
+    return id == g_pwi_wheat_seeds
+        || id == g_pwi_pumpkin_seeds
+        || id == g_pwi_melon_seeds
+        || id == g_pwi_beetroot_seeds
+        || id == g_pwi_torchflower_seeds
+        || id == g_pwi_pitcher_pod
+        || id == g_pwi_nether_wart;
+}
+
 fn handle_play_use_item_on_inner(
     s:          Server&,
     c:          JavaConn&,
@@ -63,23 +109,23 @@ fn handle_play_use_item_on_inner(
     let slot_pre = pmgr.players[c.player_idx].selected_slot as i64;
     let has_held_item = slot_pre >= 0 && slot_pre < player::HOTBAR_SIZE && !item::is_empty(pmgr.players[c.player_idx].inventory[slot_pre]);
     if !sneaking || !has_held_item {
-        var tname: u8[>..] = [];
-        blocks::append_name(target_blk, tname);
-        if target_blk == blocks::CRAFTING_TABLE || tname == "minecraft:crafting_table" {
+        g_pwi_tname.clear();
+        blocks::append_name(target_blk, g_pwi_tname);
+        if target_blk == blocks::CRAFTING_TABLE || g_pwi_tname == "minecraft:crafting_table" {
             close_open_barrel_for_conn(s, c, w);
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = MENU_TYPE_CRAFTING;
             for i in 9 { c.craft_grid[i] = item::empty_stack(); }
-            var open_pkt: u8[>..] = [];
-            java_packets::encode_open_screen(open_pkt, wid, MENU_TYPE_CRAFTING, "Crafting");
-            send_conn(c, open_pkt);
+            g_pwi_pkt.clear();
+            java_packets::encode_open_screen(g_pwi_pkt, wid, MENU_TYPE_CRAFTING, "Crafting");
+            send_conn(c, g_pwi_pkt);
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;
         }
-        let is_shulker = tname.len >= 11 && tname[tname.len - 11..] == "shulker_box";
-        if target_blk == blocks::CHEST || tname == "minecraft:chest" || tname == "minecraft:trapped_chest" || tname == "minecraft:barrel" || tname == "minecraft:ender_chest" || is_shulker {
-            let is_barrel = tname == "minecraft:barrel";
+        let is_shulker = g_pwi_tname.len >= 11 && g_pwi_tname[g_pwi_tname.len - 11..] == "shulker_box";
+        if target_blk == blocks::CHEST || g_pwi_tname == "minecraft:chest" || g_pwi_tname == "minecraft:trapped_chest" || g_pwi_tname == "minecraft:barrel" || g_pwi_tname == "minecraft:ender_chest" || is_shulker {
+            let is_barrel = g_pwi_tname == "minecraft:barrel";
             let is_lid_chest = !is_barrel && !is_shulker;
             if is_lid_chest && by < chunk::MAX_Y && blocks::is_redstone_solid(world::get_block(w, bx, by + 1, bz)) {
                 // Vanilla Java 26.3 ChestBlock.isChestBlockedAt / EnderChestBlock.useWithoutItem:
@@ -95,7 +141,7 @@ fn handle_play_use_item_on_inner(
             let wtype: i32 = if is_shulker { MENU_TYPE_SHULKER_BOX } else { MENU_TYPE_GENERIC_9X3 };
             let title: const u8[:] = if is_barrel {
                 "Barrel"
-            } else if tname == "minecraft:ender_chest" {
+            } else if g_pwi_tname == "minecraft:ender_chest" {
                 "Ender Chest"
             } else if is_shulker {
                 "Shulker Box"
@@ -111,16 +157,16 @@ fn handle_play_use_item_on_inner(
             c.state_id++;
             let existed = container::find_chest(containers, bx, by, bz) >= 0;
             let cidx = container::ensure_chest(containers, bx, by, bz);
-            if !existed && tname != "minecraft:ender_chest" && !is_shulker {
-                var near_blks: u16[>..] = [];
-                var dy:        i32      = -2;
+            if !existed && g_pwi_tname != "minecraft:ender_chest" && !is_shulker {
+                g_pwi_near_blks.clear();
+                var dy: i32 = -2;
                 while dy <= 1 {
                     var dz: i32 = -2;
                     while dz <= 2 {
                         var dx: i32 = -2;
                         while dx <= 2 {
                             if dx != 0 || dy != 0 || dz != 0 {
-                                near_blks.push(world::get_block(w, bx + dx, by + dy, bz + dz));
+                                g_pwi_near_blks.push(world::get_block(w, bx + dx, by + dy, bz + dz));
                             }
                             dx++;
                         }
@@ -128,25 +174,25 @@ fn handle_play_use_item_on_inner(
                     }
                     dy++;
                 }
-                let skind = container::classify_structure_chest_kind(near_blks, by);
+                let skind = container::classify_structure_chest_kind(g_pwi_near_blks, by);
                 container::populate_structure_chest_loot(containers.chests[cidx], skind, w.seed as! u64);
                 containers.dirty = true;
             }
             if is_barrel {
                 let _ = set_barrel_open_state(s, w, bx, by, bz, true);
             }
-            var open_pkt: u8[>..] = [];
-            java_packets::encode_open_screen(open_pkt, wid, wtype, title);
-            encode_chest_content(open_pkt, wid, c.state_id, containers.chests[cidx], pmgr.players[c.player_idx], c.cursor);
-            send_conn(c, open_pkt);
+            g_pwi_pkt.clear();
+            java_packets::encode_open_screen(g_pwi_pkt, wid, wtype, title);
+            encode_chest_content(g_pwi_pkt, wid, c.state_id, containers.chests[cidx], pmgr.players[c.player_idx], c.cursor);
+            send_conn(c, g_pwi_pkt);
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;
         }
-        if target_blk == blocks::FURNACE || target_blk == blocks::FURNACE_LIT || tname == "minecraft:furnace" || tname == "minecraft:blast_furnace" || tname == "minecraft:smoker" {
+        if target_blk == blocks::FURNACE || target_blk == blocks::FURNACE_LIT || g_pwi_tname == "minecraft:furnace" || g_pwi_tname == "minecraft:blast_furnace" || g_pwi_tname == "minecraft:smoker" {
             close_open_barrel_for_conn(s, c, w);
-            let wtype: i32 = if tname == "minecraft:blast_furnace" {
+            let wtype: i32 = if g_pwi_tname == "minecraft:blast_furnace" {
                 MENU_TYPE_BLAST_FURNACE
-            } else if tname == "minecraft:smoker" {
+            } else if g_pwi_tname == "minecraft:smoker" {
                 MENU_TYPE_SMOKER
             } else {
                 MENU_TYPE_FURNACE
@@ -174,18 +220,18 @@ fn handle_play_use_item_on_inner(
             c.state_id++;
             let fidx = container::ensure_furnace_kind(containers, bx, by, bz, fkind);
             let f = containers.furnaces[fidx];
-            var open_pkt: u8[>..] = [];
-            java_packets::encode_open_screen(open_pkt, wid, wtype, title);
-            encode_furnace_content(open_pkt, wid, c.state_id, containers.furnaces[fidx], pmgr.players[c.player_idx], c.cursor);
-            java_packets::encode_set_container_data(open_pkt, wid, 0, f.burn_ticks as i16);
-            java_packets::encode_set_container_data(open_pkt, wid, 1, f.burn_max as i16);
-            java_packets::encode_set_container_data(open_pkt, wid, 2, f.cook_ticks as i16);
-            java_packets::encode_set_container_data(open_pkt, wid, 3, container::cook_time_for(f.kind) as i16);
-            send_conn(c, open_pkt);
+            g_pwi_pkt.clear();
+            java_packets::encode_open_screen(g_pwi_pkt, wid, wtype, title);
+            encode_furnace_content(g_pwi_pkt, wid, c.state_id, containers.furnaces[fidx], pmgr.players[c.player_idx], c.cursor);
+            java_packets::encode_set_container_data(g_pwi_pkt, wid, 0, f.burn_ticks as i16);
+            java_packets::encode_set_container_data(g_pwi_pkt, wid, 1, f.burn_max as i16);
+            java_packets::encode_set_container_data(g_pwi_pkt, wid, 2, f.cook_ticks as i16);
+            java_packets::encode_set_container_data(g_pwi_pkt, wid, 3, container::cook_time_for(f.kind) as i16);
+            send_conn(c, g_pwi_pkt);
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;
         }
-        if tname == "minecraft:enchanting_table" {
+        if g_pwi_tname == "minecraft:enchanting_table" {
             close_open_barrel_for_conn(s, c, w);
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
@@ -203,9 +249,9 @@ fn handle_play_use_item_on_inner(
                 while dx <= 2 {
                     if dx == -2 || dx == 2 || dz == -2 || dz == 2 {
                         for dy in 2 {
-                            var sname: u8[>..] = [];
-                            blocks::append_name(world::get_block(w, bx + dx, by + dy as i32, bz + dz), sname);
-                            if sname == "minecraft:bookshelf" { shelves++; }
+                            g_pwi_name.clear();
+                            blocks::append_name(world::get_block(w, bx + dx, by + dy as i32, bz + dz), g_pwi_name);
+                            if g_pwi_name == "minecraft:bookshelf" { shelves++; }
                         }
                     }
                     dx++;
@@ -213,10 +259,10 @@ fn handle_play_use_item_on_inner(
                 dz++;
             }
             c.enchant_bookshelves = if shelves > 15 { 15 } else { shelves };
-            var open_pkt: u8[>..] = [];
-            java_packets::encode_open_screen(open_pkt, wid, MENU_TYPE_ENCHANTMENT, "Enchant");
-            encode_refresh_enchant_offers(c, w, open_pkt);
-            send_conn(c, open_pkt);
+            g_pwi_pkt.clear();
+            java_packets::encode_open_screen(g_pwi_pkt, wid, MENU_TYPE_ENCHANTMENT, "Enchant");
+            encode_refresh_enchant_offers(c, w, g_pwi_pkt);
+            send_conn(c, g_pwi_pkt);
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;
         }
@@ -229,30 +275,30 @@ fn handle_play_use_item_on_inner(
             let is_night = (tod >= 12541 && tod <= 23458) || w.weather_state.phase == weather::Phase.Thunder;
             let _ = player::start_sleep(pmgr.players[c.player_idx], bx, by, bz, target_blk, is_night);
             let _ = command::trigger_sleep_in_bed(command::g_advancements, pmgr.players[c.player_idx].username);
-            var sp_msg: u8[>..] = [];
-            java_packets::encode_system_chat(sp_msg, "Respawn point set", false);
-            send_conn(c, sp_msg);
+            g_pwi_pkt.clear();
+            java_packets::encode_system_chat(g_pwi_pkt, "Respawn point set", false);
+            send_conn(c, g_pwi_pkt);
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;
         }
         if redstone::is_bell(target_blk) {
             var bell_dir: i32 = if face >= 2 && face <= 5 { face } else { 2 };
             if face < 2 || face > 5 {
-                var bcanon: u8[>..] = [];
-                blocks::append_canonical_state(target_blk, bcanon);
-                if java_has_sub(bcanon, "facing=south") { bell_dir = 3; }
-                else if java_has_sub(bcanon, "facing=west") { bell_dir = 4; }
-                else if java_has_sub(bcanon, "facing=east") { bell_dir = 5; }
+                g_pwi_canon.clear();
+                blocks::append_canonical_state(target_blk, g_pwi_canon);
+                if java_has_sub(g_pwi_canon, "facing=south") { bell_dir = 3; }
+                else if java_has_sub(g_pwi_canon, "facing=west") { bell_dir = 4; }
+                else if java_has_sub(g_pwi_canon, "facing=east") { bell_dir = 5; }
             }
-            var be_pkt: u8[>..] = [];
-            java_packets::encode_block_event(be_pkt, bx, by, bz, 1, bell_dir as u8, java_packets::JAVA_BLOCK_ID_BELL);
-            broadcast_play(s, be_pkt);
-            var bsnd: u8[>..] = [];
-            java_packets::encode_sound(bsnd, "minecraft:block.bell.use", SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, 2.0, 1.0, 0);
-            broadcast_play(s, bsnd);
-            var sw_bell: u8[>..] = [];
-            java_packets::encode_entity_animation(sw_bell, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
-            broadcast_play_except(s, c.fd, sw_bell);
+            g_pwi_pkt.clear();
+            java_packets::encode_block_event(g_pwi_pkt, bx, by, bz, 1, bell_dir as u8, java_packets::JAVA_BLOCK_ID_BELL);
+            broadcast_play(s, g_pwi_pkt);
+            g_pwi_pkt.clear();
+            java_packets::encode_sound(g_pwi_pkt, "minecraft:block.bell.use", SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, 2.0, 1.0, 0);
+            broadcast_play(s, g_pwi_pkt);
+            g_pwi_pkt.clear();
+            java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
+            broadcast_play_except(s, c.fd, g_pwi_pkt);
             pmgr.players[c.player_idx].pending_swing = true;
             if s.pending_effects.len < 32 {
                 s.pending_effects.push(JavaEffectRelay { kind: EFFECT_RELAY_BELL_RING, entity_id: c.entity_id, x: bx, y: by, z: bz, data: bell_dir });
@@ -260,7 +306,7 @@ fn handle_play_use_item_on_inner(
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;
         }
-        if tname == "minecraft:brewing_stand" {
+        if g_pwi_tname == "minecraft:brewing_stand" {
             close_open_barrel_for_conn(s, c, w);
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
@@ -270,16 +316,16 @@ fn handle_play_use_item_on_inner(
             c.open_bz = bz;
             c.state_id++;
             let bidx = ensure_java_brewing_stand(bx, by, bz);
-            var open_pkt: u8[>..] = [];
-            java_packets::encode_open_screen(open_pkt, wid, MENU_TYPE_BREWING_STAND, "Brewing Stand");
-            encode_brewing_stand_content(open_pkt, wid, c.state_id, g_java_brewing_stands[bidx], pmgr.players[c.player_idx], c.cursor);
-            java_packets::encode_set_container_data(open_pkt, wid, 0, g_java_brewing_stands[bidx].data.brew_ticks as i16);
-            java_packets::encode_set_container_data(open_pkt, wid, 1, g_java_brewing_stands[bidx].data.fuel_uses as i16);
-            send_conn(c, open_pkt);
+            g_pwi_pkt.clear();
+            java_packets::encode_open_screen(g_pwi_pkt, wid, MENU_TYPE_BREWING_STAND, "Brewing Stand");
+            encode_brewing_stand_content(g_pwi_pkt, wid, c.state_id, g_java_brewing_stands[bidx], pmgr.players[c.player_idx], c.cursor);
+            java_packets::encode_set_container_data(g_pwi_pkt, wid, 0, g_java_brewing_stands[bidx].data.brew_ticks as i16);
+            java_packets::encode_set_container_data(g_pwi_pkt, wid, 1, g_java_brewing_stands[bidx].data.fuel_uses as i16);
+            send_conn(c, g_pwi_pkt);
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;
         }
-        let ws_jtype, _, ws_title, is_ws = interact::workstation_menu_info(tname);
+        let ws_jtype, _, ws_title, is_ws = interact::workstation_menu_info(g_pwi_tname);
         if is_ws {
             close_open_barrel_for_conn(s, c, w);
             let wid = next_container_window_id(c);
@@ -288,9 +334,9 @@ fn handle_play_use_item_on_inner(
             c.open_bx = bx;
             c.open_by = by;
             c.open_bz = bz;
-            var open_pkt: u8[>..] = [];
-            java_packets::encode_open_screen(open_pkt, wid, ws_jtype, ws_title);
-            send_conn(c, open_pkt);
+            g_pwi_pkt.clear();
+            java_packets::encode_open_screen(g_pwi_pkt, wid, ws_jtype, ws_title);
+            send_conn(c, g_pwi_pkt);
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;
         }
@@ -318,17 +364,17 @@ fn handle_play_use_item_on_inner(
                 broadcast_block_update(s, fres.second_x, fres.second_y, fres.second_z, fres.second_state);
             }
             if fres.has_sound && fres.java_sound.len > 0 {
-                var fsnd: u8[>..] = [];
-                java_packets::encode_sound(fsnd, fres.java_sound, SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, fres.sound_volume, fres.sound_pitch, 0);
-                broadcast_play(s, fsnd);
+                g_pwi_pkt.clear();
+                java_packets::encode_sound(g_pwi_pkt, fres.java_sound, SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, fres.sound_volume, fres.sound_pitch, 0);
+                broadcast_play(s, g_pwi_pkt);
             }
             if fres.add_food > 0 {
                 hunger::eat(pmgr.players[c.player_idx].hunger_state, fres.add_food, fres.add_saturation);
                 let _ = command::trigger_consume_food(command::g_advancements, pmgr.players[c.player_idx].username);
-                var hpkt: u8[>..] = [];
+                g_pwi_pkt.clear();
                 let p_f .= pmgr.players[c.player_idx];
-                java_packets::encode_set_health(hpkt, p_f.health, p_f.hunger_state.food, p_f.hunger_state.saturation);
-                send_conn(c, hpkt);
+                java_packets::encode_set_health(g_pwi_pkt, p_f.health, p_f.hunger_state.food, p_f.hunger_state.saturation);
+                send_conn(c, g_pwi_pkt);
             }
             if fres.set_respawn {
                 pmgr.players[c.player_idx].has_respawn_point = true;
@@ -337,17 +383,19 @@ fn handle_play_use_item_on_inner(
                 pmgr.players[c.player_idx].respawn_z = bz + 0.5;
             }
             if fres.chat_message.len > 0 {
-                var cmsg: u8[>..] = [];
-                java_packets::encode_system_chat(cmsg, fres.chat_message, false);
-                send_conn(c, cmsg);
+                g_pwi_pkt.clear();
+                java_packets::encode_system_chat(g_pwi_pkt, fres.chat_message, false);
+                send_conn(c, g_pwi_pkt);
             }
             if fres.anger_bees {
                 mob::queue_bee_hive_anger(bx, by, bz, pmgr.players[c.player_idx].entity_id, 2);
             }
             if fres.safely_harvested_honey {
-                let hidx = command::find_advancement_index("minecraft:husbandry/safely_harvest_honey");
-                if hidx >= 0 {
-                    let hlo, hhi = command::adv_bit_at(hidx);
+                if g_pwi_adv_honey_idx == -2 {
+                    g_pwi_adv_honey_idx = command::find_advancement_index("minecraft:husbandry/safely_harvest_honey");
+                }
+                if g_pwi_adv_honey_idx >= 0 {
+                    let hlo, hhi = command::adv_bit_at(g_pwi_adv_honey_idx);
                     let _ = command::adv_apply_masks(command::g_advancements, pmgr.players[c.player_idx].username, hlo, hhi, true);
                 }
             }
@@ -384,22 +432,22 @@ fn handle_play_use_item_on_inner(
                 c.state_id++;
                 sync_hotbar(c, pmgr.players[c.player_idx]);
                 if fres.replace_held_id != item::ITEM_AIR {
-                    var rname: u8[>..] = [];
-                    item::append_name(fres.replace_held_id, rname);
-                    let _ = command::trigger_inventory_changed(command::g_advancements, pmgr.players[c.player_idx].username, rname);
+                    g_pwi_name.clear();
+                    item::append_name(fres.replace_held_id, g_pwi_name);
+                    let _ = command::trigger_inventory_changed(command::g_advancements, pmgr.players[c.player_idx].username, g_pwi_name);
                 }
                 if fres.give_item_id != item::ITEM_AIR && fres.give_item_count > 0 {
-                    var gname: u8[>..] = [];
-                    item::append_name(fres.give_item_id, gname);
-                    let _ = command::trigger_inventory_changed(command::g_advancements, pmgr.players[c.player_idx].username, gname);
+                    g_pwi_name.clear();
+                    item::append_name(fres.give_item_id, g_pwi_name);
+                    let _ = command::trigger_inventory_changed(command::g_advancements, pmgr.players[c.player_idx].username, g_pwi_name);
                 }
             }
             if fres.trigger_redstone {
                 trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
             }
-            var fsw: u8[>..] = [];
-            java_packets::encode_entity_animation(fsw, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
-            broadcast_play_except(s, c.fd, fsw);
+            g_pwi_pkt.clear();
+            java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
+            broadcast_play_except(s, c.fd, g_pwi_pkt);
             pmgr.players[c.player_idx].pending_swing = true;
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;
@@ -407,29 +455,29 @@ fn handle_play_use_item_on_inner(
         if redstone::interact_block(w, bx, by, bz) {
             let new_st = world::get_block(w, bx, by, bz);
             broadcast_block_update(s, bx, by, bz, new_st);
-            var new_name: u8[>..] = [];
-            blocks::append_name(new_st, new_name);
-            var new_canon: u8[>..] = [];
-            blocks::append_canonical_state(new_st, new_canon);
-            if is_java_door_name(new_name) {
-                let other_y = if java_has_sub(new_canon, "half=lower") { by + 1 } else { by - 1 };
+            g_pwi_name.clear();
+            blocks::append_name(new_st, g_pwi_name);
+            g_pwi_canon.clear();
+            blocks::append_canonical_state(new_st, g_pwi_canon);
+            if is_java_door_name(g_pwi_name) {
+                let other_y = if java_has_sub(g_pwi_canon, "half=lower") { by + 1 } else { by - 1 };
                 if other_y >= chunk::MIN_Y && other_y <= chunk::MAX_Y {
                     broadcast_block_update(s, bx, other_y, bz, world::get_block(w, bx, other_y, bz));
                 }
             }
-            let is_open_now = java_has_sub(new_canon, "open=true");
-            let dsnd_name = sound::door_toggle_sound(new_name, is_open_now);
+            let is_open_now = java_has_sub(g_pwi_canon, "open=true");
+            let dsnd_name = sound::door_toggle_sound(g_pwi_name, is_open_now);
             if dsnd_name.len > 0 {
-                var dsnd: u8[>..] = [];
-                java_packets::encode_sound(dsnd, dsnd_name, SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, 1.0, 1.0, 0);
-                broadcast_play(s, dsnd);
+                g_pwi_pkt.clear();
+                java_packets::encode_sound(g_pwi_pkt, dsnd_name, SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, 1.0, 1.0, 0);
+                broadcast_play(s, g_pwi_pkt);
                 if s.pending_effects.len < 32 {
                     s.pending_effects.push(JavaEffectRelay { kind: EFFECT_RELAY_DOOR_TOGGLE, entity_id: c.entity_id, x: bx, y: by, z: bz, data: new_st });
                 }
             }
-            var sw_int: u8[>..] = [];
-            java_packets::encode_entity_animation(sw_int, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
-            broadcast_play_except(s, c.fd, sw_int);
+            g_pwi_pkt.clear();
+            java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
+            broadcast_play_except(s, c.fd, g_pwi_pkt);
             pmgr.players[c.player_idx].pending_swing = true;
             trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
             send_use_item_on_resync(c, w, bx, by, bz, face);
@@ -444,12 +492,15 @@ fn handle_play_use_item_on_inner(
     if target_blk == blocks::TNT && slot >= 0 && slot < player::HOTBAR_SIZE {
         let held_ign = pmgr.players[c.player_idx].inventory[slot];
         if !item::is_empty(held_ign) {
-            if held_ign.item_id == item::id_by_name("minecraft:flint_and_steel") || held_ign.item_id == item::id_by_name("minecraft:fire_charge") {
+            pwi_ensure_item_ids();
+            if (g_pwi_flint_and_steel != item::ITEM_AIR && held_ign.item_id == g_pwi_flint_and_steel)
+                || (g_pwi_fire_charge != item::ITEM_AIR && held_ign.item_id == g_pwi_fire_charge)
+            {
                 let _ = combat_sim::spawn_primed_tnt_default(combat_sim::g_primed_tnt, w, bx, by, bz);
                 broadcast_block_update(s, bx, by, bz, blocks::AIR);
-                var sw_pkt: u8[>..] = [];
-                java_packets::encode_entity_animation(sw_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
-                broadcast_play_except(s, c.fd, sw_pkt);
+                g_pwi_pkt.clear();
+                java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
+                broadcast_play_except(s, c.fd, g_pwi_pkt);
                 pmgr.players[c.player_idx].pending_swing = true;
                 send_use_item_on_resync(c, w, bx, by, bz, face);
                 return;
@@ -466,9 +517,9 @@ fn handle_play_use_item_on_inner(
     }
     if try_use_java_bucket(s, c, slot, true, bx, by, bz, face, w, pmgr, drop_store) {
         if slot >= 0 && slot < player::HOTBAR_SIZE && !item::is_empty(pmgr.players[c.player_idx].inventory[slot]) {
-            var bkt_name: u8[>..] = [];
-            item::append_name(pmgr.players[c.player_idx].inventory[slot].item_id, bkt_name);
-            let _ = command::trigger_inventory_changed(command::g_advancements, pmgr.players[c.player_idx].username, bkt_name);
+            g_pwi_name.clear();
+            item::append_name(pmgr.players[c.player_idx].inventory[slot].item_id, g_pwi_name);
+            let _ = command::trigger_inventory_changed(command::g_advancements, pmgr.players[c.player_idx].username, g_pwi_name);
         }
         send_use_item_on_resync(c, w, bx, by, bz, face);
         return;
@@ -479,13 +530,7 @@ fn handle_play_use_item_on_inner(
     }
     if held_before_place != item::ITEM_AIR {
         place_java_block(s, c, slot, bx, by, bz, face, cy, target_blk, w, pmgr, containers);
-        var pl_name: u8[>..] = [];
-        item::append_name(held_before_place, pl_name);
-        if pl_name == "minecraft:wheat_seeds" || pl_name == "minecraft:pumpkin_seeds"
-            || pl_name == "minecraft:melon_seeds" || pl_name == "minecraft:beetroot_seeds"
-            || pl_name == "minecraft:torchflower_seeds" || pl_name == "minecraft:pitcher_pod"
-            || pl_name == "minecraft:nether_wart"
-        {
+        if pwi_is_seed_item(held_before_place) {
             let _ = command::trigger_plant_seed(command::g_advancements, pmgr.players[c.player_idx].username);
         }
     }

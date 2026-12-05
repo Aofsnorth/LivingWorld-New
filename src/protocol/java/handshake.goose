@@ -38,27 +38,46 @@ import protocol.java.types;
 import protocol.java.transport;
 import protocol.java.chunks;
 
+// Hoisted non-aliasing module-level scratch buffers for transient Java handshake/login/config/join packets.
+var g_jhs_skin_tval:   u8[>..] = [];
+var g_jhs_skin_tsig:   u8[>..] = [];
+var g_jhs_skin_srgba:  u8[>..] = [];
+var g_jhs_skin_crgba:  u8[>..] = [];
+var g_jhs_skin_norm:   u8[>..] = [];
+var g_jhs_skin_log:    u8[>..] = [];
+var g_jhs_play_wire:   u8[>..] = [];
+var g_jhs_cfg_wire:    u8[>..] = [];
+var g_jhs_disc_pkt:    u8[>..] = [];
+var g_jhs_disc_reason: u8[>..] = [];
+var g_jhs_json_buf:    u8[>..] = [];
+var g_jhs_body_buf:    u8[>..] = [];
+var g_jhs_pkt_buf:     u8[>..] = [];
+var g_jhs_text_buf:    u8[>..] = [];
+
 fn try_apply_cached_java_skin(s: Server&, pmgr: player::Manager&, pidx: i64, uname: const u8[:]) -> bool {
-    var tval: u8[>..] = []; var tsig: u8[>..] = []; var srgba: u8[>..] = []; var crgba: u8[>..] = [];
-    let sw, sh, slim, cw, ch, skin_ok = auth::lookup_cached_skin_and_cape(s.skin_source, uname, tval, tsig, srgba, crgba);
+    g_jhs_skin_tval.clear();
+    g_jhs_skin_tsig.clear();
+    g_jhs_skin_srgba.clear();
+    g_jhs_skin_crgba.clear();
+    let sw, sh, slim, cw, ch, skin_ok = auth::lookup_cached_skin_and_cape(s.skin_source, uname, g_jhs_skin_tval, g_jhs_skin_tsig, g_jhs_skin_srgba, g_jhs_skin_crgba);
     if !skin_ok { return false; }
-    if tval.len <= 1024 && tsig.len <= 1024 { let _ = player::set_skin_textures(pmgr, pidx, tval, tsig); }
-    else if tval.len <= 1024 { let _ = player::set_skin_textures(pmgr, pidx, tval, ""); }
-    else if tsig.len <= 1024 { let _ = player::set_skin_textures(pmgr, pidx, "", tsig); }
-    if srgba.len > 0 && sw > 0 && sh > 0 {
-        var norm_rgba: u8[>..] = [];
-        if skinbridge::normalize_java_skin_rgba(srgba, sw as i32, sh as i32, norm_rgba) && norm_rgba.len == 16384 {
-            let _ = player::set_skin_rgba(pmgr, pidx, norm_rgba, 64, 64, slim);
+    if g_jhs_skin_tval.len <= 1024 && g_jhs_skin_tsig.len <= 1024 { let _ = player::set_skin_textures(pmgr, pidx, g_jhs_skin_tval, g_jhs_skin_tsig); }
+    else if g_jhs_skin_tval.len <= 1024 { let _ = player::set_skin_textures(pmgr, pidx, g_jhs_skin_tval, ""); }
+    else if g_jhs_skin_tsig.len <= 1024 { let _ = player::set_skin_textures(pmgr, pidx, "", g_jhs_skin_tsig); }
+    if g_jhs_skin_srgba.len > 0 && sw > 0 && sh > 0 {
+        g_jhs_skin_norm.clear();
+        if skinbridge::normalize_java_skin_rgba(g_jhs_skin_srgba, sw as i32, sh as i32, g_jhs_skin_norm) && g_jhs_skin_norm.len == 16384 {
+            let _ = player::set_skin_rgba(pmgr, pidx, g_jhs_skin_norm, 64, 64, slim);
         }
     }
-    if crgba.len > 0 && crgba.len <= 8192 && cw > 0 && ch > 0 {
-        let _ = player::set_cape_rgba(pmgr, pidx, crgba, cw, ch, "");
+    if g_jhs_skin_crgba.len > 0 && g_jhs_skin_crgba.len <= 8192 && cw > 0 && ch > 0 {
+        let _ = player::set_cape_rgba(pmgr, pidx, g_jhs_skin_crgba, cw, ch, "");
     }
     let slim_slot = player::ensure_skin_slot(pmgr, pidx);
     if slim_slot >= 0 { pmgr.skins[slim_slot].skin_slim = slim; }
-    var sklog: u8[>..] = [];
-    format(sklog, "Loaded Java skin for ", uname, " (val=", tval.len, ", sig=", tsig.len, ", rgba=", sw, "x", sh, ", cape=", cw, "x", ch, ")");
-    logging::info("java", sklog);
+    g_jhs_skin_log.clear();
+    format(g_jhs_skin_log, "Loaded Java skin for ", uname, " (val=", g_jhs_skin_tval.len, ", sig=", g_jhs_skin_tsig.len, ", rgba=", sw, "x", sh, ", cape=", cw, "x", ch, ")");
+    logging::info("java", g_jhs_skin_log);
     return true;
 }
 
@@ -82,103 +101,103 @@ fn send_initial_play(
     c.last_cx = scx;
     c.last_cz = scz;
 
-    var wire: u8[>..] = [];
-    java_packets::encode_login_play(wire, p.entity_id, s.max_p, s.view_dist, s.sim_dist, p.gamemode as u8, w.seed, s.online_mode);
-    java_packets::encode_change_difficulty(wire, s.difficulty, false);
-    java_packets::encode_player_abilities(wire, p.gamemode);
-    java_packets::encode_set_chunk_cache_radius(wire, s.view_dist);
-    java_packets::encode_set_simulation_distance(wire, s.sim_dist);
-    java_packets::encode_game_event(wire, 13, 0.0); // start waiting for level chunks
+    g_jhs_play_wire.clear();
+    java_packets::encode_login_play(g_jhs_play_wire, p.entity_id, s.max_p, s.view_dist, s.sim_dist, p.gamemode as u8, w.seed, s.online_mode);
+    java_packets::encode_change_difficulty(g_jhs_play_wire, s.difficulty, false);
+    java_packets::encode_player_abilities(g_jhs_play_wire, p.gamemode);
+    java_packets::encode_set_chunk_cache_radius(g_jhs_play_wire, s.view_dist);
+    java_packets::encode_set_simulation_distance(g_jhs_play_wire, s.sim_dist);
+    java_packets::encode_game_event(g_jhs_play_wire, 13, 0.0); // start waiting for level chunks
     let wsx, wsy, wsz = world::find_safe_spawn(w);
-    java_packets::encode_set_default_spawn(wire, wsx, floor(wsy) as i32, wsz, 0.0);
+    java_packets::encode_set_default_spawn(g_jhs_play_wire, wsx, floor(wsy) as i32, wsz, 0.0);
     let wb = command::g_worldborder;
     if wb.diameter > 0.0 {
-        java_packets::encode_initialize_border(wire, wb.center_x, wb.center_z, wb.diameter, wb.warning_dist, wb.warning_time);
+        java_packets::encode_initialize_border(g_jhs_play_wire, wb.center_x, wb.center_z, wb.diameter, wb.warning_dist, wb.warning_time);
     } else {
-        java_packets::encode_default_border(wire);
+        java_packets::encode_default_border(g_jhs_play_wire);
     }
-    java_packets::encode_update_time(wire, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
-    java_packets::encode_ticking_state(wire, w.tick_rate, w.tick_frozen);
+    java_packets::encode_update_time(g_jhs_play_wire, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
+    java_packets::encode_ticking_state(g_jhs_play_wire, w.tick_rate, w.tick_frozen);
     if w.tick_step_remaining > 0 {
-        java_packets::encode_ticking_step(wire, w.tick_step_remaining);
+        java_packets::encode_ticking_step(g_jhs_play_wire, w.tick_step_remaining);
     }
     let raining = w.weather_state.phase != weather::Phase.Clear;
-    java_packets::encode_weather(wire, raining, w.weather_state.rain_level, w.weather_state.thunder_level);
-    java_packets::encode_sync_player_pos(wire, p.x, p.y, p.z, p.yaw, p.pitch, 1);
+    java_packets::encode_weather(g_jhs_play_wire, raining, w.weather_state.rain_level, w.weather_state.thunder_level);
+    java_packets::encode_sync_player_pos(g_jhs_play_wire, p.x, p.y, p.z, p.yaw, p.pitch, 1);
     pmgr.players[c.player_idx].last_move_ns = clock_ns();
-    java_packets::encode_set_health(wire, p.health, p.hunger_state.food, p.hunger_state.saturation);
-    java_packets::encode_set_experience(wire, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
-    java_packets::encode_set_container_content_player(wire, c.state_id, pmgr.players[c.player_idx], c.cursor);
+    java_packets::encode_set_health(g_jhs_play_wire, p.health, p.hunger_state.food, p.hunger_state.saturation);
+    java_packets::encode_set_experience(g_jhs_play_wire, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
+    java_packets::encode_set_container_content_player(g_jhs_play_wire, c.state_id, pmgr.players[c.player_idx], c.cursor);
     let is_op = access::is_op(access::g_ops, p.username);
     let op_level: u8 = if is_op { 4 } else { 0 };
-    java_packets::encode_entity_event(wire, p.entity_id, 24 + op_level);
-    java_packets::encode_commands_for_level(wire, op_level);
-    java_packets::encode_update_recipes(wire);
-    java_packets::encode_recipe_book_settings(wire, false, false);
-    java_packets::encode_recipe_book_add_initial(wire);
+    java_packets::encode_entity_event(g_jhs_play_wire, p.entity_id, 24 + op_level);
+    java_packets::encode_commands_for_level(g_jhs_play_wire, op_level);
+    java_packets::encode_update_recipes(g_jhs_play_wire);
+    java_packets::encode_recipe_book_settings(g_jhs_play_wire, false, false);
+    java_packets::encode_recipe_book_add_initial(g_jhs_play_wire);
     let cur_adv_lo, cur_adv_hi = command::adv_get_masks(command::g_advancements, p.username);
     let merged_adv_lo = cur_adv_lo | p.adv_mask_lo;
     let merged_adv_hi = cur_adv_hi | p.adv_mask_hi;
     command::adv_set_masks(command::g_advancements, p.username, merged_adv_lo, merged_adv_hi);
     pmgr.players[c.player_idx].adv_mask_lo = merged_adv_lo;
     pmgr.players[c.player_idx].adv_mask_hi = merged_adv_hi;
-    java_packets::encode_update_advancements_initial(wire, merged_adv_lo, merged_adv_hi, clock_ns() / 1000000);
-    java_packets::encode_player_info_add(wire, pmgr.players[c.player_idx]);
-    java_packets::encode_player_metadata(wire, pmgr.players[c.player_idx]);
-    send_conn(c, wire);
+    java_packets::encode_update_advancements_initial(g_jhs_play_wire, merged_adv_lo, merged_adv_hi, clock_ns() / 1000000);
+    java_packets::encode_player_info_add(g_jhs_play_wire, pmgr.players[c.player_idx]);
+    java_packets::encode_player_metadata(g_jhs_play_wire, pmgr.players[c.player_idx]);
+    send_conn(c, g_jhs_play_wire);
 
     // Queue full viewDistance nearest-first and send the immediate spawn batch (3x3 = 9 chunks)
     update_chunk_window(s, c, scx, scz);
     pump_chunk_queue(c, w, 9);
 
     // Introduce existing online players to the newcomer, and broadcast newcomer to others
-    var join_bcast: u8[>..] = [];
-    java_packets::encode_player_info_add(join_bcast, pmgr.players[c.player_idx]);
-    java_packets::encode_spawn_player_entity(join_bcast, pmgr.players[c.player_idx]);
-    java_packets::encode_player_metadata(join_bcast, pmgr.players[c.player_idx]);
-    broadcast_play_except(s, c.fd, join_bcast);
+    g_jhs_play_wire.clear();
+    java_packets::encode_player_info_add(g_jhs_play_wire, pmgr.players[c.player_idx]);
+    java_packets::encode_spawn_player_entity(g_jhs_play_wire, pmgr.players[c.player_idx]);
+    java_packets::encode_player_metadata(g_jhs_play_wire, pmgr.players[c.player_idx]);
+    broadcast_play_except(s, c.fd, g_jhs_play_wire);
 
-    var existing_wire: u8[>..] = [];
+    g_jhs_play_wire.clear();
     for i in pmgr.players.len {
         if i != c.player_idx && pmgr.players[i].online {
-            java_packets::encode_player_info_add(existing_wire, pmgr.players[i]);
-            java_packets::encode_spawn_player_entity(existing_wire, pmgr.players[i]);
-            java_packets::encode_player_metadata(existing_wire, pmgr.players[i]);
+            java_packets::encode_player_info_add(g_jhs_play_wire, pmgr.players[i]);
+            java_packets::encode_spawn_player_entity(g_jhs_play_wire, pmgr.players[i]);
+            java_packets::encode_player_metadata(g_jhs_play_wire, pmgr.players[i]);
         }
     }
-    if existing_wire.len > 0 {
-        send_conn(c, existing_wire);
+    if g_jhs_play_wire.len > 0 {
+        send_conn(c, g_jhs_play_wire);
     }
 
     // Spawn all currently alive mobs and dropped items for the joining player
-    var ent_wire: u8[>..] = [];
+    g_jhs_play_wire.clear();
     for &m in mobs.mobs {
         if m.alive {
-            java_packets::encode_spawn_mob(ent_wire, m);
-            java_packets::encode_mob_metadata(ent_wire, m);
+            java_packets::encode_spawn_mob(g_jhs_play_wire, m);
+            java_packets::encode_mob_metadata(g_jhs_play_wire, m);
             if m.species == mob::MOB_WOLF && mob::is_mob_angry(m) {
-                java_packets::encode_wolf_anger_metadata(ent_wire, m.entity_id, true);
+                java_packets::encode_wolf_anger_metadata(g_jhs_play_wire, m.entity_id, true);
             }
         }
     }
     for d in drop_store.items {
         if d.alive {
-            java_packets::encode_spawn_item_entity(ent_wire, d.id as i32, d.x, d.y, d.z, d.stack);
+            java_packets::encode_spawn_item_entity(g_jhs_play_wire, d.id as i32, d.x, d.y, d.z, d.stack);
         }
     }
     for b in boat::g_boats {
         if b.alive {
-            var bname: u8[>..] = [];
-            item::append_name(b.item_id, bname);
-            let etype = java_packets::java_boat_entity_type(bname);
-            java_packets::encode_spawn_java_boat(ent_wire, b.entity_id, etype, b.x, b.y, b.z, b.yaw);
+            g_jhs_text_buf.clear();
+            item::append_name(b.item_id, g_jhs_text_buf);
+            let etype = java_packets::java_boat_entity_type(g_jhs_text_buf);
+            java_packets::encode_spawn_java_boat(g_jhs_play_wire, b.entity_id, etype, b.x, b.y, b.z, b.yaw);
             if b.passenger_id > 0 {
-                java_packets::encode_set_passengers(ent_wire, b.entity_id, b.passenger_id);
+                java_packets::encode_set_passengers(g_jhs_play_wire, b.entity_id, b.passenger_id);
             }
         }
     }
-    if ent_wire.len > 0 {
-        send_conn(c, ent_wire);
+    if g_jhs_play_wire.len > 0 {
+        send_conn(c, g_jhs_play_wire);
     }
 }
 
@@ -186,14 +205,14 @@ fn send_configuration_registries(c: JavaConn&) {
     let _ = auth::poll_skin_async_jobs();
     if c.cfg_registries_sent { return; }
     c.cfg_registries_sent = true;
-    var cfg_wire: u8[>..] = [];
-    java_registries::encode_all_registries(cfg_wire);
-    java_registries::encode_update_tags(cfg_wire);
+    g_jhs_cfg_wire.clear();
+    java_registries::encode_all_registries(g_jhs_cfg_wire);
+    java_registries::encode_update_tags(g_jhs_cfg_wire);
     for pi in resourcepack::g_packs.packs.len {
         let pk = resourcepack::g_packs.packs[pi];
         if pk.java_only && pk.url.len > 0 && (pk.data_len == 0 || resourcepack::pack_http_running()) {
             java_packets::encode_config_resource_pack_push(
-                cfg_wire,
+                g_jhs_cfg_wire,
                 pk.uuid_bytes,
                 pk.url,
                 pk.sha256,
@@ -202,8 +221,8 @@ fn send_configuration_registries(c: JavaConn&) {
             );
         }
     }
-    java_packets::encode_finish_configuration(cfg_wire);
-    send_conn(c, cfg_wire);
+    java_packets::encode_finish_configuration(g_jhs_cfg_wire);
+    send_conn(c, g_jhs_cfg_wire);
 }
 
 fn close_pre_play_conn(c: JavaConn&) {
@@ -215,17 +234,17 @@ fn close_pre_play_conn(c: JavaConn&) {
 }
 
 fn send_login_disconnect_and_close(c: JavaConn&, reason_json: const u8[:]) {
-    var pkt: u8[>..] = [];
-    java_packets::encode_login_disconnect(pkt, reason_json);
-    send_conn(c, pkt);
+    g_jhs_disc_pkt.clear();
+    java_packets::encode_login_disconnect(g_jhs_disc_pkt, reason_json);
+    send_conn(c, g_jhs_disc_pkt);
     close_pre_play_conn(c);
 }
 
 fn send_incompatible_protocol_disconnect(c: JavaConn&) {
     let cur = version::current();
-    var reason: u8[>..] = [];
-    format(reason, "{\"translate\":\"multiplayer.disconnect.incompatible\",\"with\":[\"", cur.java_builds, "\"]}");
-    send_login_disconnect_and_close(c, reason);
+    g_jhs_disc_reason.clear();
+    format(g_jhs_disc_reason, "{\"translate\":\"multiplayer.disconnect.incompatible\",\"with\":[\"", cur.java_builds, "\"]}");
+    send_login_disconnect_and_close(c, g_jhs_disc_reason);
 }
 
 fn handle_pre_play(
@@ -268,13 +287,13 @@ fn handle_pre_play(
         },
         Status => {
             if pid == java_packets::SB_STATUS_REQUEST {
-                var json_buf: u8[>..] = [];
-                build_slp_json(s, player::online_count(pmgr), json_buf);
-                var body: u8[>..] = [];
-                codec::write_string(body, json_buf);
-                var pkt: u8[>..] = [];
-                codec::frame_java_packet(pkt, java_packets::CB_STATUS_RESPONSE, body);
-                send_conn(c, pkt);
+                g_jhs_json_buf.clear();
+                build_slp_json(s, player::online_count(pmgr), g_jhs_json_buf);
+                g_jhs_body_buf.clear();
+                codec::write_string(g_jhs_body_buf, g_jhs_json_buf);
+                g_jhs_pkt_buf.clear();
+                codec::frame_java_packet(g_jhs_pkt_buf, java_packets::CB_STATUS_RESPONSE, g_jhs_body_buf);
+                send_conn(c, g_jhs_pkt_buf);
             } else if pid == java_packets::SB_STATUS_PING {
                 if payload.len != 8 {
                     close_pre_play_conn(c);
@@ -282,11 +301,11 @@ fn handle_pre_play(
                 }
                 let ts, ok = binary::read_i64be(payload, 0);
                 if ok {
-                    var body: u8[>..] = [];
-                    binary::write_i64be(body, ts);
-                    var pkt: u8[>..] = [];
-                    codec::frame_java_packet(pkt, java_packets::CB_STATUS_PONG, body);
-                    send_conn(c, pkt);
+                    g_jhs_body_buf.clear();
+                    binary::write_i64be(g_jhs_body_buf, ts);
+                    g_jhs_pkt_buf.clear();
+                    codec::frame_java_packet(g_jhs_pkt_buf, java_packets::CB_STATUS_PONG, g_jhs_body_buf);
+                    send_conn(c, g_jhs_pkt_buf);
                 } else {
                     close_pre_play_conn(c);
                 }
@@ -332,9 +351,9 @@ fn handle_pre_play(
                 let sx, sy, sz = world::find_safe_spawn(w);
                 let pidx = player::spawn_player(pmgr, uname, version::Edition.Java, sx + 0.5, sy, sz + 0.5, s.default_gamemode);
                 if w.persistence_on {
-                    var pdata_dir: u8[>..] = [];
-                    format(pdata_dir, w.save_dir, "/playerdata");
-                    let _ = player_persistence::load_player_by_uuid(pdata_dir, pmgr.players[pidx]);
+                    g_jhs_text_buf.clear();
+                    format(g_jhs_text_buf, w.save_dir, "/playerdata");
+                    let _ = player_persistence::load_player_by_uuid(g_jhs_text_buf, pmgr.players[pidx]);
                 }
                 c.player_idx = pidx;
                 c.entity_id = pmgr.players[pidx].entity_id;
@@ -349,35 +368,35 @@ fn handle_pre_play(
 
                 // Negotiate zlib packet compression (threshold = 256) before LoginSuccess
                 if s.enable_compression {
-                    var cpkt: u8[>..] = [];
-                    java_packets::encode_login_compression(cpkt, 256);
-                    send_conn(c, cpkt);
+                    g_jhs_pkt_buf.clear();
+                    java_packets::encode_login_compression(g_jhs_pkt_buf, 256);
+                    send_conn(c, g_jhs_pkt_buf);
                     c.compression_threshold = 256;
                 }
 
                 // Login Success / login_finished (0x02, Java 26.3 / Protocol 777):
                 // UUID (16) + Username + Properties (optional signed textures) + 16-byte sessionId UUID
-                var body: u8[>..] = [];
-                for i in 16 { body.push(pmgr.players[pidx].uuid[i]); }
-                codec::write_string(body, uname);
+                g_jhs_body_buf.clear();
+                for i in 16 { g_jhs_body_buf.push(pmgr.players[pidx].uuid[i]); }
+                codec::write_string(g_jhs_body_buf, uname);
                 if player::has_skin_slot(pmgr, pidx) && pmgr.skins[pmgr.players[pidx].skin_slot].skin_tex_val.len > 0 {
                     let sslot = pmgr.players[pidx].skin_slot;
-                    codec::write_i32(body, 1);
-                    codec::write_string(body, "textures");
-                    codec::write_string(body, pmgr.skins[sslot].skin_tex_val);
+                    codec::write_i32(g_jhs_body_buf, 1);
+                    codec::write_string(g_jhs_body_buf, "textures");
+                    codec::write_string(g_jhs_body_buf, pmgr.skins[sslot].skin_tex_val);
                     if pmgr.skins[sslot].skin_tex_sig.len > 0 {
-                        body.push(1);
-                        codec::write_string(body, pmgr.skins[sslot].skin_tex_sig);
+                        g_jhs_body_buf.push(1);
+                        codec::write_string(g_jhs_body_buf, pmgr.skins[sslot].skin_tex_sig);
                     } else {
-                        body.push(0);
+                        g_jhs_body_buf.push(0);
                     }
                 } else {
-                    codec::write_i32(body, 0);
+                    codec::write_i32(g_jhs_body_buf, 0);
                 }
-                for i in 16 { body.push(pmgr.players[pidx].uuid[i] ^ 0xA5); }
-                var pkt: u8[>..] = [];
-                codec::frame_java_packet(pkt, java_packets::CB_LOGIN_FINISHED, body);
-                send_conn(c, pkt);
+                for i in 16 { g_jhs_body_buf.push(pmgr.players[pidx].uuid[i] ^ 0xA5); }
+                g_jhs_pkt_buf.clear();
+                codec::frame_java_packet(g_jhs_pkt_buf, java_packets::CB_LOGIN_FINISHED, g_jhs_body_buf);
+                send_conn(c, g_jhs_pkt_buf);
                 c.login_finished_sent = true;
             } else if pid == java_packets::SB_LOGIN_ACK {
                 if !c.login_finished_sent {
@@ -390,11 +409,11 @@ fn handle_pre_play(
                 c.cfg_known_packs_ack = false;
                 c.cfg_registries_sent = false;
                 c.cfg_wait_polls = 0;
-                var cfg_wire: u8[>..] = [];
-                java_packets::encode_config_brand(cfg_wire, "LivingWorld");
-                java_packets::encode_config_feature_flags(cfg_wire);
-                java_packets::encode_known_packs(cfg_wire);
-                send_conn(c, cfg_wire);
+                g_jhs_cfg_wire.clear();
+                java_packets::encode_config_brand(g_jhs_cfg_wire, "LivingWorld");
+                java_packets::encode_config_feature_flags(g_jhs_cfg_wire);
+                java_packets::encode_known_packs(g_jhs_cfg_wire);
+                send_conn(c, g_jhs_cfg_wire);
             } else {
                 close_pre_play_conn(c);
             }
@@ -402,9 +421,9 @@ fn handle_pre_play(
         Configuration => {
             if pid == java_packets::SB_CFG_FINISH {
                 if !c.cfg_registries_sent {
-                    var disc_pkt: u8[>..] = [];
-                    java_packets::encode_config_disconnect(disc_pkt, "Unexpected finish_configuration before registries");
-                    send_conn(c, disc_pkt);
+                    g_jhs_disc_pkt.clear();
+                    java_packets::encode_config_disconnect(g_jhs_disc_pkt, "Unexpected finish_configuration before registries");
+                    send_conn(c, g_jhs_disc_pkt);
                     close_pre_play_conn(c);
                     return;
                 }
@@ -413,12 +432,12 @@ fn handle_pre_play(
                 c.death_sent = false;
                 c.pending_death_health = false;
                 send_initial_play(s, c, w, pmgr, mobs, drop_store);
-                var log_msg: u8[>..] = [];
-                format(log_msg, "Player ", c.username, " joined (Java protocol ", c.protocol_version, ")");
-                logging::info("java", log_msg);
-                var join_msg: u8[>..] = [];
-                format(join_msg, c.username, " joined the game");
-                broadcast_system_chat_colored(s, join_msg, "yellow");
+                g_jhs_text_buf.clear();
+                format(g_jhs_text_buf, "Player ", c.username, " joined (Java protocol ", c.protocol_version, ")");
+                logging::info("java", g_jhs_text_buf);
+                g_jhs_text_buf.clear();
+                format(g_jhs_text_buf, c.username, " joined the game");
+                broadcast_system_chat_colored(s, g_jhs_text_buf, "yellow");
                 let _ = plugin::emit_actor(plugin::EventKind.PlayerJoin, c.username);
             } else if pid == java_packets::SB_CFG_KNOWN_PACKS {
                 let _, ok = java_packets::decode_known_packs(payload);
@@ -434,9 +453,9 @@ fn handle_pre_play(
                     c.keep_alive_tick = s.tick_count;
                     if ka_id != c.last_keep_alive_id {
                         c.last_keep_alive_id = ka_id;
-                        var ka_reply: u8[>..] = [];
-                        java_packets::encode_config_keep_alive(ka_reply, ka_id);
-                        send_conn(c, ka_reply);
+                        g_jhs_pkt_buf.clear();
+                        java_packets::encode_config_keep_alive(g_jhs_pkt_buf, ka_id);
+                        send_conn(c, g_jhs_pkt_buf);
                     }
                 }
             } else if pid == java_packets::SB_CFG_RESOURCE_PACK {
@@ -445,9 +464,9 @@ fn handle_pre_play(
                     let pidx_rp = resourcepack::find_by_uuid_bytes(resourcepack::g_packs, rp_uuid);
                     let failed = rp_status == java_packets::RP_STATUS_DECLINED || rp_status == java_packets::RP_STATUS_FAILED_DOWNLOAD || rp_status == java_packets::RP_STATUS_INVALID_URL || rp_status == java_packets::RP_STATUS_FAILED_RELOAD;
                     if failed && pidx_rp >= 0 && resourcepack::g_packs.packs[pidx_rp].mandatory {
-                        var disc_pkt: u8[>..] = [];
-                        java_packets::encode_config_disconnect(disc_pkt, "Mandatory server resource pack was declined or failed to load");
-                        send_conn(c, disc_pkt);
+                        g_jhs_disc_pkt.clear();
+                        java_packets::encode_config_disconnect(g_jhs_disc_pkt, "Mandatory server resource pack was declined or failed to load");
+                        send_conn(c, g_jhs_disc_pkt);
                         close_pre_play_conn(c);
                     }
                 }
