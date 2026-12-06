@@ -537,14 +537,15 @@ fn surface_y(w: World&, x: i32, z: i32) -> i32 {
     return surface_y_dim(w, DIM_OVERWORLD, x, z);
 }
 
-const SPAWN_MIN_GROUND_Y:    i32 = chunk::MIN_Y;
-const SPAWN_MAX_GROUND_Y:    i32 = chunk::MAX_Y - 2;
-const SPAWN_MIN_FEET_Y:      i32 = chunk::MIN_Y + 1;
-const SPAWN_MAX_FEET_Y:      i32 = chunk::MAX_Y - 1;
-const SPAWN_MAX_COLUMN_SCAN: i32 = SPAWN_MAX_GROUND_Y - SPAWN_MIN_GROUND_Y + 1;
-const SPAWN_SPIRAL_RADIUS:   i32 = 256;
-const SPAWN_SPIRAL_STEP:     i32 = 8;
-const SPAWN_EYE_HEIGHT:      f64 = 1.62;
+const SPAWN_MIN_GROUND_Y:          i32 = chunk::MIN_Y;
+const SPAWN_MAX_GROUND_Y:          i32 = chunk::MAX_Y - 2;
+const SPAWN_MIN_FEET_Y:            i32 = chunk::MIN_Y + 1;
+const SPAWN_MAX_FEET_Y:            i32 = chunk::MAX_Y - 1;
+const SPAWN_MAX_COLUMN_SCAN:       i32 = SPAWN_MAX_GROUND_Y - SPAWN_MIN_GROUND_Y + 1;
+const SPAWN_SPIRAL_RADIUS:         i32 = 256;
+const SPAWN_SPIRAL_STEP:           i32 = 8;
+const SPAWN_SPIRAL_MAX_NEW_CHUNKS: i64 = 24;
+const SPAWN_EYE_HEIGHT:            f64 = 1.62;
 
 fn clamp_spawn_feet_y(y: f64) -> f64 {
     if y != y {
@@ -697,17 +698,22 @@ fn find_safe_spawn(w: World&) -> i32, f64, i32 {
         w.spawn_computed = true;
         return w.spawn_x, w.spawn_y, w.spawn_z;
     }
+    let chunks_before = w.chunks.len;
     var has_low_fallback = false;
     var low_x: i32 = 0;
     var low_y: f64 = terrain::SEA_LEVEL + 1;
     var low_z: i32 = 0;
     var r:     i32 = 0;
     while r <= SPAWN_SPIRAL_RADIUS {
+        let step = if r >= 48 { SPAWN_SPIRAL_STEP * 2 } else { SPAWN_SPIRAL_STEP };
         var dz = -r;
         while dz <= r {
             var dx = -r;
             while dx <= r {
                 if abs_i32(dx) == r || abs_i32(dz) == r {
+                    if r > 32 && (w.chunks.len - chunks_before) >= SPAWN_SPIRAL_MAX_NEW_CHUNKS {
+                        break;
+                    }
                     let ry, ok = resolve_safe_spawn_y(w, dx, dz);
                     if ok {
                         if ry > terrain::SEA_LEVEL {
@@ -725,11 +731,17 @@ fn find_safe_spawn(w: World&) -> i32, f64, i32 {
                         }
                     }
                 }
-                dx += SPAWN_SPIRAL_STEP;
+                dx += step;
             }
-            dz += SPAWN_SPIRAL_STEP;
+            if r > 32 && (w.chunks.len - chunks_before) >= SPAWN_SPIRAL_MAX_NEW_CHUNKS {
+                break;
+            }
+            dz += step;
         }
-        r += SPAWN_SPIRAL_STEP;
+        if r > 32 && (w.chunks.len - chunks_before) >= SPAWN_SPIRAL_MAX_NEW_CHUNKS {
+            break;
+        }
+        r += step;
     }
     if has_low_fallback {
         w.spawn_x = low_x;

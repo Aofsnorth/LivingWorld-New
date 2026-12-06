@@ -462,7 +462,7 @@ fn pump_peer_chunks(s: Server&, peer_idx: i64, w: world::World&, max_send: i32) 
     var deferred: i32 = 0;
     sess_batch_begin();
     while sent < max_send && scan < orig_len {
-        if sent > 0 && (clock_ns() - t_start) >= BEDROCK_CHUNK_PUMP_BUDGET_NS { break; }
+        if (sent > 0 || new_gen > 0 || deferred > 0) && (clock_ns() - t_start) >= BEDROCK_CHUNK_PUMP_BUDGET_NS { break; }
         let cx = s.peers[peer_idx].chunk_q_cx[scan];
         let cz = s.peers[peer_idx].chunk_q_cz[scan];
         let existing = world::find_chunk_dim(w, dim, cx, cz);
@@ -491,7 +491,8 @@ fn pump_peer_chunks(s: Server&, peer_idx: i64, w: world::World&, max_send: i32) 
                 continue;
             }
         }
-        if new_gen >= BEDROCK_MAX_NEW_CHUNKS_PER_BATCH && sent > 0 { break; }
+        if new_gen >= BEDROCK_MAX_NEW_CHUNKS_PER_BATCH && (sent > 0 || new_gen > 0) { break; }
+        if (sent > 0 || deferred > 0) && (clock_ns() - t_start) >= BEDROCK_CHUNK_PUMP_BUDGET_NS { break; }
         scan++;
         let cidx = world::ensure_chunk_dim(w, dim, cx, cz);
         new_gen++;

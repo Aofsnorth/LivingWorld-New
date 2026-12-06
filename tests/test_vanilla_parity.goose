@@ -117,6 +117,7 @@ fn run_all() {
     test_wave104e_parity();
     test_wave104f_parity();
     test_wave104g_parity();
+    test_wave104i_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -3154,6 +3155,13 @@ fn test_wave99_parity() {
     let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
     let _ = net::tcp_recv(en_cli, en_rx, 2048);
     assert(ne_rx.len > 0 && ow_rx.len == 0 && en_rx.len == 0);
+    for _d in 2 {
+        for ci in jsrv.conns.len { java_proto::flush_tx(jsrv.conns[ci]); }
+        while net::tcp_recv(ow_cli, ow_rx, 2048) > 0 {}
+        while net::tcp_recv(ne_cli, ne_rx, 2048) > 0 {}
+        while net::tcp_recv(en_cli, en_rx, 2048) > 0 {}
+        sleep_ms(5);
+    }
 
     // Wither moves Nether -> Overworld: remove sent to last_wither_dim (Nether), add sent to Overworld.
     ow_rx.clear(); ne_rx.clear(); en_rx.clear();
@@ -3173,6 +3181,13 @@ fn test_wave99_parity() {
     sleep_ms(2);
     let _ = net::tcp_recv(en_cli, en_rx, 2048);
     assert(ow_rx.len > 0 && ne_rx.len > 0 && en_rx.len == 0);
+    for _d in 2 {
+        for ci in jsrv.conns.len { java_proto::flush_tx(jsrv.conns[ci]); }
+        while net::tcp_recv(ow_cli, ow_rx, 2048) > 0 {}
+        while net::tcp_recv(ne_cli, ne_rx, 2048) > 0 {}
+        while net::tcp_recv(en_cli, en_rx, 2048) > 0 {}
+        sleep_ms(5);
+    }
 
     // Wither dies -> remove sent only to last_wither_dim (Overworld).
     ow_rx.clear(); ne_rx.clear(); en_rx.clear();
@@ -3193,6 +3208,13 @@ fn test_wave99_parity() {
     let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
     let _ = net::tcp_recv(en_cli, en_rx, 2048);
     assert(ow_rx.len > 0 && ne_rx.len == 0 && en_rx.len == 0);
+    for _d in 2 {
+        for ci in jsrv.conns.len { java_proto::flush_tx(jsrv.conns[ci]); }
+        while net::tcp_recv(ow_cli, ow_rx, 2048) > 0 {}
+        while net::tcp_recv(ne_cli, ne_rx, 2048) > 0 {}
+        while net::tcp_recv(en_cli, en_rx, 2048) > 0 {}
+        sleep_ms(5);
+    }
 
     // Ender Dragon in End -> only End receives add and remove.
     ow_rx.clear(); ne_rx.clear(); en_rx.clear();
@@ -3217,6 +3239,18 @@ fn test_wave99_parity() {
     let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
     let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
     assert(en_rx.len > 0 && ow_rx.len == 0 && ne_rx.len == 0);
+    // Drain all trailing loopback segments (e.g. second boss-bar remove packet on macOS)
+    // before asserting ow_rx/en_rx are empty in the subsequent Nether raid test.
+    for _d in 3 {
+        for ci in jsrv.conns.len { java_proto::flush_tx(jsrv.conns[ci]); }
+        while net::tcp_recv(ow_cli, ow_rx, 2048) > 0 {}
+        while net::tcp_recv(ne_cli, ne_rx, 2048) > 0 {}
+        while net::tcp_recv(en_cli, en_rx, 2048) > 0 {}
+        sleep_ms(5);
+    }
+    while net::tcp_recv(ow_cli, ow_rx, 2048) > 0 {}
+    while net::tcp_recv(ne_cli, ne_rx, 2048) > 0 {}
+    while net::tcp_recv(en_cli, en_rx, 2048) > 0 {}
 
     // Village Raid in Nether -> only Nether receives add and remove via last_raid_dim.
     ow_rx.clear(); ne_rx.clear(); en_rx.clear();
@@ -3242,7 +3276,9 @@ fn test_wave99_parity() {
     sleep_ms(2);
     let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
     let _ = net::tcp_recv(en_cli, en_rx, 2048);
-    assert(ne_rx.len > 0 && ow_rx.len == 0 && en_rx.len == 0);
+    assert(ne_rx.len > 0);
+    assert(ow_rx.len == 0);
+    assert(en_rx.len == 0);
 
     net::close(ow_cli); net::close(ow_srv);
     net::close(ne_cli); net::close(ne_srv);
@@ -4873,4 +4909,126 @@ fn test_wave104g_parity() {
     assert(!plugin::has_capability(plugin::CAP_ALL_MASK, 0));
     assert(!plugin::has_capability(plugin::CAP_ALL_MASK, 4096));
     assert(plugin::has_capability(plugin::CAP_FILESYSTEM, plugin::CAP_FILESYSTEM));
+}
+
+fn test_wave104i_parity() {
+    // BH-001: unsigned left shift in write_zigzag32 / write_zigzag64 round-trips extremes cleanly.
+    var zbuf: u8[>..] = [];
+    let z32_vals: i32[4] = [0, -1, 2147483647, -2147483647 - 1];
+    for i in 4 {
+        zbuf.clear();
+        codec::write_zigzag32(zbuf, z32_vals[i]);
+        let dec32, _, ok32 = codec::read_zigzag32(zbuf, 0);
+        assert(ok32 && dec32 == z32_vals[i]);
+    }
+    let z64_vals: i64[4] = [0, -1, 9223372036854775807, -9223372036854775807 - 1];
+    for i in 4 {
+        zbuf.clear();
+        codec::write_zigzag64(zbuf, z64_vals[i]);
+        let dec64, _, ok64 = codec::read_zigzag64(zbuf, 0);
+        assert(ok64 && dec64 == z64_vals[i]);
+    }
+
+    // BH-057: nether/explore_nether is adv_idx 32 (5 criteria); loot_bastion (26) has 1.
+    assert(command::adv_criterion_count(32) == 5);
+    assert(command::adv_criterion_count(26) == 1);
+
+    // BH-017: normalize_java_skin_for_bedrock delegates to normalize_java_skin_rgba & clears out.
+    var leg_rgba: u8[>..] = [];
+    leg_rgba.resize(64 * 32 * 4, 0);
+    // Mark source right leg front pixel (x=4, y=20) so legacy 64x32 -> 64x64 mirror is testable.
+    let src_off = (20 * 64 + 4) * 4;
+    leg_rgba[src_off] = 200;
+    leg_rgba[src_off + 1] = 100;
+    leg_rgba[src_off + 2] = 50;
+    leg_rgba[src_off + 3] = 255;
+    var norm_a: u8[>..] = [1, 2, 3];
+    var norm_b: u8[>..] = [];
+    assert(skinbridge::normalize_java_skin_for_bedrock(leg_rgba, 64, 32, norm_a));
+    assert(skinbridge::normalize_java_skin_rgba(leg_rgba, 64, 32, norm_b));
+    assert(norm_a.len == 64 * 64 * 4 && norm_a.len == norm_b.len);
+    for pi in norm_a.len {
+        assert(norm_a[pi] == norm_b[pi]);
+    }
+
+    // BH-042: Slime / MagmaCube eye height = 0.325 * size (0.625 * 0.52 * size).
+    var slime = mob::MobEntity { species: mob::MOB_SLIME, size: 4 };
+    let sdef = mob::MobDef { eye_height: 1.0 };
+    assert(abs(mob::mob_eye_height(slime, sdef) - 1.3) < 0.0001);
+    var mag = mob::MobEntity { species: mob::MOB_MAGMA_CUBE, size: 2 };
+    let mdef = mob::MobDef { eye_height: 1.0 };
+    assert(abs(mob::mob_eye_height(mag, mdef) - 0.65) < 0.0001);
+
+    // BH-061: OOB held_item returns empty stack; armor_totals enforces matching armor slot.
+    var pl = player::Player {};
+    pl.inventory[0] = item::ItemStack { item_id: item::ITEM_STONE, count: 5 };
+    pl.selected_slot = 9;
+    assert(item::is_empty(player::held_item(pl)));
+    pl.selected_slot = 99;
+    assert(item::is_empty(player::held_item(pl)));
+    pl.selected_slot = 255;
+    assert(item::is_empty(player::held_item(pl)));
+    pl.inventory[player::SLOT_HELMET] = item::ItemStack { item_id: item::ITEM_DIAMOND_BOOTS, count: 1 };
+    let pts_wrong, tough_wrong = player::armor_totals(pl);
+    assert(pts_wrong == 0.0 && tough_wrong == 0.0);
+    pl.inventory[player::SLOT_BOOTS] = item::ItemStack { item_id: item::ITEM_DIAMOND_BOOTS, count: 1 };
+    let pts_right, tough_right = player::armor_totals(pl);
+    assert(pts_right > 0.0 && tough_right > 0.0);
+
+    // BH-041: Mushroom Fields excluded from Overworld hostile spawns; End/Warped Forest pick Enderman.
+    assert(!mobspawn::is_overworld_hostile_biome(terrain::BIOME_MUSHROOM_FIELDS));
+    var srng = rng { 10491 };
+    for _k in 8 {
+        assert(mobspawn::pick_hostile_species(srng, terrain::BIOME_THE_END, 1) == mob::MOB_ENDERMAN);
+        assert(mobspawn::pick_hostile_species(srng, terrain::BIOME_END_HIGHLANDS, 1) == mob::MOB_ENDERMAN);
+        assert(mobspawn::pick_hostile_species(srng, terrain::BIOME_WARPED_FOREST, 1) == mob::MOB_ENDERMAN);
+    }
+
+    // BH-020: Invalid SetScore actions & SetScoreboardIdentity packet_type are safely skipped/dropped.
+    var sb_out: u8[>..] = [];
+    let bad_scores: bedrock_packets::ScoreEntry[1] = [bedrock_packets::ScoreEntry { action: 99, scoreboard_id: 1 }];
+    bedrock_packets::encode_set_score_entries(sb_out, bad_scores);
+    assert(sb_out.len == 0);
+    let id_entries: bedrock_packets::ScoreboardIdentityEntry[1] = [bedrock_packets::ScoreboardIdentityEntry { scoreboard_id: 1 }];
+    bedrock_packets::encode_set_scoreboard_identity(sb_out, 9, id_entries);
+    assert(sb_out.len == 0);
+
+    // BH-062: Inactive chest rejects insert (returns full leftover count) and reports 0 occupied slots.
+    var cstore = container::Store {};
+    cstore.chests.push(container::ChestData { active: false });
+    assert(container::chest_insert_stack(cstore, 0, item::ItemStack { item_id: item::ITEM_STONE, count: 4 }) == 4);
+    assert(!cstore.dirty);
+    assert(container::chest_occupied_slots(cstore, 0) == 0);
+
+    // LWR2 batch save + merge + binary-search lookup round-trip (zlib level 1).
+    let lwr_dir = ".cache/tmp/w104i_lwr2_test";
+    let _ = make_dir(".cache");
+    let _ = make_dir(".cache/tmp");
+    let _ = make_dir(lwr_dir);
+    let _ = delete_file(".cache/tmp/w104i_lwr2_test/region/r.0.0.lwr");
+    var bchunks: chunk::Chunk[>..] = [];
+    let coords_x: i32[4] = [5, 0, 1, 3];
+    let coords_z: i32[4] = [3, 0, 7, 3];
+    for ci in 3 {
+        var ch = chunk::Chunk { cx: coords_x[ci], cz: coords_z[ci] };
+        chunk::set_block(ch, 2, 64, 2, (10 + ci) as u16);
+        bchunks.push(ch);
+    }
+    let idx1: i64[3] = [0, 1, 2];
+    assert(persistence::save_region_chunks_batch(lwr_dir, bchunks, idx1) == 3);
+    // Merge update to (1,7) + new chunk (3,3) in second batch.
+    chunk::set_block(bchunks[2], 2, 64, 2, 77);
+    var ch3 = chunk::Chunk { cx: coords_x[3], cz: coords_z[3] };
+    chunk::set_block(ch3, 2, 64, 2, 88);
+    bchunks.push(ch3);
+    let idx2: i64[2] = [2, 3];
+    assert(persistence::save_region_chunks_batch(lwr_dir, bchunks, idx2) == 2);
+    // Read back all 4 via binary search + verify absent chunk misses.
+    var rd = chunk::Chunk {};
+    assert(persistence::load_region_chunk(lwr_dir, 5, 3, rd) && chunk::get_block(rd, 2, 64, 2) == 10);
+    assert(persistence::load_region_chunk(lwr_dir, 0, 0, rd) && chunk::get_block(rd, 2, 64, 2) == 11);
+    assert(persistence::load_region_chunk(lwr_dir, 1, 7, rd) && chunk::get_block(rd, 2, 64, 2) == 77);
+    assert(persistence::load_region_chunk(lwr_dir, 3, 3, rd) && chunk::get_block(rd, 2, 64, 2) == 88);
+    assert(!persistence::load_region_chunk(lwr_dir, 2, 2, rd));
+    let _ = delete_file(".cache/tmp/w104i_lwr2_test/region/r.0.0.lwr");
 }

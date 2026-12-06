@@ -187,8 +187,16 @@ fn encode_set_score_fake_player(
 
 // Encode SetScore (0x6C / 108) with a batch of heterogeneous ScoreEntry items.
 fn encode_set_score_entries(out: u8[>..]&, entries: const ScoreEntry[:]) {
+    var valid_count: u32 = 0;
+    for i in entries.len {
+        let act = entries[i].action;
+        if act == SCORE_ACTION_REMOVE || act == SCORE_ACTION_CHANGE_PLAYER || act == SCORE_ACTION_CHANGE_ENTITY || act == SCORE_ACTION_CHANGE_FAKE_PLAYER {
+            valid_count++;
+        }
+    }
+    if valid_count == 0 && entries.len > 0 { return; }
     g_bsb_body.clear();
-    codec::write_u32(g_bsb_body, entries.len as u32);
+    codec::write_u32(g_bsb_body, valid_count);
     for i in entries.len {
         let e = entries[i];
         if e.action == SCORE_ACTION_REMOVE {
@@ -197,7 +205,7 @@ fn encode_set_score_entries(out: u8[>..]&, entries: const ScoreEntry[:]) {
             write_score_entry_player(g_bsb_body, e.scoreboard_id, e.objective_name, e.score, e.entity_unique_id);
         } else if e.action == SCORE_ACTION_CHANGE_ENTITY {
             write_score_entry_entity(g_bsb_body, e.scoreboard_id, e.objective_name, e.score, e.entity_unique_id);
-        } else {
+        } else if e.action == SCORE_ACTION_CHANGE_FAKE_PLAYER {
             write_score_entry_fake_player(g_bsb_body, e.scoreboard_id, e.objective_name, e.score, e.fake_player_name);
         }
     }
@@ -212,11 +220,10 @@ fn encode_set_scoreboard_identity(
     packet_type: u8,
     entries:     const ScoreboardIdentityEntry[:],
 ) {
-    let ptype: u8 = if packet_type == SCOREBOARD_IDENTITY_REMOVE {
-        SCOREBOARD_IDENTITY_REMOVE
-    } else {
-        SCOREBOARD_IDENTITY_UPDATE
-    };
+    if packet_type != SCOREBOARD_IDENTITY_UPDATE && packet_type != SCOREBOARD_IDENTITY_REMOVE {
+        return;
+    }
+    let ptype: u8 = packet_type;
     g_bsb_body.clear();
     g_bsb_body.push(ptype);
     codec::write_u32(g_bsb_body, entries.len as u32);

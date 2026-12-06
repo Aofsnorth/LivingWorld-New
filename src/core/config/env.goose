@@ -306,6 +306,8 @@ fn load_file(path: const u8[:]) -> Config, bool {
         return def_cfg, false;
     }
     var cfg = parse_yaml(_env_content_buf);
+    for zi in _env_content_buf.len { _env_content_buf[zi] = 0; }
+    _env_content_buf.clear();
     _env_ops_path_buf.clear();
     derive_ops_path(path, _env_ops_path_buf);
     let _ = merge_ops_file(cfg, _env_ops_path_buf);
@@ -318,6 +320,11 @@ fn load_or_create_file(path: const u8[:]) -> Config, bool, bool {
     let cfg, ok = load_file(path);
     if ok {
         return cfg, true, false;
+    }
+    // Fail closed if the file already exists (e.g. transient I/O or permission error)
+    // so an existing production config is never overwritten with insecure defaults.
+    if file_exists(path) {
+        return cfg, false, false;
     }
     if write_default_file(path) {
         let created_cfg, created_ok = load_file(path);

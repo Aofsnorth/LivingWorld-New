@@ -57,7 +57,7 @@ fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) 
         let p .= pmgr.players[i];
         if !is_valid_combat_target(p) || p.dim != m.dim { continue; }
         let helm = p.inventory[player::SLOT_HELMET];
-        let wearing_pumpkin = !item::is_empty(helm) && pumpkin_id != 0 && helm.item_id == pumpkin_id;
+        if !item::is_empty(helm) && pumpkin_id != 0 && helm.item_id == pumpkin_id { continue; }
         let ex = p.x;
         let ey = p.y + (if p.sneaking { 1.27 } else { PLAYER_EYE_HEIGHT });
         let ez = p.z;
@@ -73,7 +73,8 @@ fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) 
         let ly = -sin(pitch_r);
         let lz = cos(yaw_r) * cos(pitch_r);
         let dot = (dx * lx + dy * ly + dz * lz) / dist;
-        if !enderman_is_stared_at(wearing_pumpkin, dot, dist, has_line_of_sight_dim(w, m.dim, ex, ey, ez, hx, hy, hz)) {
+        if !enderman_is_stared_at(false, dot, dist, true) { continue; }
+        if !has_line_of_sight_dim(w, m.dim, ex, ey, ez, hx, hy, hz) {
             continue;
         }
         best_idx = i;

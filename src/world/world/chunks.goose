@@ -267,49 +267,129 @@ fn ensure_chunk(w: World&, cx: i32, cz: i32) -> i64 {
     return ensure_chunk_dim(w, DIM_OVERWORLD, cx, cz);
 }
 
-fn save_dirty_chunks(w: World&) -> i64 {
-    if !w.persistence_on { return 0; }
-    let _ = make_dir(w.save_dir);
-    var saved:   i64     = 0;
-    var dim_dir: u8[>..] = [];
-    for &c in w.chunks {
-        if c.dirty {
-            dim_dir.clear();
-            dimension_dir(w, c.dim, dim_dir);
-            if persistence::save_chunk_file(dim_dir, c) {
-                saved++;
+fn chunk_region_coord(c: i32) -> i32 {
+    if c >= 0 { return c / 32; }
+    return -((-c + 31) / 32);
+}
+
+fn flush_dirty_indices_batched(w: World&, dirty: const i64[:]) -> i64 {
+    if dirty.len == 0 { return 0; }
+    var done: u8[>..] = [];
+    for _ in dirty.len { done.push(0); }
+    var group:   i64[>..] = [];
+    var dim_dir: u8[>..]  = [];
+    var saved:   i64      = 0;
+    for i in dirty.len {
+        if done[i] != 0 { continue; }
+        let base_idx = dirty[i];
+        let dim = w.chunks[base_idx].dim;
+        let rx = chunk_region_coord(w.chunks[base_idx].cx);
+        let rz = chunk_region_coord(w.chunks[base_idx].cz);
+        group.clear();
+        group.push(base_idx);
+        done[i] = 1;
+        var j = i + 1;
+        while j < dirty.len {
+            if done[j] == 0 {
+                let ci = dirty[j];
+                if w.chunks[ci].dim == dim
+                    && chunk_region_coord(w.chunks[ci].cx) == rx
+                    && chunk_region_coord(w.chunks[ci].cz) == rz
+                {
+                    group.push(ci);
+                    done[j] = 1;
+                }
             }
+            j++;
         }
+        dim_dir.clear();
+        dimension_dir(w, dim, dim_dir);
+        saved += persistence::save_region_chunks_batch(dim_dir, w.chunks, group);
     }
     return saved;
 }
 
-// Attempts at most `max_chunks` dirty writes, resuming the sweep on the next call if needed.
-// Failed chunks remain dirty and are retried on the next autosave sweep.
+fn save_dirty_chunks(w: World&) -> i64 {
+    if !w.persistence_on { return 0; }
+    var dirty: i64[>..] = [];
+    for i in w.chunks.len {
+        if w.chunks[i].dirty {
+            dirty.push(i);
+        }
+    }
+    if dirty.len == 0 { return 0; }
+    let _ = make_dir(w.save_dir);
+    return flush_dirty_indices_batched(w, dirty);
+}
+
+// Attempts at most `max_chunks` dirty writes grouped by region (1 atomic write per region),
+// resuming the sweep on the next call if needed. Failed chunks remain dirty for retry.
 fn save_dirty_chunks_budgeted(w: World&, max_chunks: i64, budget_ns: i64) -> i64, bool {
     if !w.persistence_on { return 0, false; }
     let start_ns = clock_ns();
-    var saved:     i64     = 0;
-    var attempted: i64     = 0;
-    var dim_dir:   u8[>..] = [];
+    var pending: i64[>..] = [];
+    var more = false;
     while w.autosave_chunk_cursor < w.chunks.len {
         let idx = w.autosave_chunk_cursor;
         if w.chunks[idx].dirty {
-            if attempted >= max_chunks || (attempted > 0 && (clock_ns() - start_ns) >= budget_ns) {
-                return saved, true;
+            if pending.len >= max_chunks {
+                more = true;
+                break;
             }
-            if attempted == 0 { let _ = make_dir(w.save_dir); }
-            dim_dir.clear();
-            dimension_dir(w, w.chunks[idx].dim, dim_dir);
-            attempted++;
-            if persistence::save_chunk_file(dim_dir, w.chunks[idx]) {
-                saved++;
-            }
+            pending.push(idx);
         }
         w.autosave_chunk_cursor++;
     }
-    w.autosave_chunk_cursor = 0;
-    return saved, false;
+    if !more {
+        w.autosave_chunk_cursor = 0;
+    }
+    if pending.len == 0 {
+        return 0, more;
+    }
+    let _ = make_dir(w.save_dir);
+    var done: u8[>..] = [];
+    for _ in pending.len { done.push(0); }
+    var group:          i64[>..] = [];
+    var dim_dir:        u8[>..]  = [];
+    var saved:          i64      = 0;
+    var flushed_groups: i64      = 0;
+    for i in pending.len {
+        if done[i] != 0 { continue; }
+        if flushed_groups > 0 && (clock_ns() - start_ns) >= budget_ns {
+            more = true;
+            let rem_idx = pending[i];
+            if w.autosave_chunk_cursor == 0 || rem_idx < w.autosave_chunk_cursor {
+                w.autosave_chunk_cursor = rem_idx;
+            }
+            break;
+        }
+        let base_idx = pending[i];
+        let dim = w.chunks[base_idx].dim;
+        let rx = chunk_region_coord(w.chunks[base_idx].cx);
+        let rz = chunk_region_coord(w.chunks[base_idx].cz);
+        group.clear();
+        group.push(base_idx);
+        done[i] = 1;
+        var j = i + 1;
+        while j < pending.len {
+            if done[j] == 0 {
+                let ci = pending[j];
+                if w.chunks[ci].dim == dim
+                    && chunk_region_coord(w.chunks[ci].cx) == rx
+                    && chunk_region_coord(w.chunks[ci].cz) == rz
+                {
+                    group.push(ci);
+                    done[j] = 1;
+                }
+            }
+            j++;
+        }
+        dim_dir.clear();
+        dimension_dir(w, dim, dim_dir);
+        saved += persistence::save_region_chunks_batch(dim_dir, w.chunks, group);
+        flushed_groups++;
+    }
+    return saved, more;
 }
 
 // Saves (if dirty & persistence_on), releases pooled sections, and unloads a specific chunk.

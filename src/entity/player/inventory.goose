@@ -95,7 +95,7 @@ fn held_item(p: Player&) -> item::ItemStack {
     if slot >= 0 && slot < 9 {
         return p.inventory[slot];
     }
-    return p.inventory[0];
+    return item::ItemStack {};
 }
 
 fn offhand_item(p: Player&) -> item::ItemStack {
@@ -117,11 +117,29 @@ fn is_gold_armor_item(item_id: u16) -> bool {
         || item_id == ITEM_GOLD_LEGGINGS || item_id == ITEM_GOLD_BOOTS;
 }
 
+// Verifies an armor item belongs to the given equipment slot so e.g. boots placed
+// in a helmet slot do not grant defense, toughness, or Piglin gold neutrality.
+fn armor_item_matches_slot(item_id: u16, slot: i64) -> bool {
+    let pr = item::props(item_id);
+    if pr.name != "minecraft:air" {
+        if ends_with(pr.name, "_helmet") { return slot == SLOT_HELMET; }
+        if ends_with(pr.name, "_chestplate") || pr.name == "minecraft:elytra" { return slot == SLOT_CHESTPLATE; }
+        if ends_with(pr.name, "_leggings") { return slot == SLOT_LEGGINGS; }
+        if ends_with(pr.name, "_boots") { return slot == SLOT_BOOTS; }
+        return false;
+    }
+    if item_id == ITEM_GOLD_HELMET { return slot == SLOT_HELMET; }
+    if item_id == ITEM_GOLD_CHESTPLATE { return slot == SLOT_CHESTPLATE; }
+    if item_id == ITEM_GOLD_LEGGINGS { return slot == SLOT_LEGGINGS; }
+    if item_id == ITEM_GOLD_BOOTS { return slot == SLOT_BOOTS; }
+    return false;
+}
+
 // Returns true if the player has at least one piece of gold armor equipped (Piglin neutrality).
 fn wearing_gold(p: Player&) -> bool {
     for slot in SLOT_BOOTS..SLOT_HELMET + 1 {
         let st = p.inventory[slot];
-        if !item::is_empty(st) && is_gold_armor_item(st.item_id) {
+        if !item::is_empty(st) && armor_item_matches_slot(st.item_id, slot) && is_gold_armor_item(st.item_id) {
             return true;
         }
     }
@@ -148,7 +166,7 @@ fn armor_totals(p: Player&) -> f64, f64 {
     var tough: f64 = 0.0;
     for slot in SLOT_BOOTS..SLOT_HELMET + 1 {
         let st = p.inventory[slot];
-        if !item::is_empty(st) {
+        if !item::is_empty(st) && armor_item_matches_slot(st.item_id, slot) {
             let ap, at = armor_piece_stats(st.item_id);
             pts += ap;
             tough += at;

@@ -347,7 +347,7 @@ fn generate_default_skin_rgba(slim: bool, out: u8[>..]&) {
 }
 
 fn normalize_java_skin_for_bedrock(src_rgba: const u8[:], width: i32, height: i32, out: u8[>..]&) -> bool {
-    return compress_bedrock_skin_rgba(src_rgba, width, height, out);
+    return normalize_java_skin_rgba(src_rgba, width, height, out);
 }
 
 fn encode_skin_png(rgba64: const u8[:], out_png: u8[>..]&) -> bool {

@@ -305,7 +305,7 @@ fn double_chest_set_slot(
 
 // Insert an ItemStack into a chest, merging existing stacks first. Returns leftover count.
 fn chest_insert_stack(s: Store&, chest_idx: i64, stack: item::ItemStack) -> u8 {
-    if chest_idx < 0 || chest_idx >= s.chests.len || item::is_empty(stack) { return stack.count; }
+    if chest_idx < 0 || chest_idx >= s.chests.len || !s.chests[chest_idx].active || item::is_empty(stack) { return stack.count; }
     let max_st = item::props(stack.item_id).max_stack as i32;
     var rem = stack.count as i32;
     for i in 27 {
@@ -339,7 +339,7 @@ fn chest_insert_stack(s: Store&, chest_idx: i64, stack: item::ItemStack) -> u8 {
 }
 
 fn chest_occupied_slots(s: Store&, chest_idx: i64) -> i32 {
-    if chest_idx < 0 || chest_idx >= s.chests.len { return 0; }
+    if chest_idx < 0 || chest_idx >= s.chests.len || !s.chests[chest_idx].active { return 0; }
     var c: i32 = 0;
     for i in 27 {
         if !item::is_empty(s.chests[chest_idx].slots[i]) { c++; }

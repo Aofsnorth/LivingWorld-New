@@ -68,7 +68,7 @@ fn read_i32(data: const u8[:], at: i64) -> i32, i64, bool {
 
 // ZigZag VarInt32 (used by Bedrock Edition protocol).
 fn write_zigzag32(out: u8[>..]&, value: i32) {
-    let u = ((value << 1) ^ (value >> 31)) as! u32;
+    let u = ((value as! u32) << 1) ^ ((value >> 31) as! u32);
     write_u32(out, u);
 }
 
@@ -82,7 +82,7 @@ fn read_zigzag32(data: const u8[:], at: i64) -> i32, i64, bool {
 
 // ZigZag VarInt64 (used by Bedrock ActorUniqueID and EntityMetadata flags).
 fn write_zigzag64(out: u8[>..]&, value: i64) {
-    let u = ((value << 1) ^ (value >> 63)) as! u64;
+    let u = ((value as! u64) << 1) ^ ((value >> 63) as! u64);
     write_i64(out, u as! i64);
 }
 

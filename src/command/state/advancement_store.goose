@@ -357,7 +357,7 @@ fn adv_apply_masks(store: AdvancementStore&, username: const u8[:], lo: u64, hi:
 fn adv_criterion_count(adv_idx: i64) -> i32 {
     if adv_idx < 0 || adv_idx >= ADV_COUNT { return 0; }
     if adv_idx == 4 || adv_idx == 11 { return 4; } // story/obtain_armor, story/shiny_gear (any_of 4 pieces)
-    if adv_idx == 26 { return 5; }                 // nether/explore_nether (all_of 5 nether biomes)
+    if adv_idx == 32 { return 5; }                 // nether/explore_nether (all_of 5 nether biomes)
     if adv_idx == 27 { return 4; }                 // nether/netherite_armor (all_of 4 netherite pieces)
     if adv_idx == 48 { return 2; }                 // adventure/root (any_of killed_something / killed_by_something)
     return 1;
@@ -390,7 +390,7 @@ fn adv_criterion_name(adv_idx: i64, crit_idx: i32) -> const u8[:] {
         if crit_idx == 3 { return "diamond_boots"; }
         return "";
     }
-    if adv_idx == 26 {
+    if adv_idx == 32 {
         if crit_idx == 0 { return "minecraft:nether_wastes"; }
         if crit_idx == 1 { return "minecraft:soul_sand_valley"; }
         if crit_idx == 2 { return "minecraft:crimson_forest"; }

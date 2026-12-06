@@ -297,7 +297,8 @@ fn mob_eye_height(m: MobEntity&, def: MobDef) -> f64 {
     var h = def.eye_height;
     if m.species == MOB_SLIME || m.species == MOB_MAGMA_CUBE {
         let sz = if m.size > 0 { m.size as f64 } else { 1.0 };
-        h = 0.7 * sz;
+        // Vanilla: eyeHeight = 0.625 * (0.52 * size) = 0.325 * size.
+        h = 0.325 * sz;
     }
     if m.baby { h *= 0.5; }
     return h;

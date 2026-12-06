@@ -58,7 +58,7 @@ fn list_has_hetero_wrappers(doc: NbtDoc&, list_idx: i64) -> bool {
 }
 
 recursive fn to_snbt_rec(doc: NbtDoc&, idx: i64, depth: i32, out: u8[>..]&) -> bool {
-    if depth > MAX_NESTING_DEPTH || idx < 0 || idx >= doc.nodes.len { return false; }
+    if depth < 0 || depth > MAX_NESTING_DEPTH || idx < 0 || idx >= doc.nodes.len { return false; }
     let n = doc.nodes[idx];
     if n.tag == TAG_BYTE { format(out, n.i_val, "b"); return true; }
     if n.tag == TAG_SHORT { format(out, n.i_val, "s"); return true; }
@@ -67,10 +67,16 @@ recursive fn to_snbt_rec(doc: NbtDoc&, idx: i64, depth: i32, out: u8[>..]&) -> b
     if n.tag == TAG_FLOAT { format(out, n.f32_val, "f"); return true; }
     if n.tag == TAG_DOUBLE { format(out, n.f64_val, "d"); return true; }
     if n.tag == TAG_STRING {
+        if n.data_off < 0 || n.data_len < 0 || n.data_off > doc.strings.len || n.data_len > doc.strings.len - n.data_off {
+            return false;
+        }
         write_snbt_quoted(out, doc.strings[n.data_off..n.data_off + n.data_len]);
         return true;
     }
     if n.tag == TAG_BYTE_ARRAY {
+        if n.data_off < 0 || n.data_len < 0 || n.data_off > doc.bytes.len || n.data_len > doc.bytes.len - n.data_off {
+            return false;
+        }
         out.append("[B;");
         for i in n.data_len {
             if i > 0 { out.push(','); }
@@ -80,6 +86,9 @@ recursive fn to_snbt_rec(doc: NbtDoc&, idx: i64, depth: i32, out: u8[>..]&) -> b
         return true;
     }
     if n.tag == TAG_INT_ARRAY {
+        if n.data_off < 0 || n.data_len < 0 || n.data_off > doc.ints.len || n.data_len > doc.ints.len - n.data_off {
+            return false;
+        }
         out.append("[I;");
         for i in n.data_len {
             if i > 0 { out.push(','); }
@@ -89,6 +98,9 @@ recursive fn to_snbt_rec(doc: NbtDoc&, idx: i64, depth: i32, out: u8[>..]&) -> b
         return true;
     }
     if n.tag == TAG_LONG_ARRAY {
+        if n.data_off < 0 || n.data_len < 0 || n.data_off > doc.longs.len || n.data_len > doc.longs.len - n.data_off {
+            return false;
+        }
         out.append("[L;");
         for i in n.data_len {
             if i > 0 { out.push(','); }

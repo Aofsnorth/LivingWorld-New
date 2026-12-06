@@ -93,7 +93,13 @@ fn generate_nether(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                                 blk = if (r & 3) == 0 && blk_blackstone != blocks::AIR { blk_blackstone } else if blk_basalt != blocks::AIR { blk_basalt } else { blocks::NETHERRACK };
                             }
                         } else if biome == BIOME_SOUL_SAND_VALLEY {
-                            blk = if (r & 1) == 0 { blocks::SOUL_SAND } else if blk_soul_soil != blocks::AIR { blk_soul_soil } else { blocks::SOUL_SAND };
+                            // Vanilla Soul Sand Valley places soul sand/soil along cavern surfaces
+                            // while keeping a netherrack subsurface core so Nether ores can generate.
+                            if density <= 0.88 {
+                                blk = if (r & 1) == 0 { blocks::SOUL_SAND } else if blk_soul_soil != blocks::AIR { blk_soul_soil } else { blocks::SOUL_SAND };
+                            } else {
+                                blk = blocks::NETHERRACK;
+                            }
                         } else {
                             blk = blocks::NETHERRACK;
                         }

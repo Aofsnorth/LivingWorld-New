@@ -456,8 +456,10 @@ fn poll(
 ) {
     if s.udp_fd < 0 { return; }
     nethernet_poll_http(s, pmgr);
+    let poll_t0 = clock_ns();
     var count: i32 = 0;
     while count < MAX_UDP_DATAGRAMS_PER_TICK {
+        if count > 0 && (clock_ns() - poll_t0) >= 15000000 { break; }
         g_poll_peer.clear();
         g_poll_data.clear();
         let n = net::udp_recvfrom(s.udp_fd, g_poll_peer, g_poll_data);

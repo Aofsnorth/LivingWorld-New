@@ -170,6 +170,9 @@ fn is_swamp_biome(biome: u8) -> bool {
 }
 
 fn is_overworld_hostile_biome(biome: u8) -> bool {
+    if biome == terrain::BIOME_MUSHROOM_FIELDS {
+        return false;
+    }
     if biome == terrain::BIOME_NETHER_WASTES
         || biome == terrain::BIOME_SOUL_SAND_VALLEY
         || biome == terrain::BIOME_CRIMSON_FOREST
@@ -234,8 +237,28 @@ fn can_slime_spawn_at(world_seed: i64, cx: i32, cz: i32, y: i32, biome: u8, bl: 
 }
 
 fn pick_hostile_species(r: rng&, biome: u8, ground: u16) -> u8 {
-    if biome == terrain::BIOME_THE_END {
+    if biome == terrain::BIOME_THE_END
+        || biome == terrain::BIOME_END_BARRENS
+        || biome == terrain::BIOME_END_HIGHLANDS
+        || biome == terrain::BIOME_END_MIDLANDS
+        || biome == terrain::BIOME_SMALL_END_ISLANDS
+    {
         return mob::MOB_ENDERMAN;
+    }
+    if biome == terrain::BIOME_WARPED_FOREST {
+        return mob::MOB_ENDERMAN;
+    }
+    if biome == terrain::BIOME_BASALT_DELTAS {
+        let bpool: u8[3] = [mob::MOB_MAGMA_CUBE, mob::MOB_MAGMA_CUBE, mob::MOB_GHAST];
+        return bpool[r.rand_int(3) % 3];
+    }
+    if biome == terrain::BIOME_SOUL_SAND_VALLEY {
+        let spool: u8[4] = [mob::MOB_SKELETON, mob::MOB_GHAST, mob::MOB_GHAST, mob::MOB_ENDERMAN];
+        return spool[r.rand_int(4) % 4];
+    }
+    if biome == terrain::BIOME_CRIMSON_FOREST {
+        let cpool: u8[2] = [mob::MOB_ZOMBIFIED_PIGLIN, mob::MOB_PIGLIN];
+        return cpool[r.rand_int(2) % 2];
     }
     if biome == terrain::BIOME_NETHER_WASTES {
         let npool: u8[6] = [

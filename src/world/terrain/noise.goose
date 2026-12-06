@@ -208,7 +208,13 @@ fn xoroshiro_seed(seed: i64, salt: u64) -> Xoroshiro {
     var s2 = lo + 0x9E3779B97F4A7C15;
     s2 = (s2 ^ (s2 >> 30)) * 0xBF58476D1CE4E5B9;
     let hi = (s2 ^ (s2 >> 27)) * 0x94D049BB133111EB;
-    return Xoroshiro { lo: lo ^ (lo >> 31), hi: hi ^ (hi >> 31) };
+    var rlo = lo ^ (lo >> 31);
+    var rhi = hi ^ (hi >> 31);
+    if rlo == 0 && rhi == 0 {
+        rlo = 0x9E3779B97F4A7C15;
+        rhi = 0x6A09E667F3BCC909;
+    }
+    return Xoroshiro { lo: rlo, hi: rhi };
 }
 
 fn xoroshiro_next(x: Xoroshiro&) -> u64 {

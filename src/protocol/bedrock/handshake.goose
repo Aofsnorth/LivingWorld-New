@@ -395,6 +395,8 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
     var hm:      i16[256] = [0; 256];
     var hm_cidx: i64      = -1;
     var start:   i64      = 0;
+    let sc_t0: i64 = clock_ns();
+    var sc_sync_gen: i32 = 0;
     while start < g_bhs_sc_dxs.len {
         let end = if start + SUBCHUNK_BATCH_MAX < g_bhs_sc_dxs.len { start + SUBCHUNK_BATCH_MAX } else { g_bhs_sc_dxs.len };
         g_bhs_sc_body.clear();
@@ -430,14 +432,17 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
             }
             var cidx = world::find_chunk_dim(w, world_dim, abs_x as! i32, abs_z as! i32);
             if cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z {
+                let can_sync_gen = w.is_superflat || (sc_sync_gen < 1 && (clock_ns() - sc_t0) < 8000000);
                 if world_dim == world::DIM_OVERWORLD && !w.is_superflat {
                     let prio = sess_chebyshev_dist(abs_x as! i32, abs_z as! i32, pcx as! i32, pcz as! i32);
                     let st = world::request_chunk_dim_async(w, world_dim, abs_x as! i32, abs_z as! i32, prio);
-                    if st == world::CHUNK_ASYNC_SYNC_FALLBACK {
+                    if st == world::CHUNK_ASYNC_SYNC_FALLBACK && can_sync_gen {
                         cidx = world::ensure_chunk_dim(w, world_dim, abs_x as! i32, abs_z as! i32);
+                        sc_sync_gen++;
                     }
-                } else {
+                } else if can_sync_gen {
                     cidx = world::ensure_chunk_dim(w, world_dim, abs_x as! i32, abs_z as! i32);
+                    sc_sync_gen++;
                 }
             }
             if cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z {
