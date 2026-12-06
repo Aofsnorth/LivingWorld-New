@@ -26,7 +26,8 @@ import protocol.java.respawn;
 
 // Cap packets drained per connection per 50ms tick so a client burst cannot stall the server loop.
 const MAX_PACKETS_PER_TICK:        i32 = 256;
-const RX_BUF_CAP:                  i64 = 32768;
+const MAX_RX_PACKET_LEN:           i32 = 32768;
+const RX_BUF_CAP:                  i64 = 32768 + 5; // 32 KiB payload + up to 5-byte VarInt length prefix
 const MAXIMUM_UNCOMPRESSED_LENGTH: i32 = 8388608;
 
 // Module-level scratch buffers reused across ticks/connections to avoid per-tick allocations.
@@ -302,6 +303,7 @@ fn poll(
                     }
                 }
                 if send_ka {
+                    c.last_keep_alive_id = s.tick_count;
                     if ka_preframed || ka_raw_direct {
                         tx_append(c, g_ka_pkt);
                     } else {
@@ -363,7 +365,7 @@ fn poll(
                 }
                 break;
             }
-            if plen <= 0 || plen > 32768 || vn <= 0 {
+            if plen <= 0 || plen > MAX_RX_PACKET_LEN || vn <= 0 || (vn + (plen as i64)) > RX_BUF_CAP {
                 disconnect_java_conn(s, c, w, pmgr, drop_store, "invalid packet length");
                 consumed = rx_src.len;
                 break;

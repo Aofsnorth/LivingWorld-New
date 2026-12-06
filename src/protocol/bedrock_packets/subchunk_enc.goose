@@ -65,10 +65,13 @@ fn sc_ht_reset() {
 // O(1) expected-time runtime ID palette interning (max load factor 4096 / 8192 = 0.5).
 fn sc_palette_intern(rid: u32, cur_len: i32) -> u16, i32 {
     var slot = (rid ^ (rid >> 13)) & SC_HASH_MASK;
-    while true {
+    for _ in SC_HASH_CAP {
         g_sc_stats.hash_probes++;
         let idx = slot as i64;
         if g_sc_ht_gen[idx] != g_sc_ht_epoch {
+            if cur_len < 0 || (cur_len as i64) >= SC_BLOCKS_PER_SUBCHUNK {
+                return 0, cur_len;
+            }
             let pidx = cur_len as u16;
             g_sc_palette[cur_len as i64] = rid;
             g_sc_ht_keys[idx] = rid;
@@ -99,13 +102,14 @@ fn subchunk_enc_select_bpb(palette_len: i32) -> u8 {
 
 // Return the exact number of 32-bit little-endian words for 4096 blocks at `bpb`.
 fn subchunk_enc_word_count(bpb: u8) -> i32 {
-    if bpb == 0 { return 0; }
+    if bpb == 0 || bpb > 32 { return 0; }
     let bpw = 32 / (bpb as i32);
     return (4096 + bpw - 1) / bpw;
 }
 
 // Write a Bedrock 26.66 runtime PalettedStorage layer using the specified `bpb` (0/1/2/3/4/5/6/8/16).
 fn subchunk_enc_write_paletted_layer(out: u8[>..]&, bpb: u8, pal_len: i32) {
+    if bpb > 32 || pal_len < 0 || (pal_len as i64) > SC_BLOCKS_PER_SUBCHUNK { return; }
     if bpb == 0 || pal_len <= 1 {
         out.push(1); // (0 << 1) | 1: 0-bit single-value runtime palette
         codec::write_zigzag32(out, g_sc_palette[0] as! i32);

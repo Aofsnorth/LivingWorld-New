@@ -37,11 +37,16 @@ var g_chunk_paces:    ChunkBatchPace[..64] = [];
 
 fn record_chunk_batch_received(fd: i64, chunks_per_tick: f32) {
     if fd < 0 { return; }
-    // Reject NaN/negative/excessive values; clamp to vanilla Java 26.3 safe range [1..64].
-    if chunks_per_tick != chunks_per_tick { return; }
-    var desired: i32 = chunks_per_tick as i32;
-    if desired < 1 { desired = 1; }
-    if desired > 64 { desired = 64; }
+    // Reject NaN/±Inf; clamp in f32 before casting to i32 to match vanilla Java 26.3 range [1..64].
+    if chunks_per_tick != chunks_per_tick || (chunks_per_tick - chunks_per_tick) != 0.0 { return; }
+    var desired: i32 = 1;
+    if chunks_per_tick >= 64.0 {
+        desired = 64;
+    } else if chunks_per_tick > 1.0 {
+        desired = chunks_per_tick as i32;
+        if desired < 1 { desired = 1; }
+        if desired > 64 { desired = 64; }
+    }
     for &p in g_chunk_paces {
         if p.fd == fd {
             p.desired_per_batch = desired;

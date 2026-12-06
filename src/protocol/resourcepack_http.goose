@@ -5,19 +5,24 @@ import std;
 import core.net;
 import protocol.resourcepack;
 
-const PACK_HTTP_CONNECTIONS:  i64  = 16;
-const PACK_HTTP_REQUEST_CAP:  i64  = 4096;
-const PACK_HTTP_HEADER_CAP:   i64  = 256;
-const PACK_HTTP_SEND_CAP:     i64  = 32768;
-const PACK_HTTP_TIMEOUT_NS:   i64  = 5000000000;
-const PACK_HTTP_UUID_LEN:     i64  = 36;
-const PACK_HTTP_EXT_LEN:      i64  = 4;
-const PACK_HTTP_ACCEPT_BURST: i64  = 4;
-const PACK_HTTP_PATH_PREFIX:  u8[] = "/resourcepacks/";
+const PACK_HTTP_CONNECTIONS:       i64  = 16;
+const PACK_HTTP_REQUEST_CAP:       i64  = 4096;
+const PACK_HTTP_HEADER_CAP:        i64  = 256;
+const PACK_HTTP_SEND_CAP:          i64  = 32768;
+const PACK_HTTP_TIMEOUT_NS:        i64  = 5000000000;
+const PACK_HTTP_HEADER_TIMEOUT_NS: i64  = 10000000000;
+const PACK_HTTP_MAX_LIFETIME_NS:   i64  = 60000000000;
+const PACK_HTTP_MAX_READS:         i32  = 64;
+const PACK_HTTP_UUID_LEN:          i64  = 36;
+const PACK_HTTP_EXT_LEN:           i64  = 4;
+const PACK_HTTP_ACCEPT_BURST:      i64  = 4;
+const PACK_HTTP_PATH_PREFIX:       u8[] = "/resourcepacks/";
 
 struct PackHttpClient {
     fd:          i64                         = -1,
+    opened_at:   i64                         = 0,
     last_io:     i64                         = 0,
+    read_chunks: i32                         = 0,
     request:     u8[..PACK_HTTP_REQUEST_CAP] = "",
     header:      u8[..PACK_HTTP_HEADER_CAP]  = "",
     header_sent: i64                         = 0,
@@ -29,6 +34,7 @@ var g_pack_http_fd:      i64 = -1;
 var g_pack_http_clients: PackHttpClient[PACK_HTTP_CONNECTIONS];
 
 fn start_pack_http(bind: const u8[:], port: i32) -> bool {
+    if g_pack_http_fd >= 0 { stop_pack_http(); }
     g_pack_http_fd = net::tcp_listen(bind, port);
     return g_pack_http_fd >= 0;
 }
@@ -91,6 +97,16 @@ fn find_http_char(text: const u8[:], byte: u8, start: i64) -> i64 {
     return -1;
 }
 
+fn find_http_header_end(text: const u8[:]) -> i64 {
+    if text.len < 4 { return -1; }
+    for i in text.len - 3 {
+        if text[i] == '\r' && text[i + 1] == '\n' && text[i + 2] == '\r' && text[i + 3] == '\n' {
+            return i;
+        }
+    }
+    return -1;
+}
+
 fn accept_pack_http(now: i64) {
     for _ in PACK_HTTP_ACCEPT_BURST {
         let fd = net::tcp_accept(g_pack_http_fd);
@@ -98,7 +114,7 @@ fn accept_pack_http(now: i64) {
         var assigned = false;
         for &client in g_pack_http_clients {
             if client.fd >= 0 { continue; }
-            client = PackHttpClient { fd: fd, last_io: now };
+            client = PackHttpClient { fd: fd, opened_at: now, last_io: now };
             assigned = true;
             break;
         }
@@ -112,15 +128,26 @@ fn read_pack_http(client: PackHttpClient&, now: i64) {
     if n < 0 { close_pack_http_client(client); return; }
     if n == 0 { return; }
     client.last_io = now;
-    for b in bytes { client.request.push(b); }
-    let line_end = find_http_char(client.request, '\n', 0);
-    if line_end >= 1 && client.request[line_end - 1] == '\r' {
-        // Use a separate request slice so the response writer can borrow the client.
-        bytes.clear();
-        bytes.append(client.request[..line_end - 1]);
-        queue_http_pack_response(client, bytes);
-    } else if client.request.len == PACK_HTTP_REQUEST_CAP {
+    client.read_chunks++;
+    for b in bytes {
+        if client.request.len >= PACK_HTTP_REQUEST_CAP { break; }
+        client.request.push(b);
+    }
+    let hdr_end = find_http_header_end(client.request);
+    if hdr_end >= 0 {
+        let line_end = find_http_char(client.request, '\n', 0);
+        if line_end >= 1 && client.request[line_end - 1] == '\r' {
+            // Use a separate request slice so the response writer can borrow the client.
+            bytes.clear();
+            bytes.append(client.request[..line_end - 1]);
+            queue_http_pack_response(client, bytes);
+        } else {
+            close_http_pack_response(client, 0, "400 Bad Request");
+        }
+    } else if client.request.len >= PACK_HTTP_REQUEST_CAP {
         close_http_pack_response(client, 0, "400 Bad Request");
+    } else if client.read_chunks >= PACK_HTTP_MAX_READS {
+        close_pack_http_client(client);
     }
 }
 
@@ -152,7 +179,13 @@ fn poll_pack_http() {
     accept_pack_http(now);
     for &client in g_pack_http_clients {
         if client.fd < 0 { continue; }
-        if now - client.last_io > PACK_HTTP_TIMEOUT_NS { close_pack_http_client(client); continue; }
+        if now - client.last_io > PACK_HTTP_TIMEOUT_NS
+            || now - client.opened_at > PACK_HTTP_MAX_LIFETIME_NS
+            || (client.header.len == 0 && now - client.opened_at > PACK_HTTP_HEADER_TIMEOUT_NS)
+        {
+            close_pack_http_client(client);
+            continue;
+        }
         if client.header.len == 0 { read_pack_http(client, now); }
         if client.fd >= 0 && client.header.len > 0 { write_pack_http(client, now); }
     }

@@ -12,9 +12,20 @@ import binary;
 import protocol.codec;
 import protocol.nbt.dom;
 
-const NBT_MIN_VARINT_ELEM:  i64 = 1;
-const NBT_MIN_INT_ELEM_BE:  i64 = 4;
-const NBT_MIN_LONG_ELEM_BE: i64 = 8;
+const NBT_MIN_VARINT_ELEM:     i64 = 1;
+const NBT_MIN_INT_ELEM_BE:     i64 = 4;
+const NBT_MIN_LONG_ELEM_BE:    i64 = 8;
+const MAX_DECODED_BYTES:       i64 = 2097152; // 2 MiB (matches Vanilla NbtAccounter default quota)
+const NBT_NODE_OVERHEAD_BYTES: i64 = 48;      // Per-node baseline accounting overhead
+
+fn account_nbt_bytes(used_bytes: i64&, max_bytes: i64, add: i64, err_out: u8[>..]&) -> bool {
+    if add < 0 || add > max_bytes - used_bytes {
+        format(err_out, "NBT decoded byte budget exceeded (> ", max_bytes, ")");
+        return false;
+    }
+    used_bytes += add;
+    return true;
+}
 
 fn read_fmt_str(data: const u8[:], pos: i64&, fmt: u8) -> const u8[:], bool {
     var slen: i64 = 0;
@@ -36,7 +47,7 @@ fn read_fmt_str(data: const u8[:], pos: i64&, fmt: u8) -> const u8[:], bool {
         slen = u;
         pos += 2;
     }
-    if slen < 0 || slen > MAX_STRING_LEN || pos + slen > data.len { return data[..0], false; }
+    if pos < 0 || pos > data.len || slen < 0 || slen > MAX_STRING_LEN || slen > data.len - pos { return data[..0], false; }
     let slice = data[pos..pos + slen];
     pos += slen;
     return slice, true;
@@ -119,14 +130,16 @@ fn read_fmt_f64(data: const u8[:], pos: i64&, fmt: u8) -> f64, bool {
     return v, true;
 }
 
-recursive fn decode_payload(
-    data:    const u8[:],
-    pos:     i64&,
-    tag:     u8,
-    fmt:     u8,
-    depth:   i32,
-    doc:     NbtDoc&,
-    err_out: u8[>..]&,
+recursive fn decode_payload_budgeted(
+    data:       const u8[:],
+    pos:        i64&,
+    tag:        u8,
+    fmt:        u8,
+    depth:      i32,
+    used_bytes: i64&,
+    max_bytes:  i64,
+    doc:        NbtDoc&,
+    err_out:    u8[>..]&,
 ) -> i64, bool {
     if depth > MAX_NESTING_DEPTH {
         format(err_out, "NBT nesting depth limit exceeded (> ", MAX_NESTING_DEPTH, ")");
@@ -134,6 +147,9 @@ recursive fn decode_payload(
     }
     if doc.nodes.len >= MAX_NODES {
         err_out.append("NBT node limit exceeded");
+        return -1, false;
+    }
+    if !account_nbt_bytes(used_bytes, max_bytes, NBT_NODE_OVERHEAD_BYTES, err_out) {
         return -1, false;
     }
     if tag == TAG_BYTE {
@@ -173,6 +189,10 @@ recursive fn decode_payload(
             err_out.append("invalid or truncated TAG_Byte_Array length");
             return -1, false;
         }
+        let alen64: i64 = alen;
+        if !account_nbt_bytes(used_bytes, max_bytes, alen64, err_out) {
+            return -1, false;
+        }
         let off = doc.bytes.len;
         for i in alen {
             doc.bytes.push(data[pos + i] as! i8);
@@ -183,6 +203,9 @@ recursive fn decode_payload(
     if tag == TAG_STRING {
         let s, ok = read_fmt_str(data, pos, fmt);
         if !ok { err_out.append("truncated TAG_String"); return -1, false; }
+        if !account_nbt_bytes(used_bytes, max_bytes, s.len, err_out) {
+            return -1, false;
+        }
         return new_string(doc, s), true;
     }
     if tag == TAG_LIST {
@@ -206,10 +229,15 @@ recursive fn decode_payload(
             err_out.append("TAG_List length exceeds remaining bytes");
             return -1, false;
         }
+        let llen64: i64 = llen;
+        if llen64 > (max_bytes - used_bytes) / NBT_NODE_OVERHEAD_BYTES {
+            format(err_out, "NBT decoded byte budget exceeded (> ", max_bytes, ")");
+            return -1, false;
+        }
         let lidx = new_list(doc, etag);
         for _ in llen {
             let child_depth = if etag == TAG_COMPOUND || etag == TAG_LIST { depth + 1 } else { depth };
-            let cidx, cok = decode_payload(data, pos, etag, fmt, child_depth, doc, err_out);
+            let cidx, cok = decode_payload_budgeted(data, pos, etag, fmt, child_depth, used_bytes, max_bytes, doc, err_out);
             if !cok { return -1, false; }
             attach_child_raw(doc, lidx, cidx);
         }
@@ -234,9 +262,12 @@ recursive fn decode_payload(
                 err_out.append("truncated NBT tag name");
                 return -1, false;
             }
+            if !account_nbt_bytes(used_bytes, max_bytes, cname.len, err_out) {
+                return -1, false;
+            }
             let noff, nlen = store_str(doc, cname);
             let child_depth = if ctag == TAG_COMPOUND || ctag == TAG_LIST { depth + 1 } else { depth };
-            let cidx, cok = decode_payload(data, pos, ctag, fmt, child_depth, doc, err_out);
+            let cidx, cok = decode_payload_budgeted(data, pos, ctag, fmt, child_depth, used_bytes, max_bytes, doc, err_out);
             if !cok { return -1, false; }
             compound_put_named_slice(doc, comp, noff, nlen, cidx);
         }
@@ -247,6 +278,10 @@ recursive fn decode_payload(
         let min_elem = if fmt == FORMAT_BEDROCK_NETWORK { NBT_MIN_VARINT_ELEM } else { NBT_MIN_INT_ELEM_BE };
         if !ok || alen < 0 || alen > MAX_ARRAY_LEN || alen > (data.len - pos) / min_elem {
             err_out.append("invalid or truncated TAG_Int_Array length");
+            return -1, false;
+        }
+        let alen64: i64 = alen;
+        if !account_nbt_bytes(used_bytes, max_bytes, alen64 * 4, err_out) {
             return -1, false;
         }
         let off = doc.ints.len;
@@ -264,6 +299,10 @@ recursive fn decode_payload(
             err_out.append("invalid or truncated TAG_Long_Array length");
             return -1, false;
         }
+        let alen64: i64 = alen;
+        if !account_nbt_bytes(used_bytes, max_bytes, alen64 * 8, err_out) {
+            return -1, false;
+        }
         let off = doc.longs.len;
         for _ in alen {
             let v, vok = read_fmt_i64(data, pos, fmt);
@@ -276,6 +315,19 @@ recursive fn decode_payload(
     return -1, false;
 }
 
+fn decode_payload(
+    data:    const u8[:],
+    pos:     i64&,
+    tag:     u8,
+    fmt:     u8,
+    depth:   i32,
+    doc:     NbtDoc&,
+    err_out: u8[>..]&,
+) -> i64, bool {
+    var used_bytes: i64 = 0;
+    return decode_payload_budgeted(data, pos, tag, fmt, depth, used_bytes, MAX_DECODED_BYTES, doc, err_out);
+}
+
 fn decode_doc(data: const u8[:], fmt: u8, doc: NbtDoc&, err_out: u8[>..]&) -> i64, i64, bool {
     clear_doc(doc);
     err_out.clear();
@@ -283,7 +335,8 @@ fn decode_doc(data: const u8[:], fmt: u8, doc: NbtDoc&, err_out: u8[>..]&) -> i6
         err_out.append("empty NBT buffer");
         return -1, 0, false;
     }
-    var pos: i64 = 0;
+    var pos:        i64 = 0;
+    var used_bytes: i64 = 0;
     let rtag = data[pos];
     pos++;
     if rtag == TAG_END || rtag > TAG_LONG_ARRAY {
@@ -296,11 +349,14 @@ fn decode_doc(data: const u8[:], fmt: u8, doc: NbtDoc&, err_out: u8[>..]&) -> i6
             err_out.append("truncated root NBT name");
             return -1, 0, false;
         }
+        if !account_nbt_bytes(used_bytes, MAX_DECODED_BYTES, rname.len, err_out) {
+            return -1, 0, false;
+        }
         let off, len = store_str(doc, rname);
         doc.root_name_off = off;
         doc.root_name_len = len;
     }
-    let root_idx, ok = decode_payload(data, pos, rtag, fmt, 1, doc, err_out);
+    let root_idx, ok = decode_payload_budgeted(data, pos, rtag, fmt, 1, used_bytes, MAX_DECODED_BYTES, doc, err_out);
     if !ok { return -1, 0, false; }
     doc.root_idx = root_idx;
     return root_idx, pos, true;

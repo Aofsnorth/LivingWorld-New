@@ -13,6 +13,9 @@ import core.net;
 import protocol.codec;
 import protocol.bedrock_packets.constants;
 
+const RAK_MAX_FRAME_PAYLOAD_BYTES: i64 = 8191; // max bytes where (len * 8) <= 65535 (u16 bit length)
+const RAK_MAX_SPLIT_COUNT:         u32 = 4096; // wire sanity cap (inbound reassembler enforces stricter MAX_SPLIT_PARTS)
+
 fn write_u24le(out: u8[>..]&, v: u32) {
     out.push((v & 0xFF) as u8);
     out.push(((v >> 8) & 0xFF) as u8);
@@ -20,7 +23,7 @@ fn write_u24le(out: u8[>..]&, v: u32) {
 }
 
 fn read_u24le(data: const u8[:], at: i64) -> u32, bool {
-    if at + 3 > data.len { return 0, false; }
+    if at < 0 || data.len - at < 3 { return 0, false; }
     let v = data[at] | ((data[at + 1] as u32) << 8) | ((data[at + 2] as u32) << 16);
     return v, true;
 }
@@ -72,6 +75,7 @@ fn write_raknet_ipv4_host(out: u8[>..]&, host: const u8[:], port: u16) {
 
 // Encode a single RakNet ReliableOrdered FrameSet datagram.
 fn encode_frameset_reliable_ordered(out: u8[>..]&, seq: u32, msg_idx: u32, order_idx: u32, payload: const u8[:]) {
+    if payload.len < 0 || payload.len > RAK_MAX_FRAME_PAYLOAD_BYTES { return; }
     out.push(0x84);
     write_u24le(out, seq);
     out.push(REL_RELIABLE_ORDERED << 5);
@@ -93,6 +97,7 @@ fn encode_frameset_reliable_ordered_split(
     split_index: u32,
     payload:     const u8[:],
 ) {
+    if payload.len < 0 || payload.len > RAK_MAX_FRAME_PAYLOAD_BYTES { return; }
     out.push(0x84);
     write_u24le(out, seq);
     out.push((REL_RELIABLE_ORDERED << 5) | 0x10); // split flag set
@@ -120,7 +125,7 @@ struct ParsedFrame {
 // Parse one encapsulated frame starting at byte offset `at` inside a RakNet FrameSet datagram.
 fn parse_frameset_frame(data: const u8[:], at: i64) -> ParsedFrame {
     var pf = ParsedFrame {};
-    if at + 3 > data.len { return pf; }
+    if at < 0 || data.len - at < 3 { return pf; }
     var off = at;
     let flags = data[off];
     off++;
@@ -144,17 +149,19 @@ fn parse_frameset_frame(data: const u8[:], at: i64) -> ParsedFrame {
         off += 4;
     }
     if is_split {
+        if off > data.len || data.len - off < 10 { return pf; }
         let sc, ok_sc = binary::read_u32be(data, off);
         let sid, ok_sid = binary::read_u16be(data, off + 4);
         let si, ok_si = binary::read_u32be(data, off + 6);
         if !ok_sc || !ok_sid || !ok_si { return pf; }
+        if sc == 0 || sc > RAK_MAX_SPLIT_COUNT || si >= sc { return pf; }
         pf.is_split = true;
         pf.split_count = sc;
         pf.split_id = sid;
         pf.split_index = si;
         off += 10;
     }
-    if off + byte_len > data.len { return pf; }
+    if off > data.len || data.len - off < byte_len { return pf; }
     pf.payload_start = off;
     pf.payload_len = byte_len;
     pf.next_off = off + byte_len;
@@ -291,14 +298,16 @@ fn decompress_nethernet_batch(batch: const u8[:], compression_enabled: bool, out
 // Unwrap one game packet from a decompressed batch starting at `at`.
 // Returns (pk_id, body_offset, body_len, next_offset, ok).
 fn unwrap_game_batch_at(batch: const u8[:], at: i64) -> i32, i64, i64, i64, bool {
-    if at >= batch.len { return 0, 0, 0, at, false; }
+    if at < 0 || at >= batch.len { return 0, 0, 0, at, false; }
     let pkt_len, n1, ok1 = codec::read_i32(batch, at);
-    if !ok1 || pkt_len <= 0 || at + n1 + pkt_len > batch.len { return 0, 0, 0, at, false; }
+    let rem = batch.len - at;
+    let pkt_len_i64 = pkt_len as i64;
+    if !ok1 || n1 <= 0 || n1 > rem || pkt_len <= 0 || pkt_len_i64 > rem - n1 { return 0, 0, 0, at, false; }
     let frame_start = at + n1;
     let raw_id, n2, ok2 = codec::read_i32(batch, frame_start);
-    if !ok2 { return 0, 0, 0, at, false; }
+    if !ok2 || n2 <= 0 || n2 > pkt_len_i64 { return 0, 0, 0, at, false; }
     let pk_id = raw_id & 0x3FF;
-    return pk_id, frame_start + n2, pkt_len - n2, frame_start + pkt_len, true;
+    return pk_id, frame_start + n2, pkt_len_i64 - n2, frame_start + pkt_len_i64, true;
 }
 
 // Unwrap first game packet from an uncompressed 0xFE batch.

@@ -177,7 +177,12 @@ fn handle_quick_craft_drag(
         c.drag_slots.clear();
         return;
     }
-    let has_open_win = c.open_window_id > 0 && win_id == c.open_window_id;
+    if c.player_idx < 0 || c.player_idx >= pmgr.players.len {
+        c.drag_active = false;
+        c.drag_slots.clear();
+        return;
+    }
+    let has_open_win = c.open_window_id > 0 && win_id == c.open_window_id && pmgr.players[c.player_idx].dim == c.open_dim;
     let is_table = has_open_win && c.open_window_type == MENU_TYPE_CRAFTING;
     let is_chest = has_open_win && (c.open_window_type == MENU_TYPE_GENERIC_9X3 || c.open_window_type == MENU_TYPE_SHULKER_BOX);
     let is_furnace = has_open_win && (c.open_window_type == MENU_TYPE_FURNACE || c.open_window_type == MENU_TYPE_BLAST_FURNACE || c.open_window_type == MENU_TYPE_SMOKER);
@@ -284,9 +289,14 @@ fn handle_quick_craft_drag(
                         if sl >= 37 && sl <= 45 { inv_idx = sl - 37; }
                         else if sl >= 10 && sl <= 36 { inv_idx = sl - 1; }
                     }
-                    if inv_idx >= 0 && inv_idx <= player::SLOT_OFFHAND_LEGACY && apply_drag_add(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, per_slot) {
-                        let st = pmgr.players[c.player_idx].inventory[inv_idx];
-                        java_packets::encode_set_container_slot_stack(g_jslots_drag_pkt, win_id, c.state_id, sl, st);
+                    if inv_idx >= 0 && inv_idx <= player::SLOT_OFFHAND_LEGACY {
+                        let is_armor = inv_idx >= player::SLOT_BOOTS && inv_idx <= player::SLOT_HELMET;
+                        let armor_ok = !is_armor || (can_place_in_armor_slot(inv_idx, c.cursor.item_id) && item::is_empty(pmgr.players[c.player_idx].inventory[inv_idx]));
+                        let slot_add = if is_armor { 1 } else { per_slot };
+                        if armor_ok && apply_drag_add(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, slot_add) {
+                            let st = pmgr.players[c.player_idx].inventory[inv_idx];
+                            java_packets::encode_set_container_slot_stack(g_jslots_drag_pkt, win_id, c.state_id, sl, st);
+                        }
                     }
                 }
             }
@@ -312,6 +322,14 @@ fn handle_container_close(
 ) {
     // Return any held cursor, crafting grid, or enchanting table items back to player inventory,
     // dropping exact leftovers into the world when full, and explicitly clear client cursor/crafting slots.
+    if c.player_idx < 0 || c.player_idx >= pmgr.players.len {
+        c.drag_active = false;
+        c.drag_slots.clear();
+        c.open_window_id = 0;
+        c.open_window_type = 0;
+        c.open_is_ender_chest = false;
+        return;
+    }
     let p_cl .= pmgr.players[c.player_idx];
     if !item::is_empty(c.cursor) {
         let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.cursor);
@@ -364,14 +382,17 @@ fn handle_set_creative_slot(
     pmgr:       player::Manager&,
     drop_store: drops::Store&,
 ) {
+    if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
     if pmgr.players[c.player_idx].gamemode != GM_CREATIVE { return; }
     let wslot, iid, cnt, ok = java_packets::decode_set_creative_slot(payload);
     if !ok { return; }
-    let stack = if iid > 0 && cnt > 0 {
-        item::ItemStack { item_id: iid as u16, count: cnt as u8 }
-    } else {
-        item::empty_stack()
-    };
+    var stack = item::empty_stack();
+    if iid > 0 && iid <= 65535 && cnt > 0 {
+        let max_s = item::props(iid as u16).max_stack;
+        let cap:         i32 = if max_s > 0 && max_s <= 99 { max_s } else { 64 };
+        let clamped_cnt: i32 = if cnt > cap { cap } else { cnt };
+        stack = item::ItemStack { item_id: iid as u16, count: clamped_cnt as u8 };
+    }
     if wslot == -1 {
         if !item::is_empty(stack) {
             let p .= pmgr.players[c.player_idx];

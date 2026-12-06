@@ -14,9 +14,11 @@ import protocol.nbt.dom;
 // --- Low-level big-endian writers (preserved for existing Java packet callers) ---
 
 fn write_tag_header(out: u8[>..]&, tag_type: u8, name: const u8[:]) {
+    let max_len: i64 = MAX_STRING_LEN;
+    let n = if name.len > max_len { max_len } else { name.len };
     out.push(tag_type);
-    binary::write_u16be(out, name.len as u16);
-    out.append(name);
+    binary::write_u16be(out, n as u16);
+    out.append(name[..n]);
 }
 
 fn begin_network_compound(out: u8[>..]&) {
@@ -63,9 +65,11 @@ fn write_double(out: u8[>..]&, name: const u8[:], v: f64) {
 }
 
 fn write_string(out: u8[>..]&, name: const u8[:], v: const u8[:]) {
+    let max_len: i64 = MAX_STRING_LEN;
+    let n = if v.len > max_len { max_len } else { v.len };
     write_tag_header(out, TAG_STRING, name);
-    binary::write_u16be(out, v.len as u16);
-    out.append(v);
+    binary::write_u16be(out, n as u16);
+    out.append(v[..n]);
 }
 
 // Network NBT translate text component: {"translate": key, "with": [{"text": arg_text}]}.
@@ -105,23 +109,25 @@ fn begin_list(out: u8[>..]&, name: const u8[:], elem_tag: u8, count: i32) {
 }
 
 fn read_string_payload(data: const u8[:], at: i64) -> const u8[:], i64, bool {
-    if at < 0 { return data[..0], 0, false; }
+    if at < 0 || at > data.len - 2 { return data[..0], 0, false; }
     let slen, ok = binary::read_u16be(data, at);
-    if !ok || at + 2 + slen > data.len { return data[..0], 0, false; }
+    if !ok || slen > data.len - at - 2 { return data[..0], 0, false; }
     return data[at + 2..at + 2 + slen], 2 + slen, true;
 }
 
 // --- Format-aware Binary NBT Encoder ---
 
 fn write_fmt_str(out: u8[>..]&, s: const u8[:], fmt: u8) {
+    let max_len: i64 = MAX_STRING_LEN;
+    let n = if s.len > max_len { max_len } else { s.len };
     if fmt == FORMAT_BEDROCK_NETWORK {
-        codec::write_u32(out, s.len as u32);
+        codec::write_u32(out, n as u32);
     } else if fmt == FORMAT_BEDROCK_DISK {
-        binary::write_u16le(out, s.len as u16);
+        binary::write_u16le(out, n as u16);
     } else {
-        binary::write_u16be(out, s.len as u16);
+        binary::write_u16be(out, n as u16);
     }
-    out.append(s);
+    out.append(s[..n]);
 }
 
 fn write_fmt_i16(out: u8[>..]&, v: i16, fmt: u8) {
@@ -178,16 +184,22 @@ recursive fn encode_payload(doc: NbtDoc&, idx: i64, fmt: u8, depth: i32, out: u8
     if n.tag == TAG_FLOAT { write_fmt_f32(out, n.f32_val, fmt); return true; }
     if n.tag == TAG_DOUBLE { write_fmt_f64(out, n.f64_val, fmt); return true; }
     if n.tag == TAG_BYTE_ARRAY {
+        if n.data_len < 0 || n.data_len > MAX_ARRAY_LEN || n.data_off < 0 || n.data_off > doc.bytes.len || n.data_len > doc.bytes.len - n.data_off {
+            return false;
+        }
         write_fmt_i32(out, n.data_len as i32, fmt);
         for i in n.data_len { out.push(doc.bytes[n.data_off + i] as! u8); }
         return true;
     }
     if n.tag == TAG_STRING {
-        if n.data_len > MAX_STRING_LEN { return false; }
+        if n.data_len < 0 || n.data_len > MAX_STRING_LEN || n.data_off < 0 || n.data_off > doc.strings.len || n.data_len > doc.strings.len - n.data_off {
+            return false;
+        }
         write_fmt_str(out, doc.strings[n.data_off..n.data_off + n.data_len], fmt);
         return true;
     }
     if n.tag == TAG_LIST {
+        if n.child_count < 0 || n.child_count > MAX_ARRAY_LEN { return false; }
         let etag = if n.child_count == 0 { TAG_END } else { n.elem_tag };
         out.push(etag);
         write_fmt_i32(out, n.child_count as i32, fmt);
@@ -202,7 +214,11 @@ recursive fn encode_payload(doc: NbtDoc&, idx: i64, fmt: u8, depth: i32, out: u8
     if n.tag == TAG_COMPOUND {
         var cur = n.first_child;
         while cur >= 0 {
+            if cur >= doc.nodes.len { return false; }
             let cn = doc.nodes[cur];
+            if cn.name_len < 0 || cn.name_len > MAX_STRING_LEN || cn.name_off < 0 || cn.name_off > doc.strings.len || cn.name_len > doc.strings.len - cn.name_off {
+                return false;
+            }
             out.push(cn.tag);
             write_fmt_str(out, doc.strings[cn.name_off..cn.name_off + cn.name_len], fmt);
             let next_depth = if cn.tag == TAG_COMPOUND || cn.tag == TAG_LIST { depth + 1 } else { depth };
@@ -213,11 +229,17 @@ recursive fn encode_payload(doc: NbtDoc&, idx: i64, fmt: u8, depth: i32, out: u8
         return true;
     }
     if n.tag == TAG_INT_ARRAY {
+        if n.data_len < 0 || n.data_len > MAX_ARRAY_LEN || n.data_off < 0 || n.data_off > doc.ints.len || n.data_len > doc.ints.len - n.data_off {
+            return false;
+        }
         write_fmt_i32(out, n.data_len as i32, fmt);
         for i in n.data_len { write_fmt_i32(out, doc.ints[n.data_off + i], fmt); }
         return true;
     }
     if n.tag == TAG_LONG_ARRAY {
+        if n.data_len < 0 || n.data_len > MAX_ARRAY_LEN || n.data_off < 0 || n.data_off > doc.longs.len || n.data_len > doc.longs.len - n.data_off {
+            return false;
+        }
         write_fmt_i32(out, n.data_len as i32, fmt);
         for i in n.data_len { write_fmt_i64(out, doc.longs[n.data_off + i], fmt); }
         return true;
@@ -229,6 +251,7 @@ fn encode_doc(doc: NbtDoc&, root_idx: i64, root_name: const u8[:], fmt: u8, out:
     if root_idx < 0 || root_idx >= doc.nodes.len { return false; }
     let rtag = doc.nodes[root_idx].tag;
     if rtag == TAG_END || rtag > TAG_LONG_ARRAY { return false; }
+    if fmt != FORMAT_JAVA_NETWORK && root_name.len > MAX_STRING_LEN { return false; }
     out.push(rtag);
     if fmt != FORMAT_JAVA_NETWORK {
         write_fmt_str(out, root_name, fmt);

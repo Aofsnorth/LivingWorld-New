@@ -14,12 +14,23 @@ import protocol.java_packets.entity_meta;
 var g_jspawn_body: u8[>..] = [];
 var g_jspawn_meta: u8[>..] = [];
 
-// Deterministic v4-variant pseudo-UUID from entity_id and per-kind byte stride.
+fn pseudo_uuid_mix64(x: u64) -> u64 {
+    var z: u64 = x + 0x9E3779B97F4A7C15;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB;
+    return z ^ (z >> 31);
+}
+
+// Deterministic v4-variant pseudo-UUID from full 32-bit entity_id and per-kind stride.
 fn write_pseudo_uuid(body: u8[>..]&, entity_id: i32, stride: i32) {
-    for i in 16 {
-        let b = ((entity_id + i as i32 * stride) & 0xFF) as u8;
-        body.push(if i == 6 { (b & 0x0F) | 0x40 } else if i == 8 { (b & 0x3F) | 0x80 } else { b });
-    }
+    let eid: u64 = (entity_id as! u64) & 0xFFFFFFFF;
+    let tag: u64 = (stride as! u64) & 0xFFFFFFFF;
+    let h1:  u64 = pseudo_uuid_mix64((tag << 32) | eid);
+    let h2:  u64 = pseudo_uuid_mix64(h1);
+    let hi:  u64 = (h1 & 0xFFFFFFFFFFFF0FFF) | 0x0000000000004000;
+    let lo:  u64 = (h2 & 0x3FFFFFFFFFFFFFFF) | 0x8000000000000000;
+    binary::write_u64be(body, hi);
+    binary::write_u64be(body, lo);
 }
 
 // Java 26.3 (Protocol 777) ClientboundPlayerInfoUpdatePacket (ID 71 / 0x47).
@@ -220,10 +231,14 @@ fn encode_spawn_item_entity(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f6
     codec::write_i32(g_jspawn_meta, entity_id);
     g_jspawn_meta.push(META_INDEX_ITEM_ENTITY);
     codec::write_i32(g_jspawn_meta, META_TYPE_ITEM_STACK);
-    codec::write_i32(g_jspawn_meta, stack.count);
-    codec::write_i32(g_jspawn_meta, stack.item_id);
-    codec::write_i32(g_jspawn_meta, 0); // components_to_add = 0
-    codec::write_i32(g_jspawn_meta, 0); // components_to_remove = 0
+    if item::is_empty(stack) {
+        codec::write_i32(g_jspawn_meta, 0);
+    } else {
+        codec::write_i32(g_jspawn_meta, stack.count);
+        codec::write_i32(g_jspawn_meta, stack.item_id);
+        codec::write_i32(g_jspawn_meta, 0); // components_to_add = 0
+        codec::write_i32(g_jspawn_meta, 0); // components_to_remove = 0
+    }
     g_jspawn_meta.push(META_TERMINATOR);
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, g_jspawn_meta);
     encode_bundle_delimiter(out);

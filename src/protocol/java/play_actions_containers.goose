@@ -355,6 +355,8 @@ fn handle_container_click(
     drop_store: drops::Store&,
     containers: container::Store&,
 ) {
+    if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
+    if !pmgr.players[c.player_idx].alive || pmgr.players[c.player_idx].gamemode == GM_SPECTATOR { return; }
     let win_id, _, slot, button, mode, ok = java_packets::decode_container_click(payload);
     if !ok { return; }
     c.state_id++;
@@ -380,7 +382,7 @@ fn handle_container_click(
         return;
     }
     if slot < 0 { return; }
-    let has_open_win = c.open_window_id > 0 && win_id == c.open_window_id;
+    let has_open_win = c.open_window_id > 0 && win_id == c.open_window_id && c.open_dim == pmgr.players[c.player_idx].dim;
     let is_table = has_open_win && c.open_window_type == MENU_TYPE_CRAFTING;
     let is_chest = has_open_win && (c.open_window_type == MENU_TYPE_GENERIC_9X3 || c.open_window_type == MENU_TYPE_SHULKER_BOX);
     let is_furnace = has_open_win && (c.open_window_type == MENU_TYPE_FURNACE || c.open_window_type == MENU_TYPE_BLAST_FURNACE || c.open_window_type == MENU_TYPE_SMOKER);

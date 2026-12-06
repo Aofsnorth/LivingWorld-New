@@ -59,12 +59,19 @@ fn chunk_coord(v: i32) -> i32 {
 }
 
 fn angle_diff_abs(a: f32, b: f32) -> f32 {
-    var d = a - b;
-    let two_pi: f32 = 6.2831853;
-    let pi_f:   f32 = 3.1415927;
-    while d > pi_f { d -= two_pi; }
-    while d < -pi_f { d += two_pi; }
-    return if d < 0.0 { -d } else { d };
+    if a != a || (a - a) != 0.0 || b != b || (b - b) != 0.0 { return 0.0; }
+    var d = (a as f64) - (b as f64);
+    let two_pi: f64 = 6.283185307179586;
+    let pi_d:   f64 = 3.141592653589793;
+    if d != d || (d - d) != 0.0 { return 0.0; }
+    if d > 1.0e12 || d < -1.0e12 { return 0.0; }
+    if d > pi_d || d < -pi_d {
+        let k = (d / two_pi) as i64;
+        d -= (k as f64) * two_pi;
+        while d > pi_d { d -= two_pi; }
+        while d < -pi_d { d += two_pi; }
+    }
+    return (if d < 0.0 { -d } else { d }) as f32;
 }
 
 fn waypoint_mode_for_dist_sq(dist_sq: f64) -> i32 {

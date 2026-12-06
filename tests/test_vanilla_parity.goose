@@ -41,12 +41,15 @@ import lw.command.data.advancement_data;
 import lw.command.state.advancement;
 import lw.command.state.gamerule;
 import lw.protocol.codec;
+import lw.protocol.nbt;
+import lw.protocol.resourcepack;
 import lw.protocol.skinbridge;
 import lw.core.net;
 import lw.protocol.java;
 import lw.protocol.java_packets;
 import lw.protocol.bedrock;
 import lw.protocol.bedrock_packets;
+import lw.protocol.bedrock_packets.subchunk_enc;
 import lw.protocol.crossplay;
 import lw.server.tick_boss_raid;
 
@@ -89,6 +92,7 @@ fn run_all() {
     test_wave101_parity();
     test_wave102_parity();
     test_wave103_parity();
+    test_wave104a_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -3831,4 +3835,224 @@ fn test_wave103_parity() {
     w.day_night_cycle = true;
     w.always_day = false;
     assert(world::skip_night_sleep(w) && w.daytime == 24000);
+}
+
+fn test_wave104a_parity() {
+    // 1. MOB_PIGLIN baby metadata uses index 17 vs AgeableMob/MOB_ZOMBIE index 16.
+    assert(java_packets::META_INDEX_PIGLIN_BABY == 17);
+    assert(java_packets::META_INDEX_AGEABLE_BABY == 16);
+    var m_piglin = mob::MobEntity { entity_id: 1, species: mob::MOB_PIGLIN, baby: true, is_living: false };
+    var m_zombie = mob::MobEntity { entity_id: 1, species: mob::MOB_ZOMBIE, baby: true, is_living: false };
+    var m_cow = mob::MobEntity { entity_id: 1, species: mob::MOB_COW, baby: true, is_living: false };
+    var meta_pig: u8[>..] = [];
+    var meta_zom: u8[>..] = [];
+    var meta_cow: u8[>..] = [];
+    java_packets::encode_mob_metadata(meta_pig, m_piglin);
+    java_packets::encode_mob_metadata(meta_zom, m_zombie);
+    java_packets::encode_mob_metadata(meta_cow, m_cow);
+    assert(meta_pig.len >= 4 && meta_pig[meta_pig.len - 4] == 17 && meta_pig[meta_pig.len - 3] == 8 && meta_pig[meta_pig.len - 2] == 1 && meta_pig[meta_pig.len - 1] == 0xFF);
+    assert(meta_zom.len >= 4 && meta_zom[meta_zom.len - 4] == 16 && meta_zom[meta_zom.len - 3] == 8 && meta_zom[meta_zom.len - 2] == 1 && meta_zom[meta_zom.len - 1] == 0xFF);
+    assert(meta_cow.len >= 4 && meta_cow[meta_cow.len - 4] == 16 && meta_cow[meta_cow.len - 3] == 8 && meta_cow[meta_cow.len - 2] == 1 && meta_cow[meta_cow.len - 1] == 0xFF);
+
+    // 2. encode_spawn_item_entity empty slot (VarInt(0)) & non-colliding write_pseudo_uuid.
+    var empty_item_pkt: u8[>..] = [];
+    var full_item_pkt:  u8[>..] = [];
+    java_packets::encode_spawn_item_entity(empty_item_pkt, 1, 0.0, 64.0, 0.0, item::ItemStack {});
+    java_packets::encode_spawn_item_entity(full_item_pkt, 1, 0.0, 64.0, 0.0, item::ItemStack { item_id: 1, count: 1 });
+    assert(full_item_pkt.len == empty_item_pkt.len + 3);
+    var p_off: i64 = 0;
+    var saw_item_meta = false;
+    while p_off < empty_item_pkt.len {
+        let flen, fn1, fok = codec::read_i32(empty_item_pkt, p_off);
+        assert(fok && flen > 0);
+        let fstart = p_off + fn1;
+        let pid, fn2, pok = codec::read_i32(empty_item_pkt, fstart);
+        assert(pok);
+        if pid == java_packets::CB_PLAY_ENTITY_META {
+            let bstart = fstart + fn2;
+            let blen = flen - fn2;
+            assert(blen == 5);
+            assert(empty_item_pkt[bstart] == 1);
+            assert(empty_item_pkt[bstart + 1] == java_packets::META_INDEX_ITEM_ENTITY);
+            assert(empty_item_pkt[bstart + 2] == 7);
+            assert(empty_item_pkt[bstart + 3] == 0);
+            assert(empty_item_pkt[bstart + 4] == 0xFF);
+            saw_item_meta = true;
+        }
+        p_off = fstart + flen;
+    }
+    assert(saw_item_meta);
+
+    var u1: u8[>..] = [];
+    var u2: u8[>..] = [];
+    var u3: u8[>..] = [];
+    var u4: u8[>..] = [];
+    java_packets::write_pseudo_uuid(u1, 100, 17);
+    java_packets::write_pseudo_uuid(u2, 100, 18);
+    java_packets::write_pseudo_uuid(u3, 101, 17);
+    java_packets::write_pseudo_uuid(u4, 100, 17);
+    assert(u1.len == 16 && u2.len == 16 && u3.len == 16 && u4.len == 16);
+    assert(u1[..] == u4[..]);
+    assert(u1[..] != u2[..] && u1[..] != u3[..] && u2[..] != u3[..]);
+    assert((u1[6] & 0xF0) == 0x40 && (u1[8] & 0xC0) == 0x80);
+
+    // 3. damage_feedback negative/overflow sound_id guard & non-finite float clamping.
+    var snd_out: u8[>..] = [];
+    java_packets::encode_registered_player_sound(snd_out, -1, 0.0, 64.0, 0.0, 1.0, 1.0, 0);
+    assert(snd_out.len == 0);
+    java_packets::encode_registered_player_sound(snd_out, java_packets::DMG_I32_MAX, 0.0, 64.0, 0.0, 1.0, 1.0, 0);
+    assert(snd_out.len == 0);
+    java_packets::encode_registered_player_sound(snd_out, 0, 1.0, 2.0, 3.0, 1.0, 1.0, 42);
+    assert(snd_out.len > 0);
+
+    var nan64_b:  u8[>..] = [0x7F, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    var pinf64_b: u8[>..] = [0x7F, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    var ninf64_b: u8[>..] = [0xFF, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    let nan64, ok_n64 = binary::read_f64be(nan64_b, 0);
+    let pinf64, ok_p64 = binary::read_f64be(pinf64_b, 0);
+    let ninf64, ok_m64 = binary::read_f64be(ninf64_b, 0);
+    assert(ok_n64 && ok_p64 && ok_m64);
+    assert(java_packets::clamp_f64_to_i32(nan64) == 0);
+    assert(java_packets::clamp_f64_to_i32(pinf64) == java_packets::DMG_I32_MAX);
+    assert(java_packets::clamp_f64_to_i32(ninf64) == java_packets::DMG_I32_MIN);
+    assert(java_packets::clamp_f64_to_i32(1.0e20) == java_packets::DMG_I32_MAX);
+    assert(java_packets::clamp_f64_to_i32(-1.0e20) == java_packets::DMG_I32_MIN);
+    assert(java_packets::clamp_f64_to_i32(42.5) == 42);
+
+    // 4. NBT dom duplicate compound key overwrite, OOB safe empty slices, clone depth cap,
+    //    decode 2 MiB byte budget, and encode > MAX_STRING_LEN fail-closed.
+    var doc = nbt::NbtDoc {};
+    let root = nbt::new_compound(doc);
+    let nv1 = nbt::new_int(doc, 10);
+    let nv2 = nbt::new_int(doc, 20);
+    nbt::compound_put(doc, root, "dup", nv1);
+    nbt::compound_put(doc, root, "dup", nv2);
+    assert(doc.nodes[root].child_count == 1);
+    let found_dup = nbt::find_child(doc, root, "dup");
+    assert(found_dup == nv2 && doc.nodes[found_dup].i_val == 20);
+
+    assert(nbt::node_name(doc, -1).len == 0);
+    assert(nbt::node_name(doc, 999999).len == 0);
+    assert(nbt::node_string(doc, -1).len == 0);
+    assert(nbt::node_string(doc, 999999).len == 0);
+    assert(nbt::node_byte_array(doc, -1).len == 0);
+    assert(nbt::node_int_array(doc, 999999).len == 0);
+    assert(nbt::node_long_array(doc, -1).len == 0);
+    let bad_str = nbt::new_string(doc, "ok");
+    doc.nodes[bad_str].data_off = doc.strings.len + 10;
+    doc.nodes[bad_str].data_len = 5;
+    assert(nbt::node_string(doc, bad_str).len == 0);
+
+    var dst_doc = nbt::NbtDoc {};
+    assert(nbt::clone_subtree_into(doc, root, dst_doc, nbt::MAX_NESTING_DEPTH + 1) == -1);
+    assert(nbt::clone_subtree_into(doc, -1, dst_doc, 0) == -1);
+    let cloned_root = nbt::clone_subtree_into(doc, root, dst_doc, 0);
+    assert(cloned_root >= 0 && nbt::find_child(dst_doc, cloned_root, "dup") >= 0);
+
+    assert(nbt::MAX_DECODED_BYTES == 2097152);
+    var used_bytes: i64     = nbt::MAX_DECODED_BYTES - 10;
+    var nbt_err:    u8[>..] = [];
+    assert(nbt::account_nbt_bytes(used_bytes, nbt::MAX_DECODED_BYTES, 10, nbt_err));
+    assert(!nbt::account_nbt_bytes(used_bytes, nbt::MAX_DECODED_BYTES, 1, nbt_err));
+    assert(!nbt::account_nbt_bytes(used_bytes, nbt::MAX_DECODED_BYTES, -1, nbt_err));
+
+    var big_name: u8[>..] = [];
+    for _ in (nbt::MAX_STRING_LEN as i64) + 1 {
+        big_name.push('a');
+    }
+    var nbt_enc_out: u8[>..] = [];
+    assert(!nbt::encode_doc(doc, root, big_name, nbt::FORMAT_JAVA_DISK, nbt_enc_out));
+
+    // 5. raknet unwrap_game_batch_at short packet & split bounds; subchunk_enc bpb > 32.
+    var empty_batch: u8[>..] = [];
+    let _, _, _, _, ok_eb = bedrock_packets::unwrap_game_batch_at(empty_batch, 0);
+    let _, _, _, _, ok_nb = bedrock_packets::unwrap_game_batch_at(empty_batch, -1);
+    assert(!ok_eb && !ok_nb);
+    var short_batch: u8[>..] = [10, 1];
+    let _, _, _, _, ok_sb = bedrock_packets::unwrap_game_batch_at(short_batch, 0);
+    assert(!ok_sb);
+
+    var split_zero: u8[>..] = [0x10, 0x00, 0x08, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0xAA];
+    var split_oob:  u8[>..] = [0x10, 0x00, 0x08, 0, 0, 0, 2, 0, 1, 0, 0, 0, 2, 0xAA];
+    var split_huge: u8[>..] = [0x10, 0x00, 0x08, 0, 0, 0x10, 0x01, 0, 1, 0, 0, 0, 0, 0xAA];
+    var split_ok:   u8[>..] = [0x10, 0x00, 0x08, 0, 0, 0, 2, 0, 1, 0, 0, 0, 1, 0xAA];
+    assert(!bedrock_packets::parse_frameset_frame(split_zero, 0).ok);
+    assert(!bedrock_packets::parse_frameset_frame(split_oob, 0).ok);
+    assert(!bedrock_packets::parse_frameset_frame(split_huge, 0).ok);
+    let pf_ok = bedrock_packets::parse_frameset_frame(split_ok, 0);
+    assert(pf_ok.ok && pf_ok.is_split && pf_ok.split_count == 2 && pf_ok.split_index == 1 && pf_ok.payload_len == 1);
+
+    assert(bedrock_packets::subchunk_enc_word_count(33) == 0);
+    assert(bedrock_packets::subchunk_enc_word_count(255) == 0);
+    var sc_out: u8[>..] = [];
+    bedrock_packets::subchunk_enc_write_paletted_layer(sc_out, 33, 2);
+    assert(sc_out.len == 0);
+
+    // 6. java/waypoints angle_diff_abs & java/chunks record_chunk_batch_received with NaN/±Inf.
+    var nan32_b:  u8[>..] = [0x7F, 0xC0, 0x00, 0x00];
+    var pinf32_b: u8[>..] = [0x7F, 0x80, 0x00, 0x00];
+    var ninf32_b: u8[>..] = [0xFF, 0x80, 0x00, 0x00];
+    let nan32, ok_n32 = binary::read_f32be(nan32_b, 0);
+    let pinf32, ok_p32 = binary::read_f32be(pinf32_b, 0);
+    let ninf32, ok_m32 = binary::read_f32be(ninf32_b, 0);
+    assert(ok_n32 && ok_p32 && ok_m32);
+    assert(java_proto::angle_diff_abs(nan32, 0.0) == 0.0);
+    assert(java_proto::angle_diff_abs(0.0, nan32) == 0.0);
+    assert(java_proto::angle_diff_abs(pinf32, 0.0) == 0.0);
+    assert(java_proto::angle_diff_abs(0.0, ninf32) == 0.0);
+    assert(java_proto::angle_diff_abs(1.0, 1.0) == 0.0);
+
+    java_proto::record_chunk_batch_received(10401, 12.0);
+    assert(java_proto::desired_chunks_for_fd(10401, 4) == 12);
+    java_proto::record_chunk_batch_received(10401, nan32);
+    java_proto::record_chunk_batch_received(10401, pinf32);
+    java_proto::record_chunk_batch_received(10401, ninf32);
+    assert(java_proto::desired_chunks_for_fd(10401, 4) == 12);
+    java_proto::record_chunk_batch_received(10402, nan32);
+    assert(java_proto::desired_chunks_for_fd(10402, 7) == 7);
+
+    // 7. skinbridge/mineskin invalid api_key (\r\n) & private/loopback skin_url SSRF rejection.
+    assert(skinbridge::mineskin_is_valid_api_key("valid-key_123"));
+    assert(!skinbridge::mineskin_is_valid_api_key("bad\r\nX-Injected: 1"));
+    assert(!skinbridge::mineskin_is_valid_api_key("bad\nkey"));
+    assert(!skinbridge::mineskin_is_valid_api_key("bad\rkey"));
+    assert(skinbridge::mineskin_is_valid_skin_url("https://textures.minecraft.net/texture/abc"));
+    assert(!skinbridge::mineskin_is_valid_skin_url("http://textures.minecraft.net/texture/abc"));
+    assert(!skinbridge::mineskin_is_valid_skin_url("https://127.0.0.1/skin.png"));
+    assert(!skinbridge::mineskin_is_valid_skin_url("https://10.0.0.1/skin.png"));
+    assert(!skinbridge::mineskin_is_valid_skin_url("https://192.168.1.1/skin.png"));
+    assert(!skinbridge::mineskin_is_valid_skin_url("https://169.254.169.254/latest/meta-data/"));
+    assert(!skinbridge::mineskin_is_valid_skin_url("https://localhost/skin.png"));
+    assert(!skinbridge::mineskin_is_valid_skin_url("https://[::1]/skin.png"));
+
+    // 8. resourcepack/convert unsafe path traversal & JSON escaping; zip non-root manifest rejection.
+    assert(resourcepack::is_safe_rel_path("textures/blocks/stone.png"));
+    assert(!resourcepack::is_safe_rel_path("../escape.png"));
+    assert(!resourcepack::is_safe_rel_path("a/../b.png"));
+    assert(!resourcepack::is_safe_rel_path("/abs/path.png"));
+    assert(!resourcepack::is_safe_rel_path("C:drive.png"));
+    assert(!resourcepack::is_safe_rel_path("win\\path.png"));
+    assert(!resourcepack::is_safe_rel_path(""));
+
+    var jesc: u8[>..] = [];
+    resourcepack::append_json_escaped("a\"b\\c\nd\re\tf", jesc);
+    assert(jesc[..] == "a\\\"b\\\\c\\nd\\re\\tf");
+
+    assert(resourcepack::is_manifest_entry_name("manifest.json"));
+    assert(!resourcepack::is_manifest_entry_name("sub/manifest.json"));
+    assert(!resourcepack::is_manifest_entry_name("../manifest.json"));
+    assert(!resourcepack::is_manifest_entry_name("/manifest.json"));
+
+    var z_sub:  u8[>..]                         = [];
+    var ze_sub: resourcepack::ZipEntryMeta[>..] = [];
+    assert(resourcepack::write_zip_member(z_sub, ze_sub, "sub/manifest.json", "{}"));
+    assert(resourcepack::finish_zip(z_sub, ze_sub));
+    var m_out: u8[>..] = [];
+    assert(!resourcepack::extract_zip_manifest(z_sub, m_out));
+
+    var z_root:  u8[>..]                         = [];
+    var ze_root: resourcepack::ZipEntryMeta[>..] = [];
+    assert(resourcepack::write_zip_member(z_root, ze_root, "manifest.json", "{}"));
+    assert(resourcepack::finish_zip(z_root, ze_root));
+    assert(resourcepack::extract_zip_manifest(z_root, m_out) && m_out[..] == "{}");
 }

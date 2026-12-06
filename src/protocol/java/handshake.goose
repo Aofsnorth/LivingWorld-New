@@ -430,6 +430,10 @@ fn handle_pre_play(
         },
         Login => {
             if pid == java_packets::SB_LOGIN_HELLO {
+                if c.login_finished_sent {
+                    close_pre_play_conn(c);
+                    return;
+                }
                 let uname, n1, ok = codec::read_string(payload, 0, 16);
                 let tail_ok = payload.len == n1 || payload.len == n1 + 16;
                 if !ok || !tail_ok || !java_packets::is_valid_java_username(uname) {
@@ -444,8 +448,22 @@ fn handle_pre_play(
                     send_login_disconnect_and_close(c, "{\"translate\":\"multiplayer.disconnect.not_whitelisted\"}");
                     return;
                 }
-                // Evict any stale connection holding the same username (rapid-reconnect safety)
                 let cur_fd = c.fd;
+                if s.max_p > 0 && !access::is_op(access::g_ops, uname) {
+                    var active_others: i32 = 0;
+                    for &other in s.conns {
+                        if other.fd >= 0 && other.fd != cur_fd
+                            && (other.state == ConnState.Play || other.state == ConnState.Configuration || other.login_finished_sent)
+                            && !config::eq_ignore_case(other.username, uname) {
+                            active_others++;
+                        }
+                    }
+                    if active_others >= s.max_p {
+                        send_login_disconnect_and_close(c, "{\"translate\":\"multiplayer.disconnect.server_full\"}");
+                        return;
+                    }
+                }
+                // Evict any stale connection holding the same username (rapid-reconnect safety)
                 for &other in s.conns {
                     if other.fd >= 0 && other.fd != cur_fd && config::eq_ignore_case(other.username, uname) {
                         jhs_clear_pending_mandatory_packs(other.fd);

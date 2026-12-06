@@ -223,8 +223,12 @@ fn is_baby_metadata_species(species: u8) -> bool {
         || species == mob::MOB_ZOMBIFIED_PIGLIN;
 }
 
+// Java 26.3 Piglin extends AbstractPiglin (index 16 = DATA_IMMUNE_TO_ZOMBIFICATION),
+// so Piglin.DATA_BABY_ID is index 17 (unlike AgeableMob/Zombie index 16).
+const META_INDEX_PIGLIN_BABY: u8 = 17;
+
 // Java 26.3 mob metadata update for entity flags (index 0), LivingEntity health (index 9),
-// and species-specific metadata (Ageable/Zombie baby, Slime/MagmaCube size, Creeper swell/ignited,
+// and species-specific metadata (Ageable/Zombie/Piglin baby, Slime/MagmaCube size, Creeper swell/ignited,
 // Sheep sheared, Wolf tamed/sitting).
 fn encode_mob_metadata(out: u8[>..]&, m: mob::MobEntity&) {
     g_jp_meta_body.clear();
@@ -240,7 +244,8 @@ fn encode_mob_metadata(out: u8[>..]&, m: mob::MobEntity&) {
         binary::write_f32be(g_jp_meta_body, m.health);
     }
     if m.baby && is_baby_metadata_species(m.species) {
-        g_jp_meta_body.push(META_INDEX_AGEABLE_BABY);
+        let baby_idx: u8 = if m.species == mob::MOB_PIGLIN { META_INDEX_PIGLIN_BABY } else { META_INDEX_AGEABLE_BABY };
+        g_jp_meta_body.push(baby_idx);
         codec::write_i32(g_jp_meta_body, META_TYPE_BOOL);
         g_jp_meta_body.push(1);
     }

@@ -20,8 +20,13 @@ var g_ms_req_body:     u8[>..] = [];
 var g_ms_hdrs:         u8[>..] = [];
 var g_ms_resp:         u8[>..] = [];
 
+const MINESKIN_URL_MAX:       i64 = 2048;
+const MINESKIN_ASCII_CTL_END: u8  = 32;
+const MINESKIN_ASCII_DEL:     u8  = 127;
+
 // Builds an HTTP/1.1 200 OK response serving a PNG skin texture from the local texture server.
 fn build_http_png_response(png_bytes: const u8[:], out: u8[>..]&) {
+    out.clear();
     format(out,
         "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ",
         png_bytes.len,
@@ -83,6 +88,212 @@ fn build_mineskin_multipart(png_bytes: const u8[:], slim: bool, out_body: u8[>..
     );
 }
 
+fn mineskin_is_valid_api_key(api_key: const u8[:]) -> bool {
+    for i in api_key.len {
+        let c = api_key[i];
+        if c == '\r' || c == '\n' || c < MINESKIN_ASCII_CTL_END || c == MINESKIN_ASCII_DEL {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn mineskin_ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { return b + 32; }
+    return b;
+}
+
+fn mineskin_eq_ci(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        if mineskin_ascii_lower(a[i]) != mineskin_ascii_lower(b[i]) { return false; }
+    }
+    return true;
+}
+
+fn mineskin_ends_with_ci(text: const u8[:], suffix: const u8[:]) -> bool {
+    if text.len < suffix.len { return false; }
+    return mineskin_eq_ci(text[text.len - suffix.len..], suffix);
+}
+
+fn mineskin_is_hex(c: u8) -> bool {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+fn mineskin_is_valid_port(port: const u8[:]) -> bool {
+    if port.len == 0 || port.len > 5 { return false; }
+    var v: i32 = 0;
+    for i in port.len {
+        let c = port[i];
+        if c < '0' || c > '9' { return false; }
+        v = v * 10 + ((c as i32) - ('0' as i32));
+    }
+    return v >= 1 && v <= 65535;
+}
+
+// Returns 1 for a canonical public IPv4 literal, -1 for private/loopback/link-local/reserved IPv4,
+// or 0 if `host` is not a canonical 4-octet decimal IPv4 literal.
+fn mineskin_check_ipv4(host: const u8[:]) -> i32 {
+    var o0:     i32 = 0;
+    var o1:     i32 = 0;
+    var o2:     i32 = 0;
+    var part:   i32 = 0;
+    var val:    i32 = 0;
+    var digits: i32 = 0;
+    var first_zero = false;
+    for i in host.len {
+        let c = host[i];
+        if c == '.' {
+            if digits == 0 || part >= 3 { return 0; }
+            if part == 0 { o0 = val; } else if part == 1 { o1 = val; } else { o2 = val; }
+            part++;
+            val = 0;
+            digits = 0;
+            first_zero = false;
+        } else if c >= '0' && c <= '9' {
+            if digits == 0 && c == '0' { first_zero = true; }
+            if digits > 0 && first_zero { return 0; }
+            if digits >= 3 { return 0; }
+            val = val * 10 + ((c as i32) - ('0' as i32));
+            if val > 255 { return 0; }
+            digits++;
+        } else {
+            return 0;
+        }
+    }
+    if part != 3 || digits == 0 { return 0; }
+    if o0 == 0 || o0 == 10 || o0 == 127 || o0 >= 224 { return -1; }
+    if o0 == 100 && o1 >= 64 && o1 <= 127 { return -1; }
+    if o0 == 169 && o1 == 254 { return -1; }
+    if o0 == 172 && o1 >= 16 && o1 <= 31 { return -1; }
+    if o0 == 192 && o1 == 168 { return -1; }
+    if o0 == 192 && o1 == 0 && o2 == 0 { return -1; }
+    if o0 == 198 && (o1 == 18 || o1 == 19) { return -1; }
+    return 1;
+}
+
+fn mineskin_is_numeric_label(label: const u8[:]) -> bool {
+    if label.len == 0 { return false; }
+    if label.len >= 3 && label[0] == '0' && (label[1] == 'x' || label[1] == 'X') {
+        for i in 2..label.len {
+            if !mineskin_is_hex(label[i]) { return false; }
+        }
+        return true;
+    }
+    for i in label.len {
+        if label[i] < '0' || label[i] > '9' { return false; }
+    }
+    return true;
+}
+
+fn mineskin_is_public_ipv6(inner: const u8[:]) -> bool {
+    if inner.len < 2 { return false; }
+    var colons: i32 = 0;
+    var run:    i32 = 0;
+    for i in inner.len {
+        let c = inner[i];
+        if c == ':' {
+            colons++;
+            run++;
+            if run >= 3 { return false; }
+        } else if mineskin_is_hex(c) {
+            run = 0;
+        } else {
+            return false;
+        }
+    }
+    if colons < 2 { return false; }
+    if inner[0] == ':' || inner[0] == '0' { return false; }
+    var first_end: i64 = 0;
+    while first_end < inner.len && inner[first_end] != ':' { first_end++; }
+    if first_end == 0 || first_end > 4 { return false; }
+    let g0 = inner[..first_end];
+    if mineskin_eq_ci(g0, "100") || mineskin_eq_ci(g0, "2002") { return false; }
+    if inner.len >= 8 && mineskin_eq_ci(inner[..8], "64:ff9b:") { return false; }
+    if first_end == 4 {
+        let c0 = mineskin_ascii_lower(g0[0]);
+        let c1 = mineskin_ascii_lower(g0[1]);
+        let c2 = mineskin_ascii_lower(g0[2]);
+        if c0 == 'f' && (c1 == 'c' || c1 == 'd' || c1 == 'f') { return false; }
+        if c0 == 'f' && c1 == 'e' && ((c2 >= '8' && c2 <= '9') || (c2 >= 'a' && c2 <= 'f')) { return false; }
+    }
+    return true;
+}
+
+// Validates `skin_url` is an HTTPS URL pointing to a public (non-private/loopback/metadata) host.
+fn mineskin_is_valid_skin_url(url: const u8[:]) -> bool {
+    if url.len <= 8 || url.len > MINESKIN_URL_MAX { return false; }
+    if url[..8] != "https://" { return false; }
+    for i in url.len {
+        let c = url[i];
+        if c <= ' ' || c >= MINESKIN_ASCII_DEL { return false; }
+    }
+    var auth_end: i64 = url.len;
+    for i in 8..url.len {
+        let c = url[i];
+        if c == '/' || c == '?' || c == '#' {
+            auth_end = i;
+            break;
+        }
+        if c == '@' || c == '\\' { return false; }
+    }
+    let auth = url[8..auth_end];
+    if auth.len == 0 { return false; }
+
+    if auth[0] == '[' {
+        var close: i64 = -1;
+        for i in 1..auth.len {
+            if auth[i] == ']' { close = i; break; }
+        }
+        if close < 0 { return false; }
+        if close + 1 < auth.len {
+            if auth[close + 1] != ':' || close + 2 >= auth.len || !mineskin_is_valid_port(auth[close + 2..]) {
+                return false;
+            }
+        }
+        return mineskin_is_public_ipv6(auth[1..close]);
+    }
+
+    var host_end: i64 = auth.len;
+    for i in auth.len {
+        if auth[i] == ':' {
+            host_end = i;
+            break;
+        }
+    }
+    if host_end < auth.len {
+        if host_end + 1 >= auth.len || !mineskin_is_valid_port(auth[host_end + 1..]) { return false; }
+    }
+    var trim_end = host_end;
+    if trim_end > 0 && auth[trim_end - 1] == '.' {
+        trim_end = trim_end - 1;
+    }
+    let host = auth[..trim_end];
+    if host.len == 0 || host[0] == '.' || host[host.len - 1] == '.' { return false; }
+
+    let ipv4 = mineskin_check_ipv4(host);
+    if ipv4 < 0 { return false; }
+    if ipv4 > 0 { return true; }
+
+    var last_dot: i64 = -1;
+    for i in host.len {
+        if host[i] == '.' {
+            if i > 0 && host[i - 1] == '.' { return false; }
+            last_dot = i;
+        }
+    }
+    if last_dot < 0 { return false; }
+    if mineskin_is_numeric_label(host[last_dot + 1..]) { return false; }
+    if mineskin_ends_with_ci(host, ".localhost")
+        || mineskin_ends_with_ci(host, ".local")
+        || mineskin_ends_with_ci(host, ".internal")
+        || mineskin_ends_with_ci(host, ".localdomain")
+    {
+        return false;
+    }
+    return true;
+}
+
 // Normalize a Bedrock RGBA skin to 64x64 PNG, upload to MineSkin to obtain Mojang-signed
 // (value, signature) textures for Java clients, and cache results by SHA-256(png|variant).
 fn upload_mineskin_png(
@@ -95,6 +306,7 @@ fn upload_mineskin_png(
     out_val: u8[>..]&,
     out_sig: u8[>..]&,
 ) -> bool {
+    if !mineskin_is_valid_api_key(api_key) { return false; }
     g_ms_norm64.clear();
     if !compress_bedrock_skin_rgba(rgba, width, height, g_ms_norm64) || g_ms_norm64.len != JAVA_SKIN_BYTES {
         return false;
@@ -157,6 +369,7 @@ fn start_mineskin_png_async(
     out_sig: u8[>..]&,
 ) -> bool, i64 {
     out_sha.clear();
+    if !mineskin_is_valid_api_key(api_key) { return false, -1; }
     g_ms_norm64.clear();
     if !compress_bedrock_skin_rgba(rgba, width, height, g_ms_norm64) || g_ms_norm64.len != JAVA_SKIN_BYTES {
         return false, -1;
@@ -226,13 +439,18 @@ fn upload_mineskin_url(
     api_key:  const u8[:],
     out_body: u8[>..]&,
 ) -> i32 {
+    if !mineskin_is_valid_skin_url(skin_url) || !mineskin_is_valid_api_key(api_key) {
+        return -1;
+    }
     let existing = cache_lookup(cache, sha256);
     if existing >= 0 {
         out_body.append(cache.entries[existing].value);
         return HTTP_STATUS_OK;
     }
     g_ms_req_body.clear();
-    format(g_ms_req_body, "{\"url\":\"", skin_url, "\",\"visibility\":1}");
+    g_ms_req_body.append("{\"url\":");
+    json::format_string(g_ms_req_body, skin_url);
+    g_ms_req_body.append(",\"visibility\":1}");
     g_ms_hdrs.clear();
     if api_key.len > 0 {
         format(g_ms_hdrs, "Content-Type: application/json\r\nAuthorization: Bearer ", api_key, "\r\n");

@@ -13,6 +13,23 @@ import entity.player;
 // Module-level reusable scratch buffer for Java damage/feedback packet body encoding.
 var g_jp_dmg_body: u8[>..] = [];
 
+const DMG_I32_MIN:     i32 = -2147483647 - 1;
+const DMG_I32_MAX:     i32 = 2147483647;
+const DMG_I32_MIN_F64: f64 = -2147483648.0;
+const DMG_I32_MAX_F64: f64 = 2147483647.0;
+
+// Saturating Java-parity f64 -> i32 conversion (guards NaN, +/-Inf, and out-of-range casts).
+fn clamp_f64_to_i32(v: f64) -> i32 {
+    if !is_finite(v) {
+        if v > 0.0 { return DMG_I32_MAX; }
+        if v < 0.0 { return DMG_I32_MIN; }
+        return 0;
+    }
+    if v >= DMG_I32_MAX_F64 { return DMG_I32_MAX; }
+    if v <= DMG_I32_MIN_F64 { return DMG_I32_MIN; }
+    return v as i32;
+}
+
 // Contact damage has neither an attacker nor a separate source position.
 fn encode_contact_damage_event(out: u8[>..]&, entity_id: i32, damage_type: i32) {
     g_jp_dmg_body.clear();
@@ -35,8 +52,8 @@ fn encode_damage_event(
     g_jp_dmg_body.clear();
     codec::write_i32(g_jp_dmg_body, entity_id);
     codec::write_i32(g_jp_dmg_body, damage_type);
-    codec::write_i32(g_jp_dmg_body, if source_cause_id > 0 { source_cause_id + 1 } else { 0 });
-    codec::write_i32(g_jp_dmg_body, if source_direct_id > 0 { source_direct_id + 1 } else { 0 });
+    codec::write_i32(g_jp_dmg_body, if source_cause_id > 0 && source_cause_id < DMG_I32_MAX { source_cause_id + 1 } else { 0 });
+    codec::write_i32(g_jp_dmg_body, if source_direct_id > 0 && source_direct_id < DMG_I32_MAX { source_direct_id + 1 } else { 0 });
     g_jp_dmg_body.push(0);
     codec::frame_java_packet(out, CB_PLAY_DAMAGE_EVENT, g_jp_dmg_body);
 }
@@ -91,7 +108,7 @@ fn encode_level_particles_with_override(
         },
         Vibration => {
             codec::write_i32(g_jp_dmg_body, 0);
-            binary::write_u64be(g_jp_dmg_body, codec::pack_pos(x as i32, y as i32, z as i32));
+            binary::write_u64be(g_jp_dmg_body, codec::pack_pos(clamp_f64_to_i32(x), clamp_f64_to_i32(y), clamp_f64_to_i32(z)));
             codec::write_i32(g_jp_dmg_body, 1);
         },
         Trail => {
@@ -163,9 +180,9 @@ fn encode_direct_sound(
     codec::write_string(g_jp_dmg_body, sound_name);
     g_jp_dmg_body.push(0); // has_fixed_range = false
     codec::write_i32(g_jp_dmg_body, category);
-    binary::write_i32be(g_jp_dmg_body, (x * 8.0) as i32);
-    binary::write_i32be(g_jp_dmg_body, (y * 8.0) as i32);
-    binary::write_i32be(g_jp_dmg_body, (z * 8.0) as i32);
+    binary::write_i32be(g_jp_dmg_body, clamp_f64_to_i32(x * 8.0));
+    binary::write_i32be(g_jp_dmg_body, clamp_f64_to_i32(y * 8.0));
+    binary::write_i32be(g_jp_dmg_body, clamp_f64_to_i32(z * 8.0));
     binary::write_f32be(g_jp_dmg_body, volume);
     binary::write_f32be(g_jp_dmg_body, pitch);
     binary::write_i64be(g_jp_dmg_body, seed);
@@ -175,12 +192,13 @@ fn encode_direct_sound(
 // A positional hurt sound is sent to observers; the damaged Java client
 // plays its own sound when handling the damage event.
 fn encode_registered_player_sound(out: u8[>..]&, sound_id: i32, x: f64, y: f64, z: f64, volume: f32, pitch: f32, seed: i64) {
+    if sound_id < 0 || sound_id >= DMG_I32_MAX { return; }
     g_jp_dmg_body.clear();
     codec::write_i32(g_jp_dmg_body, sound_id + 1);
     codec::write_i32(g_jp_dmg_body, sound::SOUND_CAT_PLAYER);
-    binary::write_i32be(g_jp_dmg_body, (x * 8.0) as i32);
-    binary::write_i32be(g_jp_dmg_body, (y * 8.0) as i32);
-    binary::write_i32be(g_jp_dmg_body, (z * 8.0) as i32);
+    binary::write_i32be(g_jp_dmg_body, clamp_f64_to_i32(x * 8.0));
+    binary::write_i32be(g_jp_dmg_body, clamp_f64_to_i32(y * 8.0));
+    binary::write_i32be(g_jp_dmg_body, clamp_f64_to_i32(z * 8.0));
     binary::write_f32be(g_jp_dmg_body, volume);
     binary::write_f32be(g_jp_dmg_body, pitch);
     binary::write_i64be(g_jp_dmg_body, seed);

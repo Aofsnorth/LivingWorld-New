@@ -39,7 +39,8 @@ fn pack_dir_to_zip(dir_path: const u8[:], out: u8[>..]&) -> bool {
     var entries: ZipEntryMeta[>..] = [];
 
     while head < queue.len {
-        let rel_dir: const u8[:] = queue[head];
+        var rel_dir: u8[>..] = [];
+        rel_dir.append(queue[head]);
         head += 1;
 
         var cur_dir: u8[>..] = [];
@@ -52,11 +53,15 @@ fn pack_dir_to_zip(dir_path: const u8[:], out: u8[>..]&) -> bool {
         if !list_dir(cur_dir, listing) { continue; }
 
         var start: i64 = 0;
-        for i in listing.len {
-            if listing[i] == '\n' {
+        for i in listing.len + 1 {
+            if i == listing.len || listing[i] == '\n' {
+                if i == start {
+                    start = i + 1;
+                    continue;
+                }
                 let name = listing[start..i];
                 start = i + 1;
-                if name.len == 0 { continue; }
+                if name == "." || name == ".." { continue; }
                 var rel_path: u8[>..] = [];
                 if rel_dir.len == 0 {
                     rel_path.append(name);
@@ -147,10 +152,7 @@ fn finish_zip(out: u8[>..]&, entries: const ZipEntryMeta[:]) -> bool {
 }
 
 fn is_manifest_entry_name(name: const u8[:]) -> bool {
-    if name == "manifest.json" { return true; }
-    let suffix = "/manifest.json";
-    if name.len > suffix.len && name[(name.len - suffix.len)..] == suffix { return true; }
-    return false;
+    return name == "manifest.json";
 }
 
 // Extracts `manifest.json` from a Bedrock `.zip` or `.mcpack` archive (supporting both
@@ -167,8 +169,12 @@ fn extract_zip_manifest(zip_data: const u8[:], out: u8[>..]&) -> bool {
     while scan >= min_eocd {
         let esig, eok = binary::read_u32le(zip_data, scan);
         if eok && esig == ZIP_EOCD_SIG {
-            eocd_off = scan;
-            break;
+            let cmt_len_u, ok_cmt = binary::read_u16le(zip_data, scan + 20);
+            let cmt_len: i64 = cmt_len_u;
+            if ok_cmt && scan + ZIP_EOCD_MIN_LEN + cmt_len == zip_data.len {
+                eocd_off = scan;
+                break;
+            }
         }
         scan--;
     }
@@ -180,7 +186,7 @@ fn extract_zip_manifest(zip_data: const u8[:], out: u8[>..]&) -> bool {
     if !ok_ce || !ok_cs || !ok_co { return false; }
     let cd_off: i64 = cd_off_u;
     let cd_end: i64 = cd_off + cd_size_u;
-    if cd_off < 0 || cd_end > zip_data.len { return false; }
+    if cd_off < 0 || cd_end > eocd_off { return false; }
 
     var pos: i64 = cd_off;
     for _ in cd_entries_u as i64 {
@@ -209,6 +215,8 @@ fn extract_zip_manifest(zip_data: const u8[:], out: u8[>..]&) -> bool {
             let d_end:   i64 = d_start + comp_sz_u;
             if d_start < 0 || d_end > zip_data.len { return false; }
             if method == ZIP_METHOD_STORED {
+                let comp_sz: i64 = comp_sz_u;
+                if comp_sz <= 0 || comp_sz > MAX_MANIFEST_DECOMPRESS_BYTES { return false; }
                 out.append(zip_data[d_start..d_end]);
                 return out.len > 0;
             }

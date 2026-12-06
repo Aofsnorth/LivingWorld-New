@@ -246,6 +246,7 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
     let y, ok4 = binary::read_f32le(payload, 12);
     let z, ok5 = binary::read_f32le(payload, 16);
     if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 { return a, false; }
+    if !is_finite(pitch) || !is_finite(yaw) || !is_finite(x) || !is_finite(y) || !is_finite(z) { return a, false; }
     a.pitch = pitch;
     a.yaw = yaw;
     a.head_yaw = yaw;
@@ -257,13 +258,12 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
         let mx, okmx = binary::read_f32le(payload, 20);
         let mz, okmz = binary::read_f32le(payload, 24);
         let hy, okhy = binary::read_f32le(payload, 28);
-        if okmx && okmz {
-            a.move_x = mx;
-            a.move_z = mz;
+        if !okmx || !okmz || !okhy || !is_finite(mx) || !is_finite(mz) || !is_finite(hy) {
+            return a, false;
         }
-        if okhy {
-            a.head_yaw = hy;
-        }
+        a.move_x = mx;
+        a.move_z = mz;
+        a.head_yaw = hy;
         let cnt, n1, okc = codec::read_i32(payload, 32);
         if okc && cnt >= 0 && cnt <= 80 {
             var off = 32 + n1;
@@ -278,6 +278,7 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
                 off += nf;
             }
             if ok_all {
+                var core_ok = false;
                 a.flags = flags;
                 // Parse InputMode(u32), PlayMode(u32), InteractionModel(zz32), InteractRot(8B), Tick(u64), Delta(12B)
                 let _, nm1, okm1 = codec::read_i32(payload, off);
@@ -288,11 +289,19 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
                         off += nm2;
                         let _, nm3, okm3 = codec::read_zigzag32(payload, off);
                         if okm3 && off + nm3 + 8 <= payload.len {
+                            let ip, okip = binary::read_f32le(payload, off + nm3);
+                            let iy, okiy = binary::read_f32le(payload, off + nm3 + 4);
+                            if !okip || !okiy || !is_finite(ip) || !is_finite(iy) { return a, false; }
                             off += nm3 + 8; // skip InteractionModel + InteractPitch/Yaw
                             let tk, ntk, oktk = codec::read_i64(payload, off);
                             if oktk && off + ntk + 12 <= payload.len {
+                                let dx, okdx = binary::read_f32le(payload, off + ntk);
+                                let dy, okdy = binary::read_f32le(payload, off + ntk + 4);
+                                let dz, okdz = binary::read_f32le(payload, off + ntk + 8);
+                                if !okdx || !okdy || !okdz || !is_finite(dx) || !is_finite(dy) || !is_finite(dz) { return a, false; }
                                 a.tick = tk as! u64;
                                 off += ntk + 12; // skip Tick + Delta(vec3f)
+                                core_ok = true;
                                 // Optional[ItemInteractionData], Optional[ItemStackRequest], Optional[BlockActions]
                                 if off + 1 <= payload.len {
                                     let has_item_tx = payload[off] != 0;
@@ -396,7 +405,17 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
                                                                                 }
                                                                             }
                                                                         }
-                                                                        if !full_ok { can_continue = false; }
+                                                                        if !full_ok {
+                                                                            a.has_item_tx = false;
+                                                                            a.item_action_type = 0;
+                                                                            a.item_bx = 0;
+                                                                            a.item_by = 0;
+                                                                            a.item_bz = 0;
+                                                                            a.item_face = 1;
+                                                                            a.item_hotbar_slot = -1;
+                                                                            a.item_hand = 0;
+                                                                            can_continue = false;
+                                                                        }
                                                                     } else {
                                                                         can_continue = false;
                                                                     }
@@ -431,6 +450,7 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
                                             if ok_sr {
                                                 off = next_off;
                                             } else {
+                                                a.stack_req_off = -1;
                                                 can_continue = false;
                                             }
                                         }
@@ -440,25 +460,25 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
                                         off++;
                                         if has_blk_acts {
                                             let bacnt, nba, okba = codec::read_i32(payload, off);
-                                            if okba && bacnt > 0 && bacnt <= 64 {
+                                            if okba && bacnt >= 0 && bacnt <= 64 {
                                                 off += nba;
                                                 for _ in bacnt {
                                                     // Protocol 2225 Cereal PlayerBlockActionData always serializes
                                                     // Action(zz32) + Position(3x zz32) + Facing(zz32), including StopDestroyBlock (0,0,0,0).
                                                     let act, na, oka = codec::read_zigzag32(payload, off);
-                                                    if !oka { break; }
+                                                    if !oka { can_continue = false; break; }
                                                     off += na;
                                                     let bx, nx, okx = codec::read_zigzag32(payload, off);
-                                                    if !okx { break; }
+                                                    if !okx { can_continue = false; break; }
                                                     off += nx;
                                                     let by, ny, oky = codec::read_zigzag32(payload, off);
-                                                    if !oky { break; }
+                                                    if !oky { can_continue = false; break; }
                                                     off += ny;
                                                     let bz, nz, okz = codec::read_zigzag32(payload, off);
-                                                    if !okz { break; }
+                                                    if !okz { can_continue = false; break; }
                                                     off += nz;
                                                     let face, nfc, okfc = codec::read_zigzag32(payload, off);
-                                                    if !okfc { break; }
+                                                    if !okfc { can_continue = false; break; }
                                                     off += nfc;
                                                     if a.block_actions.len < 16 {
                                                         a.block_actions.push(BlockAction {
@@ -470,6 +490,8 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
                                                         });
                                                     }
                                                 }
+                                            } else {
+                                                can_continue = false;
                                             }
                                         }
                                     }
@@ -501,6 +523,9 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
                                         let rmx, ormx = binary::read_f32le(payload, off + 20);
                                         let rmz, ormz = binary::read_f32le(payload, off + 24);
                                         if oamx && oamz && ocx && ocy && ocz && ormx && ormz {
+                                            if !is_finite(amx) || !is_finite(amz) || !is_finite(cx) || !is_finite(cy) || !is_finite(cz) || !is_finite(rmx) || !is_finite(rmz) {
+                                                return a, false;
+                                            }
                                             a.has_tail_vectors = true;
                                             a.analog_move_x = amx;
                                             a.analog_move_z = amz;
@@ -516,16 +541,17 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
                         }
                     }
                 }
-                return a, true;
+                return a, core_ok;
             }
         }
+        return a, false;
     }
-    // Compact fallback (unit test format)
+    // Compact fallback (exact unit-test fixture layout: 5*f32 + flags(varuint64) + tick(varuint64), no trailing bytes).
     let flags, n1, ok6 = codec::read_i64(payload, 20);
-    if ok6 {
-        a.flags = flags as! u64;
-        let tick, _, ok7 = codec::read_i64(payload, 20 + n1);
-        if ok7 { a.tick = tick as! u64; }
-    }
+    if !ok6 { return a, false; }
+    let tick, n2, ok7 = codec::read_i64(payload, 20 + n1);
+    if !ok7 || 20 + n1 + n2 != payload.len { return a, false; }
+    a.flags = flags as! u64;
+    a.tick = tick as! u64;
     return a, true;
 }

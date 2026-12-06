@@ -10,6 +10,7 @@ import protocol.bedrock_packets.entities_items;
 const INV_ACT_SRC_CONTAINER: i32 = 0;
 const INV_ACT_SRC_WORLD:     i32 = 2;
 const INV_ACT_SRC_CREATIVE:  i32 = 3;
+const INV_TX_MAX_ACTIONS:    i32 = 16;
 
 struct InvAction {
     source_type: i32  = 0,
@@ -76,7 +77,7 @@ fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
     off += n2;
     tx.tx_type = tx_type;
     let act_cnt, n3, ok3 = codec::read_i32(payload, off);
-    if !ok3 || act_cnt < 0 || act_cnt > 64 { return tx, false; }
+    if !ok3 || act_cnt < 0 || act_cnt > INV_TX_MAX_ACTIONS { return tx, false; }
     off += n3;
     for _ in act_cnt {
         let src_type, ns1, oks1 = codec::read_i32(payload, off);
@@ -210,6 +211,7 @@ fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
             let cy, ok_cy = binary::read_f32le(payload, off_it + 16);
             let cz, ok_cz = binary::read_f32le(payload, off_it + 20);
             if !ok_fx || !ok_fy || !ok_fz || !ok_cx || !ok_cy || !ok_cz { return tx, false; }
+            if !is_finite(fx) || !is_finite(fy) || !is_finite(fz) || !is_finite(cx) || !is_finite(cy) || !is_finite(cz) { return tx, false; }
             off = off_it + 24;
             if off != payload.len { return tx, false; }
             tx.item_net_id = item_id;

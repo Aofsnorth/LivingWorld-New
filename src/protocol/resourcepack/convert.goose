@@ -9,11 +9,64 @@ const JAVA_DEFAULT_PACK_FORMAT: i32 = 97;
 const PACK_REL_PATH_CAP:        i64 = 256;
 const CONVERTED_PACK_HEADER_UUID = "11111111-2222-3333-4444-555555555555";
 const CONVERTED_PACK_MODULE_UUID = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+const JSON_CTRL_LIMIT: u8 = 0x20;
+
+fn append_json_escaped(s: const u8[:], out: u8[>..]&) {
+    let hex = "0123456789abcdef";
+    for i in s.len {
+        let c = s[i];
+        if c == '"' {
+            out.append("\\\"");
+        } else if c == '\\' {
+            out.append("\\\\");
+        } else if c == '\n' {
+            out.append("\\n");
+        } else if c == '\r' {
+            out.append("\\r");
+        } else if c == '\t' {
+            out.append("\\t");
+        } else if c < JSON_CTRL_LIMIT {
+            let ci = c as i64;
+            out.append("\\u00");
+            out.push(hex[ci / 16]);
+            out.push(hex[ci % 16]);
+        } else {
+            out.push(c);
+        }
+    }
+}
+
+fn has_path_sep_or_nul(s: const u8[:]) -> bool {
+    for i in s.len {
+        if s[i] == '/' || s[i] == '\\' || s[i] == 0 { return true; }
+    }
+    return false;
+}
+
+fn is_safe_rel_path(path: const u8[:]) -> bool {
+    if path.len == 0 || path[0] == '/' { return false; }
+    if path.len >= 2 && path[1] == ':' { return false; }
+    var seg_start: i64 = 0;
+    for i in path.len + 1 {
+        if i == path.len || path[i] == '/' {
+            if i > seg_start {
+                let seg = path[seg_start..i];
+                if seg == ".." || seg == "." { return false; }
+            }
+            seg_start = i + 1;
+        } else if path[i] == '\\' || path[i] == 0 {
+            return false;
+        }
+    }
+    return true;
+}
 
 // Generates a valid Java Edition 26.3 `pack.mcmeta` JSON string (resource pack format 97.1).
 fn build_java_pack_mcmeta(description: const u8[:], pack_format: i32, out: u8[>..]&) {
     let pf = if pack_format > 0 { pack_format } else { JAVA_DEFAULT_PACK_FORMAT };
-    format(out, "{\n  \"pack\": {\n    \"pack_format\": ", pf, ",\n    \"min_format\": [", pf, ", 1],\n    \"max_format\": [", pf, ", 1],\n    \"description\": \"", description, "\"\n  }\n}\n");
+    var esc_desc: u8[>..] = [];
+    append_json_escaped(description, esc_desc);
+    format(out, "{\n  \"pack\": {\n    \"pack_format\": ", pf, ",\n    \"min_format\": [", pf, ", 1],\n    \"max_format\": [", pf, ", 1],\n    \"description\": \"", esc_desc, "\"\n  }\n}\n");
 }
 
 // Generates a valid Bedrock Edition 26.66 `manifest.json` string (format_version 2).
@@ -24,12 +77,20 @@ fn build_bedrock_manifest_json(
     module_uuid: const u8[:],
     out:         u8[>..]&,
 ) {
+    var esc_name:  u8[>..] = [];
+    var esc_desc:  u8[>..] = [];
+    var esc_huuid: u8[>..] = [];
+    var esc_muuid: u8[>..] = [];
+    append_json_escaped(name, esc_name);
+    append_json_escaped(description, esc_desc);
+    append_json_escaped(header_uuid, esc_huuid);
+    append_json_escaped(module_uuid, esc_muuid);
     format(out,
-        "{\n  \"format_version\": 2,\n  \"header\": {\n    \"name\": \"", name,
-        "\",\n    \"description\": \"", description,
-        "\",\n    \"uuid\": \"", header_uuid,
+        "{\n  \"format_version\": 2,\n  \"header\": {\n    \"name\": \"", esc_name,
+        "\",\n    \"description\": \"", esc_desc,
+        "\",\n    \"uuid\": \"", esc_huuid,
         "\",\n    \"version\": [1, 0, 0],\n    \"min_engine_version\": [1, 26, 66]\n  },\n  \"modules\": [\n    {\n      \"type\": \"resources\",\n      \"uuid\": \"",
-        module_uuid,
+        esc_muuid,
         "\",\n      \"version\": [1, 0, 0]\n    }\n  ]\n}\n",
     );
 }
@@ -37,6 +98,7 @@ fn build_bedrock_manifest_json(
 // Maps a Java resource pack texture path (e.g. `assets/minecraft/textures/block/stone.png`)
 // to its Bedrock equivalent (`textures/blocks/stone.png`).
 fn map_java_to_bedrock_texture(java_path: const u8[:], out: u8[>..]&) -> bool {
+    if !is_safe_rel_path(java_path) { return false; }
     let p_block = "assets/minecraft/textures/block/";
     if java_path.len > p_block.len && java_path[..p_block.len] == p_block {
         out.append("textures/blocks/");
@@ -60,6 +122,7 @@ fn map_java_to_bedrock_texture(java_path: const u8[:], out: u8[>..]&) -> bool {
 
 // Maps a Bedrock resource pack texture path (`textures/blocks/stone.png`) to Java format.
 fn map_bedrock_to_java_texture(bedrock_path: const u8[:], out: u8[>..]&) -> bool {
+    if !is_safe_rel_path(bedrock_path) { return false; }
     let p_blocks = "textures/blocks/";
     if bedrock_path.len > p_blocks.len && bedrock_path[..p_blocks.len] == p_blocks {
         out.append("assets/minecraft/textures/block/");
@@ -93,6 +156,7 @@ fn find_slash(s: const u8[:], start: i64) -> i64 {
 
 // Maps any relative path inside a Java or Bedrock pack directory to the opposite edition.
 fn map_path(rel: const u8[:], from: PackEdition, out: u8[>..]&) -> bool {
+    if !is_safe_rel_path(rel) { return false; }
     if from == PackEdition.Java {
         if rel == "pack.png" {
             out.append("pack_icon.png");
@@ -194,7 +258,8 @@ fn walk_convert(
     var head: i64 = 0;
 
     while head < queue.len {
-        let rel_dir: const u8[:] = queue[head];
+        var rel_dir: u8[>..] = [];
+        rel_dir.append(queue[head]);
         head += 1;
 
         var cur_dir: u8[>..] = [];
@@ -207,16 +272,28 @@ fn walk_convert(
         if !list_dir(cur_dir, listing) { continue; }
 
         var start: i64 = 0;
-        for i in listing.len {
-            if listing[i] == '\n' {
+        for i in listing.len + 1 {
+            if i == listing.len || listing[i] == '\n' {
+                if i == start {
+                    start = i + 1;
+                    continue;
+                }
                 let name = listing[start..i];
                 start = i + 1;
-                if name.len == 0 { continue; }
+                if name == "." || name == ".." { continue; }
+                if has_path_sep_or_nul(name) {
+                    rep.skipped += 1;
+                    continue;
+                }
                 var rel_path: u8[>..] = [];
                 if rel_dir.len == 0 {
                     rel_path.append(name);
                 } else {
                     format(rel_path, rel_dir, "/", name);
+                }
+                if !is_safe_rel_path(rel_path) {
+                    rep.skipped += 1;
+                    continue;
                 }
                 var full_src: u8[>..] = [];
                 format(full_src, src_root, "/", rel_path);
@@ -228,7 +305,7 @@ fn walk_convert(
                     }
                 } else {
                     var dst_rel: u8[>..] = [];
-                    if map_path(rel_path, from, dst_rel) {
+                    if map_path(rel_path, from, dst_rel) && is_safe_rel_path(dst_rel) {
                         var full_dst: u8[>..] = [];
                         format(full_dst, dst_root, "/", dst_rel);
                         make_parent_dir(full_dst);

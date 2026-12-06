@@ -7,6 +7,8 @@ import core.logging;
 import protocol.resourcepack.registry;
 import protocol.resourcepack.zip;
 
+const VERSION_PART_MAX: i32 = 2147483647;
+
 // Extracts the first `"uuid": "<value>"` string value from a Bedrock manifest.json buffer.
 fn extract_manifest_uuid(json: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
@@ -52,7 +54,9 @@ fn extract_manifest_version(json: const u8[:], out: u8[>..]&) -> bool {
                     if json[j] >= '0' && json[j] <= '9' {
                         var v: i32 = 0;
                         while j < json.len && json[j] >= '0' && json[j] <= '9' {
-                            v = v * 10 + (json[j] - '0');
+                            let d: i32 = json[j] - '0';
+                            if v > (VERSION_PART_MAX - d) / 10 { return false; }
+                            v = v * 10 + d;
                             j++;
                         }
                         nums[nidx] = v;
@@ -80,7 +84,8 @@ fn load_bedrock_pack_dir(reg: Registry&, dir_path: const u8[:], mandatory: bool,
     format(mpath, dir_path, "/manifest.json");
     if !file_exists(mpath) { return false; }
     var mjson: u8[>..] = [];
-    if !read_file(mpath, mjson) || mjson.len == 0 { return false; }
+    if !read_file(mpath, mjson) || mjson.len == 0 || mjson.len > MAX_MANIFEST_DECOMPRESS_BYTES { return false; }
+    if manifest_has_quarantined_uuid(mjson) { return false; }
     var uuid: u8[>..] = [];
     if !extract_manifest_uuid(mjson, uuid) { return false; }
     if is_reserved_cooldown_uuid(uuid) { return false; }
@@ -93,6 +98,15 @@ fn load_bedrock_pack_dir(reg: Registry&, dir_path: const u8[:], mandatory: bool,
     }
     var zip_bytes: u8[>..] = [];
     if !pack_dir_to_zip(dir_path, zip_bytes) || zip_bytes.len == 0 { return false; }
+    if zip_bytes.len > MAX_PACK_ARCHIVE_BYTES {
+        var msg: u8[>..] = [];
+        format(
+            msg, "Rejecting oversized Bedrock pack archive ", dir_path,
+            " (", zip_bytes.len, " > ", MAX_PACK_ARCHIVE_BYTES, " bytes)",
+        );
+        logging::warn("resourcepack", msg);
+        return false;
+    }
     register_bytes(reg, uuid, ver, zip_bytes, mandatory, subpack);
     return true;
 }
@@ -163,11 +177,15 @@ fn load_bedrock_packs_root(reg: Registry&, packs_dir: const u8[:], mandatory: bo
     if !list_dir(packs_dir, listing) { return 0; }
     var loaded: i64 = 0;
     var start:  i64 = 0;
-    for i in listing.len {
-        if listing[i] == '\n' {
+    for i in listing.len + 1 {
+        if i == listing.len || listing[i] == '\n' {
+            if i == start {
+                start = i + 1;
+                continue;
+            }
             let name = listing[start..i];
             start = i + 1;
-            if name.len == 0 { continue; }
+            if name == "." || name == ".." { continue; }
             var full: u8[>..] = [];
             format(full, packs_dir, "/", name);
             if load_bedrock_pack(reg, full, mandatory) {

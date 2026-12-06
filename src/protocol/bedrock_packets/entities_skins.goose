@@ -10,6 +10,7 @@ import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
 
 const SKIN_DEFAULT_DIM:    u32 = 64;
+const SKIN_MAX_DIM:        u32 = 256;
 const SKIN_MAX_RGBA_BYTES: i64 = 262144;
 const CAPE_MAX_RGBA_BYTES: i64 = 8192;
 const DEVICE_UNKNOWN:      i32 = -1;
@@ -83,7 +84,7 @@ fn write_serialized_skin(
         codec::write_u32(body, blockconv::skin_resource_patch_len() as u32);
         blockconv::append_skin_resource_patch(body);
     }
-    let has_custom = skin_w > 0 && skin_h > 0 && skin_rgba.len == ((skin_w as i64) * skin_h * 4);
+    let has_custom = skin_w > 0 && skin_h > 0 && skin_w <= SKIN_MAX_DIM && skin_h <= SKIN_MAX_DIM && skin_rgba.len == ((skin_w as i64) * skin_h * 4);
     if has_custom || !allow_fallback {
         binary::write_u32le(body, skin_w);
         binary::write_u32le(body, skin_h);
@@ -98,7 +99,7 @@ fn write_serialized_skin(
         body.append(g_bskin_def_rgba);
     }
     codec::write_u32(body, 0); // Animations count
-    let has_cape = cape_w > 0 && cape_h > 0 && cape_rgba.len == ((cape_w as i64) * cape_h * 4);
+    let has_cape = cape_w > 0 && cape_h > 0 && cape_w <= SKIN_MAX_DIM && cape_h <= SKIN_MAX_DIM && cape_rgba.len == ((cape_w as i64) * cape_h * 4);
     if has_cape {
         binary::write_u32le(body, cape_w);
         binary::write_u32le(body, cape_h);
@@ -226,8 +227,9 @@ fn encode_player_skin_full(
     cape_h:    u32,
     cape_id:   const u8[:],
 ) {
+    if skin_w == 0 || skin_h == 0 || skin_w > SKIN_MAX_DIM || skin_h > SKIN_MAX_DIM { return; }
     let expected = (skin_w as i64) * skin_h * 4;
-    if skin_w == 0 || skin_h == 0 || skin_rgba.len != expected { return; }
+    if skin_rgba.len != expected { return; }
     g_bskin_pkt_body.clear();
     write_bedrock_uuid(g_bskin_pkt_body, uuid);
     write_serialized_skin(g_bskin_pkt_body, entity_id, skin_rgba, skin_w, skin_h, skin_slim, cape_rgba, cape_w, cape_h, cape_id, false);
@@ -277,7 +279,12 @@ fn decode_player_skin_with_cape(
     let patch, n3, ok3 = codec::read_string(payload, off, 4096); // SkinResourcePatch (PlayFabID removed in Protocol 2225)
     if !ok3 { return 0, 0, false, 0, 0, false; }
     off += n3;
-    let slim = contains_bytes(patch, "customSlim") || contains_bytes(patch, "slim");
+    let slim = patch == "slim"
+        || patch == "customSlim"
+        || patch == "geometry.humanoid.customSlim"
+        || contains_bytes(patch, "\"geometry.humanoid.customSlim\"")
+        || contains_bytes(patch, "\"customSlim\"")
+        || contains_bytes(patch, "\"slim\"");
     if off + 8 > payload.len { return 0, 0, false, 0, 0, false; }
     let w, okw = binary::read_u32le(payload, off);
     let h, okh = binary::read_u32le(payload, off + 4);
@@ -286,9 +293,12 @@ fn decode_player_skin_with_cape(
     let dlen_i, nd, okd = codec::read_i32(payload, off);
     if !okd || dlen_i <= 0 { return 0, 0, false, 0, 0, false; }
     off += nd;
+    if w == 0 || h == 0 || w > SKIN_MAX_DIM || h > SKIN_MAX_DIM {
+        return 0, 0, false, 0, 0, false;
+    }
     let dlen = dlen_i as i64;
     let expected = (w as i64) * h * 4;
-    if w == 0 || h == 0 || dlen != expected || dlen > SKIN_MAX_RGBA_BYTES || off + dlen > payload.len {
+    if dlen != expected || dlen > SKIN_MAX_RGBA_BYTES || off + dlen > payload.len {
         return 0, 0, false, 0, 0, false;
     }
     for i in dlen { out_rgba.push(payload[off + i]); }
@@ -315,7 +325,7 @@ fn decode_player_skin_with_cape(
             let cw, okcw = binary::read_u32le(payload, off);
             let ch, okch = binary::read_u32le(payload, off + 4);
             off += 8;
-            if okcw && okch && cw > 0 && ch > 0 {
+            if okcw && okch && cw > 0 && ch > 0 && cw <= SKIN_MAX_DIM && ch <= SKIN_MAX_DIM {
                 let clen_i, nc, okc = codec::read_i32(payload, off);
                 if okc && clen_i > 0 {
                     off += nc;

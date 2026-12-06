@@ -8,7 +8,7 @@ import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
 
 const STACK_REQ_MAX_REQUESTS: i32 = 16;
-const STACK_REQ_MAX_ACTIONS:  i32 = 32;
+const STACK_REQ_MAX_ACTIONS:  i32 = 24;
 const STACK_REQ_MAX_INGRED:   i32 = 32;
 const STACK_REQ_MAX_RESULTS:  i32 = 16;
 const STACK_REQ_MAX_FILTERS:  i32 = 32;
@@ -441,10 +441,10 @@ fn decode_item_stack_requests(payload: const u8[:], out: StackRequest[>..]&) -> 
     for _ in req_cnt {
         if p < 0 || p >= payload.len { break; }
         let req, next_p, ok_r = decode_single_item_stack_request(payload, p);
-        if (req.actions.len > 0 || ok_r) && out.len < STACK_REQ_MAX_REQUESTS {
+        if !ok_r || next_p <= p { break; }
+        if out.len < STACK_REQ_MAX_REQUESTS {
             out.push(req);
         }
-        if !ok_r || next_p <= p { break; }
         p = next_p;
     }
     return out.len > 0;

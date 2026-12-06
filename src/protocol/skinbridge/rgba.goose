@@ -143,6 +143,7 @@ fn copy_uv_area(
     h:      i32,
     flip_x: bool,
 ) {
+    if w <= 0 || h <= 0 || w > MAX_SKIN_DIM || h > MAX_SKIN_DIM { return; }
     for dy in h {
         let sy = src_y + dy;
         let ty = dst_y + dy;
@@ -193,7 +194,7 @@ fn upgrade_legacy_64x32_rgba(src64x32: const u8[:], out: u8[>..]&) -> bool {
 // Normalize any Java skin RGBA buffer (64x64, legacy 64x32 with vanilla UV mirroring, or HD 128x128/256x256/128x64)
 // into a canonical 64x64 RGBA buffer with opaque base-layer alpha sanitization.
 fn normalize_java_skin_rgba(src: const u8[:], width: i32, height: i32, out: u8[>..]&) -> bool {
-    if width <= 0 || height <= 0 { return false; }
+    if width <= 0 || height <= 0 || width > MAX_SKIN_DIM || height > MAX_SKIN_DIM { return false; }
     let expected = (width as i64) * height * RGBA_CHANNELS;
     if src.len != expected { return false; }
 
@@ -209,7 +210,7 @@ fn normalize_java_skin_rgba(src: const u8[:], width: i32, height: i32, out: u8[>
     }
 
     // HD 2:1 legacy aspect ratio (e.g. 128x64): box-downsample to 64x32 first, then apply vanilla UV mirroring.
-    if width == height * 2 && height > LEGACY_SKIN_HEIGHT {
+    if (width as i64) == (height as i64) * 2 && height > LEGACY_SKIN_HEIGHT {
         var tmp64x32: u8[>..] = [];
         let sx_scale = width / JAVA_SKIN_DIM;
         let sy_scale = height / LEGACY_SKIN_HEIGHT;
@@ -229,7 +230,7 @@ fn normalize_java_skin_rgba(src: const u8[:], width: i32, height: i32, out: u8[>
                     for dx in sx_scale {
                         let sx = base_sx + dx;
                         if sx >= width { continue; }
-                        let idx = (sy * width + sx) * (RGBA_CHANNELS as i32);
+                        let idx = ((sy as i64) * width + sx) * RGBA_CHANNELS;
                         let a = src[idx + 3] as i32;
                         let wt = if a > 0 { a } else { 1 };
                         r_sum += src[idx] * wt;
@@ -255,6 +256,7 @@ fn normalize_java_skin_rgba(src: const u8[:], width: i32, height: i32, out: u8[>
 }
 
 fn fill_skin_rect(buf: u8[>..]&, x0: i32, y0: i32, w: i32, h: i32, r: u8, g: u8, b: u8, a: u8) {
+    if w <= 0 || h <= 0 || w > MAX_SKIN_DIM || h > MAX_SKIN_DIM { return; }
     for dy in h {
         let y = y0 + dy;
         if y < 0 || y >= JAVA_SKIN_DIM { continue; }
