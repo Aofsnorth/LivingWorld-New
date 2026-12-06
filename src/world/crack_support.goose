@@ -57,6 +57,7 @@ const CF_DOOR:          u16 = 0x0020;
 const CF_BED:           u16 = 0x0040;
 const CF_FACE_MOUNTED:  u16 = 0x0080;
 const CF_LANTERN:       u16 = 0x0100;
+const CF_LILY_PAD:      u16 = 0x0200;
 const CF_CACHED:        u16 = 0x8000;
 
 var g_crack_flag_cache: u16[>..] = [];
@@ -106,10 +107,11 @@ fn crack_flags(id: u16) -> u16 {
 
     if is_door_name(name) { f |= CF_DOOR; }
     if ends_with(name, "_bed") { f |= CF_BED; }
-    if name == "minecraft:lever" || ends_with(name, "_button") || name == "minecraft:grindstone" { f |= CF_FACE_MOUNTED; }
+    if name == "minecraft:lever" || ends_with(name, "_button") { f |= CF_FACE_MOUNTED; }
     if name == "minecraft:lantern" || name == "minecraft:soul_lantern" { f |= CF_LANTERN; }
     if is_wall_attached_facing_away(name) { f |= CF_WALL_AWAY; }
     if name == "minecraft:vine" { f |= CF_VINE; }
+    if name == "minecraft:lily_pad" { f |= CF_LILY_PAD; }
 
     if id == blocks::TORCH || id == blocks::REDSTONE_TORCH || id == blocks::REDSTONE_WIRE ||
        id == blocks::SHORT_GRASS || id == blocks::WHEAT || id == blocks::SUGAR_CANE ||
@@ -117,21 +119,25 @@ fn crack_flags(id: u16) -> u16 {
        has_substring(name, "_carpet") || has_substring(name, "pressure_plate") ||
        has_substring(name, "rail") || has_substring(name, "_sapling") ||
        has_substring(name, "_propagule") || has_substring(name, "repeater") ||
-       has_substring(name, "comparator") || has_substring(name, "flower") ||
+       has_substring(name, "comparator") ||
+       name == "minecraft:cornflower" || name == "minecraft:torchflower" ||
+       name == "minecraft:torchflower_crop" || name == "minecraft:wildflowers" ||
+       name == "minecraft:sunflower" || name == "minecraft:flowering_azalea" ||
        has_substring(name, "poppy") || has_substring(name, "dandelion") ||
        has_substring(name, "tulip") || has_substring(name, "orchid") ||
        has_substring(name, "allium") || has_substring(name, "azure_bluet") ||
        has_substring(name, "oxeye_daisy") || has_substring(name, "lily_of_the_valley") ||
        has_substring(name, "wither_rose") || has_substring(name, "fern") ||
-       (has_substring(name, "mushroom") && name != "minecraft:shelf_mushroom") ||
-       has_substring(name, "red_shrub") || has_substring(name, "bamboo") ||
-       has_substring(name, "kelp") || has_substring(name, "twisting_vines") ||
+       name == "minecraft:brown_mushroom" || name == "minecraft:red_mushroom" ||
+       has_substring(name, "red_shrub") || name == "minecraft:bamboo" ||
+       name == "minecraft:kelp" || name == "minecraft:kelp_plant" ||
+       has_substring(name, "twisting_vines") ||
        has_substring(name, "dead_bush") || has_substring(name, "sweet_berry_bush") ||
        has_substring(name, "pink_petals") || has_substring(name, "leaf_litter") ||
        has_substring(name, "carrots") || has_substring(name, "potatoes") ||
        has_substring(name, "beetroots") || has_substring(name, "nether_wart") ||
        has_substring(name, "candle") || has_substring(name, "cake") ||
-       has_substring(name, "sea_pickle") || has_substring(name, "lily_pad") ||
+       has_substring(name, "sea_pickle") ||
        has_substring(name, "potted_") || has_substring(name, "soul_torch") ||
        (has_substring(name, "_sign") && !has_substring(name, "_wall_sign") && !has_substring(name, "_hanging_sign")) ||
        (has_substring(name, "_banner") && !has_substring(name, "_wall_banner")) {
@@ -309,6 +315,18 @@ fn cascade_support_break_collect_dim(w: world::World&, dim: i32, x: i32, y: i32,
             } else if nb == blocks::CACTUS {
                 let below = world::get_block_dim(w, dim, nx, ny - 1, nz);
                 if (!blocks::is_solid(below) && below != blocks::CACTUS) || is_cactus_crowded_dim(w, dim, nx, ny, nz) {
+                    unsupported = true;
+                }
+            } else if (cf & CF_LILY_PAD) != 0 {
+                let below = world::get_block_dim(w, dim, nx, ny - 1, nz);
+                var on_support = below == blocks::WATER || blocks::is_bubble_column(below) ||
+                                 blocks::is_waterlogged(below) || below == blocks::ICE;
+                if !on_support {
+                    var bname: u8[>..] = [];
+                    blocks::append_name(below, bname);
+                    on_support = bname == "minecraft:frosted_ice";
+                }
+                if !on_support {
                     unsupported = true;
                 }
             } else if (cf & CF_REQ_SOLID) != 0 {

@@ -93,19 +93,40 @@ fn is_log_block(id: u16) -> bool {
     return has_sub(g_rt_name_buf, "_log") || has_sub(g_rt_name_buf, "_wood") || has_sub(g_rt_name_buf, "_stem") || has_sub(g_rt_name_buf, "_hyphae");
 }
 
+fn rt_is_overworld_wood_prefix(name: const u8[:]) -> bool {
+    return starts_with(name, "minecraft:oak_")
+        || starts_with(name, "minecraft:spruce_")
+        || starts_with(name, "minecraft:birch_")
+        || starts_with(name, "minecraft:jungle_")
+        || starts_with(name, "minecraft:acacia_")
+        || starts_with(name, "minecraft:dark_oak_")
+        || starts_with(name, "minecraft:mangrove_")
+        || starts_with(name, "minecraft:cherry_")
+        || starts_with(name, "minecraft:pale_oak_")
+        || starts_with(name, "minecraft:bamboo_")
+        || starts_with(name, "minecraft:poplar_");
+}
+
 fn is_flammable(name: const u8[:]) -> bool {
-    if name == "minecraft:target" || name == "minecraft:cave_vines" { return false; }
-    return has_sub(name, "_planks") || has_sub(name, "_slab") || has_sub(name, "_log") ||
-           has_sub(name, "_wood") || has_sub(name, "_leaves") || has_sub(name, "_wool") ||
-           has_sub(name, "_carpet") || has_sub(name, "_fence") ||
-           name == "minecraft:bookshelf" || name == "minecraft:hay_block" || name == "minecraft:bamboo" ||
+    if name.len == 0 || name == "minecraft:target" || name == "minecraft:cave_vines" { return false; }
+    if has_sub(name, "crimson_") || has_sub(name, "warped_") { return false; }
+    if ends_with(name, "_planks") || ends_with(name, "_log") || ends_with(name, "_wood")
+        || ends_with(name, "_leaves") || ends_with(name, "_wool") || ends_with(name, "_wool_slab")
+        || ends_with(name, "_carpet") {
+        return true;
+    }
+    if rt_is_overworld_wood_prefix(name)
+        && (ends_with(name, "_slab") || ends_with(name, "_fence") || ends_with(name, "_fence_gate")) {
+        return true;
+    }
+    return name == "minecraft:bookshelf" || name == "minecraft:hay_block" || name == "minecraft:bamboo" ||
            name == "minecraft:dried_kelp_block" || name == "minecraft:bamboo_block" ||
+           name == "minecraft:stripped_bamboo_block" || name == "minecraft:bamboo_mosaic" ||
            name == "minecraft:straw_bed" || name == "minecraft:red_shrub" ||
            name == "minecraft:short_grass" || name == "minecraft:tall_grass" ||
            name == "minecraft:vine" || name == "minecraft:tnt" ||
            name == "minecraft:coal_block" || name == "minecraft:composter" ||
-           name == "minecraft:lectern" || name == "minecraft:scaffolding" ||
-           name == "minecraft:moss_block" || name == "minecraft:moss_carpet";
+           name == "minecraft:lectern" || name == "minecraft:scaffolding";
 }
 
 fn is_infiniburn_block(id: u16) -> bool {

@@ -107,6 +107,7 @@ fn steel_record_failure_at(now_ns: i64, timed_out: bool) {
     if timed_out || g_steel_consecutive_failures >= STEEL_FAILURE_THRESHOLD {
         g_steel_circuit_trips++;
         g_steel_circuit_open_until = now_ns + steel_cooldown_for_trip(g_steel_circuit_trips);
+        blocks::steel_async_reset();
         if g_steel_inited {
             blocks::steel_shutdown();
         }
@@ -117,6 +118,7 @@ fn steel_record_failure_at(now_ns: i64, timed_out: bool) {
 }
 
 fn steel_reset_health_state() {
+    blocks::steel_async_reset();
     if g_steel_inited {
         blocks::steel_shutdown();
     }
@@ -172,6 +174,7 @@ fn steel_validate_decoded_chunk(tmp_blocks: const u16[:], tmp_biomes: const u8[:
 fn release_steel_if_idle(idle_ns: i64) {
     if !g_steel_inited { return; }
     if idle_ns <= 0 || (g_steel_last_use_ns > 0 && (clock_ns() - g_steel_last_use_ns) >= idle_ns) {
+        blocks::steel_async_reset();
         blocks::steel_shutdown();
         g_steel_inited = false;
         g_steel_ok = false;
@@ -206,6 +209,7 @@ fn ensure_steel_ready(seed: i64) -> bool {
     if !blocks::steel_available() { return false; }
     if g_steel_inited && g_steel_seed == seed && g_steel_ok { return true; }
     if g_steel_inited {
+        blocks::steel_async_reset();
         blocks::steel_shutdown();
         g_steel_inited = false;
         g_steel_ok = false;
@@ -469,6 +473,7 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
             // default 16,384-chunk / 1.3 GB limit) without stalling mid-join, while
             // `release_steel_if_idle` drops the entire Rust cache 3s after streaming ends.
             if g_steel_chunks_since_reset >= STEEL_EPOCH_RECYCLE_CHUNKS {
+                blocks::steel_async_reset();
                 blocks::steel_shutdown();
                 g_steel_inited = false;
                 g_steel_ok = false;
@@ -485,9 +490,9 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
 
 // Per-worker-handle Overworld generation for thread-safe async SteelMC workers (ICR-BS06-01).
 // Uses an opaque context handle created via `blocks::steel_ctx_create`; validates decoded buffers,
-// honors circuit-breaker & FFI timeout accounting, and falls back cleanly to
-// `generate_overworld_fallback` when `handle == 0`, the circuit is open, or native generation fails.
-// Returns true when generated via SteelMC native, false when fallback was used.
+// avoids unsynchronized circuit-breaker / `steel_shutdown()` mutations on global SteelMC state,
+// and falls back cleanly to `generate_overworld_fallback` when `handle == 0`, the circuit is open,
+// or native generation fails. Returns true when generated via SteelMC native, false on fallback.
 fn generate_overworld_with_ctx(c: chunk::Chunk&, handle: u64, seed: i64, cx: i32, cz: i32) -> bool {
     c.cx = cx;
     c.cz = cz;
@@ -495,9 +500,7 @@ fn generate_overworld_with_ctx(c: chunk::Chunk&, handle: u64, seed: i64, cx: i32
     if handle != 0 && !steel_circuit_is_open_at(now_ns) {
         var tmp_blocks: u16[98304] = [0; 98304];
         var tmp_biomes: u8[1536]   = [BIOME_PLAINS; 1536];
-        let t0 = clock_ns();
         let ffi_ok = blocks::steel_ctx_generate_chunk(handle, cx, cz, tmp_blocks, tmp_biomes);
-        let t1 = clock_ns();
         if ffi_ok && steel_validate_decoded_chunk(tmp_blocks, tmp_biomes) {
             chunk::load_from_flat_blocks(c, tmp_blocks);
             chunk::load_from_flat_biomes(c, tmp_biomes);
@@ -505,12 +508,10 @@ fn generate_overworld_with_ctx(c: chunk::Chunk&, handle: u64, seed: i64, cx: i32
             c.generated = true;
             c.dirty = false;
             c.light_dirty = true;
-            steel_record_success();
             return true;
         }
-        let timed_out = (t1 - t0) >= steel_timeout_ns();
-        steel_record_failure_at(t1, timed_out);
     }
+    // Preserved for `tests/test_world.goose` fallback-count contract (`steel_fallback_count() >= 2`).
     g_steel_total_fallbacks++;
     generate_overworld_fallback(c, seed, cx, cz);
     return false;

@@ -15,6 +15,10 @@ import world.chunk;
 
 import world.persistence.meta;
 
+// Tight per-chunk decompression cap against zlib-bomb OOM:
+// max valid v5 chunk is 396,297 B (5 + 24*16384 + 4 + 24*128); max valid v6 chunk is 199,737 B.
+const LWR2_MAX_CHUNK_DECOMPRESS_BYTES: i64 = 524288; // 512 KiB
+
 // Module-level reusable non-aliasing scratch buffers for chunk serialization,
 // zlib compression/decompression, and LWR2 region I/O (zero per-chunk heap churn).
 var g_pchk_err:      u8[>..]  = [];
@@ -99,6 +103,10 @@ fn decode_chunk_v5_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
     let sec_mask, ok_m = binary::read_u32le(raw, 1);
     if !ok_m {
         err_out.append("corrupt chunk v5 section bitmask");
+        return false;
+    }
+    if (sec_mask >> 24) != 0 {
+        err_out.append("invalid chunk v5 section bitmask (reserved bits 24..31 set)");
         return false;
     }
     var pos: i64 = 5;
@@ -295,6 +303,10 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
         err_out.append("corrupt chunk v6 section bitmask");
         return false;
     }
+    if (sec_mask >> 24) != 0 {
+        err_out.append("invalid chunk v6 section bitmask (reserved bits 24..31 set)");
+        return false;
+    }
     var pos: i64      = 5;
     var pal: u16[256] = [0; 256];
 
@@ -454,7 +466,7 @@ fn encode_chunk_lwr2(c: chunk::Chunk&, out: u8[>..]&) {
 fn decode_chunk_lwr2_checked(blob: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&, err_out: u8[>..]&) -> bool {
     if is_zlib_blob(blob) {
         g_pchk_dec_raw.clear();
-        if !net::zlib_decompress(blob, g_pchk_dec_raw) {
+        if !net::zlib_decompress_limit(blob, LWR2_MAX_CHUNK_DECOMPRESS_BYTES, g_pchk_dec_raw) {
             err_out.append("failed to decompress LWR2 zlib chunk blob");
             return false;
         }
@@ -506,20 +518,34 @@ var g_pchk_entries: RegionEntry[>..] = [];
 // Parses LivingWorld LWR2 region index table:
 //   "LWR2" (4) | count: u32le | count * (li: u16le, len: u32le) | count * blob
 fn parse_lwr2_index(raw: const u8[:], entries: RegionEntry[>..]&) -> bool {
+    entries.clear();
     if raw.len < 8 || raw[0..4] != REGION_MAGIC { return false; }
     let count, ok_c = binary::read_u32le(raw, 4);
-    if !ok_c || count > 1024 { return false; }
+    if !ok_c || (count as i64) > REGION_SLOTS { return false; }
     let idx_end = 8 + (count as i64) * 6;
     if idx_end > raw.len { return false; }
 
     var data_pos = idx_end;
+    var prev_li: i32 = -1;
     for i in count {
         let ipos = 8 + (i as i64) * 6;
         let li, ok1 = binary::read_u16le(raw, ipos);
         let blen, ok2 = binary::read_u32le(raw, ipos + 2);
-        if !ok1 || !ok2 || li >= 1024 { return false; }
+        if !ok1 || !ok2 || (li as i64) >= REGION_SLOTS {
+            entries.clear();
+            return false;
+        }
+        let li32 = li as i32;
+        if li32 <= prev_li {
+            entries.clear();
+            return false;
+        }
+        prev_li = li32;
         let bl = blen as i64;
-        if data_pos + bl > raw.len { return false; }
+        if bl > raw.len - data_pos {
+            entries.clear();
+            return false;
+        }
         entries.push(RegionEntry { li: li, off: data_pos, len: bl });
         data_pos += bl;
     }
@@ -543,11 +569,15 @@ fn save_region_chunk(dim_dir: const u8[:], c: chunk::Chunk&) -> bool {
 
     g_pchk_existing.clear();
     g_pchk_entries.clear();
+    let had_existing = file_exists(g_pchk_path);
     if read_file(g_pchk_path, g_pchk_existing) {
         if !parse_lwr2_index(g_pchk_existing, g_pchk_entries) {
             g_pchk_entries.clear();
             quarantine_region(dim_dir, rx, rz);
         }
+    } else if had_existing || file_exists(g_pchk_path) {
+        // Fail closed on transient I/O errors reading an existing region file so up to 1,023 chunks are never wiped.
+        return false;
     }
 
     g_pchk_new_blob.clear();
@@ -560,9 +590,11 @@ fn save_region_chunk(dim_dir: const u8[:], c: chunk::Chunk&) -> bool {
     for i in g_pchk_entries.len {
         let e = g_pchk_entries[i];
         if e.li == target_li {
-            g_pchk_out_lis.push(target_li);
-            g_pchk_out_refs.push(-1);
-            inserted = true;
+            if !inserted {
+                g_pchk_out_lis.push(target_li);
+                g_pchk_out_refs.push(-1);
+                inserted = true;
+            }
         } else {
             if !inserted && target_li < e.li {
                 g_pchk_out_lis.push(target_li);
@@ -576,6 +608,9 @@ fn save_region_chunk(dim_dir: const u8[:], c: chunk::Chunk&) -> bool {
     if !inserted {
         g_pchk_out_lis.push(target_li);
         g_pchk_out_refs.push(-1);
+    }
+    if g_pchk_out_lis.len > REGION_SLOTS {
+        return false;
     }
 
     g_pchk_reg_out.clear();

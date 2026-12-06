@@ -21,6 +21,7 @@ import os;
 import gameplay.blocks;
 import world.chunk;
 import world.terrain.overworld;
+import world.terrain.dimensions;
 
 const ASYNC_GEN_DEFAULT_MAX_PENDING:   i32 = 128;
 const ASYNC_GEN_HARD_MAX_PENDING:      i32 = 512;
@@ -186,9 +187,9 @@ fn async_gen_find_inflight(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32) 
     return async_gen_find_inflight_dim(q, seed, 0, cx, cz);
 }
 
-fn async_gen_take_inflight_coords_dim(q: AsyncChunkGenQueue&, dim: i32, cx: i32, cz: i32) -> ChunkGenRequest, bool {
+fn async_gen_take_inflight_coords_dim(q: AsyncChunkGenQueue&, seed: i64, dim: i32, cx: i32, cz: i32) -> ChunkGenRequest, bool {
     for i in q.inflight.len {
-        if q.inflight[i].dim == dim && q.inflight[i].cx == cx && q.inflight[i].cz == cz {
+        if q.inflight[i].seed == seed && q.inflight[i].dim == dim && q.inflight[i].cx == cx && q.inflight[i].cz == cz {
             let req = q.inflight[i];
             var j = i;
             while j + 1 < q.inflight.len {
@@ -202,8 +203,8 @@ fn async_gen_take_inflight_coords_dim(q: AsyncChunkGenQueue&, dim: i32, cx: i32,
     return ChunkGenRequest {}, false;
 }
 
-fn async_gen_take_inflight_coords(q: AsyncChunkGenQueue&, cx: i32, cz: i32) -> ChunkGenRequest, bool {
-    return async_gen_take_inflight_coords_dim(q, 0, cx, cz);
+fn async_gen_take_inflight_coords(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32) -> ChunkGenRequest, bool {
+    return async_gen_take_inflight_coords_dim(q, seed, 0, cx, cz);
 }
 
 fn async_gen_has_inflight_dim(q: AsyncChunkGenQueue&, seed: i64, dim: i32, cx: i32, cz: i32) -> bool {
@@ -320,6 +321,41 @@ fn async_gen_insert_completed(q: AsyncChunkGenQueue&, item: ChunkGenCompleted) {
     }
 }
 
+fn async_gen_complete_sync_req(q: AsyncChunkGenQueue&, req: ChunkGenRequest) -> bool {
+    if req.dim != 0 && req.dim != -1 && req.dim != 1 {
+        q.total_cancelled++;
+        return false;
+    }
+    let t0 = clock_ns();
+    let steel_active = if req.dim == 0 { ensure_steel_ready(req.seed) } else { false };
+    var entry = ChunkGenCompleted {
+        meta: AsyncGenMeta {
+            seq:          req.seq,
+            seed:         req.seed,
+            cx:           req.cx,
+            cz:           req.cz,
+            priority:     req.priority,
+            used_steelmc: steel_active,
+            gen_ns:       0,
+            dim:          req.dim,
+        },
+        chunk_data: chunk::Chunk { dim: req.dim, cx: req.cx, cz: req.cz },
+    };
+    if req.dim == 0 {
+        generate_overworld(entry.chunk_data, req.seed, req.cx, req.cz);
+    } else if req.dim == -1 {
+        generate_nether(entry.chunk_data, req.seed, req.cx, req.cz);
+    } else {
+        generate_end(entry.chunk_data, req.seed, req.cx, req.cz);
+    }
+    let elapsed = clock_ns() - t0;
+    entry.meta.gen_ns = if elapsed > 0 { elapsed } else { 0 };
+    async_gen_insert_completed(q, entry);
+    q.total_generated++;
+    q.total_gen_ns += entry.meta.gen_ns;
+    return true;
+}
+
 // Time-budgeted, non-blocking tick step: generates up to `max_chunks` pending chunks within
 // `budget_ns` nanoseconds without overflowing `max_completed`. Returns number of chunks generated.
 fn async_gen_step_budgeted(q: AsyncChunkGenQueue&, max_chunks: i32, budget_ns: i64) -> i32 {
@@ -337,31 +373,9 @@ fn async_gen_step_budgeted(q: AsyncChunkGenQueue&, max_chunks: i32, budget_ns: i
         }
         let req, ok = async_gen_pop_next_pending(q);
         if !ok { break; }
-        // Async terrain worker currently supports Overworld (dim == 0) only.
-        if req.dim != 0 { continue; }
-
-        let t0 = clock_ns();
-        let steel_active = ensure_steel_ready(req.seed);
-        var entry = ChunkGenCompleted {
-            meta: AsyncGenMeta {
-                seq:          req.seq,
-                seed:         req.seed,
-                cx:           req.cx,
-                cz:           req.cz,
-                priority:     req.priority,
-                used_steelmc: steel_active,
-                gen_ns:       0,
-                dim:          req.dim,
-            },
-            chunk_data: chunk::Chunk { dim: req.dim, cx: req.cx, cz: req.cz },
-        };
-        generate_overworld(entry.chunk_data, req.seed, req.cx, req.cz);
-        let elapsed = clock_ns() - t0;
-        entry.meta.gen_ns = if elapsed > 0 { elapsed } else { 0 };
-        async_gen_insert_completed(q, entry);
-        q.total_generated++;
-        q.total_gen_ns += entry.meta.gen_ns;
-        done++;
+        if async_gen_complete_sync_req(q, req) {
+            done++;
+        }
     }
     return done;
 }
@@ -375,6 +389,17 @@ fn async_gen_step_nonblocking(q: AsyncChunkGenQueue&, max_chunks: i32, budget_ns
         return 0;
     }
     if worldgen_backend_name() != "steelmc-native" {
+        if q.inflight.len > 0 {
+            blocks::steel_async_reset();
+            for i in q.inflight.len {
+                let req = q.inflight[i];
+                if async_gen_find_pending_dim(q, req.seed, req.dim, req.cx, req.cz) < 0
+                    && async_gen_find_completed_dim(q, req.seed, req.dim, req.cx, req.cz) < 0 {
+                    q.pending.push(req);
+                }
+            }
+            q.inflight.clear();
+        }
         return async_gen_step_budgeted(q, max_chunks, budget_ns);
     }
     let comp_cap = if q.max_completed > 0 {
@@ -390,14 +415,15 @@ fn async_gen_step_nonblocking(q: AsyncChunkGenQueue&, max_chunks: i32, budget_ns
         var coords:     i32[2]     = [0; 2];
         var tmp_blocks: u16[98304] = [0; 98304];
         var tmp_biomes: u8[1536]   = [0; 1536];
-        while done < max_chunks && q.completed.len < comp_cap {
+        while done < max_chunks && q.inflight.len > 0 && q.completed.len < comp_cap {
             if done > 0 && budget_ns > 0 && (clock_ns() - start_ns) >= budget_ns {
                 break;
             }
             let t0 = clock_ns();
             let st = blocks::steel_async_poll(coords, tmp_blocks, tmp_biomes);
             if st == 0 { break; }
-            let req, found = async_gen_take_inflight_coords_dim(q, 0, coords[0], coords[1]);
+            let expected_seed = q.inflight[0].seed;
+            let req, found = async_gen_take_inflight_coords_dim(q, expected_seed, 0, coords[0], coords[1]);
             if !found { continue; }
             var entry = ChunkGenCompleted {
                 meta: AsyncGenMeta {
@@ -439,8 +465,28 @@ fn async_gen_step_nonblocking(q: AsyncChunkGenQueue&, max_chunks: i32, budget_ns
     while q.pending.len > 0 && q.inflight.len < 16 {
         let req, ok = async_gen_pop_next_pending(q);
         if !ok { break; }
-        // Native SteelMC background worker generates Overworld (dim == 0) terrain only.
-        if req.dim != 0 { continue; }
+        // Native SteelMC background worker generates Overworld (dim == 0) terrain only;
+        // generate Nether/End requests synchronously within the tick budget instead of dropping them.
+        if req.dim == -1 || req.dim == 1 {
+            let over_budget = done > 0 && budget_ns > 0 && (clock_ns() - start_ns) >= budget_ns;
+            if done >= max_chunks || q.completed.len >= comp_cap || over_budget {
+                q.pending.push(req);
+                break;
+            }
+            if async_gen_complete_sync_req(q, req) {
+                done++;
+            }
+            continue;
+        }
+        if req.dim != 0 {
+            q.total_cancelled++;
+            continue;
+        }
+        // Keep `q.inflight` single-seed so FIFO `steel_async_poll` completions match `seed` unambiguously.
+        if q.inflight.len > 0 && q.inflight[0].seed != req.seed {
+            q.pending.push(req);
+            break;
+        }
         if blocks::steel_async_submit(req.seed, req.cx, req.cz, det) {
             q.inflight.push(req);
         } else {

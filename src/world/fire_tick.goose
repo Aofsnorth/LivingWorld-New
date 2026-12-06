@@ -216,7 +216,11 @@ fn is_dry_biome_name(bname: const u8[:]) -> bool {
         || str_has_sub(bname, "crimson_forest")
         || str_has_sub(bname, "warped_forest")
         || str_has_sub(bname, "basalt_deltas")
-        || str_has_sub(bname, "end")
+        || str_has_sub(bname, "the_end")
+        || str_has_sub(bname, "end_highlands")
+        || str_has_sub(bname, "end_midlands")
+        || str_has_sub(bname, "small_end_islands")
+        || str_has_sub(bname, "end_barrens")
         || str_has_sub(bname, "the_void");
 }
 
@@ -294,10 +298,11 @@ fn is_fire_tick_allowed(rules: FireRules, dim: i32, x: i32, y: i32, z: i32, play
     for i in players.len {
         let p = players[i];
         if p.dim != dim { continue; }
-        let dx = (p.x - x) as i64;
-        let dy = (p.y - y) as i64;
-        let dz = (p.z - z) as i64;
-        if dx * dx + dy * dy + dz * dz <= r2 {
+        let dx = (p.x as i64) - (x as i64);
+        let dy = (p.y as i64) - (y as i64);
+        let dz = (p.z as i64) - (z as i64);
+        if dx > r || dx < -r || dy > r || dy < -r || dz > r || dz < -r { continue; }
+        if dz * dz <= r2 - dx * dx - dy * dy {
             return true;
         }
     }

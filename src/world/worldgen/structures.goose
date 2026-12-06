@@ -136,6 +136,7 @@ fn spec_mineshafts() -> RandomSpreadSpec {
 }
 
 fn floor_div_i32(a: i32, b: i32) -> i32 {
+    if b <= 0 { return 0; }
     var q = a / b;
     let r = a - q * b;
     if r < 0 {
@@ -146,11 +147,17 @@ fn floor_div_i32(a: i32, b: i32) -> i32 {
 
 // Exact Java RandomSpreadStructurePlacement.getPotentialStructureChunk(seed, cx, cz)
 fn random_spread_potential_chunk(world_seed: i64, cx: i32, cz: i32, spec: RandomSpreadSpec) -> ChunkCoord {
+    if spec.spacing <= 0 {
+        return ChunkCoord { cx: cx, cz: cz };
+    }
     let rx = floor_div_i32(cx, spec.spacing);
     let rz = floor_div_i32(cz, spec.spacing);
+    let bound = spec.spacing - spec.separation;
+    if bound <= 0 {
+        return ChunkCoord { cx: rx * spec.spacing, cz: rz * spec.spacing };
+    }
     var r = legacy_from_seed(0);
     wg_set_large_feature_with_salt(r, world_seed, rx, rz, spec.salt);
-    let bound = spec.spacing - spec.separation;
     var ox: i32 = 0;
     var oz: i32 = 0;
     if spec.spread_type == SPREAD_TRIANGULAR {
@@ -165,12 +172,30 @@ fn random_spread_potential_chunk(world_seed: i64, cx: i32, cz: i32, spec: Random
 
 // Exact Java legacy_type_1 frequency check (used by pillager_outposts, frequency=0.2)
 fn frequency_passes_legacy_type_1(world_seed: i64, cx: i32, cz: i32, frequency: f32) -> bool {
+    let zero:      f32 = 0.0;
+    let one:       f32 = 1.0;
+    let max_bound: f32 = 2147483520.0;
+    // Reject NaN, non-positive, and non-finite (+Inf) frequencies.
+    if !(frequency > zero) || (frequency - frequency) != zero {
+        return false;
+    }
+    if frequency >= one {
+        return true;
+    }
+    let inv: f32 = one / frequency;
+    if !(inv > zero) || (inv - inv) != zero || inv >= max_bound {
+        return false;
+    }
+    let bound = inv as i32;
+    if bound <= 1 {
+        return true;
+    }
     let rx = cx >> 4;
     let rz = cz >> 4;
-    let s = ((rx ^ (rz << 4)) as! u64) ^ (world_seed as! u64);
+    // Match Java `(long)(i ^ j << 4) ^ seed` with explicit 32->64 sign extension.
+    let s = (((rx ^ (rz << 4)) as i64) as! u64) ^ (world_seed as! u64);
     var r = legacy_from_seed(s as! i64);
     let _ = legacy_next_int(r);
-    let bound = (1.0 / frequency) as i32;
     return legacy_next_int_bound(r, bound) == 0;
 }
 
@@ -285,8 +310,8 @@ fn bbox_contains(bb: StructureBoundingBox, x: i32, y: i32, z: i32) -> bool {
 }
 
 fn bbox_intersects_chunk(bb: StructureBoundingBox, cx: i32, cz: i32) -> bool {
-    let min_x = cx * 16;
-    let min_z = cz * 16;
-    return bb.max_x >= min_x && bb.min_x <= min_x + 15
-        && bb.max_z >= min_z && bb.min_z <= min_z + 15;
+    let min_x = (cx as i64) * 16;
+    let min_z = (cz as i64) * 16;
+    return (bb.max_x as i64) >= min_x && (bb.min_x as i64) <= min_x + 15
+        && (bb.max_z as i64) >= min_z && (bb.min_z as i64) <= min_z + 15;
 }

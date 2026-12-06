@@ -352,8 +352,11 @@ fn scan_down_world_surface(c: Chunk&, lx: i32, lz: i32, start_y: i32) -> i32, i6
     let col_off = ((lz << 4) + lx) as i64;
     let sh4 = ((lx & 15) << 2) as u64;
     var sec = (start_y - MIN_Y) >> 4;
-    if sec >= SECTIONS { sec = SECTIONS - 1; }
     var top_dy = (start_y - MIN_Y) & 15;
+    if sec >= SECTIONS {
+        sec = SECTIONS - 1;
+        top_dy = 15;
+    }
     while sec >= 0 {
         let tag = c.block_secs[sec];
         if tag < 0 {
@@ -416,8 +419,11 @@ fn scan_down_motion_blocking(c: Chunk&, lx: i32, lz: i32, start_y: i32) -> i32, 
     let col_off = ((lz << 4) + lx) as i64;
     let sh4 = ((lx & 15) << 2) as u64;
     var sec = (start_y - MIN_Y) >> 4;
-    if sec >= SECTIONS { sec = SECTIONS - 1; }
     var top_dy = (start_y - MIN_Y) & 15;
+    if sec >= SECTIONS {
+        sec = SECTIONS - 1;
+        top_dy = 15;
+    }
     while sec >= 0 {
         let tag = c.block_secs[sec];
         if tag < 0 {

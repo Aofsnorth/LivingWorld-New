@@ -101,19 +101,17 @@ fn interact_respawn_anchor_dim(
 ) -> InteractResult {
     var res = InteractResult {};
     let ch = redstone::get_prop_int(cur, "charges", 0);
-    if iname == "minecraft:glowstone" {
-        if ch < 4 {
-            let next, ok = redstone::set_prop_int(cur, "charges", ch + 1);
-            if ok {
-                world::set_block_dim(w, dim, x, y, z, next);
-                res.handled = true;
-                res.block_changed = true;
-                res.new_state = next;
-                res.consume_held = true;
-                res.trigger_redstone = true;
-                set_result_sound(res, "minecraft:block.respawn_anchor.charge", "respawn_anchor.charge", 1.0, 1.0);
-                return res;
-            }
+    if iname == "minecraft:glowstone" && ch < 4 {
+        let next, ok = redstone::set_prop_int(cur, "charges", ch + 1);
+        if ok {
+            world::set_block_dim(w, dim, x, y, z, next);
+            res.handled = true;
+            res.block_changed = true;
+            res.new_state = next;
+            res.consume_held = true;
+            res.trigger_redstone = true;
+            set_result_sound(res, "minecraft:block.respawn_anchor.charge", "respawn_anchor.charge", 1.0, 1.0);
+            return res;
         }
         return res;
     }

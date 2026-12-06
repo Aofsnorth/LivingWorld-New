@@ -27,18 +27,29 @@ const DECORATION_STEP_COUNT:       i32 = 11;
 // Exact Java 26.3 UniformHeight & TrapezoidHeight (triangular) ore Y sampling.
 fn sample_uniform_height(r: LegacyRandom&, min_y: i32, max_y: i32) -> i32 {
     if min_y >= max_y { return min_y; }
-    return min_y + legacy_next_int_bound(r, max_y - min_y + 1);
+    let span:  i64 = (max_y as i64) - (min_y as i64) + 1;
+    let bound: i32 = if span > 2147483647 { 2147483647 } else { span as i32 };
+    return ((min_y as i64) + (legacy_next_int_bound(r, bound) as i64)) as i32;
 }
 
 fn sample_trapezoid_height(r: LegacyRandom&, min_y: i32, max_y: i32, plateau: i32) -> i32 {
     if min_y >= max_y { return min_y; }
-    let range = max_y - min_y;
-    if range <= plateau {
-        return min_y + legacy_next_int_bound(r, range + 1);
+    let range: i64 = (max_y as i64) - (min_y as i64);
+    let plat:  i64 = if plateau < 0 { 0 } else { plateau as i64 };
+    if range <= plat {
+        let bound: i64 = range + 1;
+        let b32:   i32 = if bound > 2147483647 { 2147483647 } else { bound as i32 };
+        return ((min_y as i64) + (legacy_next_int_bound(r, b32) as i64)) as i32;
     }
-    let slope = (range - plateau) / 2;
-    let span = range - slope;
-    return min_y + legacy_next_int_bound(r, span + 1) + legacy_next_int_bound(r, slope + 1);
+    let slope:   i64 = (range - plat) / 2;
+    let span:    i64 = range - slope;
+    let b_span:  i32 = if span + 1 > 2147483647 { 2147483647 } else { (span + 1) as i32 };
+    let b_slope: i32 = if slope + 1 > 2147483647 { 2147483647 } else { (slope + 1) as i32 };
+    let res:     i64 = (min_y as i64)
+        + (legacy_next_int_bound(r, b_span) as i64)
+        + (legacy_next_int_bound(r, b_slope) as i64);
+    if res > (max_y as i64) { return max_y; }
+    return res as i32;
 }
 
 fn sample_triangle_height(r: LegacyRandom&, min_y: i32, max_y: i32) -> i32 {
@@ -53,35 +64,44 @@ fn ore_should_discard_on_air(r: LegacyRandom&, discard_chance: f32, adjacent_to_
     return legacy_next_float(r) < discard_chance;
 }
 
+const FEAT_LOG_UNSET: u16 = 0xFFFF;
+
 // Lazily cached log default state IDs for the leaf-distance chunk-generation hotpath.
 var g_feat_logs_init:    bool = false;
-var g_feat_spruce_log:   u16  = 0;
-var g_feat_birch_log:    u16  = 0;
-var g_feat_jungle_log:   u16  = 0;
-var g_feat_acacia_log:   u16  = 0;
-var g_feat_dark_oak_log: u16  = 0;
-var g_feat_mangrove_log: u16  = 0;
-var g_feat_cherry_log:   u16  = 0;
-var g_feat_pale_oak_log: u16  = 0;
-var g_feat_poplar_log:   u16  = 0;
+var g_feat_spruce_log:   u16  = 0xFFFF;
+var g_feat_birch_log:    u16  = 0xFFFF;
+var g_feat_jungle_log:   u16  = 0xFFFF;
+var g_feat_acacia_log:   u16  = 0xFFFF;
+var g_feat_dark_oak_log: u16  = 0xFFFF;
+var g_feat_mangrove_log: u16  = 0xFFFF;
+var g_feat_cherry_log:   u16  = 0xFFFF;
+var g_feat_pale_oak_log: u16  = 0xFFFF;
+var g_feat_poplar_log:   u16  = 0xFFFF;
+
+fn resolve_feat_log_id(name: const u8[:]) -> u16 {
+    let id = blocks::id_by_name(name);
+    if id == blocks::AIR { return FEAT_LOG_UNSET; }
+    return id;
+}
 
 fn init_feat_log_ids() {
     if g_feat_logs_init { return; }
-    g_feat_spruce_log = blocks::id_by_name("minecraft:spruce_log");
-    g_feat_birch_log = blocks::id_by_name("minecraft:birch_log");
-    g_feat_jungle_log = blocks::id_by_name("minecraft:jungle_log");
-    g_feat_acacia_log = blocks::id_by_name("minecraft:acacia_log");
-    g_feat_dark_oak_log = blocks::id_by_name("minecraft:dark_oak_log");
-    g_feat_mangrove_log = blocks::id_by_name("minecraft:mangrove_log");
-    g_feat_cherry_log = blocks::id_by_name("minecraft:cherry_log");
-    g_feat_pale_oak_log = blocks::id_by_name("minecraft:pale_oak_log");
-    g_feat_poplar_log = blocks::id_by_name("minecraft:poplar_log");
+    g_feat_spruce_log = resolve_feat_log_id("minecraft:spruce_log");
+    g_feat_birch_log = resolve_feat_log_id("minecraft:birch_log");
+    g_feat_jungle_log = resolve_feat_log_id("minecraft:jungle_log");
+    g_feat_acacia_log = resolve_feat_log_id("minecraft:acacia_log");
+    g_feat_dark_oak_log = resolve_feat_log_id("minecraft:dark_oak_log");
+    g_feat_mangrove_log = resolve_feat_log_id("minecraft:mangrove_log");
+    g_feat_cherry_log = resolve_feat_log_id("minecraft:cherry_log");
+    g_feat_pale_oak_log = resolve_feat_log_id("minecraft:pale_oak_log");
+    g_feat_poplar_log = resolve_feat_log_id("minecraft:poplar_log");
     g_feat_logs_init = true;
 }
 
 fn is_log_state(state: u16) -> bool {
     if !g_feat_logs_init { init_feat_log_ids(); }
     let d = blocks::default_state_id(state);
+    if d == FEAT_LOG_UNSET || d == blocks::AIR { return false; }
     return d == blocks::OAK_LOG
         || d == g_feat_spruce_log
         || d == g_feat_birch_log
@@ -206,6 +226,7 @@ fn recompute_chunk_leaf_distances(c: chunk::Chunk&, min_y: i32, max_y: i32) -> i
 
 // Aquatic flora placement predicate (kelp / seagrass require water at target & solid floor below).
 fn is_valid_aquatic_flora_spot(c: chunk::Chunk&, x: i32, y: i32, z: i32) -> bool {
+    if x < 0 || x >= 16 || z < 0 || z >= 16 { return false; }
     if y <= chunk::MIN_Y || y > chunk::MAX_Y { return false; }
     let here = chunk::get_block(c, x, y, z);
     let below = chunk::get_block(c, x, y - 1, z);

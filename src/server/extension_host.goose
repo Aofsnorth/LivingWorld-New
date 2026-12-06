@@ -29,6 +29,9 @@ struct CircuitBreakerSlot {
     tripped:             bool = false,
     fault_streak:        u16  = 0,
     cooldown_until_tick: u64  = 0,
+    saved_state:         u8   = plugin::EXT_STATE_DISCOVERED,
+    saved_caps:          u32  = 0,
+    has_saved_record:    bool = false,
 }
 
 struct ExtensionRuntime {
@@ -126,13 +129,18 @@ fn ext_host_record_fault(rt: ExtensionRuntime&, owner_idx: u16, current_tick: u6
     if !rt.enabled || !rt.initialized { return false; }
     let idx = owner_idx as i64;
     if !ext_ensure_breaker_slot(rt, idx) { return false; }
-    rt.breakers[idx].fault_streak++;
+    if rt.breakers[idx].fault_streak < 65535 {
+        rt.breakers[idx].fault_streak++;
+    }
     let thresh = if rt.manager.fault_threshold > 0 { rt.manager.fault_threshold } else { plugin::DEFAULT_FAULT_THRESHOLD };
     if rt.breakers[idx].fault_streak >= thresh && !rt.breakers[idx].tripped {
         rt.breakers[idx].tripped = true;
         rt.breakers[idx].cooldown_until_tick = current_tick + EXT_BREAKER_COOLDOWN_TICKS;
         rt.circuit_trips++;
         if plugin::valid_ext_idx(rt.manager, idx) {
+            rt.breakers[idx].saved_state = rt.manager.records[idx].state;
+            rt.breakers[idx].saved_caps = rt.manager.records[idx].granted_caps;
+            rt.breakers[idx].has_saved_record = true;
             rt.manager.records[idx].state = plugin::EXT_STATE_FAILED;
             rt.manager.records[idx].granted_caps = 0;
             rt.manager.records[idx].fault_count = rt.breakers[idx].fault_streak;
@@ -150,12 +158,22 @@ fn ext_host_try_recover_breakers(rt: ExtensionRuntime&, current_tick: u64) -> u1
     var recovered: u16 = 0;
     for i in rt.breakers.len {
         if rt.breakers[i].tripped && current_tick >= rt.breakers[i].cooldown_until_tick {
+            let restore_record = rt.breakers[i].has_saved_record;
+            let prev_state = rt.breakers[i].saved_state;
+            let prev_caps = rt.breakers[i].saved_caps;
             rt.breakers[i].tripped = false;
             rt.breakers[i].fault_streak = 0;
             rt.breakers[i].cooldown_until_tick = 0;
+            rt.breakers[i].saved_state = plugin::EXT_STATE_DISCOVERED;
+            rt.breakers[i].saved_caps = 0;
+            rt.breakers[i].has_saved_record = false;
             rt.circuit_recoveries++;
             recovered++;
             if plugin::valid_ext_idx(rt.manager, i) {
+                if restore_record && rt.manager.records[i].state == plugin::EXT_STATE_FAILED {
+                    rt.manager.records[i].state = prev_state;
+                    rt.manager.records[i].granted_caps = prev_caps;
+                }
                 let _ = plugin::telemetry_record_cb_trip(rt.telemetry, rt.manager.records[i].manifest.id, false);
             }
         }
@@ -218,9 +236,8 @@ fn ext_host_plan_event(rt: ExtensionRuntime&, event_kind: u8, out_steps: plugin:
     for i in raw.len {
         let idx = raw[i].owner_idx as i64;
         if ext_is_breaker_tripped(rt, idx) { continue; }
-        if plugin::valid_ext_idx(rt.manager, idx) {
-            if rt.manager.records[idx].state != plugin::EXT_STATE_ENABLED { continue; }
-        }
+        if !plugin::valid_ext_idx(rt.manager, idx) { continue; }
+        if rt.manager.records[idx].state != plugin::EXT_STATE_ENABLED { continue; }
         out_steps.push(raw[i]);
     }
     return out_steps.len as u16;
@@ -358,18 +375,14 @@ fn ext_runtime_tick(rt: ExtensionRuntime&, current_tick: u64) -> u16 {
         }
         let owner = rt.due_owners[i] as i64;
         if ext_is_breaker_tripped(rt, owner) { continue; }
-        let has_record = plugin::valid_ext_idx(rt.manager, owner);
-        if has_record {
-            if rt.manager.records[owner].state != plugin::EXT_STATE_ENABLED { continue; }
-        }
+        if !plugin::valid_ext_idx(rt.manager, owner) { continue; }
+        if rt.manager.records[owner].state != plugin::EXT_STATE_ENABLED { continue; }
         let task_start_ns = clock_ns();
         rt.tick_actions++;
         serviced++;
-        if has_record {
-            let task_ns = clock_ns() - task_start_ns;
-            let task_us: u64 = if task_ns > 0 { (task_ns / 1000) as u64 } else { 0 };
-            let _ = plugin::telemetry_record_tick(rt.telemetry, rt.manager.records[owner].manifest.id, task_us);
-        }
+        let task_ns = clock_ns() - task_start_ns;
+        let task_us: u64 = if task_ns > 0 { (task_ns / 1000) as u64 } else { 0 };
+        let _ = plugin::telemetry_record_tick(rt.telemetry, rt.manager.records[owner].manifest.id, task_us);
     }
 
     let elapsed_ns = clock_ns() - start_ns;
@@ -398,6 +411,7 @@ fn ext_host_kv_get(rt: ExtensionRuntime&, owner_idx: u16, key: const u8[:], out_
     if !rt.enabled || !rt.initialized { return false; }
     let idx = owner_idx as i64;
     if ext_is_breaker_tripped(rt, idx) || !plugin::valid_ext_idx(rt.manager, idx) { return false; }
+    if rt.manager.records[idx].state != plugin::EXT_STATE_ENABLED { return false; }
     return plugin::kv_get(rt.kv, rt.manager.records[idx].manifest.id, key, out_val);
 }
 

@@ -13,11 +13,13 @@ import core.net;
 import world.chunk;
 import world.persistence;
 
-const ANVIL_SECTOR_BYTES: i64 = 4096;
-const ANVIL_HEADER_BYTES: i64 = 8192; // 1024 locations (4B) + 1024 timestamps (4B)
-const ANVIL_COMP_ZLIB:    u8  = 2;
-const ANVIL_COMP_RAW:     u8  = 3;
-const ANVIL_DATA_VERSION: i32 = 5023; // Java Edition 26.3
+const ANVIL_SECTOR_BYTES:         i64 = 4096;
+const ANVIL_HEADER_BYTES:         i64 = 8192; // 1024 locations (4B) + 1024 timestamps (4B)
+const ANVIL_MAX_SECTORS:          i64 = 255;  // 1-byte sector count field in .mca header
+const ANVIL_MAX_DECOMPRESS_BYTES: i64 = 4194304; // 4 MiB cap against zip-bomb OOM
+const ANVIL_COMP_ZLIB:            u8  = 2;
+const ANVIL_COMP_RAW:             u8  = 3;
+const ANVIL_DATA_VERSION:         i32 = 5023; // Java Edition 26.3
 
 const NBT_TAG_END:        u8 = 0;
 const NBT_TAG_INT:        u8 = 3;
@@ -86,7 +88,9 @@ fn encode_anvil_region_with_version(c: chunk::Chunk&, timestamp: u32, data_versi
     var header: u8[8192] = [0; 8192];
     let idx = region_chunk_index(c.cx, c.cz);
     let total_chunk_bytes = 5 + comp_payload.len;
-    let sectors = ((total_chunk_bytes + ANVIL_SECTOR_BYTES - 1) / ANVIL_SECTOR_BYTES) as u8;
+    let sectors_i64 = (total_chunk_bytes + ANVIL_SECTOR_BYTES - 1) / ANVIL_SECTOR_BYTES;
+    if sectors_i64 <= 0 || sectors_i64 > ANVIL_MAX_SECTORS { return; }
+    let sectors = sectors_i64 as u8;
 
     let loc_off = idx * 4;
     header[loc_off] = 0;
@@ -104,7 +108,7 @@ fn encode_anvil_region_with_version(c: chunk::Chunk&, timestamp: u32, data_versi
     binary::write_i32be(out, (comp_payload.len + 1) as i32);
     out.push(comp_type);
     out.append(comp_payload);
-    let pad_bytes = sectors * ANVIL_SECTOR_BYTES - total_chunk_bytes;
+    let pad_bytes = sectors_i64 * ANVIL_SECTOR_BYTES - total_chunk_bytes;
     for _ in pad_bytes { out.push(0); }
 }
 
@@ -132,20 +136,26 @@ fn decompress_anvil_body(mca: const u8[:], cx: i32, cz: i32, out_raw: u8[>..]&, 
         err_out.append("chunk not present in Anvil region");
         return false;
     }
-    let base = loc.sector_offset * ANVIL_SECTOR_BYTES;
+    let base:         i64 = (loc.sector_offset as i64) * ANVIL_SECTOR_BYTES;
+    let sector_bytes: i64 = (loc.sector_count as i64) * ANVIL_SECTOR_BYTES;
     let plen, ok2 = binary::read_i32be(mca, base);
-    if !ok2 || plen <= 1 || base + 4 + plen > mca.len {
+    let plen64: i64 = plen as i64;
+    if !ok2 || plen64 <= 1 || base + 4 + plen64 > mca.len {
         err_out.append("truncated Anvil chunk sector");
         return false;
     }
+    if 4 + plen64 > sector_bytes {
+        err_out.append("Anvil chunk payload exceeds allocated sectors");
+        return false;
+    }
     let comp = mca[base + 4];
-    let body = mca[base + 5..base + 4 + plen];
+    let body = mca[base + 5..base + 4 + plen64];
     if comp == ANVIL_COMP_RAW {
         out_raw.append(body);
         return true;
     }
     if comp == ANVIL_COMP_ZLIB {
-        if !net::zlib_decompress(body, out_raw) {
+        if !net::zlib_decompress_limit(body, ANVIL_MAX_DECOMPRESS_BYTES, out_raw) {
             err_out.append("failed to decompress Anvil zlib payload");
             return false;
         }

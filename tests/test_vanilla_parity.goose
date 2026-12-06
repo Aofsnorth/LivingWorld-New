@@ -5,6 +5,15 @@ namespace test_vanilla_parity;
 import std;
 import binary;
 import lw.world.chunk;
+import lw.world.light;
+import lw.world.hunger;
+import lw.world.fire;
+import lw.world.convert;
+import lw.world.worldgen.spline;
+import lw.world.worldgen.density;
+import lw.world.worldgen.features;
+import lw.world.worldgen.nether_end;
+import lw.world.worldgen.structures;
 import lw.world.world;
 import lw.world.persistence;
 import lw.world.persistence_upgrade;
@@ -93,6 +102,7 @@ fn run_all() {
     test_wave102_parity();
     test_wave103_parity();
     test_wave104a_parity();
+    test_wave104b_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -4055,4 +4065,197 @@ fn test_wave104a_parity() {
     assert(resourcepack::write_zip_member(z_root, ze_root, "manifest.json", "{}"));
     assert(resourcepack::finish_zip(z_root, ze_root));
     assert(resourcepack::extract_zip_manifest(z_root, m_out) && m_out[..] == "{}");
+}
+
+fn test_wave104b_parity() {
+    var nan32_b:  u8[>..] = [0x7F, 0xC0, 0x00, 0x00];
+    var pinf32_b: u8[>..] = [0x7F, 0x80, 0x00, 0x00];
+    var ninf32_b: u8[>..] = [0xFF, 0x80, 0x00, 0x00];
+    let nan32, ok_n32 = binary::read_f32be(nan32_b, 0);
+    let pinf32, ok_p32 = binary::read_f32be(pinf32_b, 0);
+    let ninf32, ok_m32 = binary::read_f32be(ninf32_b, 0);
+    assert(ok_n32 && ok_p32 && ok_m32);
+
+    // FB-1: world/light — Nether (-1) & End (1) chunks leave skylight 0; OOB verify_border_integrity safe;
+    // vertical skylight < 15 decays through air (no infinite sky=14 pillar under leaves).
+    var cn = chunk::Chunk { dim: world::DIM_NETHER };
+    chunk::set_block(cn, 0, 10, 0, blocks::STONE);
+    light::recompute_all(cn);
+    assert(chunk::get_sky_light_idx(cn, chunk::block_index(0, 20, 0)) == 0);
+    chunk::release_sections(cn);
+
+    var ce = chunk::Chunk { dim: world::DIM_END };
+    chunk::set_block(ce, 0, 10, 0, blocks::STONE);
+    light::recompute_all(ce);
+    assert(chunk::get_sky_light_idx(ce, chunk::block_index(0, 20, 0)) == 0);
+    chunk::release_sections(ce);
+
+    var co = chunk::Chunk { dim: world::DIM_OVERWORLD };
+    let leaves_id = blocks::id_by_name("minecraft:oak_leaves");
+    for lx in 16 {
+        for lz in 16 {
+            chunk::set_block(co, lx as i32, 80, lz as i32, leaves_id);
+        }
+    }
+    light::recompute_all(co);
+    assert(chunk::get_sky_light_idx(co, chunk::block_index(8, 79, 8)) < 15);
+    assert(chunk::get_sky_light_idx(co, chunk::block_index(8, 60, 8)) == 0);
+    chunk::release_sections(co);
+
+    var empty_chunks: chunk::Chunk[>..] = [];
+    var bad_grid:     i64[9]            = [99, -1, -1, -1, 0, -1, -1, -1, -1];
+    assert(light::verify_border_integrity(empty_chunks, bad_grid));
+
+    // FB-2: crack_support (solid blocks no longer pop), crack_mining (tool-swap scale & NaN), hunger (NaN & starvation), fluid_flow (NaN/Inf).
+    assert(!crack::requires_solid_below(blocks::id_by_name("minecraft:bamboo_planks")));
+    assert(!crack::requires_solid_below(blocks::id_by_name("minecraft:brown_mushroom_block")));
+    assert(!crack::requires_solid_below(blocks::id_by_name("minecraft:dried_kelp_block")));
+    assert(!crack::requires_solid_below(blocks::id_by_name("minecraft:flowering_azalea_leaves")));
+    assert(!crack::requires_solid_below(blocks::id_by_name("minecraft:lily_pad")));
+    assert((crack::crack_flags(blocks::id_by_name("minecraft:grindstone")) & crack::CF_FACE_MOUNTED) == 0);
+    assert((crack::crack_flags(blocks::id_by_name("minecraft:lily_pad")) & crack::CF_LILY_PAD) != 0);
+
+    var mt = crack::Tracker {};
+    let _ = crack::continue_or_switch_dim(mt, world::DIM_OVERWORLD, 1, 0, 64, 0, 1.0);
+    let st_nan, _, _ = crack::advance_stage(mt, 1, nan32);
+    assert(st_nan >= 0);
+    let _, _, done_fast = crack::advance_stage(mt, 1, 0.5);
+    assert(!done_fast);
+    let _ = crack::continue_or_switch_dim(mt, world::DIM_OVERWORLD, 1, 0, 64, 0, 10.0);
+    let _, _, done_slow = crack::advance_stage(mt, 1, 0.1);
+    assert(!done_slow);
+
+    var hs = hunger::HungerState { food: 20, saturation: 5.0, exhaustion: 1.0 };
+    hunger::add_exhaustion(hs, nan32);
+    hunger::add_exhaustion(hs, -5.0);
+    assert(hs.exhaustion == 1.0);
+    var starve = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0, tick_timer: 79 };
+    let sres = hunger::tick(starve, 10.0, 20.0, 2);
+    assert(sres.health_delta == -1.0 && sres.changed);
+
+    var w_ray = world::World {};
+    let _, _, _, _, hit_nan = fluid::raycast_source_dim(w_ray, world::DIM_OVERWORLD, 0.0, 64.0, 0.0, 0.0, 0.0, nan32);
+    let _, _, _, _, hit_inf = fluid::raycast_source_dim(w_ray, world::DIM_OVERWORLD, 0.0, 64.0, 0.0, 0.0, 0.0, pinf32);
+    assert(!hit_nan && !hit_inf);
+
+    // FB-3: chunk_sections release_sections resets uniform tags; scan_down clamping resets top_dy=15; convert truncated body; fire_tick biome.
+    var cu = chunk::Chunk { dim: world::DIM_OVERWORLD };
+    chunk::set_block(cu, 0, 0, 0, blocks::STONE);
+    chunk::release_sections(cu);
+    assert(chunk::get_block(cu, 0, 0, 0) == blocks::AIR);
+
+    var cs = chunk::Chunk { dim: world::DIM_OVERWORLD };
+    chunk::set_block(cs, 3, chunk::MAX_Y, 4, blocks::STONE);
+    let surf_y, _ = chunk::scan_down_world_surface(cs, 3, 4, chunk::MAX_Y + 50);
+    assert(surf_y == chunk::MAX_Y);
+    let mb_y, _ = chunk::scan_down_motion_blocking(cs, 3, 4, chunk::MAX_Y + 50);
+    assert(mb_y == chunk::MAX_Y);
+    chunk::release_sections(cs);
+
+    var bad_mca: u8[>..] = [];
+    for _ in 8192 { bad_mca.push(0); }
+    // sector offset 2, count 1, but file only has 2 sectors -> must fail closed.
+    bad_mca[2] = 2;
+    bad_mca[3] = 1;
+    var raw_out: u8[>..] = [];
+    var err_out: u8[>..] = [];
+    assert(!worldconvert::decompress_anvil_body(bad_mca, 0, 0, raw_out, err_out));
+    assert(fire::is_dry_biome_name("minecraft:the_end"));
+    assert(!fire::is_dry_biome_name("minecraft:frozen_lavender_plains"));
+
+    // FB-4: interact negative daytime floor-mod.
+    assert(interact::can_sleep_in_overworld(-6000, weather::Phase.Clear));
+    assert(!interact::can_sleep_in_overworld(-18000, weather::Phase.Clear));
+
+    // FB-5: persistence overflow-safe i64 parse, i64::MIN, tickets chebyshev_dist.
+    let v_min, st_min = persistence::extract_json_i64_checked("{\"seed\":-9223372036854775808}", "seed");
+    assert(st_min == persistence::META_JSON_OK && v_min == ((-9223372036854775807) - 1));
+    let _, st_ovf = persistence::extract_json_i64_checked("{\"dataVersion\":99999999999999999999}", "dataVersion");
+    assert(st_ovf == persistence::META_JSON_OVERFLOW_POS);
+    let cd = persistence::chebyshev_dist(2147483647, 0, -2147483647, 0);
+    assert(cd == 4294967294);
+
+    // FB-6: redstone piston destroyable/immovable narrowing, per-dim Y bounds, pressure plate overflow.
+    assert(!redstone::is_destroyable_by_piston(blocks::id_by_name("minecraft:crimson_stem")));
+    assert(!redstone::is_destroyable_by_piston(blocks::id_by_name("minecraft:tube_coral_block")));
+    assert(!redstone::is_destroyable_by_piston(blocks::id_by_name("minecraft:red_mushroom_block")));
+    assert(redstone::is_immovable_by_piston(blocks::id_by_name("minecraft:oak_sign")));
+    assert(redstone::is_immovable_by_piston(blocks::id_by_name("minecraft:white_banner")));
+    assert(redstone::piston_y_in_bounds(world::DIM_NETHER, 127));
+    assert(!redstone::piston_y_in_bounds(world::DIM_NETHER, 128));
+    assert(redstone::piston_y_in_bounds(world::DIM_END, 255));
+    assert(!redstone::piston_y_in_bounds(world::DIM_END, 256));
+    let hpp = blocks::id_by_name("minecraft:heavy_weighted_pressure_plate");
+    assert(redstone::pressure_plate_signal(hpp, 2147483647, true) == 15);
+
+    // FB-7: worldgen spline NaN/n==1/0*Inf, density DF_DIV 0 & OOB, features AIR!=log & OOB, nether_end y>=128 AIR.
+    var sa = worldgen::SplineArena {};
+    let sc0 = worldgen::spline_add_constant(sa, 3.5);
+    var slocs: f32[1] = [0.0];
+    var svals: i32[1] = [sc0];
+    var sderv: f32[1] = [0.0];
+    let sm1 = worldgen::spline_add_multipoint(sa, 0, slocs[..], svals[..], sderv[..]);
+    var c_nan:  f32[1] = [nan32];
+    var c_inf:  f32[1] = [pinf32];
+    var c_ninf: f32[1] = [ninf32];
+    assert(worldgen::spline_eval(sa, sm1, c_nan[..]) == 3.5);
+    assert(worldgen::spline_eval(sa, sm1, c_inf[..]) == 3.5);
+    assert(worldgen::spline_eval(sa, sm1, c_ninf[..]) == 3.5);
+
+    var dg = worldgen::DensityGraph {};
+    let d1 = worldgen::df_constant(dg, 5.0);
+    let d0 = worldgen::df_constant(dg, 0.0);
+    let dd = worldgen::df_div(dg, d1, d0);
+    let dval = worldgen::df_sample(dg, dd, 0, 0, 0);
+    assert(dval == dval);
+    assert(worldgen::df_sample(dg, 9999, 0, 0, 0) == 0.0);
+
+    assert(!worldgen::is_log_state(blocks::AIR));
+    var cf = chunk::Chunk { dim: world::DIM_OVERWORLD };
+    assert(!worldgen::is_valid_aquatic_flora_spot(cf, -1, 60, 0));
+    assert(!worldgen::is_valid_aquatic_flora_spot(cf, 16, 60, 0));
+    assert(worldgen::nether_default_block_for_y(128) == blocks::AIR);
+
+    // FB-9: structures floor_div_i32 b<=0, frequency_passes_legacy_type_1 NaN/<=0, bbox_intersects_chunk i64.
+    assert(worldgen::floor_div_i32(10, 0) == 0);
+    assert(worldgen::floor_div_i32(10, -3) == 0);
+    assert(!worldgen::frequency_passes_legacy_type_1(42, 0, 0, 0.0));
+    assert(!worldgen::frequency_passes_legacy_type_1(42, 0, 0, -0.5));
+    assert(!worldgen::frequency_passes_legacy_type_1(42, 0, 0, nan32));
+    assert(worldgen::frequency_passes_legacy_type_1(42, 0, 0, 1.0));
+    let bb = worldgen::StructureBoundingBox { min_x: 0, min_y: 0, min_z: 0, max_x: 15, max_y: 15, max_z: 15 };
+    assert(!worldgen::bbox_intersects_chunk(bb, 200000000, 0));
+
+    // FB-10: randomticks is_flammable tightened (no stone/copper slab, nether_brick_fence, crimson/warped, moss_block);
+    // world/support can_survive_dim keeps already-placed lily_pad alive.
+    assert(!randomticks::is_flammable("minecraft:stone_slab"));
+    assert(!randomticks::is_flammable("minecraft:cut_copper_slab"));
+    assert(!randomticks::is_flammable("minecraft:nether_brick_fence"));
+    assert(!randomticks::is_flammable("minecraft:crimson_planks"));
+    assert(!randomticks::is_flammable("minecraft:warped_fence"));
+    assert(!randomticks::is_flammable("minecraft:moss_block"));
+    assert(randomticks::is_flammable("minecraft:oak_slab"));
+    assert(randomticks::is_flammable("minecraft:oak_planks"));
+
+    var ws = world::World {};
+    let water_id = blocks::WATER;
+    let lily_id = blocks::id_by_name("minecraft:lily_pad");
+    world::set_block_dim(ws, world::DIM_OVERWORLD, 0, 62, 0, water_id);
+    world::set_block_dim(ws, world::DIM_OVERWORLD, 0, 63, 0, lily_id);
+    assert(world::can_survive_dim(ws, world::DIM_OVERWORLD, 0, 63, 0, lily_id));
+    for i in ws.chunks.len { chunk::release_sections(ws.chunks[i]); }
+
+    // FB-11: weather_time floor-mod, weather NaN clamp/step, world/blocks sky below MIN_Y==0 & Nether spawn cap < 127.
+    assert(weather::time_of_day(-1) == 23999);
+    assert(weather::moon_phase_name(-1) == "waxing_gibbous");
+    assert(weather::clamp_unit_f32(nan32) == 0.0);
+    let sw = weather::step_weather_level(nan32, 0.5);
+    assert(sw == sw && sw >= 0.0 && sw <= 1.0);
+
+    var wb = world::World {};
+    world::set_block_dim(wb, world::DIM_OVERWORLD, 0, 0, 0, blocks::STONE);
+    assert(world::get_sky_light_if_loaded(wb, 0, chunk::MIN_Y - 1, 0) == 0);
+    let n_lo, n_hi = world::spawn_ground_bounds_dim(world::DIM_NETHER);
+    assert(n_lo == 0 && n_hi <= 124);
+    for i in wb.chunks.len { chunk::release_sections(wb.chunks[i]); }
 }

@@ -315,7 +315,7 @@ fn dispatch_anvil_impacts(
 ) {
     for imp in impacts {
         crossplay::broadcast_anvil_impact_sound_dim(java_srv, rt.bedrock_srv, players, imp.dim, imp.x, imp.y, imp.z, imp.destroyed);
-        if imp.damage <= 0.0 { continue; }
+        if !is_finite(imp.damage) || !(imp.damage > 0.0) { continue; }
         for pi in players.players.len {
             let p .= players.players[pi];
             if !p.online || !p.alive || p.gamemode == 1 || p.gamemode == 3 { continue; }
@@ -324,7 +324,8 @@ fn dispatch_anvil_impacts(
                 let has_helmet = !item::is_empty(p.inventory[player::SLOT_HELMET]);
                 let dmg, helm_loss = falling::anvil_helmet_mitigation(imp.damage, has_helmet);
                 if helm_loss > 0 {
-                    let _ = item::damage_tool(p.inventory[player::SLOT_HELMET], helm_loss as u16);
+                    let clamped_loss: i32 = if helm_loss > 65535 { 65535 } else { helm_loss };
+                    let _ = item::damage_tool(p.inventory[player::SLOT_HELMET], clamped_loss as u16);
                 }
                 let died = player::apply_env_damage(p, dmg as f32, "falling_anvil", false);
                 if p.edition == version::Edition.Java {
@@ -334,6 +335,8 @@ fn dispatch_anvil_impacts(
                         java_proto::sync_player_contact_damage(java_srv, players, pi, "falling_anvil");
                     }
                     crossplay::broadcast_bedrock_player_hurt(rt.bedrock_srv, p, died, "falling_anvil");
+                } else if died {
+                    crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pi, rt.ticks_executed as! u64, "falling_anvil");
                 } else {
                     p.pending_hurt = true;
                 }

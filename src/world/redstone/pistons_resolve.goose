@@ -141,14 +141,18 @@ fn is_destroyable_by_piston(id: u16) -> bool {
        name == "minecraft:warped_fungus" || name == "minecraft:crimson_roots" ||
        name == "minecraft:warped_roots" || name == "minecraft:nether_sprouts" ||
        name == "minecraft:chorus_plant" || name == "minecraft:chorus_flower" ||
-       name == "minecraft:conduit" {
+       name == "minecraft:conduit" ||
+       name == "minecraft:pumpkin_stem" || name == "minecraft:attached_pumpkin_stem" ||
+       name == "minecraft:melon_stem" || name == "minecraft:attached_melon_stem" {
         return true;
     }
-    if has_sub(name, "_tulip") || has_sub(name, "_sapling") || has_sub(name, "_mushroom") ||
-       has_sub(name, "_carpet") || has_sub(name, "_bed") || has_sub(name, "_banner") ||
-       has_sub(name, "_sign") || has_sub(name, "_head") || has_sub(name, "_skull") ||
-       has_sub(name, "potted_") || has_sub(name, "_candle") || has_sub(name, "_coral") ||
-       has_sub(name, "_amethyst_bud") || has_sub(name, "_stem") ||
+    if has_sub(name, "_tulip") || has_sub(name, "_sapling") ||
+       (has_sub(name, "_mushroom") && !has_sub(name, "_mushroom_block")) ||
+       has_sub(name, "_carpet") || has_sub(name, "_bed") ||
+       has_sub(name, "_head") || has_sub(name, "_skull") ||
+       has_sub(name, "potted_") || has_sub(name, "_candle") ||
+       (has_sub(name, "_coral") && !has_sub(name, "_coral_block")) ||
+       has_sub(name, "_amethyst_bud") ||
        has_sub(name, "shulker_box") {
         return true;
     }
@@ -187,6 +191,10 @@ fn is_immovable_by_piston(id: u16) -> bool {
        name == "minecraft:suspicious_sand" || name == "minecraft:suspicious_gravel" ||
        name == "minecraft:creaking_heart" || name == "minecraft:test_block" ||
        name == "minecraft:test_instance_block" {
+        return true;
+    }
+    // Signs and banners are block entities with PushReaction.NORMAL (immovable in Java)
+    if has_sub(name, "_sign") || has_sub(name, "_banner") {
         return true;
     }
     // Extended pistons cannot be pushed or pulled
@@ -243,8 +251,14 @@ fn add_unique_destroy(list: BlockPos[>..]&, x: i32, y: i32, z: i32) {
     }
 }
 
+fn piston_y_in_bounds(dim: i32, y: i32) -> bool {
+    if dim == world::DIM_NETHER { return y >= 0 && y <= 127; }
+    if dim == world::DIM_END { return y >= 0 && y <= 255; }
+    return y >= -64 && y <= 319;
+}
+
 fn can_push_block_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, allow_destroy: bool, extending: bool) -> bool {
-    if y < -64 || y > 319 { return false; }
+    if !piston_y_in_bounds(dim, y) { return false; }
     let blk = world::get_block_dim(w, dim, x, y, z);
     if blocks::is_air_like(blk) { return true; }
     if is_immovable_by_piston(blk) { return false; }
@@ -332,6 +346,9 @@ fn add_block_line_dim(
             }
         }
     }
+    if back_count + to_push.len > PISTON_PUSH_LIMIT {
+        return false;
+    }
 
     // 2. Append backward-attached blocks + origin (farthest back first)
     var added: i64 = 0;
@@ -357,7 +374,7 @@ fn add_block_line_dim(
             // Also check sticky branches of the newly added blocks before returning
             return true;
         }
-        if fy < -64 || fy > 319 { return false; }
+        if !piston_y_in_bounds(dim, fy) { return false; }
         let fblk = world::get_block_dim(w, dim, fx, fy, fz);
         if blocks::is_air_like(fblk) { return true; }
         if is_destroyable_by_piston(fblk) {
@@ -415,7 +432,7 @@ fn resolve_piston_structure_dim(
     let start_y = if extending { py + fdy } else { py + fdy * 2 };
     let start_z = if extending { pz + fdz } else { pz + fdz * 2 };
 
-    if start_y < -64 || start_y > 319 { return false; }
+    if !piston_y_in_bounds(dim, start_y) { return false; }
     let start_blk = world::get_block_dim(w, dim, start_x, start_y, start_z);
     if blocks::is_air_like(start_blk) { return true; }
 
@@ -461,12 +478,12 @@ fn resolve_piston_structure_dim(
                 let ny = bp.y + dir_dy(dir);
                 let nz = bp.z + dir_dz(dir);
                 if nx == px && ny == py && nz == pz { continue; }
-                if ny < -64 || ny > 319 { continue; }
+                if !piston_y_in_bounds(dim, ny) { continue; }
                 let nblk = world::get_block_dim(w, dim, nx, ny, nz);
                 if blocks::is_air_like(nblk) { continue; }
                 if !can_stick_to_each_other(blk, nblk) { continue; }
                 if is_destroyable_by_piston(nblk) { continue; }
-                if is_immovable_by_piston(nblk) { return false; }
+                if is_immovable_by_piston(nblk) { continue; }
                 if !add_block_line_dim(w, dim, px, py, pz, push_dir, nx, ny, nz, to_push, to_destroy) {
                     return false;
                 }

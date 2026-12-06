@@ -273,6 +273,20 @@ fn upgrade_block_entity_persist_one_way(
     return res;
 }
 
+const UP_JSON_INT_MISSING:      i32 = 0;
+const UP_JSON_INT_OK:           i32 = 1;
+const UP_JSON_INT_OVERFLOW_POS: i32 = 2;
+const UP_JSON_INT_OVERFLOW_NEG: i32 = 3;
+const UP_JSON_INT_MALFORMED:    i32 = 4;
+
+fn up_is_json_ws(b: u8) -> bool {
+    return b == ' ' || b == '\t' || b == '\r' || b == '\n';
+}
+
+fn up_is_json_delim(b: u8) -> bool {
+    return up_is_json_ws(b) || b == ',' || b == '}' || b == ']';
+}
+
 fn find_json_key_pos(text: const u8[:], key: const u8[:]) -> i64 {
     var needle: u8[>..] = [];
     format(needle, "\"", key, "\":");
@@ -281,7 +295,7 @@ fn find_json_key_pos(text: const u8[:], key: const u8[:]) -> i64 {
     while i + needle.len <= text.len {
         if text[i..i + needle.len] == needle {
             var pos = i + needle.len;
-            while pos < text.len && (text[pos] == ' ' || text[pos] == '\t') { pos++; }
+            while pos < text.len && up_is_json_ws(text[pos]) { pos++; }
             return pos;
         }
         i++;
@@ -289,20 +303,48 @@ fn find_json_key_pos(text: const u8[:], key: const u8[:]) -> i64 {
     return -1;
 }
 
-fn extract_i64_field(text: const u8[:], key: const u8[:], fallback: i64) -> i64 {
+fn extract_i64_field_checked(text: const u8[:], key: const u8[:]) -> i64, i32 {
     var pos = find_json_key_pos(text, key);
-    if pos < 0 { return fallback; }
+    if pos < 0 { return 0, UP_JSON_INT_MISSING; }
     var neg = false;
-    if pos < text.len && text[pos] == '-' { neg = true; pos++; }
-    var acc:    i64 = 0;
-    var digits: i64 = 0;
+    if pos < text.len && text[pos] == '-' {
+        neg = true;
+        pos++;
+    }
+    var acc: u64 = 0;
+    let limit: u64 = if neg { 9223372036854775808 } else { 9223372036854775807 };
+    var digits:   i64  = 0;
+    var overflow: bool = false;
     while pos < text.len && text[pos] >= '0' && text[pos] <= '9' {
-        acc = acc * 10 + (text[pos] - '0');
+        let c = text[pos];
+        let digit: u64 = c - '0';
+        if !overflow {
+            if acc > (limit - digit) / 10 {
+                overflow = true;
+            } else {
+                acc = acc * 10 + digit;
+            }
+        }
         digits++;
         pos++;
     }
-    if digits == 0 { return fallback; }
-    return if neg { -acc } else { acc };
+    if digits == 0 { return 0, UP_JSON_INT_MALFORMED; }
+    if pos < text.len && !up_is_json_delim(text[pos]) { return 0, UP_JSON_INT_MALFORMED; }
+    if overflow {
+        if neg { return (-9223372036854775807) - 1, UP_JSON_INT_OVERFLOW_NEG; }
+        return 9223372036854775807, UP_JSON_INT_OVERFLOW_POS;
+    }
+    if neg {
+        if acc == 9223372036854775808 { return (-9223372036854775807) - 1, UP_JSON_INT_OK; }
+        return -(acc as! i64), UP_JSON_INT_OK;
+    }
+    return acc as! i64, UP_JSON_INT_OK;
+}
+
+fn extract_i64_field(text: const u8[:], key: const u8[:], fallback: i64) -> i64 {
+    let val, status = extract_i64_field_checked(text, key);
+    if status != UP_JSON_INT_OK { return fallback; }
+    return val;
 }
 
 fn extract_bool_field(text: const u8[:], key: const u8[:], fallback: bool) -> bool {
@@ -334,9 +376,9 @@ fn contains_subslice(haystack: const u8[:], needle: const u8[:]) -> bool {
 }
 
 // One-way upgrade of a level.json payload to DataVersion 5023 (Java 26.3).
-// - Future dataVersion (> 5023): refused fail-closed, out_json untouched.
-// - Unsupported ancient dataVersion (0 < dv < 1451): refused fail-closed, out_json untouched.
-// - Legacy missing dataVersion (dv < 0) or 1451 <= dv < 5023: upgraded one-way if allow_one_way_upgrade, else refused.
+// - Future dataVersion (> 5023) or positive i64 overflow: refused fail-closed, out_json untouched.
+// - Explicit ancient/negative dataVersion (< 1451), negative overflow, or malformed dataVersion: refused fail-closed, out_json untouched.
+// - Legacy missing dataVersion key or 1451 <= dv < 5023: upgraded one-way if allow_one_way_upgrade, else refused.
 // - Current dataVersion == 5023: passes through cleanly without marking upgraded.
 fn upgrade_level_meta_json(
     raw_json:              const u8[:],
@@ -344,23 +386,48 @@ fn upgrade_level_meta_json(
     out_json:              u8[>..]&,
     err_out:               u8[>..]&,
 ) -> UpgradeResult {
-    let raw_dv = extract_i64_field(raw_json, "dataVersion", -1);
-    let dv32 = if raw_dv > 2147483647 {
+    let raw_dv, dv_status = extract_i64_field_checked(raw_json, "dataVersion");
+    let dv32: i32 = if dv_status == UP_JSON_INT_MISSING || dv_status == UP_JSON_INT_MALFORMED {
+        -1
+    } else if dv_status == UP_JSON_INT_OVERFLOW_POS || raw_dv > 2147483647 {
         2147483647 as i32
-    } else if raw_dv < -2147483648 {
+    } else if dv_status == UP_JSON_INT_OVERFLOW_NEG || raw_dv < -2147483648 {
         -2147483648 as i32
     } else {
         raw_dv as i32
     };
 
     var dec = UpgradeDecision.Current;
-    if raw_dv < 0 {
+    if dv_status == UP_JSON_INT_MISSING {
         if allow_one_way_upgrade {
             dec = UpgradeDecision.UpgradeOneWay;
         } else {
             err_out.append("refused legacy save without dataVersion (one-way upgrade disabled)");
             dec = UpgradeDecision.RefuseTooOld;
         }
+    } else if dv_status == UP_JSON_INT_OVERFLOW_POS {
+        format(
+            err_out,
+            "refused future save DataVersion overflow > supported ",
+            DATA_VERSION_26_3,
+            " (Minecraft ",
+            MC_VERSION_26_3,
+            ")",
+        );
+        dec = UpgradeDecision.RefuseFuture;
+    } else if dv_status == UP_JSON_INT_OVERFLOW_NEG {
+        format(
+            err_out,
+            "refused unsupported legacy DataVersion underflow < minimum upgradeable ",
+            DATA_VERSION_MIN_UPGRADEABLE,
+            " (target ",
+            DATA_VERSION_26_3,
+            ")",
+        );
+        dec = UpgradeDecision.RefuseTooOld;
+    } else if dv_status == UP_JSON_INT_MALFORMED {
+        err_out.append("refused corrupt save with malformed dataVersion");
+        dec = UpgradeDecision.RefuseTooOld;
     } else {
         dec = evaluate_data_version(dv32, allow_one_way_upgrade, err_out);
     }
@@ -395,7 +462,7 @@ fn upgrade_level_meta_json(
             out_json.append(",\"26.3\"]");
         }
     } else if dec == UpgradeDecision.UpgradeOneWay {
-        if raw_dv < 0 {
+        if dv_status == UP_JSON_INT_MISSING {
             out_json.append("[\"pre-5023\",\"26.3\"]");
         } else {
             format(out_json, "[\"dv-", dv32, "\",\"26.3\"]");

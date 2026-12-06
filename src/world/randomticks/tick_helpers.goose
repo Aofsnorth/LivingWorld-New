@@ -18,6 +18,7 @@ import world.randomticks.helpers;
 import world.randomticks.growth;
 
 const MAX_PENDING_LEAVES:         i64 = 2048;
+const MAX_LEAF_RELAX_OPS:         i64 = 4096;
 const RANDOM_TICK_WORK_BUDGET_NS: i64 = 4000000; // 4ms hard cap per tick
 const DEFAULT_SIM_DISTANCE:       i32 = 8;       // 8-chunk Chebyshev radius around online players
 
@@ -73,6 +74,9 @@ fn try_decay_leaf_dim(
 }
 
 // Recompute leaf distance states in a bounded radius around a broken log without accelerating decay.
+// Uses bounded SPFA-style relaxation (re-enqueuing already-visited leaves whenever a neighbor's distance
+// changes, deduplicating only against pending queue entries) so mutually adjacent leaves converge to
+// their true distance (or 7) instead of freezing at distance=3..6.
 // Leaves whose distance reaches 7 then decay strictly via random_tick_speed.
 fn notify_log_broken(w: world::World&, dim: i32, sx: i32, sy: i32, sz: i32) {
     let dx6: i32[6] = [1, -1, 0, 0, 0, 0];
@@ -89,28 +93,37 @@ fn notify_log_broken(w: world::World&, dim: i32, sx: i32, sy: i32, sz: i32) {
         }
     }
     var head: i64 = 0;
-    while head < g_rt_log_break_q.len && head < 512 {
+    while head < g_rt_log_break_q.len && head < MAX_LEAF_RELAX_OPS {
         let cur = g_rt_log_break_q[head];
         head++;
         let old_id, ok = world::get_block_if_loaded_dim(w, dim, cur.x, cur.y, cur.z);
         if !ok || !blocks::is_leaves(old_id) { continue; }
         let new_id = update_leaf_distance_dim(w, dim, cur.x, cur.y, cur.z);
-        if new_id != old_id && cur.dist < 7 && g_rt_log_break_q.len < 512 {
+        if new_id != old_id && g_rt_log_break_q.len < MAX_LEAF_RELAX_OPS {
             for d in 6 {
+                if g_rt_log_break_q.len >= MAX_LEAF_RELAX_OPS { break; }
                 let nx = cur.x + dx6[d];
                 let ny = cur.y + dy6[d];
                 let nz = cur.z + dz6[d];
+                let adx = if nx > sx { nx - sx } else { sx - nx };
+                let ady = if ny > sy { ny - sy } else { sy - ny };
+                let adz = if nz > sz { nz - sz } else { sz - nz };
+                let manh = adx + ady + adz;
+                if manh == 0 || manh > 6 { continue; }
                 let nb, nok = world::get_block_if_loaded_dim(w, dim, nx, ny, nz);
                 if nok && blocks::is_leaves(nb) {
-                    var seen = false;
-                    for &prev in g_rt_log_break_q {
+                    var queued = false;
+                    var qi: i64 = head;
+                    while qi < g_rt_log_break_q.len {
+                        let prev = g_rt_log_break_q[qi];
                         if prev.x == nx && prev.y == ny && prev.z == nz {
-                            seen = true;
+                            queued = true;
                             break;
                         }
+                        qi++;
                     }
-                    if !seen {
-                        g_rt_log_break_q.push(LeafNode { x: nx, y: ny, z: nz, dist: cur.dist + 1 });
+                    if !queued {
+                        g_rt_log_break_q.push(LeafNode { x: nx, y: ny, z: nz, dist: manh as u8 });
                     }
                 }
             }

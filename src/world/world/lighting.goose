@@ -26,19 +26,47 @@ fn same_light_edit(a: BlockChange, b: BlockChange) -> bool {
 }
 
 fn relight_chunk_3x3(w: World&, dim: i32, cx: i32, cz: i32) -> bool {
-    var grid: i64[9] = [-1; 9];
-    var dx:   i32    = -1;
+    var grid:      i64[9]  = [-1; 9];
+    var was_dirty: bool[9] = [false; 9];
+    var dx:        i32     = -1;
     while dx <= 1 {
         var dz: i32 = -1;
         while dz <= 1 {
-            grid[(dx + 1) * 3 + (dz + 1)] = find_chunk_dim(w, dim, cx + dx, cz + dz);
+            let slot = (dx + 1) * 3 + (dz + 1);
+            if slot >= 0 && slot < 9 {
+                let gi = find_chunk_dim(w, dim, cx + dx, cz + dz);
+                grid[slot] = gi;
+                if gi >= 0 && gi < w.chunks.len {
+                    was_dirty[slot] = w.chunks[gi].light_dirty;
+                }
+            }
             dz++;
         }
         dx++;
     }
     if grid[4] < 0 { return false; }
     let has_sky = dim == DIM_OVERWORLD;
-    return light::recompute_3x3(w.chunks, grid, has_sky);
+    let changed = light::recompute_3x3(w.chunks, grid, has_sky);
+    // Queue neighbors newly marked `light_dirty` by `recompute_3x3` for client light sync only
+    // (never re-enqueue into `w.dirty_light` to avoid infinite cross-chunk relight loops) and
+    // restore `light_dirty = false` when the neighbor had no pre-existing pending relight.
+    var gdx: i32 = -1;
+    while gdx <= 1 {
+        var gdz: i32 = -1;
+        while gdz <= 1 {
+            let slot = (gdx + 1) * 3 + (gdz + 1);
+            if slot >= 0 && slot < 9 && slot != 4 {
+                let gi = grid[slot];
+                if gi >= 0 && gi < w.chunks.len && w.chunks[gi].light_dirty && !was_dirty[slot] {
+                    push_relit_unique(w, dim, cx + gdx, cz + gdz);
+                    w.chunks[gi].light_dirty = false;
+                }
+            }
+            gdz++;
+        }
+        gdx++;
+    }
+    return changed;
 }
 
 fn relight_block_edit_3x3(w: World&, bc: BlockChange) -> bool {

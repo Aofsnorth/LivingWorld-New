@@ -171,22 +171,28 @@ fn drain_async_chunks_budgeted(w: World&, max_drain: i32, budget_ns: i64) -> i32
             chunk::release_sections(c);
             continue;
         }
+        if w.persistence_on {
+            dim_dir.clear();
+            dimension_dir(w, dim, dim_dir);
+            var loaded = chunk::Chunk {};
+            if persistence::load_chunk_file(dim_dir, meta.cx, meta.cz, loaded) {
+                chunk::release_sections(c);
+                loaded.dim = dim;
+                let idx = w.chunks.len;
+                w.chunks.push(loaded);
+                let _ = insert(w.chunk_index, pack_chunk_key(dim, meta.cx, meta.cz), idx);
+                w.last_chunk_idx = -1;
+                let _ = relight_chunk_3x3(w, dim, meta.cx, meta.cz);
+                installed++;
+                continue;
+            }
+            chunk::release_sections(loaded);
+        }
         c.dim = dim;
         let idx = w.chunks.len;
         w.chunks.push(c);
         let _ = insert(w.chunk_index, pack_chunk_key(dim, meta.cx, meta.cz), idx);
         w.last_chunk_idx = -1;
-
-        if w.persistence_on {
-            dim_dir.clear();
-            dimension_dir(w, dim, dim_dir);
-            if persistence::load_chunk_file(dim_dir, meta.cx, meta.cz, w.chunks[idx]) {
-                w.chunks[idx].dim = dim;
-                let _ = relight_chunk_3x3(w, dim, meta.cx, meta.cz);
-                installed++;
-                continue;
-            }
-        }
         finalize_generated_chunk(w, dim, idx, meta.cx, meta.cz);
         installed++;
     }
@@ -350,7 +356,8 @@ fn evict_far_chunks(w: World&, center_cx: i32, center_cz: i32, max_dist: i32) ->
     return evicted;
 }
 
-// Budgeted chunk eviction: attempts at most `max_chunks`, retaining any failed writes in memory.
+// Budgeted Overworld chunk eviction: keeps only `DIM_OVERWORLD` chunks within `max_dist` of
+// `(center_cx, center_cz)` and attempts at most `max_chunks`, retaining failed writes in memory.
 fn evict_far_chunks_budgeted(
     w:          World&,
     center_cx:  i32,
@@ -359,36 +366,7 @@ fn evict_far_chunks_budgeted(
     max_chunks: i64,
     budget_ns:  i64,
 ) -> i64, bool {
-    let start_ns = clock_ns();
-    var evicted:   i64     = 0;
-    var attempted: i64     = 0;
-    var dim_dir:   u8[>..] = [];
-    while w.eviction_chunk_cursor < w.chunks.len {
-        let i = w.eviction_chunk_cursor;
-        let dx = abs_i32(w.chunks[i].cx - center_cx);
-        let dz = abs_i32(w.chunks[i].cz - center_cz);
-        if dx <= max_dist && dz <= max_dist {
-            w.eviction_chunk_cursor++;
-            continue;
-        }
-        if attempted >= max_chunks || (attempted > 0 && (clock_ns() - start_ns) >= budget_ns) {
-            return evicted, true;
-        }
-        attempted++;
-        if w.persistence_on && w.chunks[i].dirty {
-            let _ = make_dir(w.save_dir);
-            dim_dir.clear();
-            dimension_dir(w, w.chunks[i].dim, dim_dir);
-            if !persistence::save_chunk_file(dim_dir, w.chunks[i]) {
-                w.eviction_chunk_cursor++;
-                continue;
-            }
-        }
-        remove_loaded_chunk(w, i);
-        evicted++;
-    }
-    w.eviction_chunk_cursor = 0;
-    return evicted, false;
+    return evict_far_chunks_dim_budgeted(w, DIM_OVERWORLD, center_cx, center_cz, max_dist, max_chunks, budget_ns);
 }
 
 // Saves & evicts chunks outside `max_dist` from `(center_cx, center_cz)` in `center_dim`

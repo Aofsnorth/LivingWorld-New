@@ -179,7 +179,7 @@ checkfree fn has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
     let limit = hay.len - nlen + 1;
     for i in limit {
         let end = i + nlen;
-        if end <= hay.len && hay[i..end] == needle { return true; }
+        if i <= end && end <= hay.len && hay[i..end] == needle { return true; }
     }
     return false;
 }

@@ -37,9 +37,21 @@ fn state_facing_xz(st: const u8[:]) -> i32, i32, bool {
     return 0, 0, false;
 }
 
-// Validates vanilla block placement support rules (soil, farmland, water, sand, light, supporting faces).
+// Validates vanilla block placement or survival support rules (soil, farmland, water, sand, light, faces).
 // `face` is the clicked face (0=DOWN, 1=UP, 2=NORTH, 3=SOUTH, 4=WEST, 5=EAST, or -1 if unspecified).
-fn can_place_block_support_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16, face: i32) -> bool {
+// When `for_placement` is false (survival checks for already-placed blocks), placement-only occupancy
+// checks (`is_air_like(existing)` for `lily_pad`, `is_replaceable(other_half)` for double plants/doors/beds)
+// are skipped in favor of paired-half survival rules.
+fn can_support_block_dim(
+    w:             World&,
+    dim:           i32,
+    x:             i32,
+    y:             i32,
+    z:             i32,
+    state:         u16,
+    face:          i32,
+    for_placement: bool,
+) -> bool {
     if y < chunk::MIN_Y || y > chunk::MAX_Y { return false; }
     if blocks::is_air_like(state) { return true; }
 
@@ -112,11 +124,13 @@ fn can_place_block_support_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, stat
         return true;
     }
 
-    // 7. Lily pad -> on top of water or ice, into air
+    // 7. Lily pad -> on top of water or ice (placement also requires target cell to be air-like)
     if _supp_place_name_buf == "minecraft:lily_pad" {
         if y <= chunk::MIN_Y { return false; }
-        let existing = get_block_dim(w, dim, x, y, z);
-        if !blocks::is_air_like(existing) { return false; }
+        if for_placement {
+            let existing = get_block_dim(w, dim, x, y, z);
+            if !blocks::is_air_like(existing) { return false; }
+        }
         if (blocks::is_water(below) && !blocks::is_waterlogged(below)) || below == blocks::ICE {
             return true;
         }
@@ -173,11 +187,23 @@ fn can_place_block_support_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, stat
             || _supp_place_adj_name_buf == "minecraft:soul_soil";
     }
     if is_plant_ground_name(_supp_place_name_buf) {
-        if y <= chunk::MIN_Y || !is_valid_soil_block(below) { return false; }
+        if y <= chunk::MIN_Y { return false; }
         if blocks::is_double_plant(state) {
-            return y < chunk::MAX_Y && blocks::is_replaceable(above);
+            if for_placement {
+                return is_valid_soil_block(below) && y < chunk::MAX_Y && blocks::is_replaceable(above);
+            }
+            _supp_place_state_buf.clear();
+            blocks::append_canonical_state(state, _supp_place_state_buf);
+            if sup_str_has_sub(_supp_place_state_buf, "half=upper") {
+                _supp_place_adj_name_buf.clear();
+                blocks::append_name(below, _supp_place_adj_name_buf);
+                if _supp_place_adj_name_buf != _supp_place_name_buf { return false; }
+                _supp_place_state_buf.clear();
+                blocks::append_canonical_state(below, _supp_place_state_buf);
+                return sup_str_has_sub(_supp_place_state_buf, "half=lower");
+            }
         }
-        return true;
+        return is_valid_soil_block(below);
     }
 
     // 10. Wall torches -> sturdy full side face behind facing
@@ -236,21 +262,64 @@ fn can_place_block_support_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, stat
         return y > chunk::MIN_Y && is_center_top_support(below);
     }
 
-    // 16. Doors -> sturdy top support below + replaceable cell above
+    // 16. Doors -> placement requires sturdy top below + replaceable cell above;
+    // survival requires paired opposite half without rejecting the already-placed partner.
     if sup_str_ends_with(_supp_place_name_buf, "_door") && !sup_str_ends_with(_supp_place_name_buf, "_trapdoor") {
-        return y > chunk::MIN_Y && y < chunk::MAX_Y
-            && is_sturdy_top_support(below)
-            && blocks::is_replaceable(above);
+        if for_placement {
+            return y > chunk::MIN_Y && y < chunk::MAX_Y
+                && is_sturdy_top_support(below)
+                && blocks::is_replaceable(above);
+        }
+        _supp_place_state_buf.clear();
+        blocks::append_canonical_state(state, _supp_place_state_buf);
+        if sup_str_has_sub(_supp_place_state_buf, "half=upper") {
+            if y <= chunk::MIN_Y { return false; }
+            _supp_place_adj_name_buf.clear();
+            blocks::append_name(below, _supp_place_adj_name_buf);
+            if _supp_place_adj_name_buf != _supp_place_name_buf { return false; }
+            _supp_place_state_buf.clear();
+            blocks::append_canonical_state(below, _supp_place_state_buf);
+            return sup_str_has_sub(_supp_place_state_buf, "half=lower");
+        }
+        if y <= chunk::MIN_Y || y >= chunk::MAX_Y || !is_sturdy_top_support(below) { return false; }
+        _supp_place_adj_name_buf.clear();
+        blocks::append_name(above, _supp_place_adj_name_buf);
+        if _supp_place_adj_name_buf != _supp_place_name_buf { return false; }
+        _supp_place_state_buf.clear();
+        blocks::append_canonical_state(above, _supp_place_state_buf);
+        return sup_str_has_sub(_supp_place_state_buf, "half=upper");
     }
 
-    // 17. Beds -> replaceable head cell in facing direction
+    // 17. Beds -> placement requires replaceable head cell in facing direction;
+    // survival requires the paired opposite half (foot <-> head) of the same bed block.
     if sup_str_ends_with(_supp_place_name_buf, "_bed") {
         _supp_place_state_buf.clear();
         blocks::append_canonical_state(state, _supp_place_state_buf);
+        if for_placement {
+            let fdx, fdz, ok_f = state_facing_xz(_supp_place_state_buf);
+            if !ok_f { return false; }
+            let head_blk = get_block_dim(w, dim, x + fdx, y, z + fdz);
+            return blocks::is_replaceable(head_blk);
+        }
+        let is_foot = sup_str_has_sub(_supp_place_state_buf, "part=foot");
+        let is_head = !is_foot && sup_str_has_sub(_supp_place_state_buf, "part=head");
+        if !is_foot && !is_head { return true; }
         let fdx, fdz, ok_f = state_facing_xz(_supp_place_state_buf);
-        if !ok_f { return false; }
-        let head_blk = get_block_dim(w, dim, x + fdx, y, z + fdz);
-        return blocks::is_replaceable(head_blk);
+        if !ok_f { return true; }
+        let px = if is_foot { x + fdx } else { x - fdx };
+        let pz = if is_foot { z + fdz } else { z - fdz };
+        let partner, pok = get_block_if_loaded_dim(w, dim, px, y, pz);
+        if !pok { return true; }
+        _supp_place_adj_name_buf.clear();
+        blocks::append_name(partner, _supp_place_adj_name_buf);
+        if _supp_place_adj_name_buf != _supp_place_name_buf { return false; }
+        _supp_place_state_buf.clear();
+        blocks::append_canonical_state(partner, _supp_place_state_buf);
+        return if is_foot {
+            sup_str_has_sub(_supp_place_state_buf, "part=head")
+        } else {
+            sup_str_has_sub(_supp_place_state_buf, "part=foot")
+        };
     }
 
     // 18. Levers and buttons -> sturdy supporting face matching floor/ceiling/wall
@@ -340,6 +409,10 @@ fn can_place_block_support_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, stat
     }
 
     return true;
+}
+
+fn can_place_block_support_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16, face: i32) -> bool {
+    return can_support_block_dim(w, dim, x, y, z, state, face, true);
 }
 
 fn can_place_block_support(w: World&, x: i32, y: i32, z: i32, state: u16, face: i32) -> bool {

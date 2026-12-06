@@ -3,7 +3,7 @@
 //
 // Public invariants:
 // - `get_block_if_loaded*` and `get_*_light_if_loaded` never load or generate chunks; out-of-range Y (`< -64 || > 319`)
-//   returns `(AIR, false)` / sky `15` / block light `0`.
+//   returns `(AIR, false)` / sky `0` below `-64` (`15` above `319`) / block light `0`.
 // - `try_react_lava_at` inspects only the 5 non-DOWN loaded neighbors (UP, ±X, ±Z) before mutating lava to obsidian/cobblestone/basalt.
 namespace world;
 
@@ -38,7 +38,8 @@ fn get_block_or_air(w: World&, x: i32, y: i32, z: i32) -> u16 {
 }
 
 fn get_sky_light_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u8 {
-    if y < chunk::MIN_Y || y > chunk::MAX_Y { return 15; }
+    if y < chunk::MIN_Y { return 0; }
+    if y > chunk::MAX_Y { return 15; }
     let cx = floor_div16(x);
     let cz = floor_div16(z);
     let idx = find_chunk(w, cx, cz);
@@ -620,24 +621,32 @@ fn is_safe_spawn_clearance(state: u16) -> bool {
     return true;
 }
 
+fn spawn_ground_bounds_dim(dim: i32) -> i32, i32 {
+    if dim == DIM_NETHER { return 0, 124; } // keep feet <= 125 & head <= 126 below the Y=127 bedrock roof
+    if dim == DIM_END { return 0, 253; }
+    return SPAWN_MIN_GROUND_Y, SPAWN_MAX_GROUND_Y;
+}
+
 fn is_safe_spawn_standing_spot_dim(w: World&, dim: i32, x: i32, ground_y: i32, z: i32) -> bool {
-    if ground_y < SPAWN_MIN_GROUND_Y || ground_y > SPAWN_MAX_GROUND_Y { return false; }
+    let min_gy, max_gy = spawn_ground_bounds_dim(dim);
+    if ground_y < min_gy || ground_y > max_gy { return false; }
     if !is_valid_spawn_surface(get_block_dim(w, dim, x, ground_y, z)) { return false; }
     if !is_safe_spawn_clearance(get_block_dim(w, dim, x, ground_y + 1, z)) { return false; }
     return is_safe_spawn_clearance(get_block_dim(w, dim, x, ground_y + 2, z));
 }
 
-// Deterministically resolves the highest safe canonical feet Y in column (x, z) within [-63..318]
-// (solid non-hazardous ground in [-64..317] + 2 passable non-hazardous blocks in [-63..319]).
+// Deterministically resolves the highest safe canonical feet Y in column (x, z) within per-dimension bounds
+// (Overworld ground [-64..317], Nether [0..124] strictly under the Y=127 bedrock roof, End [0..253]).
 // Fast-paths O(1) on open-sky terrain and bounds downward cavern scans to SPAWN_MAX_COLUMN_SCAN steps.
 fn resolve_safe_spawn_y_dim(w: World&, dim: i32, x: i32, z: i32) -> f64, bool {
+    let min_gy, max_gy = spawn_ground_bounds_dim(dim);
     let raw_top = surface_y_dim(w, dim, x, z);
-    if raw_top < SPAWN_MIN_GROUND_Y {
+    if raw_top < min_gy {
         return 0.0, false;
     }
     var start_y = raw_top;
-    if start_y > SPAWN_MAX_GROUND_Y {
-        start_y = SPAWN_MAX_GROUND_Y;
+    if start_y > max_gy {
+        start_y = max_gy;
     }
     if is_safe_spawn_standing_spot_dim(w, dim, x, start_y, z) {
         return start_y + 1, true;
@@ -646,7 +655,7 @@ fn resolve_safe_spawn_y_dim(w: World&, dim: i32, x: i32, z: i32) -> f64, bool {
     var feet = get_block_dim(w, dim, x, start_y + 1, z);
     var y = start_y;
     var steps: i32 = 0;
-    while y >= SPAWN_MIN_GROUND_Y && steps < SPAWN_MAX_COLUMN_SCAN {
+    while y >= min_gy && steps < SPAWN_MAX_COLUMN_SCAN {
         let ground = get_block_dim(w, dim, x, y, z);
         if is_valid_spawn_surface(ground)
             && is_safe_spawn_clearance(feet)

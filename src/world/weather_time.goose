@@ -23,7 +23,8 @@ fn day_number(day_time: i64) -> i64 {
 }
 
 fn time_of_day(day_time: i64) -> i64 {
-    return day_time % DAY_LENGTH_TICKS;
+    let rem = day_time % DAY_LENGTH_TICKS;
+    return if rem < 0 { rem + DAY_LENGTH_TICKS } else { rem };
 }
 
 // Vanilla 8-phase lunar cycle: (dayTime / 24000) % 8.
@@ -32,7 +33,8 @@ fn moon_phase(day_time: i64) -> i32 {
 }
 
 fn moon_phase_name(phase: i32) -> const u8[:] {
-    let idx = phase % (MOON_PHASE_COUNT as i32);
+    let rem = phase % (MOON_PHASE_COUNT as i32);
+    let idx = if rem < 0 { rem + (MOON_PHASE_COUNT as i32) } else { rem };
     return match idx {
         0 => "full_moon",
         1 => "waning_gibbous",

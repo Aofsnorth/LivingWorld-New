@@ -268,8 +268,12 @@ fn stop_server(
     java_srv: java_proto::Server&,
     plugins:  plugin::Bus&,
 ) {
-    if rt.stopped { return; }
+    if rt.stopped {
+        rt.started = false;
+        return;
+    }
     rt.stopped = true;
+    rt.started = false;
     var ev = plugin::Event { kind: plugin::EventKind.ServerStop };
     let _ = plugin::dispatch(plugins, ev);
     let _ = plugin::dispatch(plugin::g_bus, ev);
@@ -397,10 +401,10 @@ fn run_loop(
                         sleep_ms(if rem_ms > slice_ms { slice_ms } else { rem_ms });
                         let poll_start_ns = clock_ns();
                         if poll_start_ns >= next_tick_ns { break; }
-                        if bedrock_on {
+                        if bedrock_on && rt.bedrock_srv.udp_fd >= 0 {
                             if rt.bedrock_srv.peers.len > 0 || bedrock_proto::has_active_nethernet_activity() {
                                 bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
-                            } else if rt.bedrock_srv.udp_fd >= 0 {
+                            } else {
                                 bedrock_proto::poll_nethernet_http(rt.bedrock_srv, players);
                             }
                         }

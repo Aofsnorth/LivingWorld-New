@@ -200,13 +200,18 @@ fn bubble_column_type(below: u16) -> u16 {
     return blocks::WATER;
 }
 
+fn dim_min_y(dim: i32) -> i32 {
+    if dim == world::DIM_NETHER || dim == world::DIM_END { return 0; }
+    return chunk::MIN_Y;
+}
+
 // Synchronize a water source / bubble column cell against its supporting block below.
 fn sync_bubble_column(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let cur, ok = world::get_block_if_loaded_dim(w, dim, x, y, z);
     if !ok { return false; }
     if cur != blocks::WATER && !blocks::is_bubble_column(cur) { return false; }
     var below = blocks::AIR;
-    if y > chunk::MIN_Y {
+    if y > dim_min_y(dim) {
         let b, bok = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
         if !bok { return false; }
         below = b;
@@ -219,6 +224,7 @@ fn sync_bubble_column(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
 
 // Vanilla BubbleColumnBlock.entityInside vertical velocity update for entities inside bubble columns.
 fn bubble_column_push_vy(block_id: u16, current_vy: f64, at_surface: bool) -> f64 {
+    if !is_finite(current_vy) { return 0.0; }
     if block_id == blocks::BUBBLE_COLUMN_UP {
         if at_surface {
             return min(BUBBLE_SURF_MAX_VY, current_vy + BUBBLE_SURF_ACCEL);

@@ -85,7 +85,7 @@ fn phase_name(p: Phase) -> const u8[:] {
 }
 
 fn clamp_unit_f32(v: f32) -> f32 {
-    if v < 0.0 { return 0.0; }
+    if v != v || v < 0.0 { return 0.0; }
     if v > 1.0 { return 1.0; }
     return v;
 }
@@ -95,15 +95,17 @@ fn lerp_f32(delta: f32, a: f32, b: f32) -> f32 {
 }
 
 fn step_weather_level(cur: f32, target: f32) -> f32 {
-    if cur < target {
-        let next = cur + WEATHER_LEVEL_STEP;
-        return if next > WEATHER_LEVEL_SNAP_HI { 1.0 } else { next };
+    let c = clamp_unit_f32(cur);
+    let t = clamp_unit_f32(target);
+    if c < t {
+        let next = c + WEATHER_LEVEL_STEP;
+        return if next > WEATHER_LEVEL_SNAP_HI { 1.0 } else if next > t { t } else { next };
     }
-    if cur > target {
-        let next = cur - WEATHER_LEVEL_STEP;
-        return if next < WEATHER_LEVEL_SNAP_LO { 0.0 } else { next };
+    if c > t {
+        let next = c - WEATHER_LEVEL_STEP;
+        return if next < WEATHER_LEVEL_SNAP_LO { 0.0 } else if next < t { t } else { next };
     }
-    return cur;
+    return c;
 }
 
 fn roll_uniform_ticks(lo: i32, hi: i32, r: rng&) -> i32 {

@@ -62,11 +62,15 @@ fn verify_border_pair(a_chunk: chunk::Chunk&, b_chunk: chunk::Chunk&, ax: i32, a
 
 fn verify_border_integrity(chunks: chunk::Chunk[>..]&, grid: i64[9]) -> bool {
     let ci = grid[4];
-    if ci < 0 { return true; }
-    if grid[7] >= 0 && !verify_border_pair(chunks[ci], chunks[grid[7]], 15, 0, 0, 0, true) { return false; }
-    if grid[1] >= 0 && !verify_border_pair(chunks[ci], chunks[grid[1]], 0, 0, 15, 0, true) { return false; }
-    if grid[5] >= 0 && !verify_border_pair(chunks[ci], chunks[grid[5]], 0, 15, 0, 0, false) { return false; }
-    if grid[3] >= 0 && !verify_border_pair(chunks[ci], chunks[grid[3]], 0, 0, 0, 15, false) { return false; }
+    if ci < 0 || ci >= chunks.len { return true; }
+    let e = grid[7];
+    if e >= 0 && e < chunks.len && !verify_border_pair(chunks[ci], chunks[e], 15, 0, 0, 0, true) { return false; }
+    let w = grid[1];
+    if w >= 0 && w < chunks.len && !verify_border_pair(chunks[ci], chunks[w], 0, 0, 15, 0, true) { return false; }
+    let s = grid[5];
+    if s >= 0 && s < chunks.len && !verify_border_pair(chunks[ci], chunks[s], 0, 15, 0, 0, false) { return false; }
+    let n = grid[3];
+    if n >= 0 && n < chunks.len && !verify_border_pair(chunks[ci], chunks[n], 0, 0, 0, 15, false) { return false; }
     return true;
 }
 
@@ -83,7 +87,7 @@ fn light_fingerprint(c: chunk::Chunk&) -> u64 {
             while j < 4096 {
                 let v: u64 = chunk::get_light_idx(c, base + j);
                 h = (h ^ v) * prime;
-                j += 4;
+                j += 1;
             }
         }
     }

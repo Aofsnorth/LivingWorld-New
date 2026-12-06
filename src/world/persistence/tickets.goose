@@ -63,9 +63,13 @@ fn level_to_status(level: i32) -> ChunkLoadStatus {
     return ChunkLoadStatus.Inaccessible;
 }
 
-fn chebyshev_dist(cx1: i32, cz1: i32, cx2: i32, cz2: i32) -> i32 {
-    let dx = if cx1 >= cx2 { cx1 - cx2 } else { cx2 - cx1 };
-    let dz = if cz1 >= cz2 { cz1 - cz2 } else { cz2 - cz1 };
+fn chebyshev_dist(cx1: i32, cz1: i32, cx2: i32, cz2: i32) -> i64 {
+    let x1 = cx1 as i64;
+    let x2 = cx2 as i64;
+    let z1 = cz1 as i64;
+    let z2 = cz2 as i64;
+    let dx = if x1 >= x2 { x1 - x2 } else { x2 - x1 };
+    let dz = if z1 >= z2 { z1 - z2 } else { z2 - z1 };
     return if dx > dz { dx } else { dz };
 }
 
@@ -158,8 +162,8 @@ fn chunk_ticket_level_dim(tm: TicketManager&, dim: i32, cx: i32, cz: i32) -> i32
     for &t in tm.tickets {
         if !t.active || t.dim != dim { continue; }
         let dist = chebyshev_dist(cx, cz, t.cx, t.cz);
-        let eff = t.level + dist;
-        if eff < best { best = eff; }
+        let eff = (t.level as i64) + dist;
+        if eff < (best as i64) { best = eff as i32; }
     }
     return best;
 }

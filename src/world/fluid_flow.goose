@@ -376,6 +376,8 @@ fn tick_scheduled(w: world::World&) -> i32 {
     return processed;
 }
 
+const RAYCAST_SOURCE_MAX_DIST: f64 = 128.0;
+
 // Raycast from player eyes along look direction in `dim` to locate a scoopable water/lava source block.
 // Stops on solid blocks and never loads unloaded chunks.
 fn raycast_source_dim(
@@ -388,6 +390,11 @@ fn raycast_source_dim(
     pitch_deg: f32,
     max_dist:  f64,
 ) -> i32, i32, i32, u16, bool {
+    if !is_finite(eye_x) || !is_finite(eye_y) || !is_finite(eye_z) ||
+       !is_finite(yaw_deg) || !is_finite(pitch_deg) || !is_finite(max_dist) || max_dist <= 0.0 {
+        return 0, 0, 0, blocks::AIR, false;
+    }
+    let capped_dist = if max_dist > RAYCAST_SOURCE_MAX_DIST { RAYCAST_SOURCE_MAX_DIST } else { max_dist };
     let deg2rad = 3.141592653589793 / 180.0;
     let yr = (yaw_deg as f64) * deg2rad;
     let pr = (pitch_deg as f64) * deg2rad;
@@ -395,10 +402,19 @@ fn raycast_source_dim(
     let dy = -sin(pr);
     let dz = cos(pr) * cos(yr);
     var t: f64 = 0.25;
-    while t <= max_dist {
-        let bx = floor(eye_x + dx * t) as i32;
-        let by = floor(eye_y + dy * t) as i32;
-        let bz = floor(eye_z + dz * t) as i32;
+    while t <= capped_dist {
+        let fx = floor(eye_x + dx * t);
+        let fy = floor(eye_y + dy * t);
+        let fz = floor(eye_z + dz * t);
+        if !is_finite(fx) || !is_finite(fy) || !is_finite(fz) ||
+           fx < -2147483648.0 || fx > 2147483647.0 ||
+           fy < -2147483648.0 || fy > 2147483647.0 ||
+           fz < -2147483648.0 || fz > 2147483647.0 {
+            return 0, 0, 0, blocks::AIR, false;
+        }
+        let bx = fx as i32;
+        let by = fy as i32;
+        let bz = fz as i32;
         let blk, ok = world::get_block_if_loaded_dim(w, dim, bx, by, bz);
         if ok {
             if blk == blocks::WATER || blk == blocks::LAVA {

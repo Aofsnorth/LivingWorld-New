@@ -120,11 +120,11 @@ fn scan_player_presence(players: player::Manager&) -> i32, bool, bool {
     var has_bedrock = false;
     var has_combat = false;
     for &p in players.players {
-        if p.edition == version::Edition.Bedrock {
-            has_bedrock = true;
-        }
         if p.online {
             count++;
+            if p.edition == version::Edition.Bedrock {
+                has_bedrock = true;
+            }
             if p.pending_kb || p.pending_hurt || p.pending_crit || p.pending_shield_block {
                 has_combat = true;
             }

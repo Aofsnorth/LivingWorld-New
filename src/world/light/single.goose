@@ -32,6 +32,8 @@ fn compute_skylight(c: chunk::Chunk&) {
                 } else if op > 0 {
                     sky -= op;
                     if sky < 0 { sky = 0; }
+                } else if sky > 0 && sky < 15 {
+                    sky -= 1;
                 }
                 chunk::set_sky_light_idx(c, idx, sky as u8);
                 if sky > 1 && y <= seed_top {
@@ -121,7 +123,11 @@ fn compute_blocklight(c: chunk::Chunk&) {
 }
 
 fn recompute_all(c: chunk::Chunk&) {
-    compute_skylight(c);
+    if c.dim == 0 {
+        compute_skylight(c);
+    } else {
+        chunk::clear_sky_light(c);
+    }
     compute_blocklight(c);
     chunk::compact_light_sections(c);
     c.light_dirty = false;

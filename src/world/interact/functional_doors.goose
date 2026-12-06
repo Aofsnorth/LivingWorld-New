@@ -210,25 +210,34 @@ fn interact_door_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> Inte
     res.new_state = next;
     res.trigger_redstone = true;
 
+    var bname: u8[>..] = [];
+    blocks::append_name(cur, bname);
     var st: u8[>..] = [];
     blocks::append_canonical_state(cur, st);
-    let other_y = if redstone::has_sub(st, "half=lower") { y + 1 } else { y - 1 };
-    if other_y >= -64 && other_y <= 319 {
+    let is_lower = redstone::has_sub(st, "half=lower");
+    let is_upper = !is_lower && redstone::has_sub(st, "half=upper");
+    let other_y = if is_lower { y + 1 } else { y - 1 };
+    let want_half: const u8[:] = if is_lower { "half=upper" } else { "half=lower" };
+    if (is_lower || is_upper) && other_y >= -64 && other_y <= 319 {
         let other = world::get_block_dim(w, dim, x, other_y, z);
-        if is_door_block(other) {
-            let onext, ook = redstone::set_bool_prop(other, "open", now_open);
-            if ook {
-                world::set_block_dim(w, dim, x, other_y, z, onext);
-                res.has_second_block = true;
-                res.second_x = x;
-                res.second_y = other_y;
-                res.second_z = z;
-                res.second_state = onext;
+        if is_door_block(other) && !is_iron_door(other) {
+            var obname: u8[>..] = [];
+            blocks::append_name(other, obname);
+            var ost: u8[>..] = [];
+            blocks::append_canonical_state(other, ost);
+            if obname == bname && redstone::has_sub(ost, want_half) {
+                let onext, ook = redstone::set_bool_prop(other, "open", now_open);
+                if ook {
+                    world::set_block_dim(w, dim, x, other_y, z, onext);
+                    res.has_second_block = true;
+                    res.second_x = x;
+                    res.second_y = other_y;
+                    res.second_z = z;
+                    res.second_state = onext;
+                }
             }
         }
     }
-    var bname: u8[>..] = [];
-    blocks::append_name(cur, bname);
     let jsnd, bsnd = door_toggle_sounds(bname, now_open);
     set_result_sound(res, jsnd, bsnd, 1.0, 1.0);
     return res;
@@ -319,7 +328,7 @@ fn is_bed_block(id: u16) -> bool {
 //   - Clear:   12542..23459
 fn can_sleep_in_overworld(daytime: i64, phase: weather::Phase) -> bool {
     if phase == weather::Phase.Thunder { return true; }
-    let tod = daytime % world::DAY_LENGTH_TICKS;
+    let tod = ((daytime % world::DAY_LENGTH_TICKS) + world::DAY_LENGTH_TICKS) % world::DAY_LENGTH_TICKS;
     if phase == weather::Phase.Rain {
         return tod >= 12010 && tod <= 23991;
     }

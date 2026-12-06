@@ -438,9 +438,10 @@ fn can_survive_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) -> b
         return false;
     }
 
-    // Fallback to shared placement validation for remaining support-dependent blocks
-    // (lanterns, pressure plates, doors, vines, mushrooms, lily pads, nether wart, bamboo).
-    return can_place_block_support_dim(w, dim, x, y, z, state, -1);
+    // Fallback to shared survival support validation (`for_placement = false`) so already-placed
+    // lily pads, doors, beds, lanterns, pressure plates, vines, mushrooms, nether wart, and bamboo
+    // do not fail placement-only occupancy checks (`is_air_like` / `is_replaceable`).
+    return can_support_block_dim(w, dim, x, y, z, state, -1, false);
 }
 
 fn sup_is_portal_frame_or_portal(id: u16) -> bool {
@@ -527,6 +528,31 @@ fn sup_depends_on_changed_dir(state: u16, changed_dir: u8) -> bool {
         return false;
     }
 
+    // Doors (upper depends on DOWN; lower depends on DOWN and UP)
+    if sup_str_ends_with(g_sup_dep_name, "_door") && !sup_str_ends_with(g_sup_dep_name, "_trapdoor") {
+        g_sup_dep_state.clear();
+        blocks::append_canonical_state(state, g_sup_dep_state);
+        if sup_str_has_sub(g_sup_dep_state, "half=upper") {
+            return changed_dir == NEIGHBOR_DIR_DOWN;
+        }
+        return changed_dir == NEIGHBOR_DIR_DOWN || changed_dir == NEIGHBOR_DIR_UP;
+    }
+
+    // Beds (each half depends only on its paired partner half direction)
+    if sup_str_ends_with(g_sup_dep_name, "_bed") {
+        g_sup_dep_state.clear();
+        blocks::append_canonical_state(state, g_sup_dep_state);
+        let facing, ok_f = neighbor_dir_from_state(g_sup_dep_state);
+        if !ok_f { return false; }
+        if sup_str_has_sub(g_sup_dep_state, "part=foot") {
+            return changed_dir == facing;
+        }
+        if sup_str_has_sub(g_sup_dep_state, "part=head") {
+            return changed_dir == neighbor_dir_opposite(facing);
+        }
+        return false;
+    }
+
     // Floor-attached blocks (only DOWN neighbor changes trigger survival pop)
     if sup_is_torch_name(g_sup_dep_name)
         || sup_str_ends_with(g_sup_dep_name, "_banner")
@@ -538,6 +564,7 @@ fn sup_depends_on_changed_dir(state: u16, changed_dir: u8) -> bool {
         || g_sup_dep_name == "minecraft:comparator"
         || g_sup_dep_name == "minecraft:snow"
         || g_sup_dep_name == "minecraft:frogspawn"
+        || g_sup_dep_name == "minecraft:lily_pad"
         || is_crop_block_name(g_sup_dep_name)
         || is_sapling_or_azalea_name(g_sup_dep_name) {
         return changed_dir == NEIGHBOR_DIR_DOWN;

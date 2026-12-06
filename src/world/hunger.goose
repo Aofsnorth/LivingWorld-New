@@ -27,14 +27,15 @@ fn can_sprint(h: HungerState&) -> bool {
 }
 
 fn add_exhaustion(h: HungerState&, amount: f32) {
-    if amount <= 0.0 { return; }
+    if !is_finite(amount) || amount <= 0.0 { return; }
+    if !is_finite(h.exhaustion) || h.exhaustion < 0.0 { h.exhaustion = 0.0; }
     h.exhaustion += amount;
-    if h.exhaustion > 40.0 { h.exhaustion = 40.0; }
+    if !is_finite(h.exhaustion) || h.exhaustion > 40.0 { h.exhaustion = 40.0; }
 }
 
 // Vanilla exhaustion helpers
 fn exhaust_move(h: HungerState&, dist: f32, sprinting: bool, swimming: bool) {
-    if dist <= 0.0 { return; }
+    if !is_finite(dist) || dist <= 0.0 { return; }
     if swimming {
         add_exhaustion(h, dist * 0.01);
     } else if sprinting {
@@ -55,11 +56,21 @@ fn exhaust_break_block(h: HungerState&) {
 }
 
 fn eat(h: HungerState&, food_points: i32, saturation_add: f32) {
-    h.food += food_points;
+    if h.food < 0 { h.food = 0; }
     if h.food > 20 { h.food = 20; }
-    h.saturation += saturation_add;
+    if food_points > 0 {
+        if food_points >= 20 - h.food {
+            h.food = 20;
+        } else {
+            h.food += food_points;
+        }
+    }
+    if !is_finite(h.saturation) || h.saturation < 0.0 { h.saturation = 0.0; }
+    if is_finite(saturation_add) && saturation_add > 0.0 {
+        h.saturation += saturation_add;
+    }
     let max_sat = h.food as f32;
-    if h.saturation > max_sat { h.saturation = max_sat; }
+    if !is_finite(h.saturation) || h.saturation > max_sat { h.saturation = max_sat; }
 }
 
 // Consumes any of the 40 vanilla foods from `item.goose`, honoring `always_edible`.
@@ -145,6 +156,7 @@ fn tick_with_rules(h: HungerState&, health: f32, max_health: f32, difficulty: i3
             let min_hp: f32 = if difficulty == 1 { 10.0 } else if difficulty == 2 { 1.0 } else { 0.0 };
             if health > min_hp {
                 res.health_delta = -1.0;
+                res.changed = true;
             }
         }
     } else {

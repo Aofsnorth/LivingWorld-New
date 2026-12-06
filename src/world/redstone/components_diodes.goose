@@ -216,12 +216,12 @@ fn diode_back_input_power_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32
     let bx = x + dir_dx(f);
     let bz = z + dir_dz(f);
     let back = world::get_block_dim(w, dim, bx, y, bz);
-    let direct = emitted_power_in_dir_dim(w, dim, bx, y, bz, dir_opposite(f), false, true);
-    if direct > 0 { return direct; }
+    var best = emitted_power_in_dir_dim(w, dim, bx, y, bz, dir_opposite(f), false, true);
     if is_opaque_conductor(back) {
-        return get_opaque_received_power_dim(w, dim, bx, y, bz);
+        let cond = get_opaque_received_power_dim(w, dim, bx, y, bz);
+        if cond > best { best = cond; }
     }
-    return 0;
+    return best;
 }
 
 fn diode_back_input_power(w: world::World&, x: i32, y: i32, z: i32, f: u8) -> u8 {
@@ -238,6 +238,7 @@ fn update_repeater_state_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32,
         return true;
     }
 
+    var lock_changed = false;
     let now_locked = repeater_is_locked_dim(w, dim, x, y, z, cur);
     let was_locked = get_prop_bool(cur, "locked");
     if now_locked != was_locked {
@@ -246,9 +247,10 @@ fn update_repeater_state_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32,
             world::set_block_dim(w, dim, x, y, z, lnext);
             changed.push(ChangedBlock { x: x, y: y, z: z, state: lnext });
             cur = lnext;
+            lock_changed = true;
         }
     }
-    if now_locked { return false; }
+    if now_locked { return lock_changed; }
 
     let cur_powered = get_prop_bool(cur, "powered");
     let want_powered = diode_back_input_power_dim(w, dim, x, y, z, get_facing(cur)) > 0;
@@ -259,7 +261,7 @@ fn update_repeater_state_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32,
         let prio = diode_tick_priority_dim(w, dim, x, y, z, cur);
         world::schedule_tick(w, dim, x, y, z, delay_ticks, world::TICK_KIND_REDSTONE, prio);
     }
-    return false;
+    return lock_changed;
 }
 
 fn update_repeater_state(w: world::World&, x: i32, y: i32, z: i32, changed: ChangedBlock[>..]&) -> bool {

@@ -188,13 +188,17 @@ fn perlin_noise_sample(p: PerlinNoise, x: f64, y: f64, z: f64) -> f32 {
 // --- NormalNoise (Double-Perlin Parity & Java 26.3 Builder) ---
 
 fn expected_deviation_legacy(span: i32) -> f64 {
-    return 0.1 * (1.0 + 1.0 / (span + 1));
+    if span < 0 { return 0.1; }
+    return 0.1 * (1.0 + 1.0 / ((span as f64) + 1.0));
 }
 
 fn build_parity_perlin(r: XoroshiroRandom&, first_octave: i32, amplitudes: const f64[:], value_scale: f64) -> PerlinNoise {
     var stack = perlin_noise_empty();
     let pos = xoroshiro_fork_positional(r);
     let count = amplitudes.len as i32;
+    if count <= 0 {
+        return stack;
+    }
     let lowest_freq = pow(2.0, first_octave as f64);
     let denom = pow(2.0, count as f64) - 1.0;
     let lowest_val_factor = pow(2.0, (count - 1) as f64) / denom;
@@ -241,6 +245,10 @@ fn normal_noise_create_263(
     amp_modifiers:  const f64[:],
     normalize_mode: i32,
 ) -> NormalNoise {
+    if octave_count <= 0 {
+        return NormalNoise {};
+    }
+    assert(octave_count <= MAX_NOISE_OCTAVES);
     var amps:   f64[..32] = [];
     var sum_w:  f64       = 0.0;
     var sum_sq: f64       = 0.0;
@@ -257,13 +265,13 @@ fn normal_noise_create_263(
     let denom = pow(2.0, octave_count as f64) - 1.0;
     let top_pow = pow(2.0, (octave_count - 1) as f64);
     var scale: f64 = base_amplitude;
-    if normalize_mode == NORM_ENABLED && sum_sq > 0.0 {
+    if normalize_mode == NORM_ENABLED && sum_sq > 0.0 && denom > 0.0 {
         let combined_std = sqrt(2.0 * sum_sq) * PERLIN_STD_DEV;
         scale = base_amplitude * (TARGET_DEVIATION / combined_std) * (sum_w / denom);
-    } else if normalize_mode == NORM_DISABLED && sum_sq > 0.0 {
+    } else if normalize_mode == NORM_DISABLED && sum_sq > 0.0 && top_pow > 0.0 {
         let combined_std = sqrt(2.0 * sum_sq) * PERLIN_STD_DEV;
         scale = base_amplitude * (TARGET_DEVIATION / combined_std) * (sum_w / top_pow);
-    } else if normalize_mode == NORM_LEGACY {
+    } else if normalize_mode == NORM_LEGACY && denom > 0.0 {
         let vf = (TARGET_DEVIATION * 0.5) / expected_deviation_legacy(octave_count - 1);
         scale = base_amplitude * vf / denom;
     }

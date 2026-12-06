@@ -16,6 +16,8 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
     let cs: chunk::Chunk[:] = chunks;
     let center_idx = grid[4];
     if center_idx < 0 || center_idx >= cs.len { return false; }
+    let center_dim = cs[center_idx].dim;
+    var mutated_nb: u16 = 0;
 
     let before_fp = light_fingerprint(cs[center_idx]);
 
@@ -31,28 +33,28 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
             if h > max_surface { max_surface = h; }
         }
         let ni_w = grid[1];
-        if ni_w >= 0 && ni_w < cs.len {
+        if ni_w >= 0 && ni_w < cs.len && cs[ni_w].dim == center_dim {
             for lz in 16 {
                 let h = cs[ni_w].heightmap[lz * 16 + 15] as i32;
                 if h > max_surface { max_surface = h; }
             }
         }
         let ni_e = grid[7];
-        if ni_e >= 0 && ni_e < cs.len {
+        if ni_e >= 0 && ni_e < cs.len && cs[ni_e].dim == center_dim {
             for lz in 16 {
                 let h = cs[ni_e].heightmap[lz * 16 + 0] as i32;
                 if h > max_surface { max_surface = h; }
             }
         }
         let ni_n = grid[3];
-        if ni_n >= 0 && ni_n < cs.len {
+        if ni_n >= 0 && ni_n < cs.len && cs[ni_n].dim == center_dim {
             for lx in 16 {
                 let h = cs[ni_n].heightmap[15 * 16 + lx] as i32;
                 if h > max_surface { max_surface = h; }
             }
         }
         let ni_s = grid[5];
-        if ni_s >= 0 && ni_s < cs.len {
+        if ni_s >= 0 && ni_s < cs.len && cs[ni_s].dim == center_dim {
             for lx in 16 {
                 let h = cs[ni_s].heightmap[0 * 16 + lx] as i32;
                 if h > max_surface { max_surface = h; }
@@ -100,6 +102,9 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
                     } else if op > 0 {
                         sky -= op;
                         if sky <= 0 { break; }
+                    } else if sky < 15 {
+                        sky -= 1;
+                        if sky <= 0 { break; }
                     }
                     chunk::set_sky_light_idx(cs[center_idx], idx, sky as u8);
                     if sky == 15 {
@@ -115,10 +120,10 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
         }
         // Seed only exposure-edge / non-15 skylight cells into BFS: a sky==15 cell whose 4 horizontal
         // neighbors all already have sky>=14 (or sky==15 in-chunk) can never raise any neighbor.
-        let has_w = ni_w >= 0 && ni_w < cs.len;
-        let has_e = ni_e >= 0 && ni_e < cs.len;
-        let has_n = ni_n >= 0 && ni_n < cs.len;
-        let has_s = ni_s >= 0 && ni_s < cs.len;
+        let has_w = ni_w >= 0 && ni_w < cs.len && cs[ni_w].dim == center_dim;
+        let has_e = ni_e >= 0 && ni_e < cs.len && cs[ni_e].dim == center_dim;
+        let has_n = ni_n >= 0 && ni_n < cs.len && cs[ni_n].dim == center_dim;
+        let has_s = ni_s >= 0 && ni_s < cs.len && cs[ni_s].dim == center_dim;
         for lz in 16 {
             for lx in 16 {
                 let col_i = lz * 16 + lx;
@@ -185,7 +190,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
         }
         // Seed skylight from the 4 cardinal neighbor borders into center chunk (skip uniform dark sections)
         // West neighbor (gx=0, gz=1 -> grid[1]), border x=-1 (lx=15)
-        if ni_w >= 0 && ni_w < cs.len {
+        if ni_w >= 0 && ni_w < cs.len && cs[ni_w].dim == center_dim {
             for s in (scan_top_sec + 1) {
                 let uni, uv = chunk::is_section_uniform_light(cs[ni_w], s);
                 if uni && ((uv >> 4) & 0x0F) <= 1 { continue; }
@@ -201,7 +206,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
             }
         }
         // East neighbor (gx=2, gz=1 -> grid[7]), border x=16 (lx=0)
-        if ni_e >= 0 && ni_e < cs.len {
+        if ni_e >= 0 && ni_e < cs.len && cs[ni_e].dim == center_dim {
             for s in (scan_top_sec + 1) {
                 let uni, uv = chunk::is_section_uniform_light(cs[ni_e], s);
                 if uni && ((uv >> 4) & 0x0F) <= 1 { continue; }
@@ -217,7 +222,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
             }
         }
         // North neighbor (gx=1, gz=0 -> grid[3]), border z=-1 (lz=15)
-        if ni_n >= 0 && ni_n < cs.len {
+        if ni_n >= 0 && ni_n < cs.len && cs[ni_n].dim == center_dim {
             for s in (scan_top_sec + 1) {
                 let uni, uv = chunk::is_section_uniform_light(cs[ni_n], s);
                 if uni && ((uv >> 4) & 0x0F) <= 1 { continue; }
@@ -233,7 +238,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
             }
         }
         // South neighbor (gx=1, gz=2 -> grid[5]), border z=16 (lz=0)
-        if ni_s >= 0 && ni_s < cs.len {
+        if ni_s >= 0 && ni_s < cs.len && cs[ni_s].dim == center_dim {
             for s in (scan_top_sec + 1) {
                 let uni, uv = chunk::is_section_uniform_light(cs[ni_s], s);
                 if uni && ((uv >> 4) & 0x0F) <= 1 { continue; }
@@ -259,8 +264,8 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
                 let ny = cur.y + DY6[d];
                 let nz = cur.z + DZ6[d];
                 if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
-                let nci, nlx, nlz = nb_resolve(grid, nx, nz);
-                if nci < 0 || nci >= cs.len { continue; }
+                let slot, nci, nlx, nlz = nb_resolve_slot(grid, nx, nz);
+                if nci < 0 || nci >= cs.len || cs[nci].dim != center_dim { continue; }
                 let nidx = chunk::block_index(nlx, ny, nlz);
                 let op = blocks::light_opacity(chunk::get_block_idx(cs[nci], nidx));
                 if op >= 15 { continue; }
@@ -268,6 +273,9 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
                 if cur.level <= loss { continue; }
                 let next_lvl = cur.level - loss;
                 if chunk::try_raise_sky_light_idx(cs[nci], nidx, next_lvl) {
+                    if nci != center_idx {
+                        mutated_nb |= (1 as u16) << (slot as u16);
+                    }
                     if next_lvl > 1 {
                         g_sky_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: next_lvl });
                     }
@@ -310,7 +318,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
     }
     // Seed existing blocklight from 4 cardinal neighbor borders into center chunk (skip uniform dark sections)
     let bi_w = grid[1];
-    if bi_w >= 0 && bi_w < cs.len {
+    if bi_w >= 0 && bi_w < cs.len && cs[bi_w].dim == center_dim {
         for s in chunk::SECTIONS {
             let uni, uv = chunk::is_section_uniform_light(cs[bi_w], s);
             if uni && (uv & 0x0F) <= 1 { continue; }
@@ -325,7 +333,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
         }
     }
     let bi_e = grid[7];
-    if bi_e >= 0 && bi_e < cs.len {
+    if bi_e >= 0 && bi_e < cs.len && cs[bi_e].dim == center_dim {
         for s in chunk::SECTIONS {
             let uni, uv = chunk::is_section_uniform_light(cs[bi_e], s);
             if uni && (uv & 0x0F) <= 1 { continue; }
@@ -340,7 +348,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
         }
     }
     let bi_n = grid[3];
-    if bi_n >= 0 && bi_n < cs.len {
+    if bi_n >= 0 && bi_n < cs.len && cs[bi_n].dim == center_dim {
         for s in chunk::SECTIONS {
             let uni, uv = chunk::is_section_uniform_light(cs[bi_n], s);
             if uni && (uv & 0x0F) <= 1 { continue; }
@@ -355,7 +363,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
         }
     }
     let bi_s = grid[5];
-    if bi_s >= 0 && bi_s < cs.len {
+    if bi_s >= 0 && bi_s < cs.len && cs[bi_s].dim == center_dim {
         for s in chunk::SECTIONS {
             let uni, uv = chunk::is_section_uniform_light(cs[bi_s], s);
             if uni && (uv & 0x0F) <= 1 { continue; }
@@ -380,8 +388,8 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
             let ny = cur.y + DY6[d];
             let nz = cur.z + DZ6[d];
             if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
-            let nci, nlx, nlz = nb_resolve(grid, nx, nz);
-            if nci < 0 || nci >= cs.len { continue; }
+            let slot, nci, nlx, nlz = nb_resolve_slot(grid, nx, nz);
+            if nci < 0 || nci >= cs.len || cs[nci].dim != center_dim { continue; }
             let nidx = chunk::block_index(nlx, ny, nlz);
             let op = blocks::light_opacity(chunk::get_block_idx(cs[nci], nidx));
             if op >= 15 { continue; }
@@ -389,6 +397,9 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
             if cur.level <= loss { continue; }
             let next_lvl = cur.level - loss;
             if chunk::try_raise_block_light_idx(cs[nci], nidx, next_lvl) {
+                if nci != center_idx {
+                    mutated_nb |= (1 as u16) << (slot as u16);
+                }
                 if next_lvl > 1 {
                     g_blk_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: next_lvl });
                 }
@@ -396,6 +407,17 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
         }
     }
 
+    if mutated_nb != 0 {
+        for s in 9 {
+            if s == 4 { continue; }
+            if (mutated_nb & ((1 as u16) << (s as u16))) == 0 { continue; }
+            let gidx = grid[s];
+            if gidx >= 0 && gidx < cs.len && gidx != center_idx && cs[gidx].dim == center_dim {
+                chunk::compact_light_sections(cs[gidx]);
+                cs[gidx].light_dirty = true;
+            }
+        }
+    }
     chunk::compact_light_sections(cs[center_idx]);
     cs[center_idx].light_dirty = false;
     return light_fingerprint(cs[center_idx]) != before_fp;

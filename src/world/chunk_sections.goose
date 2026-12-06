@@ -494,20 +494,20 @@ fn release_sections(c: Chunk&) {
     for s in SECTIONS {
         if c.block_secs[s] >= 0 {
             free_block_tag(c.block_secs[s]);
-            c.block_secs[s] = -1;
         }
+        c.block_secs[s] = -1;
         if c.sky_secs[s] >= 0 {
             free_sky_sec(c.sky_secs[s]);
-            c.sky_secs[s] = -1;
         }
+        c.sky_secs[s] = -1;
         if c.blk_secs[s] >= 0 {
             free_blk_sec(c.blk_secs[s]);
-            c.blk_secs[s] = -1;
         }
+        c.blk_secs[s] = -1;
         if c.biome_secs[s] >= 0 {
             free_biome_sec(c.biome_secs[s]);
-            c.biome_secs[s] = -1;
         }
+        c.biome_secs[s] = -1;
         c.non_air_cnt[s] = 0;
         c.fluid_cnt[s] = 0;
         c.tickable_cnt[s] = 0;

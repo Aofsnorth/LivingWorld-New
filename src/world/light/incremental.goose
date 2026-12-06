@@ -31,8 +31,8 @@ fn relight_block_change_3x3(
     if center_idx < 0 || center_idx >= cs.len || !chunk::in_bounds(lx, y, lz) { return false; }
 
     // Fast path: identical state or identical opacity+emission cannot alter sky or block light.
+    // Preserve `light_dirty` in case a full-chunk relight is still pending.
     if old_state == new_state {
-        cs[center_idx].light_dirty = false;
         return false;
     }
     let old_op = blocks::light_opacity(old_state);
@@ -40,7 +40,6 @@ fn relight_block_change_3x3(
     let old_em = blocks::light_emission(old_state);
     let new_em = blocks::light_emission(new_state);
     if old_op == new_op && old_em == new_em {
-        cs[center_idx].light_dirty = false;
         return false;
     }
 
@@ -304,16 +303,14 @@ fn relight_block_change_3x3(
         }
     }
 
-    // Compact any touched chunk light sections
+    // Compact any touched chunk light sections; preserve `light_dirty` so pending full relights are not cleared.
     if touched_mask != 0 {
         for s in 9 {
             let gidx = grid[s];
             if (touched_mask & ((1 as u16) << (s as u16))) != 0 && gidx >= 0 && gidx < cs.len {
                 chunk::compact_light_sections(cs[gidx]);
-                cs[gidx].light_dirty = false;
             }
         }
     }
-    cs[center_idx].light_dirty = false;
     return touched_mask != 0;
 }

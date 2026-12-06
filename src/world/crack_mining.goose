@@ -174,7 +174,7 @@ fn effective_mine_speed(block_id: u16, ctx: MineContext) -> f64 {
 //   - otherwise     -> speed / hardness / (canHarvest ? 30.0 : 100.0)
 fn destroy_progress_per_tick(block_id: u16, ctx: MineContext) -> f64 {
     let h = blocks::hardness(block_id) as f64;
-    if h < 0.0 { return 0.0; }
+    if !is_finite(h) || h < 0.0 { return 0.0; }
     if h == 0.0 { return 1.0; }
     let can_harv = can_harvest_with_item(block_id, ctx.held_item);
     let speed = effective_mine_speed(block_id, ctx);
@@ -184,11 +184,14 @@ fn destroy_progress_per_tick(block_id: u16, ctx: MineContext) -> f64 {
 
 // Exact number of ticks required to break `block_id` under `ctx` (-1 if unbreakable, 1 if instant).
 fn break_ticks_exact(block_id: u16, ctx: MineContext) -> i32 {
-    if blocks::hardness(block_id) < 0.0 { return -1; }
+    let h = blocks::hardness(block_id) as f64;
+    if !is_finite(h) || h < 0.0 { return -1; }
     let dp = destroy_progress_per_tick(block_id, ctx);
+    if !is_finite(dp) { return if dp > 0.0 { 1 } else { -1 }; }
     if dp <= 0.0 { return -1; }
     if dp >= 1.0 { return 1; }
     let raw = 1.0 / dp;
+    if !is_finite(raw) || raw >= 2147483647.0 { return 2147483647; }
     let fl = raw as i32;
     if raw - fl > 0.000001 {
         return fl + 1;
@@ -259,10 +262,24 @@ fn update_stage(t: Tracker&, breaker_id: i32, x: i32, y: i32, z: i32, stage: i8)
 
 // Continue mining the same block in `dim` or switch to a new block with computed break duration.
 fn continue_or_switch_dim(t: Tracker&, dim: i32, breaker_id: i32, x: i32, y: i32, z: i32, total_seconds: f64) -> i8 {
-    let dur = if total_seconds > 0.05 { total_seconds } else { 0.05 };
     let idx = find_breaker(t, breaker_id);
+    if !is_finite(total_seconds) {
+        return if idx >= 0 { t.entries[idx].stage } else { -1 };
+    }
+    let dur = if total_seconds > 0.05 { total_seconds } else { 0.05 };
     if idx >= 0 {
         if t.entries[idx].dim == dim && t.entries[idx].x == x && t.entries[idx].y == y && t.entries[idx].z == z && t.entries[idx].stage >= 0 {
+            let prev_dur = t.entries[idx].total_seconds;
+            if prev_dur != dur {
+                if is_finite(prev_dur) && prev_dur > 0.0 && is_finite(t.entries[idx].elapsed_sec) && t.entries[idx].elapsed_sec > 0.0 {
+                    var frac = t.entries[idx].elapsed_sec / prev_dur;
+                    if !is_finite(frac) || frac < 0.0 { frac = 0.0; }
+                    if frac > 1.0 { frac = 1.0; }
+                    t.entries[idx].elapsed_sec = frac * dur;
+                } else {
+                    t.entries[idx].elapsed_sec = 0.0;
+                }
+            }
             t.entries[idx].total_seconds = dur;
             t.entries[idx].ticks_left = 40;
             return t.entries[idx].stage;
@@ -300,10 +317,23 @@ fn continue_or_switch(t: Tracker&, breaker_id: i32, x: i32, y: i32, z: i32, tota
 fn advance_stage(t: Tracker&, breaker_id: i32, dt_sec: f64) -> i8, bool, bool {
     let idx = find_breaker(t, breaker_id);
     if idx < 0 || t.entries[idx].stage < 0 { return -1, false, false; }
+    if !is_finite(dt_sec) || dt_sec < 0.0 {
+        return t.entries[idx].stage, false, false;
+    }
+    let tot = t.entries[idx].total_seconds;
+    if !is_finite(tot) || tot <= 0.0 {
+        return t.entries[idx].stage, false, false;
+    }
+    if !is_finite(t.entries[idx].elapsed_sec) || t.entries[idx].elapsed_sec < 0.0 {
+        t.entries[idx].elapsed_sec = 0.0;
+    }
     t.entries[idx].elapsed_sec += dt_sec;
+    if !is_finite(t.entries[idx].elapsed_sec) {
+        t.entries[idx].elapsed_sec = tot;
+    }
     t.entries[idx].ticks_left = 40;
-    let frac = t.entries[idx].elapsed_sec / t.entries[idx].total_seconds;
-    if frac >= 1.0 {
+    let frac = t.entries[idx].elapsed_sec / tot;
+    if !is_finite(frac) || frac >= 1.0 {
         t.entries[idx].stage = 9;
         return 9, true, true;
     }

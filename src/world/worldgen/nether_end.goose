@@ -94,7 +94,7 @@ fn simplex_from_legacy(r: LegacyRandom&) -> SimplexNoise2D {
 }
 
 fn simplex_dot2(gi: i32, x: f64, y: f64) -> f64 {
-    let base = (gi % 12) * 3;
+    let base = (((gi as! u32) % 12) as i32) * 3;
     return SIMPLEX_GRAD[base] * x + SIMPLEX_GRAD[base + 1] * y;
 }
 
@@ -150,7 +150,8 @@ fn nether_bedrock_probability(y: i32) -> f64 {
 }
 
 fn nether_default_block_for_y(y: i32) -> u16 {
-    if y <= 0 || y >= 127 { return blocks::BEDROCK; }
+    if y >= 128 { return blocks::AIR; }
+    if y <= 0 || y == 127 { return blocks::BEDROCK; }
     if y <= 31 { return blocks::LAVA; }
     return blocks::AIR;
 }

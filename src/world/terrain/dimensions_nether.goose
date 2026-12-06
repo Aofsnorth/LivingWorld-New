@@ -240,19 +240,18 @@ fn build_fortress_pillar(c: chunk::Chunk&, lx: i32, start_y: i32, lz: i32, blk_n
     }
 }
 
-fn decorate_nether_fortress(
+fn decorate_nether_fortress_region(
     c:           chunk::Chunk&,
     seed:        i64,
     cx:          i32,
     cz:          i32,
+    rx:          i32,
+    rz:          i32,
     blk_nb:      u16,
     blk_fence:   u16,
     blk_stairs:  u16,
     blk_spawner: u16,
 ) {
-    if blk_nb == blocks::AIR { return; }
-    let rx = floor_div(cx, NETHER_FORTRESS_SPACING);
-    let rz = floor_div(cz, NETHER_FORTRESS_SPACING);
     let hub = nether_fortress_in_region(seed, rx, rz);
     let dx = cx - hub.chunk_x;
     let dz = cz - hub.chunk_z;
@@ -376,6 +375,42 @@ fn decorate_nether_fortress(
         }
         // Fortress treasure chest on plaza edge
         dim_set(c, 4, bridge_y + 1, 4, 5, 122, blocks::CHEST);
+    }
+}
+
+fn decorate_nether_fortress(
+    c:           chunk::Chunk&,
+    seed:        i64,
+    cx:          i32,
+    cz:          i32,
+    blk_nb:      u16,
+    blk_fence:   u16,
+    blk_stairs:  u16,
+    blk_spawner: u16,
+) {
+    if blk_nb == blocks::AIR { return; }
+    let base_rx = floor_div(cx, NETHER_FORTRESS_SPACING);
+    let base_rz = floor_div(cz, NETHER_FORTRESS_SPACING);
+    // Query adjacent +/-1 fortress regions so +/-3-chunk bridge arms are not clipped at region borders.
+    var drz: i32 = -1;
+    while drz <= 1 {
+        var drx: i32 = -1;
+        while drx <= 1 {
+            decorate_nether_fortress_region(
+                c,
+                seed,
+                cx,
+                cz,
+                base_rx + drx,
+                base_rz + drz,
+                blk_nb,
+                blk_fence,
+                blk_stairs,
+                blk_spawner,
+            );
+            drx++;
+        }
+        drz++;
     }
 }
 

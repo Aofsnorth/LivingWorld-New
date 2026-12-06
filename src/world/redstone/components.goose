@@ -307,6 +307,7 @@ fn pressure_plate_signal(id: u16, entity_count: i32, has_living: bool) -> u8 {
         return if entity_count > 15 { 15 } else { entity_count as u8 };
     }
     if name == "minecraft:heavy_weighted_pressure_plate" {
+        if entity_count >= 150 { return 15; }
         let p = (entity_count + 9) / 10;
         return if p > 15 { 15 } else { p as u8 };
     }

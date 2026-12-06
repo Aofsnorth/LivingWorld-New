@@ -39,6 +39,7 @@ const DF_RANGE_CHOICE:         i32 = 21;
 
 const RARITY_TYPE1: i32 = 1;
 const RARITY_TYPE2: i32 = 2;
+const DF_MAX_DEPTH: i32 = 128;
 
 struct DensityNode {
     kind:     i32 = 0,
@@ -62,12 +63,14 @@ struct DensityGraph {
 }
 
 fn df_add_noise_source(g: DensityGraph&, n: NormalNoise) -> i32 {
+    assert(g.noises.len < 16);
     let id = g.noises.len as i32;
     g.noises.push(n);
     return id;
 }
 
 fn df_push(g: DensityGraph&, node: DensityNode) -> i32 {
+    assert(g.nodes.len < 128);
     let id = g.nodes.len as i32;
     g.nodes.push(node);
     return id;
@@ -177,6 +180,7 @@ fn df_shifted_noise(
 }
 
 fn df_register_spline_coord(g: DensityGraph&, df_node: i32) -> i32 {
+    assert(g.spline_coord_nodes.len < 32);
     let cid = g.spline_coord_nodes.len as i32;
     g.spline_coord_nodes.push(df_node);
     return cid;
@@ -227,54 +231,95 @@ fn rarity_mapper(rarity_type: i32, v: f32) -> f64 {
     return 3.0;
 }
 
-recursive fn df_sample(g: DensityGraph, node_id: i32, x: i32, y: i32, z: i32) -> f32 {
+recursive fn df_sample_ref(
+    g:       const DensityGraph&,
+    node_id: i32,
+    x:       i32,
+    y:       i32,
+    z:       i32,
+    depth:   i32,
+    vis_lo:  u64,
+    vis_hi:  u64,
+) -> f32 {
+    if node_id < 0 || (node_id as i64) >= g.nodes.len { return 0.0; }
+    if depth >= DF_MAX_DEPTH { return 0.0; }
+
+    var next_lo = vis_lo;
+    var next_hi = vis_hi;
+    if node_id < 64 {
+        let bit: u64 = (1 as u64) << (node_id as u64);
+        if (vis_lo & bit) != 0 { return 0.0; }
+        next_lo = vis_lo | bit;
+    } else if node_id < 128 {
+        let bit: u64 = (1 as u64) << ((node_id - 64) as u64);
+        if (vis_hi & bit) != 0 { return 0.0; }
+        next_hi = vis_hi | bit;
+    }
+    let next_depth = depth + 1;
+
     let n = g.nodes[node_id as i64];
     let k = n.kind;
 
     if k == DF_CONSTANT { return n.f0; }
 
-    if k == DF_ADD { return df_sample(g, n.a, x, y, z) + df_sample(g, n.b, x, y, z); }
-    if k == DF_SUB { return df_sample(g, n.a, x, y, z) - df_sample(g, n.b, x, y, z); }
-    if k == DF_MUL { return df_sample(g, n.a, x, y, z) * df_sample(g, n.b, x, y, z); }
-    if k == DF_DIV { return df_sample(g, n.a, x, y, z) / df_sample(g, n.b, x, y, z); }
+    if k == DF_ADD {
+        return df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi)
+            + df_sample_ref(g, n.b, x, y, z, next_depth, next_lo, next_hi);
+    }
+    if k == DF_SUB {
+        return df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi)
+            - df_sample_ref(g, n.b, x, y, z, next_depth, next_lo, next_hi);
+    }
+    if k == DF_MUL {
+        return df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi)
+            * df_sample_ref(g, n.b, x, y, z, next_depth, next_lo, next_hi);
+    }
+    if k == DF_DIV {
+        let va = df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
+        let vb = df_sample_ref(g, n.b, x, y, z, next_depth, next_lo, next_hi);
+        if vb == 0.0 || vb != vb { return 0.0; }
+        return va / vb;
+    }
     if k == DF_MIN {
-        let va = df_sample(g, n.a, x, y, z);
-        let vb = df_sample(g, n.b, x, y, z);
+        let va = df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
+        let vb = df_sample_ref(g, n.b, x, y, z, next_depth, next_lo, next_hi);
         return if va < vb { va } else { vb };
     }
     if k == DF_MAX {
-        let va = df_sample(g, n.a, x, y, z);
-        let vb = df_sample(g, n.b, x, y, z);
+        let va = df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
+        let vb = df_sample_ref(g, n.b, x, y, z, next_depth, next_lo, next_hi);
         return if va > vb { va } else { vb };
     }
     if k == DF_CLAMP {
-        let v = df_sample(g, n.a, x, y, z);
+        let v = df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
+        if v != v { return n.f0; }
         if v < n.f0 { return n.f0; }
         if v > n.f1 { return n.f1; }
         return v;
     }
     if k == DF_ABS {
-        let v = df_sample(g, n.a, x, y, z);
+        let v = df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
         return if v < 0.0 { -v } else { v };
     }
     if k == DF_SQUARE {
-        let v = df_sample(g, n.a, x, y, z);
+        let v = df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
         return v * v;
     }
     if k == DF_CUBE {
-        let v = df_sample(g, n.a, x, y, z);
+        let v = df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
         return v * v * v;
     }
     if k == DF_HALF_NEGATIVE {
-        let v = df_sample(g, n.a, x, y, z);
+        let v = df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
         return if v > 0.0 { v } else { v * 0.5 };
     }
     if k == DF_QUARTER_NEGATIVE {
-        let v = df_sample(g, n.a, x, y, z);
+        let v = df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
         return if v > 0.0 { v } else { v * 0.25 };
     }
     if k == DF_SQUEEZE {
-        var c = df_sample(g, n.a, x, y, z);
+        var c = df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
+        if c != c { return 0.0; }
         if c < -1.0 { c = -1.0; }
         if c > 1.0 { c = 1.0; }
         return c / 2.0 - c * c * c / 24.0;
@@ -286,6 +331,7 @@ recursive fn df_sample(g: DensityGraph, node_id: i32, x: i32, y: i32, z: i32) ->
         return n.f0 + t * (n.f1 - n.f0);
     }
     if k == DF_NOISE {
+        if n.noise_id < 0 || (n.noise_id as i64) >= g.noises.len { return 0.0; }
         return normal_noise_sample(
             g.noises[n.noise_id as i64],
             x * n.d0,
@@ -294,6 +340,7 @@ recursive fn df_sample(g: DensityGraph, node_id: i32, x: i32, y: i32, z: i32) ->
         );
     }
     if k == DF_SHIFT_A {
+        if n.noise_id < 0 || (n.noise_id as i64) >= g.noises.len { return 0.0; }
         return normal_noise_sample(
             g.noises[n.noise_id as i64],
             x * 0.25,
@@ -302,6 +349,7 @@ recursive fn df_sample(g: DensityGraph, node_id: i32, x: i32, y: i32, z: i32) ->
         ) * 4.0;
     }
     if k == DF_SHIFT_B {
+        if n.noise_id < 0 || (n.noise_id as i64) >= g.noises.len { return 0.0; }
         return normal_noise_sample(
             g.noises[n.noise_id as i64],
             z * 0.25,
@@ -310,20 +358,23 @@ recursive fn df_sample(g: DensityGraph, node_id: i32, x: i32, y: i32, z: i32) ->
         ) * 4.0;
     }
     if k == DF_SHIFTED_NOISE {
-        let sx = x * n.d0 + df_sample(g, n.a, x, y, z);
-        let sy = y * n.d1 + df_sample(g, n.b, x, y, z);
-        let sz = z * n.d0 + df_sample(g, n.c, x, y, z);
+        if n.noise_id < 0 || (n.noise_id as i64) >= g.noises.len { return 0.0; }
+        let sx = x * n.d0 + df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
+        let sy = y * n.d1 + df_sample_ref(g, n.b, x, y, z, next_depth, next_lo, next_hi);
+        let sz = z * n.d0 + df_sample_ref(g, n.c, x, y, z, next_depth, next_lo, next_hi);
         return normal_noise_sample(g.noises[n.noise_id as i64], sx, sy, sz);
     }
     if k == DF_SPLINE {
         var coords: f32[32] = [0.0; 32];
-        for i in g.spline_coord_nodes.len {
-            coords[i] = df_sample(g, g.spline_coord_nodes[i], x, y, z);
+        let coord_len = if g.spline_coord_nodes.len < 32 { g.spline_coord_nodes.len } else { 32 };
+        for i in coord_len {
+            coords[i] = df_sample_ref(g, g.spline_coord_nodes[i], x, y, z, next_depth, next_lo, next_hi);
         }
         return spline_eval(g.splines, n.a, coords);
     }
     if k == DF_WEIRD_SCALED_SAMPLER {
-        let v = df_sample(g, n.a, x, y, z);
+        if n.noise_id < 0 || (n.noise_id as i64) >= g.noises.len { return 0.0; }
+        let v = df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
         let r = rarity_mapper(n.i0, v);
         let nv = normal_noise_sample(
             g.noises[n.noise_id as i64],
@@ -335,11 +386,15 @@ recursive fn df_sample(g: DensityGraph, node_id: i32, x: i32, y: i32, z: i32) ->
         return (r as f32) * av;
     }
     if k == DF_RANGE_CHOICE {
-        let v = df_sample(g, n.a, x, y, z);
+        let v = df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
         if v >= n.f0 && v < n.f1 {
-            return df_sample(g, n.b, x, y, z);
+            return df_sample_ref(g, n.b, x, y, z, next_depth, next_lo, next_hi);
         }
-        return df_sample(g, n.c, x, y, z);
+        return df_sample_ref(g, n.c, x, y, z, next_depth, next_lo, next_hi);
     }
     return 0.0;
+}
+
+fn df_sample(g: DensityGraph, node_id: i32, x: i32, y: i32, z: i32) -> f32 {
+    return df_sample_ref(g, node_id, x, y, z, 0, 0, 0);
 }

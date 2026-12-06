@@ -184,6 +184,9 @@ fn interact_functional_blocks_part2(
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
+                if iname == "minecraft:fire_charge" {
+                    res.consume_held = true;
+                }
                 set_result_sound(res, "minecraft:item.flintandsteel.use", "fire.ignite", 1.0, 1.0);
                 return res;
             }
@@ -202,6 +205,9 @@ fn interact_functional_blocks_part2(
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
+                if iname == "minecraft:fire_charge" {
+                    res.consume_held = true;
+                }
                 set_result_sound(res, "minecraft:item.flintandsteel.use", "fire.ignite", 1.0, 1.0);
                 return res;
             }
@@ -236,19 +242,17 @@ fn interact_functional_blocks_part2(
     // 7. Respawn Anchor (parity with interact_respawn_anchor_dim: explode outside Nether)
     if bname == "minecraft:respawn_anchor" {
         let ch = redstone::get_prop_int(cur, "charges", 0);
-        if iname == "minecraft:glowstone" {
-            if ch < 4 {
-                let next, ok = redstone::set_prop_int(cur, "charges", ch + 1);
-                if ok {
-                    world::set_block_dim(w, dim, x, y, z, next);
-                    res.handled = true;
-                    res.block_changed = true;
-                    res.new_state = next;
-                    res.consume_held = true;
-                    res.trigger_redstone = true;
-                    set_result_sound(res, "minecraft:block.respawn_anchor.charge", "respawn_anchor.charge", 1.0, 1.0);
-                    return res;
-                }
+        if iname == "minecraft:glowstone" && ch < 4 {
+            let next, ok = redstone::set_prop_int(cur, "charges", ch + 1);
+            if ok {
+                world::set_block_dim(w, dim, x, y, z, next);
+                res.handled = true;
+                res.block_changed = true;
+                res.new_state = next;
+                res.consume_held = true;
+                res.trigger_redstone = true;
+                set_result_sound(res, "minecraft:block.respawn_anchor.charge", "respawn_anchor.charge", 1.0, 1.0);
+                return res;
             }
             return res;
         }
@@ -316,6 +320,8 @@ fn interact_functional_blocks_part2(
 
     // 10. Dragon Egg teleport
     if cur == blocks::DRAGON_EGG || bname == "minecraft:dragon_egg" {
+        let min_y: i32 = if dim == world::DIM_OVERWORLD { -64 } else { 0 };
+        let max_y: i32 = if dim == world::DIM_NETHER { 127 } else if dim == world::DIM_END { 255 } else { 319 };
         for attempt in 64 {
             let h1 = ((w.age as! u64) * 6364136223846793005 + (attempt as u64) * 1442695040888963407 + ((x ^ z) as! u64)) ^ (y as! u64);
             let dx = ((h1 % 31) as i32) - 15;
@@ -325,8 +331,9 @@ fn interact_functional_blocks_part2(
             let tx = x + dx;
             let ty = y + dy;
             let tz = z + dz;
-            if ty < -64 || ty > 319 { continue; }
-            if blocks::is_air_like(world::get_block_dim(w, dim, tx, ty, tz)) {
+            if ty < min_y || ty > max_y { continue; }
+            let target_blk, loaded = world::get_block_if_loaded_dim(w, dim, tx, ty, tz);
+            if loaded && blocks::is_air_like(target_blk) {
                 world::set_block_dim(w, dim, x, y, z, blocks::AIR);
                 world::set_block_dim(w, dim, tx, ty, tz, blocks::DRAGON_EGG);
                 res.handled = true;

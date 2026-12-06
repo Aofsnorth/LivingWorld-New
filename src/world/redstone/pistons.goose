@@ -2,7 +2,7 @@
 //
 // Public invariants:
 // - `register_moving_piston` deduplicates by `(dim, x, y, z)`, recycles inactive slots, and caps active entries
-//   at `MAX_MOVING_PISTONS` (256) with zero unbounded growth.
+//   at `MAX_MOVING_PISTONS` (256) without silently evicting live B36 slots (`ensure_moving_piston_slot` settles oldest first).
 namespace redstone;
 
 import std;
@@ -29,7 +29,7 @@ fn register_moving_piston(
     extending:   bool,
     is_head:     bool,
     finish_tick: i64,
-) {
+) -> bool {
     // Reuse existing slot at same (dim, x, y, z) or first inactive slot
     var free_idx: i64 = -1;
     for i in g_moving_pistons.len {
@@ -53,7 +53,7 @@ fn register_moving_piston(
                 is_head:     is_head,
                 finish_tick: finish_tick,
             };
-            return;
+            return true;
         }
         if !g_moving_pistons[i].active && free_idx < 0 {
             free_idx = i;
@@ -76,11 +76,73 @@ fn register_moving_piston(
     };
     if free_idx >= 0 {
         g_moving_pistons[free_idx] = entry;
-    } else if g_moving_pistons.len < MAX_MOVING_PISTONS {
-        g_moving_pistons.push(entry);
-    } else {
-        g_moving_pistons[0] = entry;
+        return true;
     }
+    if g_moving_pistons.len < MAX_MOVING_PISTONS {
+        g_moving_pistons.push(entry);
+        return true;
+    }
+    // Never silently overwrite an active B36 slot (which would orphan it to AIR on tick).
+    return false;
+}
+
+// Ensures a slot exists in `g_moving_pistons` for `(dim, x, y, z)`.
+// When the pool is full, settles the oldest active B36 entry into its destination block state first.
+fn ensure_moving_piston_slot(
+    w:       world::World&,
+    dim:     i32,
+    x:       i32,
+    y:       i32,
+    z:       i32,
+    px:      i32,
+    py:      i32,
+    pz:      i32,
+    changed: ChangedBlock[>..]&,
+) -> bool {
+    for i in g_moving_pistons.len {
+        if !g_moving_pistons[i].active { return true; }
+        if g_moving_pistons[i].dim == dim &&
+           g_moving_pistons[i].x == x &&
+           g_moving_pistons[i].y == y &&
+           g_moving_pistons[i].z == z {
+            return true;
+        }
+    }
+    if g_moving_pistons.len < MAX_MOVING_PISTONS { return true; }
+
+    var oldest_other:      i64 = -1;
+    var oldest_other_tick: i64 = 0;
+    var oldest_any:        i64 = -1;
+    var oldest_any_tick:   i64 = 0;
+    for i in g_moving_pistons.len {
+        if !g_moving_pistons[i].active { return true; }
+        let ft = g_moving_pistons[i].finish_tick;
+        if oldest_any < 0 || ft < oldest_any_tick {
+            oldest_any = i;
+            oldest_any_tick = ft;
+        }
+        let same_piston = g_moving_pistons[i].dim == dim &&
+                          g_moving_pistons[i].piston_x == px &&
+                          g_moving_pistons[i].piston_y == py &&
+                          g_moving_pistons[i].piston_z == pz;
+        if !same_piston && (oldest_other < 0 || ft < oldest_other_tick) {
+            oldest_other = i;
+            oldest_other_tick = ft;
+        }
+    }
+    let evict_idx = if oldest_other >= 0 { oldest_other } else { oldest_any };
+    if evict_idx < 0 || evict_idx >= g_moving_pistons.len { return false; }
+
+    let e = g_moving_pistons[evict_idx];
+    g_moving_pistons[evict_idx].active = false;
+    if is_moving_piston(world::get_block_dim(w, e.dim, e.x, e.y, e.z)) {
+        world::set_block_dim(w, e.dim, e.x, e.y, e.z, e.moved_state);
+        if e.dim == dim {
+            changed.push(ChangedBlock { x: e.x, y: e.y, z: e.z, state: e.moved_state });
+        }
+        let _ = notify_observers_dim(w, e.dim, e.x, e.y, e.z);
+    }
+    return true;
 }
 
 fn has_active_b36_for_piston(w: world::World&, dim: i32, px: i32, py: i32, pz: i32, extending: bool) -> bool {
@@ -278,10 +340,11 @@ fn try_extend_piston_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32, 
         let dest_y = pslice[i].y + dy;
         let dest_z = pslice[i].z + dz;
         let moved = orig_states[i];
-        if b36_ok {
+        if b36_ok &&
+           ensure_moving_piston_slot(w, dim, dest_x, dest_y, dest_z, px, py, pz, changed) &&
+           register_moving_piston(dim, dest_x, dest_y, dest_z, px, py, pz, moved, f, true, false, finish_tick) {
             world::set_block_dim(w, dim, dest_x, dest_y, dest_z, b36_state);
             changed.push(ChangedBlock { x: dest_x, y: dest_y, z: dest_z, state: b36_state });
-            register_moving_piston(dim, dest_x, dest_y, dest_z, px, py, pz, moved, f, true, false, finish_tick);
             world::schedule_tick(w, dim, dest_x, dest_y, dest_z, PISTON_B36_TICKS, world::TICK_KIND_REDSTONE, 1);
         } else {
             world::set_block_dim(w, dim, dest_x, dest_y, dest_z, moved);
@@ -295,10 +358,11 @@ fn try_extend_piston_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32, 
     let hz = pz + dz;
     let head_id, hok = build_piston_head_state(f, sticky);
     if hok {
-        if b36_ok {
+        if b36_ok &&
+           ensure_moving_piston_slot(w, dim, hx, hy, hz, px, py, pz, changed) &&
+           register_moving_piston(dim, hx, hy, hz, px, py, pz, head_id, f, true, true, finish_tick) {
             world::set_block_dim(w, dim, hx, hy, hz, b36_state);
             changed.push(ChangedBlock { x: hx, y: hy, z: hz, state: b36_state });
-            register_moving_piston(dim, hx, hy, hz, px, py, pz, head_id, f, true, true, finish_tick);
             world::schedule_tick(w, dim, hx, hy, hz, PISTON_B36_TICKS, world::TICK_KIND_REDSTONE, 1);
         } else {
             world::set_block_dim(w, dim, hx, hy, hz, head_id);
@@ -311,6 +375,7 @@ fn try_extend_piston_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32, 
     if eok {
         world::set_block_dim(w, dim, px, py, pz, ext_id);
         changed.push(ChangedBlock { x: px, y: py, z: pz, state: ext_id });
+        let _ = notify_observers_dim(w, dim, px, py, pz);
     }
     let _ = notify_observers_dim(w, dim, hx, hy, hz);
     return true;
@@ -340,7 +405,8 @@ fn try_retract_piston_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32,
     // 1-tick / 2-game-tick pulse block spitting: extension B36 is still in flight!
     if has_active_b36_for_piston(w, dim, px, py, pz, true) {
         let _ = finalize_piston_b36(w, dim, px, py, pz, true, true, changed);
-        if is_piston_head(world::get_block_dim(w, dim, hx, hy, hz)) {
+        let shblk = world::get_block_dim(w, dim, hx, hy, hz);
+        if is_piston_head(shblk) && get_facing(shblk) == f {
             world::set_block_dim(w, dim, hx, hy, hz, blocks::AIR);
             changed.push(ChangedBlock { x: hx, y: hy, z: hz, state: blocks::AIR });
         }
@@ -348,13 +414,15 @@ fn try_retract_piston_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32,
         if rok {
             world::set_block_dim(w, dim, px, py, pz, ret_id);
             changed.push(ChangedBlock { x: px, y: py, z: pz, state: ret_id });
+            let _ = notify_observers_dim(w, dim, px, py, pz);
         }
         let _ = notify_observers_dim(w, dim, hx, hy, hz);
         return true;
     }
 
-    // Remove extended piston_head at `(hx, hy, hz)`
-    if is_piston_head(world::get_block_dim(w, dim, hx, hy, hz)) {
+    // Remove extended piston_head at `(hx, hy, hz)` only if its facing matches this piston
+    let hblk = world::get_block_dim(w, dim, hx, hy, hz);
+    if is_piston_head(hblk) && get_facing(hblk) == f {
         world::set_block_dim(w, dim, hx, hy, hz, blocks::AIR);
         changed.push(ChangedBlock { x: hx, y: hy, z: hz, state: blocks::AIR });
     }
@@ -397,10 +465,11 @@ fn try_retract_piston_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32,
                 let dest_y = pslice[i].y - dy;
                 let dest_z = pslice[i].z - dz;
                 let moved = orig_states[i];
-                if b36_ok {
+                if b36_ok &&
+                   ensure_moving_piston_slot(w, dim, dest_x, dest_y, dest_z, px, py, pz, changed) &&
+                   register_moving_piston(dim, dest_x, dest_y, dest_z, px, py, pz, moved, pull_dir, false, false, finish_tick) {
                     world::set_block_dim(w, dim, dest_x, dest_y, dest_z, b36_state);
                     changed.push(ChangedBlock { x: dest_x, y: dest_y, z: dest_z, state: b36_state });
-                    register_moving_piston(dim, dest_x, dest_y, dest_z, px, py, pz, moved, pull_dir, false, false, finish_tick);
                     world::schedule_tick(w, dim, dest_x, dest_y, dest_z, PISTON_B36_TICKS, world::TICK_KIND_REDSTONE, 1);
                 } else {
                     world::set_block_dim(w, dim, dest_x, dest_y, dest_z, moved);
@@ -414,6 +483,7 @@ fn try_retract_piston_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32,
     if rok {
         world::set_block_dim(w, dim, px, py, pz, ret_id);
         changed.push(ChangedBlock { x: px, y: py, z: pz, state: ret_id });
+        let _ = notify_observers_dim(w, dim, px, py, pz);
     }
     let _ = notify_observers_dim(w, dim, hx, hy, hz);
     return true;
