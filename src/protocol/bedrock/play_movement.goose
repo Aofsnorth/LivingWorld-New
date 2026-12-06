@@ -35,10 +35,21 @@ const EFFECT_HURT_FLAG_FATAL:      i32 = 1;
 const EFFECT_HURT_FLAG_BIG_FALL:   i32 = 2;
 const EFFECT_HURT_FLAG_SMALL_FALL: i32 = 4;
 const BIG_FALL_DAMAGE_THRESHOLD:   f64 = 4.0;
+const MAX_AUTH_TICK_DELTA:         u64 = 20;
 
 // Module-level reusable scratch buffers for 20 Hz Bedrock PlayerAuthInput movement hot paths.
 var g_bmv_pkt: u8[>..] = [];
 var g_bmv_str: u8[>..] = [];
+
+fn bmv_is_finite(v: f64) -> bool {
+    return v == v && (v - v) == 0.0;
+}
+
+fn bmv_clamp_view_dist(vd: i32) -> i32 {
+    if vd > 10 { return 10; }
+    if vd < 2 { return 2; }
+    return vd;
+}
 
 fn handle_player_auth_input(
     s:          Server&,
@@ -70,19 +81,25 @@ fn handle_player_auth_input(
     if !pmgr.players[pidx].alive || pmgr.players[pidx].health <= 0.0 { return; }
     let ai, ok_ai = bedrock_packets::decode_player_auth_input(body);
     if !ok_ai { return; }
-    // Drop duplicate or out-of-order RakNet retransmissions so stale packets never roll
-    // back player coordinates or trigger false anticheat speed spikes.
-    if s.peers[peer_idx].has_auth_tick && ai.tick > 0 && ai.tick <= s.peers[peer_idx].last_auth_tick {
+    if !bmv_is_finite(ai.x) || !bmv_is_finite(ai.y) || !bmv_is_finite(ai.z)
+        || !bmv_is_finite(ai.yaw) || !bmv_is_finite(ai.pitch)
+        || !bmv_is_finite(ai.move_x) || !bmv_is_finite(ai.move_z) {
+        return;
+    }
+    // Drop duplicate, zero-tick replay, or out-of-order RakNet retransmissions so stale packets
+    // never roll back player coordinates or trigger false anticheat speed spikes.
+    if s.peers[peer_idx].has_auth_tick && ai.tick <= s.peers[peer_idx].last_auth_tick {
         return;
     }
     var tick_delta: u64 = 1;
     if s.peers[peer_idx].has_auth_tick && ai.tick > s.peers[peer_idx].last_auth_tick {
         tick_delta = ai.tick - s.peers[peer_idx].last_auth_tick;
+        if tick_delta > MAX_AUTH_TICK_DELTA {
+            tick_delta = MAX_AUTH_TICK_DELTA;
+        }
     }
-    if ai.tick > 0 {
-        s.peers[peer_idx].has_auth_tick = true;
-        s.peers[peer_idx].last_auth_tick = ai.tick;
-    }
+    s.peers[peer_idx].has_auth_tick = true;
+    s.peers[peer_idx].last_auth_tick = ai.tick;
     let now_ns = clock_ns();
     // Bedrock PlayerAuthInput.Position.Y is eye height (+1.62); convert to canonical feet Y.
     let feet_y = (ai.y as f64) - 1.62;
@@ -108,7 +125,7 @@ fn handle_player_auth_input(
         let tdz = ai.z - pmgr.players[pidx].tp_z;
         let near_tp = (tdx * tdx + tdy * tdy + tdz * tdz) <= 4.0;
         let ac_ex_tp = pmgr.players[pidx].gamemode == 1 || pmgr.players[pidx].gamemode == 3 || pmgr.players[pidx].ac_profile.exempt;
-        if flag_handled_tp || near_tp || ac_ex_tp {
+        if (flag_handled_tp && near_tp) || near_tp || ac_ex_tp {
             pmgr.players[pidx].tp_pending = false;
             pmgr.players[pidx].last_move_ns = now_ns;
             just_acked_tp = true;
@@ -146,8 +163,10 @@ fn handle_player_auth_input(
     let prev_x = pmgr.players[pidx].x;
     let prev_y = pmgr.players[pidx].y;
     let prev_z = pmgr.players[pidx].z;
+    let ac_dim = pmgr.players[pidx].dim;
     let ascending = (feet_y > prev_y + 0.02) || (pmgr.players[pidx].fall_distance == 0.0 && flag_start_jump);
-    let solid_below = is_solid_ground_at_dim(w, pmgr.players[pidx].dim, ai.x, feet_y, ai.z);
+    let _, dst_loaded = world::get_block_if_loaded_dim(w, ac_dim, floor(ai.x) as i32, floor(feet_y - 0.20) as i32, floor(ai.z) as i32);
+    let solid_below = if dst_loaded { is_solid_ground_at_dim(w, ac_dim, ai.x, feet_y, ai.z) } else { false };
     let on_ground = !ascending && solid_below && (flag_vert_coll || feet_y <= prev_y + 0.02);
 
     var move_dt = (tick_delta as f64) * 0.05;
@@ -156,11 +175,11 @@ fn handle_player_auth_input(
         let real_dt = ((now_ns - last_move_ns) as f64) / 1000000000.0;
         if real_dt > move_dt { move_dt = real_dt; }
     }
+    if move_dt > 1.0 { move_dt = 1.0; }
     let ac_exempt = pmgr.players[pidx].gamemode == 1 || pmgr.players[pidx].gamemode == 3 || pmgr.players[pidx].ac_profile.exempt;
     let ac_sprinting = flag_sprint || flag_sprint_down || pmgr.players[pidx].sprinting;
     let ac_grounded = pmgr.players[pidx].on_ground && on_ground && !flag_jump_input;
     let ac_mult = player::movement_anticheat_mult(pmgr.players[pidx], w);
-    let ac_dim = pmgr.players[pidx].dim;
     if !just_acked_tp && !anticheat::check_player_move_dt_dim(
         pmgr.players[pidx].username,
         ac_dim,
@@ -243,6 +262,9 @@ fn handle_player_auth_input(
             });
         }
     }
+    if !pmgr.players[pidx].alive || pmgr.players[pidx].health <= 0.0 {
+        return;
+    }
     // Sync sneaking/sprinting/swimming state decoded from PlayerAuthInput flags above.
     var new_swim = pmgr.players[pidx].swimming;
     if flag_start_swim { new_swim = true; } else if flag_stop_swim { new_swim = false; }
@@ -304,7 +326,7 @@ fn handle_player_auth_input(
         let old_cz = s.peers[peer_idx].last_cz;
         s.peers[peer_idx].last_cx = ncx;
         s.peers[peer_idx].last_cz = ncz;
-        let r = if s.peers[peer_idx].view_dist > 10 { 10 } else { s.peers[peer_idx].view_dist };
+        let r = bmv_clamp_view_dist(s.peers[peer_idx].view_dist);
         g_bmv_pkt.clear();
         bedrock_packets::encode_network_chunk_publisher_update(g_bmv_pkt, ncx * 16 + 8, floor(feet_y) as i32, ncz * 16 + 8, ((r + 2) * 16) as u32);
         send_reliable(s, peer_idx, g_bmv_pkt);
@@ -423,7 +445,7 @@ fn handle_bedrock_respawn(
         let ncz = world::floor_div16(floor(rz) as i32);
         s.peers[peer_idx].last_cx = ncx;
         s.peers[peer_idx].last_cz = ncz;
-        let r = if s.peers[peer_idx].view_dist > 10 { 10 } else { s.peers[peer_idx].view_dist };
+        let r = bmv_clamp_view_dist(s.peers[peer_idx].view_dist);
         var pub: u8[>..] = [];
         bedrock_packets::encode_network_chunk_publisher_update(pub, ncx * 16 + 8, floor(ry) as i32, ncz * 16 + 8, ((r + 2) * 16) as u32);
         send_reliable(s, peer_idx, pub);

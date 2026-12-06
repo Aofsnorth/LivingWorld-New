@@ -105,6 +105,7 @@ fn run_all() {
     test_wave104b_parity();
     test_wave104c_parity();
     test_wave104d_parity();
+    test_wave104e_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -4475,4 +4476,163 @@ fn test_wave104d_parity() {
     assert(f_moss_carpet.encouragement == 60 && f_moss_carpet.flammability == 100);
     let f_pale_moss = fire::flammability_of(blocks::id_by_name("minecraft:pale_moss_block"));
     assert(f_pale_moss.encouragement == 60 && f_pale_moss.flammability == 100);
+}
+
+fn test_wave104e_parity() {
+    var nan32_b:  u8[>..] = [0x7F, 0xC0, 0x00, 0x00];
+    var pinf32_b: u8[>..] = [0x7F, 0x80, 0x00, 0x00];
+    var ninf32_b: u8[>..] = [0xFF, 0x80, 0x00, 0x00];
+    let nan32, ok_n32 = binary::read_f32be(nan32_b, 0);
+    let pinf32, ok_p32 = binary::read_f32be(pinf32_b, 0);
+    let ninf32, ok_m32 = binary::read_f32be(ninf32_b, 0);
+    assert(ok_n32 && ok_p32 && ok_m32);
+
+    var nan64_b:  u8[>..] = [0x7F, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    var pinf64_b: u8[>..] = [0x7F, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    var ninf64_b: u8[>..] = [0xFF, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    let nan64, ok_n64 = binary::read_f64be(nan64_b, 0);
+    let pinf64, ok_p64 = binary::read_f64be(pinf64_b, 0);
+    let ninf64, ok_m64 = binary::read_f64be(ninf64_b, 0);
+    assert(ok_n64 && ok_p64 && ok_m64);
+
+    // FE-01: Bossbar health clamping, Bedrock UpdateStyle (7), and 64-slot cache reuse.
+    assert(crossplay::clamp_boss_health(nan32) == 0.0);
+    assert(crossplay::clamp_boss_health(pinf32) == 0.0);
+    assert(crossplay::clamp_boss_health(ninf32) == 0.0);
+    assert(crossplay::clamp_boss_health(-0.25) == 0.0);
+    assert(crossplay::clamp_boss_health(1.5) == 1.0);
+    assert(crossplay::clamp_boss_health(0.5) == 0.5);
+    assert(crossplay::BOSS_EVENT_UPDATE_STYLE == 7);
+
+    crossplay::reset_bossbar_sync_cache();
+    for i in 64 {
+        var u: u8[16] = [0; 16];
+        u[0] = i as u8;
+        u[1] = 0xE1;
+        crossplay::upsert_bossbar_sync(u, "Boss", 0.5, 0, 0, 0);
+    }
+    assert(crossplay::g_bossbar_sync_cache.len == crossplay::BOSS_SYNC_MAX_ENTRIES);
+    var u65: u8[16] = [0; 16];
+    u65[0] = 64;
+    u65[1] = 0xE1;
+    crossplay::upsert_bossbar_sync(u65, "Boss65", 0.75, 1, 0, 0);
+    assert(crossplay::find_bossbar_sync_idx(u65) == -1);
+    assert(crossplay::g_bossbar_sync_cache.len == 64);
+    var u10: u8[16] = [0; 16];
+    u10[0] = 10;
+    u10[1] = 0xE1;
+    crossplay::mark_bossbar_sync_removed(u10);
+    crossplay::upsert_bossbar_sync(u65, "Boss65", 0.75, 1, 0, 0);
+    assert(crossplay::find_bossbar_sync_idx(u65) == 10);
+    assert(crossplay::find_bossbar_sync_idx(u10) == -1);
+    assert(crossplay::g_bossbar_sync_cache.len == 64);
+    crossplay::reset_bossbar_sync_cache();
+
+    // FE-01: Scoreboard no duplicate CREATE(0) & untruncated objective names > 32 bytes.
+    crossplay::reset_scoreboard_sync_cache();
+    let obj_a = "wave104e_very_long_scoreboard_prefix_alpha_45";
+    let obj_b = "wave104e_very_long_scoreboard_prefix_bravo_45";
+    assert(obj_a.len > 32 && obj_b.len > 32);
+    assert(!crossplay::cui_is_objective_created(obj_a));
+    assert(!crossplay::cui_is_objective_created(obj_b));
+    var sb_jsrv = java_proto::Server {};
+    var sb_bsrv = bedrock_proto::Server {};
+    crossplay::broadcast_scoreboard_objective(sb_jsrv, sb_bsrv, obj_a, "Alpha", 1, 0);
+    assert(crossplay::cui_is_objective_created(obj_a));
+    assert(!crossplay::cui_is_objective_created(obj_b));
+    let count_after_first = crossplay::g_cui_created_objs.len;
+    crossplay::broadcast_scoreboard_objective(sb_jsrv, sb_bsrv, obj_a, "Alpha2", 1, 0);
+    assert(crossplay::g_cui_created_objs.len == count_after_first);
+    crossplay::cui_mark_created_obj(obj_b);
+    assert(crossplay::cui_is_objective_created(obj_b));
+    crossplay::cui_unmark_created_obj(obj_a);
+    assert(!crossplay::cui_is_objective_created(obj_a));
+    assert(crossplay::cui_is_objective_created(obj_b));
+    crossplay::reset_scoreboard_sync_cache();
+
+    // FE-03: Crossplay falling_java_eid, daytime wrap, tick rate sanitize, furnace visual transition.
+    assert(crossplay::falling_java_eid(70000) == 70000);
+    assert(crossplay::falling_java_eid(0) == 1);
+    assert(crossplay::falling_java_eid(2147483647) == 2147483647);
+    assert(crossplay::falling_java_eid(2147483648) == 1);
+    assert(crossplay::falling_java_eid(2147483650) == 3);
+    assert(crossplay::falling_java_eid(-1) > 0);
+    assert(crossplay::daytime_to_bedrock_i32(-1) == 23999);
+    assert(crossplay::daytime_to_bedrock_i32(5000000000) == 8000);
+    assert(crossplay::daytime_to_bedrock_i32(0) == 0);
+    assert(crossplay::daytime_to_bedrock_i32(24000) == 0);
+    assert(crossplay::sanitize_tick_rate(0.0) == 20.0);
+    assert(crossplay::sanitize_tick_rate(-5.0) == 20.0);
+    assert(crossplay::sanitize_tick_rate(nan32) == 20.0);
+    assert(crossplay::sanitize_tick_rate(pinf32) == 20.0);
+    assert(crossplay::sanitize_tick_rate(10.0) == 10.0);
+    let fn_unlit, fn_chg1 = crossplay::furnace_next_visual_state(-5, blocks::FURNACE_LIT);
+    assert(fn_chg1 && fn_unlit == blocks::FURNACE_LIT + 1);
+    let fn_lit, fn_chg2 = crossplay::furnace_next_visual_state(10, blocks::FURNACE_LIT + 1);
+    assert(fn_chg2 && fn_lit == blocks::FURNACE_LIT);
+    let _, fn_chg3 = crossplay::furnace_next_visual_state(-5, blocks::FURNACE_LIT + 1);
+    assert(!fn_chg3);
+
+    // FE-04..06: Bedrock dim Y bounds, face offset overflow guard, break elapsed rescale, subchunk helpers.
+    assert(bedrock_proto::bedrock_dim_min_y(world::DIM_OVERWORLD) == -64);
+    assert(bedrock_proto::bedrock_dim_max_y(world::DIM_OVERWORLD) == 319);
+    assert(bedrock_proto::bedrock_dim_min_y(world::DIM_NETHER) == 0);
+    assert(bedrock_proto::bedrock_dim_max_y(world::DIM_NETHER) == 127);
+    assert(bedrock_proto::bedrock_dim_min_y(world::DIM_END) == 0);
+    assert(bedrock_proto::bedrock_dim_max_y(world::DIM_END) == 255);
+    let _, _, _, off_ovf = bedrock_proto::try_offset_block_by_face(2147483647, 64, 0, 5);
+    assert(!off_ovf);
+    let ox, oy, oz, off_ok = bedrock_proto::try_offset_block_by_face(10, 64, -3, 5);
+    assert(off_ok && ox == 11 && oy == 64 && oz == -3);
+    assert(bedrock_proto::bbrk_rescale_elapsed(100000, 100000, 50000) == 200000);
+    assert(bedrock_proto::bbrk_rescale_elapsed(10, 0, 50) == 0);
+    assert(bedrock_proto::bbrk_rescale_elapsed(10, 50, 0) == 0);
+    let wd_ow, ok_ow = bedrock_proto::subchunk_wire_dim_to_world_dim(bedrock_packets::BEDROCK_DIM_OVERWORLD);
+    let wd_ne, ok_ne = bedrock_proto::subchunk_wire_dim_to_world_dim(bedrock_packets::BEDROCK_DIM_NETHER);
+    let wd_en, ok_en = bedrock_proto::subchunk_wire_dim_to_world_dim(bedrock_packets::BEDROCK_DIM_END);
+    let _, ok_bad_dim = bedrock_proto::subchunk_wire_dim_to_world_dim(99);
+    assert(ok_ow && wd_ow == world::DIM_OVERWORLD);
+    assert(ok_ne && wd_ne == world::DIM_NETHER);
+    assert(ok_en && wd_en == world::DIM_END);
+    assert(!ok_bad_dim);
+    let smin_ow, smax_ow = bedrock_proto::subchunk_section_bounds(world::DIM_OVERWORLD);
+    let smin_ne, smax_ne = bedrock_proto::subchunk_section_bounds(world::DIM_NETHER);
+    let smin_en, smax_en = bedrock_proto::subchunk_section_bounds(world::DIM_END);
+    assert(smin_ow == 0 && smax_ow == chunk::SECTIONS);
+    assert(smin_ne == 4 && smax_ne == 12);
+    assert(smin_en == 4 && smax_en == 20);
+
+    // FE-09..10: Unconnected ping rate limit (8/s), retx_store reset on seq==0, portal coord & view_dist clamp.
+    let ping_base_ns: i64 = 9000000000000;
+    for _ in 8 {
+        assert(bedrock_proto::allow_unconnected_ping("198.51.100.104", ping_base_ns));
+    }
+    assert(!bedrock_proto::allow_unconnected_ping("198.51.100.104", ping_base_ns + 500000000));
+    assert(bedrock_proto::allow_unconnected_ping("198.51.100.104", ping_base_ns + 1000000000));
+
+    let pidx_rx: i64 = 31;
+    bedrock_proto::ensure_peer_buffers(pidx_rx);
+    bedrock_proto::reset_peer_retx(pidx_rx);
+    bedrock_proto::reset_retx_window(pidx_rx);
+    var rx_frame: u8[>..] = [0xAA, 0xBB];
+    bedrock_proto::retx_store(pidx_rx, 0, rx_frame);
+    bedrock_proto::retx_store(pidx_rx, 1, rx_frame);
+    bedrock_proto::retx_store(pidx_rx, 2, rx_frame);
+    assert(bedrock_proto::retx_in_flight(pidx_rx) == 3);
+    bedrock_proto::reset_peer_retx(pidx_rx);
+    bedrock_proto::retx_store(pidx_rx, 0, rx_frame);
+    assert(bedrock_proto::retx_in_flight(pidx_rx) == 1);
+    bedrock_proto::reset_peer_retx(pidx_rx);
+    bedrock_proto::retx_store(pidx_rx, 0, rx_frame);
+    assert(bedrock_proto::retx_in_flight(pidx_rx) == 1);
+    bedrock_proto::reset_peer_retx(pidx_rx);
+    bedrock_proto::reset_retx_window(pidx_rx);
+
+    assert(bedrock_proto::clamp_portal_coord(nan64) == 0.0);
+    assert(bedrock_proto::clamp_portal_coord(pinf64) == 0.0);
+    assert(bedrock_proto::clamp_portal_coord(ninf64) == 0.0);
+    assert(bedrock_proto::clamp_portal_coord(123.5) == 123.5);
+    assert(bedrock_proto::bmv_clamp_view_dist(0) == 2);
+    assert(bedrock_proto::bmv_clamp_view_dist(32) == 10);
+    assert(bedrock_proto::bmv_clamp_view_dist(6) == 6);
 }

@@ -11,6 +11,7 @@ import std;
 import binary;
 import json;
 import core.version;
+import core.config;
 import core.access;
 import core.logging;
 import core.auth;
@@ -148,9 +149,19 @@ fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:])
 
 fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&) {
     if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect || s.peers[peer_idx].logged_in { return; }
+    if command::is_ip_banned(s.peers[peer_idx].host) {
+        disconnect_bedrock_login(s, peer_idx, "Your IP address is banned from this server");
+        return;
+    }
     let cli_proto, ok_p = binary::read_i32be(body, 0);
     if !ok_p || cli_proto != bedrock_packets::BEDROCK_PROTOCOL_VERSION {
         disconnect_bedrock_login(s, peer_idx, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
+        return;
+    }
+    // Enforce RequestNetworkSettings -> NetworkSettings negotiation in authenticated mode;
+    // offline headless UDP tests (auth_disabled=true) may send Login directly.
+    if !s.auth_disabled && !s.peers[peer_idx].compression_enabled {
+        disconnect_bedrock_login(s, peer_idx, "Network settings negotiation required before login");
         return;
     }
     var uname: u8[..32] = "BedrockPlayer";
@@ -249,12 +260,31 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
             }
         }
     }
-    if !access::allowed(access::g_whitelist, uname) {
-        g_bhs_pkt.clear();
-        bedrock_packets::encode_disconnect(g_bhs_pkt, "You are not whitelisted on this server");
-        send_reliable(s, peer_idx, g_bhs_pkt);
-        s.peers[peer_idx].active = false;
+    if command::is_banned(uname) {
+        disconnect_bedrock_login(s, peer_idx, "You are banned from this server");
         return;
+    }
+    if !access::allowed(access::g_whitelist, uname) {
+        disconnect_bedrock_login(s, peer_idx, "You are not whitelisted on this server");
+        return;
+    }
+    for i in pmgr.players.len {
+        if pmgr.players[i].online && config::eq_ignore_case(pmgr.players[i].username, uname) {
+            disconnect_bedrock_login(s, peer_idx, "That username is already connected to this server");
+            return;
+        }
+    }
+    if s.max_p > 0 && !access::is_op(access::g_ops, uname) {
+        var active_others: i32 = 0;
+        for pi in s.peers.len {
+            if pi != peer_idx && s.peers[pi].active && !s.peers[pi].pending_disconnect && s.peers[pi].logged_in {
+                active_others++;
+            }
+        }
+        if active_others >= s.max_p {
+            disconnect_bedrock_login(s, peer_idx, "Server is full");
+            return;
+        }
     }
     let sx, sy, sz = world::find_safe_spawn(w);
     let pidx = player::spawn_player(pmgr, uname, version::Edition.Bedrock, sx + 0.5, sy, sz + 0.5, s.default_gamemode);
@@ -333,13 +363,31 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
 
 const SUBCHUNK_BATCH_MAX: i64 = 32;
 
+fn subchunk_wire_dim_to_world_dim(wire_dim: i32) -> i32, bool {
+    if wire_dim == bedrock_packets::BEDROCK_DIM_OVERWORLD { return world::DIM_OVERWORLD, true; }
+    if wire_dim == bedrock_packets::BEDROCK_DIM_NETHER { return world::DIM_NETHER, true; }
+    if wire_dim == bedrock_packets::BEDROCK_DIM_END { return world::DIM_END, true; }
+    return world::DIM_OVERWORLD, false;
+}
+
+// Returns valid [min_sec, max_sec) indices in LivingWorld's MIN_Y=-64 (24-section) chunk layout.
+fn subchunk_section_bounds(world_dim: i32) -> i64, i64 {
+    let y0_sec = -(chunk::MIN_Y / 16) as i64;
+    if world_dim == world::DIM_NETHER { return y0_sec, y0_sec + 8; }  // 0..127
+    if world_dim == world::DIM_END { return y0_sec, y0_sec + 16; }    // 0..255
+    return 0, chunk::SECTIONS;                                 // -64..319
+}
+
 fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&) {
-    if !s.peers[peer_idx].spawned { return; }
+    if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect || !s.peers[peer_idx].spawned { return; }
     g_bhs_sc_dxs.clear();
     g_bhs_sc_dys.clear();
     g_bhs_sc_dzs.clear();
     let dim, cx, cy, cz, ok_sc = bedrock_packets::decode_subchunk_request_header(body, g_bhs_sc_dxs, g_bhs_sc_dys, g_bhs_sc_dzs);
     if !ok_sc || g_bhs_sc_dxs.len == 0 { return; }
+    let world_dim, ok_dim = subchunk_wire_dim_to_world_dim(dim);
+    let dim_ok = ok_dim && world_dim == s.peers[peer_idx].current_dim;
+    let min_sec, max_sec = subchunk_section_bounds(world_dim);
     let pcx = s.peers[peer_idx].last_cx as i64;
     let pcz = s.peers[peer_idx].last_cz as i64;
     let peer_r = if s.peers[peer_idx].view_dist > 10 { 10 } else { s.peers[peer_idx].view_dist };
@@ -362,7 +410,7 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
             let dy = g_bhs_sc_dys[i];
             let dz = g_bhs_sc_dzs[i];
             g_bhs_sc_raw.clear();
-            if dim != world::DIM_OVERWORLD {
+            if !dim_ok {
                 bedrock_packets::encode_subchunk_entry_into(g_bhs_sc_body, dx, dy, dz, SUBCHUNK_RESULT_WRONG_DIMENSION, g_bhs_sc_raw);
                 i++;
                 continue;
@@ -370,23 +418,26 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
             let abs_x = (cx as i64) + dx;
             let abs_z = (cz as i64) + dz;
             let section = (cy as i64) + dy - (chunk::MIN_Y / 16);
-            if section < 0 || section >= chunk::SECTIONS {
+            if section < min_sec || section >= max_sec {
                 bedrock_packets::encode_subchunk_entry_into(g_bhs_sc_body, dx, dy, dz, SUBCHUNK_RESULT_OUT_OF_BOUNDS, g_bhs_sc_raw);
                 i++;
                 continue;
             }
-            var cidx = world::find_chunk_dim(w, dim, abs_x as! i32, abs_z as! i32);
-            if (cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z)
-                && abs_x >= pcx - max_r && abs_x <= pcx + max_r
-                && abs_z >= pcz - max_r && abs_z <= pcz + max_r {
-                if dim == world::DIM_OVERWORLD && !w.is_superflat {
+            if abs_x < pcx - max_r || abs_x > pcx + max_r || abs_z < pcz - max_r || abs_z > pcz + max_r {
+                bedrock_packets::encode_subchunk_entry_into(g_bhs_sc_body, dx, dy, dz, SUBCHUNK_RESULT_MISSING_CHUNK, g_bhs_sc_raw);
+                i++;
+                continue;
+            }
+            var cidx = world::find_chunk_dim(w, world_dim, abs_x as! i32, abs_z as! i32);
+            if cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z {
+                if world_dim == world::DIM_OVERWORLD && !w.is_superflat {
                     let prio = sess_chebyshev_dist(abs_x as! i32, abs_z as! i32, pcx as! i32, pcz as! i32);
-                    let st = world::request_chunk_dim_async(w, dim, abs_x as! i32, abs_z as! i32, prio);
+                    let st = world::request_chunk_dim_async(w, world_dim, abs_x as! i32, abs_z as! i32, prio);
                     if st == world::CHUNK_ASYNC_SYNC_FALLBACK {
-                        cidx = world::ensure_chunk_dim(w, dim, abs_x as! i32, abs_z as! i32);
+                        cidx = world::ensure_chunk_dim(w, world_dim, abs_x as! i32, abs_z as! i32);
                     }
                 } else {
-                    cidx = world::ensure_chunk_dim(w, dim, abs_x as! i32, abs_z as! i32);
+                    cidx = world::ensure_chunk_dim(w, world_dim, abs_x as! i32, abs_z as! i32);
                 }
             }
             if cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z {
@@ -419,6 +470,8 @@ fn encode_sub_chunk_response(w: world::World&, request: const u8[:], out: u8[>..
     g_bhs_sc_dzs.clear();
     let dim, cx, cy, cz, ok_sc = bedrock_packets::decode_subchunk_request_header(request, g_bhs_sc_dxs, g_bhs_sc_dys, g_bhs_sc_dzs);
     if !ok_sc || g_bhs_sc_dxs.len == 0 { return; }
+    let world_dim, ok_dim = subchunk_wire_dim_to_world_dim(dim);
+    let min_sec, max_sec = subchunk_section_bounds(world_dim);
     var hm:      i16[256] = [0; 256];
     var hm_cidx: i64      = -1;
     g_bhs_sc_body.clear();
@@ -434,18 +487,18 @@ fn encode_sub_chunk_response(w: world::World&, request: const u8[:], out: u8[>..
         let dy = g_bhs_sc_dys[i];
         let dz = g_bhs_sc_dzs[i];
         g_bhs_sc_raw.clear();
-        if dim != world::DIM_OVERWORLD {
+        if !ok_dim {
             bedrock_packets::encode_subchunk_entry_into(g_bhs_sc_body, dx, dy, dz, SUBCHUNK_RESULT_WRONG_DIMENSION, g_bhs_sc_raw);
             continue;
         }
         let abs_x = (cx as i64) + dx;
         let abs_z = (cz as i64) + dz;
         let section = (cy as i64) + dy - (chunk::MIN_Y / 16);
-        if section < 0 || section >= chunk::SECTIONS {
+        if section < min_sec || section >= max_sec {
             bedrock_packets::encode_subchunk_entry_into(g_bhs_sc_body, dx, dy, dz, SUBCHUNK_RESULT_OUT_OF_BOUNDS, g_bhs_sc_raw);
             continue;
         }
-        let cidx = world::find_chunk_dim(w, dim, abs_x as! i32, abs_z as! i32);
+        let cidx = world::find_chunk_dim(w, world_dim, abs_x as! i32, abs_z as! i32);
         // LevelChunk advertises columns after the paced chunk pump loads them.
         if cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z {
             bedrock_packets::encode_subchunk_entry_into(g_bhs_sc_body, dx, dy, dz, SUBCHUNK_RESULT_MISSING_CHUNK, g_bhs_sc_raw);

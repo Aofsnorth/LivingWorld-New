@@ -32,11 +32,17 @@ fn try_place_bedrock_boat(
     w:         world::World&,
     pmgr:      player::Manager&,
 ) -> bool {
-    if hslot < 0 || hslot >= 9 { return false; }
+    if pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return false; }
     let held = pmgr.players[pidx].inventory[hslot];
     if item::is_empty(held) || !item::is_boat_item(held.item_id) { return false; }
 
     let p = pmgr.players[pidx];
+    if !p.alive || p.health <= 0.0 || p.gamemode == 3 || p.gamemode == 2 {
+        if p.gamemode == 2 && p.alive && p.health > 0.0 {
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        }
+        return true;
+    }
     let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
     var sx:  f64 = 0.0;
     var sy:  f64 = 0.0;
@@ -47,7 +53,7 @@ fn try_place_bedrock_boat(
     var placed = false;
 
     let fx, fy, fz, fblk, found = fluid::raycast_source_dim(w, p.dim, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
-    if found && fblk == blocks::WATER {
+    if found && fblk == blocks::WATER && bedrock_y_in_bounds(p.dim, fy) {
         sx = fx + 0.5;
         sy = fy + 0.9;
         sz = fz + 0.5;
@@ -56,6 +62,10 @@ fn try_place_bedrock_boat(
         rbz = fz;
         placed = true;
     } else if has_block {
+        if !bedrock_y_in_bounds(p.dim, by) {
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+            return true;
+        }
         let target_blk = world::get_block_dim(w, p.dim, bx, by, bz);
         if target_blk == blocks::WATER {
             sx = bx + 0.5;
@@ -63,7 +73,11 @@ fn try_place_bedrock_boat(
             sz = bz + 0.5;
             placed = true;
         } else {
-            let ox, oy, oz = offset_block_by_face(bx, by, bz, face);
+            let ox, oy, oz, ok = try_offset_block_by_face(bx, by, bz, face);
+            if !ok || !bedrock_y_in_bounds(p.dim, oy) {
+                resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+                return true;
+            }
             let adj = world::get_block_dim(w, p.dim, ox, oy, oz);
             if adj == blocks::WATER {
                 sx = ox + 0.5;
@@ -85,11 +99,16 @@ fn try_place_bedrock_boat(
         }
     }
     if !placed { return false; }
+    if !bedrock_y_in_bounds(p.dim, rby) {
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        return true;
+    }
 
     let reach_ok = anticheat::check_player_block_reach_dim(
         p.dim, p.x, p.y, p.z, p.dim, rbx, rby, rbz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
     );
     if !reach_ok {
+        resync_block_to_peer_dim(s, peer_idx, w, p.dim, rbx, rby, rbz);
         resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
         return true;
     }
@@ -125,29 +144,49 @@ fn try_place_bedrock_minecart(
     w:        world::World&,
     pmgr:     player::Manager&,
 ) -> bool {
-    if hslot < 0 || hslot >= 9 { return false; }
+    if pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return false; }
     let held = pmgr.players[pidx].inventory[hslot];
     if item::is_empty(held) { return false; }
     var iname: u8[>..] = [];
     item::append_name(held.item_id, iname);
     if !minecart::is_minecart_item(iname) { return false; }
 
-    let target_blk = world::get_block_dim(w, pmgr.players[pidx].dim, bx, by, bz);
-    if !minecart::is_rail_state(target_blk) {
+    let p = pmgr.players[pidx];
+    if !p.alive || p.health <= 0.0 || p.gamemode == 3 || p.gamemode == 2 {
+        if p.gamemode == 2 && p.alive && p.health > 0.0 {
+            if bedrock_y_in_bounds(p.dim, by) {
+                resync_block_to_peer_dim(s, peer_idx, w, p.dim, bx, by, bz);
+            }
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        }
+        return true;
+    }
+    if !bedrock_y_in_bounds(p.dim, by) {
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
         return true;
     }
 
-    let p = pmgr.players[pidx];
+    let target_blk = world::get_block_dim(w, p.dim, bx, by, bz);
+    if !minecart::is_rail_state(target_blk) {
+        resync_block_to_peer_dim(s, peer_idx, w, p.dim, bx, by, bz);
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        return true;
+    }
+
     let reach_ok = anticheat::check_player_block_reach_dim(
         p.dim, p.x, p.y, p.z, p.dim, bx, by, bz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
     );
     if !reach_ok {
+        resync_block_to_peer_dim(s, peer_idx, w, p.dim, bx, by, bz);
         resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
         return true;
     }
 
     let eid = minecart::place_on_rail_dim(minecart::g_minecarts, w, p.dim, bx, by, bz, iname);
-    if eid < 0 { return true; }
+    if eid < 0 {
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        return true;
+    }
 
     broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
 
@@ -174,12 +213,20 @@ fn try_use_bedrock_spawn_egg(
     pmgr:     player::Manager&,
     mobs:     mob::Store&,
 ) -> bool {
-    if hslot < 0 || hslot >= 9 { return false; }
+    if pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return false; }
     let held = pmgr.players[pidx].inventory[hslot];
     if item::is_empty(held) { return false; }
 
     var mob_name: u8[>..] = [];
     if !item::spawn_egg_mob_name(held.item_id, mob_name) { return false; }
+
+    let p = pmgr.players[pidx];
+    if !p.alive || p.health <= 0.0 || p.gamemode == 3 || p.gamemode == 2 {
+        if p.gamemode == 2 && p.alive && p.health > 0.0 {
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        }
+        return true;
+    }
 
     let sp = mob::species_from_name(mob_name);
     let def = mob::def_by_id(sp);
@@ -194,22 +241,31 @@ fn try_use_bedrock_spawn_egg(
         return true;
     }
 
-    let target_blk = world::get_block_dim(w, pmgr.players[pidx].dim, bx, by, bz);
+    if !bedrock_y_in_bounds(p.dim, by) {
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        return true;
+    }
+
+    let target_blk = world::get_block_dim(w, p.dim, bx, by, bz);
     var px = bx;
     var py = by;
     var pz = bz;
     if !blocks::is_replaceable(target_blk) {
-        let ox, oy, oz = offset_block_by_face(bx, by, bz, face);
+        let ox, oy, oz, ok = try_offset_block_by_face(bx, by, bz, face);
+        if !ok || !bedrock_y_in_bounds(p.dim, oy) {
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+            return true;
+        }
         px = ox;
         py = oy;
         pz = oz;
     }
 
-    let p = pmgr.players[pidx];
     let reach_ok = anticheat::check_player_block_reach_dim(
         p.dim, p.x, p.y, p.z, p.dim, px, py, pz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
     );
     if !reach_ok {
+        resync_block_to_peer_dim(s, peer_idx, w, p.dim, px, py, pz);
         resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
         return true;
     }
@@ -245,7 +301,7 @@ fn try_use_bedrock_bucket(
     if try_place_bedrock_boat(s, peer_idx, pidx, hslot, has_block, bx, by, bz, face, w, pmgr) {
         return true;
     }
-    if hslot < 0 || hslot >= 9 { return false; }
+    if pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return false; }
     let held = pmgr.players[pidx].inventory[hslot];
     if item::is_empty(held) { return false; }
     var iname: u8[>..] = [];
@@ -256,22 +312,46 @@ fn try_use_bedrock_bucket(
     let is_empty_b = iname == "minecraft:bucket";
     if !is_water_b && !is_lava_b && !is_empty_b { return false; }
 
+    let p = pmgr.players[pidx];
+    let pdim = p.dim;
+    if !p.alive || p.health <= 0.0 || p.gamemode == 3 || p.gamemode == 2 {
+        if p.gamemode == 2 && p.alive && p.health > 0.0 {
+            if has_block && bedrock_y_in_bounds(pdim, by) {
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
+                let rox, roy, roz, rok = try_offset_block_by_face(bx, by, bz, face);
+                if rok && bedrock_y_in_bounds(pdim, roy) {
+                    resync_block_to_peer_dim(s, peer_idx, w, pdim, rox, roy, roz);
+                }
+            }
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        }
+        return true;
+    }
+
     if is_water_b || is_lava_b {
         if !has_block { return false; }
-        let pdim = pmgr.players[pidx].dim;
+        if !bedrock_y_in_bounds(pdim, by) {
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+            return true;
+        }
         let target_blk = world::get_block_dim(w, pdim, bx, by, bz);
         var px = bx;
         var py = by;
         var pz = bz;
         if !blocks::is_replaceable(target_blk) {
-            let ox, oy, oz = offset_block_by_face(bx, by, bz, face);
+            let ox, oy, oz, ok = try_offset_block_by_face(bx, by, bz, face);
+            if !ok || !bedrock_y_in_bounds(pdim, oy) {
+                resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+                return true;
+            }
             px = ox;
             py = oy;
             pz = oz;
         }
         let existing = world::get_block_dim(w, pdim, px, py, pz);
         if !blocks::is_replaceable(existing) && !blocks::is_air_like(existing) {
-            emit_block_change_dim(s, pdim, px, py, pz, existing);
+            resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py, pz);
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
             return true;
         }
         let place_blk = if is_lava_b { blocks::LAVA } else { blocks::WATER };
@@ -288,7 +368,8 @@ fn try_use_bedrock_bucket(
             pmgr.players[pidx].ac_profile,
         );
         if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[pidx].username, px, py, pz, place_blk) {
-            emit_block_change_dim(s, pdim, px, py, pz, existing);
+            resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py, pz);
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
             return true;
         }
         let evaporate = is_water_b && pdim == world::DIM_NETHER;
@@ -309,35 +390,49 @@ fn try_use_bedrock_bucket(
         broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
         if pmgr.players[pidx].gamemode != 1 {
             let empty_id = item::id_by_name("minecraft:bucket");
-            pmgr.players[pidx].inventory[hslot] = item::ItemStack { item_id: empty_id, count: 1 };
-            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+            if pmgr.players[pidx].inventory[hslot].count <= 1 {
+                pmgr.players[pidx].inventory[hslot] = item::ItemStack { item_id: empty_id, count: 1 };
+                resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+            } else {
+                pmgr.players[pidx].inventory[hslot].count--;
+                let empty_st = item::ItemStack { item_id: empty_id, count: 1 };
+                if !player::give_item(pmgr.players[pidx], empty_st) {
+                    let _ = drops::spawn_dim(drop_store, pdim, p.x, p.y + 0.5, p.z, empty_st);
+                }
+                sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
+            }
         }
         return true;
     }
 
     // Empty bucket: scoop water or lava source via eye raycast or clicked cell.
-    let p = pmgr.players[pidx];
     let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
-    let pdim = p.dim;
     var fx, fy, fz, fblk, found = fluid::raycast_source_dim(w, pdim, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
-    if !found && has_block {
+    if !found && has_block && bedrock_y_in_bounds(pdim, by) {
         let cb = world::get_block_dim(w, pdim, bx, by, bz);
         if cb == blocks::WATER || cb == blocks::LAVA {
             fx = bx; fy = by; fz = bz; fblk = cb; found = true;
         } else {
-            let ox, oy, oz = offset_block_by_face(bx, by, bz, face);
-            let ab = world::get_block_dim(w, pdim, ox, oy, oz);
-            if ab == blocks::WATER || ab == blocks::LAVA {
-                fx = ox; fy = oy; fz = oz; fblk = ab; found = true;
+            let ox, oy, oz, ok = try_offset_block_by_face(bx, by, bz, face);
+            if ok && bedrock_y_in_bounds(pdim, oy) {
+                let ab = world::get_block_dim(w, pdim, ox, oy, oz);
+                if ab == blocks::WATER || ab == blocks::LAVA {
+                    fx = ox; fy = oy; fz = oz; fblk = ab; found = true;
+                }
             }
         }
     }
     if !found { return false; }
+    if !bedrock_y_in_bounds(pdim, fy) {
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        return true;
+    }
     let reach_ok = anticheat::check_player_block_reach_dim(
         pdim, p.x, p.y, p.z, pdim, fx, fy, fz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
     );
     if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, p.username, fx, fy, fz, fblk) {
-        emit_block_change_dim(s, pdim, fx, fy, fz, fblk);
+        resync_block_to_peer_dim(s, peer_idx, w, pdim, fx, fy, fz);
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
         return true;
     }
     world::set_block_dim(w, pdim, fx, fy, fz, blocks::AIR);

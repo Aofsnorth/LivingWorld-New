@@ -28,18 +28,88 @@ fn is_solid_support_block(blk: u16) -> bool {
     return true;
 }
 
+fn bmvw_is_finite(v: f64) -> bool {
+    return v == v && (v - v) == 0.0;
+}
+
+fn bmvw_dim_min_y(dim: i32) -> i32 {
+    if dim == world::DIM_NETHER || dim == world::DIM_END {
+        return 0;
+    }
+    return -64;
+}
+
+fn bmvw_dim_max_y(dim: i32) -> i32 {
+    if dim == world::DIM_NETHER {
+        return 127;
+    }
+    if dim == world::DIM_END {
+        return 255;
+    }
+    return 319;
+}
+
+fn bmvw_has_headroom(w: world::World&, dim: i32, bx: i32, feet_y: i32, bz: i32, max_y: i32) -> bool {
+    if feet_y + 1 > max_y {
+        return false;
+    }
+    let b0, ok0 = world::get_block_if_loaded_dim(w, dim, bx, feet_y, bz);
+    if ok0 && is_solid_support_block(b0) {
+        return false;
+    }
+    let b1, ok1 = world::get_block_if_loaded_dim(w, dim, bx, feet_y + 1, bz);
+    if ok1 && is_solid_support_block(b1) {
+        return false;
+    }
+    return true;
+}
+
 // Compute a safe solid floor Y for vehicle/horse dismount so Bedrock players never fall 1 block through the floor.
 fn compute_safe_dismount_y_dim(w: world::World&, dim: i32, vx: f64, vy: f64, vz: f64) -> f64 {
-    let bx = floor(vx) as i32;
-    let by = floor(vy) as i32;
-    let bz = floor(vz) as i32;
-    if is_solid_support_block(world::get_block_dim(w, dim, bx, by, bz)) {
+    let min_y = bmvw_dim_min_y(dim);
+    let max_y = bmvw_dim_max_y(dim);
+    let min_yf = min_y + 0.0;
+    let max_yf = max_y + 0.0;
+    let fallback_y: f64 = if dim == world::DIM_END { 49.0 } else { 64.0 };
+    if !bmvw_is_finite(vx) || !bmvw_is_finite(vy) || !bmvw_is_finite(vz) {
+        return fallback_y;
+    }
+    var cx: f64 = vx;
+    if cx < -30000000.0 { cx = -30000000.0; }
+    if cx > 30000000.0 { cx = 30000000.0; }
+    var cz: f64 = vz;
+    if cz < -30000000.0 { cz = -30000000.0; }
+    if cz > 30000000.0 { cz = 30000000.0; }
+    var cy: f64 = vy;
+    if cy < min_yf { cy = min_yf; }
+    if cy > max_yf { cy = max_yf; }
+    let bx = floor(cx) as i32;
+    let by = floor(cy) as i32;
+    let bz = floor(cz) as i32;
+
+    let b_at, ok_at = world::get_block_if_loaded_dim(w, dim, bx, by, bz);
+    if ok_at && is_solid_support_block(b_at) && bmvw_has_headroom(w, dim, bx, by + 1, bz, max_y) {
         return by + 1.0;
     }
-    if is_solid_support_block(world::get_block_dim(w, dim, bx, by - 1, bz)) {
+    let b_below, ok_below = world::get_block_if_loaded_dim(w, dim, bx, by - 1, bz);
+    if ok_below && is_solid_support_block(b_below) && bmvw_has_headroom(w, dim, bx, by, bz, max_y) {
         return by;
     }
-    return vy + 0.5;
+    if (ok_at && is_solid_support_block(b_at)) || (ok_below && is_solid_support_block(b_below)) {
+        var step: i32 = 1;
+        while step <= 3 {
+            let cand = by + step;
+            if bmvw_has_headroom(w, dim, bx, cand, bz, max_y) {
+                return cand;
+            }
+            step++;
+        }
+    }
+    var out_y: f64 = cy + 0.5;
+    if out_y < min_yf { out_y = min_yf; }
+    let max_feet_f = (max_y - 1) + 0.0;
+    if out_y > max_feet_f { out_y = max_feet_f; }
+    return out_y;
 }
 
 fn compute_safe_dismount_y(w: world::World&, vx: f64, vy: f64, vz: f64) -> f64 {
@@ -57,24 +127,28 @@ fn send_bedrock_dismount_sync(
     vz:         f64,
     w:          world::World&,
 ) {
-    let safe_y = compute_safe_dismount_y_dim(w, pmgr.players[pidx].dim, vx, vy, vz);
+    let pdim = pmgr.players[pidx].dim;
+    let sx = if bmvw_is_finite(vx) { vx } else if bmvw_is_finite(pmgr.players[pidx].x) { pmgr.players[pidx].x } else { 0.0 };
+    let sz = if bmvw_is_finite(vz) { vz } else if bmvw_is_finite(pmgr.players[pidx].z) { pmgr.players[pidx].z } else { 0.0 };
+    let safe_y = compute_safe_dismount_y_dim(w, pdim, sx, vy, sz);
+    let grounded = is_solid_ground_at_dim(w, pdim, sx, safe_y, sz);
     pmgr.players[pidx].riding_entity_id = -1;
-    pmgr.players[pidx].x = vx;
+    pmgr.players[pidx].x = sx;
     pmgr.players[pidx].y = safe_y;
-    pmgr.players[pidx].z = vz;
-    pmgr.players[pidx].on_ground = true;
+    pmgr.players[pidx].z = sz;
+    pmgr.players[pidx].on_ground = grounded;
     pmgr.players[pidx].fall_distance = 0.0;
-    player::mark_server_teleport(pmgr.players[pidx], vx, safe_y, vz, 600000000);
+    player::mark_server_teleport(pmgr.players[pidx], sx, safe_y, sz, 600000000);
     var ulnk: u8[>..] = [];
     bedrock_packets::encode_set_actor_link(ulnk, vehicle_id, pmgr.players[pidx].entity_id, 0);
-    broadcast_game_packet_dim(s, pmgr.players[pidx].dim, ulnk);
+    broadcast_game_packet_dim(s, pdim, ulnk);
     var tp_pkt: u8[>..] = [];
     bedrock_packets::encode_move_player_teleport(
         tp_pkt,
         pmgr.players[pidx].entity_id as! u64,
-        vx as f32,
+        sx as f32,
         (safe_y + 1.62) as f32,
-        vz as f32,
+        sz as f32,
         pmgr.players[pidx].pitch,
         pmgr.players[pidx].yaw,
     );
@@ -100,15 +174,20 @@ fn dismount_bedrock_rider_by_entity_id(
         }
     }
     let rdim = if rider_pidx >= 0 { pmgr.players[rider_pidx].dim } else { world::DIM_OVERWORLD };
-    let safe_y = compute_safe_dismount_y_dim(w, rdim, vx, vy, vz);
+    let fb_x = if rider_pidx >= 0 && bmvw_is_finite(pmgr.players[rider_pidx].x) { pmgr.players[rider_pidx].x } else { 0.0 };
+    let fb_z = if rider_pidx >= 0 && bmvw_is_finite(pmgr.players[rider_pidx].z) { pmgr.players[rider_pidx].z } else { 0.0 };
+    let sx = if bmvw_is_finite(vx) { vx } else { fb_x };
+    let sz = if bmvw_is_finite(vz) { vz } else { fb_z };
+    let safe_y = compute_safe_dismount_y_dim(w, rdim, sx, vy, sz);
+    let grounded = is_solid_ground_at_dim(w, rdim, sx, safe_y, sz);
     if rider_pidx >= 0 {
         pmgr.players[rider_pidx].riding_entity_id = -1;
-        pmgr.players[rider_pidx].x = vx;
+        pmgr.players[rider_pidx].x = sx;
         pmgr.players[rider_pidx].y = safe_y;
-        pmgr.players[rider_pidx].z = vz;
-        pmgr.players[rider_pidx].on_ground = true;
+        pmgr.players[rider_pidx].z = sz;
+        pmgr.players[rider_pidx].on_ground = grounded;
         pmgr.players[rider_pidx].fall_distance = 0.0;
-        player::mark_server_teleport(pmgr.players[rider_pidx], vx, safe_y, vz, 600000000);
+        player::mark_server_teleport(pmgr.players[rider_pidx], sx, safe_y, sz, 600000000);
     }
     var ulnk: u8[>..] = [];
     bedrock_packets::encode_set_actor_link(ulnk, vehicle_id, rider_eid, 0);
@@ -120,9 +199,9 @@ fn dismount_bedrock_rider_by_entity_id(
                 bedrock_packets::encode_move_player_teleport(
                     tp_pkt,
                     rider_eid as! u64,
-                    vx as f32,
+                    sx as f32,
                     (safe_y + 1.62) as f32,
-                    vz as f32,
+                    sz as f32,
                     pmgr.players[rider_pidx].pitch,
                     pmgr.players[rider_pidx].yaw,
                 );
@@ -134,6 +213,9 @@ fn dismount_bedrock_rider_by_entity_id(
 }
 
 fn is_solid_ground_at_dim(w: world::World&, dim: i32, x: f64, feet_y: f64, z: f64) -> bool {
+    if !bmvw_is_finite(x) || !bmvw_is_finite(feet_y) || !bmvw_is_finite(z) {
+        return false;
+    }
     let ox: f64[5] = [0.0, -0.29, -0.29, 0.29, 0.29];
     let oz: f64[5] = [0.0, -0.29, 0.29, -0.29, 0.29];
 
@@ -144,10 +226,12 @@ fn is_solid_ground_at_dim(w: world::World&, dim: i32, x: f64, feet_y: f64, z: f6
         for i in 5 {
             let bx = floor(x + ox[i]) as i32;
             let bz = floor(z + oz[i]) as i32;
-            if !is_solid_support_block(world::get_block_dim(w, dim, bx, by, bz)) {
+            let blk, ok = world::get_block_if_loaded_dim(w, dim, bx, by, bz);
+            if !ok || !is_solid_support_block(blk) {
                 continue;
             }
-            if is_solid_support_block(world::get_block_dim(w, dim, bx, by + 1, bz)) {
+            let abv, abv_ok = world::get_block_if_loaded_dim(w, dim, bx, by + 1, bz);
+            if abv_ok && is_solid_support_block(abv) {
                 continue;
             }
             return true;
@@ -162,8 +246,8 @@ fn is_solid_ground_at_dim(w: world::World&, dim: i32, x: f64, feet_y: f64, z: f6
         for i in 5 {
             let bx = floor(x + ox[i]) as i32;
             let bz = floor(z + oz[i]) as i32;
-            let blk = world::get_block_dim(w, dim, bx, by_slab, bz);
-            if !is_solid_support_block(blk) { continue; }
+            let blk, ok = world::get_block_if_loaded_dim(w, dim, bx, by_slab, bz);
+            if !ok || !is_solid_support_block(blk) { continue; }
             g_bmvw_str.clear();
             blocks::append_name(blk, g_bmvw_str);
             if name_contains(g_bmvw_str, "slab") || name_contains(g_bmvw_str, "stairs") {
@@ -204,6 +288,10 @@ fn check_bedrock_pressure_plate(
     w:     world::World&,
     pmgr:  player::Manager&,
 ) {
+    if w.tick_frozen { return; }
+    if !bmvw_is_finite(old_x) || !bmvw_is_finite(old_y) || !bmvw_is_finite(old_z) || !bmvw_is_finite(nx) || !bmvw_is_finite(ny) || !bmvw_is_finite(nz) {
+        return;
+    }
     let pdim = pmgr.players[pidx].dim;
     let ox = floor(old_x) as i32;
     let oy = floor(old_y + 0.05) as i32;
@@ -217,8 +305,8 @@ fn check_bedrock_pressure_plate(
 
     // Step-off check: if the player left a pressure plate cell, schedule vanilla release when unoccupied.
     if old_touch && (!new_touch || ox != px || oy != py || oz != pz) {
-        let old_blk = world::get_block_dim(w, pdim, ox, oy, oz);
-        if redstone::is_pressure_plate(old_blk) {
+        let old_blk, old_ok = world::get_block_if_loaded_dim(w, pdim, ox, oy, oz);
+        if old_ok && redstone::is_pressure_plate(old_blk) {
             let rem = count_bedrock_players_on_plate(pmgr, pdim, ox, oy, oz);
             if redstone::release_pressure_plate_dim(w, pdim, ox, oy, oz, rem, true) {
                 emit_block_change_dim(s, pdim, ox, oy, oz, world::get_block_dim(w, pdim, ox, oy, oz));
@@ -230,8 +318,8 @@ fn check_bedrock_pressure_plate(
     // Step-on check: spectators/dead players do not depress pressure plates.
     let p_cur = pmgr.players[pidx];
     if !new_touch || p_cur.gamemode == 3 || !p_cur.alive || p_cur.health <= 0.0 { return; }
-    let new_blk = world::get_block_dim(w, pdim, px, py, pz);
-    if !redstone::is_pressure_plate(new_blk) { return; }
+    let new_blk, new_ok = world::get_block_if_loaded_dim(w, pdim, px, py, pz);
+    if !new_ok || !redstone::is_pressure_plate(new_blk) { return; }
 
     let cnt = count_bedrock_players_on_plate(pmgr, pdim, px, py, pz);
     let eff_cnt: i32 = if cnt > 0 { cnt } else { 1 };
@@ -272,6 +360,10 @@ fn check_bedrock_big_dripleaf(
     w:     world::World&,
     pmgr:  player::Manager&,
 ) {
+    if w.tick_frozen { return; }
+    if !bmvw_is_finite(old_x) || !bmvw_is_finite(old_y) || !bmvw_is_finite(old_z) || !bmvw_is_finite(nx) || !bmvw_is_finite(ny) || !bmvw_is_finite(nz) {
+        return;
+    }
     let pdim = pmgr.players[pidx].dim;
     let ox = floor(old_x) as i32;
     let oy = floor(old_y - 0.1) as i32;
@@ -282,18 +374,21 @@ fn check_bedrock_big_dripleaf(
 
     g_bmvw_dripleaf_evs.clear();
     if ox != px || oy != py || oz != pz {
-        if interact::is_big_dripleaf(world::get_block_dim(w, pdim, ox, oy, oz)) && count_bedrock_players_on_dripleaf(pmgr, pdim, ox, oy, oz) == 0 {
+        let old_dl, old_dl_ok = world::get_block_if_loaded_dim(w, pdim, ox, oy, oz);
+        if old_dl_ok && interact::is_big_dripleaf(old_dl) && count_bedrock_players_on_dripleaf(pmgr, pdim, ox, oy, oz) == 0 {
             let _ = interact::step_big_dripleaf_dim(w, pdim, ox, oy, oz, false, g_bmvw_dripleaf_evs);
         }
     }
 
     let p_cur = pmgr.players[pidx];
     if p_cur.gamemode != 3 && p_cur.alive && p_cur.health > 0.0 {
-        if interact::is_big_dripleaf(world::get_block_dim(w, pdim, px, py, pz)) {
+        let new_dl, new_dl_ok = world::get_block_if_loaded_dim(w, pdim, px, py, pz);
+        if new_dl_ok && interact::is_big_dripleaf(new_dl) {
             let _ = interact::step_big_dripleaf_dim(w, pdim, px, py, pz, true, g_bmvw_dripleaf_evs);
         } else {
             let py2 = floor(ny + 0.05) as i32;
-            if py2 != py && interact::is_big_dripleaf(world::get_block_dim(w, pdim, px, py2, pz)) {
+            let new_dl2, new_dl2_ok = world::get_block_if_loaded_dim(w, pdim, px, py2, pz);
+            if py2 != py && new_dl2_ok && interact::is_big_dripleaf(new_dl2) {
                 let _ = interact::step_big_dripleaf_dim(w, pdim, px, py2, pz, true, g_bmvw_dripleaf_evs);
             }
         }

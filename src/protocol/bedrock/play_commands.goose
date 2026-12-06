@@ -78,6 +78,31 @@ fn cmd_wire_gamemode(internal_gm: i32) -> i32 {
     return 0;
 }
 
+fn resolve_cmd_target_peer(
+    s:           Server&,
+    sender_peer: i64,
+    sender_pidx: i64,
+    pmgr:        player::Manager&,
+    target_name: const u8[:],
+) -> i64, i64 {
+    if target_name.len == 0 {
+        return sender_pidx, sender_peer;
+    }
+    let tidx = player::find_by_name(pmgr, target_name);
+    if tidx < 0 || tidx >= pmgr.players.len {
+        return -1, -1;
+    }
+    if tidx == sender_pidx {
+        return tidx, sender_peer;
+    }
+    for i in s.peers.len {
+        if s.peers[i].active && s.peers[i].player_idx == tidx {
+            return tidx, i;
+        }
+    }
+    return tidx, -1;
+}
+
 fn send_bedrock_cmd_teleport(s: Server&, target_peer: i64, p: player::Player&, tx: f64, ty: f64, tz: f64) {
     player::mark_server_teleport(p, tx, ty, tz, 1000000000);
     _bcmd_pkt_buf.clear();
@@ -123,14 +148,17 @@ fn handle_bedrock_command_request(
     if res.ok {
         match res.action {
             SetGamemode => {
-                let gm = pmgr.players[pidx].gamemode;
-                _bcmd_pkt_buf.clear();
-                bedrock_packets::encode_set_player_game_type(_bcmd_pkt_buf, cmd_wire_gamemode(gm));
-                send_reliable(s, peer_idx, _bcmd_pkt_buf);
-                _bcmd_pkt_buf.clear();
-                // UpdateAbilities takes internal gamemode (1=Creative, 3=Spectator).
-                bedrock_packets::encode_update_abilities(_bcmd_pkt_buf, pmgr.players[pidx].entity_id, gm, permission::is_op(perms, pmgr.players[pidx].username));
-                send_reliable(s, peer_idx, _bcmd_pkt_buf);
+                let tp_idx, target_peer = resolve_cmd_target_peer(s, peer_idx, pidx, pmgr, res.target_name);
+                if tp_idx >= 0 && target_peer >= 0 {
+                    let gm = pmgr.players[tp_idx].gamemode;
+                    _bcmd_pkt_buf.clear();
+                    bedrock_packets::encode_set_player_game_type(_bcmd_pkt_buf, cmd_wire_gamemode(gm));
+                    send_reliable(s, target_peer, _bcmd_pkt_buf);
+                    _bcmd_pkt_buf.clear();
+                    // UpdateAbilities takes internal gamemode (1=Creative, 3=Spectator).
+                    bedrock_packets::encode_update_abilities(_bcmd_pkt_buf, pmgr.players[tp_idx].entity_id, gm, permission::is_op(perms, pmgr.players[tp_idx].username));
+                    send_reliable(s, target_peer, _bcmd_pkt_buf);
+                }
             },
             Teleport => {
                 var target_peer: i64 = peer_idx;
@@ -193,7 +221,7 @@ fn handle_bedrock_command_request(
                     for bc in w.block_changes {
                         emit_block_change_dim(s, bc.dim, bc.x, bc.y, bc.z, bc.new_state);
                     }
-                    w.block_changes.clear();
+                    // Keep w.block_changes queued so server_loop broadcasts to Java clients.
                 } else {
                     emit_block_change_dim(s, res.dim, res.x1, res.y1, res.z1, res.block_id);
                 }
@@ -205,7 +233,10 @@ fn handle_bedrock_command_request(
                 w.block_changes.clear();
             },
             GiveItem => {
-                sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
+                let tp_idx, target_peer = resolve_cmd_target_peer(s, peer_idx, pidx, pmgr, res.target_name);
+                if tp_idx >= 0 && target_peer >= 0 {
+                    sync_player_inventory(s, pmgr.players[tp_idx].entity_id, pmgr.players[tp_idx]);
+                }
             },
             SummonMob => {
                 if res.target_name == "falling_block" {

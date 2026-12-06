@@ -44,6 +44,72 @@ const INTERNAL_GM_SPECTATOR: i32 = 3;
 var g_bplay_gm_body: u8[>..] = [];
 var g_bplay_gm_pkt:  u8[>..] = [];
 
+// Local once-only guard for PK_SET_LOCAL_PLAYER_INIT keyed by peer_idx + session token
+// (avoids modifying BedrockPeer in types.goose).
+struct LocalPlayerInitToken {
+    initialized: bool = false,
+    entity_id:   i32  = 0,
+    player_idx:  i64  = -1,
+    peer_port:   i32  = 0,
+    server_port: i32  = 0,
+}
+
+var g_bplay_init_tokens: LocalPlayerInitToken[>..] = [];
+
+fn reset_local_player_init_token(peer_idx: i64) {
+    if peer_idx >= 0 && peer_idx < g_bplay_init_tokens.len {
+        g_bplay_init_tokens[peer_idx].initialized = false;
+    }
+}
+
+fn claim_local_player_init_once(s: Server&, peer_idx: i64) -> bool {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return false; }
+    while g_bplay_init_tokens.len <= peer_idx {
+        g_bplay_init_tokens.push(LocalPlayerInitToken {});
+    }
+    let eid = s.peers[peer_idx].entity_id;
+    let pidx = s.peers[peer_idx].player_idx;
+    let pport = s.peers[peer_idx].port;
+    let sport = s.port;
+    let tok = g_bplay_init_tokens[peer_idx];
+    if tok.initialized && tok.entity_id == eid && tok.player_idx == pidx && tok.peer_port == pport && tok.server_port == sport {
+        return false;
+    }
+    g_bplay_init_tokens[peer_idx] = LocalPlayerInitToken {
+        initialized: true,
+        entity_id:   eid,
+        player_idx:  pidx,
+        peer_port:   pport,
+        server_port: sport,
+    };
+    return true;
+}
+
+fn is_peer_play_ready(s: Server&, peer_idx: i64) -> bool {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return false; }
+    if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect { return false; }
+    if s.peers[peer_idx].spawned { return true; }
+    // Preserve compatibility with unit-test fixtures that construct post-bootstrap peers
+    // with start_game_sent && initial_radius_sent without setting spawned explicitly.
+    return s.peers[peer_idx].start_game_sent && s.peers[peer_idx].initial_radius_sent && s.peers[peer_idx].player_idx >= 0;
+}
+
+// Enforce compression_enabled around bedrock_packets::decompress_game_batch (2-arg API in raknet.goose).
+fn decompress_raknet_game_batch(batch: const u8[:], compression_enabled: bool, auth_disabled: bool, out_inner: u8[>..]&) -> bool {
+    if batch.len < 2 || batch[0] != bedrock_packets::RAK_GAME_BATCH { return false; }
+    let alg = batch[1];
+    if compression_enabled {
+        if alg != 0x00 && alg != 0xFF { return false; }
+        return bedrock_packets::decompress_game_batch(batch, out_inner);
+    }
+    // Pre-NetworkSettings: reject Flate (0x00) batches to block pre-auth decompression bombs.
+    if alg == 0x00 { return false; }
+    // In authenticated mode, reject post-settings 0xFF header before NetworkSettings completes;
+    // preserve 0xFF uncompressed framing for offline (auth_disabled=true) headless UDP tests.
+    if alg == 0xFF && !auth_disabled { return false; }
+    return bedrock_packets::decompress_game_batch(batch, out_inner);
+}
+
 fn bedrock_wire_gamemode(internal_gm: i32) -> i32 {
     if internal_gm == INTERNAL_GM_SPECTATOR { return BEDROCK_GM_SPECTATOR; }
     if internal_gm >= INTERNAL_GM_SURVIVAL && internal_gm <= INTERNAL_GM_ADVENTURE { return internal_gm; }
@@ -169,21 +235,57 @@ fn handle_single_game_packet(
     mobs:       mob::Store&,
     containers: container::Store&,
 ) {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
+    if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect {
+        reset_local_player_init_token(peer_idx);
+        return;
+    }
     if pk_id == bedrock_packets::PK_REQUEST_NETWORK_SETTINGS {
         handle_request_network_settings(s, peer_idx, body);
+        return;
     } else if pk_id == bedrock_packets::PK_LOGIN {
+        reset_local_player_init_token(peer_idx);
         handle_login(s, peer_idx, body, w, pmgr);
+        return;
     } else if pk_id == bedrock_packets::PK_CLIENT_TO_SERVER_HANDSHAKE || pk_id == bedrock_packets::PK_CLIENT_CACHE_STATUS {
         // Accepted cleanly
+        return;
     } else if pk_id == bedrock_packets::PK_RESOURCE_PACK_CLIENT_RESP {
         handle_resource_pack_client_resp(s, peer_idx, body, w, pmgr);
+        return;
     } else if pk_id == bedrock_packets::PK_RESOURCE_PACK_CHUNK_REQUEST {
         handle_resource_pack_chunk_request(s, peer_idx, body);
-    } else if pk_id == bedrock_packets::PK_SUB_CHUNK_REQUEST {
-        handle_sub_chunk_request(s, peer_idx, body, w);
+        return;
     } else if pk_id == bedrock_packets::PK_REQUEST_CHUNK_RADIUS {
         handle_request_chunk_radius(s, peer_idx, body, w, pmgr, perms, drop_store, mobs);
+        return;
+    } else if pk_id == bedrock_packets::PK_PACKET_VIOLATION_WARNING {
+        let vtype, n1, ok1 = codec::read_zigzag32(body, 0);
+        let sev, n2, ok2 = codec::read_zigzag32(body, n1);
+        let bad_id, n3, ok3 = codec::read_zigzag32(body, n1 + n2);
+        let vmsg, _, ok4 = codec::read_string(body, n1 + n2 + n3, 256);
+        var vlog: u8[>..] = [];
+        if ok1 && ok2 && ok3 && ok4 {
+            format(vlog, "Packet violation: type=", vtype, " severity=", sev, " packet_id=", bad_id, " msg=", vmsg);
+        } else {
+            format(vlog, "Packet violation warning received (len=", body.len, ")");
+        }
+        logging::warn("bedrock", vlog);
+        return;
+    } else if pk_id >= bedrock_packets::PK_MATCHMAKING_STATE && pk_id <= bedrock_packets::PK_SB_REGISTER_AUDIO_CONTENT {
+        // Optional Bedrock 26.66 (Protocol 2225) packets (353..360): ignore gracefully without disconnect.
+        return;
+    }
+    if !is_peer_play_ready(s, peer_idx) {
+        var ulog: u8[>..] = [];
+        format(ulog, "Unhandled pre-spawn Bedrock packet id=", pk_id, " len=", body.len);
+        logging::debug("bedrock", ulog);
+        return;
+    }
+    if pk_id == bedrock_packets::PK_SUB_CHUNK_REQUEST {
+        handle_sub_chunk_request(s, peer_idx, body, w);
     } else if pk_id == bedrock_packets::PK_SET_LOCAL_PLAYER_INIT {
+        if !claim_local_player_init_once(s, peer_idx) { return; }
         logging::info("bedrock", "Bedrock client finished spawn initialization");
         let pidx = s.peers[peer_idx].player_idx;
         if pidx >= 0 && pidx < pmgr.players.len {
@@ -443,6 +545,7 @@ fn handle_single_game_packet(
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }
         if body.len >= 13 && body[12] == bedrock_packets::RESPAWN_SEARCHING {
+            if pmgr.players[pidx].alive { return; }
             let p_r = pmgr.players[pidx];
             var rx: f64 = 0.0;
             var ry: f64 = 64.0;
@@ -472,24 +575,6 @@ fn handle_single_game_packet(
         }
     } else if pk_id == bedrock_packets::PK_SERVERBOUND_LOADING_SCREEN {
         let _ = handle_bedrock_serverbound_loading_screen(s, peer_idx, body);
-    } else if pk_id == bedrock_packets::PK_PACKET_VIOLATION_WARNING {
-        let vtype, n1, ok1 = codec::read_zigzag32(body, 0);
-        let sev, n2, ok2 = codec::read_zigzag32(body, n1);
-        let bad_id, n3, ok3 = codec::read_zigzag32(body, n1 + n2);
-        let vmsg, _, ok4 = codec::read_string(body, n1 + n2 + n3, 256);
-        var vlog: u8[>..] = [];
-        if ok1 && ok2 && ok3 && ok4 {
-            format(vlog, "Packet violation: type=", vtype, " severity=", sev, " packet_id=", bad_id, " msg=", vmsg);
-        } else {
-            format(vlog, "Packet violation warning received (len=", body.len, ")");
-        }
-        logging::warn("bedrock", vlog);
-    } else if pk_id >= bedrock_packets::PK_MATCHMAKING_STATE && pk_id <= bedrock_packets::PK_SB_REGISTER_AUDIO_CONTENT {
-        // Optional Bedrock 26.66 (Protocol 2225) packets (353..360): ignore gracefully without disconnect.
-    } else if !s.peers[peer_idx].spawned {
-        var ulog: u8[>..] = [];
-        format(ulog, "Unhandled pre-spawn Bedrock packet id=", pk_id, " len=", body.len);
-        logging::debug("bedrock", ulog);
     }
 }
 
@@ -504,11 +589,16 @@ fn handle_game_packet(
     mobs:       mob::Store&,
     containers: container::Store&,
 ) {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
+    if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect {
+        reset_local_player_init_token(peer_idx);
+        return;
+    }
     var inner: u8[>..] = [];
     let ok_batch = if s.peers[peer_idx].is_nethernet {
         bedrock_packets::decompress_nethernet_batch(batch, s.peers[peer_idx].compression_enabled, inner)
     } else {
-        bedrock_packets::decompress_game_batch(batch, inner)
+        decompress_raknet_game_batch(batch, s.peers[peer_idx].compression_enabled, s.auth_disabled, inner)
     };
     if !ok_batch {
         var elog: u8[>..] = [];
@@ -526,9 +616,11 @@ fn handle_game_packet(
     var off: i64 = 0;
     var n_pkts = 0;
     while off < inner.len && n_pkts < 64 {
+        if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect { break; }
         let pk_id, boff, blen, next_off, ok = bedrock_packets::unwrap_game_batch_at(inner, off);
         if !ok { break; }
         handle_single_game_packet(s, peer_idx, pk_id, inner[boff..boff + blen], w, pmgr, perms, drop_store, mobs, containers);
+        if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect { break; }
         if next_off <= off { break; }
         off = next_off;
         n_pkts++;

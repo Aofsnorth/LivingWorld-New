@@ -2,6 +2,7 @@
 // and shared zero-allocation sync scratch buffers.
 namespace crossplay;
 
+import std;
 import entity.player;
 import entity.sound;
 import protocol.java;
@@ -16,6 +17,9 @@ import world.world;
 const SYNC_SOUND_CAT_MASTER:     i32 = 0;
 const SYNC_SOUND_CAT_BLOCKS:     i32 = 4;
 const BEDROCK_LEVEL_SOUND_CLICK: i32 = 1000;
+const DAYTIME_CYCLE_TICKS:       i64 = 24000;
+const DEFAULT_TICK_RATE:         f32 = 20.0;
+const SYNC_F32_MAX_F64:          f64 = 3.4028234e38;
 
 var g_sync_jpkt:  u8[>..] = [];
 var g_sync_bpkt:  u8[>..] = [];
@@ -104,9 +108,23 @@ fn broadcast_time(
     }
     if has_active_bedrock(bsrv) {
         g_sync_bpkt.clear();
-        bedrock_packets::encode_set_time(g_sync_bpkt, daytime as i32);
+        bedrock_packets::encode_set_time(g_sync_bpkt, daytime_to_bedrock_i32(daytime));
         bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
     }
+}
+
+// Wrap i64 daytime safely into [0, 23999] before narrowing to i32 for Bedrock SetTime.
+fn daytime_to_bedrock_i32(daytime: i64) -> i32 {
+    var wrapped = daytime % DAYTIME_CYCLE_TICKS;
+    if wrapped < 0 { wrapped += DAYTIME_CYCLE_TICKS; }
+    return wrapped as i32;
+}
+
+fn sanitize_tick_rate(tick_rate: f32) -> f32 {
+    if !is_finite(tick_rate) || tick_rate <= 0.0 {
+        return DEFAULT_TICK_RATE;
+    }
+    return tick_rate;
 }
 
 fn broadcast_tick_state(
@@ -116,9 +134,11 @@ fn broadcast_tick_state(
     step_ticks: i32,
 ) {
     if !has_active_java(jsrv) { return; }
+    let safe_rate = sanitize_tick_rate(tick_rate);
+    let safe_steps: i32 = if step_ticks > 0 { step_ticks } else { 0 };
     g_sync_jpkt.clear();
-    java_packets::encode_ticking_state(g_sync_jpkt, tick_rate, is_frozen);
-    java_packets::encode_ticking_step(g_sync_jpkt, step_ticks);
+    java_packets::encode_ticking_state(g_sync_jpkt, safe_rate, is_frozen);
+    java_packets::encode_ticking_step(g_sync_jpkt, safe_steps);
     java_proto::broadcast_play(jsrv, g_sync_jpkt);
 }
 
@@ -230,15 +250,23 @@ fn broadcast_sound(
     volume:     f32,
     pitch:      f32,
 ) {
+    if sound_name.len == 0 { return; }
+    if !is_finite(x) || !is_finite(y) || !is_finite(z) { return; }
+    let safe_vol:   f32 = if is_finite(volume) && volume >= 0.0 { volume } else { 1.0 };
+    let safe_pitch: f32 = if is_finite(pitch) && pitch > 0.0 { pitch } else { 1.0 };
     if has_active_java(jsrv) {
         g_sync_jpkt.clear();
-        java_packets::encode_sound(g_sync_jpkt, sound_name, SYNC_SOUND_CAT_MASTER, x, y, z, volume, pitch, 0);
+        java_packets::encode_sound(g_sync_jpkt, sound_name, SYNC_SOUND_CAT_MASTER, x, y, z, safe_vol, safe_pitch, 0);
         java_proto::broadcast_play(jsrv, g_sync_jpkt);
     }
     if has_active_bedrock(bsrv) {
-        g_sync_bpkt.clear();
-        bedrock_packets::encode_level_event(g_sync_bpkt, BEDROCK_LEVEL_SOUND_CLICK, x as f32, y as f32, z as f32, 0);
-        bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
+        if x >= -SYNC_F32_MAX_F64 && x <= SYNC_F32_MAX_F64
+            && y >= -SYNC_F32_MAX_F64 && y <= SYNC_F32_MAX_F64
+            && z >= -SYNC_F32_MAX_F64 && z <= SYNC_F32_MAX_F64 {
+            g_sync_bpkt.clear();
+            bedrock_packets::encode_level_event(g_sync_bpkt, BEDROCK_LEVEL_SOUND_CLICK, x as f32, y as f32, z as f32, 0);
+            bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
+        }
     }
 }
 
@@ -254,15 +282,23 @@ fn broadcast_sound_dim(
     volume:     f32,
     pitch:      f32,
 ) {
+    if sound_name.len == 0 { return; }
+    if !is_finite(x) || !is_finite(y) || !is_finite(z) { return; }
+    let safe_vol:   f32 = if is_finite(volume) && volume >= 0.0 { volume } else { 1.0 };
+    let safe_pitch: f32 = if is_finite(pitch) && pitch > 0.0 { pitch } else { 1.0 };
     if has_active_java(jsrv) {
         g_sync_jpkt.clear();
-        java_packets::encode_sound(g_sync_jpkt, sound_name, SYNC_SOUND_CAT_MASTER, x, y, z, volume, pitch, 0);
+        java_packets::encode_sound(g_sync_jpkt, sound_name, SYNC_SOUND_CAT_MASTER, x, y, z, safe_vol, safe_pitch, 0);
         java_proto::broadcast_play_dim(jsrv, pmgr, dim, g_sync_jpkt);
     }
     if has_active_bedrock(bsrv) {
-        g_sync_bpkt.clear();
-        bedrock_packets::encode_level_event(g_sync_bpkt, BEDROCK_LEVEL_SOUND_CLICK, x as f32, y as f32, z as f32, 0);
-        bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_sync_bpkt);
+        if x >= -SYNC_F32_MAX_F64 && x <= SYNC_F32_MAX_F64
+            && y >= -SYNC_F32_MAX_F64 && y <= SYNC_F32_MAX_F64
+            && z >= -SYNC_F32_MAX_F64 && z <= SYNC_F32_MAX_F64 {
+            g_sync_bpkt.clear();
+            bedrock_packets::encode_level_event(g_sync_bpkt, BEDROCK_LEVEL_SOUND_CLICK, x as f32, y as f32, z as f32, 0);
+            bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_sync_bpkt);
+        }
     }
 }
 

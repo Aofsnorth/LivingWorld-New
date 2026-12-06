@@ -14,6 +14,7 @@ import world.world;
 
 // Bedrock falling blocks use center_y = feet_y + 0.49 on both AddActor and MoveActorDelta.
 const BEDROCK_FALLING_Y_OFFSET: f64 = 0.49;
+const FALLING_EID_MAX:          i64 = 2147483647;
 const CRACK_STAGE_CLEAR:        u8  = 10;
 const BEDROCK_CRACK_STAGE_STEP: i32 = 6553;
 const FURNACE_STATE_SPAN:       u16 = 7;
@@ -83,6 +84,17 @@ fn sync_relit_chunks_dim(jsrv: java_proto::Server&, pmgr: player::Manager&, w: w
     return g_blk_relit.len as i32;
 }
 
+// Safe i64 -> positive i32 mapping for Java falling-block entity IDs (preserves 1..i32::MAX verbatim).
+fn falling_java_eid(id: i64) -> i32 {
+    if id > 0 && id <= FALLING_EID_MAX {
+        return id as i32;
+    }
+    var wrapped = id % FALLING_EID_MAX;
+    if wrapped < 0 { wrapped += FALLING_EID_MAX; }
+    if wrapped == 0 { return 1; }
+    return wrapped as i32;
+}
+
 fn encode_block_crack_packets(
     breaker_id: i32,
     x:          i32,
@@ -96,8 +108,10 @@ fn encode_block_crack_packets(
     g_blk_crack_bpkt.clear();
     let ev_id: i32 = if stage >= CRACK_STAGE_CLEAR {
         bedrock_packets::LEVEL_EVENT_STOP_CRACK
-    } else {
+    } else if stage == 0 {
         bedrock_packets::LEVEL_EVENT_START_CRACK
+    } else {
+        bedrock_packets::LEVEL_EVENT_UPDATE_CRACK
     };
     let data: i32 = if stage >= CRACK_STAGE_CLEAR { 0 } else { (stage as i32 + 1) * BEDROCK_CRACK_STAGE_STEP };
     bedrock_packets::encode_level_event(g_blk_crack_bpkt, ev_id, x, y, z, data);
@@ -152,7 +166,7 @@ fn sync_new_falling_blocks_dim(
         }
         cur_dim = fb.dim;
         let jstate = blockconv::canonical_to_java(fb.block_state);
-        java_packets::encode_spawn_falling_block(g_blk_new_fall_jwire, fb.id as i32, fb.x, fb.y, fb.z, jstate);
+        java_packets::encode_spawn_falling_block(g_blk_new_fall_jwire, falling_java_eid(fb.id), fb.x, fb.y, fb.z, jstate);
         g_blk_new_fall_bpkt.clear();
         bedrock_packets::encode_add_actor_falling_block(
             g_blk_new_fall_bpkt,
@@ -180,7 +194,7 @@ fn sync_new_falling_blocks(
     for &fb in fstore.blocks {
         if !fb.alive || fb.spawned_net { continue; }
         let jstate = blockconv::canonical_to_java(fb.block_state);
-        java_packets::encode_spawn_falling_block(g_blk_new_fall_jwire, fb.id as i32, fb.x, fb.y, fb.z, jstate);
+        java_packets::encode_spawn_falling_block(g_blk_new_fall_jwire, falling_java_eid(fb.id), fb.x, fb.y, fb.z, jstate);
         g_blk_new_fall_bpkt.clear();
         bedrock_packets::encode_add_actor_falling_block(
             g_blk_new_fall_bpkt,
@@ -218,7 +232,7 @@ fn sync_falling_blocks_dim(
                 }
                 cur_dim = fb.dim;
                 let jstate = blockconv::canonical_to_java(fb.block_state);
-                java_packets::encode_spawn_falling_block(g_blk_fall_jwire, fb.id as i32, fb.x, fb.y, fb.z, jstate);
+                java_packets::encode_spawn_falling_block(g_blk_fall_jwire, falling_java_eid(fb.id), fb.x, fb.y, fb.z, jstate);
                 g_blk_fall_bpkt.clear();
                 bedrock_packets::encode_add_actor_falling_block(
                     g_blk_fall_bpkt,
@@ -250,7 +264,7 @@ fn sync_falling_blocks_dim(
                 g_blk_fall_jwire.clear();
             }
             cur_dim = fb.dim;
-            java_packets::encode_remove_entity(g_blk_fall_jwire, fb.id as i32);
+            java_packets::encode_remove_entity(g_blk_fall_jwire, falling_java_eid(fb.id));
             g_blk_fall_bpkt.clear();
             bedrock_packets::encode_remove_actor(g_blk_fall_bpkt, fb.id);
             bedrock_proto::broadcast_game_packet_dim(bsrv, fb.dim, g_blk_fall_bpkt);
@@ -273,7 +287,7 @@ fn sync_falling_blocks(
         if fb.alive {
             if !fb.spawned_net {
                 let jstate = blockconv::canonical_to_java(fb.block_state);
-                java_packets::encode_spawn_falling_block(g_blk_fall_jwire, fb.id as i32, fb.x, fb.y, fb.z, jstate);
+                java_packets::encode_spawn_falling_block(g_blk_fall_jwire, falling_java_eid(fb.id), fb.x, fb.y, fb.z, jstate);
                 g_blk_fall_bpkt.clear();
                 bedrock_packets::encode_add_actor_falling_block(
                     g_blk_fall_bpkt,
@@ -300,7 +314,7 @@ fn sync_falling_blocks(
                 bedrock_proto::broadcast_game_packet_dim(bsrv, fb.dim, g_blk_fall_bpkt);
             }
         } else if fb.spawned_net && !fb.despawn_notified {
-            java_packets::encode_remove_entity(g_blk_fall_jwire, fb.id as i32);
+            java_packets::encode_remove_entity(g_blk_fall_jwire, falling_java_eid(fb.id));
             g_blk_fall_bpkt.clear();
             bedrock_packets::encode_remove_actor(g_blk_fall_bpkt, fb.id);
             bedrock_proto::broadcast_game_packet_dim(bsrv, fb.dim, g_blk_fall_bpkt);
@@ -333,7 +347,7 @@ fn furnace_next_visual_state(burn_ticks: i32, cur: u16) -> u16, bool {
     if burn_ticks > 0 && is_unlit {
         return cur - 1, true;
     }
-    if burn_ticks == 0 && !is_unlit {
+    if burn_ticks <= 0 && !is_unlit {
         return cur + 1, true;
     }
     return 0, false;

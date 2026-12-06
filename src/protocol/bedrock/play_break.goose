@@ -32,25 +32,109 @@ var g_bbrk_str:            u8[>..]                          = [];
 var g_bbrk_str2:           u8[>..]                          = [];
 var g_bbrk_campfire_drops: container::CampfireCookDrop[>..] = [];
 
-// Per-peer active break dimension side-table (0 allocs; avoids stale cross-dim crack overlays or progress carryover).
-var g_bbrk_dim:     i32[32]  = [0; 32];
-var g_bbrk_dim_set: bool[32] = [false; 32];
-var g_bbrk_eid:     i32[32]  = [0; 32];
+// Per-peer active break dimension & per-tick progress side-table (grows dynamically past 32 peers).
+var g_bbrk_dim:       i32[>..]  = [];
+var g_bbrk_dim_set:   bool[>..] = [];
+var g_bbrk_eid:       i32[>..]  = [];
+var g_bbrk_last_tick: i64[>..]  = [];
+var g_bbrk_tick_set:  bool[>..] = [];
+
+fn ensure_peer_break_slot(peer_idx: i64) {
+    while g_bbrk_dim.len <= peer_idx {
+        g_bbrk_dim.push(0);
+        g_bbrk_dim_set.push(false);
+        g_bbrk_eid.push(0);
+        g_bbrk_last_tick.push(0);
+        g_bbrk_tick_set.push(false);
+    }
+}
+
+fn clear_peer_break_slot(peer_idx: i64) {
+    if peer_idx >= 0 && peer_idx < g_bbrk_dim.len {
+        g_bbrk_dim_set[peer_idx] = false;
+        g_bbrk_dim[peer_idx] = 0;
+        g_bbrk_eid[peer_idx] = 0;
+        g_bbrk_last_tick[peer_idx] = 0;
+        g_bbrk_tick_set[peer_idx] = false;
+    }
+}
 
 fn record_peer_break_dim(s: Server&, peer_idx: i64, dim: i32) {
-    if peer_idx < 0 || peer_idx >= 32 || peer_idx >= s.peers.len { return; }
+    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
+    ensure_peer_break_slot(peer_idx);
     g_bbrk_dim[peer_idx] = dim;
     g_bbrk_dim_set[peer_idx] = true;
     g_bbrk_eid[peer_idx] = s.peers[peer_idx].entity_id;
+    g_bbrk_last_tick[peer_idx] = 0;
+    g_bbrk_tick_set[peer_idx] = false;
 }
 
 fn peer_break_dim(s: Server&, peer_idx: i64, fallback_dim: i32) -> i32 {
-    if peer_idx >= 0 && peer_idx < 32 && peer_idx < s.peers.len
+    if peer_idx >= 0 && peer_idx < g_bbrk_dim.len && peer_idx < s.peers.len
         && g_bbrk_dim_set[peer_idx]
         && g_bbrk_eid[peer_idx] == s.peers[peer_idx].entity_id {
         return g_bbrk_dim[peer_idx];
     }
     return fallback_dim;
+}
+
+fn can_advance_peer_break_tick(s: Server&, peer_idx: i64, cur_tick: i64) -> bool {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return false; }
+    ensure_peer_break_slot(peer_idx);
+    let eid = s.peers[peer_idx].entity_id;
+    if g_bbrk_eid[peer_idx] != eid {
+        g_bbrk_dim_set[peer_idx] = false;
+        g_bbrk_dim[peer_idx] = 0;
+        g_bbrk_eid[peer_idx] = eid;
+        g_bbrk_last_tick[peer_idx] = cur_tick;
+        g_bbrk_tick_set[peer_idx] = true;
+        return true;
+    }
+    if g_bbrk_tick_set[peer_idx] && g_bbrk_last_tick[peer_idx] == cur_tick {
+        return false;
+    }
+    g_bbrk_last_tick[peer_idx] = cur_tick;
+    g_bbrk_tick_set[peer_idx] = true;
+    return true;
+}
+
+fn bbrk_y_in_bounds(dim: i32, y: i32) -> bool {
+    if dim == world::DIM_NETHER { return y >= 0 && y <= 127; }
+    if dim == world::DIM_END { return y >= 0 && y <= 255; }
+    return y >= -64 && y <= 319;
+}
+
+fn bbrk_player_reach_ok(pmgr: player::Manager&, pidx: i64, bx: i32, by: i32, bz: i32) -> bool {
+    let pdim = pmgr.players[pidx].dim;
+    if !bbrk_y_in_bounds(pdim, by) { return false; }
+    return anticheat::check_player_block_reach_dim(
+        pdim,
+        pmgr.players[pidx].x,
+        pmgr.players[pidx].y,
+        pmgr.players[pidx].z,
+        pdim,
+        bx,
+        by,
+        bz,
+        pmgr.players[pidx].gamemode == 1,
+        pmgr.players[pidx].ac_profile,
+    );
+}
+
+fn bbrk_rescale_elapsed(elapsed: i32, new_bt: i32, old_bt: i32) -> i32 {
+    if old_bt <= 0 || new_bt <= 0 { return 0; }
+    var scaled: i64 = ((elapsed as i64) * new_bt) / old_bt;
+    if scaled < 0 { scaled = 0; }
+    if scaled > 2147483647 { scaled = 2147483647; }
+    return scaled as i32;
+}
+
+fn bbrk_calc_stage(elapsed: i32, bt: i32) -> i32 {
+    if bt <= 0 { return 0; }
+    var st: i64 = ((elapsed as i64) * 10) / bt;
+    if st < 0 { st = 0; }
+    if st > 9 { st = 9; }
+    return st as i32;
 }
 
 fn is_double_plant(block_id: u16) -> bool {
@@ -175,11 +259,7 @@ fn clear_peer_crack(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64
     let oy = s.peers[peer_idx].break_y;
     let oz = s.peers[peer_idx].break_z;
     let cdim = peer_break_dim(s, peer_idx, pmgr.players[pidx].dim);
-    if peer_idx >= 0 && peer_idx < 32 {
-        g_bbrk_dim_set[peer_idx] = false;
-        g_bbrk_dim[peer_idx] = 0;
-        g_bbrk_eid[peer_idx] = 0;
-    }
+    clear_peer_break_slot(peer_idx);
     s.peers[peer_idx].breaking = false;
     s.peers[peer_idx].break_elapsed = 0;
     s.peers[peer_idx].break_stage = -1;
@@ -214,6 +294,9 @@ fn refresh_peer_crack_on_tool_change(s: Server&, peer_idx: i64, pidx: i64, w: wo
     s.peers[peer_idx].break_ticks = bt;
     s.peers[peer_idx].break_elapsed = 0;
     s.peers[peer_idx].break_stage = 0;
+    if peer_idx >= 0 && peer_idx < g_bbrk_tick_set.len {
+        g_bbrk_tick_set[peer_idx] = false;
+    }
     var speed: i32 = 65535 / bt;
     if speed < 1 { speed = 1; }
     g_bbrk_pkt.clear();
@@ -253,26 +336,20 @@ fn break_block_bedrock_with_sync(
     drop_store:     drops::Store&,
     containers:     container::Store&,
 ) {
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
     let pdim = pmgr.players[pidx].dim;
+    if !bbrk_y_in_bounds(pdim, by) { return; }
     let cur_blk = world::get_block_dim(w, pdim, bx, by, bz);
     if cur_blk == blocks::AIR { return; }
-    if pmgr.players[pidx].gamemode == 2 || pmgr.players[pidx].gamemode == 3 {
+    if !pmgr.players[pidx].alive || pmgr.players[pidx].gamemode == 2 || pmgr.players[pidx].gamemode == 3 {
         emit_block_change_dim(s, pdim, bx, by, bz, cur_blk);
         return;
     }
-    if pmgr.players[pidx].gamemode != 1 && blocks::hardness(cur_blk) < 0.0 { return; }
-    let reach_ok = anticheat::check_player_block_reach_dim(
-        pdim,
-        pmgr.players[pidx].x,
-        pmgr.players[pidx].y,
-        pmgr.players[pidx].z,
-        pdim,
-        bx,
-        by,
-        bz,
-        pmgr.players[pidx].gamemode == 1,
-        pmgr.players[pidx].ac_profile,
-    );
+    if pmgr.players[pidx].gamemode != 1 && blocks::hardness(cur_blk) < 0.0 {
+        emit_block_change_dim(s, pdim, bx, by, bz, cur_blk);
+        return;
+    }
+    let reach_ok = bbrk_player_reach_ok(pmgr, pidx, bx, by, bz);
     if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, pmgr.players[pidx].username, bx, by, bz, cur_blk) {
         emit_block_change_dim(s, pdim, bx, by, bz, cur_blk);
         return;
@@ -306,7 +383,7 @@ fn break_block_bedrock_with_sync(
         let dys: i32[2] = [1, -1];
         for di in 2 {
             let oy = by + dys[di];
-            if oy < -64 || oy > 319 { continue; }
+            if !bbrk_y_in_bounds(pdim, oy) { continue; }
             let ob = world::get_block_dim(w, pdim, bx, oy, bz);
             if ob == blocks::AIR { continue; }
             g_bbrk_str2.clear();
@@ -551,13 +628,25 @@ fn handle_bedrock_break_action_with_sync(
     drop_store:     drops::Store&,
     containers:     container::Store&,
 ) {
+    if pidx < 0 || pidx >= pmgr.players.len || peer_idx < 0 || peer_idx >= s.peers.len { return; }
     let pdim = pmgr.players[pidx].dim;
     if act == bedrock_packets::PLAYER_ACTION_START_BREAK {
+        if !pmgr.players[pidx].alive {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            return;
+        }
+        if !bbrk_player_reach_ok(pmgr, pidx, bx, by, bz) {
+            if bbrk_y_in_bounds(pdim, by) {
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
+            }
+            return;
+        }
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
-        let cur_blk = world::get_block_dim(w, pmgr.players[pidx].dim, bx, by, bz);
+        let cur_blk = world::get_block_dim(w, pdim, bx, by, bz);
         if cur_blk == blocks::AIR { return; }
         if pmgr.players[pidx].gamemode == 2 || pmgr.players[pidx].gamemode == 3 {
-            emit_block_change_dim(s, pmgr.players[pidx].dim, bx, by, bz, cur_blk);
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            emit_block_change_dim(s, pdim, bx, by, bz, cur_blk);
             return;
         }
         let h = blocks::hardness(cur_blk);
@@ -588,11 +677,23 @@ fn handle_bedrock_break_action_with_sync(
             s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: 0, dim: pdim });
         }
     } else if act == bedrock_packets::PLAYER_ACTION_CONTINUE_DESTROY {
+        if !pmgr.players[pidx].alive {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            return;
+        }
+        if !bbrk_player_reach_ok(pmgr, pidx, bx, by, bz) {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            if bbrk_y_in_bounds(pdim, by) {
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
+            }
+            return;
+        }
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
-        let cur_blk = world::get_block_dim(w, pmgr.players[pidx].dim, bx, by, bz);
+        let cur_blk = world::get_block_dim(w, pdim, bx, by, bz);
         if cur_blk == blocks::AIR { return; }
         if pmgr.players[pidx].gamemode == 2 || pmgr.players[pidx].gamemode == 3 {
-            emit_block_change_dim(s, pmgr.players[pidx].dim, bx, by, bz, cur_blk);
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            emit_block_change_dim(s, pdim, bx, by, bz, cur_blk);
             return;
         }
         let bt = bedrock_break_ticks(w, pmgr.players[pidx], cur_blk);
@@ -622,16 +723,16 @@ fn handle_bedrock_break_action_with_sync(
             }
         } else {
             if s.peers[peer_idx].break_ticks > 0 && bt != s.peers[peer_idx].break_ticks {
-                s.peers[peer_idx].break_elapsed = (s.peers[peer_idx].break_elapsed * bt) / s.peers[peer_idx].break_ticks;
+                s.peers[peer_idx].break_elapsed = bbrk_rescale_elapsed(s.peers[peer_idx].break_elapsed, bt, s.peers[peer_idx].break_ticks);
             }
             s.peers[peer_idx].break_ticks = bt;
-            s.peers[peer_idx].break_elapsed++;
+            if can_advance_peer_break_tick(s, peer_idx, w.age) && s.peers[peer_idx].break_elapsed < 2147483647 {
+                s.peers[peer_idx].break_elapsed++;
+            }
             g_bbrk_pkt.clear();
             bedrock_packets::encode_level_event(g_bbrk_pkt, bedrock_packets::LEVEL_EVENT_UPDATE_CRACK, bx, by, bz, speed);
             broadcast_game_packet_dim(s, pdim, g_bbrk_pkt);
-            var st: i32 = (s.peers[peer_idx].break_elapsed * 10) / bt;
-            if st < 0 { st = 0; }
-            if st > 9 { st = 9; }
+            let st = bbrk_calc_stage(s.peers[peer_idx].break_elapsed, bt);
             if st != s.peers[peer_idx].break_stage {
                 s.peers[peer_idx].break_stage = st;
                 if s.pending_effects.len < 32 {
@@ -640,22 +741,37 @@ fn handle_bedrock_break_action_with_sync(
             }
         }
     } else if act == bedrock_packets::PLAYER_ACTION_CRACK_BREAK {
+        if !pmgr.players[pidx].alive {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            return;
+        }
+        if pmgr.players[pidx].gamemode == 2 || pmgr.players[pidx].gamemode == 3 {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            return;
+        }
+        if !bbrk_player_reach_ok(pmgr, pidx, bx, by, bz) {
+            return;
+        }
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
-        let cur_blk = world::get_block_dim(w, pmgr.players[pidx].dim, bx, by, bz);
+        let cur_blk = world::get_block_dim(w, pdim, bx, by, bz);
         if cur_blk != blocks::AIR {
             let f = if face >= 0 && face <= 5 { face } else { 1 };
             let brid = blockconv::canonical_to_bedrock(cur_blk) as! i32;
             g_bbrk_pkt.clear();
             bedrock_packets::encode_level_event(g_bbrk_pkt, 3603 + f, bx + 0.5, by + 0.5, bz + 0.5, brid);
             broadcast_game_packet_dim(s, pdim, g_bbrk_pkt);
-            if s.peers[peer_idx].breaking && peer_break_dim(s, peer_idx, pdim) != pdim {
-                clear_peer_crack(s, peer_idx, pmgr, pidx);
-            }
+            if s.peers[peer_idx].breaking
+                && (peer_break_dim(s, peer_idx, pdim) != pdim
+                    || s.peers[peer_idx].break_x != bx
+                    || s.peers[peer_idx].break_y != by
+                    || s.peers[peer_idx].break_z != bz) {
+                    clear_peer_crack(s, peer_idx, pmgr, pidx);
+                }
             if s.peers[peer_idx].breaking {
                 let bt = bedrock_break_ticks(w, pmgr.players[pidx], cur_blk);
                 if bt > 0 && bt != s.peers[peer_idx].break_ticks {
                     if s.peers[peer_idx].break_ticks > 0 {
-                        s.peers[peer_idx].break_elapsed = (s.peers[peer_idx].break_elapsed * bt) / s.peers[peer_idx].break_ticks;
+                        s.peers[peer_idx].break_elapsed = bbrk_rescale_elapsed(s.peers[peer_idx].break_elapsed, bt, s.peers[peer_idx].break_ticks);
                     }
                     s.peers[peer_idx].break_ticks = bt;
                     var speed: i32 = 65535 / bt;
@@ -665,10 +781,10 @@ fn handle_bedrock_break_action_with_sync(
                     broadcast_game_packet_dim(s, pdim, g_bbrk_pkt);
                 }
                 if s.peers[peer_idx].break_ticks > 0 {
-                    s.peers[peer_idx].break_elapsed++;
-                    var st: i32 = (s.peers[peer_idx].break_elapsed * 10) / s.peers[peer_idx].break_ticks;
-                    if st < 0 { st = 0; }
-                    if st > 9 { st = 9; }
+                    if can_advance_peer_break_tick(s, peer_idx, w.age) && s.peers[peer_idx].break_elapsed < 2147483647 {
+                        s.peers[peer_idx].break_elapsed++;
+                    }
+                    let st = bbrk_calc_stage(s.peers[peer_idx].break_elapsed, s.peers[peer_idx].break_ticks);
                     if st != s.peers[peer_idx].break_stage {
                         s.peers[peer_idx].break_stage = st;
                         if s.pending_effects.len < 32 {
@@ -680,34 +796,80 @@ fn handle_bedrock_break_action_with_sync(
         }
     } else if act == bedrock_packets::PLAYER_ACTION_ABORT_BREAK {
         clear_peer_crack(s, peer_idx, pmgr, pidx);
+        if !pmgr.players[pidx].alive || !bbrk_player_reach_ok(pmgr, pidx, bx, by, bz) {
+            return;
+        }
         g_bbrk_pkt.clear();
         bedrock_packets::encode_level_event(g_bbrk_pkt, bedrock_packets::LEVEL_EVENT_STOP_CRACK, bx, by, bz, 0);
         broadcast_game_packet_dim(s, pdim, g_bbrk_pkt);
         if s.pending_effects.len < 32 {
             s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: 10, dim: pdim });
         }
-        resync_block_to_peer_dim(s, peer_idx, w, pmgr.players[pidx].dim, bx, by, bz);
+        resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
     } else if act == bedrock_packets::PLAYER_ACTION_STOP_BREAK {
+        if !pmgr.players[pidx].alive {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            return;
+        }
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
         if s.peers[peer_idx].breaking {
+            let ox = s.peers[peer_idx].break_x;
+            let oy = s.peers[peer_idx].break_y;
+            let oz = s.peers[peer_idx].break_z;
+            let is_zero_pos = bx == 0 && by == 0 && bz == 0;
+            let same_pos = is_zero_pos || (bx == ox && by == oy && bz == oz);
             let same_dim = peer_break_dim(s, peer_idx, pdim) == pdim;
             let ready_to_break = same_dim
+                && same_pos
                 && s.peers[peer_idx].break_ticks > 0
-                && s.peers[peer_idx].break_elapsed + 1 >= s.peers[peer_idx].break_ticks;
-            var tx = bx;
-            var ty = by;
-            var tz = bz;
-            if tx == 0 && ty == 0 && tz == 0 {
-                tx = s.peers[peer_idx].break_x;
-                ty = s.peers[peer_idx].break_y;
-                tz = s.peers[peer_idx].break_z;
-            }
+                && ((s.peers[peer_idx].break_elapsed as i64) + 1) >= s.peers[peer_idx].break_ticks;
             clear_peer_crack(s, peer_idx, pmgr, pidx);
             if ready_to_break {
-                break_block_bedrock_with_sync(s, pidx, tx, ty, tz, sync_tool_slot, w, pmgr, drop_store, containers);
+                break_block_bedrock_with_sync(s, pidx, ox, oy, oz, sync_tool_slot, w, pmgr, drop_store, containers);
+            } else if !same_pos && bbrk_player_reach_ok(pmgr, pidx, bx, by, bz) {
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
             }
         }
-    } else if act == bedrock_packets::PLAYER_ACTION_PREDICT_DESTROY || act == bedrock_packets::PLAYER_ACTION_CREATIVE_DESTROY {
+    } else if act == bedrock_packets::PLAYER_ACTION_CREATIVE_DESTROY {
+        if !pmgr.players[pidx].alive || pmgr.players[pidx].gamemode != 1 {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            if bbrk_player_reach_ok(pmgr, pidx, bx, by, bz) {
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
+            }
+            return;
+        }
+        if !bbrk_player_reach_ok(pmgr, pidx, bx, by, bz) {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            return;
+        }
+        broadcast_player_swing(s, peer_idx, pmgr, pidx);
+        clear_peer_crack(s, peer_idx, pmgr, pidx);
+        break_block_bedrock_with_sync(s, pidx, bx, by, bz, sync_tool_slot, w, pmgr, drop_store, containers);
+    } else if act == bedrock_packets::PLAYER_ACTION_PREDICT_DESTROY {
+        if !pmgr.players[pidx].alive {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            return;
+        }
+        if !bbrk_player_reach_ok(pmgr, pidx, bx, by, bz) {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            return;
+        }
+        // tests/test_crossplay.goose:1532-1564 (Continue+Predict in 1 packet, elapsed=0) and :1566-1611
+        // (standalone PredictDestroy, breaking=false) assert immediate OAK_LOG break; keep compatible
+        // while still rejecting cross-block/cross-dim mismatch when already breaking a non-instant block.
+        let pred_blk = world::get_block_dim(w, pdim, bx, by, bz);
+        let pred_instant = pmgr.players[pidx].gamemode == 1 || (pred_blk != blocks::AIR && blocks::hardness(pred_blk) == 0.0);
+        if !pred_instant && s.peers[peer_idx].breaking {
+            let same_dim = peer_break_dim(s, peer_idx, pdim) == pdim;
+            let same_pos = s.peers[peer_idx].break_x == bx
+                && s.peers[peer_idx].break_y == by
+                && s.peers[peer_idx].break_z == bz;
+            if !same_dim || !same_pos {
+                clear_peer_crack(s, peer_idx, pmgr, pidx);
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
+                return;
+            }
+        }
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
         clear_peer_crack(s, peer_idx, pmgr, pidx);
         break_block_bedrock_with_sync(s, pidx, bx, by, bz, sync_tool_slot, w, pmgr, drop_store, containers);

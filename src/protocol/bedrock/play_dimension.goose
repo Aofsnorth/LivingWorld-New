@@ -10,9 +10,12 @@ import core.logging;
 import gameplay.blocks;
 import gameplay.permission;
 import world.world;
+import world.weather;
 import world.chunk;
 import world.dimension;
 import entity.player;
+import entity.boat;
+import entity.vehicle.minecart;
 import command.state.advancement;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
@@ -35,6 +38,7 @@ const PORTAL_SEARCH_MAX_Y_NETHER:            i32 = 124;
 // Reusable scratch buffers for zero-allocation hot-path packet encoding & block name checks.
 var g_bdim_pkt:   u8[>..] = [];
 var g_bdim_ack:   u8[>..] = [];
+var g_bdim_aux:   u8[>..] = [];
 var g_bdim_bname: u8[>..] = [];
 
 fn is_valid_world_dim(world_dim: i32) -> bool {
@@ -86,10 +90,61 @@ fn is_end_portal_block(state: u16) -> bool {
     return g_bdim_bname == "minecraft:end_portal";
 }
 
+fn bdim_is_finite(v: f64) -> bool {
+    return v == v && (v - v) == 0.0;
+}
+
 fn clamp_portal_coord(v: f64) -> f64 {
+    if !bdim_is_finite(v) { return 0.0; }
     if v < -WORLD_BORDER_PORTAL_CLAMP { return -WORLD_BORDER_PORTAL_CLAMP; }
     if v > WORLD_BORDER_PORTAL_CLAMP { return WORLD_BORDER_PORTAL_CLAMP; }
     return v;
+}
+
+fn clamp_dim_dest_y(world_dim: i32, y: f64) -> f64 {
+    if !bdim_is_finite(y) {
+        return if world_dim == world::DIM_END { 49.0 } else { 64.0 };
+    }
+    if world_dim == world::DIM_NETHER {
+        if y < 0.0 { return 0.0; }
+        if y > 127.0 { return 127.0; }
+        return y;
+    }
+    if world_dim == world::DIM_END {
+        if y < 0.0 { return 0.0; }
+        if y > 255.0 { return 255.0; }
+        return y;
+    }
+    if y < chunk::MIN_Y { return chunk::MIN_Y; }
+    if y > chunk::MAX_Y { return chunk::MAX_Y; }
+    return y;
+}
+
+fn clamp_arrival_portal_y(target_dim: i32, ay: i32) -> i32 {
+    var y0 = ay;
+    if target_dim == world::DIM_NETHER {
+        if y0 < 34 { y0 = 34; }
+        if y0 > 118 { y0 = 118; }
+    } else {
+        if y0 < chunk::MIN_Y + 4 { y0 = chunk::MIN_Y + 4; }
+        if y0 > chunk::MAX_Y - 6 { y0 = chunk::MAX_Y - 6; }
+    }
+    return y0;
+}
+
+fn send_peer_dim_weather(s: Server&, peer_idx: i64, w: world::World&, target_world_dim: i32) {
+    let raining = target_world_dim == world::DIM_OVERWORLD && w.weather_state.phase != weather::Phase.Clear;
+    let thundering = raining && w.weather_state.phase == weather::Phase.Thunder;
+    let rain_ev = if raining { bedrock_packets::LEVEL_EVENT_START_RAIN } else { bedrock_packets::LEVEL_EVENT_STOP_RAIN };
+    let rain_data = if raining { bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA } else { 0 };
+    g_bdim_aux.clear();
+    bedrock_packets::encode_level_event(g_bdim_aux, rain_ev, 0.0, 0.0, 0.0, rain_data);
+    send_reliable(s, peer_idx, g_bdim_aux);
+    let th_ev = if thundering { bedrock_packets::LEVEL_EVENT_START_THUNDER } else { bedrock_packets::LEVEL_EVENT_STOP_THUNDER };
+    let th_data = if thundering { bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA } else { 0 };
+    g_bdim_aux.clear();
+    bedrock_packets::encode_level_event(g_bdim_aux, th_ev, 0.0, 0.0, 0.0, th_data);
+    send_reliable(s, peer_idx, g_bdim_aux);
 }
 
 // Computes target coordinates for a Nether (1:8 / 8:1 scaled & clamped) or End portal transition.
@@ -176,14 +231,7 @@ fn find_existing_nether_portal(
 fn ensure_arrival_nether_portal(w: world::World&, target_dim: i32, ax: i32, ay: i32, az: i32) {
     if !is_valid_world_dim(target_dim) { return; }
     let portal_state = blocks::id_by_name("minecraft:nether_portal");
-    var y0 = ay;
-    if target_dim == world::DIM_NETHER {
-        if y0 < 34 { y0 = 34; }
-        if y0 > 118 { y0 = 118; }
-    } else {
-        if y0 < chunk::MIN_Y + 4 { y0 = chunk::MIN_Y + 4; }
-        if y0 > chunk::MAX_Y - 6 { y0 = chunk::MAX_Y - 6; }
-    }
+    let y0 = clamp_arrival_portal_y(target_dim, ay);
 
     // Build landing floor and clear head room on both sides (z-1..z+1).
     var dz: i32 = -1;
@@ -284,19 +332,69 @@ fn initiate_bedrock_dimension_change(
     let bedrock_dim, ok_dim = world_dim_to_bedrock_dim(target_world_dim);
     if !ok_dim { return false; }
 
+    let old_dim = s.peers[peer_idx].current_dim;
     let cx_pos = clamp_portal_coord(tx);
+    let cy_pos = clamp_dim_dest_y(target_world_dim, ty);
     let cz_pos = clamp_portal_coord(tz);
     g_bdim_pkt.clear();
     if !begin_bedrock_change_dimension(
         s.peers[peer_idx].dim_change,
         bedrock_dim,
         cx_pos as f32,
-        ty as f32,
+        cy_pos as f32,
         cz_pos as f32,
         respawn,
         g_bdim_pkt,
     ) {
         return false;
+    }
+
+    close_peer_open_container(s, peer_idx);
+
+    let self_eid = pmgr.players[pidx].entity_id;
+    let old_vid = pmgr.players[pidx].riding_entity_id;
+    if old_vid > 0 {
+        let _ = boat::dismount_player(self_eid, boat::ORIGIN_BEDROCK);
+        let _ = minecart::dismount_player(minecart::g_minecarts, pmgr.players[pidx]);
+        pmgr.players[pidx].riding_entity_id = -1;
+        g_bdim_aux.clear();
+        bedrock_packets::encode_set_actor_link(g_bdim_aux, old_vid, self_eid, 0);
+        broadcast_game_packet_dim(s, old_dim, g_bdim_aux);
+    }
+    for ri in pmgr.players.len {
+        if ri != pidx && pmgr.players[ri].riding_entity_id == self_eid {
+            pmgr.players[ri].riding_entity_id = -1;
+            g_bdim_aux.clear();
+            bedrock_packets::encode_set_actor_link(g_bdim_aux, self_eid, pmgr.players[ri].entity_id, 0);
+            broadcast_game_packet_dim(s, old_dim, g_bdim_aux);
+        }
+    }
+
+    if old_dim != target_world_dim {
+        g_bdim_aux.clear();
+        bedrock_packets::encode_remove_actor(g_bdim_aux, self_eid);
+        broadcast_game_packet_except_dim(s, old_dim, peer_idx, g_bdim_aux);
+        for oi in pmgr.players.len {
+            if oi != pidx && pmgr.players[oi].online && pmgr.players[oi].dim == old_dim {
+                g_bdim_aux.clear();
+                bedrock_packets::encode_remove_actor(g_bdim_aux, pmgr.players[oi].entity_id);
+                send_reliable(s, peer_idx, g_bdim_aux);
+            }
+        }
+        for &b in boat::g_boats {
+            if b.alive && b.dim == old_dim {
+                g_bdim_aux.clear();
+                bedrock_packets::encode_remove_actor(g_bdim_aux, b.entity_id);
+                send_reliable(s, peer_idx, g_bdim_aux);
+            }
+        }
+        for &mc in minecart::g_minecarts.items {
+            if mc.alive && mc.dim == old_dim {
+                g_bdim_aux.clear();
+                bedrock_packets::encode_remove_actor(g_bdim_aux, mc.id);
+                send_reliable(s, peer_idx, g_bdim_aux);
+            }
+        }
     }
 
     s.peers[peer_idx].current_dim = target_world_dim;
@@ -305,20 +403,21 @@ fn initiate_bedrock_dimension_change(
 
     pmgr.players[pidx].dim = target_world_dim;
     pmgr.players[pidx].x = cx_pos;
-    pmgr.players[pidx].y = ty;
+    pmgr.players[pidx].y = cy_pos;
     pmgr.players[pidx].z = cz_pos;
     pmgr.players[pidx].fall_distance = 0.0;
     pmgr.players[pidx].motion_x = 0.0;
     pmgr.players[pidx].motion_y = 0.0;
     pmgr.players[pidx].motion_z = 0.0;
-    player::mark_server_teleport(pmgr.players[pidx], cx_pos, ty, cz_pos, 1000000000);
+    player::mark_server_teleport(pmgr.players[pidx], cx_pos, cy_pos, cz_pos, 1000000000);
 
     let _ = command::trigger_dimension_changed(command::g_advancements, pmgr.players[pidx].username, target_world_dim);
     send_reliable(s, peer_idx, g_bdim_pkt);
+    send_peer_dim_weather(s, peer_idx, w, target_world_dim);
 
     let ncx = world::floor_div16(floor(cx_pos) as i32);
     let ncz = world::floor_div16(floor(cz_pos) as i32);
-    enqueue_dimension_chunks(s, peer_idx, w, ncx, ncz, floor(ty) as i32, 4);
+    enqueue_dimension_chunks(s, peer_idx, w, ncx, ncz, floor(cy_pos) as i32, 4);
     return true;
 }
 
@@ -351,7 +450,7 @@ fn trigger_bedrock_nether_portal(
         dest_z = fz + 0.5;
     } else {
         let ax = floor(sx) as i32;
-        let ay = floor(sy) as i32;
+        let ay = clamp_arrival_portal_y(to_dim, floor(clamp_dim_dest_y(to_dim, sy)) as i32);
         let az = floor(sz) as i32;
         ensure_arrival_nether_portal(w, to_dim, ax, ay, az);
         dest_x = ax + 0.5;

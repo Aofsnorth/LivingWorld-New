@@ -5,6 +5,24 @@ import gameplay.blocks;
 import world.world;
 import protocol.bedrock.play_inventory;
 
+const BLK_I32_MIN: i32 = -2147483647 - 1;
+const BLK_I32_MAX: i32 = 2147483647;
+
+fn bedrock_dim_min_y(dim: i32) -> i32 {
+    if dim == world::DIM_NETHER || dim == world::DIM_END { return 0; }
+    return -64;
+}
+
+fn bedrock_dim_max_y(dim: i32) -> i32 {
+    if dim == world::DIM_NETHER { return 127; }
+    if dim == world::DIM_END { return 255; }
+    return 319;
+}
+
+fn bedrock_y_in_bounds(dim: i32, y: i32) -> bool {
+    return y >= bedrock_dim_min_y(dim) && y <= bedrock_dim_max_y(dim);
+}
+
 fn is_door_name(name: const u8[:]) -> bool {
     return name_ends_with(name, "_door") && !name_ends_with(name, "_trapdoor");
 }
@@ -44,14 +62,37 @@ fn resolve_door_upper_state(lower_id: u16) -> u16 {
     return uid as u16;
 }
 
+fn try_offset_block_by_face(bx: i32, by: i32, bz: i32, face: i32) -> i32, i32, i32, bool {
+    if face == 0 {
+        if by == BLK_I32_MIN { return bx, by, bz, false; }
+        return bx, by - 1, bz, true;
+    }
+    if face == 1 {
+        if by == BLK_I32_MAX { return bx, by, bz, false; }
+        return bx, by + 1, bz, true;
+    }
+    if face == 2 {
+        if bz == BLK_I32_MIN { return bx, by, bz, false; }
+        return bx, by, bz - 1, true;
+    }
+    if face == 3 {
+        if bz == BLK_I32_MAX { return bx, by, bz, false; }
+        return bx, by, bz + 1, true;
+    }
+    if face == 4 {
+        if bx == BLK_I32_MIN { return bx, by, bz, false; }
+        return bx - 1, by, bz, true;
+    }
+    if face == 5 {
+        if bx == BLK_I32_MAX { return bx, by, bz, false; }
+        return bx + 1, by, bz, true;
+    }
+    return bx, by, bz, true;
+}
+
 fn offset_block_by_face(bx: i32, by: i32, bz: i32, face: i32) -> i32, i32, i32 {
-    if face == 0 { return bx, by - 1, bz; }
-    if face == 1 { return bx, by + 1, bz; }
-    if face == 2 { return bx, by, bz - 1; }
-    if face == 3 { return bx, by, bz + 1; }
-    if face == 4 { return bx - 1, by, bz; }
-    if face == 5 { return bx + 1, by, bz; }
-    return bx, by, bz;
+    let ox, oy, oz, _ = try_offset_block_by_face(bx, by, bz, face);
+    return ox, oy, oz;
 }
 
 fn is_valid_soil_name(name: const u8[:]) -> bool {
@@ -175,6 +216,8 @@ fn has_adjacent_water(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
     let dx: i32[4] = [1, -1, 0, 0];
     let dz: i32[4] = [0, 0, 1, -1];
     for i in 4 {
+        if (dx[i] < 0 && x == BLK_I32_MIN) || (dx[i] > 0 && x == BLK_I32_MAX) { continue; }
+        if (dz[i] < 0 && z == BLK_I32_MIN) || (dz[i] > 0 && z == BLK_I32_MAX) { continue; }
         let nb = world::get_block_dim(w, dim, x + dx[i], y, z + dz[i]);
         if blocks::is_water(nb) || blocks::is_waterlogged(nb) {
             return true;
@@ -192,6 +235,8 @@ fn has_cactus_blocking_neighbor(w: world::World&, dim: i32, x: i32, y: i32, z: i
     let dx: i32[4] = [1, -1, 0, 0];
     let dz: i32[4] = [0, 0, 1, -1];
     for i in 4 {
+        if (dx[i] < 0 && x == BLK_I32_MIN) || (dx[i] > 0 && x == BLK_I32_MAX) { continue; }
+        if (dz[i] < 0 && z == BLK_I32_MIN) || (dz[i] > 0 && z == BLK_I32_MAX) { continue; }
         let nb = world::get_block_dim(w, dim, x + dx[i], y, z + dz[i]);
         if blocks::is_solid(nb) || blocks::is_lava(nb) {
             return true;
@@ -206,18 +251,33 @@ fn has_cactus_blocking_neighbor(w: world::World&, dim: i32, x: i32, y: i32, z: i
 }
 
 fn support_block_for_face(w: world::World&, dim: i32, px: i32, py: i32, pz: i32, face: i32) -> u16, bool {
+    let min_y = bedrock_dim_min_y(dim);
+    let max_y = bedrock_dim_max_y(dim);
     if face == 0 {
-        if py + 1 > 319 { return blocks::AIR, false; }
+        if py >= max_y || py < min_y - 1 { return blocks::AIR, false; }
         return world::get_block_dim(w, dim, px, py + 1, pz), true;
     }
     if face == 1 {
-        if py - 1 < -64 { return blocks::AIR, false; }
+        if py <= min_y || py > max_y + 1 { return blocks::AIR, false; }
         return world::get_block_dim(w, dim, px, py - 1, pz), true;
     }
-    if face == 2 { return world::get_block_dim(w, dim, px, py, pz + 1), true; }
-    if face == 3 { return world::get_block_dim(w, dim, px, py, pz - 1), true; }
-    if face == 4 { return world::get_block_dim(w, dim, px + 1, py, pz), true; }
-    if face == 5 { return world::get_block_dim(w, dim, px - 1, py, pz), true; }
+    if py < min_y || py > max_y { return blocks::AIR, false; }
+    if face == 2 {
+        if pz == BLK_I32_MAX { return blocks::AIR, false; }
+        return world::get_block_dim(w, dim, px, py, pz + 1), true;
+    }
+    if face == 3 {
+        if pz == BLK_I32_MIN { return blocks::AIR, false; }
+        return world::get_block_dim(w, dim, px, py, pz - 1), true;
+    }
+    if face == 4 {
+        if px == BLK_I32_MAX { return blocks::AIR, false; }
+        return world::get_block_dim(w, dim, px + 1, py, pz), true;
+    }
+    if face == 5 {
+        if px == BLK_I32_MIN { return blocks::AIR, false; }
+        return world::get_block_dim(w, dim, px - 1, py, pz), true;
+    }
     return blocks::AIR, false;
 }
 
@@ -232,9 +292,11 @@ fn can_place_vanilla_block_dim(
     place_id: u16,
     existing: u16,
 ) -> bool {
-    if py < -64 || py > 319 { return false; }
+    let min_y = bedrock_dim_min_y(dim);
+    let max_y = bedrock_dim_max_y(dim);
+    if py < min_y || py > max_y { return false; }
 
-    let has_below = py > -64;
+    let has_below = py > min_y;
     let below = if has_below { world::get_block_dim(w, dim, px, py - 1, pz) } else { blocks::AIR };
     var below_name: u8[>..] = [];
     if has_below { blocks::append_name(below, below_name); }
@@ -254,7 +316,7 @@ fn can_place_vanilla_block_dim(
                     || below_name == "minecraft:soul_soil"));
         if !soil_ok { return false; }
         if blocks::is_double_plant(place_id) {
-            return py + 1 <= 319 && blocks::is_replaceable(world::get_block_dim(w, dim, px, py + 1, pz));
+            return py < max_y && blocks::is_replaceable(world::get_block_dim(w, dim, px, py + 1, pz));
         }
         return true;
     }

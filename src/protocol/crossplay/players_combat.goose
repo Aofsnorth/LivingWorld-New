@@ -1,6 +1,7 @@
 // Cross-edition player posture/metadata helpers, contact damage, and PvP combat feedback relay.
 namespace crossplay;
 
+import std;
 import core.version;
 import protocol.java;
 import protocol.java_packets;
@@ -135,6 +136,7 @@ fn sync_player_contact_damage(
     tick:  u64,
     cause: const u8[:],
 ) {
+    if idx < 0 || idx >= pmgr.players.len { return; }
     java_proto::sync_player_contact_damage(jsrv, pmgr, idx, cause);
     let p .= pmgr.players[idx];
     broadcast_bedrock_player_hurt(bsrv, p, !p.alive || p.health <= 0.0, cause);
@@ -192,8 +194,9 @@ fn sync_player_combat(
         let pedition = pmgr.players[pi].edition;
         let pending_hurt = pmgr.players[pi].pending_hurt;
         if pending_hurt {
+            let hurt_yaw: f32 = if is_finite(pmgr.players[pi].pending_hurt_yaw) { pmgr.players[pi].pending_hurt_yaw } else { 0.0 };
             g_combat_jpkt.clear();
-            java_packets::encode_hurt_animation(g_combat_jpkt, peid, pmgr.players[pi].pending_hurt_yaw);
+            java_packets::encode_hurt_animation(g_combat_jpkt, peid, hurt_yaw);
             java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_combat_jpkt);
             g_combat_bpkt.clear();
             bedrock_packets::encode_actor_event(g_combat_bpkt, peid as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
@@ -229,16 +232,19 @@ fn sync_player_combat(
         }
         if pmgr.players[pi].pending_kb {
             if pmgr.players[pi].kb_grace_ticks < 10 { pmgr.players[pi].kb_grace_ticks = 10; }
+            let kbx: f64 = if is_finite(pmgr.players[pi].pending_kb_x) { pmgr.players[pi].pending_kb_x } else { 0.0 };
+            let kby: f64 = if is_finite(pmgr.players[pi].pending_kb_y) { pmgr.players[pi].pending_kb_y } else { 0.0 };
+            let kbz: f64 = if is_finite(pmgr.players[pi].pending_kb_z) { pmgr.players[pi].pending_kb_z } else { 0.0 };
             g_combat_jpkt.clear();
-            java_packets::encode_set_entity_motion(g_combat_jpkt, peid, pmgr.players[pi].pending_kb_x, pmgr.players[pi].pending_kb_y, pmgr.players[pi].pending_kb_z);
+            java_packets::encode_set_entity_motion(g_combat_jpkt, peid, kbx, kby, kbz);
             java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_combat_jpkt);
             g_combat_bpkt.clear();
             bedrock_packets::encode_set_actor_motion(
                 g_combat_bpkt,
                 peid as! u64,
-                pmgr.players[pi].pending_kb_x as f32,
-                pmgr.players[pi].pending_kb_y as f32,
-                pmgr.players[pi].pending_kb_z as f32,
+                kbx as f32,
+                kby as f32,
+                kbz as f32,
                 tick,
             );
             bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_combat_bpkt);

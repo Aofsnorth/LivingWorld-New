@@ -1,6 +1,7 @@
 // Cross-edition Bossbar translation & broadcast (Java 777 ID 9 <-> Bedrock 2225 ID 74).
 namespace crossplay;
 
+import std;
 import binary;
 import protocol.codec;
 import protocol.java;
@@ -18,6 +19,8 @@ const JAVA_BOSS_ACT_UPDATE_PROPERTIES: i32 = 5;
 
 const BOSS_SYNC_TITLE_CAP:   i64 = 128;
 const BOSS_SYNC_MAX_ENTRIES: i64 = 64;
+// Bedrock Protocol 2225 BossEventUpdateType.json: UpdateStyle = 7.
+const BOSS_EVENT_UPDATE_STYLE: i32 = 7;
 
 struct BossBarSyncEntry {
     active:       bool      = false,
@@ -27,6 +30,8 @@ struct BossBarSyncEntry {
     java_color:   i32       = -1,
     overlay:      i32       = -1,
     flags:        u8        = 0,
+    has_dim:      bool      = false,
+    dim:          i32       = 0,
 }
 
 var g_bossbar_sync_cache: BossBarSyncEntry[>..] = [];
@@ -66,6 +71,7 @@ fn boss_title_copy(dst: u8[..128]&, src: const u8[:]) {
 }
 
 fn boss_health_changed(a: f32, b: f32) -> bool {
+    if !is_finite(a) || !is_finite(b) { return true; }
     var d = a - b;
     if d < 0.0 { d = -d; }
     return d > 0.0001;
@@ -80,13 +86,24 @@ fn find_bossbar_sync_idx(boss_uuid: u8[16]) -> i64 {
     return -1;
 }
 
-fn upsert_bossbar_sync(
+fn find_inactive_bossbar_sync_idx() -> i64 {
+    for i in g_bossbar_sync_cache.len {
+        if !g_bossbar_sync_cache[i].active {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn upsert_bossbar_sync_dim(
     boss_uuid:  u8[16],
     title:      const u8[:],
     health:     f32,
     java_color: i32,
     overlay:    i32,
     flags:      u8,
+    has_dim:    bool,
+    dim:        i32,
 ) {
     let clamped = clamp_boss_health(health);
     let idx = find_bossbar_sync_idx(boss_uuid);
@@ -97,6 +114,21 @@ fn upsert_bossbar_sync(
         g_bossbar_sync_cache[idx].java_color = java_color;
         g_bossbar_sync_cache[idx].overlay = overlay;
         g_bossbar_sync_cache[idx].flags = flags;
+        g_bossbar_sync_cache[idx].has_dim = has_dim;
+        g_bossbar_sync_cache[idx].dim = dim;
+        return;
+    }
+    let free_idx = find_inactive_bossbar_sync_idx();
+    if free_idx >= 0 {
+        g_bossbar_sync_cache[free_idx].active = true;
+        g_bossbar_sync_cache[free_idx].uuid = boss_uuid;
+        g_bossbar_sync_cache[free_idx].health_ratio = clamped;
+        boss_title_copy(g_bossbar_sync_cache[free_idx].title, title);
+        g_bossbar_sync_cache[free_idx].java_color = java_color;
+        g_bossbar_sync_cache[free_idx].overlay = overlay;
+        g_bossbar_sync_cache[free_idx].flags = flags;
+        g_bossbar_sync_cache[free_idx].has_dim = has_dim;
+        g_bossbar_sync_cache[free_idx].dim = dim;
         return;
     }
     if g_bossbar_sync_cache.len >= BOSS_SYNC_MAX_ENTRIES {
@@ -109,9 +141,22 @@ fn upsert_bossbar_sync(
         java_color:   java_color,
         overlay:      overlay,
         flags:        flags,
+        has_dim:      has_dim,
+        dim:          dim,
     };
     boss_title_copy(entry.title, title);
     g_bossbar_sync_cache.push(entry);
+}
+
+fn upsert_bossbar_sync(
+    boss_uuid:  u8[16],
+    title:      const u8[:],
+    health:     f32,
+    java_color: i32,
+    overlay:    i32,
+    flags:      u8,
+) {
+    upsert_bossbar_sync_dim(boss_uuid, title, health, java_color, overlay, flags, false, 0);
 }
 
 fn mark_bossbar_sync_removed(boss_uuid: u8[16]) {
@@ -119,6 +164,12 @@ fn mark_bossbar_sync_removed(boss_uuid: u8[16]) {
     if idx >= 0 {
         g_bossbar_sync_cache[idx].active = false;
         g_bossbar_sync_cache[idx].health_ratio = -1.0;
+        g_bossbar_sync_cache[idx].title.clear();
+        g_bossbar_sync_cache[idx].java_color = -1;
+        g_bossbar_sync_cache[idx].overlay = -1;
+        g_bossbar_sync_cache[idx].flags = 0;
+        g_bossbar_sync_cache[idx].has_dim = false;
+        g_bossbar_sync_cache[idx].dim = 0;
     }
 }
 
@@ -143,7 +194,7 @@ fn bedrock_boss_color_to_java(bedrock_color: i32) -> i32 {
 }
 
 fn clamp_boss_health(h: f32) -> f32 {
-    if h < 0.0 { return 0.0; }
+    if !is_finite(h) || h < 0.0 { return 0.0; }
     if h > 1.0 { return 1.0; }
     return h;
 }
@@ -345,7 +396,7 @@ fn broadcast_bossbar_update_style(
     encode_bedrock_boss_event(
         _cboss_bpkt_buf,
         boss_actor_id,
-        bedrock_packets::BOSS_EVENT_UPDATE_PERCENT,
+        BOSS_EVENT_UPDATE_STYLE,
         title,
         clamp_boss_health(health),
         java_boss_color_to_bedrock(java_color),
@@ -461,7 +512,7 @@ fn broadcast_bossbar_add_dim(
         overlay,
     );
     bedrock_proto::broadcast_game_packet_dim(bsrv, dim, _cboss_bpkt_buf);
-    upsert_bossbar_sync(boss_uuid, title, clamped, java_color, overlay, flags);
+    upsert_bossbar_sync_dim(boss_uuid, title, clamped, java_color, overlay, flags, true, dim);
 }
 
 fn broadcast_bossbar_update_health_dim(
@@ -555,7 +606,7 @@ fn broadcast_bossbar_update_style_dim(
     encode_bedrock_boss_event(
         _cboss_bpkt_buf,
         boss_actor_id,
-        bedrock_packets::BOSS_EVENT_UPDATE_PERCENT,
+        BOSS_EVENT_UPDATE_STYLE,
         title,
         clamp_boss_health(health),
         java_boss_color_to_bedrock(java_color),
@@ -606,6 +657,17 @@ fn broadcast_bossbar_sync_dim(
     if idx < 0 || !g_bossbar_sync_cache[idx].active {
         broadcast_bossbar_add_dim(jsrv, bsrv, pmgr, dim, boss_uuid, boss_actor_id, title, clamped, java_color, overlay, flags);
         return 1;
+    }
+    if g_bossbar_sync_cache[idx].has_dim && g_bossbar_sync_cache[idx].dim != dim {
+        let old_dim = g_bossbar_sync_cache[idx].dim;
+        broadcast_bossbar_remove_dim(jsrv, bsrv, pmgr, old_dim, boss_uuid, boss_actor_id);
+        broadcast_bossbar_add_dim(jsrv, bsrv, pmgr, dim, boss_uuid, boss_actor_id, title, clamped, java_color, overlay, flags);
+        return 2;
+    }
+    if !g_bossbar_sync_cache[idx].has_dim {
+        broadcast_bossbar_remove(jsrv, bsrv, boss_uuid, boss_actor_id);
+        broadcast_bossbar_add_dim(jsrv, bsrv, pmgr, dim, boss_uuid, boss_actor_id, title, clamped, java_color, overlay, flags);
+        return 2;
     }
     var emitted: i32 = 0;
     if boss_health_changed(clamped, g_bossbar_sync_cache[idx].health_ratio) {

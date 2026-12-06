@@ -2,6 +2,7 @@
 // (/title, /playsound, /stopsound, /particle, /scoreboard, /bossbar, /worldborder).
 namespace crossplay;
 
+import std;
 import protocol.java;
 import protocol.java_packets;
 import protocol.bedrock;
@@ -15,25 +16,48 @@ import command.handlers.world_blocks;
 const DEFAULT_WORLDBORDER_DIAMETER: f64 = 59999968.0;
 const DEFAULT_WORLDBORDER_WARN_D:   i32 = 5;
 const DEFAULT_WORLDBORDER_WARN_T:   i32 = 15;
-const PL9_SIDEBAR_MAX_LEN:          i64 = 32;
 const PL9_BOSS_ACTOR_ID_BASE:       i64 = 900000;
 
-var g_pl9_last_obj_len:   i64      = 0;
-var g_pl9_last_score_len: i64      = 0;
-var g_pl9_last_boss_len:  i64      = 0;
-var g_pl9_last_boss_rev:  i64      = 0;
-var g_pl9_last_sidebar:   u8[..32] = "";
-var g_pl9_last_list:      u8[..32] = "";
-var g_pl9_last_belowname: u8[..32] = "";
-var g_pl9_last_wb_cx:     f64      = 0.0;
-var g_pl9_last_wb_cz:     f64      = 0.0;
-var g_pl9_last_wb_diam:   f64      = DEFAULT_WORLDBORDER_DIAMETER;
-var g_pl9_last_wb_warn_d: i32      = DEFAULT_WORLDBORDER_WARN_D;
-var g_pl9_last_wb_warn_t: i32      = DEFAULT_WORLDBORDER_WARN_T;
-var g_pl9_java_pkt:       u8[>..]  = [];
-var g_pl9_bed_pkt:        u8[>..]  = [];
+struct Pl9SyncedObjective {
+    name:         u8[..128] = "",
+    display_name: u8[..128] = "",
+}
+
+struct Pl9SyncedScore {
+    scoreboard_id: i64      = 0,
+    holder:        u8[..64] = "",
+    objective:     u8[..64] = "",
+    value:         i32      = 0,
+}
+
+struct Pl9TrackedBossbar {
+    id:       u8[..64] = "",
+    uuid:     u8[16]   = [0; 16],
+    actor_id: i64      = 0,
+}
+
+var g_pl9_last_obj_len:       i64                     = 0;
+var g_pl9_last_score_len:     i64                     = 0;
+var g_pl9_last_boss_len:      i64                     = 0;
+var g_pl9_last_boss_rev:      i64                     = 0;
+var g_pl9_last_sidebar:       u8[>..]                 = [];
+var g_pl9_last_list:          u8[>..]                 = [];
+var g_pl9_last_belowname:     u8[>..]                 = [];
+var g_pl9_synced_objs:        Pl9SyncedObjective[>..] = [];
+var g_pl9_synced_scores:      Pl9SyncedScore[>..]     = [];
+var g_pl9_next_score_id:      i64                     = 1;
+var g_pl9_tracked_bossbars:   Pl9TrackedBossbar[>..]  = [];
+var g_pl9_next_boss_actor_id: i64                     = PL9_BOSS_ACTOR_ID_BASE;
+var g_pl9_last_wb_cx:         f64                     = 0.0;
+var g_pl9_last_wb_cz:         f64                     = 0.0;
+var g_pl9_last_wb_diam:       f64                     = DEFAULT_WORLDBORDER_DIAMETER;
+var g_pl9_last_wb_warn_d:     i32                     = DEFAULT_WORLDBORDER_WARN_D;
+var g_pl9_last_wb_warn_t:     i32                     = DEFAULT_WORLDBORDER_WARN_T;
+var g_pl9_java_pkt:           u8[>..]                 = [];
+var g_pl9_bed_pkt:            u8[>..]                 = [];
 
 fn reset_pl9_protocol_sync() {
+    reset_scoreboard_sync_cache();
     g_pl9_last_obj_len = 0;
     g_pl9_last_score_len = 0;
     g_pl9_last_boss_len = 0;
@@ -41,11 +65,138 @@ fn reset_pl9_protocol_sync() {
     g_pl9_last_sidebar.clear();
     g_pl9_last_list.clear();
     g_pl9_last_belowname.clear();
+    g_pl9_synced_objs.clear();
+    g_pl9_synced_scores.clear();
+    g_pl9_next_score_id = 1;
+    g_pl9_tracked_bossbars.clear();
+    g_pl9_next_boss_actor_id = PL9_BOSS_ACTOR_ID_BASE;
     g_pl9_last_wb_cx = 0.0;
     g_pl9_last_wb_cz = 0.0;
     g_pl9_last_wb_diam = DEFAULT_WORLDBORDER_DIAMETER;
     g_pl9_last_wb_warn_d = DEFAULT_WORLDBORDER_WARN_D;
     g_pl9_last_wb_warn_t = DEFAULT_WORLDBORDER_WARN_T;
+}
+
+fn pl9_bytes_eq(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+fn pl9_ascii_lower(c: u8) -> u8 {
+    return if c >= 'A' && c <= 'Z' { c + 32 } else { c };
+}
+
+fn pl9_eq_ci(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        if pl9_ascii_lower(a[i]) != pl9_ascii_lower(b[i]) { return false; }
+    }
+    return true;
+}
+
+fn pl9_copy_dyn(dst: u8[>..]&, src: const u8[:]) {
+    dst.clear();
+    for i in src.len { dst.push(src[i]); }
+}
+
+fn pl9_copy_64(dst: u8[..64]&, src: const u8[:]) {
+    dst.clear();
+    for i in src.len {
+        if i < 64 { dst.push(src[i]); }
+    }
+}
+
+fn pl9_copy_128(dst: u8[..128]&, src: const u8[:]) {
+    dst.clear();
+    for i in src.len {
+        if i < 128 { dst.push(src[i]); }
+    }
+}
+
+fn pl9_find_store_obj(name: const u8[:]) -> i64 {
+    for i in command::g_pl9_store.objectives.len {
+        if pl9_bytes_eq(command::g_pl9_store.objectives[i].name, name) { return i; }
+    }
+    return -1;
+}
+
+fn pl9_find_synced_obj(name: const u8[:]) -> i64 {
+    for i in g_pl9_synced_objs.len {
+        if pl9_bytes_eq(g_pl9_synced_objs[i].name, name) { return i; }
+    }
+    return -1;
+}
+
+fn pl9_find_store_score(holder: const u8[:], objective: const u8[:]) -> i64 {
+    for i in command::g_pl9_store.scores.len {
+        if pl9_bytes_eq(command::g_pl9_store.scores[i].holder, holder)
+            && pl9_bytes_eq(command::g_pl9_store.scores[i].objective, objective) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn pl9_find_synced_score(holder: const u8[:], objective: const u8[:]) -> i64 {
+    for i in g_pl9_synced_scores.len {
+        if pl9_bytes_eq(g_pl9_synced_scores[i].holder, holder)
+            && pl9_bytes_eq(g_pl9_synced_scores[i].objective, objective) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn pl9_find_store_bossbar(id: const u8[:]) -> i64 {
+    for i in command::g_pl9_store.bossbars.len {
+        if pl9_bytes_eq(command::g_pl9_store.bossbars[i].id, id) { return i; }
+    }
+    return -1;
+}
+
+fn pl9_get_or_alloc_boss_actor_id(id: const u8[:], uuid: u8[16]) -> i64 {
+    for i in g_pl9_tracked_bossbars.len {
+        if pl9_bytes_eq(g_pl9_tracked_bossbars[i].id, id) {
+            return g_pl9_tracked_bossbars[i].actor_id;
+        }
+    }
+    let aid = g_pl9_next_boss_actor_id;
+    g_pl9_next_boss_actor_id++;
+    var rec = Pl9TrackedBossbar { uuid: uuid, actor_id: aid };
+    pl9_copy_64(rec.id, id);
+    g_pl9_tracked_bossbars.push(rec);
+    return aid;
+}
+
+fn pl9_viewer_mask_allows(mask: u64, player_idx: i64) -> bool {
+    return player_idx >= 0 && player_idx < 64 && (mask & ((1 as u64) << (player_idx as u64))) != 0;
+}
+
+fn pl9_viewer_allows_high_idx(viewers: const u8[:], username: const u8[:]) -> bool {
+    return viewers.len == 0 || pl9_bytes_eq(viewers, "@a") || pl9_eq_ci(username, viewers);
+}
+
+fn pl9_player_in_particle_range(
+    px:    f64,
+    py:    f64,
+    pz:    f64,
+    ex:    f64,
+    ey:    f64,
+    ez:    f64,
+    force: bool,
+) -> bool {
+    if !is_finite(px) || !is_finite(py) || !is_finite(pz)
+        || !is_finite(ex) || !is_finite(ey) || !is_finite(ez) {
+        return false;
+    }
+    let max_dist_sq: f64 = if force { 512.0 * 512.0 } else { 32.0 * 32.0 };
+    let ddx = px - ex;
+    let ddy = py - ey;
+    let ddz = pz - ez;
+    return ddx * ddx + ddy * ddy + ddz * ddz <= max_dist_sq;
 }
 
 fn pl9_boss_color_id(name: const u8[:]) -> i32 {
@@ -220,58 +371,175 @@ fn pl9_sync_global_state(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
     var emitted: i32 = 0;
 
     // 4. /scoreboard objectives, display slots & scores (Vanilla emits set_objective only for displayed objectives)
-    let cur_obj_len = command::g_pl9_store.objectives.len;
-    let cur_score_len = command::g_pl9_store.scores.len;
-    let display_changed = command::g_pl9_store.display_sidebar != g_pl9_last_sidebar
-        || command::g_pl9_store.display_list != g_pl9_last_list
-        || command::g_pl9_store.display_belowname != g_pl9_last_belowname;
-    if cur_obj_len != g_pl9_last_obj_len || display_changed {
-        for obj in command::g_pl9_store.objectives {
-            let slot: i32 = if command::g_pl9_store.display_sidebar == obj.name {
-                JAVA_SCORE_SLOT_SIDEBAR
-            } else if command::g_pl9_store.display_list == obj.name {
-                JAVA_SCORE_SLOT_LIST
-            } else if command::g_pl9_store.display_belowname == obj.name {
-                JAVA_SCORE_SLOT_BELOWNAME
-            } else {
-                -1
-            };
-            if slot < 0 { continue; }
-            broadcast_scoreboard_objective(jsrv, bsrv, obj.name, obj.display_name, slot, 1);
+    let sidebar_changed = !pl9_bytes_eq(command::g_pl9_store.display_sidebar, g_pl9_last_sidebar);
+    let list_changed = !pl9_bytes_eq(command::g_pl9_store.display_list, g_pl9_last_list);
+    let below_changed = !pl9_bytes_eq(command::g_pl9_store.display_belowname, g_pl9_last_belowname);
+
+    var removed_sidebar = false;
+    var removed_list = false;
+    var removed_below = false;
+    var oi: i64 = 0;
+    while oi < g_pl9_synced_objs.len {
+        if pl9_find_store_obj(g_pl9_synced_objs[oi].name) < 0 {
+            if g_pl9_last_sidebar.len > 0 && pl9_bytes_eq(g_pl9_synced_objs[oi].name, g_pl9_last_sidebar) {
+                removed_sidebar = true;
+            }
+            if g_pl9_last_list.len > 0 && pl9_bytes_eq(g_pl9_synced_objs[oi].name, g_pl9_last_list) {
+                removed_list = true;
+            }
+            if g_pl9_last_belowname.len > 0 && pl9_bytes_eq(g_pl9_synced_objs[oi].name, g_pl9_last_belowname) {
+                removed_below = true;
+            }
+            broadcast_scoreboard_remove(jsrv, bsrv, g_pl9_synced_objs[oi].name);
             emitted++;
+            let last = g_pl9_synced_objs.len - 1;
+            if oi != last { g_pl9_synced_objs[oi] = g_pl9_synced_objs[last]; }
+            let _ = g_pl9_synced_objs.pop();
+            continue;
         }
-        g_pl9_last_obj_len = cur_obj_len;
-        g_pl9_last_sidebar.clear();
-        for i in command::g_pl9_store.display_sidebar.len {
-            if i < PL9_SIDEBAR_MAX_LEN { g_pl9_last_sidebar.push(command::g_pl9_store.display_sidebar[i]); }
+        oi++;
+    }
+
+    if sidebar_changed && command::g_pl9_store.display_sidebar.len == 0 && !removed_sidebar {
+        broadcast_scoreboard_display_slot(jsrv, bsrv, "", "", JAVA_SCORE_SLOT_SIDEBAR, 1);
+        emitted++;
+    }
+    if list_changed && command::g_pl9_store.display_list.len == 0 && !removed_list {
+        broadcast_scoreboard_display_slot(jsrv, bsrv, "", "", JAVA_SCORE_SLOT_LIST, 1);
+        emitted++;
+    }
+    if below_changed && command::g_pl9_store.display_belowname.len == 0 && !removed_below {
+        broadcast_scoreboard_display_slot(jsrv, bsrv, "", "", JAVA_SCORE_SLOT_BELOWNAME, 1);
+        emitted++;
+    }
+
+    for obj in command::g_pl9_store.objectives {
+        let in_sidebar = pl9_bytes_eq(command::g_pl9_store.display_sidebar, obj.name);
+        let in_list = pl9_bytes_eq(command::g_pl9_store.display_list, obj.name);
+        let in_below = pl9_bytes_eq(command::g_pl9_store.display_belowname, obj.name);
+        if !in_sidebar && !in_list && !in_below { continue; }
+
+        let sidx = pl9_find_synced_obj(obj.name);
+        let is_new = sidx < 0;
+        let title_changed = !is_new && !pl9_bytes_eq(g_pl9_synced_objs[sidx].display_name, obj.display_name);
+        var sent_obj = false;
+
+        if in_sidebar {
+            if (is_new || title_changed) && !sent_obj {
+                broadcast_scoreboard_objective(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_SIDEBAR, 1);
+                sent_obj = true;
+                emitted++;
+            } else if is_new || title_changed || sidebar_changed {
+                broadcast_scoreboard_display_slot(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_SIDEBAR, 1);
+                emitted++;
+            }
         }
-        g_pl9_last_list.clear();
-        for i in command::g_pl9_store.display_list.len {
-            if i < PL9_SIDEBAR_MAX_LEN { g_pl9_last_list.push(command::g_pl9_store.display_list[i]); }
+        if in_list {
+            if (is_new || title_changed) && !sent_obj {
+                broadcast_scoreboard_objective(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_LIST, 1);
+                sent_obj = true;
+                emitted++;
+            } else if is_new || title_changed || list_changed {
+                broadcast_scoreboard_display_slot(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_LIST, 1);
+                emitted++;
+            }
         }
-        g_pl9_last_belowname.clear();
-        for i in command::g_pl9_store.display_belowname.len {
-            if i < PL9_SIDEBAR_MAX_LEN { g_pl9_last_belowname.push(command::g_pl9_store.display_belowname[i]); }
+        if in_below {
+            if (is_new || title_changed) && !sent_obj {
+                broadcast_scoreboard_objective(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_BELOWNAME, 1);
+                sent_obj = true;
+                emitted++;
+            } else if is_new || title_changed || below_changed {
+                broadcast_scoreboard_display_slot(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_BELOWNAME, 1);
+                emitted++;
+            }
+        }
+
+        if is_new {
+            var rec = Pl9SyncedObjective {};
+            pl9_copy_128(rec.name, obj.name);
+            pl9_copy_128(rec.display_name, obj.display_name);
+            g_pl9_synced_objs.push(rec);
+        } else if title_changed {
+            pl9_copy_128(g_pl9_synced_objs[sidx].display_name, obj.display_name);
         }
     }
-    if cur_score_len != g_pl9_last_score_len {
-        for si in command::g_pl9_store.scores.len {
-            let sc = command::g_pl9_store.scores[si];
-            broadcast_scoreboard_score(jsrv, bsrv, si + 1, sc.objective, sc.holder, sc.value);
+    g_pl9_last_obj_len = command::g_pl9_store.objectives.len;
+    if sidebar_changed { pl9_copy_dyn(g_pl9_last_sidebar, command::g_pl9_store.display_sidebar); }
+    if list_changed { pl9_copy_dyn(g_pl9_last_list, command::g_pl9_store.display_list); }
+    if below_changed { pl9_copy_dyn(g_pl9_last_belowname, command::g_pl9_store.display_belowname); }
+
+    var ri: i64 = 0;
+    while ri < g_pl9_synced_scores.len {
+        if pl9_find_store_score(g_pl9_synced_scores[ri].holder, g_pl9_synced_scores[ri].objective) < 0 {
+            broadcast_scoreboard_reset_score(
+                jsrv,
+                bsrv,
+                g_pl9_synced_scores[ri].scoreboard_id,
+                g_pl9_synced_scores[ri].objective,
+                g_pl9_synced_scores[ri].holder,
+            );
+            emitted++;
+            let last = g_pl9_synced_scores.len - 1;
+            if ri != last { g_pl9_synced_scores[ri] = g_pl9_synced_scores[last]; }
+            let _ = g_pl9_synced_scores.pop();
+            continue;
+        }
+        ri++;
+    }
+    for si in command::g_pl9_store.scores.len {
+        let sc = command::g_pl9_store.scores[si];
+        let idx = pl9_find_synced_score(sc.holder, sc.objective);
+        if idx < 0 {
+            let sid = g_pl9_next_score_id;
+            g_pl9_next_score_id++;
+            broadcast_scoreboard_score(jsrv, bsrv, sid, sc.objective, sc.holder, sc.value);
+            var rec = Pl9SyncedScore { scoreboard_id: sid, value: sc.value };
+            pl9_copy_64(rec.holder, sc.holder);
+            pl9_copy_64(rec.objective, sc.objective);
+            g_pl9_synced_scores.push(rec);
+            emitted++;
+        } else if g_pl9_synced_scores[idx].value != sc.value {
+            broadcast_scoreboard_score(
+                jsrv,
+                bsrv,
+                g_pl9_synced_scores[idx].scoreboard_id,
+                sc.objective,
+                sc.holder,
+                sc.value,
+            );
+            g_pl9_synced_scores[idx].value = sc.value;
             emitted++;
         }
-        g_pl9_last_score_len = cur_score_len;
     }
+    g_pl9_last_score_len = command::g_pl9_store.scores.len;
 
     // 5. /bossbar records (Vanilla emits boss_event only when visible AND players are subscribed)
     let cur_boss_len = command::g_pl9_store.bossbars.len;
     let cur_boss_rev = command::g_pl9_store.boss_rev;
     if cur_boss_len != g_pl9_last_boss_len || cur_boss_rev != g_pl9_last_boss_rev {
+        var ti: i64 = 0;
+        while ti < g_pl9_tracked_bossbars.len {
+            if pl9_find_store_bossbar(g_pl9_tracked_bossbars[ti].id) < 0 {
+                let old_uuid = g_pl9_tracked_bossbars[ti].uuid;
+                let old_uid = g_pl9_tracked_bossbars[ti].actor_id;
+                let bidx = find_bossbar_sync_idx(old_uuid);
+                if bidx >= 0 && g_bossbar_sync_cache[bidx].active {
+                    broadcast_bossbar_remove(jsrv, bsrv, old_uuid, old_uid);
+                    emitted++;
+                }
+                let last = g_pl9_tracked_bossbars.len - 1;
+                if ti != last { g_pl9_tracked_bossbars[ti] = g_pl9_tracked_bossbars[last]; }
+                let _ = g_pl9_tracked_bossbars.pop();
+                continue;
+            }
+            ti++;
+        }
         for bi in command::g_pl9_store.bossbars.len {
             let bb = command::g_pl9_store.bossbars[bi];
             let buuid = pl9_boss_uuid(bb.id);
-            let b_uid: i64 = PL9_BOSS_ACTOR_ID_BASE + bi;
-            let pct:   f32 = if bb.max_val > 0 { (bb.value as f32) / bb.max_val } else { 0.0 };
+            let b_uid = pl9_get_or_alloc_boss_actor_id(bb.id, buuid);
+            let pct: f32 = if bb.max_val > 0 { (bb.value as f32) / bb.max_val } else { 0.0 };
             if bb.visible && bb.has_players {
                 emitted += broadcast_bossbar_sync(
                     jsrv,
@@ -298,38 +566,130 @@ fn pl9_sync_global_state(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
 
     // 6. /worldborder state (Java SetBorderSize for size changes, InitializeBorder for other changes)
     let wb = command::g_worldborder;
-    let wb_other_changed = wb.center_x != g_pl9_last_wb_cx
-        || wb.center_z != g_pl9_last_wb_cz
-        || wb.warning_dist != g_pl9_last_wb_warn_d
-        || wb.warning_time != g_pl9_last_wb_warn_t;
-    let wb_size_changed = wb.diameter != g_pl9_last_wb_diam;
-    if wb_other_changed || wb_size_changed {
-        g_pl9_java_pkt.clear();
-        if wb_size_changed && !wb_other_changed {
-            java_packets::encode_set_border_size(g_pl9_java_pkt, wb.diameter);
-        } else {
-            java_packets::encode_initialize_border(
-                g_pl9_java_pkt,
-                wb.center_x,
-                wb.center_z,
-                wb.diameter,
-                wb.warning_dist,
-                wb.warning_time,
-            );
-            if wb_size_changed {
+    if is_finite(wb.center_x) && is_finite(wb.center_z) && is_finite(wb.diameter) {
+        let wb_other_changed = wb.center_x != g_pl9_last_wb_cx
+            || wb.center_z != g_pl9_last_wb_cz
+            || wb.warning_dist != g_pl9_last_wb_warn_d
+            || wb.warning_time != g_pl9_last_wb_warn_t;
+        let wb_size_changed = wb.diameter != g_pl9_last_wb_diam;
+        if wb_other_changed || wb_size_changed {
+            g_pl9_java_pkt.clear();
+            if wb_size_changed && !wb_other_changed {
                 java_packets::encode_set_border_size(g_pl9_java_pkt, wb.diameter);
+            } else {
+                java_packets::encode_initialize_border(
+                    g_pl9_java_pkt,
+                    wb.center_x,
+                    wb.center_z,
+                    wb.diameter,
+                    wb.warning_dist,
+                    wb.warning_time,
+                );
+                if wb_size_changed {
+                    java_packets::encode_set_border_size(g_pl9_java_pkt, wb.diameter);
+                }
             }
+            java_proto::broadcast_play(jsrv, g_pl9_java_pkt);
+            g_pl9_last_wb_cx = wb.center_x;
+            g_pl9_last_wb_cz = wb.center_z;
+            g_pl9_last_wb_diam = wb.diameter;
+            g_pl9_last_wb_warn_d = wb.warning_dist;
+            g_pl9_last_wb_warn_t = wb.warning_time;
+            emitted++;
         }
-        java_proto::broadcast_play(jsrv, g_pl9_java_pkt);
-        g_pl9_last_wb_cx = wb.center_x;
-        g_pl9_last_wb_cz = wb.center_z;
-        g_pl9_last_wb_diam = wb.diameter;
-        g_pl9_last_wb_warn_d = wb.warning_dist;
-        g_pl9_last_wb_warn_t = wb.warning_time;
-        emitted++;
     }
 
     return emitted;
+}
+
+fn pl9_send_bedrock_particle_filtered_dim(
+    bsrv:        bedrock_proto::Server&,
+    pmgr:        player::Manager&,
+    dim:         i32,
+    x:           f64,
+    y:           f64,
+    z:           f64,
+    name:        const u8[:],
+    force:       bool,
+    viewers:     const u8[:],
+    viewer_mask: u64,
+) -> bool {
+    if bsrv.udp_fd < 0 { return false; }
+    var encoded = false;
+    var sent_any = false;
+    for pi in bsrv.peers.len {
+        if !bsrv.peers[pi].active || !bsrv.peers[pi].spawned
+            || bsrv.peers[pi].port <= 0 || bsrv.peers[pi].current_dim != dim {
+            continue;
+        }
+        let pidx = bsrv.peers[pi].player_idx;
+        var allow = false;
+        if pidx >= 0 && pidx < 64 {
+            allow = pl9_viewer_mask_allows(viewer_mask, pidx);
+        } else if pidx >= 64 && pidx < pmgr.players.len {
+            if pmgr.players[pidx].dim == dim
+                && pl9_viewer_allows_high_idx(viewers, pmgr.players[pidx].username) {
+                allow = pl9_player_in_particle_range(
+                    pmgr.players[pidx].x,
+                    pmgr.players[pidx].y,
+                    pmgr.players[pidx].z,
+                    x,
+                    y,
+                    z,
+                    force,
+                );
+            }
+        } else if pidx < 0 && viewer_mask != 0 {
+            allow = true;
+        }
+        if allow {
+            if !encoded {
+                pl9_encode_bedrock_particle(dim, x, y, z, name);
+                encoded = true;
+            }
+            bedrock_proto::send_reliable(bsrv, pi, g_pl9_bed_pkt);
+            sent_any = true;
+        }
+    }
+    return sent_any;
+}
+
+fn pl9_send_bedrock_particle_filtered(
+    bsrv:        bedrock_proto::Server&,
+    dim:         i32,
+    x:           f64,
+    y:           f64,
+    z:           f64,
+    name:        const u8[:],
+    viewers:     const u8[:],
+    viewer_mask: u64,
+) -> bool {
+    if bsrv.udp_fd < 0 { return false; }
+    var encoded = false;
+    var sent_any = false;
+    for pi in bsrv.peers.len {
+        if !bsrv.peers[pi].active || !bsrv.peers[pi].spawned
+            || bsrv.peers[pi].port <= 0 || bsrv.peers[pi].current_dim != dim {
+            continue;
+        }
+        let pidx = bsrv.peers[pi].player_idx;
+        let allow = if pidx >= 0 && pidx < 64 {
+            pl9_viewer_mask_allows(viewer_mask, pidx)
+        } else if pidx >= 64 {
+            viewers.len == 0 || pl9_bytes_eq(viewers, "@a")
+        } else {
+            viewer_mask != 0
+        };
+        if allow {
+            if !encoded {
+                pl9_encode_bedrock_particle(dim, x, y, z, name);
+                encoded = true;
+            }
+            bedrock_proto::send_reliable(bsrv, pi, g_pl9_bed_pkt);
+            sent_any = true;
+        }
+    }
+    return sent_any;
 }
 
 // Dimension-filtered sibling of `sync_pl9_domain_store`: drains & synchronizes Pl9DomainStore
@@ -364,18 +724,42 @@ fn sync_pl9_domain_store_dim(
                 for ci in jsrv.conns.len {
                     let c .= jsrv.conns[ci];
                     if c.fd >= 0 && c.state == java_proto::ConnState.Play
-                        && c.player_idx >= 0 && c.player_idx < 64
+                        && c.player_idx >= 0
                         && c.player_idx < pmgr.players.len
                         && pmgr.players[c.player_idx].dim == ev.dim {
-                        if (ev.viewer_mask & ((1 as u64) << (c.player_idx as u64))) != 0 {
+                        var allow_java = false;
+                        if c.player_idx < 64 {
+                            allow_java = pl9_viewer_mask_allows(ev.viewer_mask, c.player_idx);
+                        } else if pl9_viewer_allows_high_idx(ev.viewers, pmgr.players[c.player_idx].username) {
+                            allow_java = pl9_player_in_particle_range(
+                                pmgr.players[c.player_idx].x,
+                                pmgr.players[c.player_idx].y,
+                                pmgr.players[c.player_idx].z,
+                                ev.x,
+                                ev.y,
+                                ev.z,
+                                ev.force,
+                            );
+                        }
+                        if allow_java {
                             java_proto::send_conn(c, g_pl9_java_pkt);
                             sent_any = true;
                         }
                     }
                 }
-                if sent_any || ev.viewer_mask != 0 {
-                    pl9_encode_bedrock_particle(ev.dim, ev.x, ev.y, ev.z, ev.name);
-                    bedrock_proto::broadcast_game_packet_dim(bsrv, ev.dim, g_pl9_bed_pkt);
+                let sent_bed = pl9_send_bedrock_particle_filtered_dim(
+                    bsrv,
+                    pmgr,
+                    ev.dim,
+                    ev.x,
+                    ev.y,
+                    ev.z,
+                    ev.name,
+                    ev.force,
+                    ev.viewers,
+                    ev.viewer_mask,
+                );
+                if sent_any || sent_bed {
                     emitted++;
                 }
             } else {
@@ -417,16 +801,29 @@ fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
                 var sent_any = false;
                 for ci in jsrv.conns.len {
                     let c .= jsrv.conns[ci];
-                    if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.player_idx >= 0 && c.player_idx < 64 {
-                        if (ev.viewer_mask & ((1 as u64) << (c.player_idx as u64))) != 0 {
+                    if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.player_idx >= 0 {
+                        let allow_java = if c.player_idx < 64 {
+                            pl9_viewer_mask_allows(ev.viewer_mask, c.player_idx)
+                        } else {
+                            ev.viewers.len == 0 || pl9_bytes_eq(ev.viewers, "@a")
+                        };
+                        if allow_java {
                             java_proto::send_conn(c, g_pl9_java_pkt);
                             sent_any = true;
                         }
                     }
                 }
-                if sent_any || ev.viewer_mask != 0 {
-                    pl9_encode_bedrock_particle(ev.dim, ev.x, ev.y, ev.z, ev.name);
-                    bedrock_proto::broadcast_game_packet_dim(bsrv, ev.dim, g_pl9_bed_pkt);
+                let sent_bed = pl9_send_bedrock_particle_filtered(
+                    bsrv,
+                    ev.dim,
+                    ev.x,
+                    ev.y,
+                    ev.z,
+                    ev.name,
+                    ev.viewers,
+                    ev.viewer_mask,
+                );
+                if sent_any || sent_bed {
                     emitted++;
                 }
             } else {

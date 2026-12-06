@@ -39,6 +39,9 @@ fn sync_mob_entry(
 ) {
     if m.alive {
         if !m.spawned_net {
+            if !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z) || !is_finite(m.yaw) || !is_finite(m.head_yaw) || !is_finite(m.head_pitch) {
+                return;
+            }
             java_packets::encode_spawn_mob(g_sync_jmob_wire, m);
             if m.is_living {
                 java_packets::encode_mob_attributes(g_sync_jmob_wire, m);
@@ -81,7 +84,7 @@ fn sync_mob_entry(
             m.last_on_fire_net = on_fire;
             m.last_ignited_net = ignited;
             m.last_angry_net = angry;
-            m.last_health_net = m.health;
+            m.last_health_net = if is_finite(m.health) { m.health } else { 0.0 };
             m.last_sync_x = m.x;
             m.last_sync_y = m.y;
             m.last_sync_z = m.z;
@@ -91,15 +94,28 @@ fn sync_mob_entry(
             m.last_sync_ground = m.on_ground;
             m.spawned_net = true;
         } else {
-            let dx = m.x - m.last_sync_x;
-            let dy = m.y - m.last_sync_y;
-            let dz = m.z - m.last_sync_z;
-            let pos_changed = abs(dx) > 0.0005 || abs(dy) > 0.0005 || abs(dz) > 0.0005 || m.on_ground != m.last_sync_ground;
-            let rot_changed = java_packets::deg_to_angle(m.yaw) != java_packets::deg_to_angle(m.last_sync_yaw)
-                || java_packets::deg_to_angle(m.head_pitch) != java_packets::deg_to_angle(m.last_sync_pitch);
-            let head_changed = java_packets::deg_to_angle(m.head_yaw) != java_packets::deg_to_angle(m.last_sync_head_yaw);
+            let pos_finite = is_finite(m.x) && is_finite(m.y) && is_finite(m.z);
+            let rot_finite = is_finite(m.yaw) && is_finite(m.head_pitch);
+            let head_finite = is_finite(m.head_yaw);
+            let dx = if pos_finite { m.x - m.last_sync_x } else { 0.0 };
+            let dy = if pos_finite { m.y - m.last_sync_y } else { 0.0 };
+            let dz = if pos_finite { m.z - m.last_sync_z } else { 0.0 };
+            let delta_finite = is_finite(dx) && is_finite(dy) && is_finite(dz);
+            let pos_changed = pos_finite && (!delta_finite || abs(dx) > 0.0005 || abs(dy) > 0.0005 || abs(dz) > 0.0005 || m.on_ground != m.last_sync_ground);
+            let rot_changed = rot_finite && (
+                !is_finite(m.last_sync_yaw) || !is_finite(m.last_sync_pitch)
+                || java_packets::deg_to_angle(m.yaw) != java_packets::deg_to_angle(m.last_sync_yaw)
+                || java_packets::deg_to_angle(m.head_pitch) != java_packets::deg_to_angle(m.last_sync_pitch)
+            );
+            let head_changed = head_finite && (
+                !is_finite(m.last_sync_head_yaw)
+                || java_packets::deg_to_angle(m.head_yaw) != java_packets::deg_to_angle(m.last_sync_head_yaw)
+            );
+            let safe_yaw:   f32 = if is_finite(m.yaw) { m.yaw } else if is_finite(m.last_sync_yaw) { m.last_sync_yaw } else { 0.0 };
+            let safe_pitch: f32 = if is_finite(m.head_pitch) { m.head_pitch } else if is_finite(m.last_sync_pitch) { m.last_sync_pitch } else { 0.0 };
+            let safe_head:  f32 = if head_finite { m.head_yaw } else if is_finite(m.last_sync_head_yaw) { m.last_sync_head_yaw } else { 0.0 };
             if pos_changed {
-                if abs(dx) < 7.9 && abs(dy) < 7.9 && abs(dz) < 7.9 {
+                if delta_finite && abs(dx) < 7.9 && abs(dy) < 7.9 && abs(dz) < 7.9 {
                     let dxi = floor(dx * 4096.0 + 0.5) as i16;
                     let dyi = floor(dy * 4096.0 + 0.5) as i16;
                     let dzi = floor(dz * 4096.0 + 0.5) as i16;
@@ -111,9 +127,11 @@ fn sync_mob_entry(
                         java_packets::encode_move_entity_pos(g_sync_jmob_wire, m.entity_id, dxi, dyi, dzi, m.on_ground);
                     }
                 } else {
-                    java_packets::encode_entity_position_sync(g_sync_jmob_wire, m.entity_id, m.x, m.y, m.z, m.yaw, m.head_pitch, m.on_ground);
-                    m.last_sync_yaw = m.yaw;
-                    m.last_sync_pitch = m.head_pitch;
+                    java_packets::encode_entity_position_sync(g_sync_jmob_wire, m.entity_id, m.x, m.y, m.z, safe_yaw, safe_pitch, m.on_ground);
+                    if rot_finite {
+                        m.last_sync_yaw = m.yaw;
+                        m.last_sync_pitch = m.head_pitch;
+                    }
                 }
                 m.last_sync_x = m.x;
                 m.last_sync_y = m.y;
@@ -129,7 +147,7 @@ fn sync_mob_entry(
                 java_packets::encode_rotate_head(g_sync_jmob_wire, m.entity_id, m.head_yaw);
                 m.last_sync_head_yaw = m.head_yaw;
             }
-            if has_bedrock && (pos_changed || rot_changed || head_changed) {
+            if has_bedrock && pos_finite && (pos_changed || rot_changed || head_changed) {
                 g_sync_bmob_pkt.clear();
                 bedrock_packets::encode_move_actor_absolute_rot(
                     g_sync_bmob_pkt,
@@ -137,9 +155,9 @@ fn sync_mob_entry(
                     m.x as f32,
                     m.y as f32,
                     m.z as f32,
-                    m.head_pitch,
-                    m.yaw,
-                    m.head_yaw,
+                    safe_pitch,
+                    safe_yaw,
+                    safe_head,
                     m.on_ground,
                 );
                 bedrock_proto::broadcast_game_packet_dim(bsrv, m.dim, g_sync_bmob_pkt);
@@ -150,14 +168,18 @@ fn sync_mob_entry(
             if on_fire != m.last_on_fire_net || ignited != m.last_ignited_net || angry != m.last_angry_net {
                 if on_fire != m.last_on_fire_net || ignited != m.last_ignited_net {
                     java_packets::encode_mob_metadata(g_sync_jmob_wire, m);
-                    m.last_health_net = m.health;
+                    if is_finite(m.health) { m.last_health_net = m.health; }
                 }
                 if m.species == mob::MOB_WOLF && angry != m.last_angry_net {
                     java_packets::encode_wolf_anger_metadata(g_sync_jmob_wire, m.entity_id, angry);
                 }
                 if has_bedrock {
                     g_sync_bmob_type.clear();
-                    ensure_mc_prefix(mob::def_by_id(m.species).name, g_sync_bmob_type);
+                    if m.vanilla_entity_id >= 0 {
+                        ensure_mc_prefix(mob::vanilla_entity_short_name(m.vanilla_entity_id), g_sync_bmob_type);
+                    } else {
+                        ensure_mc_prefix(mob::def_by_id(m.species).name, g_sync_bmob_type);
+                    }
                     g_sync_bmob_pkt.clear();
                     bedrock_packets::encode_set_actor_data_mob(
                         g_sync_bmob_pkt,
@@ -176,7 +198,7 @@ fn sync_mob_entry(
                 m.last_ignited_net = ignited;
                 m.last_angry_net = angry;
             }
-            if m.is_living && m.health != m.last_health_net {
+            if m.is_living && is_finite(m.health) && m.health != m.last_health_net {
                 java_packets::encode_mob_health_metadata(g_sync_jmob_wire, m.entity_id, m.health);
                 m.last_health_net = m.health;
             }
@@ -658,7 +680,7 @@ fn sync_minecart_entry(
             var blnk: u8[>..] = [];
             if m.rider_entity_id > 0 {
                 encode_vehicle_link_crossplay(jwire, blnk, m.id, m.rider_entity_id, true);
-            } else {
+            } else if m.last_rider_entity_id > 0 {
                 encode_vehicle_link_crossplay(jwire, blnk, m.id, m.last_rider_entity_id, false);
             }
             if blnk.len > 0 {

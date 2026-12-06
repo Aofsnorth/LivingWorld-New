@@ -7,6 +7,7 @@ import entity.drops;
 import entity.mob;
 import entity.combat_sim;
 import gameplay.container;
+import gameplay.anticheat;
 import world.world;
 import world.hunger;
 import world.redstone;
@@ -65,6 +66,35 @@ fn find_matching_bedrock_chest_partner(
     return find_matching_bedrock_chest_partner_dim(w, world::DIM_OVERWORLD, containers, bx, by, bz, target_name);
 }
 
+fn bint_y_in_bounds(dim: i32, y: i32) -> bool {
+    if dim == world::DIM_NETHER { return y >= 0 && y <= 127; }
+    if dim == world::DIM_END { return y >= 0 && y <= 255; }
+    return y >= -64 && y <= 319;
+}
+
+fn bint_can_interact_block(pmgr: player::Manager&, pidx: i64, bx: i32, by: i32, bz: i32) -> bool {
+    if pidx < 0 || pidx >= pmgr.players.len { return false; }
+    if !pmgr.players[pidx].alive || pmgr.players[pidx].gamemode == 3 {
+        return false;
+    }
+    let pdim = pmgr.players[pidx].dim;
+    if !bint_y_in_bounds(pdim, by) {
+        return false;
+    }
+    return anticheat::check_player_block_reach_dim(
+        pdim,
+        pmgr.players[pidx].x,
+        pmgr.players[pidx].y,
+        pmgr.players[pidx].z,
+        pdim,
+        bx,
+        by,
+        bz,
+        pmgr.players[pidx].gamemode == 1,
+        pmgr.players[pidx].ac_profile,
+    );
+}
+
 fn try_open_bedrock_container_or_bed(
     s:          Server&,
     peer_idx:   i64,
@@ -77,6 +107,7 @@ fn try_open_bedrock_container_or_bed(
     pmgr:       player::Manager&,
     containers: container::Store&,
 ) -> bool {
+    if !bint_can_interact_block(pmgr, pidx, bx, by, bz) { return true; }
     if pmgr.players[pidx].sneaking { return false; }
     g_bint_name.clear();
     blocks::append_name(target_blk, g_bint_name);
@@ -269,9 +300,6 @@ fn try_open_bedrock_container_or_bed(
             // Nether/End beds fall through to try_interact_bedrock_block_with_mobs for vanilla explosion.
             return false;
         }
-        if !pmgr.players[pidx].alive || pmgr.players[pidx].gamemode == 3 {
-            return true;
-        }
         // Canonical helper wraps w.daytime modulo world::DAY_LENGTH_TICKS (including negative values)
         // and enforces vanilla Clear/Rain/Thunder sleep windows.
         let is_night = world::can_sleep(w);
@@ -345,6 +373,7 @@ fn try_interact_bedrock_block_with_mobs(
     mobs:                 mob::Store&,
     containers:           container::Store&,
 ) -> bool {
+    if !bint_can_interact_block(pmgr, pidx, bx, by, bz) { return true; }
     if !allow_block_interact { return false; }
     // Ring Bell (BlockEvent + Bell BlockActorData + sound + crossplay relay)
     if redstone::is_bell(target_blk) {
@@ -488,9 +517,10 @@ fn try_interact_bedrock_block_with_mobs(
                 } else {
                     pmgr.players[pidx].inventory[hslot].count--;
                     let rep_st = item::ItemStack { item_id: fres.replace_held_id, count: 1 };
-                    if !player::give_item(pmgr.players[pidx], rep_st) {
+                    let rep_rem = player::give_item_remainder(pmgr.players[pidx], rep_st);
+                    if rep_rem > 0 {
                         let p_r = pmgr.players[pidx];
-                        let _ = drops::spawn_dim(drop_store, p_r.dim, p_r.x, p_r.y + 0.5, p_r.z, rep_st);
+                        let _ = drops::spawn_dim(drop_store, p_r.dim, p_r.x, p_r.y + 0.5, p_r.z, item::ItemStack { item_id: fres.replace_held_id, count: rep_rem });
                     }
                 }
                 inv_dirty = true;
@@ -504,8 +534,9 @@ fn try_interact_bedrock_block_with_mobs(
         }
         if fres.give_item_id != item::ITEM_AIR && fres.give_item_count > 0 {
             let gst = item::ItemStack { item_id: fres.give_item_id, count: fres.give_item_count };
-            if !player::give_item(pmgr.players[pidx], gst) {
-                let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.8, bz + 0.5, gst);
+            let rem = player::give_item_remainder(pmgr.players[pidx], gst);
+            if rem > 0 {
+                let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.8, bz + 0.5, item::ItemStack { item_id: fres.give_item_id, count: rem });
             }
             inv_dirty = true;
         }
@@ -625,7 +656,7 @@ fn try_interact_bedrock_block_with_mobs(
         blocks::append_canonical_state(new_st, g_bint_state);
         if is_door_name(g_bint_name) {
             let other_y = if name_contains(g_bint_state, "half=lower") { by + 1 } else { by - 1 };
-            if other_y >= -64 && other_y <= 319 {
+            if bint_y_in_bounds(rdim, other_y) {
                 emit_block_change_dim(s, rdim, bx, other_y, bz, world::get_block_dim(w, rdim, bx, other_y, bz));
             }
         }

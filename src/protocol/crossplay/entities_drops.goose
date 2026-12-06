@@ -220,7 +220,7 @@ fn sync_drops(
                     var jxp: u8[>..] = [];
                     java_packets::encode_set_experience(jxp, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
                     for &c in jsrv.conns {
-                        if c.fd >= 0 && c.entity_id == p.entity_id {
+                        if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.entity_id == p.entity_id {
                             java_proto::send_conn(c, jxp);
                             break;
                         }

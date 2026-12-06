@@ -22,7 +22,8 @@ import protocol.bedrock.play_inventory;
 import protocol.bedrock.play_break;
 import protocol.bedrock.play_movement_world;
 
-const ANIMATE_CRITICAL_HIT: u8 = 4;
+const ANIMATE_CRITICAL_HIT:  u8  = 4;
+const MAX_RUNTIME_ENTITY_ID: u64 = 2147483647;
 
 // Module-level reusable scratch buffers for Bedrock melee combat packet encoding and mob drops.
 var g_bmelee_pkt:   u8[>..]              = [];
@@ -57,19 +58,26 @@ fn apply_bedrock_sweep_mobs(
     mobs:       mob::Store&,
 ) {
     let atk_eid = pmgr.players[pidx].entity_id;
+    let atk_dim = pmgr.players[pidx].dim;
     for si in mobs.mobs.len {
-        if si == skip_midx || !mobs.mobs[si].alive { continue; }
+        if si == skip_midx || !mobs.mobs[si].alive || mobs.mobs[si].dim != atk_dim { continue; }
         let dy = mobs.mobs[si].y - cy;
-        if dy > 1.0 || dy < -1.0 { continue; }
+        if !(dy >= -1.0 && dy <= 1.0) { continue; }
         let sdx = mobs.mobs[si].x - cx;
         let sdz = mobs.mobs[si].z - cz;
-        if sdx * sdx + sdz * sdz > 1.0 { continue; }
+        let sd2 = sdx * sdx + sdz * sdz;
+        if !(sd2 <= 1.0) { continue; }
         let _, sdealt, skilled = mob::damage_mob_by_attacker(mobs, si, atk_eid, sw_dmg as f32, 0.0, 0.0);
         if sdealt {
             g_bmelee_pkt.clear();
             bedrock_packets::encode_actor_event(g_bmelee_pkt, mobs.mobs[si].entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
             broadcast_game_packet_dim(s, mobs.mobs[si].dim, g_bmelee_pkt);
             if skilled {
+                if mobs.mobs[si].rider_entity_id > 0 {
+                    let old_rider = mobs.mobs[si].rider_entity_id;
+                    mobs.mobs[si].rider_entity_id = -1;
+                    dismount_bedrock_rider_by_entity_id(s, pmgr, old_rider, mobs.mobs[si].entity_id, mobs.mobs[si].x, mobs.mobs[si].y, mobs.mobs[si].z, w);
+                }
                 g_bmelee_drops.clear();
                 let sxp = loot::eval_mob_loot_all(mob::kind_to_id(mobs.mobs[si].kind), w.rng_state, g_bmelee_drops);
                 for ds in g_bmelee_drops {
@@ -118,7 +126,8 @@ fn handle_bedrock_attack_entity(
     mobs:       mob::Store&,
 ) {
     // Attack minecart, boat, mob, or player
-    if pmgr.players[pidx].health <= 0.0 || pmgr.players[pidx].gamemode == 3 { return; }
+    if !pmgr.players[pidx].alive || !(pmgr.players[pidx].health > 0.0) || pmgr.players[pidx].gamemode == 3 { return; }
+    if tx.target_runtime == 0 || tx.target_runtime > MAX_RUNTIME_ENTITY_ID { return; }
     let atk_gm = pmgr.players[pidx].gamemode;
     let atk_eid = pmgr.players[pidx].entity_id;
     let atk_x = pmgr.players[pidx].x;
@@ -130,7 +139,14 @@ fn handle_bedrock_attack_entity(
     let atk_on_ground = pmgr.players[pidx].on_ground;
     let atk_exempt = atk_gm == 1 || pmgr.players[pidx].ac_profile.exempt;
     broadcast_player_swing(s, peer_idx, pmgr, pidx);
-    let hslot: i64 = if tx.hotbar_slot >= 0 && tx.hotbar_slot < 9 { tx.hotbar_slot } else { pmgr.players[pidx].selected_slot };
+    let cur_slot: i64 = if pmgr.players[pidx].selected_slot < 9 { pmgr.players[pidx].selected_slot } else { 0 };
+    let hslot:    i64 = if tx.hotbar_slot >= 0 && tx.hotbar_slot < 9 { tx.hotbar_slot } else { cur_slot };
+    if hslot != cur_slot {
+        pmgr.players[pidx].selected_slot = hslot as u8;
+        pmgr.players[pidx].attack_ticks = 0;
+        pmgr.players[pidx].swing_saved_tick = -1;
+        pmgr.players[pidx].swing_saved_attack_ticks = 0;
+    }
     let held_id = if !item::is_empty(pmgr.players[pidx].inventory[hslot]) { pmgr.players[pidx].inventory[hslot].item_id } else { item::ITEM_AIR };
     let base_dmg = combat::weapon_damage(held_id);
     if pmgr.players[pidx].swing_saved_tick >= 0
@@ -147,40 +163,42 @@ fn handle_bedrock_attack_entity(
     let kb = combat::knockback_vector(atk_yaw, atk_sprinting, 0);
     let target_id = tx.target_runtime as i32;
     let atk_dim = pmgr.players[pidx].dim;
-    var mc_old_rider: i32 = -1;
-    var mc_dim:       i32 = atk_dim;
-    var mc_x:         f64 = 0.0;
-    var mc_y:         f64 = 0.0;
-    var mc_z:         f64 = 0.0;
     let mc_pre_idx = minecart::find_by_id_dim(minecart::g_minecarts, atk_dim, target_id);
     if mc_pre_idx >= 0 {
-        mc_old_rider = minecart::g_minecarts.items[mc_pre_idx].rider_entity_id;
-        mc_dim = minecart::g_minecarts.items[mc_pre_idx].dim;
-        mc_x = minecart::g_minecarts.items[mc_pre_idx].x;
-        mc_y = minecart::g_minecarts.items[mc_pre_idx].y;
-        mc_z = minecart::g_minecarts.items[mc_pre_idx].z;
-    }
-    let mc_hit, mc_broken = minecart::attack_minecart_dim(
-        minecart::g_minecarts,
-        atk_dim,
-        target_id,
-        final_dmg as f32,
-        atk_gm == 1,
-        drop_store,
-        pmgr,
-    );
-    if mc_hit {
-        pmgr.players[pidx].attack_ticks = 0;
-        if mc_broken {
-            if mc_old_rider > 0 {
-                dismount_bedrock_rider_by_entity_id(s, pmgr, mc_old_rider, target_id, mc_x, mc_y, mc_z, w);
-            }
-        } else {
-            g_bmelee_pkt.clear();
-            bedrock_packets::encode_actor_event(g_bmelee_pkt, target_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
-            broadcast_game_packet_dim(s, mc_dim, g_bmelee_pkt);
+        let mc_old_rider = minecart::g_minecarts.items[mc_pre_idx].rider_entity_id;
+        let mc_dim = minecart::g_minecarts.items[mc_pre_idx].dim;
+        let mc_x = minecart::g_minecarts.items[mc_pre_idx].x;
+        let mc_y = minecart::g_minecarts.items[mc_pre_idx].y;
+        let mc_z = minecart::g_minecarts.items[mc_pre_idx].z;
+        let mdx = mc_x - atk_x;
+        let mdy = mc_y - atk_y;
+        let mdz = mc_z - atk_z;
+        let md2 = mdx * mdx + mdy * mdy + mdz * mdz;
+        if !atk_exempt && !(md2 <= 42.25) {
+            return;
         }
-        return;
+        let mc_hit, mc_broken = minecart::attack_minecart_dim(
+            minecart::g_minecarts,
+            atk_dim,
+            target_id,
+            final_dmg as f32,
+            atk_gm == 1,
+            drop_store,
+            pmgr,
+        );
+        if mc_hit {
+            pmgr.players[pidx].attack_ticks = 0;
+            if mc_broken {
+                if mc_old_rider > 0 {
+                    dismount_bedrock_rider_by_entity_id(s, pmgr, mc_old_rider, target_id, mc_x, mc_y, mc_z, w);
+                }
+            } else {
+                g_bmelee_pkt.clear();
+                bedrock_packets::encode_actor_event(g_bmelee_pkt, target_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
+                broadcast_game_packet_dim(s, mc_dim, g_bmelee_pkt);
+            }
+            return;
+        }
     }
     let bidx = boat::find_by_entity_id_dim(atk_dim, target_id);
     if bidx >= 0 {
@@ -188,7 +206,8 @@ fn handle_bedrock_attack_entity(
         let bdx = boat::g_boats[bidx].x - atk_x;
         let bdy = boat::g_boats[bidx].y - atk_y;
         let bdz = boat::g_boats[bidx].z - atk_z;
-        if !atk_exempt && (bdx * bdx + bdy * bdy + bdz * bdz) > 42.25 {
+        let bd2 = bdx * bdx + bdy * bdy + bdz * bdz;
+        if !atk_exempt && !(bd2 <= 42.25) {
             return;
         }
         pmgr.players[pidx].attack_ticks = 0;
@@ -223,7 +242,7 @@ fn handle_bedrock_attack_entity(
         return;
     }
     let midx = mob::find_by_entity_id(mobs, target_id);
-    if midx >= 0 {
+    if midx >= 0 && mobs.mobs[midx].alive {
         let mx = mobs.mobs[midx].x;
         let my = mobs.mobs[midx].y;
         let mz = mobs.mobs[midx].z;
@@ -293,7 +312,9 @@ fn handle_bedrock_attack_entity(
         }
     } else {
         for ti in pmgr.players.len {
-            if ti != pidx && pmgr.players[ti].online && pmgr.players[ti].entity_id == target_id {
+            if ti != pidx && pmgr.players[ti].online && pmgr.players[ti].alive
+                && pmgr.players[ti].health > 0.0 && pmgr.players[ti].gamemode != 3
+                && pmgr.players[ti].entity_id == target_id {
                 let vt_x = pmgr.players[ti].x;
                 let vt_y = pmgr.players[ti].y;
                 let vt_z = pmgr.players[ti].z;
@@ -336,14 +357,16 @@ fn handle_bedrock_attack_entity(
                                 s, pidx, -1, vt_x, vt_y, vt_z, sw_dmg, w, pmgr, drop_store, mobs,
                             );
                             for oi in pmgr.players.len {
-                                if oi == pidx || oi == ti || !pmgr.players[oi].online || !pmgr.players[oi].alive {
+                                if oi == pidx || oi == ti || !pmgr.players[oi].online || !pmgr.players[oi].alive
+                                    || pmgr.players[oi].dim != atk_dim || pmgr.players[oi].gamemode == 3 {
                                     continue;
                                 }
                                 let dy = pmgr.players[oi].y - vt_y;
-                                if dy > 1.0 || dy < -1.0 { continue; }
+                                if !(dy >= -1.0 && dy <= 1.0) { continue; }
                                 let sdx = pmgr.players[oi].x - vt_x;
                                 let sdz = pmgr.players[oi].z - vt_z;
-                                if sdx * sdx + sdz * sdz > 1.0 { continue; }
+                                let sd2 = sdx * sdx + sdz * sdz;
+                                if !(sd2 <= 1.0) { continue; }
                                 player::record_damage_cause(pmgr.players[oi], "player", pmgr.players[pidx].username);
                                 let sdealt, _ = player::apply_melee_damage_from(pmgr.players[oi], sw_dmg, false, held_id, atk_x, atk_z);
                                 if sdealt > 0.0 {

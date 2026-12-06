@@ -205,7 +205,12 @@ fn sync_player_positions(
                                     java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
                                     g_cp_plr_java_pkt.clear();
                                     java_packets::encode_player_info_remove(g_cp_plr_java_pkt, p.uuid);
-                                    java_packets::encode_player_info_add(g_cp_plr_java_pkt, p);
+                                    java_packets::encode_player_info_add_with_skin(
+                                        g_cp_plr_java_pkt,
+                                        p,
+                                        pmgr.skins[sslot].skin_tex_val,
+                                        pmgr.skins[sslot].skin_tex_sig,
+                                    );
                                     java_proto::broadcast_play(jsrv, g_cp_plr_java_pkt);
                                     g_cp_plr_java_pkt.clear();
                                     java_packets::encode_spawn_player_entity(g_cp_plr_java_pkt, p);
@@ -228,8 +233,20 @@ fn sync_player_positions(
                         }
                     }
                     if !p.java_spawned {
+                        if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) || !is_finite(p.yaw) || !is_finite(p.pitch) {
+                            continue;
+                        }
                         g_cp_plr_java_pkt.clear();
-                        java_packets::encode_player_info_add(g_cp_plr_java_pkt, p);
+                        if sslot >= 0 && sslot < pmgr.skins.len {
+                            java_packets::encode_player_info_add_with_skin(
+                                g_cp_plr_java_pkt,
+                                p,
+                                pmgr.skins[sslot].skin_tex_val,
+                                pmgr.skins[sslot].skin_tex_sig,
+                            );
+                        } else {
+                            java_packets::encode_player_info_add(g_cp_plr_java_pkt, p);
+                        }
                         java_proto::broadcast_play(jsrv, g_cp_plr_java_pkt);
                         g_cp_plr_java_pkt.clear();
                         java_packets::encode_spawn_player_entity(g_cp_plr_java_pkt, p);
@@ -256,26 +273,28 @@ fn sync_player_positions(
                         p.last_sync_pitch = p.pitch;
                         p.last_sync_ground = p.on_ground;
                     } else {
-                        let moved = p.x != p.last_sync_x || p.y != p.last_sync_y || p.z != p.last_sync_z;
-                        let rotated = p.yaw != p.last_sync_yaw || p.pitch != p.last_sync_pitch || p.on_ground != p.last_sync_ground;
-                        if moved || keepalive_sync {
-                            g_cp_plr_java_pkt.clear();
-                            java_packets::encode_entity_position_sync(g_cp_plr_java_pkt, p.entity_id, p.x, p.y, p.z, p.yaw, p.pitch, p.on_ground);
-                            java_packets::encode_rotate_head(g_cp_plr_java_pkt, p.entity_id, p.yaw);
-                            java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
-                        } else if rotated {
-                            g_cp_plr_java_pkt.clear();
-                            java_packets::encode_move_entity_rot(g_cp_plr_java_pkt, p.entity_id, p.yaw, p.pitch, p.on_ground);
-                            java_packets::encode_rotate_head(g_cp_plr_java_pkt, p.entity_id, p.yaw);
-                            java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
-                        }
-                        if moved || rotated {
-                            p.last_sync_x = p.x;
-                            p.last_sync_y = p.y;
-                            p.last_sync_z = p.z;
-                            p.last_sync_yaw = p.yaw;
-                            p.last_sync_pitch = p.pitch;
-                            p.last_sync_ground = p.on_ground;
+                        if is_finite(p.x) && is_finite(p.y) && is_finite(p.z) && is_finite(p.yaw) && is_finite(p.pitch) {
+                            let moved = p.x != p.last_sync_x || p.y != p.last_sync_y || p.z != p.last_sync_z;
+                            let rotated = p.yaw != p.last_sync_yaw || p.pitch != p.last_sync_pitch || p.on_ground != p.last_sync_ground;
+                            if moved || keepalive_sync {
+                                g_cp_plr_java_pkt.clear();
+                                java_packets::encode_entity_position_sync(g_cp_plr_java_pkt, p.entity_id, p.x, p.y, p.z, p.yaw, p.pitch, p.on_ground);
+                                java_packets::encode_rotate_head(g_cp_plr_java_pkt, p.entity_id, p.yaw);
+                                java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
+                            } else if rotated {
+                                g_cp_plr_java_pkt.clear();
+                                java_packets::encode_move_entity_rot(g_cp_plr_java_pkt, p.entity_id, p.yaw, p.pitch, p.on_ground);
+                                java_packets::encode_rotate_head(g_cp_plr_java_pkt, p.entity_id, p.yaw);
+                                java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
+                            }
+                            if moved || rotated {
+                                p.last_sync_x = p.x;
+                                p.last_sync_y = p.y;
+                                p.last_sync_z = p.z;
+                                p.last_sync_yaw = p.yaw;
+                                p.last_sync_pitch = p.pitch;
+                                p.last_sync_ground = p.on_ground;
+                            }
                         }
                         if p.meta_dirty {
                             g_cp_plr_java_pkt.clear();
@@ -334,6 +353,9 @@ fn sync_player_positions(
                 if p.online {
                     if !bedrock_present { continue; }
                     if !p.bedrock_spawned {
+                        if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) || !is_finite(p.yaw) || !is_finite(p.pitch) {
+                            continue;
+                        }
                         let sslot = p.skin_slot;
                         g_cp_plr_skin_pkt.clear();
                         if sslot >= 0 && sslot < pmgr.skins.len {
@@ -384,6 +406,11 @@ fn sync_player_positions(
                             p.inventory[ARMOR_SLOT_BOOTS].item_id,
                         );
                         bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_cp_plr_bedr_pkt);
+                        g_cp_plr_msg_buf.clear();
+                        format(g_cp_plr_msg_buf, "§e", p.username, " joined the game");
+                        g_cp_plr_bedr_pkt.clear();
+                        bedrock_packets::encode_text(g_cp_plr_bedr_pkt, bedrock_packets::TEXT_MESSAGE_ONLY, "", g_cp_plr_msg_buf);
+                        bedrock_proto::broadcast_game_packet(bsrv, g_cp_plr_bedr_pkt);
                         p.bedrock_spawned = true;
                         p.meta_dirty = false;
                         p.last_sync_held_id = hstj0.item_id;
@@ -398,32 +425,34 @@ fn sync_player_positions(
                         p.last_sync_pitch = p.pitch;
                         p.last_sync_ground = p.on_ground;
                     } else {
-                        let changed = p.x != p.last_sync_x
-                            || p.y != p.last_sync_y
-                            || p.z != p.last_sync_z
-                            || p.yaw != p.last_sync_yaw
-                            || p.pitch != p.last_sync_pitch
-                            || p.on_ground != p.last_sync_ground;
-                        if changed || keepalive_sync {
-                            g_cp_plr_bedr_pkt.clear();
-                            bedrock_packets::encode_move_player_tick(
-                                g_cp_plr_bedr_pkt,
-                                p.entity_id as! u64,
-                                p.x as f32,
-                                (p.y + BEDROCK_EYE_HEIGHT) as f32,
-                                p.z as f32,
-                                p.pitch,
-                                p.yaw,
-                                p.on_ground,
-                                tick,
-                            );
-                            bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_cp_plr_bedr_pkt);
-                            p.last_sync_x = p.x;
-                            p.last_sync_y = p.y;
-                            p.last_sync_z = p.z;
-                            p.last_sync_yaw = p.yaw;
-                            p.last_sync_pitch = p.pitch;
-                            p.last_sync_ground = p.on_ground;
+                        if is_finite(p.x) && is_finite(p.y) && is_finite(p.z) && is_finite(p.yaw) && is_finite(p.pitch) {
+                            let changed = p.x != p.last_sync_x
+                                || p.y != p.last_sync_y
+                                || p.z != p.last_sync_z
+                                || p.yaw != p.last_sync_yaw
+                                || p.pitch != p.last_sync_pitch
+                                || p.on_ground != p.last_sync_ground;
+                            if changed || keepalive_sync {
+                                g_cp_plr_bedr_pkt.clear();
+                                bedrock_packets::encode_move_player_tick(
+                                    g_cp_plr_bedr_pkt,
+                                    p.entity_id as! u64,
+                                    p.x as f32,
+                                    (p.y + BEDROCK_EYE_HEIGHT) as f32,
+                                    p.z as f32,
+                                    p.pitch,
+                                    p.yaw,
+                                    p.on_ground,
+                                    tick,
+                                );
+                                bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_cp_plr_bedr_pkt);
+                                p.last_sync_x = p.x;
+                                p.last_sync_y = p.y;
+                                p.last_sync_z = p.z;
+                                p.last_sync_yaw = p.yaw;
+                                p.last_sync_pitch = p.pitch;
+                                p.last_sync_ground = p.on_ground;
+                            }
                         }
                         if p.meta_dirty {
                             g_cp_plr_bedr_pkt.clear();

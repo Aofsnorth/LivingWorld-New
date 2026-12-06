@@ -32,6 +32,17 @@ const JAVA_SCORE_SLOT_BELOWNAME: i32 = 2;
 
 const JAVA_OBJ_MODE_CREATE: u8 = 0;
 const JAVA_OBJ_MODE_REMOVE: u8 = 1;
+const JAVA_OBJ_MODE_UPDATE: u8 = 2;
+
+struct CuiCreatedObj {
+    active: bool = false,
+    off:    i64  = 0,
+    len:    i64  = 0,
+    cap:    i64  = 0,
+}
+
+var g_cui_created_objs: CuiCreatedObj[>..] = [];
+var g_cui_created_pool: u8[>..]            = [];
 
 // Reusable module-level scratch buffers (distinct to prevent aliasing across encode helpers).
 var g_cui_text:  u8[>..] = [];
@@ -283,6 +294,65 @@ fn encode_bedrock_remove_score(out: u8[>..]&, scoreboard_id: i64, objective: con
     bedrock_packets::encode_set_score_remove(out, scoreboard_id, objective);
 }
 
+fn reset_scoreboard_sync_cache() {
+    g_cui_created_objs.clear();
+    g_cui_created_pool.clear();
+}
+
+fn cui_find_created_obj(objective: const u8[:]) -> i64 {
+    for i in g_cui_created_objs.len {
+        let e = g_cui_created_objs[i];
+        if !e.active || e.len != objective.len { continue; }
+        var matched = true;
+        for j in e.len {
+            if g_cui_created_pool[e.off + j] != objective[j] {
+                matched = false;
+                break;
+            }
+        }
+        if matched { return i; }
+    }
+    return -1;
+}
+
+fn cui_is_objective_created(objective: const u8[:]) -> bool {
+    return cui_find_created_obj(objective) >= 0;
+}
+
+fn cui_mark_created_obj(objective: const u8[:]) {
+    if cui_find_created_obj(objective) >= 0 { return; }
+    for i in g_cui_created_objs.len {
+        if !g_cui_created_objs[i].active && g_cui_created_objs[i].cap >= objective.len {
+            let off = g_cui_created_objs[i].off;
+            for j in objective.len { g_cui_created_pool[off + j] = objective[j]; }
+            g_cui_created_objs[i].len = objective.len;
+            g_cui_created_objs[i].active = true;
+            return;
+        }
+    }
+    let off = g_cui_created_pool.len;
+    for j in objective.len { g_cui_created_pool.push(objective[j]); }
+    let entry = CuiCreatedObj { active: true, off: off, len: objective.len, cap: objective.len };
+    for i in g_cui_created_objs.len {
+        if !g_cui_created_objs[i].active {
+            g_cui_created_objs[i] = entry;
+            return;
+        }
+    }
+    g_cui_created_objs.push(entry);
+}
+
+fn cui_unmark_created_obj(objective: const u8[:]) {
+    let idx = cui_find_created_obj(objective);
+    if idx < 0 { return; }
+    g_cui_created_objs[idx].active = false;
+    for i in g_cui_created_objs.len {
+        if g_cui_created_objs[i].active { return; }
+    }
+    g_cui_created_objs.clear();
+    g_cui_created_pool.clear();
+}
+
 fn broadcast_scoreboard_objective(
     jsrv:         java_proto::Server&,
     bsrv:         bedrock_proto::Server&,
@@ -291,8 +361,35 @@ fn broadcast_scoreboard_objective(
     java_slot:    i32,
     sort_order:   i32,
 ) {
+    let exists = cui_find_created_obj(objective) >= 0;
+    let mode: u8 = if exists { JAVA_OBJ_MODE_UPDATE } else { JAVA_OBJ_MODE_CREATE };
     g_cui_jpkt.clear();
-    encode_java_set_objective(g_cui_jpkt, objective, JAVA_OBJ_MODE_CREATE, display_name, 0);
+    encode_java_set_objective(g_cui_jpkt, objective, mode, display_name, 0);
+    if java_slot >= 0 {
+        encode_java_set_display_objective(g_cui_jpkt, java_slot, objective);
+    }
+    java_proto::broadcast_play(jsrv, g_cui_jpkt);
+    if !exists {
+        cui_mark_created_obj(objective);
+    }
+
+    if java_slot >= 0 {
+        g_cui_bpkt.clear();
+        encode_bedrock_set_display_objective(g_cui_bpkt, java_slot_to_bedrock_slot(java_slot), objective, display_name, sort_order);
+        bedrock_proto::broadcast_game_packet(bsrv, g_cui_bpkt);
+    }
+}
+
+fn broadcast_scoreboard_display_slot(
+    jsrv:         java_proto::Server&,
+    bsrv:         bedrock_proto::Server&,
+    objective:    const u8[:],
+    display_name: const u8[:],
+    java_slot:    i32,
+    sort_order:   i32,
+) {
+    if java_slot < 0 { return; }
+    g_cui_jpkt.clear();
     encode_java_set_display_objective(g_cui_jpkt, java_slot, objective);
     java_proto::broadcast_play(jsrv, g_cui_jpkt);
 
@@ -309,6 +406,7 @@ fn broadcast_scoreboard_remove(jsrv: java_proto::Server&, bsrv: bedrock_proto::S
     g_cui_bpkt.clear();
     encode_bedrock_remove_objective(g_cui_bpkt, objective);
     bedrock_proto::broadcast_game_packet(bsrv, g_cui_bpkt);
+    cui_unmark_created_obj(objective);
 }
 
 fn broadcast_scoreboard_score(

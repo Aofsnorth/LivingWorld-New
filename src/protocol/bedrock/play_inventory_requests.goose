@@ -103,11 +103,14 @@ fn compute_beacon_pyramid_level(w: world::World&, dim: i32, bx: i32, by: i32, bz
 }
 
 fn peer_beacon_pyramid_level(s: Server&, peer_idx: i64, w: world::World&, dim: i32) -> i32 {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return 0; }
+    let open_dim = peer_open_dim(s, peer_idx);
+    if dim != open_dim || s.peers[peer_idx].current_dim != open_dim { return 0; }
     if s.peers[peer_idx].open_window_id == WINDOW_ID_WORKSTATION
         && s.peers[peer_idx].open_container_type == BEDROCK_WS_TYPE_BEACON {
         return compute_beacon_pyramid_level(
             w,
-            dim,
+            open_dim,
             s.peers[peer_idx].open_bx,
             s.peers[peer_idx].open_by,
             s.peers[peer_idx].open_bz,
@@ -128,8 +131,11 @@ fn apply_item_stack_request_in_world_ex(
     tick:         u64,
     beacon_level: i32,
 ) {
-    var touched_cid:  u8[..32] = [];
-    var touched_slot: u8[..32] = [];
+    var touched_cid:       u8[..32] = [];
+    var touched_slot:      u8[..32] = [];
+    var pre_consumed_grid: u8[9]    = [0; 9];
+    var pre_consumed_slot: i64      = -1;
+    var pre_consumed_cnt:  u8       = 0;
     var took_furnace_output = false;
     var req_failed = false;
     for act in req.actions {
@@ -148,31 +154,81 @@ fn apply_item_stack_request_in_world_ex(
             // Materializes results_slot into CONTAINER_CREATED_OUTPUT (already populated by CraftRecipe / CraftCreative).
         } else if act.kind == bedrock_packets::STACK_ACT_CRAFT_RECIPE
             || act.kind == bedrock_packets::STACK_ACT_CRAFT_RECIPE_AUTO {
+            if !item::is_empty(s.peers[peer_idx].created_output) {
+                req_failed = true;
+                break;
+            }
             let times: u8 = if act.times_crafted > 0 { act.times_crafted } else { 1 };
-            let out_id, out_cnt, ok_rec = bedrock_packets::lookup_bedrock_recipe(act.recipe_net_id);
-            if ok_rec && out_id != item::ITEM_AIR && out_cnt > 0 {
-                let total_i = (out_cnt as i32) * times;
-                let total: u8 = if total_i > 64 { 64 } else { total_i as u8 };
-                s.peers[peer_idx].created_output = item::ItemStack { item_id: out_id, count: total };
-            } else {
-                // Fallback: preview live ItemStacks on the 3x3 (or 2x2) crafting grid so
-                // shapeless gear repair enforces the vanilla RepairItemRecipe 5% bonus formula.
-                var matched = crafting::preview_stacks(s.peers[peer_idx].craft_grid[..9], 3, 3);
-                if item::is_empty(matched) {
-                    matched = crafting::preview_stacks(s.peers[peer_idx].craft_grid[..4], 2, 2);
+            var has_3x3_items = false;
+            var gi: i64 = 4;
+            while gi < 9 {
+                if !item::is_empty(s.peers[peer_idx].craft_grid[gi]) {
+                    has_3x3_items = true;
+                    break;
                 }
-                if !item::is_empty(matched) {
-                    let total_i = (matched.count as i32) * times;
-                    matched.count = if total_i > 64 { 64 } else { total_i as u8 };
-                    s.peers[peer_idx].created_output = matched;
+                gi++;
+            }
+            let out_id, out_cnt, ok_rec = bedrock_packets::lookup_bedrock_recipe(act.recipe_net_id);
+            var grid_len: i64 = 0;
+            var matched = item::empty_stack();
+            let m3 = crafting::preview_stacks(s.peers[peer_idx].craft_grid[..9], 3, 3);
+            if !item::is_empty(m3) && (!ok_rec || (m3.item_id == out_id && m3.count == out_cnt)) {
+                matched = m3;
+                grid_len = 9;
+            } else if !has_3x3_items {
+                let m2 = crafting::preview_stacks(s.peers[peer_idx].craft_grid[..4], 2, 2);
+                if !item::is_empty(m2) && (!ok_rec || (m2.item_id == out_id && m2.count == out_cnt)) {
+                    matched = m2;
+                    grid_len = 4;
                 }
             }
+            if item::is_empty(matched) {
+                s.peers[peer_idx].created_output = item::empty_stack();
+                req_failed = true;
+                break;
+            }
+            let raw_max = item::max_stack(matched.item_id);
+            let max_st:  i32 = if raw_max > 0 { raw_max } else { 1 };
+            let total_i: i32 = (matched.count as i32) * times;
+            if total_i <= 0 || (times > 1 && total_i > max_st) {
+                s.peers[peer_idx].created_output = item::empty_stack();
+                req_failed = true;
+                break;
+            }
+            var enough = true;
+            for i in grid_len {
+                let gst = s.peers[peer_idx].craft_grid[i];
+                if !item::is_empty(gst) && gst.count < times {
+                    enough = false;
+                    break;
+                }
+            }
+            if !enough {
+                s.peers[peer_idx].created_output = item::empty_stack();
+                req_failed = true;
+                break;
+            }
+            for i in grid_len {
+                let gst = s.peers[peer_idx].craft_grid[i];
+                if !item::is_empty(gst) {
+                    let prev_pre: i32 = (pre_consumed_grid[i] as i32) + times;
+                    pre_consumed_grid[i] = if prev_pre > 255 { 255 } else { prev_pre as u8 };
+                    if gst.count <= times {
+                        s.peers[peer_idx].craft_grid[i] = item::empty_stack();
+                    } else {
+                        s.peers[peer_idx].craft_grid[i].count -= times;
+                    }
+                }
+            }
+            matched.count = if total_i > max_st { max_st as u8 } else { total_i as u8 };
+            s.peers[peer_idx].created_output = matched;
         } else if act.kind == bedrock_packets::STACK_ACT_CRAFT_GRINDSTONE {
-            // Grindstone window guard: reject when another container/workstation window is explicitly open.
-            let win_ok = (s.peers[peer_idx].open_window_id == 0 || s.peers[peer_idx].open_window_id == WINDOW_ID_WORKSTATION)
-                && (s.peers[peer_idx].open_container_type == 0 || s.peers[peer_idx].open_container_type == BEDROCK_WS_TYPE_GRINDSTONE);
+            // Require an explicitly open, in-reach grindstone workstation window.
+            let win_ok = s.peers[peer_idx].open_window_id == WINDOW_ID_WORKSTATION
+                && s.peers[peer_idx].open_container_type == BEDROCK_WS_TYPE_GRINDSTONE
+                && bedrock_open_container_in_reach(s, peer_idx, pmgr, pidx);
             let times: u8 = if act.times_crafted > 0 { act.times_crafted } else { 1 };
-            if !win_ok || times != 1 {
+            if !win_ok || times != 1 || !item::is_empty(s.peers[peer_idx].created_output) {
                 s.peers[peer_idx].created_output = item::empty_stack();
                 req_failed = true;
                 break;
@@ -188,36 +244,81 @@ fn apply_item_stack_request_in_world_ex(
                 req_failed = true;
                 break;
             }
+            if !item::is_empty(top) {
+                if top.count <= 1 {
+                    s.peers[peer_idx].craft_grid[0] = item::empty_stack();
+                } else {
+                    s.peers[peer_idx].craft_grid[0].count--;
+                }
+                if pre_consumed_grid[0] < 255 { pre_consumed_grid[0]++; }
+            }
+            if !item::is_empty(bot) {
+                if bot.count <= 1 {
+                    s.peers[peer_idx].craft_grid[1] = item::empty_stack();
+                } else {
+                    s.peers[peer_idx].craft_grid[1].count--;
+                }
+                if pre_consumed_grid[1] < 255 { pre_consumed_grid[1]++; }
+            }
             s.peers[peer_idx].created_output = gs.output;
         } else if act.kind == bedrock_packets::STACK_ACT_BEACON_PAYMENT {
-            // Require an explicitly open beacon workstation window, a valid mineral payment item,
+            // Require an explicitly open, in-reach beacon workstation window, a valid mineral payment item,
             // and valid primary/secondary beacon effect IDs decoded on bedrock_packets::StackAction.
             let is_beacon_open = s.peers[peer_idx].open_window_id == WINDOW_ID_WORKSTATION
-                && s.peers[peer_idx].open_container_type == BEDROCK_WS_TYPE_BEACON;
-            var pay_stack = s.peers[peer_idx].craft_grid[0];
-            if src_i >= 0 {
-                pay_stack = get_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, containers);
-            }
+                && s.peers[peer_idx].open_container_type == BEDROCK_WS_TYPE_BEACON
+                && bedrock_open_container_in_reach(s, peer_idx, pmgr, pidx);
+            let pay_slot: i64 = if src_i >= 0 { src_i } else { BEDROCK_SLOT_CRAFT_BASE };
+            let pay_slot_ok = pay_slot != BEDROCK_SLOT_CREATED_OUTPUT
+                && pay_slot != BEDROCK_SLOT_FURNACE_OUTPUT
+                && is_valid_bedrock_chest_slot(s, peer_idx, pay_slot, containers)
+                && is_valid_bedrock_furnace_slot(s, peer_idx, pay_slot, containers);
+            var pay_stack = if pay_slot_ok {
+                get_bedrock_slot_ext(s, peer_idx, pmgr, pidx, pay_slot, containers)
+            } else {
+                item::empty_stack()
+            };
             let pay_id:       u16 = if !item::is_empty(pay_stack) { pay_stack.item_id } else { item::ITEM_AIR };
             let primary_id:   i32 = act.primary_effect;
             let secondary_id: i32 = act.secondary_effect;
             if !is_beacon_open
+                || !pay_slot_ok
+                || item::is_empty(pay_stack)
                 || !container::is_beacon_payment_item(pay_id)
                 || !validate_bedrock_beacon_payment(beacon_level, primary_id, secondary_id, pay_id) {
                 s.peers[peer_idx].created_output = item::empty_stack();
                 req_failed = true;
                 break;
             }
+            if pay_stack.count <= 1 {
+                set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, pay_slot, item::empty_stack(), containers);
+            } else {
+                pay_stack.count--;
+                set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, pay_slot, pay_stack, containers);
+            }
+            if pay_slot >= BEDROCK_SLOT_CRAFT_BASE && pay_slot < BEDROCK_SLOT_CRAFT_BASE + 9 {
+                let gi = pay_slot - BEDROCK_SLOT_CRAFT_BASE;
+                if pre_consumed_grid[gi] < 255 { pre_consumed_grid[gi]++; }
+            } else if pre_consumed_slot == pay_slot {
+                if pre_consumed_cnt < 255 { pre_consumed_cnt++; }
+            } else {
+                pre_consumed_slot = pay_slot;
+                pre_consumed_cnt = 1;
+            }
+            if src_i >= 0 {
+                record_touched_slot(touched_cid, touched_slot, act.src.container_id, act.src.slot);
+            }
         } else if act.kind == bedrock_packets::STACK_ACT_CRAFT_LOOM {
-            // Loom window guard: reject when another container/workstation window is explicitly open.
-            let win_ok = (s.peers[peer_idx].open_window_id == 0 || s.peers[peer_idx].open_window_id == WINDOW_ID_WORKSTATION)
-                && (s.peers[peer_idx].open_container_type == 0 || s.peers[peer_idx].open_container_type == BEDROCK_WS_TYPE_LOOM);
+            // Require an explicitly open, in-reach loom workstation window.
+            let win_ok = s.peers[peer_idx].open_window_id == WINDOW_ID_WORKSTATION
+                && s.peers[peer_idx].open_container_type == BEDROCK_WS_TYPE_LOOM
+                && bedrock_open_container_in_reach(s, peer_idx, pmgr, pidx);
             let banner = s.peers[peer_idx].craft_grid[0];
             let dye = s.peers[peer_idx].craft_grid[1];
             let pat = s.peers[peer_idx].craft_grid[2];
             let times: u8 = if act.times_crafted > 0 { act.times_crafted } else { 1 };
             let pat_ok = item::is_empty(pat) || bedrock_item_has_suffix(pat.item_id, "_banner_pattern");
             if !win_ok
+                || !item::is_empty(s.peers[peer_idx].created_output)
                 || item::is_empty(banner)
                 || item::is_empty(dye)
                 || !is_bedrock_banner_item(banner.item_id)
@@ -236,6 +337,21 @@ fn apply_item_stack_request_in_world_ex(
                 req_failed = true;
                 break;
             }
+            // Deduct consumed banner and dye (banner pattern item is reusable in vanilla).
+            if banner.count <= times {
+                s.peers[peer_idx].craft_grid[0] = item::empty_stack();
+            } else {
+                s.peers[peer_idx].craft_grid[0].count -= times;
+            }
+            if dye.count <= times {
+                s.peers[peer_idx].craft_grid[1] = item::empty_stack();
+            } else {
+                s.peers[peer_idx].craft_grid[1].count -= times;
+            }
+            let pre0: i32 = (pre_consumed_grid[0] as i32) + times;
+            pre_consumed_grid[0] = if pre0 > 255 { 255 } else { pre0 as u8 };
+            let pre1: i32 = (pre_consumed_grid[1] as i32) + times;
+            pre_consumed_grid[1] = if pre1 > 255 { 255 } else { pre1 as u8 };
             // Note: No container:: loom helper, StackAction pattern string, or ItemStack banner-layer
             // storage exists yet; emit the validated base banner stack once inputs pass.
             s.peers[peer_idx].created_output = item::ItemStack { item_id: banner.item_id, count: times };
@@ -256,14 +372,24 @@ fn apply_item_stack_request_in_world_ex(
                 break;
             }
             if !is_valid_bedrock_chest_slot(s, peer_idx, src_i, containers)
-                || !is_valid_bedrock_chest_slot(s, peer_idx, dst_i, containers) {
+                || !is_valid_bedrock_chest_slot(s, peer_idx, dst_i, containers)
+                || !is_valid_bedrock_furnace_slot(s, peer_idx, src_i, containers)
+                || !is_valid_bedrock_furnace_slot(s, peer_idx, dst_i, containers) {
+                req_failed = true;
+                break;
+            }
+            if (is_bedrock_world_container_slot(src_i) || is_bedrock_world_container_slot(dst_i))
+                && !bedrock_open_container_in_reach(s, peer_idx, pmgr, pidx) {
                 req_failed = true;
                 break;
             }
             let s_st = get_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, containers);
             let d_st = get_bedrock_slot_ext(s, peer_idx, pmgr, pidx, dst_i, containers);
             if src_i == BEDROCK_SLOT_CREATED_OUTPUT {
-                if !item::is_empty(s_st) && dst_i != BEDROCK_SLOT_FURNACE_OUTPUT {
+                if !item::is_empty(s_st)
+                    && item::is_empty(d_st)
+                    && dst_i != BEDROCK_SLOT_FURNACE_OUTPUT
+                    && bedrock_can_place_in_armor_slot(dst_i, s_st.item_id) {
                     set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, item::empty_stack(), containers);
                     set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, dst_i, s_st, containers);
                 } else {
@@ -271,7 +397,10 @@ fn apply_item_stack_request_in_world_ex(
                     break;
                 }
             } else if dst_i == BEDROCK_SLOT_CREATED_OUTPUT {
-                if !item::is_empty(d_st) && src_i != BEDROCK_SLOT_FURNACE_OUTPUT {
+                if !item::is_empty(d_st)
+                    && item::is_empty(s_st)
+                    && src_i != BEDROCK_SLOT_FURNACE_OUTPUT
+                    && bedrock_can_place_in_armor_slot(src_i, d_st.item_id) {
                     set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, dst_i, item::empty_stack(), containers);
                     set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, d_st, containers);
                 } else {
@@ -279,7 +408,9 @@ fn apply_item_stack_request_in_world_ex(
                     break;
                 }
             } else if src_i == BEDROCK_SLOT_FURNACE_OUTPUT {
-                if !item::is_empty(s_st) && item::is_empty(d_st) {
+                if !item::is_empty(s_st)
+                    && item::is_empty(d_st)
+                    && bedrock_can_place_in_armor_slot(dst_i, s_st.item_id) {
                     set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, item::empty_stack(), containers);
                     set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, dst_i, s_st, containers);
                     took_furnace_output = true;
@@ -288,7 +419,9 @@ fn apply_item_stack_request_in_world_ex(
                     break;
                 }
             } else if dst_i == BEDROCK_SLOT_FURNACE_OUTPUT {
-                if !item::is_empty(d_st) && item::is_empty(s_st) {
+                if !item::is_empty(d_st)
+                    && item::is_empty(s_st)
+                    && bedrock_can_place_in_armor_slot(src_i, d_st.item_id) {
                     set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, dst_i, item::empty_stack(), containers);
                     set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, d_st, containers);
                     took_furnace_output = true;
@@ -343,16 +476,37 @@ fn apply_item_stack_request_in_world_ex(
                 req_failed = true;
                 break;
             }
-            var st = get_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, containers);
-            if item::is_empty(st) {
-                req_failed = true;
-                break;
+            var rem_cnt: u8 = act.count;
+            if act.kind == bedrock_packets::STACK_ACT_CONSUME {
+                if src_i >= BEDROCK_SLOT_CRAFT_BASE && src_i < BEDROCK_SLOT_CRAFT_BASE + 9 {
+                    let gi = src_i - BEDROCK_SLOT_CRAFT_BASE;
+                    let used = if rem_cnt > pre_consumed_grid[gi] { pre_consumed_grid[gi] } else { rem_cnt };
+                    pre_consumed_grid[gi] -= used;
+                    rem_cnt -= used;
+                } else if pre_consumed_cnt > 0 && src_i == pre_consumed_slot {
+                    let used = if rem_cnt > pre_consumed_cnt { pre_consumed_cnt } else { rem_cnt };
+                    pre_consumed_cnt -= used;
+                    rem_cnt -= used;
+                }
             }
-            if act.count >= st.count {
-                set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, item::empty_stack(), containers);
-            } else {
-                st.count -= act.count;
-                set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, st, containers);
+            if rem_cnt > 0 {
+                if !is_valid_bedrock_chest_slot(s, peer_idx, src_i, containers)
+                    || !is_valid_bedrock_furnace_slot(s, peer_idx, src_i, containers)
+                    || (is_bedrock_world_container_slot(src_i) && !bedrock_open_container_in_reach(s, peer_idx, pmgr, pidx)) {
+                    req_failed = true;
+                    break;
+                }
+                var st = get_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, containers);
+                if item::is_empty(st) {
+                    req_failed = true;
+                    break;
+                }
+                if rem_cnt >= st.count {
+                    set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, item::empty_stack(), containers);
+                } else {
+                    st.count -= rem_cnt;
+                    set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, st, containers);
+                }
             }
             record_touched_slot(touched_cid, touched_slot, act.src.container_id, act.src.slot);
         }
@@ -483,10 +637,18 @@ fn handle_bedrock_block_pick_request(
     pmgr:     player::Manager&,
 ) {
     if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let p = pmgr.players[pidx];
+    if !p.alive || p.health <= 0.0 || p.gamemode == 3 { return; }
     let bx, by, bz, _add_user_data, req_hotbar_slot, ok = bedrock_packets::decode_block_pick_request(body);
     if !ok { return; }
 
-    let block_state = world::get_block_dim(w, pmgr.players[pidx].dim, bx, by, bz);
+    let min_y = if p.dim == world::DIM_NETHER || p.dim == world::DIM_END { 0 } else { -64 };
+    let max_y = if p.dim == world::DIM_NETHER { 127 } else if p.dim == world::DIM_END { 255 } else { 319 };
+    if by < min_y || by > max_y { return; }
+    if !bedrock_block_in_reach(pmgr.players[pidx], bx, by, bz, 1.0) { return; }
+
+    let block_state, loaded = world::get_block_if_loaded_dim(w, p.dim, bx, by, bz);
+    if !loaded { return; }
     let picked_id = bedrock_pick_block_item(block_state);
     if picked_id == item::ITEM_AIR { return; }
 

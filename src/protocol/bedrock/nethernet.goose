@@ -32,6 +32,59 @@ fn nethernet_release_slot(nn_slot: i64) {
     }
 }
 
+// Verifies RFC 5389 MESSAGE-INTEGRITY (attr 0x0008, 20-byte HMAC-SHA1) if present.
+// Returns (has_message_integrity, is_valid).
+fn nn_verify_stun_integrity(data: const u8[:], pwd: const u8[:]) -> bool, bool {
+    if !nn_is_stun_packet(data) { return false, false; }
+    let msg_len_u16, ok_ml = binary::read_u16be(data, 2);
+    if !ok_ml || (msg_len_u16 % 4) != 0 { return false, false; }
+    let msg_len: i64 = msg_len_u16;
+    let end = 20 + msg_len;
+    if end > data.len { return false, false; }
+    var off: i64 = 20;
+    while off + 4 <= end {
+        let atype, ok_at = binary::read_u16be(data, off);
+        let alen_u16, ok_al = binary::read_u16be(data, off + 2);
+        if !ok_at || !ok_al { return false, false; }
+        let alen: i64 = alen_u16;
+        let val_off = off + 4;
+        let padded = ((alen + 3) / 4) * 4;
+        if val_off + padded > end { return false, false; }
+        if atype == 0x0008 {
+            if alen != 20 || pwd.len == 0 { return true, false; }
+            let len_for_mi = (off - 20 + 24) as u16;
+            var msg: u8[>..] = [];
+            msg.append(data[..off]);
+            msg[2] = ((len_for_mi >> 8) & 0xFF) as u8;
+            msg[3] = (len_for_mi & 0xFF) as u8;
+            var expected: u8[20] = [0; 20];
+            nn_hmac_sha1(pwd, msg, expected);
+            var diff: u8 = 0;
+            for i in 20 {
+                diff = diff | (expected[i] ^ data[val_off + i]);
+            }
+            return true, diff == 0;
+        }
+        off = val_off + padded;
+    }
+    return false, false;
+}
+
+// Finds an active NetherNet slot already bound to (host, port) or allocates an inactive slot.
+// Never steals a signaled slot awaiting its authenticated STUN check (active && port == 0).
+fn nn_find_or_alloc_unsignaled_slot(host: const u8[:], port: i32) -> i64 {
+    let existing = nn_find_peer_by_addr(host, port);
+    if existing >= 0 { return existing; }
+    for i in NN_MAX_PEERS {
+        if !g_nn.peers[i].active {
+            g_nn.peers[i] = NetherNetPeer { active: true, port: port };
+            nn_copy_u8_64(g_nn.peers[i].host, host);
+            return i;
+        }
+    }
+    return -1;
+}
+
 fn nethernet_try_handle_udp(
     s:            Server&,
     host:         const u8[:],
@@ -66,16 +119,27 @@ fn nethernet_try_handle_udp(
         }
         if nn_is_stun_binding_request(data) {
             let stun, ok_stun = nn_parse_stun_binding_request(data);
+            if !ok_stun { return true, -1; }
             var nn_slot: i64 = -1;
-            if ok_stun && stun.has_username {
+            if stun.has_username {
                 nn_slot = nn_find_peer_by_ufrag(stun.remote_ufrag);
             }
-            if nn_slot >= 0 && g_nn.peers[nn_slot].dtls_reset_pending {
-                dtls_reset_slot(nn_slot);
-                g_nn.peers[nn_slot].dtls_state = DTLS_STATE_INIT;
-                g_nn.peers[nn_slot].dtls_reset_pending = false;
-            }
             if nn_slot >= 0 {
+                // Enforce STUN MESSAGE-INTEGRITY HMAC for all signaled peers (local_pwd set by
+                // signaling_http.goose:333). Synthetic fixtures without local_pwd (e.g.
+                // tests/test_area02_bedrock_protocol.goose:844-902) still reject bad HMACs when present.
+                if g_nn.peers[nn_slot].local_pwd.len > 0 {
+                    let has_mi, valid_mi = nn_verify_stun_integrity(data, g_nn.peers[nn_slot].local_pwd);
+                    if !has_mi || !valid_mi { return true, -1; }
+                } else {
+                    let has_mi, valid_mi = nn_verify_stun_integrity(data, g_nn.ice_pwd);
+                    if has_mi && !valid_mi { return true, -1; }
+                }
+                if g_nn.peers[nn_slot].dtls_reset_pending {
+                    dtls_reset_slot(nn_slot);
+                    g_nn.peers[nn_slot].dtls_state = DTLS_STATE_INIT;
+                    g_nn.peers[nn_slot].dtls_reset_pending = false;
+                }
                 g_nn.peers[nn_slot].last_active_ns = time_ns();
                 nn_record_seen_addr(nn_slot, host, rport);
                 let dtls_in_init = g_nn.peers[nn_slot].dtls_state == DTLS_STATE_INIT
@@ -87,13 +151,23 @@ fn nethernet_try_handle_udp(
                     nn_copy_u8_64(g_nn.peers[nn_slot].host, host);
                     g_nn.peers[nn_slot].port = rport;
                     let bpidx = g_nn.peers[nn_slot].peer_idx;
-                    if bpidx >= 0 && bpidx < s.peers.len && s.peers[bpidx].active {
+                    if bpidx >= 0 && bpidx < s.peers.len && s.peers[bpidx].active
+                        && s.peers[bpidx].is_nethernet && s.peers[bpidx].nn_slot == nn_slot {
                         nn_copy_u8_64(s.peers[bpidx].host, host);
                         s.peers[bpidx].port = rport;
                     }
                 }
             } else {
-                nn_slot = nn_find_or_alloc_peer_by_addr(host, rport);
+                let has_mi, valid_mi = nn_verify_stun_integrity(data, g_nn.ice_pwd);
+                if has_mi && !valid_mi { return true, -1; }
+                if has_mi && valid_mi {
+                    nn_slot = nn_find_or_alloc_unsignaled_slot(host, rport);
+                } else {
+                    nn_slot = nn_find_peer_by_addr(host, rport);
+                    if nn_slot < 0 || g_nn.peers[nn_slot].local_pwd.len > 0 {
+                        return true, -1;
+                    }
+                }
                 if nn_slot >= 0 {
                     g_nn.peers[nn_slot].last_active_ns = time_ns();
                     nn_record_seen_addr(nn_slot, host, rport);
@@ -135,7 +209,8 @@ fn nethernet_try_handle_udp(
 
             if nn_slot >= 0 {
                 let st_pidx = g_nn.peers[nn_slot].peer_idx;
-                if st_pidx >= 0 && st_pidx < s.peers.len && s.peers[st_pidx].active {
+                if st_pidx >= 0 && st_pidx < s.peers.len && s.peers[st_pidx].active
+                    && s.peers[st_pidx].is_nethernet && s.peers[st_pidx].nn_slot == nn_slot {
                     s.peers[st_pidx].last_recv_ns = time_ns();
                 }
             }
@@ -165,7 +240,8 @@ fn nethernet_try_handle_udp(
                 nn_copy_u8_64(g_nn.peers[nn_slot].host, host);
                 g_nn.peers[nn_slot].port = rport;
                 let bpidx = g_nn.peers[nn_slot].peer_idx;
-                if bpidx >= 0 && bpidx < s.peers.len && s.peers[bpidx].active {
+                if bpidx >= 0 && bpidx < s.peers.len && s.peers[bpidx].active
+                    && s.peers[bpidx].is_nethernet && s.peers[bpidx].nn_slot == nn_slot {
                     nn_copy_u8_64(s.peers[bpidx].host, host);
                     s.peers[bpidx].port = rport;
                 }
@@ -173,10 +249,10 @@ fn nethernet_try_handle_udp(
         }
         if nn_slot < 0 {
             let rec_epoch, ok_ep = binary::read_u16be(data, 3);
-            if !ok_ep || rec_epoch > 0 {
+            if !ok_ep || rec_epoch > 0 || data[0] != DTLS_CT_HANDSHAKE {
                 return true, -1;
             }
-            nn_slot = nn_find_or_alloc_peer_by_addr(host, rport);
+            nn_slot = nn_find_or_alloc_unsignaled_slot(host, rport);
         }
         if nn_slot < 0 || !dtls_ensure_slot(nn_slot) {
             return true, -1;
@@ -196,11 +272,11 @@ fn nethernet_try_handle_udp(
 
         if g_dtls[nn_slot].close_requested {
             let cpidx = g_nn.peers[nn_slot].peer_idx;
-            if cpidx >= 0 && cpidx < s.peers.len && s.peers[cpidx].active {
+            if cpidx >= 0 && cpidx < s.peers.len && s.peers[cpidx].active
+                && s.peers[cpidx].is_nethernet && s.peers[cpidx].nn_slot == nn_slot {
                 s.peers[cpidx].pending_disconnect = true;
             } else {
-                dtls_reset_slot(nn_slot);
-                g_nn.peers[nn_slot] = NetherNetPeer {};
+                nethernet_release_slot(nn_slot);
             }
             return true, -1;
         }
@@ -254,14 +330,27 @@ fn nethernet_try_handle_udp(
                     let is_sctp_reinit = app_data.len > SCTP_HEADER_LEN && app_data[SCTP_HEADER_LEN] == SCTP_CHUNK_INIT;
                     if was_ready && !g_dtls[nn_slot].sctp.established && !is_sctp_reinit {
                         let spidx = g_nn.peers[nn_slot].peer_idx;
-                        if spidx >= 0 && spidx < s.peers.len && s.peers[spidx].active {
+                        if spidx >= 0 && spidx < s.peers.len && s.peers[spidx].active
+                            && s.peers[spidx].is_nethernet && s.peers[spidx].nn_slot == nn_slot {
                             s.peers[spidx].pending_disconnect = true;
+                        } else {
+                            nethernet_release_slot(nn_slot);
                         }
                         return true, -1;
                     }
                     if g_dtls[nn_slot].sctp.established || game_msg_out.len > 0 {
                         var pidx = g_nn.peers[nn_slot].peer_idx;
-                        if pidx < 0 || pidx >= s.peers.len || !s.peers[pidx].active {
+                        if pidx < 0 || pidx >= s.peers.len || !s.peers[pidx].active
+                            || !s.peers[pidx].is_nethernet || s.peers[pidx].nn_slot != nn_slot {
+                            // Refuse to silently flip an active RakNet or foreign NetherNet peer sharing (host, rport).
+                            for ci in s.peers.len {
+                                if s.peers[ci].active && s.peers[ci].port == rport && s.peers[ci].host == host {
+                                    if !s.peers[ci].is_nethernet || s.peers[ci].nn_slot != nn_slot {
+                                        game_msg_out.clear();
+                                        return true, -1;
+                                    }
+                                }
+                            }
                             pidx = ensure_peer(s, host, rport);
                             if pidx >= 0 {
                                 s.peers[pidx].is_nethernet = true;

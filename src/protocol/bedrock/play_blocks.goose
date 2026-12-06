@@ -69,6 +69,12 @@ fn handle_bedrock_click_block(
     mobs:        mob::Store&,
     containers:  container::Store&,
 ) {
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let gm = pmgr.players[pidx].gamemode;
+    if !pmgr.players[pidx].alive || pmgr.players[pidx].health <= 0.0 || gm == 3 {
+        return;
+    }
+
     // Deduplicate same-tick identical ClickBlock triggers (e.g. PlayerAuthInput + legacy InventoryTransaction)
     // so rapid placement does not double-trigger a failed placement rollback.
     if peer_idx >= 0 && peer_idx < 32 {
@@ -88,26 +94,88 @@ fn handle_bedrock_click_block(
     }
 
     let pdim = pmgr.players[pidx].dim;
-    let target_blk = world::get_block_dim(w, pdim, bx, by, bz);
-    if try_open_bedrock_container_or_bed(s, peer_idx, pidx, bx, by, bz, target_blk, w, pmgr, containers) {
+    let min_y = bedrock_dim_min_y(pdim);
+    let max_y = bedrock_dim_max_y(pdim);
+    let clicked_in_y = by >= min_y && by <= max_y;
+    let target_blk = if clicked_in_y { world::get_block_dim(w, pdim, bx, by, bz) } else { blocks::AIR };
+    if clicked_in_y && try_open_bedrock_container_or_bed(s, peer_idx, pidx, bx, by, bz, target_blk, w, pmgr, containers) {
         return;
     }
 
     let hslot: i64 = if hotbar_slot >= 0 && hotbar_slot < 9 { hotbar_slot } else { pmgr.players[pidx].selected_slot };
-    let has_held_item = hslot >= 0 && hslot < 9 && !item::is_empty(pmgr.players[pidx].inventory[hslot]);
+    let valid_hslot = hslot >= 0 && hslot < 9;
+    let has_held_item = valid_hslot && !item::is_empty(pmgr.players[pidx].inventory[hslot]);
     let allow_block_interact = !pmgr.players[pidx].sneaking || !has_held_item;
 
-    if try_interact_bedrock_block_with_mobs(s, peer_idx, pidx, bx, by, bz, face, hslot, has_held_item, allow_block_interact, target_blk, w, pmgr, drop_store, mobs, containers) {
+    if clicked_in_y && try_interact_bedrock_block_with_mobs(s, peer_idx, pidx, bx, by, bz, face, hslot, has_held_item, allow_block_interact, target_blk, w, pmgr, drop_store, mobs, containers) {
+        return;
+    }
+    if !valid_hslot {
         return;
     }
 
-    if target_blk == blocks::TNT && hslot >= 0 && hslot < 9 {
+    if clicked_in_y && target_blk == blocks::TNT {
         let held_ign = pmgr.players[pidx].inventory[hslot];
         if !item::is_empty(held_ign) {
-            if held_ign.item_id == item::id_by_name("minecraft:flint_and_steel") || held_ign.item_id == item::id_by_name("minecraft:fire_charge") {
+            let flint_id = item::id_by_name("minecraft:flint_and_steel");
+            let fire_id = item::id_by_name("minecraft:fire_charge");
+            let is_flint = flint_id != item::ITEM_AIR && held_ign.item_id == flint_id;
+            let is_fire_charge = fire_id != item::ITEM_AIR && held_ign.item_id == fire_id;
+            if is_flint || is_fire_charge {
+                if gm == 2 {
+                    resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
+                    resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+                    return;
+                }
+                let tnt_reach_ok = anticheat::check_player_block_reach_dim(
+                    pdim,
+                    pmgr.players[pidx].x,
+                    pmgr.players[pidx].y,
+                    pmgr.players[pidx].z,
+                    pdim,
+                    bx,
+                    by,
+                    bz,
+                    gm == 1,
+                    pmgr.players[pidx].ac_profile,
+                );
+                if !tnt_reach_ok {
+                    resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
+                    resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+                    return;
+                }
                 let _ = combat_sim::spawn_primed_tnt_default_dim(combat_sim::g_primed_tnt, w, pdim, bx, by, bz);
                 emit_block_change_dim(s, pdim, bx, by, bz, blocks::AIR);
                 broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
+                if gm != 1 {
+                    if is_fire_charge {
+                        if pmgr.players[pidx].inventory[hslot].count > 0 {
+                            pmgr.players[pidx].inventory[hslot].count--;
+                            if pmgr.players[pidx].inventory[hslot].count == 0 {
+                                pmgr.players[pidx].inventory[hslot] = item::empty_stack();
+                                broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
+                            }
+                            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+                        }
+                    } else if is_flint {
+                        let broke = item::damage_stack(pmgr.players[pidx].inventory[hslot], 1, 0, w.rng_state);
+                        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+                        if broke {
+                            g_bblk_psnd.clear();
+                            bedrock_packets::encode_play_sound(
+                                g_bblk_psnd,
+                                "random.break",
+                                pmgr.players[pidx].x as f32,
+                                (pmgr.players[pidx].y + 1.0) as f32,
+                                pmgr.players[pidx].z as f32,
+                                1.0,
+                                0.9,
+                            );
+                            broadcast_game_packet_dim(s, pdim, g_bblk_psnd);
+                            broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
+                        }
+                    }
+                }
                 return;
             }
         }
@@ -127,16 +195,45 @@ fn handle_bedrock_click_block(
     if base_place != blocks::AIR {
         g_bblk_bname.clear();
         blocks::append_name(base_place, g_bblk_bname);
+        if gm == 2 {
+            if clicked_in_y {
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
+            }
+            let rox, roy, roz, rok = try_offset_block_by_face(bx, by, bz, face);
+            if rok && roy >= min_y && roy <= max_y {
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, rox, roy, roz);
+                if (is_door_name(g_bblk_bname) || blocks::is_double_plant(base_place)) && roy < max_y {
+                    resync_block_to_peer_dim(s, peer_idx, w, pdim, rox, roy + 1, roz);
+                }
+            }
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+            return;
+        }
         // 1. Try double-slab merge on clicked block first
-        let merged = blocks::try_merge_double_slab(target_blk, g_bblk_bname, face, 0.5);
+        let merged = if clicked_in_y { blocks::try_merge_double_slab(target_blk, g_bblk_bname, face, 0.5) } else { -1 };
         if merged >= 0 {
-            if !player::can_place_block_at_dim(pmgr, pdim, bx, by, bz, merged as u16) {
+            let merged_u16 = merged as u16;
+            let slab_reach_ok = anticheat::check_player_block_reach_dim(
+                pdim,
+                pmgr.players[pidx].x,
+                pmgr.players[pidx].y,
+                pmgr.players[pidx].z,
+                pdim,
+                bx,
+                by,
+                bz,
+                gm == 1,
+                pmgr.players[pidx].ac_profile,
+            );
+            if !slab_reach_ok
+                || !player::can_place_block_at_dim(pmgr, pdim, bx, by, bz, merged_u16)
+                || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[pidx].username, bx, by, bz, merged_u16) {
                 resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
                 resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
                 return;
             }
-            world::set_block_dim(w, pdim, bx, by, bz, merged as u16);
-            emit_block_change_dim(s, pdim, bx, by, bz, merged as u16);
+            world::set_block_dim(w, pdim, bx, by, bz, merged_u16);
+            emit_block_change_dim(s, pdim, bx, by, bz, merged_u16);
             g_bblk_psnd.clear();
             bedrock_packets::encode_play_sound(g_bblk_psnd, bedrock_packets::place_sound_for_block(g_bblk_bname), bx + 0.5, by + 0.5, bz + 0.5, 1.0, 0.79);
             send_reliable(s, peer_idx, g_bblk_psnd);
@@ -154,17 +251,21 @@ fn handle_bedrock_click_block(
         var px = bx;
         var py = by;
         var pz = bz;
-        if g_bblk_bname == "minecraft:lily_pad" && blocks::is_water(target_blk) && !blocks::is_waterlogged(target_blk) {
-            py = by + 1;
+        var offset_ok = true;
+        if clicked_in_y && g_bblk_bname == "minecraft:lily_pad" && blocks::is_water(target_blk) && !blocks::is_waterlogged(target_blk) {
+            if by == BLK_I32_MAX {
+                offset_ok = false;
+            } else {
+                py = by + 1;
+            }
         } else if !blocks::is_replaceable(target_blk) {
-            if face == 0 { py--; }
-            else if face == 1 { py++; }
-            else if face == 2 { pz--; }
-            else if face == 3 { pz++; }
-            else if face == 4 { px--; }
-            else if face == 5 { px++; }
+            let ox, oy, oz, ok = try_offset_block_by_face(bx, by, bz, face);
+            px = ox;
+            py = oy;
+            pz = oz;
+            offset_ok = ok;
         }
-        if py < -64 || py > 319 {
+        if !offset_ok || py < min_y || py > max_y {
             resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
             return;
         }
@@ -183,7 +284,7 @@ fn handle_bedrock_click_block(
             let place_id = if resolved != blocks::AIR { resolved } else { base_place };
             if !can_place_vanilla_block_dim(w, pdim, px, py, pz, face, g_bblk_bname, place_id, existing) {
                 resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py, pz);
-                if (is_door || blocks::is_double_plant(place_id)) && py + 1 <= 319 {
+                if (is_door || blocks::is_double_plant(place_id)) && py < max_y {
                     resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py + 1, pz);
                 }
                 resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
@@ -191,13 +292,13 @@ fn handle_bedrock_click_block(
             }
             var door_upper_id: u16 = blocks::AIR;
             if is_door {
-                let below = if py > -64 { world::get_block_dim(w, pdim, px, py - 1, pz) } else { blocks::AIR };
-                let support_ok = py > -64 && is_solid_top_support(below);
-                let above_ok = py + 1 <= 319 && blocks::is_replaceable(world::get_block_dim(w, pdim, px, py + 1, pz));
+                let below = if py > min_y { world::get_block_dim(w, pdim, px, py - 1, pz) } else { blocks::AIR };
+                let support_ok = py > min_y && is_solid_top_support(below);
+                let above_ok = py < max_y && blocks::is_replaceable(world::get_block_dim(w, pdim, px, py + 1, pz));
                 door_upper_id = resolve_door_upper_state(place_id);
                 if !support_ok || !above_ok || door_upper_id == blocks::AIR {
                     resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py, pz);
-                    if py + 1 <= 319 { resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py + 1, pz); }
+                    if py < max_y { resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py + 1, pz); }
                     resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
                     return;
                 }
@@ -211,7 +312,7 @@ fn handle_bedrock_click_block(
                 px,
                 py,
                 pz,
-                pmgr.players[pidx].gamemode == 1,
+                gm == 1,
                 pmgr.players[pidx].ac_profile,
             );
             let upper_place_ok = !is_door || player::can_place_block_at_dim(pmgr, pdim, px, py + 1, pz, door_upper_id);
@@ -220,7 +321,7 @@ fn handle_bedrock_click_block(
                 || !upper_place_ok
                 || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[pidx].username, px, py, pz, place_id) {
                 resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py, pz);
-                if is_door && py + 1 <= 319 { resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py + 1, pz); }
+                if is_door && py < max_y { resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py + 1, pz); }
                 resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
                 return;
             }
@@ -282,8 +383,8 @@ fn handle_bedrock_click_block(
                 broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
             }
         } else {
-            emit_block_change_dim(s, pdim, px, py, pz, existing);
-            if is_door && py + 1 <= 319 {
+            resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py, pz);
+            if is_door && py < max_y {
                 resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py + 1, pz);
             }
             resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);

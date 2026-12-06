@@ -16,12 +16,25 @@ import protocol.bedrock.play_movement_world;
 
 var g_bride_pkt: u8[>..] = [];
 
+fn bride_is_finite(v: f64) -> bool {
+    return v == v && (v - v) == 0.0;
+}
+
+fn bride_clamp_input(v: f32) -> f32 {
+    if !bride_is_finite(v) { return 0.0; }
+    if v < -1.0 { return -1.0; }
+    if v > 1.0 { return 1.0; }
+    return v;
+}
+
 fn horse_can_occupy(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
     let bx = floor(x) as i32;
     let by = floor(y) as i32;
     let bz = floor(z) as i32;
-    if is_solid_support_block(world::get_block_dim(w, dim, bx, by, bz)) { return false; }
-    if is_solid_support_block(world::get_block_dim(w, dim, bx, by + 1, bz)) { return false; }
+    let b0, ok0 = world::get_block_if_loaded_dim(w, dim, bx, by, bz);
+    if ok0 && is_solid_support_block(b0) { return false; }
+    let b1, ok1 = world::get_block_if_loaded_dim(w, dim, bx, by + 1, bz);
+    if ok1 && is_solid_support_block(b1) { return false; }
     return true;
 }
 
@@ -40,6 +53,12 @@ fn handle_bedrock_riding_input(
     mobs:            mob::Store&,
 ) -> bool {
     let pdim = pmgr.players[pidx].dim;
+    let in_x = bride_clamp_input(move_x);
+    let in_z = bride_clamp_input(move_z);
+    let safe_yaw = if bride_is_finite(yaw) { yaw } else { pmgr.players[pidx].yaw };
+    let safe_pitch = if bride_is_finite(pitch) { pitch } else { pmgr.players[pidx].pitch };
+    let sim_paused = world::is_simulation_paused(w);
+
     let bidx = boat::find_by_entity_id_dim(pdim, riding_vid);
     if bidx >= 0 {
         pmgr.players[pidx].last_move_ns = now_ns;
@@ -53,40 +72,41 @@ fn handle_bedrock_riding_input(
         }
         let bt = boat::g_boats[bidx];
         var nyaw = bt.yaw;
-        if move_x > 0.05 || move_x < -0.05 {
-            nyaw -= move_x * 4.5;
-            if nyaw > 180.0 { nyaw -= 360.0; }
-            else if nyaw < -180.0 { nyaw += 360.0; }
-        }
         var nx = bt.x;
         let ny = bt.y;
         var nz = bt.z;
-        if move_z > 0.05 || move_z < -0.05 {
-            let bdim = pmgr.players[pidx].dim;
-            let b_under = world::get_block_dim(w, bdim, floor(bt.x) as i32, floor(bt.y - 0.5) as i32, floor(bt.z) as i32);
-            let b_here = world::get_block_dim(w, bdim, floor(bt.x) as i32, floor(bt.y) as i32, floor(bt.z) as i32);
-            let in_water = b_under == blocks::WATER || b_here == blocks::WATER;
-            let speed: f64 = if in_water { 0.35 } else { 0.12 };
-            let rad:   f64 = nyaw * 0.017453292519943295;
-            let cand_x = bt.x - sin(rad) * move_z * speed;
-            let cand_z = bt.z + cos(rad) * move_z * speed;
-            let dst_blk = world::get_block_dim(w, bdim, floor(cand_x) as i32, floor(bt.y + 0.2) as i32, floor(cand_z) as i32);
-            if !is_solid_support_block(dst_blk) {
-                nx = cand_x;
-                nz = cand_z;
+        if !sim_paused {
+            if in_x > 0.05 || in_x < -0.05 {
+                nyaw -= in_x * 4.5;
+                if nyaw > 180.0 { nyaw -= 360.0; }
+                else if nyaw < -180.0 { nyaw += 360.0; }
             }
-        }
-        if nx != bt.x || ny != bt.y || nz != bt.z || nyaw != bt.yaw {
-            boat::move_to_dim(bidx, pdim, nx, ny, nz, nyaw, boat::ORIGIN_BEDROCK);
-            g_bride_pkt.clear();
-            bedrock_packets::encode_move_actor_absolute(g_bride_pkt, riding_vid as! u64, nx as f32, ny as f32, nz as f32, 0.0, nyaw, true);
-            broadcast_game_packet_dim(s, pmgr.players[pidx].dim, g_bride_pkt);
+            if in_z > 0.05 || in_z < -0.05 {
+                let b_under, ok_u = world::get_block_if_loaded_dim(w, pdim, floor(bt.x) as i32, floor(bt.y - 0.5) as i32, floor(bt.z) as i32);
+                let b_here, ok_h = world::get_block_if_loaded_dim(w, pdim, floor(bt.x) as i32, floor(bt.y) as i32, floor(bt.z) as i32);
+                let in_water = (ok_u && b_under == blocks::WATER) || (ok_h && b_here == blocks::WATER);
+                let speed: f64 = if in_water { 0.35 } else { 0.12 };
+                let rad:   f64 = nyaw * 0.017453292519943295;
+                let cand_x = bt.x - sin(rad) * in_z * speed;
+                let cand_z = bt.z + cos(rad) * in_z * speed;
+                let dst_blk, ok_d = world::get_block_if_loaded_dim(w, pdim, floor(cand_x) as i32, floor(bt.y + 0.2) as i32, floor(cand_z) as i32);
+                if !ok_d || !is_solid_support_block(dst_blk) {
+                    nx = cand_x;
+                    nz = cand_z;
+                }
+            }
+            if nx != bt.x || ny != bt.y || nz != bt.z || nyaw != bt.yaw {
+                boat::move_to_dim(bidx, pdim, nx, ny, nz, nyaw, boat::ORIGIN_BEDROCK);
+                g_bride_pkt.clear();
+                bedrock_packets::encode_move_actor_absolute(g_bride_pkt, riding_vid as! u64, nx as f32, ny as f32, nz as f32, 0.0, nyaw, true);
+                broadcast_game_packet_dim(s, pdim, g_bride_pkt);
+            }
         }
         pmgr.players[pidx].x = nx;
         pmgr.players[pidx].y = ny;
         pmgr.players[pidx].z = nz;
-        pmgr.players[pidx].yaw = yaw;
-        pmgr.players[pidx].pitch = pitch;
+        pmgr.players[pidx].yaw = safe_yaw;
+        pmgr.players[pidx].pitch = safe_pitch;
         return true;
     }
 
@@ -101,18 +121,21 @@ fn handle_bedrock_riding_input(
             send_bedrock_dismount_sync(s, peer_idx, pmgr, pidx, riding_vid, mx, my, mz, w);
             return true;
         }
-        minecart::nudge_from_rider_dim(minecart::g_minecarts, pdim, riding_vid, yaw, move_z > 0.05, move_z < -0.05);
+        if !sim_paused {
+            minecart::nudge_from_rider_dim(minecart::g_minecarts, pdim, riding_vid, safe_yaw, in_z > 0.05, in_z < -0.05);
+        }
         pmgr.players[pidx].x = mx;
         pmgr.players[pidx].y = my;
         pmgr.players[pidx].z = mz;
-        pmgr.players[pidx].yaw = yaw;
-        pmgr.players[pidx].pitch = pitch;
+        pmgr.players[pidx].yaw = safe_yaw;
+        pmgr.players[pidx].pitch = safe_pitch;
         pmgr.players[pidx].fall_distance = 0.0;
         return true;
     }
 
     let midx = mob::find_by_entity_id(mobs, riding_vid);
-    if midx >= 0 && mobs.mobs[midx].alive && mobs.mobs[midx].species == mob::MOB_HORSE {
+    if midx >= 0 && mobs.mobs[midx].alive && mobs.mobs[midx].species == mob::MOB_HORSE
+        && mobs.mobs[midx].dim == pdim && mobs.mobs[midx].rider_entity_id == pmgr.players[pidx].entity_id {
         pmgr.players[pidx].last_move_ns = now_ns;
         let hx = mobs.mobs[midx].x;
         let hy = mobs.mobs[midx].y;
@@ -123,11 +146,20 @@ fn handle_bedrock_riding_input(
             send_bedrock_dismount_sync(s, peer_idx, pmgr, pidx, riding_vid, hx, hy, hz, w);
             return true;
         }
+        if sim_paused {
+            pmgr.players[pidx].x = hx;
+            pmgr.players[pidx].y = hy + 0.85;
+            pmgr.players[pidx].z = hz;
+            pmgr.players[pidx].yaw = safe_yaw;
+            pmgr.players[pidx].pitch = safe_pitch;
+            pmgr.players[pidx].fall_distance = 0.0;
+            return true;
+        }
 
         // Orient horse to rider look direction.
-        mobs.mobs[midx].yaw = yaw;
-        mobs.mobs[midx].head_yaw = yaw;
-        mobs.mobs[midx].head_pitch = pitch * 0.5;
+        mobs.mobs[midx].yaw = safe_yaw;
+        mobs.mobs[midx].head_yaw = safe_yaw;
+        mobs.mobs[midx].head_pitch = safe_pitch * 0.5;
 
         var nx = hx;
         var ny = hy;
@@ -135,44 +167,43 @@ fn handle_bedrock_riding_input(
 
         // WASD steering at vanilla horse speed (~0.28 b/t forward, slower reverse/strafe).
         var fwd: f64 = 0.0;
-        if move_z > 0.05 {
-            fwd = (move_z as f64) * 0.28;
-        } else if move_z < -0.05 {
-            fwd = (move_z as f64) * 0.14;
+        if in_z > 0.05 {
+            fwd = in_z * 0.28;
+        } else if in_z < -0.05 {
+            fwd = in_z * 0.14;
         }
         var strafe: f64 = 0.0;
-        if move_x > 0.05 || move_x < -0.05 {
-            strafe = (move_x as f64) * 0.16;
+        if in_x > 0.05 || in_x < -0.05 {
+            strafe = in_x * 0.16;
         }
 
         if fwd != 0.0 || strafe != 0.0 {
-            let rad: f64 = (yaw as f64) * 0.017453292519943295;
+            let rad: f64 = safe_yaw * 0.017453292519943295;
             let dx = -sin(rad) * fwd + cos(rad) * strafe;
             let dz = cos(rad) * fwd + sin(rad) * strafe;
             let cand_x = hx + dx;
             let cand_z = hz + dz;
             let step_y = floor(hy) + 1.0;
 
-            let hdim = pmgr.players[pidx].dim;
-            if horse_can_occupy(w, hdim, cand_x, hy, cand_z) {
+            if horse_can_occupy(w, pdim, cand_x, hy, cand_z) {
                 nx = cand_x;
                 nz = cand_z;
-            } else if mobs.mobs[midx].on_ground && horse_can_occupy(w, hdim, cand_x, step_y, cand_z) {
+            } else if mobs.mobs[midx].on_ground && horse_can_occupy(w, pdim, cand_x, step_y, cand_z) {
                 // Vanilla horse 1.0 full-block auto step-up.
                 nx = cand_x;
                 ny = step_y;
                 nz = cand_z;
             } else {
                 // Slide smoothly along individual axes when brushing against a wall.
-                if horse_can_occupy(w, hdim, cand_x, hy, hz) {
+                if horse_can_occupy(w, pdim, cand_x, hy, hz) {
                     nx = cand_x;
-                } else if mobs.mobs[midx].on_ground && horse_can_occupy(w, hdim, cand_x, step_y, hz) {
+                } else if mobs.mobs[midx].on_ground && horse_can_occupy(w, pdim, cand_x, step_y, hz) {
                     nx = cand_x;
                     ny = step_y;
                 }
-                if horse_can_occupy(w, hdim, nx, ny, cand_z) {
+                if horse_can_occupy(w, pdim, nx, ny, cand_z) {
                     nz = cand_z;
-                } else if mobs.mobs[midx].on_ground && horse_can_occupy(w, hdim, nx, step_y, cand_z) {
+                } else if mobs.mobs[midx].on_ground && horse_can_occupy(w, pdim, nx, step_y, cand_z) {
                     nz = cand_z;
                     ny = step_y;
                 }
@@ -195,8 +226,8 @@ fn handle_bedrock_riding_input(
         pmgr.players[pidx].x = nx;
         pmgr.players[pidx].y = ny + 0.85;
         pmgr.players[pidx].z = nz;
-        pmgr.players[pidx].yaw = yaw;
-        pmgr.players[pidx].pitch = pitch;
+        pmgr.players[pidx].yaw = safe_yaw;
+        pmgr.players[pidx].pitch = safe_pitch;
         pmgr.players[pidx].fall_distance = 0.0;
 
         g_bride_pkt.clear();
@@ -211,9 +242,23 @@ fn handle_bedrock_riding_input(
             mobs.mobs[midx].head_yaw,
             mobs.mobs[midx].on_ground,
         );
-        broadcast_game_packet_dim(s, pmgr.players[pidx].dim, g_bride_pkt);
+        broadcast_game_packet_dim(s, pdim, g_bride_pkt);
         return true;
     }
 
+    var riding_player = false;
+    for ri in pmgr.players.len {
+        if ri != pidx && pmgr.players[ri].online && pmgr.players[ri].alive
+            && pmgr.players[ri].dim == pdim && pmgr.players[ri].entity_id == riding_vid {
+            riding_player = true;
+            break;
+        }
+    }
+    if !riding_player {
+        pmgr.players[pidx].riding_entity_id = -1;
+        g_bride_pkt.clear();
+        bedrock_packets::encode_set_actor_link(g_bride_pkt, riding_vid, pmgr.players[pidx].entity_id, 0);
+        broadcast_game_packet_dim(s, pdim, g_bride_pkt);
+    }
     return false;
 }

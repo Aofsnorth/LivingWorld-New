@@ -83,6 +83,7 @@ fn encode_bedrock_hurt_relay_to_java(out: u8[>..]&, be: bedrock_proto::BedrockEf
     let is_fatal = (be.data & RELAY_HURT_FLAG_FATAL) != 0;
     let is_big_fall = (be.data & RELAY_HURT_FLAG_BIG_FALL) != 0;
     let is_small_fall = (be.data & RELAY_HURT_FLAG_SMALL_FALL) != 0;
+    let is_crit = (be.data & RELAY_HURT_FLAG_CRIT) != 0;
     if is_big_fall {
         java_packets::encode_registered_player_sound(out, java_packets::SOUND_EVENT_PLAYER_BIG_FALL, bx, by, bz, 1.0, 1.0, 0);
     } else if is_small_fall {
@@ -92,6 +93,9 @@ fn encode_bedrock_hurt_relay_to_java(out: u8[>..]&, be: bedrock_proto::BedrockEf
     java_packets::encode_contact_damage_event(out, be.entity_id, dtype);
     let hurt_snd = if is_fatal { java_packets::SOUND_EVENT_PLAYER_DEATH } else { java_packets::SOUND_EVENT_PLAYER_HURT };
     java_packets::encode_registered_player_sound(out, hurt_snd, bx, by, bz, 1.0, 1.0, 0);
+    if is_crit {
+        java_packets::encode_animate_effect(out, be.entity_id, JAVA_ANIMATE_CRIT);
+    }
     if is_fatal {
         java_packets::encode_entity_event(out, be.entity_id, java_packets::ENTITY_EVENT_DEATH);
     }
@@ -113,7 +117,9 @@ fn relay_boat_event_to_bedrock(bsrv: bedrock_proto::Server&, ev: boat::SyncEvent
     } else if ev.kind == boat::EV_MOUNT {
         bedrock_packets::encode_set_actor_link(g_sync_bpkt, ev.entity_id, ev.passenger_id, BEDROCK_BOAT_LINK_RIDER);
     } else if ev.kind == boat::EV_DISMOUNT {
-        bedrock_packets::encode_set_actor_link(g_sync_bpkt, ev.entity_id, ev.passenger_id, BEDROCK_BOAT_LINK_REMOVE);
+        if ev.passenger_id > 0 {
+            bedrock_packets::encode_set_actor_link(g_sync_bpkt, ev.entity_id, ev.passenger_id, BEDROCK_BOAT_LINK_REMOVE);
+        }
     } else if ev.kind == boat::EV_MOVE {
         bedrock_packets::encode_move_actor_absolute(
             g_sync_bpkt,
@@ -156,7 +162,18 @@ fn encode_boat_event_to_java(ev: boat::SyncEvent) {
     } else if ev.kind == boat::EV_MOUNT {
         java_packets::encode_set_passengers(g_sync_jpkt, ev.entity_id, ev.passenger_id);
     } else if ev.kind == boat::EV_DISMOUNT {
-        java_packets::encode_set_passengers(g_sync_jpkt, ev.entity_id, 0);
+        var remaining: i32 = 0;
+        let bidx = boat::find_by_entity_id_dim(ev.dim, ev.entity_id);
+        if bidx >= 0 && bidx < boat::g_boats.len {
+            let p1 = boat::g_boats[bidx].passenger_id;
+            let p2 = boat::g_boats[bidx].second_passenger_id;
+            if p1 > 0 && p1 != ev.passenger_id {
+                remaining = p1;
+            } else if p2 > 0 && p2 != ev.passenger_id {
+                remaining = p2;
+            }
+        }
+        java_packets::encode_set_passengers(g_sync_jpkt, ev.entity_id, remaining);
     } else if ev.kind == boat::EV_MOVE {
         java_packets::encode_entity_teleport(g_sync_jpkt, ev.entity_id, ev.x, ev.y, ev.z, ev.yaw, 0.0, true);
     } else if ev.kind == boat::EV_HURT {
@@ -267,7 +284,8 @@ fn flush_cross_edition_events_dim(
                     if pmgr.players[pi].online && pmgr.players[pi].entity_id == je.entity_id
                         && pmgr.players[pi].edition == version::Edition.Bedrock {
                         let tp .= pmgr.players[pi];
-                        bedrock_proto::sync_player_vitals(bsrv, tp, 0, false, true);
+                        let vitals_tick: u64 = if jsrv.tick_count > 0 { jsrv.tick_count as! u64 } else { 0 };
+                        bedrock_proto::sync_player_vitals(bsrv, tp, vitals_tick, false, true);
                         if (je.data & RELAY_HURT_FLAG_FATAL) != 0 {
                             send_bedrock_death_info(bsrv, tp, tp.last_damage_cause);
                         }
@@ -365,7 +383,7 @@ fn flush_cross_edition_events_core(
                     g_sync_bpkt.clear();
                     java_packets::encode_system_chat(g_sync_bpkt, bsrv.pending_chats[bi].text, false);
                     for &c in jsrv.conns {
-                        if c.fd >= 0 && c.entity_id == target_eid {
+                        if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.entity_id == target_eid {
                             java_proto::send_conn(c, g_sync_bpkt);
                             break;
                         }
@@ -390,7 +408,7 @@ fn flush_cross_edition_events_core(
             for je in jsrv.pending_effects {
                 g_sync_bpkt.clear();
                 if je.kind == RELAY_EFFECT_CRACK {
-                    if je.data >= RELAY_CRACK_CLEAR_STAGE {
+                    if je.data < 0 || je.data >= RELAY_CRACK_CLEAR_STAGE {
                         bedrock_packets::encode_level_event(g_sync_bpkt, bedrock_packets::LEVEL_EVENT_STOP_CRACK, je.x, je.y, je.z, 0);
                     } else {
                         bedrock_packets::encode_level_event(g_sync_bpkt, bedrock_packets::LEVEL_EVENT_START_CRACK, je.x, je.y, je.z, BEDROCK_CRACK_DEFAULT_RATE);

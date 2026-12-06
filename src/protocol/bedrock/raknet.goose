@@ -400,8 +400,9 @@ fn retx_store(peer_idx: i64, seq: u32, frame: const u8[:]) {
     let slot = (seq24 & RETX_MASK) as i64;
     if peer_idx < RAKNET_MAX_PEERS {
         // Detect reconnect resets where poll.goose called reset_peer_retx + send_seq = 0
-        // without misclassifying a normal 24-bit wraparound (0x00FFFFFF -> 0x000000).
-        if seq24 == 0 && g_rak_retx_win[peer_idx].has_sent && g_rak_retx_win[peer_idx].last_send_seq != 0 && g_rak_retx_win[peer_idx].last_send_seq != RAKNET_SEQ_MASK && !g_retx[peer_idx].entries[0].valid {
+        // (including single-frame sessions where last_send_seq == 0) without misclassifying
+        // a normal 24-bit wraparound (0x00FFFFFF -> 0x000000).
+        if seq24 == 0 && g_rak_retx_win[peer_idx].has_sent && g_rak_retx_win[peer_idx].last_send_seq != RAKNET_SEQ_MASK && !g_retx[peer_idx].entries[0].valid {
             g_rak_retx_win[peer_idx] = RakRetxWindow {};
         }
         if !g_retx[peer_idx].entries[slot].valid {
@@ -422,6 +423,12 @@ fn retx_store(peer_idx: i64, seq: u32, frame: const u8[:]) {
 
 fn handle_ack_nack(s: Server&, peer_idx: i64, data: const u8[:], is_nack: bool) {
     if peer_idx < 0 || peer_idx >= g_retx.len || data.len < 3 { return; }
+    if peer_idx < s.peers.len {
+        if !s.peers[peer_idx].active || s.peers[peer_idx].is_nethernet { return; }
+        // Require connected peer for NACKs on live sockets to prevent pre-handshake UDP amplification
+        // (tests/test_raknet_window.goose:216,263-273,302 call handle_ack_nack with udp_fd == -1, connected == false).
+        if is_nack && s.udp_fd >= 0 && !s.peers[peer_idx].connected { return; }
+    }
     let raw_rec_cnt, ok_c = binary::read_u16be(data, 1);
     if !ok_c { return; }
     let rec_cnt: i64 = if raw_rec_cnt > RAKNET_MAX_ACK_RECORDS_PER_PKT {
@@ -473,7 +480,7 @@ fn handle_ack_nack(s: Server&, peer_idx: i64, data: const u8[:], is_nack: bool) 
                             let flen = g_retx[peer_idx].entries[slot].len as i64;
                             g_retx[peer_idx].entries[slot].sent_ns = now;
                             g_retx[peer_idx].entries[slot].retries++;
-                            if s.udp_fd >= 0 && peer_idx < s.peers.len && s.peers[peer_idx].port > 0 {
+                            if s.udp_fd >= 0 && peer_idx < s.peers.len && s.peers[peer_idx].active && s.peers[peer_idx].connected && !s.peers[peer_idx].is_nethernet && s.peers[peer_idx].port > 0 {
                                 let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, g_retx[peer_idx].entries[slot].data[..flen]);
                             }
                             nack_sent++;
