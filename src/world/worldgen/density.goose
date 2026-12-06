@@ -241,7 +241,7 @@ recursive fn df_sample_ref(
     vis_lo:  u64,
     vis_hi:  u64,
 ) -> f32 {
-    if node_id < 0 || (node_id as i64) >= g.nodes.len { return 0.0; }
+    if node_id < 0 || node_id >= g.nodes.len { return 0.0; }
     if depth >= DF_MAX_DEPTH { return 0.0; }
 
     var next_lo = vis_lo;
@@ -331,7 +331,7 @@ recursive fn df_sample_ref(
         return n.f0 + t * (n.f1 - n.f0);
     }
     if k == DF_NOISE {
-        if n.noise_id < 0 || (n.noise_id as i64) >= g.noises.len { return 0.0; }
+        if n.noise_id < 0 || n.noise_id >= g.noises.len { return 0.0; }
         return normal_noise_sample(
             g.noises[n.noise_id as i64],
             x * n.d0,
@@ -340,7 +340,7 @@ recursive fn df_sample_ref(
         );
     }
     if k == DF_SHIFT_A {
-        if n.noise_id < 0 || (n.noise_id as i64) >= g.noises.len { return 0.0; }
+        if n.noise_id < 0 || n.noise_id >= g.noises.len { return 0.0; }
         return normal_noise_sample(
             g.noises[n.noise_id as i64],
             x * 0.25,
@@ -349,7 +349,7 @@ recursive fn df_sample_ref(
         ) * 4.0;
     }
     if k == DF_SHIFT_B {
-        if n.noise_id < 0 || (n.noise_id as i64) >= g.noises.len { return 0.0; }
+        if n.noise_id < 0 || n.noise_id >= g.noises.len { return 0.0; }
         return normal_noise_sample(
             g.noises[n.noise_id as i64],
             z * 0.25,
@@ -358,7 +358,7 @@ recursive fn df_sample_ref(
         ) * 4.0;
     }
     if k == DF_SHIFTED_NOISE {
-        if n.noise_id < 0 || (n.noise_id as i64) >= g.noises.len { return 0.0; }
+        if n.noise_id < 0 || n.noise_id >= g.noises.len { return 0.0; }
         let sx = x * n.d0 + df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
         let sy = y * n.d1 + df_sample_ref(g, n.b, x, y, z, next_depth, next_lo, next_hi);
         let sz = z * n.d0 + df_sample_ref(g, n.c, x, y, z, next_depth, next_lo, next_hi);
@@ -373,7 +373,7 @@ recursive fn df_sample_ref(
         return spline_eval(g.splines, n.a, coords);
     }
     if k == DF_WEIRD_SCALED_SAMPLER {
-        if n.noise_id < 0 || (n.noise_id as i64) >= g.noises.len { return 0.0; }
+        if n.noise_id < 0 || n.noise_id >= g.noises.len { return 0.0; }
         let v = df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
         let r = rarity_mapper(n.i0, v);
         let nv = normal_noise_sample(

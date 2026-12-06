@@ -17,8 +17,9 @@ fn init_engine(eng: Engine&, cfg: Config) {
 }
 
 fn find_slot(eng: Engine&, key: const u8[:]) -> i64 {
+    let k = if key.len > 40 { key[..40] } else { key };
     for i in eng.slots.len {
-        if eng.slots[i].active && eng.slots[i].key == key { return i; }
+        if eng.slots[i].active && eng.slots[i].key == k { return i; }
     }
     return -1;
 }
@@ -26,7 +27,7 @@ fn find_slot(eng: Engine&, key: const u8[:]) -> i64 {
 fn ensure_slot(eng: Engine&, key: const u8[:]) -> i64 {
     let existing = find_slot(eng, key);
     if existing >= 0 { return existing; }
-    let decay = if eng.cfg.decay_per_tick > 0.0 && eng.cfg.decay_per_tick <= 1.0 { eng.cfg.decay_per_tick } else { 1.0 };
+    let decay = if is_finite(eng.cfg.decay_per_tick) && eng.cfg.decay_per_tick > 0.0 && eng.cfg.decay_per_tick <= 1.0 { eng.cfg.decay_per_tick } else { 1.0 };
     for i in eng.slots.len {
         if !eng.slots[i].active {
             copy40(eng.slots[i].key, key);
@@ -92,10 +93,14 @@ fn record_check_outcome(
     res:   CheckResult,
     out:   Outcome[>..]&,
 ) -> bool {
-    if res.vio <= 0.0 { return false; }
+    if check < 0 || check >= (NUM_CHECKS as i32) { return false; }
+    if !is_finite(res.vio) || !(res.vio > 0.0) { return false; }
     let cc = eng.cfg.checks[check];
     if cc.disabled { return false; }
-    let score = profile_add(eng.slots[sidx].profile, check, res.vio * effective_weight(cc) * comp);
+    let safe_comp = if is_finite(comp) && comp > 0.0 { comp } else { 0.25 };
+    let weighted = res.vio * effective_weight(cc) * safe_comp;
+    if !is_finite(weighted) || !(weighted > 0.0) { return false; }
+    let score = profile_add(eng.slots[sidx].profile, check, weighted);
     let act = staged_action(cc, score);
     out.push(Outcome {
         check:    check,
@@ -201,8 +206,9 @@ fn check_reach(px: f64, py: f64, pz: f64, tx: f64, ty: f64, tz: f64, creative: b
     let dx = px - tx;
     let dy = py - ty;
     let dz = pz - tz;
-    if dx * dx + dy * dy + dz * dz > limit * limit {
-        prof.violations++;
+    let dist_sq = dx * dx + dy * dy + dz * dz;
+    if !is_finite(dist_sq) || dist_sq > limit * limit {
+        if prof.violations < 2147483647 { prof.violations++; }
         return false;
     }
     return true;
@@ -221,7 +227,7 @@ fn check_reach_dim(
     prof:     Profile&,
 ) -> bool {
     if p_dim != t_dim {
-        if !prof.exempt { prof.violations++; }
+        if !prof.exempt && prof.violations < 2147483647 { prof.violations++; }
         return false;
     }
     if prof.exempt { return true; }
@@ -234,16 +240,16 @@ fn check_movement(dx: f64, dy: f64, dz: f64, on_ground: bool, creative: bool, pr
         return true;
     }
     let horiz = sqrt(dx * dx + dz * dz);
-    if horiz > MAX_SPEED_PER_TICK {
-        prof.violations++;
+    if !is_finite(horiz) || !is_finite(dy) || horiz > MAX_SPEED_PER_TICK {
+        if prof.violations < 2147483647 { prof.violations++; }
         return false;
     }
     if on_ground || dy < -0.05 {
         prof.air_ticks = 0;
     } else {
-        prof.air_ticks++;
+        if prof.air_ticks < 2147483647 { prof.air_ticks++; }
         if prof.air_ticks > MAX_AIR_TICKS {
-            prof.violations++;
+            if prof.violations < 2147483647 { prof.violations++; }
             return false;
         }
     }
@@ -252,9 +258,9 @@ fn check_movement(dx: f64, dy: f64, dz: f64, on_ground: bool, creative: bool, pr
 
 fn check_packet_rate(prof: Profile&) -> bool {
     if prof.exempt { return true; }
-    prof.packets_this_sec++;
+    if prof.packets_this_sec < 2147483647 { prof.packets_this_sec++; }
     if prof.packets_this_sec > MAX_PACKETS_PER_SEC {
-        prof.violations++;
+        if prof.violations < 2147483647 { prof.violations++; }
         return false;
     }
     return true;
@@ -326,7 +332,7 @@ fn check_player_move_dt(
     speed_mult: f64,
 ) -> bool {
     if !g_engine.cfg.enabled || exempt { return true; }
-    var eff_dt = dt;
+    var eff_dt = if is_finite(dt) { dt } else { 0.05 };
     if eff_dt < 0.05 { eff_dt = 0.05; }
     if eff_dt > 1.00 { eff_dt = 1.00; }
     // Fast path: legal horizontal speed produces zero Speed & Timer violations
@@ -336,7 +342,11 @@ fn check_player_move_dt(
     let dx = tx - fx;
     let dz = tz - fz;
     let dy = ty - fy;
-    let mult = if speed_mult > 1.0 { speed_mult } else { 1.0 };
+    let mult = if is_finite(speed_mult) && speed_mult > 1.0 {
+        if speed_mult > 1000.0 { 1000.0 } else { speed_mult }
+    } else {
+        1.0
+    };
     let base_limit = if sprinting || !on_ground || dy > 0.05 { 13.5 } else { 8.5 };
     let max_dist = base_limit * mult * eff_dt;
     if dx * dx + dz * dz < max_dist * max_dist {
@@ -431,6 +441,7 @@ fn check_player_attack_dim(
     tz:     f64,
     exempt: bool,
 ) -> bool {
+    if p_dim != t_dim && (!g_engine.cfg.enabled || exempt) { return false; }
     if p_dim != t_dim && (!g_engine.cfg.enabled || exempt) { return false; }
     if !g_engine.cfg.enabled || exempt { return true; }
     let ctx = make_ctx_dim(key, px, py, pz, yaw, pitch, false, true, exempt, p_dim);

@@ -23,7 +23,8 @@ enum VillagerActivity {
 
 // Vanilla 26.3 adult villager daily schedule (daytime = world_tick % 24000).
 fn activity_for_time(time_of_day: i64, is_nitwit: bool) -> VillagerActivity {
-    let t = time_of_day % TICKS_PER_DAY;
+    let rem = time_of_day % TICKS_PER_DAY;
+    let t = if rem < 0 { rem + TICKS_PER_DAY } else { rem };
     if t >= SCHEDULE_SLEEP_START { return VillagerActivity.Sleep; }
     if t >= SCHEDULE_WANDER_PM { return VillagerActivity.Wander; }
     if t >= SCHEDULE_GATHER_START { return VillagerActivity.Gather; }
@@ -36,11 +37,34 @@ fn activity_for_time(time_of_day: i64, is_nitwit: bool) -> VillagerActivity {
 // Vanilla daily gossip decay (every 24000 ticks):
 // major_positive: 0, minor_positive: -1, trading: -2, minor_negative: -20, major_negative: -10.
 fn decay_gossip(v: Villager&) {
+    var kept: GossipEntry[..16] = [];
     for &g in v.gossip {
-        if g.minor_positive > 0 { g.minor_positive = clamp_i32((g.minor_positive as i32) - 1, 0, 200) as u8; }
-        if g.trading > 0 { g.trading = clamp_i32((g.trading as i32) - 2, 0, 25) as u8; }
-        if g.minor_negative > 0 { g.minor_negative = clamp_i32((g.minor_negative as i32) - 20, 0, 200) as u8; }
-        if g.major_negative > 0 { g.major_negative = clamp_i32((g.major_negative as i32) - 10, 0, 100) as u8; }
+        if g.major_positive > 20 { g.major_positive = 20; }
+        if g.minor_positive > 0 {
+            let mp: i32 = g.minor_positive;
+            g.minor_positive = clamp_i32(mp - 1, 0, 25) as u8;
+        }
+        if g.trading > 0 {
+            let tr: i32 = g.trading;
+            g.trading = clamp_i32(tr - 2, 0, 25) as u8;
+        }
+        if g.minor_negative > 0 {
+            let mn: i32 = g.minor_negative;
+            g.minor_negative = clamp_i32(mn - 20, 0, 200) as u8;
+        }
+        if g.major_negative > 0 {
+            let mj: i32 = g.major_negative;
+            g.major_negative = clamp_i32(mj - 10, 0, 100) as u8;
+        }
+        if g.major_positive > 0 || g.minor_positive > 0 || g.trading > 0 || g.minor_negative > 0 || g.major_negative > 0 {
+            if kept.len < MAX_GOSSIP_ENTRIES {
+                kept.push(g);
+            }
+        }
+    }
+    v.gossip.clear();
+    for k in kept {
+        v.gossip.push(k);
     }
 }
 
@@ -65,12 +89,32 @@ fn zombie_convert_chance_pct(difficulty: i32) -> i32 {
 }
 
 struct ZombieVillagerCure {
-    curing:          bool       = false,
-    cure_ticks_left: i32        = 0,
-    curer_player_id: i64        = 0,
-    saved_prof:      Profession = Profession.Unemployed,
-    saved_tier:      u8         = 1,
-    saved_xp:        i32        = 0,
+    curing:          bool             = false,
+    cure_ticks_left: i32              = 0,
+    curer_player_id: i64              = 0,
+    saved_prof:      Profession       = Profession.Unemployed,
+    saved_tier:      u8               = 1,
+    saved_xp:        i32              = 0,
+    saved_offers:    TradeOffer[..12] = [],
+}
+
+// Snapshots a villager's profession, tier, xp, and locked trade offers on zombification.
+fn save_villager_for_zombification(v: Villager&, out_z: ZombieVillagerCure&) {
+    out_z.curing = false;
+    out_z.cure_ticks_left = 0;
+    out_z.curer_player_id = 0;
+    out_z.saved_prof = v.profession;
+    var tier = v.tier;
+    if tier < 1 { tier = 1; }
+    if tier > MAX_TIER { tier = MAX_TIER; }
+    out_z.saved_tier = tier;
+    out_z.saved_xp = if v.xp < 0 { 0 } else { v.xp };
+    out_z.saved_offers.clear();
+    for off in v.offers {
+        if out_z.saved_offers.len < MAX_OFFERS {
+            out_z.saved_offers.push(off);
+        }
+    }
 }
 
 // Requires Weakness effect + Golden Apple. Sets cure timer in [3600..6000] ticks.
@@ -89,15 +133,32 @@ fn tick_zombie_villager_cure(z: ZombieVillagerCure&, out_villager: Villager&, sp
     var step: i32 = 1;
     if speedup_blocks > 0 && r.rand_f32() < 0.01 {
         let cap = if speedup_blocks > 14 { 14 } else { speedup_blocks };
-        step += cap;
+        var bi: i32 = 0;
+        while bi < cap {
+            if r.rand_f32() < 0.3 {
+                step++;
+            }
+            bi++;
+        }
     }
     z.cure_ticks_left -= step;
     if z.cure_ticks_left > 0 { return false; }
     z.curing = false;
     z.cure_ticks_left = 0;
     out_villager.profession = z.saved_prof;
-    out_villager.tier = z.saved_tier;
-    out_villager.xp = z.saved_xp;
+    var tier = z.saved_tier;
+    if tier < 1 { tier = 1; }
+    if tier > MAX_TIER { tier = MAX_TIER; }
+    out_villager.tier = tier;
+    out_villager.xp = if z.saved_xp < 0 { 0 } else { z.saved_xp };
+    if z.saved_offers.len > 0 {
+        out_villager.offers.clear();
+        for off in z.saved_offers {
+            if out_villager.offers.len < MAX_OFFERS {
+                out_villager.offers.push(off);
+            }
+        }
+    }
     add_gossip(out_villager, z.curer_player_id, GossipKind.MajorPositive, 20);
     add_gossip(out_villager, z.curer_player_id, GossipKind.MinorPositive, 25);
     return true;

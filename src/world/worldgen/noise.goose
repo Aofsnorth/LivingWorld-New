@@ -189,7 +189,7 @@ fn perlin_noise_sample(p: PerlinNoise, x: f64, y: f64, z: f64) -> f32 {
 
 fn expected_deviation_legacy(span: i32) -> f64 {
     if span < 0 { return 0.1; }
-    return 0.1 * (1.0 + 1.0 / ((span as f64) + 1.0));
+    return 0.1 * (1.0 + 1.0 / (span + 1.0));
 }
 
 fn build_parity_perlin(r: XoroshiroRandom&, first_octave: i32, amplitudes: const f64[:], value_scale: f64) -> PerlinNoise {

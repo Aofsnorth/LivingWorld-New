@@ -26,8 +26,18 @@ fn claim_workstation(v: Villager&, wx: i32, wy: i32, wz: i32, block_name: const 
     v.workstation_z = wz;
     if changed || v.offers.len == 0 {
         v.offers.clear();
-        v.tier = 1;
-        unlock_tier_offers(v, 1);
+        if v.xp == 0 {
+            v.tier = 1;
+            unlock_tier_offers(v, 1);
+        } else {
+            if v.tier < 1 { v.tier = 1; }
+            if v.tier > MAX_TIER { v.tier = MAX_TIER; }
+            var t: u8 = 1;
+            while t <= v.tier {
+                unlock_tier_offers(v, t);
+                t++;
+            }
+        }
     }
     return true;
 }
@@ -64,23 +74,24 @@ fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
 
 fn add_gossip(v: Villager&, player_id: i64, kind: GossipKind, delta: i32) {
     if delta <= 0 { return; }
+    let safe_delta = if delta > 255 { 255 } else { delta };
     let idx = find_or_add_gossip(v, player_id);
     if idx < 0 { return; }
     match kind {
         MajorPositive => {
-            v.gossip[idx].major_positive = clamp_i32(v.gossip[idx].major_positive + delta, 0, 100) as u8;
+            v.gossip[idx].major_positive = clamp_i32(v.gossip[idx].major_positive + safe_delta, 0, 20) as u8;
         },
         MinorPositive => {
-            v.gossip[idx].minor_positive = clamp_i32(v.gossip[idx].minor_positive + delta, 0, 200) as u8;
+            v.gossip[idx].minor_positive = clamp_i32(v.gossip[idx].minor_positive + safe_delta, 0, 25) as u8;
         },
         Trading => {
-            v.gossip[idx].trading = clamp_i32(v.gossip[idx].trading + delta, 0, 25) as u8;
+            v.gossip[idx].trading = clamp_i32(v.gossip[idx].trading + safe_delta, 0, 25) as u8;
         },
         MinorNegative => {
-            v.gossip[idx].minor_negative = clamp_i32(v.gossip[idx].minor_negative + delta, 0, 200) as u8;
+            v.gossip[idx].minor_negative = clamp_i32(v.gossip[idx].minor_negative + safe_delta, 0, 200) as u8;
         },
         MajorNegative => {
-            v.gossip[idx].major_negative = clamp_i32(v.gossip[idx].major_negative + delta, 0, 100) as u8;
+            v.gossip[idx].major_negative = clamp_i32(v.gossip[idx].major_negative + safe_delta, 0, 100) as u8;
         },
     }
 }
@@ -100,18 +111,32 @@ fn reputation_for(v: Villager&, player_id: i64) -> i32 {
 
 // Vanilla demand + gossip reputation + Hero of the Village price calculation.
 fn effective_buy_a_cost(offer: TradeOffer, reputation: i32, hero_level: u8) -> u8 {
-    let base = offer.buy_a_count as i32;
-    let demand_adj = floor((base as f64) * offer.demand * offer.price_multiplier) as i32;
-    let rep_adj = -(floor((reputation as f64) * offer.price_multiplier) as i32);
-    var hero_adj: i32 = 0;
+    let base: i32 = offer.buy_a_count;
+    let base_f = base as f64;
+    let mult: f64 = if offer.price_multiplier > 0.0 { offer.price_multiplier } else { 0.0 };
+    var demand_adj: i64 = 0;
+    if offer.demand > 0 {
+        var raw_dem = floor(base_f * offer.demand * mult);
+        if raw_dem > 1000000.0 { raw_dem = 1000000.0; }
+        demand_adj = raw_dem as i64;
+    }
+    var raw_rep = floor(reputation * mult);
+    if raw_rep > 1000000.0 { raw_rep = 1000000.0; }
+    if raw_rep < -1000000.0 { raw_rep = -1000000.0; }
+    let rep_adj: i64 = -(raw_rep as i64);
+    var hero_adj: i64 = 0;
     if hero_level > 0 {
-        let pct = 0.3 + 0.0625 * ((hero_level - 1) as f64);
-        var disc = floor(base * pct) as i32;
+        var pct = 0.3 + 0.0625 * ((hero_level - 1) as f64);
+        if pct > 1.0 { pct = 1.0; }
+        var disc = floor(base_f * pct) as i64;
         if disc < 1 { disc = 1; }
         hero_adj = -disc;
     }
-    let final_cost = clamp_i32(base + demand_adj + rep_adj + hero_adj, 1, 64);
-    return final_cost as u8;
+    let base64: i64 = base;
+    var total = base64 + demand_adj + rep_adj + hero_adj;
+    if total < 1 { total = 1; }
+    if total > 64 { total = 64; }
+    return total as u8;
 }
 
 fn execute_trade(v: Villager&, offer_idx: i32, player_id: i64, hero_level: u8) -> TradeResult {
@@ -171,17 +196,18 @@ fn try_restock(v: Villager&, world_tick: i64) -> bool {
         return false;
     }
 
+    if world_tick < 0 {
+        return false;
+    }
     let day = world_tick / TICKS_PER_DAY;
     let time_of_day = world_tick % TICKS_PER_DAY;
-    if time_of_day < WORK_START_TICK || time_of_day > WORK_END_TICK {
+    if time_of_day < WORK_START_TICK || time_of_day >= WORK_END_TICK {
         return false;
     }
 
-    if day != v.last_restock_day {
-        v.restocks_today = 0;
-        v.last_restock_day = day;
-    }
-    if v.restocks_today >= MAX_RESTOCKS_PER_DAY {
+    let is_new_day = day != v.last_restock_day;
+    let current_restocks: u8 = if is_new_day { 0 } else { v.restocks_today };
+    if current_restocks >= MAX_RESTOCKS_PER_DAY {
         return false;
     }
     if world_tick - v.last_restock_tick < RESTOCK_COOLDOWN {
@@ -192,12 +218,22 @@ fn try_restock(v: Villager&, world_tick: i64) -> bool {
     }
 
     for &off in v.offers {
-        let delta = (off.uses as i32) - (off.max_uses - off.uses);
-        off.demand += delta;
-        if off.demand < 0 { off.demand = 0; }
+        let u:       i32 = off.uses;
+        let m:       i32 = off.max_uses;
+        let cur_dem: i64 = off.demand;
+        let delta64: i64 = u + u - m;
+        let next_demand = cur_dem + delta64;
+        if next_demand < 0 {
+            off.demand = 0;
+        } else if next_demand > 100000 {
+            off.demand = 100000;
+        } else {
+            off.demand = next_demand as i32;
+        }
         off.uses = 0;
     }
-    v.restocks_today++;
+    v.last_restock_day = day;
+    v.restocks_today = current_restocks + 1;
     v.last_restock_tick = world_tick;
     return true;
 }

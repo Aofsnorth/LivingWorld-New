@@ -48,8 +48,11 @@ fn player_pose_dimensions(pose_id: i32) -> PoseDimensions {
     if pose_id == ENTITY_POSE_SWIMMING || pose_id == ENTITY_POSE_FALL_FLYING || pose_id == ENTITY_POSE_SPIN_ATTACK {
         return PoseDimensions { width: 0.6, height: 0.6, eye_height: 0.4 };
     }
-    if pose_id == ENTITY_POSE_SLEEPING || pose_id == ENTITY_POSE_DYING {
+    if pose_id == ENTITY_POSE_SLEEPING {
         return PoseDimensions { width: 0.2, height: 0.2, eye_height: 0.2 };
+    }
+    if pose_id == ENTITY_POSE_DYING {
+        return PoseDimensions { width: 0.2, height: 0.2, eye_height: 1.62 };
     }
     return PoseDimensions { width: 0.6, height: 1.8, eye_height: 1.62 };
 }

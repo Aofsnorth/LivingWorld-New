@@ -63,6 +63,21 @@ fn parse_i64(s: const u8[:], fallback: i64) -> i64 {
     return acc as! i64;
 }
 
+const F64_MAX_FINITE: f64 = 1.7976931348623157e308;
+const F32_MAX_FINITE: f64 = 3.4028234663852886e38;
+
+fn parse_i32_bounded(s: const u8[:], min_v: i32, max_v: i32, fallback: i32) -> i32 {
+    let min64: i64 = min_v;
+    let max64: i64 = max_v;
+    let v = parse_i64(s, min64 - 1);
+    if v < min64 || v > max64 { return fallback; }
+    return v as i32;
+}
+
+fn is_finite_f64(v: f64) -> bool {
+    return v == v && v <= F64_MAX_FINITE && v >= -F64_MAX_FINITE;
+}
+
 fn parse_f64(s: const u8[:], fallback: f64) -> f64 {
     let t = unquote(s);
     if t.len == 0 { return fallback; }
@@ -76,22 +91,28 @@ fn parse_f64(s: const u8[:], fallback: f64) -> f64 {
     var digits = 0;
     while idx < t.len && t[idx] >= '0' && t[idx] <= '9' {
         int_part = int_part * 10.0 + (t[idx] - '0');
+        if !is_finite_f64(int_part) { return fallback; }
         digits++;
         idx++;
     }
-    var frac_part:  f64 = 0.0;
-    var frac_scale: f64 = 1.0;
+    var frac_part:   f64 = 0.0;
+    var frac_scale:  f64 = 1.0;
+    var frac_digits: i32 = 0;
     if idx < t.len && t[idx] == '.' {
         idx++;
         while idx < t.len && t[idx] >= '0' && t[idx] <= '9' {
-            frac_part = frac_part * 10.0 + (t[idx] - '0');
-            frac_scale *= 10.0;
+            if frac_digits < 18 {
+                frac_part = frac_part * 10.0 + (t[idx] - '0');
+                frac_scale *= 10.0;
+                frac_digits++;
+            }
             digits++;
             idx++;
         }
     }
     if digits == 0 { return fallback; }
     var val = int_part + frac_part / frac_scale;
+    if !is_finite_f64(val) { return fallback; }
 
     if idx < t.len && (t[idx] == 'e' || t[idx] == 'E') {
         idx++;
@@ -106,16 +127,36 @@ fn parse_f64(s: const u8[:], fallback: f64) -> f64 {
             idx++;
         }
         if edigits == 0 { return fallback; }
-        var p: f64 = 1.0;
-        var k: i32 = 0;
-        while k < exp_val && k < 308 {
-            p *= 10.0;
-            k++;
+        if !eneg && exp_val > 308 {
+            if val != 0.0 { return fallback; }
+        } else if eneg && exp_val > 324 {
+            val = 0.0;
+        } else {
+            var rem = exp_val;
+            while rem > 0 {
+                let step = if rem > 308 { 308 } else { rem };
+                var p: f64 = 1.0;
+                var k: i32 = 0;
+                while k < step {
+                    p *= 10.0;
+                    k++;
+                }
+                if eneg { val = val / p; } else { val = val * p; }
+                rem -= step;
+            }
         }
-        if eneg { val = val / p; } else { val = val * p; }
     }
-    if idx != t.len { return fallback; }
+    if idx != t.len || !is_finite_f64(val) { return fallback; }
     return if neg { -val } else { val };
+}
+
+fn parse_f32_finite(s: const u8[:], fallback: f32) -> f32 {
+    let fb64: f64 = fallback;
+    let v = parse_f64(s, fb64);
+    if !is_finite_f64(v) || v > F32_MAX_FINITE || v < -F32_MAX_FINITE {
+        return fallback;
+    }
+    return v as f32;
 }
 
 fn parse_bool(s: const u8[:], fallback: bool) -> bool {
@@ -201,7 +242,7 @@ fn parse_yaml(text: const u8[:]) -> Config {
                 if val.len > 0 && !saw_ext_dir {
                     copy_limited128(cfg.extensions.directory, val);
                 }
-            } else if key == "defaultGamemode" { cfg.default_gamemode = parse_i64(val, 0) as i32; }
+            } else if key == "defaultGamemode" { cfg.default_gamemode = parse_i32_bounded(val, 0, 3, 0); }
             else if key == "mechanics_mode" || key == "mechanicsMode" {
                 if eq_ignore_case(val, "bedrock") { copy_limited(cfg.mechanics_mode, "bedrock"); }
                 else { copy_limited(cfg.mechanics_mode, "java"); }
@@ -215,21 +256,21 @@ fn parse_yaml(text: const u8[:]) -> Config {
                 if key == "x" { cfg.world.spawn_x = parse_f64(val, 0.0); }
                 else if key == "y" { cfg.world.spawn_y = parse_f64(val, 64.0); }
                 else if key == "z" { cfg.world.spawn_z = parse_f64(val, 0.0); }
-                else if key == "yaw" { cfg.world.spawn_yaw = parse_f64(val, 0.0) as f32; }
-                else if key == "pitch" { cfg.world.spawn_pitch = parse_f64(val, 0.0) as f32; }
+                else if key == "yaw" { cfg.world.spawn_yaw = parse_f32_finite(val, 0.0); }
+                else if key == "pitch" { cfg.world.spawn_pitch = parse_f32_finite(val, 0.0); }
             } else if subsec == 3 {
-                if key == "clearMinSeconds" { cfg.world.weather_durations.clear_min_sec = parse_i64(val, 600) as i32; }
-                else if key == "clearMaxSeconds" { cfg.world.weather_durations.clear_max_sec = parse_i64(val, 1800) as i32; }
-                else if key == "rainMinSeconds" { cfg.world.weather_durations.rain_min_sec = parse_i64(val, 180) as i32; }
-                else if key == "rainMaxSeconds" { cfg.world.weather_durations.rain_max_sec = parse_i64(val, 420) as i32; }
-                else if key == "thunderMinSeconds" { cfg.world.weather_durations.thunder_min_sec = parse_i64(val, 120) as i32; }
-                else if key == "thunderMaxSeconds" { cfg.world.weather_durations.thunder_max_sec = parse_i64(val, 300) as i32; }
+                if key == "clearMinSeconds" { cfg.world.weather_durations.clear_min_sec = parse_i32_bounded(val, 0, 86400, 600); }
+                else if key == "clearMaxSeconds" { cfg.world.weather_durations.clear_max_sec = parse_i32_bounded(val, 0, 86400, 9000); }
+                else if key == "rainMinSeconds" { cfg.world.weather_durations.rain_min_sec = parse_i32_bounded(val, 0, 86400, 600); }
+                else if key == "rainMaxSeconds" { cfg.world.weather_durations.rain_max_sec = parse_i32_bounded(val, 0, 86400, 1200); }
+                else if key == "thunderMinSeconds" { cfg.world.weather_durations.thunder_min_sec = parse_i32_bounded(val, 0, 86400, 180); }
+                else if key == "thunderMaxSeconds" { cfg.world.weather_durations.thunder_max_sec = parse_i32_bounded(val, 0, 86400, 780); }
             } else {
                 if key == "type" { copy_limited(cfg.world.world_type, val); }
                 else if key == "seed" { cfg.world.seed = parse_i64(val, 0); }
                 else if key == "persistence" { cfg.world.persistence = parse_bool(val, true); }
                 else if key == "directory" { copy_limited64(cfg.world.directory, val); }
-                else if key == "autosaveSeconds" { cfg.world.autosave_seconds = parse_i64(val, 300) as i32; }
+                else if key == "autosaveSeconds" { cfg.world.autosave_seconds = parse_i32_bounded(val, 0, 86400, 300); }
                 else if key == "difficulty" { copy_limited(cfg.world.difficulty, val); }
                 else if key == "spawnMobs" { cfg.world.spawn_mobs = parse_bool(val, true); }
                 else if key == "spawnMode" {
@@ -243,32 +284,32 @@ fn parse_yaml(text: const u8[:]) -> Config {
                 else if key == "x" { cfg.world.spawn_x = parse_f64(val, 0.0); }
                 else if key == "y" { cfg.world.spawn_y = parse_f64(val, 64.0); }
                 else if key == "z" { cfg.world.spawn_z = parse_f64(val, 0.0); }
-                else if key == "yaw" { cfg.world.spawn_yaw = parse_f64(val, 0.0) as f32; }
-                else if key == "pitch" { cfg.world.spawn_pitch = parse_f64(val, 0.0) as f32; }
-                else if key == "clearMinSeconds" { cfg.world.weather_durations.clear_min_sec = parse_i64(val, 600) as i32; }
-                else if key == "clearMaxSeconds" { cfg.world.weather_durations.clear_max_sec = parse_i64(val, 1800) as i32; }
-                else if key == "rainMinSeconds" { cfg.world.weather_durations.rain_min_sec = parse_i64(val, 180) as i32; }
-                else if key == "rainMaxSeconds" { cfg.world.weather_durations.rain_max_sec = parse_i64(val, 420) as i32; }
-                else if key == "thunderMinSeconds" { cfg.world.weather_durations.thunder_min_sec = parse_i64(val, 120) as i32; }
-                else if key == "thunderMaxSeconds" { cfg.world.weather_durations.thunder_max_sec = parse_i64(val, 300) as i32; }
+                else if key == "yaw" { cfg.world.spawn_yaw = parse_f32_finite(val, 0.0); }
+                else if key == "pitch" { cfg.world.spawn_pitch = parse_f32_finite(val, 0.0); }
+                else if key == "clearMinSeconds" { cfg.world.weather_durations.clear_min_sec = parse_i32_bounded(val, 0, 86400, 600); }
+                else if key == "clearMaxSeconds" { cfg.world.weather_durations.clear_max_sec = parse_i32_bounded(val, 0, 86400, 9000); }
+                else if key == "rainMinSeconds" { cfg.world.weather_durations.rain_min_sec = parse_i32_bounded(val, 0, 86400, 600); }
+                else if key == "rainMaxSeconds" { cfg.world.weather_durations.rain_max_sec = parse_i32_bounded(val, 0, 86400, 1200); }
+                else if key == "thunderMinSeconds" { cfg.world.weather_durations.thunder_min_sec = parse_i32_bounded(val, 0, 86400, 180); }
+                else if key == "thunderMaxSeconds" { cfg.world.weather_durations.thunder_max_sec = parse_i32_bounded(val, 0, 86400, 780); }
             }
         } else if section == 2 {
             if key == "bind" { copy_limited32(cfg.java.bind, val); }
-            else if key == "port" { cfg.java.port = parse_i64(val, 25565) as i32; }
+            else if key == "port" { cfg.java.port = parse_i32_bounded(val, 1, 65535, 25565); }
             else if key == "onlineMode" { cfg.java.online_mode = parse_bool(val, false); }
-            else if key == "maxPlayers" { cfg.java.max_players = parse_i64(val, 20) as i32; }
-            else if key == "viewDistance" { cfg.java.view_distance = parse_i64(val, 10) as i32; }
-            else if key == "simulationDistance" { cfg.java.simulation_distance = parse_i64(val, 10) as i32; }
+            else if key == "maxPlayers" { cfg.java.max_players = parse_i32_bounded(val, 1, 100000, 20); }
+            else if key == "viewDistance" { cfg.java.view_distance = parse_i32_bounded(val, 2, 32, 10); }
+            else if key == "simulationDistance" { cfg.java.simulation_distance = parse_i32_bounded(val, 2, 32, 10); }
             else if key == "mineSkinAPIKey" { copy_limited128(cfg.java.mineskin_api_key, val); }
             else if key == "skinSource" { copy_limited(cfg.java.skin_source, val); }
             else if key == "bedrockHDSkins" { cfg.java.bedrock_hd_skins = parse_bool(val, true); }
         } else if section == 3 {
             if key == "bind" { copy_limited32(cfg.bedrock.bind, val); }
             else if key == "advertiseIp" { copy_limited64(cfg.bedrock.advertise_ip, val); }
-            else if key == "port" { cfg.bedrock.port = parse_i64(val, 19132) as i32; }
+            else if key == "port" { cfg.bedrock.port = parse_i32_bounded(val, 1, 65535, 19132); }
             else if key == "authDisabled" { cfg.bedrock.auth_disabled = parse_bool(val, true); }
-            else if key == "maxPlayers" { cfg.bedrock.max_players = parse_i64(val, 20) as i32; }
-            else if key == "viewDistance" { cfg.bedrock.view_distance = parse_i64(val, 8) as i32; }
+            else if key == "maxPlayers" { cfg.bedrock.max_players = parse_i32_bounded(val, 1, 100000, 20); }
+            else if key == "viewDistance" { cfg.bedrock.view_distance = parse_i32_bounded(val, 2, 32, 10); }
             else if key == "resourcePackPath" { copy_limited128(cfg.bedrock.resource_pack_path, val); }
             else if key == "resourcePackSubpack" { copy_limited64(cfg.bedrock.resource_pack_subpack, val); }
         } else if section == 5 {
@@ -281,7 +322,7 @@ fn parse_yaml(text: const u8[:]) -> Config {
                 } else {
                     subsec = 0;
                 }
-            } else if indent >= 6 && subsec == 1 {
+            } else if indent >= 6 && subsec == 1 && cfg.resource_packs.entries.len > 0 {
                 let entry .= cfg.resource_packs.entries[cfg.resource_packs.entries.len - 1];
                 if key == "editions" {
                     entry.editions = if eq_ignore_case(val, "both") { PackAudience.Both }

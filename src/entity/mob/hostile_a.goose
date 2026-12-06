@@ -27,13 +27,11 @@ fn tick_underwater_conversion(st: DrownConvertState&, in_water: bool) -> bool, u
     if st.species != MOB_ZOMBIE && st.species != MOB_HUSK {
         return false, st.species;
     }
-    if !in_water {
-        st.submerged_ticks = 0;
-        st.converting_ticks = 0;
-        st.is_converting = false;
-        return false, st.species;
-    }
     if !st.is_converting {
+        if !in_water {
+            st.submerged_ticks = 0;
+            return false, st.species;
+        }
         st.submerged_ticks++;
         if st.submerged_ticks >= ZOMBIE_DROWN_SUBMERGE_TICKS {
             st.is_converting = true;
@@ -41,6 +39,7 @@ fn tick_underwater_conversion(st: DrownConvertState&, in_water: bool) -> bool, u
         }
         return false, st.species;
     }
+    // Vanilla Zombie.tick(): once underwater shaking starts, conversion completes even if the mob leaves water.
     st.converting_ticks++;
     if st.converting_ticks >= ZOMBIE_DROWN_CONVERT_TICKS {
         let next_sp = if st.species == MOB_HUSK { MOB_ZOMBIE } else { MOB_DROWNED };

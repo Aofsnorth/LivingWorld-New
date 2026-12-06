@@ -166,7 +166,7 @@ fn repair_with_mending(stack: ItemStack&, xp_points: i32) -> i32 {
     let max_repair = xp_points * MENDING_DURABILITY_PER_XP;
     let repaired = if max_repair < cur_dmg { max_repair } else { cur_dmg };
     stack.durability = (cur_dmg - repaired) as i16;
-    let xp_used = (repaired + MENDING_DURABILITY_PER_XP - 1) / MENDING_DURABILITY_PER_XP;
+    let xp_used = repaired / MENDING_DURABILITY_PER_XP;
     let leftover = xp_points - xp_used;
     return if leftover > 0 { leftover } else { 0 };
 }

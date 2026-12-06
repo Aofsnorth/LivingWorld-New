@@ -521,7 +521,7 @@ fn parse_lwr2_index(raw: const u8[:], entries: RegionEntry[>..]&) -> bool {
     entries.clear();
     if raw.len < 8 || raw[0..4] != REGION_MAGIC { return false; }
     let count, ok_c = binary::read_u32le(raw, 4);
-    if !ok_c || (count as i64) > REGION_SLOTS { return false; }
+    if !ok_c || count > REGION_SLOTS { return false; }
     let idx_end = 8 + (count as i64) * 6;
     if idx_end > raw.len { return false; }
 
@@ -531,7 +531,7 @@ fn parse_lwr2_index(raw: const u8[:], entries: RegionEntry[>..]&) -> bool {
         let ipos = 8 + (i as i64) * 6;
         let li, ok1 = binary::read_u16le(raw, ipos);
         let blen, ok2 = binary::read_u32le(raw, ipos + 2);
-        if !ok1 || !ok2 || (li as i64) >= REGION_SLOTS {
+        if !ok1 || !ok2 || li >= REGION_SLOTS {
             entries.clear();
             return false;
         }

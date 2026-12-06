@@ -11,6 +11,21 @@ import command.parser.parser;
 import command.selector.selector;
 import command.state.parity_store;
 
+const MAX_FUNCTION_CMDS: i32 = 65536;
+
+fn ops_is_finite(v: f64) -> bool {
+    return v == v && (v - v) == 0.0;
+}
+
+fn ops_is_valid_host(host: const u8[:]) -> bool {
+    if host.len == 0 || host.len > 64 { return false; }
+    for i in host.len {
+        let c = host[i];
+        if c <= 32 || c == 127 { return false; }
+    }
+    return true;
+}
+
 fn parse_schedule_ticks(raw: const u8[:]) -> i64, bool {
     if raw.len == 0 { return 0, false; }
     let last = ascii_lower(raw[raw.len - 1]);
@@ -26,9 +41,11 @@ fn parse_schedule_ticks(raw: const u8[:]) -> i64, bool {
         body = raw[..raw.len - 1];
     }
     let v, ok = parse_f64(body);
-    if !ok || v <= 0.0 { return 0, false; }
-    let ticks = round(v * mult) as i64;
-    if ticks <= 0 { return 0, false; }
+    if !ok || !ops_is_finite(v) || v <= 0.0 { return 0, false; }
+    let scaled = v * mult;
+    if !ops_is_finite(scaled) || scaled > 2147483647.0 { return 0, false; }
+    let ticks = round(scaled) as i64;
+    if ticks <= 0 || ticks > 2147483647 { return 0, false; }
     return ticks, true;
 }
 
@@ -60,16 +77,71 @@ fn dispatch_parity_ops(
             return fail_cmd(res, "Usage: /function <name> [with ...]");
         }
         let fn_tok = args.tokens[1];
-        let check_rl: const u8[:] = if fn_tok.len > 0 && fn_tok[0] == '#' { fn_tok[1..] } else { fn_tok };
+        if fn_tok.len == 0 {
+            return fail_cmd(res, "Invalid function identifier");
+        }
+        let is_tag = fn_tok[0] == '#';
+        let check_rl: const u8[:] = if is_tag { fn_tok[1..] } else { fn_tok };
         let _, ok_rl = parse_resource_location(check_rl);
         if !ok_rl {
             return fail_cmd(res, "Invalid function identifier");
         }
+        if nargs >= 2 {
+            let kw = lower_copy32(args.tokens[2]);
+            if kw == "with" {
+                if nargs < 4 {
+                    return fail_cmd(res, "Usage: /function <name> [with <block|entity|storage> <source> [path]]");
+                }
+                let src_kind = lower_copy32(args.tokens[3]);
+                if src_kind == "block" {
+                    if nargs < 6 {
+                        return fail_cmd(res, "Usage: /function <name> with block <x> <y> <z> [path]");
+                    }
+                } else if src_kind != "entity" && src_kind != "storage" {
+                    return fail_cmd(res, "Expected 'block', 'entity', or 'storage' after 'with' in /function");
+                }
+            } else {
+                var macro_arg: u8[>..] = [];
+                join_args(args, 2, macro_arg);
+                let _, ok_snbt = parse_snbt(macro_arg);
+                if !ok_snbt || macro_arg.len == 0 || macro_arg[0] != '{' {
+                    return fail_cmd(res, "Invalid macro arguments in /function");
+                }
+            }
+        }
+        var fn_key: u8[..64] = "";
+        copy_p64(fn_key, fn_tok);
+        var has_colon = false;
+        for i in check_rl.len {
+            if check_rl[i] == ':' {
+                has_colon = true;
+                break;
+            }
+        }
+        var alt_key: u8[..64] = "";
+        if !has_colon {
+            var tmp_id: u8[>..] = [];
+            if is_tag { tmp_id.push('#'); }
+            tmp_id.append("minecraft:");
+            tmp_id.append(check_rl);
+            copy_p64(alt_key, tmp_id);
+        }
+        var found_fn = false;
         var matched: i32 = 0;
         for f in g_parity_store.functions {
-            if eq_ci(f.id, fn_tok) { matched++; }
+            let id_hit = eq_ci(f.id, fn_key) || (alt_key.len > 0 && eq_ci(f.id, alt_key));
+            if !id_hit { continue; }
+            found_fn = true;
+            var p: i64 = 0;
+            while p < f.command_line.len && (f.command_line[p] == ' ' || f.command_line[p] == '\t') {
+                p++;
+            }
+            if p < f.command_line.len && f.command_line[p] != '#' {
+                if matched >= MAX_FUNCTION_CMDS { break; }
+                matched++;
+            }
         }
-        if matched == 0 {
+        if !found_fn {
             var err: u8[>..] = [];
             format(err, "Unknown function ", fn_tok);
             return fail_cmd(res, err);
@@ -93,10 +165,12 @@ fn dispatch_parity_ops(
         let sub = lower_copy32(args.tokens[1]);
         if sub == "clear" {
             let sid = args.tokens[2];
+            var sid_key: u8[..64] = "";
+            copy_p64(sid_key, sid);
             var removed: i32 = 0;
             var i:       i64 = 0;
             while i < g_parity_store.schedules.len {
-                if eq_ci(g_parity_store.schedules[i].id, sid) {
+                if eq_ci(g_parity_store.schedules[i].id, sid_key) {
                     let last = g_parity_store.schedules.len - 1;
                     if i != last { g_parity_store.schedules[i] = g_parity_store.schedules[last]; }
                     let _ = g_parity_store.schedules.pop();
@@ -126,11 +200,16 @@ fn dispatch_parity_ops(
                 if m == "append" { replace_mode = false; }
                 else if m != "replace" { return fail_cmd(res, "Expected 'append' or 'replace' in /schedule"); }
             }
+            if w.age > 9223372036854775807 - ticks {
+                return fail_cmd(res, "Scheduled tick overflows world age");
+            }
             let target_tick = w.age + ticks;
+            var fid_key: u8[..64] = "";
+            copy_p64(fid_key, fid);
             if replace_mode {
                 var i: i64 = 0;
                 while i < g_parity_store.schedules.len {
-                    if eq_ci(g_parity_store.schedules[i].id, fid) {
+                    if eq_ci(g_parity_store.schedules[i].id, fid_key) {
                         let last = g_parity_store.schedules.len - 1;
                         if i != last { g_parity_store.schedules[i] = g_parity_store.schedules[last]; }
                         let _ = g_parity_store.schedules.pop();
@@ -140,7 +219,7 @@ fn dispatch_parity_ops(
                 }
             }
             var rec = ScheduleEntry {};
-            copy_p64(rec.id, fid);
+            rec.id = fid_key;
             rec.exec_tick = target_tick;
             g_parity_store.schedules.push(rec);
             res.arg_i32 = ticks as i32;
@@ -165,6 +244,9 @@ fn dispatch_parity_ops(
         let sub = lower_copy32(args.tokens[1]);
         if sub == "list" {
             let filter = if nargs >= 2 { lower_copy32(args.tokens[2]) } else { lower_copy32("all") };
+            if filter != "all" && filter != "enabled" && filter != "available" {
+                return fail_cmd(res, "Usage: /datapack list [available|enabled]");
+            }
             var cnt: i32     = 0;
             var buf: u8[>..] = [];
             buf.append("Data packs: ");
@@ -221,8 +303,9 @@ fn dispatch_parity_ops(
         if sub == "stop" {
             if !g_debug_profiling { return fail_cmd(res, "Debug profiling is not running"); }
             g_debug_profiling = false;
-            let ticks = w.age - g_debug_start_tick;
-            res.arg_i32 = ticks as i32;
+            var ticks = w.age - g_debug_start_tick;
+            if ticks < 0 { ticks = 0; }
+            res.arg_i32 = if ticks > 2147483647 { 2147483647 } else { ticks as i32 };
             var buf: u8[>..] = [];
             format(buf, "Stopped debug profiling after ", ticks, " tick(s)");
             set_out(res, buf);
@@ -269,6 +352,9 @@ fn dispatch_parity_ops(
         }
         if nargs < 1 { return fail_cmd(res, "Usage: /transfer <hostname> [port] [players]"); }
         let host = args.tokens[1];
+        if !ops_is_valid_host(host) {
+            return fail_cmd(res, "Invalid hostname in /transfer");
+        }
         var port: i32 = 25565;
         if nargs >= 2 {
             let p64, ok_p = parse_strict_i64(args.tokens[2]);
@@ -308,6 +394,9 @@ fn dispatch_parity_ops(
             return fail_cmd(res, "Usage: /fetchprofile <name <username> | id <uuid>>");
         }
         let query = args.tokens[2];
+        if query.len == 0 {
+            return fail_cmd(res, "Invalid empty query in /fetchprofile");
+        }
         res.arg_i32 = 1;
         var buf: u8[>..] = [];
         let pidx = if sub == "name" { find_player_ci(pmgr, query) } else { -1 };

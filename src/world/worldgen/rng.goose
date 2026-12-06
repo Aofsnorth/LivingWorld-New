@@ -334,7 +334,7 @@ fn legacy_next_int_bound(r: LegacyRandom&, bound: i32) -> i32 {
     while true {
         let bits = legacy_next(r, 31);
         let val = bits % bound;
-        if (bits as i64) - (val as i64) + ((bound as i64) - 1) <= 2147483647 {
+        if (bits as i64) - val + ((bound as i64) - 1) <= 2147483647 {
             return val;
         }
     }

@@ -78,6 +78,9 @@ const CAP_SCHEDULER:      u32 = 1024;
 const CAP_ALL_MASK:       u32 = 2047;
 
 fn has_capability(mask: u32, cap: u32) -> bool {
+    if cap == 0 || (cap & (~CAP_ALL_MASK)) != 0 {
+        return false;
+    }
     return (mask & cap) == cap;
 }
 
@@ -115,20 +118,44 @@ struct ExtensionRecord {
 
 // ==================== Bounded Copy Helpers ====================
 
+fn utf8_safe_prefix_len(src: const u8[:], max_bytes: i64) -> i64 {
+    if max_bytes <= 0 { return 0; }
+    if src.len <= max_bytes { return src.len; }
+    var end = max_bytes;
+    if ((src[end] as u32) & 0xC0) == 0x80 {
+        var back: i64 = 0;
+        while end > 0 && back < 3 && ((src[end - 1] as u32) & 0xC0) == 0x80 {
+            end--;
+            back++;
+        }
+        if end > 0 {
+            let lead = src[end - 1] as u32;
+            var seq_len: i64 = 1;
+            if (lead & 0xE0) == 0xC0 { seq_len = 2; }
+            else if (lead & 0xF0) == 0xE0 { seq_len = 3; }
+            else if (lead & 0xF8) == 0xF0 { seq_len = 4; }
+            if seq_len > 1 && (end - 1 + seq_len) > max_bytes {
+                return end - 1;
+            }
+        }
+    }
+    return max_bytes;
+}
+
 fn copy_ext_32(dst: u8[..32]&, src: const u8[:]) {
     dst.clear();
-    let n = if src.len < 32 { src.len } else { 32 };
+    let n = utf8_safe_prefix_len(src, 32);
     for i in n { dst.push(src[i]); }
 }
 
 fn copy_ext_64(dst: u8[..64]&, src: const u8[:]) {
     dst.clear();
-    let n = if src.len < 64 { src.len } else { 64 };
+    let n = utf8_safe_prefix_len(src, 64);
     for i in n { dst.push(src[i]); }
 }
 
 fn copy_ext_128(dst: u8[..128]&, src: const u8[:]) {
     dst.clear();
-    let n = if src.len < 128 { src.len } else { 128 };
+    let n = utf8_safe_prefix_len(src, 128);
     for i in n { dst.push(src[i]); }
 }

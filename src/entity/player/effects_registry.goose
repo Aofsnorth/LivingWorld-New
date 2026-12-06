@@ -153,7 +153,9 @@ fn movement_speed_multiplier(p: Player&) -> f64 {
 fn mining_speed_multiplier(p: Player&) -> f64 {
     var mult: f64 = 1.0;
     let haste = effect_amplifier(p, EFFECT_HASTE);
-    if haste >= 0 { mult *= 1.0 + 0.2 * (haste + 1); }
+    let conduit = effect_amplifier(p, EFFECT_CONDUIT_POWER);
+    let dig_amp = if conduit > haste { conduit } else { haste };
+    if dig_amp >= 0 { mult *= 1.0 + 0.2 * (dig_amp + 1); }
     let fatigue = effect_amplifier(p, EFFECT_MINING_FATIGUE);
     if fatigue >= 0 {
         if fatigue == 0 { mult *= 0.3; }

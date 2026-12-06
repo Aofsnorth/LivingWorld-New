@@ -94,15 +94,48 @@ fn disc_lex_cmp(a: const u8[:], b: const u8[:]) -> i32 {
     return 0;
 }
 
+fn disc_has_dotdot(path: const u8[:]) -> bool {
+    var seg_start: i64 = 0;
+    for i in path.len + 1 {
+        if i == path.len || path[i] == 47 || path[i] == 92 {
+            let seg_len = i - seg_start;
+            if seg_len == 2 && path[seg_start] == 46 && path[seg_start + 1] == 46 {
+                return true;
+            }
+            seg_start = i + 1;
+        }
+    }
+    return false;
+}
+
+fn disc_is_valid_ext_id(id: const u8[:]) -> bool {
+    if id.len == 0 || id.len > MAX_EXT_ID_LEN { return false; }
+    let first = id[0];
+    if !((first >= 97 && first <= 122) || (first >= 48 && first <= 57)) {
+        return false;
+    }
+    for i in id.len {
+        let c = id[i];
+        let ok = (c >= 97 && c <= 122)
+            || (c >= 48 && c <= 57)
+            || c == 46
+            || c == 95
+            || c == 45;
+        if !ok { return false; }
+        if c == 46 && i + 1 < id.len && id[i + 1] == 46 { return false; }
+    }
+    return true;
+}
+
 fn disc_copy_64(dst: u8[..64]&, src: const u8[:]) {
     dst.clear();
-    let n = if src.len < 64 { src.len } else { 64 };
+    let n = utf8_safe_prefix_len(src, 64);
     for i in n { dst.push(src[i]); }
 }
 
 fn disc_copy_128(dst: u8[..128]&, src: const u8[:]) {
     dst.clear();
-    let n = if src.len < 128 { src.len } else { 128 };
+    let n = utf8_safe_prefix_len(src, 128);
     for i in n { dst.push(src[i]); }
 }
 
@@ -115,18 +148,23 @@ fn disc_basename(path: const u8[:], out: u8[..64]&) {
             start = i + 1;
         }
     }
-    let rem = path.len - start;
-    let n = if rem < 64 { rem } else { 64 };
-    for i in n { out.push(path[start + i]); }
+    let slice = path[start..];
+    let n = utf8_safe_prefix_len(slice, 64);
+    for i in n { out.push(slice[i]); }
 }
 
 // ==================== 1. Provider Auto-Detection ====================
 
 // Detects extension provider kind from a manifest filename or path (case-insensitive).
 fn discovery_detect_provider(filename: const u8[:]) -> u8 {
-    if filename.len == 0 { return PROVIDER_UNKNOWN; }
-    var base: u8[..64] = "";
-    disc_basename(filename, base);
+    if filename.len == 0 || disc_has_dotdot(filename) { return PROVIDER_UNKNOWN; }
+    var start: i64 = 0;
+    for i in filename.len {
+        if filename[i] == 47 || filename[i] == 92 {
+            start = i + 1;
+        }
+    }
+    let base = filename[start..];
     if base.len == 0 { return PROVIDER_UNKNOWN; }
 
     // Java plugin & mod descriptors
@@ -147,22 +185,27 @@ fn discovery_detect_provider(filename: const u8[:]) -> u8 {
     if disc_eq_ci(base, "nukkit.yml") {
         return PROVIDER_NUKKIT;
     }
-    if disc_eq_ci(base, "manifest.json") || disc_ends_with_ci(base, ".mcpack") || disc_ends_with_ci(base, ".mcaddon") {
+    if disc_eq_ci(base, "manifest.json")
+        || (base.len > 7 && disc_ends_with_ci(base, ".mcpack"))
+        || (base.len > 8 && disc_ends_with_ci(base, ".mcaddon")) {
         return PROVIDER_BEDROCK_ADDON;
     }
-    if disc_contains_ci(base, "endstone") || disc_contains_ci(filename, "endstone") {
+    if disc_contains_ci(base, "endstone") {
         return PROVIDER_ENDSTONE;
     }
-    if disc_contains_ci(base, "levilamina") || disc_contains_ci(filename, "levilamina") {
+    if disc_contains_ci(base, "levilamina") {
         return PROVIDER_LEVILAMINA;
     }
-    if disc_eq_ci(base, "pocketmine.yml") || disc_ends_with_ci(base, ".phar") {
+    if disc_eq_ci(base, "pocketmine.yml") || (base.len > 5 && disc_ends_with_ci(base, ".phar")) {
         return PROVIDER_POCKETMINE;
     }
     if disc_eq_ci(base, "dragonfly.toml") {
         return PROVIDER_DRAGONFLY;
     }
-    if disc_eq_ci(base, "livingworld.ext.json") || disc_eq_ci(base, "lw_plugin.json") {
+    if disc_eq_ci(base, "livingworld.ext.json")
+        || disc_eq_ci(base, "lw_plugin.json")
+        || disc_eq_ci(base, "extension.yml")
+        || disc_eq_ci(base, "extension.yaml") {
         return PROVIDER_NATIVE;
     }
     return PROVIDER_UNKNOWN;
@@ -247,7 +290,12 @@ fn discovery_register(
     filename:    const u8[:],
     server_mode: const u8[:],
 ) -> i32 {
-    if id.len == 0 || id.len > MAX_EXT_ID_LEN || filename.len == 0 {
+    if !disc_is_valid_ext_id(id)
+        || filename.len == 0
+        || filename.len > 64
+        || path.len > 128
+        || disc_has_dotdot(filename)
+        || disc_has_dotdot(path) {
         return DISC_ERR_INVALID_ARG;
     }
     if discovery_find_by_id(t, id) >= 0 {
@@ -255,15 +303,22 @@ fn discovery_register(
     }
     let provider = discovery_detect_provider(filename);
     if provider == PROVIDER_UNKNOWN {
-        t.rejected_unknown_count++;
+        if t.rejected_unknown_count < 0xFFFFFFFF { t.rejected_unknown_count++; }
         return DISC_ERR_UNKNOWN_PROV;
     }
     if !is_provider_allowed_in_mode(provider, server_mode) {
-        t.rejected_mode_count++;
+        if t.rejected_mode_count < 0xFFFFFFFF { t.rejected_mode_count++; }
         return DISC_ERR_MODE_BLOCKED;
     }
-    if t.entries.len >= DISCOVERY_MAX_ENTRIES {
-        t.overflow_count++;
+    var free_idx: i64 = -1;
+    for i in t.entries.len {
+        if !t.entries[i].active {
+            free_idx = i;
+            break;
+        }
+    }
+    if free_idx < 0 && t.entries.len >= DISCOVERY_MAX_ENTRIES {
+        if t.overflow_count < 0xFFFFFFFF { t.overflow_count++; }
         return DISC_ERR_FULL;
     }
     var entry = DiscoveryEntry {};
@@ -273,6 +328,10 @@ fn discovery_register(
     entry.provider = provider;
     entry.allowed = true;
     entry.active = true;
+    if free_idx >= 0 {
+        t.entries[free_idx] = entry;
+        return free_idx as i32;
+    }
     let idx = t.entries.len as i32;
     t.entries.push(entry);
     return idx;

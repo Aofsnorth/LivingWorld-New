@@ -478,10 +478,10 @@ fn can_harvest(id: u16, tool: ToolKind, tier: u8) -> bool {
     return kind_ok && tier >= min_t;
 }
 
-// Vanilla break time in ticks (20 ticks = 1 second). Returns -1 if unbreakable.
+// Vanilla break time in ticks (20 ticks = 1 second). Returns -1 if unbreakable, 1 if instant.
 fn break_ticks(id: u16, tool: ToolKind, tier: u8, speed_mult: f32) -> i32 {
-    let h = hardness(id);
-    if h < 0.0 { return -1; }
+    let h = hardness(id) as f64;
+    if !is_finite(h) || h < 0.0 { return -1; }
     if h == 0.0 { return 1; }
     let harvestable = can_harvest(id, tool, tier);
     let divisor = if harvestable { 30.0 } else { 100.0 };
@@ -494,17 +494,31 @@ fn break_ticks(id: u16, tool: ToolKind, tier: u8, speed_mult: f32) -> i32 {
         Shears => match tool { Shears => true, _ => false },
         None => false,
     };
-    let spd = if tool_matches && speed_mult > 1.0 { speed_mult } else { 1.0 };
-    let dmg_per_tick = spd / (h * divisor);
+    let mult = speed_mult as f64;
+    let spd = if tool_matches && is_finite(mult) && mult > 1.0 { mult } else { 1.0 };
+    let dmg_per_tick = spd / h / divisor;
+    if !is_finite(dmg_per_tick) { return if dmg_per_tick > 0.0 { 1 } else { -1 }; }
+    if dmg_per_tick <= 0.0 { return -1; }
     if dmg_per_tick >= 1.0 { return 1; }
-    let ticks = (1.0 / dmg_per_tick) as i32 + 1;
-    return ticks;
+    let raw = 1.0 / dmg_per_tick;
+    if !is_finite(raw) || raw >= 2147483647.0 { return 2147483647; }
+    let fl = raw as i32;
+    if raw - fl > 0.000001 {
+        return fl + 1;
+    }
+    return if fl < 1 { 1 } else { fl };
 }
 
 // Returns true for 2-block-tall plants whose paired upper/lower half must clear together on break.
 fn is_double_plant(block_id: u16) -> bool {
     var name: u8[>..] = [];
     append_name(block_id, name);
+    if name == "minecraft:pitcher_crop" {
+        // pitcher_crop is 1 block tall at age=0..2 (odd lower states 16781, 16783, 16785)
+        // and 2 blocks tall at age=3..4 (16786..16789) or any half=upper state (even 16780..16784).
+        return (block_id >= 16786 && block_id <= 16789)
+            || (block_id >= 16780 && block_id <= 16785 && (block_id & 1) == 0);
+    }
     return name == "minecraft:tall_grass"
         || name == "minecraft:large_fern"
         || name == "minecraft:sunflower"
@@ -512,5 +526,6 @@ fn is_double_plant(block_id: u16) -> bool {
         || name == "minecraft:rose_bush"
         || name == "minecraft:peony"
         || name == "minecraft:tall_seagrass"
-        || name == "minecraft:pitcher_plant";
+        || name == "minecraft:pitcher_plant"
+        || name == "minecraft:small_dripleaf";
 }

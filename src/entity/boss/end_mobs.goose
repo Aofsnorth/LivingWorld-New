@@ -3,6 +3,7 @@
 namespace boss;
 
 import std;
+import math;
 import entity.boss.dragon;
 import entity.boss.wither;
 
@@ -48,21 +49,26 @@ struct ElderGuardian {
 
 // Returns true when Mining Fatigue III (6000t) should be inflicted on a Survival/Adventure player.
 fn tick_elder_guardian_curse_dim(eg: ElderGuardian&, px: f64, py: f64, pz: f64, is_survival_or_adv: bool, player_dim: i32) -> bool {
-    if !eg.alive { return false; }
+    if !eg.alive || player_dim != eg.dim { return false; }
+    if eg.curse_timer < 0 { eg.curse_timer = 0; }
     eg.curse_timer++;
     if eg.curse_timer < ELDER_GUARDIAN_CURSE_INTERVAL {
         return false;
     }
     eg.curse_timer = 0;
-    if !is_survival_or_adv || player_dim != eg.dim { return false; }
+    if !is_survival_or_adv { return false; }
+    if !is_finite(eg.x) || !is_finite(eg.y) || !is_finite(eg.z) || !is_finite(px) || !is_finite(py) || !is_finite(pz) {
+        return false;
+    }
     let dx = eg.x - px;
     let dy = eg.y - py;
     let dz = eg.z - pz;
-    return (dx * dx + dy * dy + dz * dz) <= ELDER_GUARDIAN_CURSE_RANGE_SQ;
+    let dsq = dx * dx + dy * dy + dz * dz;
+    return is_finite(dsq) && dsq <= ELDER_GUARDIAN_CURSE_RANGE_SQ;
 }
 
 fn tick_elder_guardian_curse(eg: ElderGuardian&, px: f64, py: f64, pz: f64, is_survival_or_adv: bool) -> bool {
-    return tick_elder_guardian_curse_dim(eg, px, py, pz, is_survival_or_adv, 0);
+    return tick_elder_guardian_curse_dim(eg, px, py, pz, is_survival_or_adv, eg.dim);
 }
 
 // --- Shulker ---
@@ -86,14 +92,35 @@ fn shulker_armor(s: Shulker&) -> f32 {
     return if s.peek == 0 { SHULKER_CLOSED_ARMOR } else { 0.0 };
 }
 
-// Shulker closed shell deflects arrows completely; open/peeking takes damage.
+// Shulker closed shell deflects arrows completely and applies 20 armor points (0 toughness);
+// open/peeking shell has 0 armor and takes full damage.
 // Returns (applied_damage, should_duplicate).
 fn damage_shulker(s: Shulker&, amount: f32, is_arrow: bool, is_shulker_bullet: bool, nearby_shulkers: i32, r: rng&) -> f32, bool {
-    if !s.alive || amount <= 0.0 { return 0.0, false; }
+    if !s.alive || !is_finite(amount) || !(amount > 0.0) { return 0.0, false; }
     if is_arrow && s.peek == 0 { return 0.0, false; }
-    let applied = if amount > s.health { s.health } else { amount };
+    if !is_finite(s.health) || !(s.health > 0.0) {
+        s.health = 0.0;
+        s.alive = false;
+        return 0.0, false;
+    }
+    var effective = amount;
+    let armor = shulker_armor(s);
+    if armor > 0.0 {
+        // Vanilla Java 26.3 armor formula (toughness = 0):
+        // reduced = dmg * (1 - min(20, max(def/5, def - 4*dmg/8)) / 25)
+        let dmg_d:   f64 = amount;
+        let armor_d: f64 = armor;
+        let a = armor_d / 5.0;
+        let b = armor_d - (4.0 * dmg_d) / 8.0;
+        var m = if a > b { a } else { b };
+        if m < 0.0 { m = 0.0; }
+        if m > 20.0 { m = 20.0; }
+        effective = (dmg_d * (1.0 - m / 25.0)) as f32;
+    }
+    if !is_finite(effective) || !(effective > 0.0) { return 0.0, false; }
+    let applied = if effective > s.health { s.health } else { effective };
     s.health -= applied;
-    if s.health <= 0.0 {
+    if !(s.health > 0.0) {
         s.health = 0.0;
         s.alive = false;
         return applied, false;
@@ -101,7 +128,8 @@ fn damage_shulker(s: Shulker&, amount: f32, is_arrow: bool, is_shulker_bullet: b
     // Vanilla 1.17+ / 26.3 Shulker duplication when hit by another Shulker's bullet while open.
     var dup = false;
     if is_shulker_bullet && s.peek > 0 && nearby_shulkers < 5 {
-        let chance = 1.0 - (nearby_shulkers as f32) * 0.2;
+        let clamped_nearby = if nearby_shulkers < 0 { 0 } else { nearby_shulkers };
+        let chance = 1.0 - (clamped_nearby as f32) * 0.2;
         if r.rand_f32() < chance {
             dup = true;
         }
@@ -124,6 +152,7 @@ struct Endermite {
 // Returns true when Endermite despawns from 2400-tick lifetime expiration.
 fn tick_endermite(em: Endermite&) -> bool {
     if !em.alive || em.persistent { return false; }
+    if em.life_ticks < 0 { em.life_ticks = 0; }
     em.life_ticks++;
     if em.life_ticks >= ENDERMITE_LIFETIME_TICKS {
         em.alive = false;

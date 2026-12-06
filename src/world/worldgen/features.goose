@@ -27,28 +27,28 @@ const DECORATION_STEP_COUNT:       i32 = 11;
 // Exact Java 26.3 UniformHeight & TrapezoidHeight (triangular) ore Y sampling.
 fn sample_uniform_height(r: LegacyRandom&, min_y: i32, max_y: i32) -> i32 {
     if min_y >= max_y { return min_y; }
-    let span:  i64 = (max_y as i64) - (min_y as i64) + 1;
+    let span:  i64 = (max_y as i64) - min_y + 1;
     let bound: i32 = if span > 2147483647 { 2147483647 } else { span as i32 };
-    return ((min_y as i64) + (legacy_next_int_bound(r, bound) as i64)) as i32;
+    return ((min_y as i64) + legacy_next_int_bound(r, bound)) as i32;
 }
 
 fn sample_trapezoid_height(r: LegacyRandom&, min_y: i32, max_y: i32, plateau: i32) -> i32 {
     if min_y >= max_y { return min_y; }
-    let range: i64 = (max_y as i64) - (min_y as i64);
-    let plat:  i64 = if plateau < 0 { 0 } else { plateau as i64 };
+    let range: i64 = (max_y as i64) - min_y;
+    let plat:  i64 = if plateau < 0 { 0 } else { plateau };
     if range <= plat {
         let bound: i64 = range + 1;
         let b32:   i32 = if bound > 2147483647 { 2147483647 } else { bound as i32 };
-        return ((min_y as i64) + (legacy_next_int_bound(r, b32) as i64)) as i32;
+        return ((min_y as i64) + legacy_next_int_bound(r, b32)) as i32;
     }
     let slope:   i64 = (range - plat) / 2;
     let span:    i64 = range - slope;
     let b_span:  i32 = if span + 1 > 2147483647 { 2147483647 } else { (span + 1) as i32 };
     let b_slope: i32 = if slope + 1 > 2147483647 { 2147483647 } else { (slope + 1) as i32 };
     let res:     i64 = (min_y as i64)
-        + (legacy_next_int_bound(r, b_span) as i64)
-        + (legacy_next_int_bound(r, b_slope) as i64);
-    if res > (max_y as i64) { return max_y; }
+        + legacy_next_int_bound(r, b_span)
+        + legacy_next_int_bound(r, b_slope);
+    if res > max_y { return max_y; }
     return res as i32;
 }
 

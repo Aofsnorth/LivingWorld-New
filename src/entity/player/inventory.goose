@@ -16,17 +16,30 @@ import entity.player.uuid;
 
 // --- Player Lifecycle & Queries ---
 
+fn uuid_in_use_online(mgr: Manager&, uid: u8[16]) -> bool {
+    for &existing in mgr.players {
+        if existing.online && existing.uuid == uid {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn spawn_player(mgr: Manager&, username: const u8[:], ed: version::Edition, x: f64, y: f64, z: f64, gamemode: i32) -> i64 {
     let eid = mgr.next_entity_id;
     mgr.next_entity_id++;
-    var uid = offline_uuid(username);
-    // Avoid UUID collision when the same username joins from both Java and Bedrock.
-    for &existing in mgr.players {
-        if existing.online && existing.uuid == uid {
-            uid[14] = uid[14] ^ 0xED;
-            uid[15] = uid[15] ^ ((eid & 0xFF) as u8 ^ 0xBE);
-            break;
-        }
+    let base_uid = offline_uuid(username);
+    var uid = base_uid;
+    // Avoid UUID collision when multiple online sessions share a username or perturbed bytes collide.
+    var salt: u64 = 0;
+    while uuid_in_use_online(mgr, uid) && salt < 65536 {
+        let mix = (eid as! u32) + salt * 0x9E3779B1;
+        uid = base_uid;
+        uid[12] = base_uid[12] ^ (((mix >> 24) & 0xFF) as u8);
+        uid[13] = base_uid[13] ^ (((mix >> 16) & 0xFF) as u8);
+        uid[14] = base_uid[14] ^ ((((mix >> 8) & 0xFF) as u8) ^ 0xED);
+        uid[15] = base_uid[15] ^ (((mix & 0xFF) as u8) ^ 0xBE);
+        salt++;
     }
     var p = Player {
         entity_id: eid,

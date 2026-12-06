@@ -57,11 +57,11 @@ fn compact_expired_effects(p: Player&) {
     while p.effects.len > write_idx {
         let _ = p.effects.pop();
     }
-    if absorption_expired {
+    if absorption_expired && !has_effect(p, EFFECT_ABSORPTION) {
         p.absorption = 0.0;
         p.max_absorption = 0.0;
     }
-    if health_boost_expired {
+    if health_boost_expired && !has_effect(p, EFFECT_HEALTH_BOOST) {
         p.max_health = 20.0;
         if p.health > p.max_health { p.health = p.max_health; }
     }
@@ -128,7 +128,10 @@ fn format_death_message(username: const u8[:], cause: const u8[:], attacker: con
     if cause == "fall" { format(out, uname, " hit the ground too hard"); return; }
     if cause == "drown" { format(out, uname, " drowned"); return; }
     if cause == "lava" { format(out, uname, " tried to swim in lava"); return; }
-    if cause == "fire" || cause == "in_fire" || cause == "on_fire" {
+    if cause == "in_fire" {
+        format(out, uname, " went up in flames"); return;
+    }
+    if cause == "fire" || cause == "on_fire" {
         format(out, uname, " burned to death"); return;
     }
     if cause == "starve" { format(out, uname, " starved to death"); return; }
@@ -185,9 +188,15 @@ fn finalize_player_death(p: Player&) {
 // Separate from apply_effect: a Java /effect grant does not heal during dispatch.
 fn queue_command_instant_health(p: Player&, amplifier: u8, duration_ticks: i32) -> bool {
     if !p.alive || p.health <= 0.0 || duration_ticks <= 0 { return false; }
-    p.command_instant_health.duration_ticks = duration_ticks;
-    p.command_instant_health.amplifier = amplifier;
-    p.command_instant_health.pending_add = true;
+    let state .= p.command_instant_health;
+    if state.pending_add || (state.active && state.duration_ticks > 0) {
+        if amplifier < state.amplifier { return false; }
+        if amplifier == state.amplifier && duration_ticks <= state.duration_ticks { return false; }
+    }
+    state.duration_ticks = duration_ticks;
+    state.amplifier = amplifier;
+    state.pending_add = true;
+    state.pending_remove = false;
     return true;
 }
 
@@ -257,6 +266,49 @@ fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -
     return apply_effect_opts(p, effect_id, amplifier, duration_ticks, true, false);
 }
 
+const MAX_ATTRIBUTE_HEALTH: f32 = 1024.0;
+
+// Vanilla Java 32-bit signed shift semantics: `Math.max(base << (amplifier & 31), 0)`.
+fn instant_effect_base(base: u32, amplifier: u8) -> f64 {
+    let shift = (amplifier as u32) & 31;
+    let raw: u32 = base << shift;
+    if raw == 0 || (raw & 0x80000000) != 0 { return 0.0; }
+    return raw;
+}
+
+fn apply_instant_effect_scaled(p: Player&, effect_id: u8, amplifier: u8, scale: f64) -> bool {
+    if effect_id == EFFECT_INSTANT_HEALTH {
+        if !p.alive || p.health <= 0.0 { return false; }
+        let base = instant_effect_base(4, amplifier);
+        let scaled = if scale < 1.0 { floor(scale * base + 0.5) } else { base };
+        let heal = if scaled > 0.0 { scaled as f32 } else { 0.0 };
+        if heal > 0.0 {
+            let room = p.max_health - p.health;
+            if room <= 0.0 || heal >= room {
+                p.health = p.max_health;
+            } else {
+                p.health += heal;
+            }
+        }
+        p.last_damage_absorbed_only = false;
+        return true;
+    }
+    if effect_id == EFFECT_INSTANT_DAMAGE {
+        if !p.alive || p.gamemode == 1 || p.gamemode == 3 { return false; }
+        let base = instant_effect_base(6, amplifier);
+        var dmg = if scale < 1.0 { floor(scale * base + 0.5) } else { base };
+        dmg = combat::after_resistance(dmg, resistance_level(p));
+        dmg = combat::after_protection(dmg, p.protection_epf);
+        if dmg > 0.0 {
+            record_damage_cause(p, "magic", "");
+            let _ = apply_absorbed_health_loss(p, dmg as f32);
+            if p.health <= 0.0 { finalize_player_death(p); }
+        }
+        return true;
+    }
+    return false;
+}
+
 fn apply_effect_opts(
     p:              Player&,
     effect_id:      u8,
@@ -268,29 +320,13 @@ fn apply_effect_opts(
     if effect_id == EFFECT_NONE || effect_id > EFFECT_MAX { return false; }
 
     // Instant Health / Instant Damage resolve immediately and do not enter the effect bag.
-    if effect_id == EFFECT_INSTANT_HEALTH {
-        if !p.alive || p.health <= 0.0 { return false; }
-        let shift = if amplifier > 20 { 20 } else { amplifier as i32 };
-        let heal = (4 << shift) as f32;
-        p.health += heal;
-        if p.health > p.max_health { p.health = p.max_health; }
-        p.last_damage_absorbed_only = false;
-        return true;
-    }
-    if effect_id == EFFECT_INSTANT_DAMAGE {
-        if !p.alive || p.gamemode == 1 || p.gamemode == 3 { return false; }
-        let shift = if amplifier > 20 { 20 } else { amplifier as i32 };
-        var dmg = (6 << shift) as f64;
-        dmg = combat::after_resistance(dmg, resistance_level(p));
-        if dmg > 0.0 {
-            record_damage_cause(p, "magic", "");
-            let _ = apply_absorbed_health_loss(p, dmg as f32);
-            if p.health <= 0.0 { finalize_player_death(p); }
-        }
-        return true;
+    if effect_id == EFFECT_INSTANT_HEALTH || effect_id == EFFECT_INSTANT_DAMAGE {
+        return apply_instant_effect_scaled(p, effect_id, amplifier, 1.0);
     }
 
     if !infinite && duration_ticks <= 0 { return false; }
+    // Clear expired slots first so ghost absorption / health_boost cannot linger past overwrite.
+    compact_expired_effects(p);
     let stored_dur = if infinite { EFFECT_DURATION_INFINITE } else { duration_ticks };
     var applied = false;
     for &eff in p.effects {
@@ -316,19 +352,6 @@ fn apply_effect_opts(
             break;
         }
     }
-    if !applied {
-        for &eff in p.effects {
-            if !eff.infinite && eff.duration_ticks <= 0 {
-                eff.effect_id = effect_id;
-                eff.amplifier = amplifier;
-                eff.duration_ticks = stored_dur;
-                eff.show_particles = show_particles;
-                eff.infinite = infinite;
-                applied = true;
-                break;
-            }
-        }
-    }
     if !applied && p.effects.len < MAX_ACTIVE_EFFECTS {
         p.effects.push(StatusEffect {
             effect_id:      effect_id,
@@ -340,34 +363,48 @@ fn apply_effect_opts(
         applied = true;
     }
     if applied && effect_id == EFFECT_ABSORPTION {
-        let bonus = (4 * ((amplifier as i32) + 1)) as f32;
+        var bonus = (4 * ((amplifier as i32) + 1)) as f32;
+        if bonus > MAX_ATTRIBUTE_HEALTH { bonus = MAX_ATTRIBUTE_HEALTH; }
         if bonus > p.max_absorption { p.max_absorption = bonus; }
         if bonus > p.absorption { p.absorption = bonus; }
     }
     if applied && effect_id == EFFECT_HEALTH_BOOST {
-        p.max_health = 20.0 + 4 * ((amplifier as i32) + 1);
+        var mh = (20 + 4 * ((amplifier as i32) + 1)) as f32;
+        if mh > MAX_ATTRIBUTE_HEALTH { mh = MAX_ATTRIBUTE_HEALTH; }
+        p.max_health = mh;
         if p.health > p.max_health { p.health = p.max_health; }
     }
     return applied;
 }
 
 // Apply canonical Java 26.3 potion effects from a structured minecraft:potion protocol_id (0..45)
-// for drinkable, lingering (1/4), or tipped-arrow (1/8) delivery.
+// for drinkable, lingering (1/4 duration, 1/2 instant potency), or tipped-arrow (1/8 duration) delivery.
 fn apply_potion_effects(p: Player&, potion_id: i16, is_lingering: bool, is_tipped_arrow: bool) -> bool {
     if potion_id < 0 || potion_id >= container::POTION_REGISTRY_COUNT { return false; }
     let slot = container::potion_slot_from_protocol_id(potion_id);
     let spec = container::potion_effect_spec(slot);
     if spec.count <= 0 { return false; }
     let dur = container::potion_duration_scaled(spec.duration_ticks, spec.is_instant, is_lingering, is_tipped_arrow);
+    let instant_scale = if is_lingering { 0.5 } else { 1.0 };
     var any = false;
     let eid1 = effect_id_by_name(spec.effect1);
     if eid1 != EFFECT_NONE {
-        if apply_effect(p, eid1, spec.amplifier1, dur) { any = true; }
+        let ok1 = if eid1 == EFFECT_INSTANT_HEALTH || eid1 == EFFECT_INSTANT_DAMAGE {
+            apply_instant_effect_scaled(p, eid1, spec.amplifier1, instant_scale)
+        } else {
+            apply_effect(p, eid1, spec.amplifier1, dur)
+        };
+        if ok1 { any = true; }
     }
     if spec.count >= 2 {
         let eid2 = effect_id_by_name(spec.effect2);
         if eid2 != EFFECT_NONE {
-            if apply_effect(p, eid2, spec.amplifier2, dur) { any = true; }
+            let ok2 = if eid2 == EFFECT_INSTANT_HEALTH || eid2 == EFFECT_INSTANT_DAMAGE {
+                apply_instant_effect_scaled(p, eid2, spec.amplifier2, instant_scale)
+            } else {
+                apply_effect(p, eid2, spec.amplifier2, dur)
+            };
+            if ok2 { any = true; }
         }
     }
     return any;

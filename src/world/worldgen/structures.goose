@@ -193,7 +193,8 @@ fn frequency_passes_legacy_type_1(world_seed: i64, cx: i32, cz: i32, frequency: 
     let rx = cx >> 4;
     let rz = cz >> 4;
     // Match Java `(long)(i ^ j << 4) ^ seed` with explicit 32->64 sign extension.
-    let s = (((rx ^ (rz << 4)) as i64) as! u64) ^ (world_seed as! u64);
+    let raw_key: i64 = rx ^ (rz << 4);
+    let s = (raw_key as! u64) ^ (world_seed as! u64);
     var r = legacy_from_seed(s as! i64);
     let _ = legacy_next_int(r);
     return legacy_next_int_bound(r, bound) == 0;
@@ -312,6 +313,6 @@ fn bbox_contains(bb: StructureBoundingBox, x: i32, y: i32, z: i32) -> bool {
 fn bbox_intersects_chunk(bb: StructureBoundingBox, cx: i32, cz: i32) -> bool {
     let min_x = (cx as i64) * 16;
     let min_z = (cz as i64) * 16;
-    return (bb.max_x as i64) >= min_x && (bb.min_x as i64) <= min_x + 15
-        && (bb.max_z as i64) >= min_z && (bb.min_z as i64) <= min_z + 15;
+    return bb.max_x >= min_x && bb.min_x <= min_x + 15
+        && bb.max_z >= min_z && bb.min_z <= min_z + 15;
 }

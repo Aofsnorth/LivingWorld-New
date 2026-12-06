@@ -88,7 +88,7 @@ fn kv_copy_128(dst: u8[..128]&, src: const u8[:]) {
 }
 
 fn kv_store_init(store: ExtKvStore&, schema_version: u16) {
-    store.schema_version = if schema_version > 0 { schema_version } else { PERSIST_SCHEMA_VERSION };
+    store.schema_version = if schema_version > 0 && schema_version <= PERSIST_SCHEMA_VERSION { schema_version } else { PERSIST_SCHEMA_VERSION };
     store.entries.clear();
     store.active_count = 0;
     store.dirty_count = 0;
@@ -231,7 +231,7 @@ fn kv_push_bytes(out: u8[..32768]&, src: const u8[:]) -> bool {
 }
 
 fn kv_read_u16_be(data: const u8[:], pos: i64&, out_v: u16&) -> bool {
-    if pos + 2 > data.len { return false; }
+    if pos < 0 || pos > data.len - 2 { return false; }
     let hi = data[pos] as u16;
     let lo = data[pos + 1] as u16;
     out_v = (hi << 8) | lo;
@@ -243,6 +243,7 @@ fn kv_read_u16_be(data: const u8[:], pos: i64&, out_v: u16&) -> bool {
 // [4B magic "LWPS"][2B schema_version][2B count] + count * ([2B ns][2B key][2B val]).
 fn kv_encode_binary(store: ExtKvStore&, out: u8[..32768]&) -> i64 {
     out.clear();
+    if store.schema_version == 0 || store.schema_version > PERSIST_SCHEMA_VERSION { return -1; }
     out.push(PERSIST_MAGIC_0);
     out.push(PERSIST_MAGIC_1);
     out.push(PERSIST_MAGIC_2);
@@ -282,31 +283,35 @@ fn kv_decode_binary(data: const u8[:], out: ExtKvStore&) -> bool {
         var ns_len: u16 = 0;
         if !kv_read_u16_be(data, pos, ns_len) { kv_store_init(out, PERSIST_SCHEMA_VERSION); return false; }
         let n_ns = ns_len as i64;
-        if n_ns > MAX_PERSIST_NS_LEN || pos + n_ns > data.len { kv_store_init(out, PERSIST_SCHEMA_VERSION); return false; }
+        if n_ns > MAX_PERSIST_NS_LEN || n_ns > data.len - pos { kv_store_init(out, PERSIST_SCHEMA_VERSION); return false; }
         let ns_slice = data[pos..pos + n_ns];
         pos += n_ns;
 
         var key_len: u16 = 0;
         if !kv_read_u16_be(data, pos, key_len) { kv_store_init(out, PERSIST_SCHEMA_VERSION); return false; }
         let n_key = key_len as i64;
-        if n_key > MAX_PERSIST_KEY_LEN || pos + n_key > data.len { kv_store_init(out, PERSIST_SCHEMA_VERSION); return false; }
+        if n_key > MAX_PERSIST_KEY_LEN || n_key > data.len - pos { kv_store_init(out, PERSIST_SCHEMA_VERSION); return false; }
         let key_slice = data[pos..pos + n_key];
         pos += n_key;
 
         var val_len: u16 = 0;
         if !kv_read_u16_be(data, pos, val_len) { kv_store_init(out, PERSIST_SCHEMA_VERSION); return false; }
         let n_val = val_len as i64;
-        if n_val > MAX_PERSIST_VAL_LEN || pos + n_val > data.len { kv_store_init(out, PERSIST_SCHEMA_VERSION); return false; }
+        if n_val > MAX_PERSIST_VAL_LEN || n_val > data.len - pos { kv_store_init(out, PERSIST_SCHEMA_VERSION); return false; }
         let val_slice = data[pos..pos + n_val];
         pos += n_val;
 
+        if kv_find_slot(out, ns_slice, key_slice) >= 0 {
+            kv_store_init(out, PERSIST_SCHEMA_VERSION);
+            return false;
+        }
         if !kv_put(out, ns_slice, key_slice, val_slice) {
             kv_store_init(out, PERSIST_SCHEMA_VERSION);
             return false;
         }
     }
 
-    if pos != data.len {
+    if pos != data.len || out.active_count != count {
         kv_store_init(out, PERSIST_SCHEMA_VERSION);
         return false;
     }

@@ -109,9 +109,8 @@ fn flate_compress(src: const u8[:], out: u8[>..]&) -> bool {
 }
 
 fn flate_decompress_limit(src: const u8[:], max_out: i64, out: u8[>..]&) -> bool {
-    if src.len == 0 || src.len > MAX_DECOMPRESS_BYTES { return false; }
-    var lim = max_out;
-    if lim <= 0 || lim > MAX_DECOMPRESS_BYTES { lim = MAX_DECOMPRESS_BYTES; }
+    if src.len == 0 || src.len > MAX_DECOMPRESS_BYTES || max_out <= 0 { return false; }
+    let lim = if max_out > MAX_DECOMPRESS_BYTES { MAX_DECOMPRESS_BYTES } else { max_out };
     return flate_decompress_raw(src, lim, out);
 }
 
@@ -133,9 +132,8 @@ fn zlib_compress(src: const u8[:], out: u8[>..]&) -> bool {
 }
 
 fn zlib_decompress_limit(src: const u8[:], max_out: i64, out: u8[>..]&) -> bool {
-    if src.len < 6 || src.len > MAX_DECOMPRESS_BYTES { return false; }
-    var lim = max_out;
-    if lim <= 0 || lim > MAX_DECOMPRESS_BYTES { lim = MAX_DECOMPRESS_BYTES; }
+    if src.len < 6 || src.len > MAX_DECOMPRESS_BYTES || max_out <= 0 { return false; }
+    let lim = if max_out > MAX_DECOMPRESS_BYTES { MAX_DECOMPRESS_BYTES } else { max_out };
     return zlib_decompress_raw(src, lim, out);
 }
 

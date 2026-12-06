@@ -30,17 +30,16 @@ fn next(r: JavaRng&, bits: i32) -> i32 {
 
 fn next_int(r: JavaRng&, bound: i32) -> i32 {
     if bound <= 0 { return 0; }
+    let b64: i64 = bound;
     if (bound & (bound - 1)) == 0 {
         let n: i64 = next(r, 31);
-        return ((bound * n) >> 31) as! i32;
+        return ((b64 * n) >> 31) as! i32;
     }
-    var bits: i32 = 0;
-    var val:  i32 = 0;
     while true {
-        bits = next(r, 31);
-        val = bits % bound;
-        if bits - val + (bound - 1) >= 0 {
-            return val;
+        let bits: i64 = next(r, 31);
+        let val:  i64 = bits % b64;
+        if bits - val + (b64 - 1) <= 2147483647 {
+            return val as! i32;
         }
     }
     return 0;

@@ -187,10 +187,11 @@ fn default_config() -> Config {
 }
 
 fn effective_weight(cc: CheckConfig) -> f64 {
-    return if cc.weight <= 0.0 { 1.0 } else { cc.weight };
+    return if !is_finite(cc.weight) || cc.weight <= 0.0 { 1.0 } else { cc.weight };
 }
 
 fn staged_action(cc: CheckConfig, score: f64) -> Action {
+    if !is_finite(score) { return Action.Log; }
     if cc.ban > 0.0 && score >= cc.ban { return Action.Ban; }
     if cc.kick > 0.0 && score >= cc.kick { return Action.Kick; }
     if cc.setback > 0.0 && score >= cc.setback { return Action.Setback; }
@@ -204,33 +205,39 @@ fn compensation(ctx: PlayerCtx) -> f64 {
     if ctx.latency_ms > 100 {
         f -= (ctx.latency_ms - 100) / 1000.0;
     }
-    if ctx.tps > 0.0 && ctx.tps < 20.0 {
+    if is_finite(ctx.tps) && ctx.tps > 0.0 && ctx.tps < 20.0 {
         f *= ctx.tps / 20.0;
     }
-    if f < 0.25 { f = 0.25; }
+    if !is_finite(f) || f < 0.25 { f = 0.25; }
+    if f > 1.0 { f = 1.0; }
     return f;
 }
 
 fn profile_add(prof: Profile&, check: i32, weighted: f64) -> f64 {
     if check < 0 || check >= (NUM_CHECKS as i32) { return 0.0; }
-    prof.scores[check] += weighted;
-    prof.violations++;
+    if !is_finite(weighted) || !(weighted > 0.0) { return prof.scores[check]; }
+    let base = if is_finite(prof.scores[check]) && prof.scores[check] > 0.0 { prof.scores[check] } else { 0.0 };
+    let next = base + weighted;
+    prof.scores[check] = if is_finite(next) { next } else { 1000000000.0 };
+    if prof.violations < 2147483647 { prof.violations++; }
     return prof.scores[check];
 }
 
 // Apply one tick of exponential decay. Returns true when all scores have cleared.
 fn profile_decay(prof: Profile&) -> bool {
-    let factor = if prof.decay <= 0.0 || prof.decay > 1.0 { 1.0 } else { prof.decay };
+    let factor = if !is_finite(prof.decay) || prof.decay <= 0.0 || prof.decay > 1.0 { 1.0 } else { prof.decay };
     var any_nonzero = false;
     for i in NUM_CHECKS {
-        if prof.scores[i] > 0.0 {
-            let next = prof.scores[i] * factor;
-            if next < DECAY_CLEAR_EPS {
-                prof.scores[i] = 0.0;
-            } else {
-                prof.scores[i] = next;
-                any_nonzero = true;
-            }
+        if !is_finite(prof.scores[i]) || prof.scores[i] <= 0.0 {
+            prof.scores[i] = 0.0;
+            continue;
+        }
+        let next = prof.scores[i] * factor;
+        if !is_finite(next) || next < DECAY_CLEAR_EPS {
+            prof.scores[i] = 0.0;
+        } else {
+            prof.scores[i] = next;
+            any_nonzero = true;
         }
     }
     return !any_nonzero;

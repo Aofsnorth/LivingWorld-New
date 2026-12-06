@@ -55,6 +55,19 @@ var g_blk_short_grass:            u16  = 0;
 var g_blk_tall_grass:             u16  = 0;
 var g_blk_fern:                   u16  = 0;
 var g_blk_large_fern:             u16  = 0;
+var g_blk_spawner:                u16  = 0;
+var g_blk_gilded_blackstone:      u16  = 0;
+var g_blk_twisting_vines:         u16  = 0;
+var g_blk_twisting_vines_plant:   u16  = 0;
+var g_blk_weeping_vines:          u16  = 0;
+var g_blk_weeping_vines_plant:    u16  = 0;
+var g_blk_amethyst_cluster:       u16  = 0;
+var g_item_amethyst_shard:        u16  = 0;
+var g_item_white_wool:            u16  = 0;
+var g_item_iron_ingot:            u16  = 0;
+var g_item_carrot:                u16  = 0;
+var g_item_copper_ingot:          u16  = 0;
+var g_item_phantom_membrane:      u16  = 0;
 var g_item_beef:                  u16  = 0;
 var g_item_cooked_beef:           u16  = 0;
 var g_item_porkchop:              u16  = 0;
@@ -112,6 +125,19 @@ fn ensure_loot_ids() {
     g_item_spider_eye = item::id_by_name("minecraft:spider_eye");
     g_item_rabbit_foot = item::id_by_name("minecraft:rabbit_foot");
     g_item_wither_skeleton_skull = item::id_by_name("minecraft:wither_skeleton_skull");
+    g_blk_spawner = blocks::id_by_name("minecraft:spawner");
+    g_blk_gilded_blackstone = blocks::id_by_name("minecraft:gilded_blackstone");
+    g_blk_twisting_vines = blocks::id_by_name("minecraft:twisting_vines");
+    g_blk_twisting_vines_plant = blocks::id_by_name("minecraft:twisting_vines_plant");
+    g_blk_weeping_vines = blocks::id_by_name("minecraft:weeping_vines");
+    g_blk_weeping_vines_plant = blocks::id_by_name("minecraft:weeping_vines_plant");
+    g_blk_amethyst_cluster = blocks::id_by_name("minecraft:amethyst_cluster");
+    g_item_amethyst_shard = item::id_by_name("minecraft:amethyst_shard");
+    g_item_white_wool = item::id_by_name("minecraft:white_wool");
+    g_item_iron_ingot = item::id_by_name("minecraft:iron_ingot");
+    g_item_carrot = item::id_by_name("minecraft:carrot");
+    g_item_copper_ingot = item::id_by_name("minecraft:copper_ingot");
+    g_item_phantom_membrane = item::id_by_name("minecraft:phantom_membrane");
     g_loot_ids_init = true;
 }
 
@@ -154,6 +180,14 @@ fn gravel_flint_chance_bps(fortune_level: i32) -> i32 {
     if fortune_level <= 0 { return GRAVEL_FLINT_BASE_BPS; }
     if fortune_level == 1 { return 1429; }
     if fortune_level == 2 { return 2500; }
+    return LOOT_BPS_SCALE;
+}
+
+// Vanilla Java twisting/weeping vines drop probability under Fortune 0 / I / II / III+ (basis points).
+fn vine_fortune_chance_bps(fortune_level: i32) -> i32 {
+    if fortune_level <= 0 { return 3300; }
+    if fortune_level == 1 { return 5500; }
+    if fortune_level == 2 { return 7700; }
     return LOOT_BPS_SCALE;
 }
 
@@ -227,16 +261,23 @@ fn eval_block_loot_with_tool(
 
     // Bee Nest drops nothing without Silk Touch (vanilla 1:1); with Silk Touch drops 1 bee_nest.
     ensure_loot_ids();
-    if g_blk_bee_nest != blocks::AIR && blocks::default_state_id(block_id) == g_blk_bee_nest {
+    let def_id = blocks::default_state_id(block_id);
+    if g_blk_bee_nest != blocks::AIR && def_id == g_blk_bee_nest {
         if silk_touch && g_item_bee_nest != item::ITEM_AIR {
             out_drops.push(item::ItemStack { item_id: g_item_bee_nest, count: 1 });
         }
         return 0;
     }
 
+    // Monster Spawner drops 15 + rand(15) + rand(15) = 15..43 XP (exceeds 4-bit C table XP nibble).
+    if g_blk_spawner != blocks::AIR && def_id == g_blk_spawner {
+        return 15 + (r.rand_int(15) as i32) + (r.rand_int(15) as i32);
+    }
+
     let xf = c_block_xp_flags(block_id);
     let min_xp = (xf & 0x0F) as i32;
-    let max_xp = ((xf >> 4) & 0x0F) as i32;
+    var max_xp = ((xf >> 4) & 0x0F) as i32;
+    if max_xp < min_xp { max_xp = min_xp; }
     let lflags = ((xf >> 8) & 0xFF) as u8;
 
     // Silk Touch yields the block itself (when it has a corresponding item) and 0 XP.
@@ -253,7 +294,14 @@ fn eval_block_loot_with_tool(
     let clamped_fortune = if fortune_level > 255 { 255 } else if fortune_level < 0 { 0 } else { fortune_level };
     let fortune_ok = !with_shears && !silk_touch && clamped_fortune > 0 && (lflags & LOOT_FLAG_FORTUNE) != 0;
     let leaf_fortune = !with_shears && !silk_touch && clamped_fortune > 0 && blocks::is_leaves(block_id);
-    let gravel_fortune = !with_shears && !silk_touch && clamped_fortune > 0 && block_id == blocks::GRAVEL;
+    let flint_or_gilded_fortune = !with_shears && !silk_touch && clamped_fortune > 0
+        && (block_id == blocks::GRAVEL
+            || (g_blk_gilded_blackstone != blocks::AIR && def_id == g_blk_gilded_blackstone));
+    let vine_fortune = !with_shears && !silk_touch && clamped_fortune > 0
+        && ((g_blk_twisting_vines != blocks::AIR && def_id == g_blk_twisting_vines)
+            || (g_blk_twisting_vines_plant != blocks::AIR && def_id == g_blk_twisting_vines_plant)
+            || (g_blk_weeping_vines != blocks::AIR && def_id == g_blk_weeping_vines)
+            || (g_blk_weeping_vines_plant != blocks::AIR && def_id == g_blk_weeping_vines_plant));
     let fmode = if !with_shears && !silk_touch && clamped_fortune > 0 { block_fortune_mode(block_id) } else { 0 };
     let cluster1 = (lflags & LOOT_FLAG_CLUSTER1) != 0;
 
@@ -266,8 +314,10 @@ fn eval_block_loot_with_tool(
         if item_id == item::ITEM_AIR { continue; }
         let chance_bps = if leaf_fortune && base_chance_bps < 10000 {
             leaf_fortune_chance_bps(base_chance_bps, clamped_fortune)
-        } else if gravel_fortune && base_chance_bps == GRAVEL_FLINT_BASE_BPS {
+        } else if flint_or_gilded_fortune && base_chance_bps == GRAVEL_FLINT_BASE_BPS {
             gravel_flint_chance_bps(clamped_fortune)
+        } else if vine_fortune && base_chance_bps == 3300 {
+            vine_fortune_chance_bps(clamped_fortune)
         } else {
             base_chance_bps
         };
@@ -301,7 +351,9 @@ fn eval_block_loot_with_tool(
                 }
             }
         }
-        if qty > 64 { qty = 64; }
+        let max_st = item::max_stack(item_id) as i32;
+        let cap = if max_st > 0 { max_st } else { 64 };
+        if qty > cap { qty = cap; }
         if qty > 0 {
             out_drops.push(item::ItemStack { item_id: item_id, count: qty as u8 });
             if exclusive { break; }
@@ -326,6 +378,26 @@ fn eval_block_loot_harvested(
     r:             rng&,
     out_drops:     item::ItemStack[>..]&,
 ) -> i32 {
+    ensure_loot_ids();
+    // Amethyst cluster: pickaxe yields 4 * fortune_ore_multiplier shards; non-pickaxe yields 2 (no Fortune).
+    if g_blk_amethyst_cluster != blocks::AIR
+        && blocks::default_state_id(block_id) == g_blk_amethyst_cluster
+        && !silk_touch
+    {
+        if g_item_amethyst_shard != item::ITEM_AIR {
+            let is_pick = match tool { Pickaxe => true, _ => false };
+            let clamped_fortune = if fortune_level > 255 { 255 } else if fortune_level < 0 { 0 } else { fortune_level };
+            var qty: i32 = if is_pick { 4 } else { 2 };
+            if is_pick && clamped_fortune > 0 {
+                qty *= enchant::fortune_ore_multiplier(clamped_fortune, r);
+            }
+            let max_st = item::max_stack(g_item_amethyst_shard) as i32;
+            let cap = if max_st > 0 { max_st } else { 64 };
+            if qty > cap { qty = cap; }
+            out_drops.push(item::ItemStack { item_id: g_item_amethyst_shard, count: qty as u8 });
+        }
+        return 0;
+    }
     if !blocks::can_harvest(block_id, tool, tier) {
         return 0;
     }
@@ -346,6 +418,16 @@ fn eval_block_loot(block_id: u16, silk_touch: bool, fortune_level: i32, r: rng&)
         return LootDrop { stack: g_single_drop_buf[0], xp: xp };
     }
     return LootDrop { stack: item::empty_stack(), xp: xp };
+}
+
+fn is_looting_exempt_mob_drop(kind_id: u8, item_id: u16) -> bool {
+    // Iron golem (9) iron_ingot/poppy and sheep (2) white_wool are unaffected by Looting (vanilla 1:1).
+    if kind_id == 9 { return true; }
+    ensure_loot_ids();
+    if kind_id == 2 && g_item_white_wool != item::ITEM_AIR && item_id == g_item_white_wool {
+        return true;
+    }
+    return false;
 }
 
 fn eval_mob_loot_all_with_looting(
@@ -376,7 +458,7 @@ fn eval_mob_loot_all_with_looting(
         if max_c > min_c {
             qty += r.rand_int(max_c - min_c + 1) as i32;
         }
-        if clamped_looting > 0 && chance_bps >= 10000 {
+        if clamped_looting > 0 && chance_bps >= 3300 && !is_looting_exempt_mob_drop(kind_id, item_id) {
             qty += enchant::looting_bonus_count(clamped_looting, r);
         }
         let max_st = item::max_stack(item_id) as i32;
@@ -446,7 +528,27 @@ fn is_player_kill_only_item(item_id: u16) -> bool {
     return item_id == g_item_blaze_rod
         || item_id == g_item_spider_eye
         || item_id == g_item_rabbit_foot
-        || item_id == g_item_wither_skeleton_skull;
+        || item_id == g_item_wither_skeleton_skull
+        || item_id == g_item_phantom_membrane;
+}
+
+fn is_player_kill_only_drop(kind_id: u8, item_id: u16) -> bool {
+    if item_id == item::ITEM_AIR { return false; }
+    ensure_loot_ids();
+    // Witch (27) drops spider_eye even without a player kill (vanilla 1:1).
+    if kind_id == 27 { return false; }
+    // Zombie (3), Husk (18), Zombie Villager (19) rare iron_ingot/carrot/potato require player kill;
+    // Iron Golem (9) iron_ingot does NOT.
+    if kind_id == 3 || kind_id == 18 || kind_id == 19 {
+        if item_id == g_item_iron_ingot || item_id == g_item_carrot || item_id == g_item_potato {
+            return true;
+        }
+    }
+    // Drowned (20) rare copper_ingot requires player kill.
+    if kind_id == 20 && item_id == g_item_copper_ingot {
+        return true;
+    }
+    return is_player_kill_only_item(item_id);
 }
 
 // Vanilla 26.3 equipment drop roll: 100% if picked up from ground, else 8.5% + 1% per Looting level.
@@ -474,9 +576,10 @@ fn eval_mob_loot_full(
         return 0;
     }
     g_mob_raw_drops_buf.clear();
-    let base_xp = eval_mob_loot_all_with_looting(kind_id, looting_level, r, g_mob_raw_drops_buf);
+    let eff_looting = if killed_by_player { looting_level } else { 0 };
+    let base_xp = eval_mob_loot_all_with_looting(kind_id, eff_looting, r, g_mob_raw_drops_buf);
     for d in g_mob_raw_drops_buf {
-        if !killed_by_player && is_player_kill_only_item(d.item_id) {
+        if !killed_by_player && is_player_kill_only_drop(kind_id, d.item_id) {
             continue;
         }
         var out_id = d.item_id;

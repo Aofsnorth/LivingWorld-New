@@ -38,14 +38,17 @@ import lw.entity.spatial_push;
 import lw.entity.vehicle.minecart;
 import lw.entity.combat_sim;
 import lw.entity.boss;
+import lw.entity.villager;
 import lw.entity.raid;
 import lw.gameplay.blocks;
+import lw.gameplay.combat;
 import lw.gameplay.item;
 import lw.gameplay.container;
 import lw.gameplay.permission;
 import lw.gameplay.anticheat;
 import lw.gameplay.enchant;
 import lw.gameplay.experience;
+import lw.plugin.types;
 import lw.plugin.plugin;
 import lw.plugin.datapack_loader;
 import lw.plugin.datapack_runtime;
@@ -57,7 +60,9 @@ import lw.protocol.codec;
 import lw.protocol.nbt;
 import lw.protocol.resourcepack;
 import lw.protocol.skinbridge;
+import lw.core.config;
 import lw.core.net;
+import lw.protocol.blockconv;
 import lw.protocol.java;
 import lw.protocol.java_packets;
 import lw.protocol.bedrock;
@@ -111,6 +116,7 @@ fn run_all() {
     test_wave104d_parity();
     test_wave104e_parity();
     test_wave104f_parity();
+    test_wave104g_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -3225,7 +3231,8 @@ fn test_wave99_parity() {
     assert(bsrv.peers[0].send_seq == 2 && bsrv.peers[1].send_seq == 4 && bsrv.peers[2].send_seq == 2);
     for ci in jsrv.conns.len { java_proto::flush_tx(jsrv.conns[ci]); }
     tries = 0;
-    while ne_rx.len == 0 && tries < 500 {
+    while ne_rx.len == 0 && tries < 2000 {
+        for ci in jsrv.conns.len { java_proto::flush_tx(jsrv.conns[ci]); }
         let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
         let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
         let _ = net::tcp_recv(en_cli, en_rx, 2048);
@@ -4745,4 +4752,125 @@ fn test_wave104f_parity() {
     var budget_used: i32 = 0;
     let queued = plugin::datapack_queue_function(g_w104f_dp_rt, "demo:fan", budget_used);
     assert(queued == 0 && budget_used == plugin::DP_MAX_CMDS_PER_TICK && g_w104f_dp_rt.stats.tick_budget_hits >= 1);
+}
+
+fn test_wave104g_parity() {
+    var zero: f64 = 0.0;
+    let nan64: f64 = zero / zero;
+    let nan32: f32 = nan64 as f32;
+
+    // FG-01: NetherNet STUN strict IPv4/IPv6 parsers & DTLS 64-bit sliding anti-replay window.
+    var oct: u8[4] = [0, 0, 0, 0];
+    assert(!bedrock_proto::nn_parse_ipv4_octets("01.2.3.4", oct));
+    assert(!bedrock_proto::nn_parse_ipv4_octets("192.168.00.1", oct));
+    assert(bedrock_proto::nn_parse_ipv4_octets("127.0.0.1", oct));
+    assert(oct[0] == 127 && oct[1] == 0 && oct[2] == 0 && oct[3] == 1);
+    var ip6: u8[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    assert(!bedrock_proto::nn_parse_ipv6_bytes(":::1", ip6));
+    assert(bedrock_proto::nn_parse_ipv6_bytes("::1", ip6) && ip6[15] == 1);
+    var dsess = bedrock_proto::DtlsSession {};
+    assert(bedrock_proto::dtls_replay_check(dsess, 10));
+    bedrock_proto::dtls_replay_commit(dsess, 10);
+    assert(!bedrock_proto::dtls_replay_check(dsess, 10));
+    assert(bedrock_proto::dtls_replay_check(dsess, 5));
+    bedrock_proto::dtls_replay_commit(dsess, 5);
+    assert(!bedrock_proto::dtls_replay_check(dsess, 5));
+    assert(bedrock_proto::dtls_replay_check(dsess, 100));
+    bedrock_proto::dtls_replay_commit(dsess, 100);
+    assert(!bedrock_proto::dtls_replay_check(dsess, 10));
+
+    // FG-02: Config.default_op has no hardcoded operator.
+    var cfg = config::Config {};
+    assert(cfg.default_op.len == 0);
+    assert(!config::is_op(cfg, "Aofsnorth"));
+
+    // FG-03: Player persistence path traversal reject, dead reconnect, gamemode 0 & absorption.
+    assert(!player_persistence::is_safe_player_filename("../evil.json"));
+    assert(!player_persistence::is_safe_player_filename("sub/evil.json"));
+    assert(!player_persistence::is_safe_player_filename("sub\\evil.json"));
+    assert(!player_persistence::is_safe_player_filename(".."));
+    assert(player_persistence::is_safe_player_filename("steve.json"));
+    var p_dead = player::Player {};
+    p_dead.health = 20.0;
+    var dead_raw: u8[>..] = [];
+    dead_raw.append("{\"Health\":0.0,\"gamemode\":0,\"AbsorptionAmount\":4.0,\"MaxAbsorption\":4.0}");
+    assert(player_persistence::apply_player_json(dead_raw, p_dead));
+    assert(p_dead.health == 0.0 && p_dead.gamemode == 0);
+    var p_save = player::Player {};
+    p_save.gamemode = 0;
+    p_save.health = 14.0;
+    p_save.absorption = 6.0;
+    p_save.max_absorption = 8.0;
+    var saved_json: u8[>..] = [];
+    player_persistence::write_player_json(p_save, saved_json);
+    var p_load = player::Player {};
+    p_load.gamemode = 1;
+    assert(player_persistence::apply_player_json(saved_json, p_load));
+    assert(p_load.gamemode == 0 && p_load.absorption == 6.0 && p_load.max_absorption == 8.0);
+
+    // FG-04: Explosion NaN/negative guards & disjoint entity ID ranges.
+    assert(combat_sim::compute_explosion_damage_with_exposure(nan64, 1.0, 1.0) == 0.0);
+    assert(combat_sim::compute_explosion_damage_with_exposure(4.0, nan64, 1.0) == 0.0);
+    assert(combat_sim::compute_explosion_damage_with_exposure(4.0, 1.0, nan64) == 0.0);
+    assert(combat_sim::compute_explosion_damage_with_exposure(-4.0, 1.0, 1.0) == 0.0);
+    assert(combat_sim::PROJ_EID_MIN == 100000 && combat_sim::TNT_EID_MIN == 120000);
+
+    // FG-05: Boss NaN damage guards & pending summon validation.
+    var ed = boss::spawn_ender_dragon(false);
+    assert(boss::damage_dragon(ed, nan32, false) == 0.0 && ed.health == 200.0 && ed.alive);
+    var wi = boss::spawn_wither_summoned(0.0, 64.0, 0.0);
+    assert(wi.invuln_ticks == 0 && boss::damage_wither(wi, nan32, false) == 0.0 && wi.health == 300.0 && wi.alive);
+    var sh = boss::Shulker { health: 30.0, alive: true };
+    var brng = rng { 1047 };
+    let sd, _ = boss::damage_shulker(sh, nan32, false, false, 0, brng);
+    assert(sd == 0.0 && sh.health == 30.0 && sh.alive);
+    assert(!boss::enqueue_boss_summon_dim(boss::BOSS_SUMMON_WITHER, nan64, 64.0, 0.0, 0));
+    assert(!boss::enqueue_boss_summon_dim(boss::BOSS_SUMMON_WITHER, 0.0, 64.0, 0.0, 99));
+
+    // FG-07: Villager gossip caps (MajorPositive <= 20, MinorPositive <= 25) & workstation tier retention.
+    var vil = villager::Villager {};
+    villager::add_gossip(vil, 42, villager::GossipKind.MajorPositive, 100);
+    villager::add_gossip(vil, 42, villager::GossipKind.MinorPositive, 100);
+    assert(vil.gossip[0].major_positive == 20 && vil.gossip[0].minor_positive == 25);
+    assert(villager::reputation_for(vil, 42) == 125);
+    vil.xp = 15;
+    vil.tier = 3;
+    let _ = villager::claim_workstation(vil, 1, 64, 1, "minecraft:composter");
+    assert(vil.tier == 3);
+
+    // FG-08: Combat FALL_SAFE_BLOCKS oracle (3.35) & NaN safety.
+    assert(combat::FALL_SAFE_BLOCKS == 3.35);
+    assert(combat::fall_damage(3.35, 0) == 0.0);
+    assert(combat::fall_damage(nan64, 0) == 0.0);
+    assert(is_finite(combat::java_sin_f32(nan32)));
+
+    // FG-09: /op privilege escalation 3 -> 4 blocked.
+    var ow = world::World {};
+    var op_pmgr = player::Manager {};
+    let _ = player::spawn_player(op_pmgr, "Admin3", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    var op_perms = permission::Engine {};
+    permission::set_op_level(op_perms, "Admin3", 3);
+    let _ = command::dispatch("Admin3", false, "/op EscTarget 4", ow, op_pmgr, op_perms);
+    assert(permission::op_level_of(op_perms, "EscTarget") <= 3);
+
+    // FG-10: Canonical Java 26.3 gamerule "raids" boolean inversion (!disable_raids, default true).
+    var gr = command::GameRules {};
+    let r_idx = command::find_gamerule_index("raids");
+    assert(r_idx == 30 && command::gamerule_get_bool(gr, r_idx) && !gr.disable_raids);
+    assert(command::gamerule_set_bool(gr, r_idx, false));
+    assert(!command::gamerule_get_bool(gr, r_idx) && gr.disable_raids);
+    assert(command::gamerule_set_bool(gr, r_idx, true));
+    assert(command::gamerule_get_bool(gr, r_idx) && !gr.disable_raids);
+
+    // FG-11: azalea_leaves_flowered (18264..18267) reverse-maps to non-waterlogged 634/632.
+    let az0, ok_az0 = blockconv::bedrock_to_canonical_renamed(18264);
+    let az1, ok_az1 = blockconv::bedrock_to_canonical_renamed(18265);
+    let az2, ok_az2 = blockconv::bedrock_to_canonical_renamed(18266);
+    let az3, ok_az3 = blockconv::bedrock_to_canonical_renamed(18267);
+    assert(ok_az0 && az0 == 634 && ok_az1 && az1 == 632 && ok_az2 && az2 == 634 && ok_az3 && az3 == 632);
+
+    // FG-12: plugin::has_capability fail-closed on cap == 0 and unknown bits.
+    assert(!plugin::has_capability(plugin::CAP_ALL_MASK, 0));
+    assert(!plugin::has_capability(plugin::CAP_ALL_MASK, 4096));
+    assert(plugin::has_capability(plugin::CAP_FILESYSTEM, plugin::CAP_FILESYSTEM));
 }

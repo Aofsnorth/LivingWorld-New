@@ -126,7 +126,7 @@ fn mineskin_is_valid_port(port: const u8[:]) -> bool {
     for i in port.len {
         let c = port[i];
         if c < '0' || c > '9' { return false; }
-        v = v * 10 + ((c as i32) - ('0' as i32));
+        v = v * 10 + ((c as i32) - '0');
     }
     return v >= 1 && v <= 65535;
 }
@@ -154,7 +154,7 @@ fn mineskin_check_ipv4(host: const u8[:]) -> i32 {
             if digits == 0 && c == '0' { first_zero = true; }
             if digits > 0 && first_zero { return 0; }
             if digits >= 3 { return 0; }
-            val = val * 10 + ((c as i32) - ('0' as i32));
+            val = val * 10 + ((c as i32) - '0');
             if val > 255 { return 0; }
             digits++;
         } else {

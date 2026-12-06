@@ -213,7 +213,7 @@ fn expire_brain_memories(m: MobEntity&, def: MobDef, pmgr: player::Manager&) {
         if expired || invalid {
             let old_id = m.anger_target_id;
             m.anger_target_id = -1;
-            if def.neutral && !def.aggravated_by_gaze {
+            if def.neutral || def.aggravated_by_gaze || def.aggressive_unless_gold {
                 m.provoked = false;
             }
             if m.target_entity_id == old_id && !has_memory_hurt_by(m) {
@@ -268,8 +268,14 @@ fn tick_mob_melee_and_passive_goals(
 
     // Vanilla 26.3 Witch self-defense potion drinking (FireResistance / Healing).
     if def.species_id == MOB_WITCH && m.alive {
-        let in_water = is_block_wet(world::get_block_dim(w, m.dim, floor(m.x) as i32, floor(m.y + 1.0) as i32, floor(m.z) as i32));
-        let t_sq = if target_idx >= 0 && target_idx < pmgr.players.len { nearest_sq } else { 0.0 };
+        let in_water = is_block_wet(world::get_block_dim(w, m.dim, floor(m.x) as i32, floor(m.y + mob_eye_height(m, def)) as i32, floor(m.z) as i32));
+        var t_sq: f64 = 0.0;
+        if target_idx >= 0 && target_idx < pmgr.players.len {
+            let wdx = pmgr.players[target_idx].x - m.x;
+            let wdy = pmgr.players[target_idx].y - m.y;
+            let wdz = pmgr.players[target_idx].z - m.z;
+            t_sq = wdx * wdx + wdy * wdy + wdz * wdz;
+        }
         let self_pot = witch_choose_self_potion(in_water, m.fire_ticks > 0, m.health, m.max_health, t_sq, false, r);
         if self_pot == WitchPotionKind.FireResistance {
             m.fire_ticks = 0;
@@ -375,13 +381,13 @@ fn tick_mob_melee_and_passive_goals(
                     tp.pending_kb_z = if klen > 0.001 { (dz / klen) * 0.4 } else { 0.0 };
                 }
                 push_sound(s, m, def, sound::SoundKind.Attack, 1.0, 1.0);
-                if !blocked && def.throw_damage > 0.0 {
+                if !blocked && dealt > 0.0 && def.throw_damage > 0.0 {
                     let fling_vy = if def.species_id == MOB_IRON_GOLEM { IRON_GOLEM_FLING_VY } else { 0.65 };
                     tp.push_vy += fling_vy;
                     if s.pending_throws.len >= MAX_QUEUE_LEN { s.pending_throws.clear(); }
                     s.pending_throws.push(QueuedThrow { mob_id: m.entity_id, target_id: tp.entity_id, damage: eff_dmg as f32, vy: fling_vy });
                 }
-                if !blocked && def.on_hit_effect != player::EFFECT_NONE {
+                if !blocked && dealt > 0.0 && def.on_hit_effect != player::EFFECT_NONE {
                     let eff_ticks = if def.species_id == MOB_CAVE_SPIDER {
                         cave_spider_poison_ticks(w.difficulty)
                     } else {
@@ -446,6 +452,25 @@ fn tick_mob_melee_and_passive_goals(
         }
     }
 
+    // Re-index s.mobs[idx] in a fresh helper: BreedGoal's spawn_with_options_dim may push and reallocate s.mobs.
+    tick_mob_post_breed_goals(s, idx, def, w, pmgr, r, is_day, nearest_pidx, nearest_sq, astar_sc);
+}
+
+fn tick_mob_post_breed_goals(
+    s:            Store&,
+    idx:          i64,
+    def:          MobDef,
+    w:            world::World&,
+    pmgr:         player::Manager&,
+    r:            rng&,
+    is_day:       bool,
+    nearest_pidx: i64,
+    nearest_sq:   f64,
+    astar_sc:     pathfind::AStarScratch&,
+) {
+    if idx < 0 || idx >= s.mobs.len { return; }
+    let m .= s.mobs[idx];
+
     // Goal Priority 5: TemptGoal (passive mobs follow player holding preferred food item)
     if can_acquire_flags(m.active_flags, FLAG_MOVE | FLAG_LOOK) && def.food_item.len > 0
         && nearest_pidx >= 0 && nearest_sq <= TEMPT_RANGE_SQ + 4.0 {
@@ -484,19 +509,51 @@ fn tick_mob_melee_and_passive_goals(
                 let oy = op.y;
                 let oz = op.z;
                 let odx = ox - m.x;
+                let ody = oy - m.y;
                 let odz = oz - m.z;
-                let od_sq = odx * odx + odz * odz;
-                if od_sq > 144.0 {
-                    // Teleport near owner if >12 blocks away
-                    let tx = floor(ox) as i32;
-                    let tz = floor(oz) as i32;
-                    let sy = world::surface_y_dim(w, m.dim, tx, tz) + 1;
-                    m.x = ox;
-                    m.y = sy;
-                    m.z = oz;
-                    release_mob_path(s, idx);
-                    m.active_flags |= FLAG_MOVE;
-                    m.active_move_goal = GoalKind.FollowOwner;
+                let od_sq = odx * odx + ody * ody + odz * odz;
+                if od_sq >= 144.0 {
+                    // Vanilla FollowOwnerGoal: search up to 10 safe spots near owner (never Nether/cave roof).
+                    let obx = floor(ox) as i32;
+                    let oby = floor(oy) as i32;
+                    let obz = floor(oz) as i32;
+                    var tp_found = false;
+                    var tp_x: i32 = obx;
+                    var tp_y: i32 = oby;
+                    var tp_z: i32 = obz;
+                    for _ in 10 {
+                        let ddx = (r.rand_int(7) as i32) - 3;
+                        let ddy = (r.rand_int(3) as i32) - 1;
+                        let ddz = (r.rand_int(7) as i32) - 3;
+                        if ddx >= -1 && ddx <= 1 && ddz >= -1 && ddz <= 1 { continue; }
+                        let cx = obx + ddx;
+                        let cy = oby + ddy;
+                        let cz = obz + ddz;
+                        let below = world::get_block_dim(w, m.dim, cx, cy - 1, cz);
+                        let b0 = world::get_block_dim(w, m.dim, cx, cy, cz);
+                        let b1 = world::get_block_dim(w, m.dim, cx, cy + 1, cz);
+                        if blocks::is_solid(below) && !blocks::is_fluid(below)
+                            && !blocks::is_solid(b0) && !blocks::is_fluid(b0)
+                            && !blocks::is_solid(b1) && !blocks::is_fluid(b1) {
+                            tp_x = cx;
+                            tp_y = cy;
+                            tp_z = cz;
+                            tp_found = true;
+                            break;
+                        }
+                    }
+                    if tp_found {
+                        m.x = tp_x + 0.5;
+                        m.y = tp_y;
+                        m.z = tp_z + 0.5;
+                        m.vx = 0.0;
+                        m.vy = 0.0;
+                        m.vz = 0.0;
+                        m.fall_distance = 0.0;
+                        release_mob_path(s, idx);
+                        m.active_flags |= FLAG_MOVE;
+                        m.active_move_goal = GoalKind.FollowOwner;
+                    }
                 } else if od_sq > 16.0 && try_acquire_goal(m, GoalKind.FollowOwner) {
                     m.ai_state = AIState.Follow;
                     look_at(m, def, ox, oy + PLAYER_EYE_HEIGHT, oz, false);
@@ -549,14 +606,25 @@ fn tick_mob_melee_and_passive_goals(
         let chance: f64 = if m.baby { 0.02 } else { 0.001 };
         if r.rand_flt() < chance {
             let gx = floor(m.x) as i32;
-            let gy = (floor(m.y) as i32) - 1;
+            let feet_y = floor(m.y) as i32;
             let gz = floor(m.z) as i32;
-            if world::get_block_dim(w, m.dim, gx, gy, gz) == blocks::GRASS_BLOCK && try_acquire_goal(m, GoalKind.EatGrass) {
-                world::set_block_dim(w, m.dim, gx, gy, gz, blocks::DIRT);
+            let at_feet = world::get_block_dim(w, m.dim, gx, feet_y, gz);
+            let ate_short = at_feet == blocks::SHORT_GRASS;
+            let can_eat_block = !ate_short && world::get_block_dim(w, m.dim, gx, feet_y - 1, gz) == blocks::GRASS_BLOCK;
+            if (ate_short || can_eat_block) && try_acquire_goal(m, GoalKind.EatGrass) {
+                if ate_short {
+                    world::set_block_dim(w, m.dim, gx, feet_y, gz, blocks::AIR);
+                } else {
+                    world::set_block_dim(w, m.dim, gx, feet_y - 1, gz, blocks::DIRT);
+                }
                 m.sheared = false;
                 m.eat_grass_cd = 40;
                 if m.baby {
                     m.age_ticks += 1200;
+                    if m.age_ticks >= 0 {
+                        m.age_ticks = 0;
+                        m.baby = false;
+                    }
                 }
             }
         }

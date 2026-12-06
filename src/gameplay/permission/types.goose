@@ -8,7 +8,6 @@
 namespace permission;
 
 import std;
-import os;
 
 const DOCUMENT_VERSION:  i32 = 1;
 const MAX_GROUP_PARENTS: i64 = 16;
@@ -66,30 +65,34 @@ fn trim_bounds(src: const u8[:]) -> i64, i64 {
     return start, end;
 }
 
+fn utf8_trunc_len(src: const u8[:], start: i64, end: i64, max_bytes: i64) -> i64 {
+    let avail = end - start;
+    if avail <= max_bytes { return avail; }
+    var n = max_bytes;
+    while n > 0 && (src[start + n] & 0xC0) == 0x80 {
+        n--;
+    }
+    return n;
+}
+
 fn copy_raw32(dst: u8[..32]&, src: const u8[:]) {
     dst.clear();
-    let n = if src.len < 32 { src.len } else { 32 };
+    let n = utf8_trunc_len(src, 0, src.len, 32);
     for i in n { dst.push(src[i]); }
 }
 
 fn copy_norm32(dst: u8[..32]&, src: const u8[:]) {
     dst.clear();
     let start, end = trim_bounds(src);
-    var i = start;
-    while i < end && dst.len < 32 {
-        dst.push(ascii_lower(src[i]));
-        i++;
-    }
+    let n = utf8_trunc_len(src, start, end, 32);
+    for i in n { dst.push(ascii_lower(src[start + i])); }
 }
 
 fn copy_norm64(dst: u8[..64]&, src: const u8[:]) {
     dst.clear();
     let start, end = trim_bounds(src);
-    var i = start;
-    while i < end && dst.len < 64 {
-        dst.push(ascii_lower(src[i]));
-        i++;
-    }
+    let n = utf8_trunc_len(src, start, end, 64);
+    for i in n { dst.push(ascii_lower(src[start + i])); }
 }
 
 fn make_name32(s: const u8[:]) -> u8[..32] {
@@ -100,7 +103,10 @@ fn make_name32(s: const u8[:]) -> u8[..32] {
 
 fn make_rule(node: const u8[:], allow: bool) -> PermRule {
     var r = PermRule { node: "", allow: allow };
-    copy_norm64(r.node, node);
+    let start, end = trim_bounds(node);
+    if end - start <= 64 {
+        copy_norm64(r.node, node);
+    }
     return r;
 }
 

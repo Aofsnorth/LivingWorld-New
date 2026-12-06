@@ -27,6 +27,7 @@ const CLIENT_CAP_CUSTOM_CHANNELS: u32 = 16;
 const CLIENT_CAP_OFFHAND_FULL:    u32 = 32;
 
 fn client_has_cap(caps: u32, flag: u32) -> bool {
+    if flag == 0 { return false; }
     return (caps & flag) == flag;
 }
 
@@ -196,7 +197,7 @@ fn resolve_bedrock_fallback(
 
 // Returns `true` if a client with negotiated `caps` can render/handle mapping `m`.
 fn can_client_render_mapping(m: CrossEditionMapping&, caps: u32) -> bool {
-    if !m.active {
+    if !m.active || caps == 0 || m.content_kind > CONTENT_KIND_MAX {
         return false;
     }
     if m.requires_rp && !client_has_cap(caps, CLIENT_CAP_RESOURCE_PACK) {
@@ -205,17 +206,23 @@ fn can_client_render_mapping(m: CrossEditionMapping&, caps: u32) -> bool {
     if m.content_kind == CONTENT_CHANNEL {
         return client_has_cap(caps, CLIENT_CAP_CUSTOM_CHANNELS);
     }
+    let is_java = client_has_cap(caps, CLIENT_CAP_OFFHAND_FULL);
+    let is_bedrock = client_has_cap(caps, CLIENT_CAP_CUSTOM_FORMS);
     if m.content_kind == CONTENT_BLOCK {
         if client_has_cap(caps, CLIENT_CAP_CUSTOM_BLOCKS) {
             return true;
         }
-        return m.java_fallback_state != 0 || m.bedrock_fallback_id != 0;
+        if is_java && !is_bedrock { return m.java_fallback_state != 0; }
+        if is_bedrock && !is_java { return m.bedrock_fallback_id != 0; }
+        return false;
     }
     if m.content_kind == CONTENT_ITEM {
         if client_has_cap(caps, CLIENT_CAP_CUSTOM_ITEMS) {
             return true;
         }
-        return m.java_fallback_state != 0 || m.bedrock_fallback_id != 0;
+        if is_java && !is_bedrock { return m.java_fallback_state != 0; }
+        if is_bedrock && !is_java { return m.bedrock_fallback_id != 0; }
+        return false;
     }
     return true;
 }

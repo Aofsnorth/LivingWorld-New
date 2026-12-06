@@ -115,15 +115,25 @@ struct TradeResult {
 }
 
 fn resolve_item(bare_name: const u8[:]) -> u16 {
+    if bare_name.len == 0 {
+        return item::ITEM_AIR;
+    }
     let id = item::id_by_name(bare_name);
     if id != item::ITEM_AIR {
         return id;
     }
+    if bare_name.len + 10 > 64 {
+        return item::ITEM_AIR;
+    }
+    let colon: u8 = 58;
+    for c in bare_name {
+        if c == colon {
+            return item::ITEM_AIR;
+        }
+    }
     var full: u8[..64] = "minecraft:";
     for c in bare_name {
-        if full.len < 64 {
-            full.push(c);
-        }
+        full.push(c);
     }
     return item::id_by_name(full);
 }
@@ -138,7 +148,7 @@ fn is_job_profession(p: Profession) -> bool {
 
 fn profession_name(p: Profession) -> const u8[:] {
     return match p {
-        Unemployed => "unemployed",
+        Unemployed => "none",
         Nitwit => "nitwit",
         Armorer => "armorer",
         Butcher => "butcher",
@@ -183,7 +193,12 @@ fn profession_for_workstation(block_name: const u8[:]) -> Profession {
     if block_name == "composter" || block_name == "minecraft:composter" { return Profession.Farmer; }
     if block_name == "barrel" || block_name == "minecraft:barrel" { return Profession.Fisherman; }
     if block_name == "fletching_table" || block_name == "minecraft:fletching_table" { return Profession.Fletcher; }
-    if block_name == "cauldron" || block_name == "minecraft:cauldron" { return Profession.Leatherworker; }
+    if block_name == "cauldron" || block_name == "minecraft:cauldron"
+        || block_name == "water_cauldron" || block_name == "minecraft:water_cauldron"
+        || block_name == "lava_cauldron" || block_name == "minecraft:lava_cauldron"
+        || block_name == "powder_snow_cauldron" || block_name == "minecraft:powder_snow_cauldron" {
+        return Profession.Leatherworker;
+    }
     if block_name == "lectern" || block_name == "minecraft:lectern" { return Profession.Librarian; }
     if block_name == "stonecutter" || block_name == "minecraft:stonecutter" { return Profession.Mason; }
     if block_name == "loom" || block_name == "minecraft:loom" { return Profession.Shepherd; }
@@ -199,7 +214,7 @@ fn explorer_map_target_name(t: ExplorerMapTarget) -> const u8[:] {
         OceanMonument => "minecraft:monument",
         WoodlandMansion => "minecraft:mansion",
         TrialChambers => "minecraft:trial_chambers",
-        Village => "minecraft:village",
+        Village => "minecraft:village_plains",
     };
 }
 
@@ -246,9 +261,12 @@ fn push_offer(
     map_target:  ExplorerMapTarget,
 ) {
     if v.offers.len >= MAX_OFFERS { return; }
+    if buy_a_count == 0 || sell_count == 0 || max_uses == 0 { return; }
     let buy_a = resolve_item(buy_a_name);
     let buy_b = if buy_b_count > 0 { resolve_item(buy_b_name) } else { item::ITEM_AIR };
     let sell = resolve_item(sell_name);
+    if buy_a == item::ITEM_AIR || sell == item::ITEM_AIR { return; }
+    if buy_b_count > 0 && buy_b == item::ITEM_AIR { return; }
     v.offers.push(TradeOffer {
         tier:             tier,
         buy_a_item:       buy_a,

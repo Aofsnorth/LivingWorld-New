@@ -136,22 +136,40 @@ fn nn_is_stun_binding_response(data: const u8[:]) -> bool {
 }
 
 struct StunBindingRequest {
-    has_username:    bool     = false,
-    remote_ufrag:    u8[..32] = "",
-    use_candidate:   bool     = false,
-    ice_controlling: bool     = false,
-    ice_controlled:  bool     = false,
+    has_username:          bool     = false,
+    local_ufrag:           u8[..32] = "",
+    remote_ufrag:          u8[..32] = "",
+    use_candidate:         bool     = false,
+    ice_controlling:       bool     = false,
+    ice_controlled:        bool     = false,
+    has_message_integrity: bool     = false,
+    has_fingerprint:       bool     = false,
 }
 
-// Parses a STUN Binding Request, extracting <remote_ufrag> from USERNAME (0x0006),
-// USE-CANDIDATE (0x0025), and ICE role attributes (0x802A / 0x8029).
+// Verifies RFC 5389 s15.5 trailing FINGERPRINT attribute (0x8028, CRC-32 ^ 0x5354554E).
+fn nn_verify_stun_fingerprint(data: const u8[:]) -> bool {
+    if !nn_is_stun_packet(data) || data.len < 28 { return false; }
+    let msg_len_u16, ok_ml = binary::read_u16be(data, 2);
+    if !ok_ml || (msg_len_u16 % 4) != 0 { return false; }
+    if 20 + (msg_len_u16 as i64) != data.len { return false; }
+    let fp_off = data.len - 8;
+    let atype, ok_at = binary::read_u16be(data, fp_off);
+    let alen, ok_al = binary::read_u16be(data, fp_off + 2);
+    let stored, ok_fp = binary::read_u32be(data, fp_off + 4);
+    if !ok_at || !ok_al || !ok_fp || atype != 0x8028 || alen != 4 { return false; }
+    return (net::crc32(data[..fp_off]) ^ STUN_FINGERPRINT_XOR) == stored;
+}
+
+// Parses a STUN Binding Request, extracting <local_ufrag>:<remote_ufrag> from USERNAME (0x0006),
+// USE-CANDIDATE (0x0025), ICE role attributes (0x802A / 0x8029), and validating FINGERPRINT (0x8028)
+// and MESSAGE-INTEGRITY (0x0008) framing when present.
 fn nn_parse_stun_binding_request(data: const u8[:]) -> StunBindingRequest, bool {
     var res = StunBindingRequest {};
     if !nn_is_stun_binding_request(data) { return res, false; }
     let msg_len_u16, ok_ml = binary::read_u16be(data, 2);
     if !ok_ml || (msg_len_u16 % 4) != 0 { return res, false; }
     let end = 20 + (msg_len_u16 as i64);
-    if end > data.len { return res, false; }
+    if end != data.len { return res, false; }
     let lim = end;
     var off: i64 = 20;
     while off + 4 <= lim {
@@ -159,31 +177,56 @@ fn nn_parse_stun_binding_request(data: const u8[:]) -> StunBindingRequest, bool 
         let alen_u16, ok_al = binary::read_u16be(data, off + 2);
         if !ok_at || !ok_al { return res, false; }
         let alen = alen_u16 as i64;
+        let attr_hdr_off = off;
         off += 4;
         if off + alen > lim { return res, false; }
         if atype == 0x0006 {
+            if res.has_username { return res, false; }
             let val = data[off..off + alen];
+            var colon: i64 = -1;
             for i in val.len {
-                if val[i] == ':' && i + 1 < val.len {
-                    res.remote_ufrag.clear();
-                    let rem = val[i + 1..];
-                    let n = if rem.len < 32 { rem.len } else { 32 };
-                    for j in n { res.remote_ufrag.push(rem[j]); }
-                    res.has_username = true;
-                    break;
+                let c = val[i];
+                if c < 0x20 || c >= 0x7F { return res, false; }
+                if c == ':' {
+                    if colon >= 0 { return res, false; }
+                    colon = i;
                 }
             }
+            if colon <= 0 || colon + 1 >= val.len { return res, false; }
+            res.local_ufrag.clear();
+            let loc = val[..colon];
+            let n_loc = if loc.len < 32 { loc.len } else { 32 };
+            for j in n_loc { res.local_ufrag.push(loc[j]); }
+            res.remote_ufrag.clear();
+            let rem = val[colon + 1..];
+            let n_rem = if rem.len < 32 { rem.len } else { 32 };
+            for j in n_rem { res.remote_ufrag.push(rem[j]); }
+            res.has_username = true;
         } else if atype == 0x0025 {
+            if alen != 0 { return res, false; }
             res.use_candidate = true;
-        } else if atype == 0x802A && alen == 8 {
+        } else if atype == 0x802A {
+            if alen != 8 { return res, false; }
             res.ice_controlling = true;
-        } else if atype == 0x8029 && alen == 8 {
+        } else if atype == 0x8029 {
+            if alen != 8 { return res, false; }
             res.ice_controlled = true;
+        } else if atype == 0x0008 {
+            if alen != 20 || res.has_message_integrity { return res, false; }
+            res.has_message_integrity = true;
+        } else if atype == 0x8028 {
+            if alen != 4 || off + 4 != lim { return res, false; }
+            let stored_fp, ok_fp = binary::read_u32be(data, off);
+            if !ok_fp || (net::crc32(data[..attr_hdr_off]) ^ STUN_FINGERPRINT_XOR) != stored_fp {
+                return res, false;
+            }
+            res.has_fingerprint = true;
         }
         let padded = ((alen + 3) / 4) * 4;
         if off + padded > lim { return res, false; }
         off += padded;
     }
+    if off != lim { return res, false; }
     if res.ice_controlling && res.ice_controlled { return res, false; }
     return res, true;
 }
@@ -194,7 +237,7 @@ fn nn_parse_stun_username_remote(data: const u8[:], out: u8[>..]&) -> bool {
     let msg_len_u16, ok_ml = binary::read_u16be(data, 2);
     if !ok_ml || (msg_len_u16 % 4) != 0 { return false; }
     let end = 20 + (msg_len_u16 as i64);
-    if end > data.len { return false; }
+    if end != data.len { return false; }
     let lim = end;
     var off: i64 = 20;
     while off + 4 <= lim {
@@ -206,15 +249,21 @@ fn nn_parse_stun_username_remote(data: const u8[:], out: u8[>..]&) -> bool {
         if off + alen > lim { return false; }
         if atype == 0x0006 {
             let val = data[off..off + alen];
+            var colon: i64 = -1;
             for i in val.len {
-                if val[i] == ':' && i + 1 < val.len {
-                    out.append(val[i + 1..]);
-                    return true;
+                let c = val[i];
+                if c < 0x20 || c >= 0x7F { return false; }
+                if c == ':' {
+                    if colon >= 0 { return false; }
+                    colon = i;
                 }
             }
-            return false;
+            if colon <= 0 || colon + 1 >= val.len { return false; }
+            out.append(val[colon + 1..]);
+            return true;
         }
         let padded = ((alen + 3) / 4) * 4;
+        if off + padded > lim { return false; }
         off += padded;
     }
     return false;
@@ -244,6 +293,7 @@ fn nn_parse_ipv4_octets(host: const u8[:], oct: u8[4]&) -> bool {
             val = 0;
             digits = 0;
         } else if c >= '0' && c <= '9' {
+            if digits > 0 && val == 0 { return false; }
             val = val * 10 + (c - '0');
             if val > 255 { return false; }
             digits++;
@@ -283,12 +333,13 @@ fn nn_parse_ipv6_bytes(host: const u8[:], out: u8[16]&) -> bool {
             seen_dc = true;
             pos += 2;
             if pos >= src.len { break; }
+            if src[pos] == ':' { return false; }
             continue;
         }
         if src[pos] == ':' {
             if pos == 0 { return false; }
             pos++;
-            if pos >= src.len { return false; }
+            if pos >= src.len || src[pos] == ':' { return false; }
         }
         var val: u32 = 0;
         var digits = 0;
@@ -347,6 +398,7 @@ fn build_stun_binding_response(
     var v6:  u8[16] = [0; 16];
     let is_v4 = nn_parse_ipv4_octets(host, oct);
     let is_v6 = !is_v4 && nn_parse_ipv6_bytes(host, v6);
+    if !is_v4 && !is_v6 { return false; }
 
     let len_for_mi:  u16 = if is_v6 { 48 } else { 36 };
     let len_with_fp: u16 = len_for_mi + 8;

@@ -22,7 +22,12 @@ fn ensure_weapon_ids() {
     g_golden_sword_id = item::id_by_name("minecraft:golden_sword");
     g_copper_sword_id = item::id_by_name("minecraft:copper_sword");
     g_netherite_sword_id = item::id_by_name("minecraft:netherite_sword");
-    g_weapon_ids_init = true;
+    if g_shield_item_id != item::ITEM_AIR
+        || g_golden_sword_id != item::ITEM_AIR
+        || g_copper_sword_id != item::ITEM_AIR
+        || g_netherite_sword_id != item::ITEM_AIR {
+        g_weapon_ids_init = true;
+    }
 }
 
 // Reports whether item_id is any vanilla sword (excludes trident and mace).
@@ -148,7 +153,10 @@ fn disables_shield(attacker_item: u16) -> bool {
 
 // Apply shield blocking to incoming melee damage. Returns (remaining_damage, was_blocked).
 fn apply_shield_block(damage: f64, has_shield: bool, blocking: bool) -> f64, bool {
-    if !has_shield || !blocking || damage <= 0.0 {
+    if !is_finite(damage) {
+        return 0.0, false;
+    }
+    if !has_shield || !blocking || !(damage > 0.0) {
         return damage, false;
     }
     return 0.0, true;
@@ -199,9 +207,10 @@ fn attack_cooldown_period(item_id: u16) -> f64 {
 // In Bedrock mechanics mode, there is no attack cooldown so progress is immediately 1.0.
 fn attack_cooldown_strength(ticks_since_attack: f64, period_ticks: f64) -> f64 {
     if g_bedrock_mechanics { return 1.0; }
-    if period_ticks <= 0.0 { return 1.0; }
+    if !is_finite(period_ticks) || !(period_ticks > 0.0) { return 1.0; }
+    if !is_finite(ticks_since_attack) { return 0.0; }
     let s = (ticks_since_attack + 0.5) / period_ticks;
-    if s < 0.0 { return 0.0; }
+    if !is_finite(s) || s < 0.0 { return 0.0; }
     if s > 1.0 { return 1.0; }
     return s;
 }
@@ -227,7 +236,7 @@ fn attack_cooldown_progress(attack_ticks: i32, held_item_name: const u8[:]) -> f
 
 // Quantize attack cooldown progress [0.0, 1.0] into discrete HUD steps [0, steps].
 fn attack_cooldown_step(progress: f64, steps: i32) -> i32 {
-    if steps <= 0 { return 0; }
+    if steps <= 0 || !is_finite(progress) { return 0; }
     if progress >= 1.0 { return steps; }
     if progress <= 0.0 { return 0; }
     var st = floor(progress * steps) as i32;
@@ -245,7 +254,7 @@ fn attack_cooldown_multiplier(ticks_since_attack: f64, period_ticks: f64) -> f64
 }
 
 fn scale_attack_damage(base_damage: f64, ticks_since_attack: f64, period_ticks: f64) -> f64 {
-    if base_damage <= 0.0 { return 0.0; }
+    if !is_finite(base_damage) || !(base_damage > 0.0) { return 0.0; }
     return base_damage * attack_cooldown_multiplier(ticks_since_attack, period_ticks);
 }
 
@@ -268,7 +277,7 @@ fn is_mace_item(item_id: u16) -> bool {
 
 // Vanilla Java 26.3 MaceItem.canSmashAttack: mace held, fallDistance > 1.5, and not fall-flying (Elytra).
 fn can_mace_smash(item_id: u16, fall_distance: f64, is_fall_flying: bool) -> bool {
-    return is_mace_item(item_id) && !is_fall_flying && fall_distance > 1.5;
+    return is_mace_item(item_id) && !is_fall_flying && is_finite(fall_distance) && fall_distance > 1.5;
 }
 
 // Vanilla Java 26.3 Mace smash bonus damage (MaceItem.getAttackDamageBonus):
@@ -276,7 +285,7 @@ fn can_mace_smash(item_id: u16, fall_distance: f64, is_fall_flying: bool) -> boo
 // - Piecewise linear: 4.0/block for first 3 blocks, 2.0/block for next 5 (3..8], 1.0/block beyond 8.
 // - Density enchantment adds 0.5 * density_level * fall_distance when smash triggers.
 fn mace_smash_bonus_damage(fall_distance: f64, density_level: i32) -> f64 {
-    if fall_distance <= 1.5 { return 0.0; }
+    if !is_finite(fall_distance) || !(fall_distance > 1.5) { return 0.0; }
     var bonus: f64 = 0.0;
     if fall_distance <= 3.0 {
         bonus = 4.0 * fall_distance;
@@ -302,6 +311,7 @@ fn is_sweep_attack(
 ) -> bool {
     if g_bedrock_mechanics { return false; }
     return is_sword_item(held_item)
+        && is_finite(cooldown_strength)
         && cooldown_strength > ATTACK_COOLDOWN_CRIT_THRESHOLD
         && on_ground
         && !is_crit

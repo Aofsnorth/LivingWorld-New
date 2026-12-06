@@ -52,17 +52,33 @@ fn extract_tellraw_text(raw: const u8[:], out: u8[>..]&) {
     out.append(raw);
 }
 
+fn pp_is_finite(v: f64) -> bool {
+    return v == v && (v - v) == 0.0;
+}
+
 fn find_safe_surface_y(w: world::World&, dim: i32, bx: i32, bz: i32, max_y: i32) -> i32 {
-    let hi = if max_y > 319 { 319 } else if max_y < -60 { -60 } else { max_y };
+    let min_y: i32 = if dim == world::DIM_NETHER || dim == world::DIM_END { 0 } else { -63 };
+    let cap_y: i32 = if dim == world::DIM_NETHER { 126 } else if dim == world::DIM_END { 255 } else { 319 };
+    let hi = if max_y > cap_y { cap_y } else if max_y < min_y { min_y } else { max_y };
+    var fallback: i32 = -1000;
     var y = hi;
-    while y >= -63 {
+    while y >= min_y {
         let b = world::get_block_dim(w, dim, bx, y, bz);
-        if b != blocks::AIR && b != blocks::CAVE_AIR && b != blocks::VOID_AIR {
-            return y + 1;
+        let is_air = b == blocks::AIR || b == blocks::CAVE_AIR || b == blocks::VOID_AIR;
+        if !is_air {
+            if fallback == -1000 { fallback = y + 1; }
+            let b1 = world::get_block_dim(w, dim, bx, y + 1, bz);
+            let b2 = world::get_block_dim(w, dim, bx, y + 2, bz);
+            let a1 = b1 == blocks::AIR || b1 == blocks::CAVE_AIR || b1 == blocks::VOID_AIR;
+            let a2 = b2 == blocks::AIR || b2 == blocks::CAVE_AIR || b2 == blocks::VOID_AIR;
+            if a1 && a2 {
+                return y + 1;
+            }
         }
         y--;
     }
-    return 64;
+    if fallback != -1000 { return fallback; }
+    return if dim == world::DIM_END { 49 } else { 64 };
 }
 
 fn parity_parse_rot_arg(tok: const u8[:], base: f32) -> f32, bool {
@@ -70,18 +86,27 @@ fn parity_parse_rot_arg(tok: const u8[:], base: f32) -> f32, bool {
     if tok[0] == '~' {
         if tok.len == 1 { return base, true; }
         let d, ok = parse_f64(tok[1..]);
-        if !ok { return 0.0, false; }
-        return (base + d) as f32, true;
+        if !ok || !pp_is_finite(d) { return 0.0, false; }
+        let res_v = base + d;
+        if !pp_is_finite(res_v) { return 0.0, false; }
+        return res_v as f32, true;
     }
     let v, ok = parse_f64(tok);
-    if !ok { return 0.0, false; }
+    if !ok || !pp_is_finite(v) { return 0.0, false; }
     return v as f32, true;
 }
 
 fn parity_facing_angles(ox: f64, oy: f64, oz: f64, tx: f64, ty: f64, tz: f64) -> f32, f32 {
+    if !pp_is_finite(ox) || !pp_is_finite(oy) || !pp_is_finite(oz)
+        || !pp_is_finite(tx) || !pp_is_finite(ty) || !pp_is_finite(tz) {
+        return 0.0, 0.0;
+    }
     let dx = tx - ox;
     let dy = ty - oy;
     let dz = tz - oz;
+    if dx == 0.0 && dy == 0.0 && dz == 0.0 {
+        return 0.0, 0.0;
+    }
     let horiz = sqrt(dx * dx + dz * dz);
     let pitch = -(atan2(dy, horiz) * RAD_TO_DEG_CMD);
     let yaw = (atan2(dz, dx) * RAD_TO_DEG_CMD) - 90.0;
@@ -118,15 +143,34 @@ fn dispatch_parity_player(
         if sender_team.len == 0 {
             return fail_cmd(res, "You must be on a team to message your team");
         }
-        var recipients: i32 = 0;
+        var recipients:   i32      = 0;
+        var other_online: i32      = 0;
+        var first_mate:   u8[..32] = "";
         for tm in g_pl9_store.team_members {
-            if eq_ci(tm.team, sender_team) { recipients++; }
+            if eq_ci(tm.team, sender_team) {
+                recipients++;
+                if !eq_ci(tm.member, sender) {
+                    let mp = find_player_ci(pmgr, tm.member);
+                    if mp >= 0 && pmgr.players[mp].online {
+                        if other_online == 0 {
+                            copy_p32(first_mate, pmgr.players[mp].username);
+                        }
+                        other_online++;
+                    }
+                }
+            }
         }
         var body: u8[>..] = [];
         join_args(args, 1, body);
         var msg: u8[>..] = [];
         format(msg, "-> [", sender_team, "] <", sender, "> ", body);
-        res.action = CommandActionKind.BroadcastChat;
+        // Never use BroadcastChat for /teammsg so non-team players never receive team chat.
+        if other_online > 0 {
+            res.action = CommandActionKind.PrivateMessage;
+            set_target(res, first_mate);
+        } else {
+            res.action = CommandActionKind.None;
+        }
         res.arg_i32 = recipients;
         set_extra(res, msg);
         set_out(res, msg);
@@ -155,11 +199,8 @@ fn dispatch_parity_player(
         var rendered: u8[>..] = [];
         extract_tellraw_text(raw_json, rendered);
         let first_idx = targets.indices[0];
-        res.action = if targets.indices.len == 1 {
-            CommandActionKind.PrivateMessage
-        } else {
-            CommandActionKind.BroadcastChat
-        };
+        // Never fall back to BroadcastChat when targets > 1 to avoid leaking to untargeted players.
+        res.action = CommandActionKind.PrivateMessage;
         set_target(res, pmgr.players[first_idx].username);
         res.arg_i32 = targets.indices.len as i32;
         set_extra(res, rendered);
@@ -220,7 +261,7 @@ fn dispatch_parity_player(
                 let tx, okx = parse_coord_f64(args.tokens[3], sx);
                 let ty, oky = parse_coord_f64(args.tokens[4], sy);
                 let tz, okz = parse_coord_f64(args.tokens[5], sz);
-                if !okx || !oky || !okz {
+                if !okx || !oky || !okz || !pp_is_finite(tx) || !pp_is_finite(ty) || !pp_is_finite(tz) {
                     return fail_cmd(res, "Invalid facing coordinates in /rotate");
                 }
                 let nyaw, npitch = parity_facing_angles(p.x, p.y + 1.62, p.z, tx, ty, tz);
@@ -257,8 +298,12 @@ fn dispatch_parity_player(
         let cz, ok_z = parse_coord_f64(args.tokens[2], sz);
         let dist, ok_d = parse_f64(args.tokens[3]);
         let max_r, ok_r = parse_f64(args.tokens[4]);
-        if !ok_x || !ok_z || !ok_d || !ok_r {
+        if !ok_x || !ok_z || !ok_d || !ok_r
+            || !pp_is_finite(cx) || !pp_is_finite(cz) || !pp_is_finite(dist) || !pp_is_finite(max_r) {
             return fail_cmd(res, "Invalid numeric arguments in /spreadplayers");
+        }
+        if abs(cx) > MAX_COORD_F64 || abs(cz) > MAX_COORD_F64 || dist > MAX_COORD_F64 || max_r > MAX_COORD_F64 {
+            return fail_cmd(res, "Coordinates or range out of bounds in /spreadplayers");
         }
         if dist < 0.0 {
             return fail_cmd(res, "Spread distance must be >= 0");
@@ -283,25 +328,171 @@ fn dispatch_parity_player(
         if rt_tok != "true" && rt_tok != "false" {
             return fail_cmd(res, "Expected true or false for respectTeams in /spreadplayers");
         }
+        let respect_teams = rt_tok == "true";
         let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[arg_i + 1]);
         if !ok_sel || targets.indices.len == 0 {
             return fail_cmd(res, "No entity was found");
         }
         let dim = sender_dim(pmgr, sender);
-        var seed_acc: u64 = (w.seed as u64) ^ parity_splitmix64((cx as i64) as u64) ^ parity_splitmix64((cz as i64) as u64);
-        var moved:    i32 = 0;
+
+        // Assign each target to a placement group (shared by teammates when respectTeams=true).
+        var tgt_grp:  i64[>..]      = [];
+        var grp_team: u8[..32][>..] = [];
         for tidx in targets.indices {
-            seed_acc = parity_splitmix64(seed_acc + (moved as u64) + 1);
-            let ux = ((seed_acc & 65535) as f64) / 65535.0;
-            seed_acc = parity_splitmix64(seed_acc);
-            let uz = ((seed_acc & 65535) as f64) / 65535.0;
-            let nx = floor(cx + (ux * 2.0 - 1.0) * max_r) + 0.5;
-            let nz = floor(cz + (uz * 2.0 - 1.0) * max_r) + 0.5;
-            let ny = find_safe_surface_y(w, dim, floor(nx) as i32, floor(nz) as i32, max_height) as f64;
+            var assigned: i64      = -1;
+            var tname:    u8[..32] = "";
+            if respect_teams {
+                let uname = pmgr.players[tidx].username;
+                for tm in g_pl9_store.team_members {
+                    if eq_ci(tm.member, uname) {
+                        copy_p32(tname, tm.team);
+                        break;
+                    }
+                }
+                if tname.len > 0 {
+                    for gi in grp_team.len {
+                        if grp_team[gi].len > 0 && eq_ci(grp_team[gi], tname) {
+                            assigned = gi;
+                            break;
+                        }
+                    }
+                }
+            }
+            if assigned < 0 {
+                assigned = grp_team.len;
+                grp_team.push(tname);
+            }
+            tgt_grp.push(assigned);
+        }
+
+        let num_groups = grp_team.len;
+        let min_d2 = dist * dist;
+        var grp_x:    f64[>..] = [];
+        var grp_z:    f64[>..] = [];
+        var seed_acc: u64      = (w.seed as u64) ^ parity_splitmix64((floor(cx) as i64) as u64) ^ parity_splitmix64((floor(cz) as i64) as u64);
+        var need_relax = false;
+        for g in num_groups {
+            var best_x:      f64 = floor(cx) + 0.5;
+            var best_z:      f64 = floor(cz) + 0.5;
+            var best_min_d2: f64 = -1.0;
+            var found_spot = false;
+            var att: i32 = 0;
+            while att < 64 {
+                seed_acc = parity_splitmix64(seed_acc + (g as u64) + (att as u64) + 1);
+                let ux = ((seed_acc & 65535) as f64) / 65535.0;
+                seed_acc = parity_splitmix64(seed_acc);
+                let uz = ((seed_acc & 65535) as f64) / 65535.0;
+                let cand_x = floor(cx + (ux * 2.0 - 1.0) * max_r) + 0.5;
+                let cand_z = floor(cz + (uz * 2.0 - 1.0) * max_r) + 0.5;
+                var worst_d2: f64 = min_d2;
+                var ok_dist = true;
+                if dist > 0.0 {
+                    for k in grp_x.len {
+                        let ddx = cand_x - grp_x[k];
+                        let ddz = cand_z - grp_z[k];
+                        let d2 = ddx * ddx + ddz * ddz;
+                        if k == 0 || d2 < worst_d2 { worst_d2 = d2; }
+                        if d2 < min_d2 { ok_dist = false; }
+                    }
+                }
+                if ok_dist {
+                    best_x = cand_x;
+                    best_z = cand_z;
+                    found_spot = true;
+                    break;
+                }
+                if worst_d2 > best_min_d2 {
+                    best_min_d2 = worst_d2;
+                    best_x = cand_x;
+                    best_z = cand_z;
+                }
+                att++;
+            }
+            if !found_spot { need_relax = true; }
+            grp_x.push(best_x);
+            grp_z.push(best_z);
+        }
+
+        // Deterministic pairwise repulsion fallback if random placement left overlapping groups.
+        let min_bx = cx - max_r;
+        let max_bx = cx + max_r;
+        let min_bz = cz - max_r;
+        let max_bz = cz + max_r;
+        if need_relax && dist > 0.0 && num_groups > 1 {
+            var iter: i32 = 0;
+            while iter < 64 {
+                var moved_any = false;
+                for a in num_groups {
+                    var b = a + 1;
+                    while b < num_groups {
+                        let ddx = grp_x[b] - grp_x[a];
+                        let ddz = grp_z[b] - grp_z[a];
+                        let d2 = ddx * ddx + ddz * ddz;
+                        if d2 < min_d2 {
+                            moved_any = true;
+                            var nx_dir: f64 = 1.0;
+                            var nz_dir: f64 = 0.0;
+                            var cur_d:  f64 = 0.0;
+                            if d2 > 0.0001 {
+                                cur_d = sqrt(d2);
+                                nx_dir = ddx / cur_d;
+                                nz_dir = ddz / cur_d;
+                            }
+                            let push_d = (dist - cur_d) * 0.5 + 0.25;
+                            grp_x[a] -= nx_dir * push_d;
+                            grp_z[a] -= nz_dir * push_d;
+                            grp_x[b] += nx_dir * push_d;
+                            grp_z[b] += nz_dir * push_d;
+                            if grp_x[a] < min_bx { grp_x[a] = min_bx; }
+                            if grp_x[a] > max_bx { grp_x[a] = max_bx; }
+                            if grp_z[a] < min_bz { grp_z[a] = min_bz; }
+                            if grp_z[a] > max_bz { grp_z[a] = max_bz; }
+                            if grp_x[b] < min_bx { grp_x[b] = min_bx; }
+                            if grp_x[b] > max_bx { grp_x[b] = max_bx; }
+                            if grp_z[b] < min_bz { grp_z[b] = min_bz; }
+                            if grp_z[b] > max_bz { grp_z[b] = max_bz; }
+                        }
+                        b++;
+                    }
+                }
+                if !moved_any { break; }
+                iter++;
+            }
+            for g in num_groups {
+                grp_x[g] = floor(grp_x[g]) + 0.5;
+                grp_z[g] = floor(grp_z[g]) + 0.5;
+            }
+        }
+
+        if dist > 0.0 && num_groups > 1 {
+            for a in num_groups {
+                var b = a + 1;
+                while b < num_groups {
+                    let ddx = grp_x[b] - grp_x[a];
+                    let ddz = grp_z[b] - grp_z[a];
+                    if ddx * ddx + ddz * ddz < min_d2 {
+                        return fail_cmd(res, "Could not spread players around center (not enough space for spreadDistance)");
+                    }
+                    b++;
+                }
+            }
+        }
+
+        var grp_y: f64[>..] = [];
+        for g in num_groups {
+            let sy_i = find_safe_surface_y(w, dim, floor(grp_x[g]) as i32, floor(grp_z[g]) as i32, max_height);
+            let sy_f: f64 = sy_i;
+            grp_y.push(sy_f);
+        }
+
+        var moved: i32 = 0;
+        for ti in targets.indices.len {
+            let tidx = targets.indices[ti];
+            let g = tgt_grp[ti];
             let p .= pmgr.players[tidx];
-            p.x = nx;
-            p.y = ny;
-            p.z = nz;
+            p.x = grp_x[g];
+            p.y = grp_y[g];
+            p.z = grp_z[g];
             p.dim = dim;
             p.fall_distance = 0.0;
             moved++;
@@ -430,18 +621,20 @@ fn dispatch_parity_player(
         }
         let si = pl9_find_score(sender, oname);
         let cur_v: i32 = if si >= 0 { g_pl9_store.scores[si].value } else { 0 };
-        var new_v: i32 = cur_v + 1;
+        let cur64: i64 = cur_v;
+        var new_v: i32 = if cur_v < 2147483647 { cur_v + 1 } else { 2147483647 };
         if nargs >= 2 {
             let op = lower_copy32(args.tokens[2]);
             if nargs < 3 {
                 return fail_cmd(res, "Usage: /trigger <objective> [add <value> | set <value>]");
             }
             let amt64, ok_a = parse_strict_i64(args.tokens[3]);
-            if !ok_a {
+            if !ok_a || amt64 < -2147483648 || amt64 > 2147483647 {
                 return fail_cmd(res, "Invalid integer value for /trigger");
             }
             if op == "add" {
-                new_v = cur_v + (amt64 as i32);
+                let sum64 = cur64 + amt64;
+                new_v = if sum64 < -2147483648 { -2147483648 } else if sum64 > 2147483647 { 2147483647 } else { sum64 as i32 };
             } else if op == "set" {
                 new_v = amt64 as i32;
             } else {

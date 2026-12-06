@@ -93,7 +93,14 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
     if block_name_is(block_name, "straw_bed") || block_name_is(block_name, "hay_block") {
         return BlockSoundGroup.Straw;
     }
-    if block_name_is(block_name, "moss_carpet") { return BlockSoundGroup.Grass; }
+    if block_name_is(block_name, "flower_pot")
+        || str_has_prefix(block_name, "potted_")
+        || str_has_prefix(block_name, "minecraft:potted_") {
+        return BlockSoundGroup.Stone;
+    }
+    if block_name_is(block_name, "moss_carpet") || block_name_is(block_name, "pale_moss_carpet") {
+        return BlockSoundGroup.Grass;
+    }
     if str_has_suffix(block_name, "_cushion")
         || str_has_suffix(block_name, "_wool")
         || str_has_suffix(block_name, "_wool_stairs")
@@ -115,6 +122,10 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
         || block_name_is(block_name, "short_grass")
         || block_name_is(block_name, "tall_grass")
         || block_name_is(block_name, "moss_block")
+        || block_name_is(block_name, "pale_moss_block")
+        || block_name_is(block_name, "pale_hanging_moss")
+        || block_name_is(block_name, "mycelium")
+        || block_name_is(block_name, "dirt_path")
         || block_name_is(block_name, "fern") {
         return BlockSoundGroup.Grass;
     }
@@ -135,6 +146,13 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
         || block_name_is(block_name, "heavy_weighted_pressure_plate")
         || block_name_is(block_name, "light_weighted_pressure_plate") {
         return BlockSoundGroup.Metal;
+    }
+    if block_name_is(block_name, "deepslate_copper_ore") { return BlockSoundGroup.Deepslate; }
+    if block_name_is(block_name, "copper_ore") || block_name_is(block_name, "raw_copper_block") {
+        return BlockSoundGroup.Stone;
+    }
+    if block_name_is(block_name, "copper_torch") || block_name_is(block_name, "copper_wall_torch") {
+        return BlockSoundGroup.Wood;
     }
     if str_contains(block_name, "copper") { return BlockSoundGroup.Copper; }
     if str_contains(block_name, "nether_brick") { return BlockSoundGroup.NetherBricks; }
@@ -209,13 +227,12 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
         || block_name_is(block_name, "coarse_dirt")
         || block_name_is(block_name, "rooted_dirt")
         || block_name_is(block_name, "podzol")
-        || block_name_is(block_name, "mycelium")
         || block_name_is(block_name, "clay")
         || block_name_is(block_name, "gravel")
-        || block_name_is(block_name, "farmland")
-        || block_name_is(block_name, "dirt_path") {
+        || block_name_is(block_name, "farmland") {
         return BlockSoundGroup.Gravel;
     }
+    if block_name_is(block_name, "powder_snow_cauldron") { return BlockSoundGroup.Stone; }
     if str_contains(block_name, "snow") { return BlockSoundGroup.Snow; }
     if str_contains(block_name, "deepslate") { return BlockSoundGroup.Deepslate; }
     if str_contains(block_name, "netherrack") { return BlockSoundGroup.Netherrack; }

@@ -150,7 +150,8 @@ fn spawn_species(s: Store&, sp: MobSpecies, x: f64, y: f64, z: f64) -> i32 {
 
 fn spawn_by_name_dim(s: Store&, name: const u8[:], x: f64, y: f64, z: f64, dim: i32) -> i32 {
     let vid, ok = resolve_vanilla_entity_id(name);
-    if ok && is_vanilla_entity_summonable(vid) {
+    if ok {
+        if !is_vanilla_entity_summonable(vid) { return -1; }
         return spawn_vanilla_entity_dim(s, vid, x, y, z, dim);
     }
     return spawn_by_id_dim(s, species_from_name(name), x, y, z, dim);
@@ -363,11 +364,10 @@ fn feed_horse(s: Store&, mob_idx: i64, item_name: const u8[:]) -> bool {
         }
         used = true;
     } else {
-        if !s.mobs[mob_idx].tamed {
+        if !s.mobs[mob_idx].tamed && s.mobs[mob_idx].temper < 100 {
             s.mobs[mob_idx].temper += temper_add;
-            if s.mobs[mob_idx].temper >= 100 {
+            if s.mobs[mob_idx].temper > 100 {
                 s.mobs[mob_idx].temper = 100;
-                s.mobs[mob_idx].tamed = true;
             }
             used = true;
         }
@@ -415,19 +415,21 @@ fn flush_pending_bee_anger(s: Store&) {
         let cx = (ev.x as f64) + 0.5;
         let cy = (ev.y as f64) + 0.5;
         let cz = (ev.z as f64) + 0.5;
-        // Provoke existing bees within 16 blocks
-        for i in s.mobs.len {
-            if !s.mobs[i].alive || s.mobs[i].species != MOB_BEE || s.mobs[i].dim != ev.dim { continue; }
-            let dx = s.mobs[i].x - cx;
-            let dy = s.mobs[i].y - cy;
-            let dz = s.mobs[i].z - cz;
-            if dx * dx + dy * dy + dz * dz <= 256.0 {
-                s.mobs[i].provoked = true;
-                s.mobs[i].hurt_by_entity_id = ev.attacker_id;
-                s.mobs[i].hurt_by_tick = s.mobs[i].ai_tick;
-                s.mobs[i].anger_target_id = ev.attacker_id;
-                s.mobs[i].anger_expire_tick = s.mobs[i].ai_tick + NEUTRAL_ANGER_TICKS;
-                s.mobs[i].target_entity_id = ev.attacker_id;
+        // Provoke existing adult non-stung bees within 16 blocks
+        if ev.attacker_id >= 0 {
+            for i in s.mobs.len {
+                if !s.mobs[i].alive || s.mobs[i].species != MOB_BEE || s.mobs[i].dim != ev.dim || s.mobs[i].baby || s.mobs[i].has_stung { continue; }
+                let dx = s.mobs[i].x - cx;
+                let dy = s.mobs[i].y - cy;
+                let dz = s.mobs[i].z - cz;
+                if dx * dx + dy * dy + dz * dz <= 256.0 {
+                    s.mobs[i].provoked = true;
+                    s.mobs[i].hurt_by_entity_id = ev.attacker_id;
+                    s.mobs[i].hurt_by_tick = s.mobs[i].ai_tick;
+                    s.mobs[i].anger_target_id = ev.attacker_id;
+                    s.mobs[i].anger_expire_tick = s.mobs[i].ai_tick + NEUTRAL_ANGER_TICKS;
+                    s.mobs[i].target_entity_id = ev.attacker_id;
+                }
             }
         }
         // Spawn bees emerging from inside the hive/nest (capped at 3)
@@ -456,12 +458,17 @@ fn alert_pack_anger(s: Store&, source_idx: i64, attacker_id: i32) {
     let src .= s.mobs[source_idx];
     let sp = src.species;
     if sp != MOB_WOLF && sp != MOB_ZOMBIFIED_PIGLIN && sp != MOB_BEE { return; }
+    if sp == MOB_WOLF && src.tamed { return; }
+    let src_dim = src.dim;
     let sx = src.x;
     let sy = src.y;
     let sz = src.z;
     for i in s.mobs.len {
         let m .= s.mobs[i];
-        if i == source_idx || !m.alive || m.species != sp || m.dim != src.dim { continue; }
+        if i == source_idx || !m.alive || m.species != sp || m.dim != src_dim { continue; }
+        if sp == MOB_WOLF && (m.tamed || m.baby) { continue; }
+        if sp == MOB_BEE && (m.baby || m.has_stung) { continue; }
+        if m.tamed && m.owner_entity_id == attacker_id { continue; }
         let dx = m.x - sx;
         let dy = m.y - sy;
         let dz = m.z - sz;
@@ -500,12 +507,20 @@ fn damage_mob_by_attacker(s: Store&, mob_idx: i64, attacker_id: i32, dmg: f32, k
         m.invuln_ticks = 10;
         m.hurt_ticks = 10;
     }
-    if attacker_id >= 0 {
-        m.hurt_by_entity_id = attacker_id;
-        m.hurt_by_tick = m.ai_tick;
+    let is_own_tamed_wolf = m.species == MOB_WOLF && m.tamed && m.owner_entity_id == attacker_id;
+    let cannot_self_anger = is_own_tamed_wolf
+        || (m.species == MOB_WOLF && m.baby)
+        || (m.species == MOB_BEE && (m.baby || m.has_stung));
+    if attacker_id >= 0 && !is_own_tamed_wolf {
+        if !cannot_self_anger {
+            m.hurt_by_entity_id = attacker_id;
+            m.hurt_by_tick = m.ai_tick;
+        }
         if def.neutral {
-            m.anger_target_id = attacker_id;
-            m.anger_expire_tick = m.ai_tick + NEUTRAL_ANGER_TICKS;
+            if !cannot_self_anger {
+                m.anger_target_id = attacker_id;
+                m.anger_expire_tick = m.ai_tick + NEUTRAL_ANGER_TICKS;
+            }
             alert_pack_anger(s, mob_idx, attacker_id);
         }
     }
@@ -517,11 +532,18 @@ fn damage_mob_by_attacker(s: Store&, mob_idx: i64, attacker_id: i32, dmg: f32, k
         m.vz += kb_z;
     }
     let xp = damage_mob(s, mob_idx, eff_dmg);
-    if in_iframe && m.alive {
-        m.hurt_ticks = prev_hurt_ticks;
+    // Re-index by mob_idx: damage_mob may push Slime/Magma split children and reallocate s.mobs.
+    if mob_idx < 0 || mob_idx >= s.mobs.len { return xp, true, true; }
+    let alive_after = s.mobs[mob_idx].alive;
+    if alive_after {
+        if in_iframe {
+            s.mobs[mob_idx].hurt_ticks = prev_hurt_ticks;
+        }
+        if cannot_self_anger {
+            s.mobs[mob_idx].provoked = false;
+        }
     }
-    let killed = !m.alive;
-    return xp, true, killed;
+    return xp, true, !alive_after;
 }
 
 fn damage_mob_with_kb(s: Store&, mob_idx: i64, dmg: f32, kb_x: f64, kb_z: f64) -> i32, bool, bool {
@@ -642,7 +664,7 @@ fn notify_piglin_container_open(s: Store&, player_id: i64, bx: f64, by: f64, bz:
 fn try_tame_wolf_in_store(s: Store&, mob_idx: i64, player_id: i64, r: rng&) -> bool {
     if mob_idx < 0 || mob_idx >= s.mobs.len || !s.mobs[mob_idx].alive { return false; }
     let m .= s.mobs[mob_idx];
-    if m.species != MOB_WOLF || m.tamed { return false; }
+    if m.species != MOB_WOLF || m.tamed || m.provoked || m.anger_target_id >= 0 { return false; }
     var tw = TamedWolf { tamed: m.tamed, sitting: m.sitting, owner_id: m.owner_entity_id, health: m.health, max_health: m.max_health };
     if !try_tame_wolf(tw, player_id, r) { return false; }
     m.tamed = true;
@@ -653,5 +675,7 @@ fn try_tame_wolf_in_store(s: Store&, mob_idx: i64, player_id: i64, r: rng&) -> b
     m.persistence_required = true;
     m.provoked = false;
     m.anger_target_id = -1;
+    m.target_entity_id = -1;
+    m.hurt_by_entity_id = -1;
     return true;
 }

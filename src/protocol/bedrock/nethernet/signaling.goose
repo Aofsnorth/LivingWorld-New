@@ -60,15 +60,21 @@ fn nn_store_identity_keys(priv: const u8[:], pub: const u8[:]) {
     // Certificate matches SDP a=fingerprint:sha-256 and RFC 8827 a=identity 100%.
     g_nn.cert_der.clear();
     g_nn_sig_cert_tmp.clear();
-    if !auth::p384_self_signed_cert_der(g_nn.op_priv, g_nn.op_pub, g_nn_sig_cert_tmp) || g_nn_sig_cert_tmp.len == 0 {
+    if !auth::p384_self_signed_cert_der(g_nn.op_priv, g_nn.op_pub, g_nn_sig_cert_tmp) || g_nn_sig_cert_tmp.len == 0 || g_nn_sig_cert_tmp.len > 1024 {
+        logging::warn("bedrock", "NetherNet self-signed X.509 DER cert generation failed or exceeded 1024 bytes");
         g_nn.initialized = false;
         return;
     }
-    let clim = if g_nn_sig_cert_tmp.len < 1024 { g_nn_sig_cert_tmp.len } else { 1024 };
-    for i in clim { g_nn.cert_der.push(g_nn_sig_cert_tmp[i]); }
+    for i in g_nn_sig_cert_tmp.len { g_nn.cert_der.push(g_nn_sig_cert_tmp[i]); }
 
     g_nn_sig_fp.clear();
     auth::sha256_raw(g_nn.cert_der, g_nn_sig_fp);
+    if g_nn_sig_fp.len != 32 {
+        g_nn.cert_der.clear();
+        g_nn.dtls_fp_hex.clear();
+        g_nn.initialized = false;
+        return;
+    }
     g_nn.dtls_fp_hex.clear();
     for i in g_nn_sig_fp.len {
         if i > 0 { g_nn.dtls_fp_hex.push(':'); }
@@ -84,6 +90,7 @@ fn nn_init_identity() {
     g_nn_sig_key_raw.clear();
     if read_file(NN_KEY_FILE_PATH, g_nn_sig_key_raw) && g_nn_sig_key_raw.len == 144 {
         nn_store_identity_keys(g_nn_sig_key_raw[..48], g_nn_sig_key_raw[48..144]);
+        for i in g_nn_sig_key_raw.len { g_nn_sig_key_raw[i] = 0; }
         g_nn_sig_key_raw.clear();
         return;
     }
@@ -98,6 +105,8 @@ fn nn_init_identity() {
         let _ = write_file_atomic(NN_KEY_FILE_PATH, g_nn_sig_key_raw);
         nn_store_identity_keys(g_nn_sig_priv, g_nn_sig_pub);
     }
+    for i in g_nn_sig_key_raw.len { g_nn_sig_key_raw[i] = 0; }
+    for i in g_nn_sig_priv.len { g_nn_sig_priv[i] = 0; }
     g_nn_sig_key_raw.clear();
     g_nn_sig_priv.clear();
     g_nn_sig_pub.clear();
@@ -105,7 +114,7 @@ fn nn_init_identity() {
 
 fn nn_build_identity_attr(out: u8[>..]&) -> bool {
     nn_init_identity();
-    if !g_nn.initialized || g_nn.op_priv.len != 48 || g_nn.op_pub.len != 96 { return false; }
+    if !g_nn.initialized || g_nn.op_priv.len != 48 || g_nn.op_pub.len != 96 || g_nn.dtls_fp_hex.len == 0 { return false; }
 
     g_nn_sig_id_a.clear(); // x_b64
     g_nn_sig_id_b.clear(); // y_b64
@@ -254,7 +263,19 @@ fn nn_ensure_nonce() {
             g_nn.nonce.push(hex[b & 0x0F]);
         }
     } else {
-        g_nn.nonce.append("4c57323636363031");
+        var fallback_in: u8[>..] = [];
+        format(fallback_in, "lw2666:", now_ns, ":", g_nn.nonce_created);
+        g_nn_sig_nonce_rnd.clear();
+        auth::sha256_raw(fallback_in, g_nn_sig_nonce_rnd);
+        if g_nn_sig_nonce_rnd.len >= 8 {
+            for i in 8 {
+                let b = g_nn_sig_nonce_rnd[i];
+                g_nn.nonce.push(hex[(b >> 4) & 0x0F]);
+                g_nn.nonce.push(hex[b & 0x0F]);
+            }
+        } else {
+            g_nn.nonce.append("4c57323636363031");
+        }
     }
     g_nn.nonce_created = now_ns;
 }
@@ -301,8 +322,23 @@ fn nn_eq_ci(a: const u8[:], b: const u8[:]) -> bool {
     return true;
 }
 
+fn nn_is_safe_sdp_host(s: const u8[:]) -> bool {
+    if s.len == 0 || s.len > 64 { return false; }
+    for i in s.len {
+        let c = s[i];
+        let ok = (c >= '0' && c <= '9')
+            || (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || c == '.'
+            || c == '-'
+            || c == ':';
+        if !ok { return false; }
+    }
+    return true;
+}
+
 fn nn_resolve_candidate_ip(http_host: const u8[:], out: u8[>..]&) {
-    if g_nn.advertise_ip.len > 0 {
+    if g_nn.advertise_ip.len > 0 && nn_is_safe_sdp_host(g_nn.advertise_ip) {
         out.append(g_nn.advertise_ip);
         return;
     }
@@ -337,8 +373,11 @@ fn nn_parse_sdp_attr(sdp: const u8[:], prefix: const u8[:], out: u8[>..]&) -> bo
                 return true;
             }
         }
-        pos = eol + 1;
-        if pos < sdp.len && sdp[pos] == '\n' { pos++; }
+        if eol < sdp.len && sdp[eol] == '\r' && eol + 1 < sdp.len && sdp[eol + 1] == '\n' {
+            pos = eol + 2;
+        } else {
+            pos = eol + 1;
+        }
     }
     return false;
 }
@@ -379,7 +418,7 @@ fn build_nethernet_sdp_answer_for_offer(
     g_nn_sig_sdp_ident.clear();
     if !nn_build_identity_attr(g_nn_sig_sdp_ident) { return false; }
     g_nn_sig_sdp_cand.clear();
-    if candidate_ip.len > 0 {
+    if candidate_ip.len > 0 && nn_is_safe_sdp_host(candidate_ip) {
         g_nn_sig_sdp_cand.append(candidate_ip);
     } else {
         nn_resolve_candidate_ip("", g_nn_sig_sdp_cand);
@@ -395,7 +434,7 @@ fn build_nethernet_sdp_answer_for_offer(
         g_nn_sig_sdp_sctp_port.append("5000");
     }
     g_nn_sig_sdp_lan_ip.clear();
-    let has_lan = net::local_ipv4(g_nn_sig_sdp_lan_ip) && g_nn_sig_sdp_lan_ip.len > 0 && g_nn_sig_sdp_lan_ip != g_nn_sig_sdp_cand;
+    let has_lan = net::local_ipv4(g_nn_sig_sdp_lan_ip) && nn_is_safe_sdp_host(g_nn_sig_sdp_lan_ip) && g_nn_sig_sdp_lan_ip != g_nn_sig_sdp_cand;
     g_nn_sig_sdp_primary_ip.clear();
     if g_nn_sig_sdp_cand == "127.0.0.1" && has_lan {
         g_nn_sig_sdp_primary_ip.append(g_nn_sig_sdp_lan_ip);

@@ -75,16 +75,25 @@ fn encode_change_dimension(
     bedrock_packets::wrap_game_batch(out, PK_CHANGE_DIMENSION_WIRE, body);
 }
 
+fn cd_f32_is_finite(v: f32) -> bool {
+    var tmp: u8[>..] = [];
+    binary::write_f32le(tmp, v);
+    let bits, ok = binary::read_u32le(tmp, 0);
+    if !ok { return false; }
+    return (bits & 0x7F800000) != 0x7F800000;
+}
+
 fn decode_change_dimension(body: const u8[:]) -> ChangeDimensionPayload, bool {
     var res = ChangeDimensionPayload {};
     var off: i64 = 0;
     let dim, n_dim, ok_dim = codec::read_zigzag32(body, off);
-    if !ok_dim { return res, false; }
+    if !ok_dim || dim < BEDROCK_DIM_OVERWORLD || dim > BEDROCK_DIM_END { return res, false; }
     off += n_dim;
     let x, ok_x = binary::read_f32le(body, off);
     let y, ok_y = binary::read_f32le(body, off + 4);
     let z, ok_z = binary::read_f32le(body, off + 8);
     if !ok_x || !ok_y || !ok_z { return res, false; }
+    if !cd_f32_is_finite(x) || !cd_f32_is_finite(y) || !cd_f32_is_finite(z) { return res, false; }
     off += 12;
     if off + 2 > body.len { return res, false; }
     let respawn = body[off] != 0;
@@ -180,6 +189,9 @@ fn begin_bedrock_change_dimension(
     if target_dim < BEDROCK_DIM_OVERWORLD || target_dim > BEDROCK_DIM_END {
         return false;
     }
+    if !cd_f32_is_finite(x) || !cd_f32_is_finite(y) || !cd_f32_is_finite(z) {
+        return false;
+    }
     st.in_progress = true;
     st.target_dim = target_dim;
     st.target_x = x;
@@ -207,18 +219,18 @@ fn begin_bedrock_change_dimension(
 // Processes C->S ServerboundLoadingScreen (312). Returns false if the client sent an
 // unexpected loading screen ID (per Mojang ServerboundLoadingScreenPacket.json contract).
 fn handle_bedrock_loading_screen(st: ChangeDimensionState&, body: const u8[:]) -> bool {
+    if !st.in_progress { return false; }
     let ls, ok = decode_serverbound_loading_screen(body);
     if !ok { return false; }
     if ls.packet_type != LOADING_SCREEN_TYPE_START && ls.packet_type != LOADING_SCREEN_TYPE_END {
         return false;
     }
     if ls.has_loading_screen_id {
-        if !st.in_progress || !st.has_expected_lsid || ls.loading_screen_id != st.expected_lsid {
+        if !st.has_expected_lsid || ls.loading_screen_id != st.expected_lsid {
             return false;
         }
     }
     if ls.packet_type == LOADING_SCREEN_TYPE_START {
-        if !st.in_progress && ls.has_loading_screen_id { return false; }
         st.loading_started = true;
     } else if ls.packet_type == LOADING_SCREEN_TYPE_END {
         st.loading_ended = true;
@@ -239,6 +251,8 @@ fn handle_bedrock_change_dimension_ack(
     if !st.in_progress { return false; }
     st.ack_received = true;
     st.in_progress = false;
+    st.has_expected_lsid = false;
+    st.expected_lsid = 0;
     bedrock_packets::encode_play_status(play_st_out, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
     encode_change_dimension_ack(ack_pkt_out, runtime_id);
     return true;

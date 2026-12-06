@@ -18,7 +18,7 @@ enum SoundKind {
 struct SoundEmit {
     mob_id:   i32,
     kind:     SoundKind = SoundKind.Ambient,
-    sound_id: u8[..48]  = "",
+    sound_id: u8[..64]  = "",
     mob_type: u8[..32]  = "",
     volume:   f32       = 1.0,
     pitch:    f32       = 1.0,
@@ -32,9 +32,9 @@ const SOUND_GENERIC_HURT = "minecraft:entity.generic.hurt";
 const SOUND_GENERIC_DEATH = "minecraft:entity.generic.death";
 const SOUND_CREEPER_FUSE = "minecraft:entity.creeper.primed";
 
-fn copy_str48(dst: u8[..48]&, src: const u8[:]) {
+fn copy_str64(dst: u8[..64]&, src: const u8[:]) {
     dst.clear();
-    let n = if src.len < 48 { src.len } else { 48 };
+    let n = if src.len < 64 { src.len } else { 64 };
     for i in n { dst.push(src[i]); }
 }
 
@@ -66,7 +66,7 @@ fn make_emit_dim(
         z:      z,
         dim:    dim,
     };
-    copy_str48(ev.sound_id, sound_id);
+    copy_str64(ev.sound_id, sound_id);
     copy_str32(ev.mob_type, mob_type);
     return ev;
 }
@@ -97,8 +97,7 @@ fn ambient_sound_for(mob_type: const u8[:]) -> const u8[:] {
     if mob_type == "minecraft:wither_skeleton" { return "minecraft:entity.wither_skeleton.ambient"; }
     if mob_type == "minecraft:spider" || mob_type == "minecraft:cave_spider" { return "minecraft:entity.spider.ambient"; }
     if mob_type == "minecraft:enderman" { return "minecraft:entity.enderman.ambient"; }
-    if mob_type == "minecraft:slime" { return "minecraft:entity.slime.squish"; }
-    if mob_type == "minecraft:magma_cube" { return "minecraft:entity.magma_cube.squish"; }
+    // slime and magma_cube have no ambient sound in Vanilla (squish is jump/step SFX).
     if mob_type == "minecraft:witch" { return "minecraft:entity.witch.ambient"; }
     if mob_type == "minecraft:phantom" { return "minecraft:entity.phantom.ambient"; }
     if mob_type == "minecraft:blaze" { return "minecraft:entity.blaze.ambient"; }
@@ -136,7 +135,7 @@ fn ambient_sound_for(mob_type: const u8[:]) -> const u8[:] {
     if mob_type == "minecraft:allay" { return "minecraft:entity.allay.ambient_without_item"; }
     if mob_type == "minecraft:villager" { return "minecraft:entity.villager.ambient"; }
     if mob_type == "minecraft:horse" { return "minecraft:entity.horse.ambient"; }
-    if mob_type == "minecraft:bee" { return "minecraft:entity.bee.loop"; }
+    // bee has no server-emitted ambient sound (entity.bee.loop is client-side BeeSoundInstance).
     return "";
 }
 
@@ -296,9 +295,7 @@ fn step_sound_for(mob_type: const u8[:]) -> const u8[:] {
 fn attack_sound_for(mob_type: const u8[:]) -> const u8[:] {
     if mob_type == "minecraft:iron_golem" { return "minecraft:entity.iron_golem.attack"; }
     if mob_type == "minecraft:phantom" { return "minecraft:entity.phantom.bite"; }
-    if mob_type == "minecraft:slime" { return "minecraft:entity.slime.attack"; }
-    if mob_type == "minecraft:magma_cube" { return "minecraft:entity.magma_cube.squish"; }
-    if mob_type == "minecraft:enderman" { return "minecraft:entity.enderman.scream"; }
+    if mob_type == "minecraft:slime" || mob_type == "minecraft:magma_cube" { return "minecraft:entity.slime.attack"; }
     if mob_type == "minecraft:hoglin" { return "minecraft:entity.hoglin.attack"; }
     if mob_type == "minecraft:zoglin" { return "minecraft:entity.zoglin.attack"; }
     if mob_type == "minecraft:ravager" { return "minecraft:entity.ravager.attack"; }
@@ -307,8 +304,13 @@ fn attack_sound_for(mob_type: const u8[:]) -> const u8[:] {
     return "";
 }
 
-// Vanilla ranged shoot/throw sound ID per mob species.
+// Vanilla ranged shoot/throw sound ID per mob species (empty for non-ranged/unknown mobs).
 fn shoot_sound_for(mob_type: const u8[:]) -> const u8[:] {
+    if mob_type == "minecraft:skeleton"
+        || mob_type == "minecraft:stray"
+        || mob_type == "minecraft:bogged" {
+        return "minecraft:entity.skeleton.shoot";
+    }
     if mob_type == "minecraft:blaze" { return "minecraft:entity.blaze.shoot"; }
     if mob_type == "minecraft:ghast" { return "minecraft:entity.ghast.shoot"; }
     if mob_type == "minecraft:witch" { return "minecraft:entity.witch.throw"; }
@@ -316,10 +318,11 @@ fn shoot_sound_for(mob_type: const u8[:]) -> const u8[:] {
     if mob_type == "minecraft:breeze" { return "minecraft:entity.breeze.shoot"; }
     if mob_type == "minecraft:shulker" { return "minecraft:entity.shulker.shoot"; }
     if mob_type == "minecraft:snow_golem" { return "minecraft:entity.snow_golem.shoot"; }
-    if mob_type == "minecraft:pillager" { return "minecraft:item.crossbow.shoot"; }
+    if mob_type == "minecraft:pillager" || mob_type == "minecraft:piglin" { return "minecraft:item.crossbow.shoot"; }
+    if mob_type == "minecraft:llama" || mob_type == "minecraft:trader_llama" { return "minecraft:entity.llama.spit"; }
     if mob_type == "minecraft:ender_dragon" { return "minecraft:entity.ender_dragon.shoot"; }
     if mob_type == "minecraft:wither" { return "minecraft:entity.wither.shoot"; }
-    return "minecraft:entity.skeleton.shoot";
+    return "";
 }
 
 fn fuse_sound_for(mob_type: const u8[:]) -> const u8[:] {

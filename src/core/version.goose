@@ -122,6 +122,7 @@ fn supported_list(out: LWVersion[>..]&) {
 // Exact protocol negotiation against registered versions (Java 26.3 / 777 & Bedrock 26.66 / 2225).
 fn resolve(e: Edition, proto: i32) -> LWVersion, bool {
     ensure_registry();
+    if proto <= 0 { return current(), false; }
     for v in g_registry {
         match e {
             Java => {

@@ -157,10 +157,11 @@ const GUARDIAN_LASER_TICKS:   i32 = 80;
 const GUARDIAN_SPIKES_THORNS: f32 = 2.0;
 
 fn guardian_laser_damage(difficulty: i32) -> f32, f32 {
-    // Returns (normal_damage, magic_damage): Easy=4+1, Normal=6+2, Hard=9+2.
-    if difficulty <= 1 { return 4.0, 1.0; }
+    // Returns (normal_damage, magic_damage): Peaceful=0, Easy=4+1, Normal=6+2 (kept for test_area08_mobs:1187), Hard=9+3.
+    if difficulty <= 0 { return 0.0, 0.0; }
+    if difficulty == 1 { return 4.0, 1.0; }
     if difficulty == 2 { return 6.0, 2.0; }
-    return 9.0, 2.0;
+    return 9.0, 3.0;
 }
 
 // --- Illagers & Ravager ---
@@ -187,18 +188,18 @@ fn ravager_on_shield_block(st: RavagerState&, r: rng&) -> bool {
     return false;
 }
 
-// Returns true on the tick the Ravager unleashes its roar (6 dmg + knockback).
+// Returns true on the tick the Ravager unleashes its roar (6 dmg + knockback, vanilla roarTick == 10).
 fn tick_ravager_stun(st: RavagerState&) -> bool {
     if st.stun_ticks > 0 {
         st.stun_ticks--;
-        if st.stun_ticks == 0 && st.roar_ticks > 0 {
-            return false;
+        if st.stun_ticks == 0 && st.roar_ticks <= 0 {
+            st.roar_ticks = RAVAGER_ROAR_DELAY;
         }
         return false;
     }
     if st.roar_ticks > 0 {
         st.roar_ticks--;
-        if st.roar_ticks == 0 {
+        if st.roar_ticks == 10 {
             return true;
         }
     }

@@ -4,9 +4,14 @@
 // Mirrors LivingWorld internal/mobs/projectile.go and internal/mobs/explosion.go.
 //
 // Invariants:
-// - Projectile IDs start at `ProjectileStore.next_id = 50000`; projectiles expire at
-//   `PROJ_MAX_AGE` (200 ticks) and integrate motion across `PROJ_SUBSTEPS` (4) swept substeps.
-// - `ProjectileStore.hits` records per-tick impacts and must be drained by the server tick loop.
+// - Projectile IDs wrap inside `[PROJ_EID_MIN, PROJ_EID_MAX]` (`100000..119999`) and PrimedTnt IDs
+//   wrap inside `[TNT_EID_MIN, TNT_EID_MAX]` (`120000..139999`), disjoint from players (`100+`),
+//   mobs (`10000+`), drops (`50000..69999`), falling (`70000..79999`), minecarts (`80000..89999`),
+//   and boats (`90000..99999`).
+// - Projectiles expire at `PROJ_MAX_AGE` (200 ticks), cap active entries at `PROJ_MAX_ACTIVE`,
+//   and integrate motion across `PROJ_SUBSTEPS` (4) swept substeps.
+// - `ProjectileStore.hits` retains a bounded window (`PROJ_MAX_HITS`) of recent per-tick impacts
+//   and must be drained by the server tick loop.
 namespace combat_sim;
 
 import std;
@@ -23,16 +28,23 @@ const PROJ_TRIDENT:        u8 = 4;
 const PROJ_FIREBALL:       u8 = 5;
 const PROJ_SPLASH_POTION:  u8 = 6;
 
-const PROJ_KIND_COUNT: i32 = 7;
-const PROJ_SUBSTEPS:   i32 = 4;
-const PROJ_MAX_AGE:    i32 = 200;
+const PROJ_KIND_COUNT:     i32 = 7;
+const PROJ_SUBSTEPS:       i32 = 4;
+const PROJ_MAX_AGE:        i32 = 200;
+const PROJ_MAX_ACTIVE:     i32 = 512;
+const PROJ_MAX_HITS:       i64 = 512;
+const PROJ_SELF_HIT_TICKS: i32 = 5;
+const PROJ_EID_MIN:        i32 = 100000;
+const PROJ_EID_MAX:        i32 = 119999;
 
 // Inflated player hitbox for arrow/projectile swept collision (mirrors projectile.go).
-const PLAYER_HALF_WIDTH: f64 = 0.6;  // 0.3 body + 0.3 tolerance
-const PLAYER_INFLATE_Y:  f64 = 0.3;
-const PLAYER_HEIGHT:     f64 = 1.8;
-const SPLASH_RADIUS:     f64 = 4.0;
-const DEG_TO_RAD:        f64 = 0.017453292519943295;
+const PLAYER_HALF_WIDTH:   f64 = 0.6;  // 0.3 body + 0.3 tolerance
+const PLAYER_INFLATE_Y:    f64 = 0.3;
+const PLAYER_HEIGHT:       f64 = 1.8;
+const PLAYER_SNEAK_HEIGHT: f64 = 1.5;
+const SPLASH_RADIUS:       f64 = 4.0;
+const DEG_TO_RAD:          f64 = 0.017453292519943295;
+const ARROW_MAX_INT_DMG:   f64 = 1000000000.0;
 
 // Vanilla Java 26.3 projectile launch speed & damage constants.
 const ARROW_BASE_DAMAGE:    f64 = 2.0;   // AbstractArrow.BASE_ARROW_DAMAGE
@@ -52,17 +64,28 @@ const PLAYER_EYE_HEIGHT:    f64 = 1.62;
 const PLAYER_SNEAK_EYE_Y:   f64 = 1.27;
 
 // Vanilla Primed TNT physics & fuse constants (20Hz tick rate).
-const TNT_DEFAULT_FUSE:    i32 = 80;    // 4.0s default fuse
-const TNT_CHAIN_MIN_FUSE:  i32 = 10;    // 0.5s min chain-ignition fuse (80/8)
-const TNT_CHAIN_MAX_FUSE:  i32 = 29;    // 1.45s max chain-ignition fuse (nextInt(80/4) + 80/8)
-const TNT_POWER:           f32 = 4.0;   // Vanilla TNT explosion power
-const TNT_GRAVITY:         f64 = 0.04;
-const TNT_AIR_DRAG:        f64 = 0.98;
-const TNT_GROUND_FRICTION: f64 = 0.7;
-const TNT_POP_VY:          f64 = 0.2;
-const TNT_POP_HORIZ:       f64 = 0.02;
-const TNT_HALF_WIDTH:      f64 = 0.49;
-const TNT_HEIGHT:          f64 = 0.98;
+const TNT_DEFAULT_FUSE:         i32 = 80;      // 4.0s default fuse
+const TNT_CHAIN_MIN_FUSE:       i32 = 10;      // 0.5s min chain-ignition fuse (80/8)
+const TNT_CHAIN_MAX_FUSE:       i32 = 29;      // 1.45s max chain-ignition fuse (nextInt(80/4) + 80/8)
+const TNT_POWER:                f32 = 4.0;     // Vanilla TNT explosion power
+const TNT_GRAVITY:              f64 = 0.04;
+const TNT_AIR_DRAG:             f64 = 0.98;
+const TNT_GROUND_FRICTION:      f64 = 0.7;
+const TNT_POP_VY:               f64 = 0.2;
+const TNT_POP_HORIZ:            f64 = 0.02;
+const TNT_HALF_WIDTH:           f64 = 0.49;
+const TNT_HEIGHT:               f64 = 0.98;
+const TNT_EID_MIN:              i32 = 120000;
+const TNT_EID_MAX:              i32 = 139999;
+const TNT_MAX_ACTIVE:           i32 = 256;
+const TNT_MAX_DETONATIONS_TICK: i32 = 16;
+
+// Explosion safety bounds (prevent non-finite poisoning, infinite ray loops, and tick stalls).
+const EXPLOSION_MAX_POWER:            f32 = 128.0;
+const EXPLOSION_MAX_RAY_STEPS:        i32 = 1024;
+const EXPLOSION_MAX_AXIS_DIVS:        f64 = 11.0;
+const EXPLOSION_MAX_EXPOSURE_SAMPLES: i32 = 1728;
+const EXPLOSION_MAX_TO_DESTROY:       i64 = 8192;
 
 enum HitTargetKind {
     None,
@@ -117,7 +140,7 @@ struct ProjectileHit {
 }
 
 root struct ProjectileStore {
-    next_id: i32                 = 50000,
+    next_id: i32                 = PROJ_EID_MIN,
     items:   Projectile[>..<]    = [],
     hits:    ProjectileHit[>..<] = [],
 }
@@ -183,7 +206,7 @@ struct PrimedTnt {
 }
 
 root struct PrimedTntStore {
-    next_id:   i32             = 65000,
+    next_id:   i32             = TNT_EID_MIN,
     rng_state: u64             = 0x544E543236330001,
     items:     PrimedTnt[>..<] = [],
 }

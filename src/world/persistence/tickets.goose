@@ -162,8 +162,8 @@ fn chunk_ticket_level_dim(tm: TicketManager&, dim: i32, cx: i32, cz: i32) -> i32
     for &t in tm.tickets {
         if !t.active || t.dim != dim { continue; }
         let dist = chebyshev_dist(cx, cz, t.cx, t.cz);
-        let eff = (t.level as i64) + dist;
-        if eff < (best as i64) { best = eff as i32; }
+        let eff = t.level + dist;
+        if eff < best { best = eff as i32; }
     }
     return best;
 }

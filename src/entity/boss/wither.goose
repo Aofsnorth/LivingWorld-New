@@ -57,19 +57,27 @@ fn is_wither_invulnerable(w: Wither&) -> bool {
 // Vanilla Wither Armor activates at <= half HP (150 Java / 300 Bedrock) once spawn invuln ends:
 // deflects arrows/projectiles, forcing melee combat.
 fn is_wither_armored(w: Wither&) -> bool {
-    return w.alive && w.invuln_ticks == 0 && w.health <= (w.max_health * 0.5);
+    return w.alive && w.invuln_ticks <= 0 && is_finite(w.health) && is_finite(w.max_health) && w.health <= (w.max_health * 0.5);
 }
 
 fn damage_wither(w: Wither&, amount: f32, is_projectile: bool) -> f32 {
-    if !w.alive || amount <= 0.0 || w.invuln_ticks > 0 {
+    if !w.alive || !is_finite(amount) || !(amount > 0.0) || w.invuln_ticks > 0 {
         return 0.0;
     }
     if is_projectile && is_wither_armored(w) {
         return 0.0;
     }
+    if !is_finite(w.health) || !(w.health > 0.0) {
+        w.health = 0.0;
+        w.alive = false;
+        w.dropped_nether_star = true;
+        w.nether_star_item_id = resolve_item("nether_star");
+        w.xp_dropped = WITHER_XP;
+        return 0.0;
+    }
     let applied = if amount > w.health { w.health } else { amount };
     w.health -= applied;
-    if w.health <= 0.0 {
+    if !(w.health > 0.0) {
         w.health = 0.0;
         w.alive = false;
         w.dropped_nether_star = true;
@@ -84,9 +92,10 @@ fn fire_wither_skull(w: Wither&, target_x: f64, target_y: f64, target_z: f64, is
     let dy = target_y - (w.y + 2.0);
     let dz = target_z - w.z;
     let dist = sqrt(dx * dx + dy * dy + dz * dz);
-    let ndx = if dist > 0.0001 { dx / dist } else { 0.0 };
-    let ndy = if dist > 0.0001 { dy / dist } else { 0.0 };
-    let ndz = if dist > 0.0001 { dz / dist } else { 1.0 };
+    let valid_dir = is_finite(dist) && dist > 0.0001;
+    let ndx = if valid_dir { dx / dist } else { 0.0 };
+    let ndy = if valid_dir { dy / dist } else { 0.0 };
+    let ndz = if valid_dir { dz / dist } else { 1.0 };
     w.shots_fired++;
     return WitherSkull {
         kind:            if is_blue { WitherSkullKind.Blue } else { WitherSkullKind.Black },
@@ -134,11 +143,17 @@ fn tick_wither(
         return WitherSkull {}, false, false;
     }
 
+    // Normalize negative invuln_ticks before normal combat ticks.
+    if w.invuln_ticks < 0 {
+        w.invuln_ticks = 0;
+    }
+
     // Passive 1 HP / 20 ticks regeneration.
+    if w.regen_timer < 0 { w.regen_timer = 0; }
     w.regen_timer++;
     if w.regen_timer >= WITHER_REGEN_INTERVAL {
         w.regen_timer = 0;
-        if w.health < w.max_health {
+        if is_finite(w.health) && w.health > 0.0 && w.health < w.max_health {
             w.health += 1.0;
             if w.health > w.max_health { w.health = w.max_health; }
         }

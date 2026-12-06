@@ -390,6 +390,9 @@ fn set_skin_textures(mgr: Manager&, pidx: i64, tex_val: const u8[:], tex_sig: co
 }
 
 fn set_skin_rgba(mgr: Manager&, pidx: i64, rgba: const u8[:], width: u32, height: u32, slim: bool) -> i32 {
+    if width == 0 || height == 0 || width > 256 || height > 256 { return -1; }
+    let expected = (width as u64) * height * 4;
+    if expected > 16384 || (rgba.len as u64) != expected { return -1; }
     let slot = ensure_skin_slot(mgr, pidx);
     if slot < 0 || slot >= mgr.skins.len { return -1; }
     let sd .= mgr.skins[slot];
@@ -410,6 +413,9 @@ fn set_cape_rgba(
     height:  u32,
     cape_id: const u8[:],
 ) -> i32 {
+    if width == 0 || height == 0 || width > 256 || height > 256 { return -1; }
+    let expected = (width as u64) * height * 4;
+    if expected > 8192 || (rgba.len as u64) != expected { return -1; }
     let slot = ensure_skin_slot(mgr, pidx);
     if slot < 0 || slot >= mgr.skins.len { return -1; }
     let sd .= mgr.skins[slot];

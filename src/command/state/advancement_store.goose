@@ -37,10 +37,17 @@ root struct AdvancementStore {
 
 var g_advancements = AdvancementStore {};
 
+var g_last_mode_lo:    u64  = 0;
+var g_last_mode_hi:    u64  = 0;
+var g_last_mode_valid: bool = false;
+
 fn reset_advancements() {
     g_advancements.players.clear();
     g_advancements.criteria.clear();
     g_advancements.pending_players = 0;
+    g_last_mode_lo = 0;
+    g_last_mode_hi = 0;
+    g_last_mode_valid = false;
 }
 
 fn has_pending_notifications(store: AdvancementStore&) -> bool {
@@ -95,7 +102,7 @@ fn popcount_u64(mask: u64) -> i32 {
 }
 
 fn adv_bit_at(idx: i64) -> u64, u64 {
-    if idx < 0 || idx >= ADV_COUNT { return 0, 0; }
+    if idx < 0 || idx >= ADV_COUNT || idx >= 128 { return 0, 0; }
     if idx < 64 {
         return (1 as u64) << (idx as u64), 0;
     }
@@ -260,12 +267,18 @@ fn copy_crit_48(dst: u8[..48]&, src: const u8[:]) {
     for i in n { dst.push(src[i]); }
 }
 
-fn adv_clear_criteria_for_masks(store: AdvancementStore&, username: const u8[:], lo: u64, hi: u64) {
-    if lo == 0 && hi == 0 { return; }
+fn adv_clear_criteria_for_masks(store: AdvancementStore&, username: const u8[:], lo: u64, hi: u64) -> u64, u64 {
+    if lo == 0 && hi == 0 { return 0, 0; }
+    var cleared_lo: u64 = 0;
+    var cleared_hi: u64 = 0;
+    let uname = lower_copy32(username);
     var i: i64 = 0;
     while i < store.criteria.len {
         let idx = store.criteria[i].adv_idx as i64;
-        if eq_ci(store.criteria[i].username, username) && adv_has_bit(lo, hi, idx) {
+        if eq_ci(store.criteria[i].username, uname) && adv_has_bit(lo, hi, idx) {
+            let blo, bhi = adv_bit_at(idx);
+            cleared_lo = cleared_lo | blo;
+            cleared_hi = cleared_hi | bhi;
             let last = store.criteria.len - 1;
             if i != last {
                 store.criteria[i] = store.criteria[last];
@@ -275,12 +288,21 @@ fn adv_clear_criteria_for_masks(store: AdvancementStore&, username: const u8[:],
             i++;
         }
     }
+    return cleared_lo, cleared_hi;
 }
 
 // Grant or revoke a 128-bit mask of advancements for one player; queues newly granted bits in pending
 // and newly revoked bits in pending_revoke, clamping to valid 0..ADV_COUNT-1 bits.
-fn adv_apply_masks(store: AdvancementStore&, username: const u8[:], lo: u64, hi: u64, granting: bool) -> i32 {
-    let pidx = ensure_adv_player(store, username);
+fn adv_apply_masks_internal(
+    store:                   AdvancementStore&,
+    username:                const u8[:],
+    lo:                      u64,
+    hi:                      u64,
+    granting:                bool,
+    clear_criteria_on_grant: bool,
+) -> i32 {
+    let pidx = if granting { ensure_adv_player(store, username) } else { find_adv_player_index(store, username) };
+    if pidx < 0 { return 0; }
     let all_lo, all_hi = adv_all_masks();
     let clo = lo & all_lo;
     let chi = hi & all_hi;
@@ -293,18 +315,26 @@ fn adv_apply_masks(store: AdvancementStore&, username: const u8[:], lo: u64, hi:
     store.players[pidx].mask_lo = next_lo;
     store.players[pidx].mask_hi = next_hi;
     let had_pending = store.players[pidx].pending_lo != 0 || store.players[pidx].pending_hi != 0;
+    var partial_lo: u64 = 0;
+    var partial_hi: u64 = 0;
     if granting {
         store.players[pidx].pending_lo = store.players[pidx].pending_lo | diff_lo;
         store.players[pidx].pending_hi = store.players[pidx].pending_hi | diff_hi;
         store.players[pidx].pending_revoke_lo = store.players[pidx].pending_revoke_lo & (~diff_lo);
         store.players[pidx].pending_revoke_hi = store.players[pidx].pending_revoke_hi & (~diff_hi);
+        // Remove stale partial criterion rows on whole-advancement grant so all criteria report granted.
+        if clear_criteria_on_grant {
+            let _, _ = adv_clear_criteria_for_masks(store, username, clo, chi);
+        }
     } else {
         store.players[pidx].pending_lo = store.players[pidx].pending_lo & (~diff_lo);
         store.players[pidx].pending_hi = store.players[pidx].pending_hi & (~diff_hi);
         store.players[pidx].pending_revoke_lo = store.players[pidx].pending_revoke_lo | diff_lo;
         store.players[pidx].pending_revoke_hi = store.players[pidx].pending_revoke_hi | diff_hi;
         // Also clear partial/stored criterion progress on all targeted revoked advancements.
-        adv_clear_criteria_for_masks(store, username, clo, chi);
+        let p_lo, p_hi = adv_clear_criteria_for_masks(store, username, clo, chi);
+        partial_lo = p_lo;
+        partial_hi = p_hi;
     }
     let now_pending = store.players[pidx].pending_lo != 0 || store.players[pidx].pending_hi != 0;
     if !had_pending && now_pending {
@@ -312,7 +342,11 @@ fn adv_apply_masks(store: AdvancementStore&, username: const u8[:], lo: u64, hi:
     } else if had_pending && !now_pending && store.pending_players > 0 {
         store.pending_players--;
     }
-    return adv_popcount(diff_lo, diff_hi);
+    return adv_popcount(diff_lo | partial_lo, diff_hi | partial_hi);
+}
+
+fn adv_apply_masks(store: AdvancementStore&, username: const u8[:], lo: u64, hi: u64, granting: bool) -> i32 {
+    return adv_apply_masks_internal(store, username, lo, hi, granting, true);
 }
 
 // =============================================================================
@@ -392,9 +426,10 @@ fn adv_is_valid_criterion(adv_idx: i64, criterion: const u8[:]) -> bool {
 }
 
 fn adv_find_criterion_row(store: AdvancementStore&, username: const u8[:], adv_idx: i64, criterion: const u8[:]) -> i64 {
+    let uname = lower_copy32(username);
     for i in store.criteria.len {
         if store.criteria[i].adv_idx == adv_idx as i32
-            && eq_ci(store.criteria[i].username, username)
+            && eq_ci(store.criteria[i].username, uname)
             && store.criteria[i].criterion == criterion
         {
             return i;
@@ -407,9 +442,10 @@ fn adv_granted_criteria_count(store: AdvancementStore&, username: const u8[:], a
     if adv_idx < 0 || adv_idx >= ADV_COUNT { return 0; }
     let pidx = find_adv_player_index(store, username);
     if pidx < 0 { return 0; }
+    let uname = lower_copy32(username);
     var rows: i32 = 0;
     for i in store.criteria.len {
-        if store.criteria[i].adv_idx == adv_idx as i32 && eq_ci(store.criteria[i].username, username) {
+        if store.criteria[i].adv_idx == adv_idx as i32 && eq_ci(store.criteria[i].username, uname) {
             rows++;
         }
     }
@@ -427,8 +463,9 @@ fn adv_has_criterion(store: AdvancementStore&, username: const u8[:], adv_idx: i
     if pidx < 0 { return false; }
     if !adv_has_bit(store.players[pidx].mask_lo, store.players[pidx].mask_hi, adv_idx) { return false; }
     // Completed via whole-advancement grant without individual rows -> all criteria granted.
+    let uname = lower_copy32(username);
     for i in store.criteria.len {
-        if store.criteria[i].adv_idx == adv_idx as i32 && eq_ci(store.criteria[i].username, username) {
+        if store.criteria[i].adv_idx == adv_idx as i32 && eq_ci(store.criteria[i].username, uname) {
             return false;
         }
     }
@@ -449,7 +486,8 @@ fn adv_grant_criterion(store: AdvancementStore&, username: const u8[:], adv_idx:
     let need = if adv_requires_all_criteria(adv_idx) { adv_criterion_count(adv_idx) } else { 1 };
     if granted >= need {
         let blo, bhi = adv_bit_at(adv_idx);
-        let _ = adv_apply_masks(store, username, blo, bhi, true);
+        // Preserve explicit criterion rows so any_of advancements track remaining ungranted criteria.
+        let _ = adv_apply_masks_internal(store, username, blo, bhi, true, false);
     }
     return true;
 }
@@ -458,6 +496,7 @@ fn adv_revoke_criterion(store: AdvancementStore&, username: const u8[:], adv_idx
     if !adv_is_valid_criterion(adv_idx, criterion) { return false; }
     let pidx = find_adv_player_index(store, username);
     if pidx < 0 { return false; }
+    let uname = lower_copy32(username);
     var row_idx = adv_find_criterion_row(store, username, adv_idx, criterion);
     if row_idx < 0 {
         // If completed as a whole advancement with no explicit criterion rows, materialize remaining criteria.
@@ -466,7 +505,7 @@ fn adv_revoke_criterion(store: AdvancementStore&, username: const u8[:], adv_idx
         }
         var has_any_row = false;
         for i in store.criteria.len {
-            if store.criteria[i].adv_idx == adv_idx as i32 && eq_ci(store.criteria[i].username, username) {
+            if store.criteria[i].adv_idx == adv_idx as i32 && eq_ci(store.criteria[i].username, uname) {
                 has_any_row = true;
                 break;
             }
@@ -494,7 +533,7 @@ fn adv_revoke_criterion(store: AdvancementStore&, username: const u8[:], adv_idx
     // Re-evaluate completion bit without wiping remaining criterion rows.
     var remaining: i32 = 0;
     for i in store.criteria.len {
-        if store.criteria[i].adv_idx == adv_idx as i32 && eq_ci(store.criteria[i].username, username) {
+        if store.criteria[i].adv_idx == adv_idx as i32 && eq_ci(store.criteria[i].username, uname) {
             remaining++;
         }
     }
@@ -616,15 +655,13 @@ fn trigger_grant_id(store: AdvancementStore&, username: const u8[:], adv_id: con
 // Backward-Compatible 64-bit Bridge for cmd_player_meta (carries full 128-bit mask)
 // =============================================================================
 
-var g_last_mode_lo:    u64  = 0;
-var g_last_mode_hi:    u64  = 0;
-var g_last_mode_valid: bool = false;
-
 fn adv_mode_mask(mode: const u8[:], adv_idx: i64) -> u64, bool {
     let lo, hi, ok = adv_mode_masks(mode, adv_idx);
-    if !ok {
+    if !ok || (lo == 0 && hi == 0) {
+        g_last_mode_lo = 0;
+        g_last_mode_hi = 0;
         g_last_mode_valid = false;
-        return 0, false;
+        return 0, ok;
     }
     g_last_mode_lo = lo;
     g_last_mode_hi = hi;
@@ -633,7 +670,11 @@ fn adv_mode_mask(mode: const u8[:], adv_idx: i64) -> u64, bool {
 }
 
 fn adv_apply_mask(store: AdvancementStore&, username: const u8[:], mask: u64, granting: bool) -> i32 {
-    let hi: u64 = if g_last_mode_valid && mask == g_last_mode_lo { g_last_mode_hi } else { 0 };
+    let use_cached = g_last_mode_valid && mask == g_last_mode_lo && (mask != 0 || g_last_mode_hi != 0);
+    let hi: u64 = if use_cached { g_last_mode_hi } else { 0 };
+    g_last_mode_lo = 0;
+    g_last_mode_hi = 0;
+    g_last_mode_valid = false;
     return adv_apply_masks(store, username, mask, hi, granting);
 }
 

@@ -14,8 +14,20 @@ import command.selector.selector;
 import command.state.parity_store;
 
 fn floor_div16(v: i32) -> i32 {
-    if v >= 0 { return v / 16; }
-    return -((-v + 15) / 16);
+    let v64: i64 = v;
+    if v64 >= 0 { return (v64 / 16) as i32; }
+    return (-((-v64 + 15) / 16)) as i32;
+}
+
+fn pw_is_finite(v: f64) -> bool {
+    return v == v && (v - v) == 0.0;
+}
+
+fn pw_clamp_i32(v: f64) -> i32 {
+    if !pw_is_finite(v) { return 0; }
+    if v <= -2147483648.0 { return -2147483648; }
+    if v >= 2147483647.0 { return 2147483647; }
+    return v as i32;
 }
 
 // =============================================================================
@@ -199,8 +211,13 @@ fn dispatch_parity_world(
             let max_cx = if cx1 > cx2 { cx1 } else { cx2 };
             let min_cz = if cz1 < cz2 { cz1 } else { cz2 };
             let max_cz = if cz1 > cz2 { cz1 } else { cz2 };
-            let area: i64 = ((max_cx - min_cx + 1) as i64) * (max_cz - min_cz + 1);
-            if area > 256 {
+            let min_cx64: i64 = min_cx;
+            let max_cx64: i64 = max_cx;
+            let min_cz64: i64 = min_cz;
+            let max_cz64: i64 = max_cz;
+            let span_x = max_cx64 - min_cx64 + 1;
+            let span_z = max_cz64 - min_cz64 + 1;
+            if span_x > 256 || span_z > 256 || span_x * span_z > 256 {
                 return fail_cmd(res, "Too many chunks in /forceload (maximum 256)");
             }
             var changed: i32 = 0;
@@ -258,17 +275,23 @@ fn dispatch_parity_world(
                 if !ok_s { return fail_cmd(res, "Invalid seed in /random reset"); }
                 seed_v = s64 as u64;
             }
+            if seq.len == 0 {
+                return fail_cmd(res, "Invalid random sequence ID");
+            }
             if seq == "*" {
                 let cnt = g_parity_store.random_seqs.len as i32;
                 g_parity_store.random_seqs.clear();
+                g_random_counter = 0;
                 res.arg_i32 = cnt;
                 set_out(res, "Reset all random sequences");
                 return true;
             }
-            let init_state = parity_splitmix64(seed_v ^ parity_hash_str64(seq));
+            var seq_key: u8[..64] = "";
+            copy_p64(seq_key, seq);
+            let init_state = parity_splitmix64(seed_v ^ parity_hash_str64(seq_key));
             var updated = false;
             for &rs in g_parity_store.random_seqs {
-                if eq_ci(rs.id, seq) {
+                if eq_ci(rs.id, seq_key) {
                     rs.state = init_state;
                     updated = true;
                     break;
@@ -276,13 +299,13 @@ fn dispatch_parity_world(
             }
             if !updated {
                 var rs = RandomSeqState {};
-                copy_p64(rs.id, seq);
+                rs.id = seq_key;
                 rs.state = init_state;
                 g_parity_store.random_seqs.push(rs);
             }
             res.arg_i32 = 1;
             var buf: u8[>..] = [];
-            format(buf, "Reset random sequence ", seq);
+            format(buf, "Reset random sequence ", seq_key);
             set_out(res, buf);
             return true;
         }
@@ -291,21 +314,28 @@ fn dispatch_parity_world(
             if !ok_r || !hlo || !hhi || lo > hi {
                 return fail_cmd(res, "Invalid bounded range in /random");
             }
-            let span: u64 = ((hi as i64) - lo + 1) as u64;
+            let lo64: i64 = lo;
+            let hi64: i64 = hi;
+            let span: u64 = (hi64 - lo64 + 1) as u64;
             var rnd: u64 = 0;
             if nargs >= 3 {
                 let seq = args.tokens[3];
+                if seq.len == 0 {
+                    return fail_cmd(res, "Invalid random sequence ID");
+                }
+                var seq_key: u8[..64] = "";
+                copy_p64(seq_key, seq);
                 var found: i64 = -1;
                 for i in g_parity_store.random_seqs.len {
-                    if eq_ci(g_parity_store.random_seqs[i].id, seq) {
+                    if eq_ci(g_parity_store.random_seqs[i].id, seq_key) {
                         found = i;
                         break;
                     }
                 }
                 if found < 0 {
                     var rs = RandomSeqState {};
-                    copy_p64(rs.id, seq);
-                    rs.state = parity_splitmix64((w.seed as u64) ^ parity_hash_str64(seq));
+                    rs.id = seq_key;
+                    rs.state = parity_splitmix64((w.seed as u64) ^ parity_hash_str64(seq_key));
                     g_parity_store.random_seqs.push(rs);
                     found = g_parity_store.random_seqs.len - 1;
                 }
@@ -315,7 +345,8 @@ fn dispatch_parity_world(
                 g_random_counter++;
                 rnd = parity_splitmix64((w.seed as u64) ^ g_random_counter);
             }
-            let val: i32 = lo + ((rnd % span) as i32);
+            let off64: i64 = (rnd % span) as i64;
+            let val:   i32 = (lo64 + off64) as i32;
             res.arg_i32 = val;
             var buf: u8[>..] = [];
             if sub == "roll" {
@@ -382,7 +413,20 @@ fn dispatch_parity_world(
         let cur = version::current();
         res.arg_i32 = cur.java_protocol;
         var buf: u8[>..] = [];
-        format(buf, "id = ", cur.java_builds, ", protocol = ", cur.java_protocol, ", data_version = 5023, pack_version = 121.0");
+        format(
+            buf,
+            "name = ",
+            cur.label,
+            ", id = ",
+            cur.java_builds,
+            ", protocol = ",
+            cur.java_protocol,
+            ", bedrock = ",
+            cur.bedrock_builds,
+            " (",
+            cur.bedrock_protocol,
+            "), data_version = 5023, pack_version = 121.0, resource_pack = 97.1",
+        );
         set_out(res, buf);
         return true;
     }
@@ -398,9 +442,14 @@ fn dispatch_parity_world(
         }
         let sub = lower_copy32(args.tokens[1]);
         let sw_id = args.tokens[2];
+        if sw_id.len == 0 {
+            return fail_cmd(res, "Invalid stopwatch ID");
+        }
+        var sw_key: u8[..64] = "";
+        copy_p64(sw_key, sw_id);
         var si: i64 = -1;
         for i in g_parity_store.stopwatches.len {
-            if eq_ci(g_parity_store.stopwatches[i].id, sw_id) {
+            if eq_ci(g_parity_store.stopwatches[i].id, sw_key) {
                 si = i;
                 break;
             }
@@ -408,12 +457,12 @@ fn dispatch_parity_world(
         if sub == "create" {
             if si >= 0 { return fail_cmd(res, "Stopwatch already exists"); }
             var rec = StopwatchEntry {};
-            copy_p64(rec.id, sw_id);
+            rec.id = sw_key;
             rec.start_tick = w.age;
             g_parity_store.stopwatches.push(rec);
             res.arg_i32 = 1;
             var buf: u8[>..] = [];
-            format(buf, "Created stopwatch ", sw_id);
+            format(buf, "Created stopwatch ", sw_key);
             set_out(res, buf);
             return true;
         }
@@ -422,15 +471,20 @@ fn dispatch_parity_world(
             var scale: f64 = 1.0;
             if nargs >= 3 {
                 let sc, ok_sc = parse_f64(args.tokens[3]);
-                if !ok_sc { return fail_cmd(res, "Invalid scale in /stopwatch query"); }
+                if !ok_sc || !pw_is_finite(sc) { return fail_cmd(res, "Invalid scale in /stopwatch query"); }
                 scale = sc;
             }
-            let elapsed_ticks = w.age - g_parity_store.stopwatches[si].start_tick;
+            var elapsed_ticks = w.age - g_parity_store.stopwatches[si].start_tick;
+            if elapsed_ticks < 0 { elapsed_ticks = 0; }
             let elapsed_sec = (elapsed_ticks as f64) / 20.0;
+            let scaled = elapsed_sec * scale;
+            if !pw_is_finite(scaled) {
+                return fail_cmd(res, "Scaled stopwatch value out of range");
+            }
             res.fx = elapsed_sec;
-            res.arg_i32 = (elapsed_sec * scale) as i32;
+            res.arg_i32 = pw_clamp_i32(scaled);
             var buf: u8[>..] = [];
-            format(buf, "Stopwatch ", sw_id, " has ", elapsed_sec, "s elapsed");
+            format(buf, "Stopwatch ", sw_key, " has ", elapsed_sec, "s elapsed");
             set_out(res, buf);
             return true;
         }
@@ -469,11 +523,11 @@ fn dispatch_parity_world(
         var expr: u8[>..] = [];
         join_args(args, 1, expr);
         let val, ok_e = eval_compute_expr(expr);
-        if !ok_e {
+        if !ok_e || !pw_is_finite(val) {
             return fail_cmd(res, "Invalid expression in /compute");
         }
         res.fx = val;
-        res.arg_i32 = val as i32;
+        res.arg_i32 = pw_clamp_i32(val);
         var buf: u8[>..] = [];
         format(buf, val);
         set_out(res, buf);

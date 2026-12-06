@@ -21,13 +21,15 @@ const DTLS_VER_MAJOR:   u8 = 0xFE;
 const DTLS_VER_MINOR:   u8 = 0xFD;
 const DTLS_VER10_MINOR: u8 = 0xFF;
 
-const DTLS_RECORD_HDR_LEN:     i64 = 13;
-const DTLS_HS_HDR_LEN:         i64 = 12;
-const DTLS_COOKIE_LEN:         i64 = 16;
-const DTLS_VERIFY_DATA_LEN:    i64 = 12;
-const DTLS_CCS_VALUE:          u8  = 0x01;
-const DTLS_ALERT_CLOSE_NOTIFY: u8  = 0;
-const DTLS_ALERT_LEVEL_FATAL:  u8  = 2;
+const DTLS_RECORD_HDR_LEN:          i64 = 13;
+const DTLS_HS_HDR_LEN:              i64 = 12;
+const DTLS_COOKIE_LEN:              i64 = 16;
+const DTLS_VERIFY_DATA_LEN:         i64 = 12;
+const DTLS_CCS_VALUE:               u8  = 0x01;
+const DTLS_ALERT_CLOSE_NOTIFY:      u8  = 0;
+const DTLS_ALERT_HANDSHAKE_FAILURE: u8  = 40;
+const DTLS_ALERT_LEVEL_FATAL:       u8  = 2;
+const DTLS_MAX_SEQ:                 u64 = 0xFFFFFFFFFFFF;
 
 const TLS_CS_ECDHE_ECDSA_AES128_GCM_SHA256: u16 = 0xC02B;
 const TLS_CS_EMPTY_RENEG_INFO_SCSV:         u16 = 0x00FF;
@@ -105,6 +107,13 @@ struct DtlsSession {
     sctp_src_port:        u16         = 5000,
     sctp_dst_port:        u16         = 5000,
     close_requested:      bool        = false,
+    transcript_overflow:  bool        = false,
+    client_fin_vd_set:    bool        = false,
+    client_fin_vd:        u8[12]      = [0; 12],
+    rx_replay_init:       bool        = false,
+    rx_replay_top:        u64         = 0,
+    rx_replay_mask:       u64         = 0,
+    peer_addr_tag:        u8[..72]    = [],
     sctp:                 SctpAssoc   = SctpAssoc {},
 }
 
@@ -183,12 +192,26 @@ fn dtls_read_u48be(buf: const u8[:], off: i64) -> u64, bool {
     return v, true;
 }
 
+// Constant-time byte-slice equality for verify_data and cookie checks.
+fn dtls_ct_eq(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    var diff: u8 = 0;
+    for i in a.len {
+        diff = diff | (a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
 // --- Transcript & Record Layer Helpers ---
 
 // RFC 6347 s4.2.6: DTLS 1.2 hashes each handshake message using its 12-byte unfragmented
 // DTLS handshake header (fragment_offset = 0, fragment_length = length) followed by body.
 fn dtls_append_transcript(sess: DtlsSession&, msg_type: u8, msg_seq: u16, body: const u8[:]) {
-    if sess.handshake_transcript.len + 12 + body.len > DTLS_TRANSCRIPT_CAP { return; }
+    if sess.transcript_overflow { return; }
+    if sess.handshake_transcript.len + 12 + body.len > DTLS_TRANSCRIPT_CAP {
+        sess.transcript_overflow = true;
+        return;
+    }
     g_dtls_hs_hdr.clear();
     g_dtls_hs_hdr.push(msg_type);
     dtls_write_u24be(g_dtls_hs_hdr, body.len);
@@ -201,6 +224,10 @@ fn dtls_append_transcript(sess: DtlsSession&, msg_type: u8, msg_seq: u16, body: 
 
 fn dtls_append_plain_record(sess: DtlsSession&, ct: u8, payload: const u8[:], out: u8[>..]&) {
     if payload.len > 16384 { return; }
+    if sess.tx_seq >= DTLS_MAX_SEQ {
+        sess.close_requested = true;
+        return;
+    }
     out.push(ct);
     out.push(DTLS_VER_MAJOR);
     out.push(DTLS_VER_MINOR);
@@ -239,6 +266,10 @@ fn dtls_append_handshake_msg(
 // RFC 5288 + RFC 6347 s4.1.2.1 AES-128-GCM record encryption.
 fn dtls_encrypt_record(sess: DtlsSession&, ct: u8, plain: const u8[:], out: u8[>..]&) -> bool {
     if plain.len > 16384 { return false; }
+    if sess.tx_seq >= DTLS_MAX_SEQ {
+        sess.close_requested = true;
+        return false;
+    }
     g_dtls_enc_exp_nonce.clear();
     binary::write_u16be(g_dtls_enc_exp_nonce, sess.epoch);
     dtls_write_u48be(g_dtls_enc_exp_nonce, sess.tx_seq);
@@ -292,6 +323,7 @@ fn dtls_decrypt_record(
 ) -> bool {
     if frag.len < 24 { return false; }
     let plain_len = frag.len - 24;
+    if plain_len > 16384 { return false; }
 
     g_dtls_dec_nonce.clear();
     for i in 4 { g_dtls_dec_nonce.push(sess.client_write_iv[i]); }
@@ -311,6 +343,7 @@ fn dtls_decrypt_record(
 // --- Key Derivation (RFC 5246 s6.3 + RFC 5289 + RFC 7627) ---
 
 fn dtls_derive_keys(sess: DtlsSession&, pms: const u8[:]) -> bool {
+    if sess.transcript_overflow { return false; }
     g_dtls_kdf_out.clear();
     if sess.use_ems {
         g_dtls_kdf_seed.clear();
@@ -352,7 +385,7 @@ fn dtls_send_nethernet_reliable(s: Server&, peer_idx: i64, payload: const u8[:])
     if s.udp_fd < 0 || peer_idx < 0 || peer_idx >= s.peers.len { return; }
     let nn_slot = s.peers[peer_idx].nn_slot;
     if nn_slot < 0 || nn_slot >= g_dtls.len { return; }
-    if g_dtls[nn_slot].state != DTLS_STATE_ESTABLISHED || !g_dtls[nn_slot].sctp.established {
+    if g_dtls[nn_slot].state != DTLS_STATE_ESTABLISHED || !g_dtls[nn_slot].sctp.established || g_dtls[nn_slot].close_requested {
         return;
     }
 
@@ -378,6 +411,10 @@ fn dtls_send_nethernet_reliable(s: Server&, peer_idx: i64, payload: const u8[:])
 
     let total_segs = (wire.len + DTLS_SCTP_SEG_MAX - 1) / DTLS_SCTP_SEG_MAX;
     if total_segs > 256 { return; }
+    if g_dtls[nn_slot].tx_seq >= DTLS_MAX_SEQ || DTLS_MAX_SEQ - g_dtls[nn_slot].tx_seq < (total_segs as! u64) {
+        g_dtls[nn_slot].close_requested = true;
+        return;
+    }
     var seg_idx: i64 = 0;
     var pos:     i64 = 0;
     while seg_idx < total_segs {
@@ -404,6 +441,8 @@ fn dtls_send_nethernet_reliable(s: Server&, peer_idx: i64, payload: const u8[:])
             g_dtls_tx_pkt.clear();
             if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_sctp_pkt, g_dtls_tx_pkt) {
                 let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, g_dtls_tx_pkt);
+            } else {
+                return;
             }
         }
         pos = end;
@@ -413,13 +452,15 @@ fn dtls_send_nethernet_reliable(s: Server&, peer_idx: i64, payload: const u8[:])
 
 fn dtls_flush_sctp_fast_retx(s: Server&, nn_slot: i64, host: const u8[:], rport: i32, now_ns: i64) {
     if s.udp_fd < 0 || nn_slot < 0 || nn_slot >= g_dtls.len || nn_slot >= g_sctp_retx.len { return; }
-    if g_dtls[nn_slot].state != DTLS_STATE_ESTABLISHED || !g_dtls[nn_slot].sctp.established { return; }
+    if g_dtls[nn_slot].state != DTLS_STATE_ESTABLISHED || !g_dtls[nn_slot].sctp.established || g_dtls[nn_slot].close_requested { return; }
     g_dtls_retx_pkt.clear();
     var sent: i32 = 0;
     while sent < 8 && sctp_pop_fast_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, g_dtls_retx_pkt) {
         g_dtls_retx_tx_pkt.clear();
         if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_retx_pkt, g_dtls_retx_tx_pkt) {
             let _ = net::udp_sendto(s.udp_fd, host, rport, g_dtls_retx_tx_pkt);
+        } else {
+            return;
         }
         sent++;
     }
@@ -433,19 +474,24 @@ fn dtls_tick_sctp_retx(s: Server&) {
         if !s.peers[pi].active || !s.peers[pi].is_nethernet || s.peers[pi].port <= 0 { continue; }
         let nn_slot = s.peers[pi].nn_slot;
         if nn_slot < 0 || nn_slot >= g_dtls.len || nn_slot >= g_sctp_retx.len { continue; }
-        if g_dtls[nn_slot].state != DTLS_STATE_ESTABLISHED || !g_dtls[nn_slot].sctp.established { continue; }
+        if g_dtls[nn_slot].state != DTLS_STATE_ESTABLISHED || !g_dtls[nn_slot].sctp.established || g_dtls[nn_slot].close_requested { continue; }
         var sent: i32 = 0;
         while sent < 8 && sctp_pop_fast_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, g_dtls_retx_pkt) {
             g_dtls_retx_tx_pkt.clear();
             if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_retx_pkt, g_dtls_retx_tx_pkt) {
                 let _ = net::udp_sendto(s.udp_fd, s.peers[pi].host, s.peers[pi].port, g_dtls_retx_tx_pkt);
+            } else {
+                break;
             }
             sent++;
         }
+        if g_dtls[nn_slot].close_requested { continue; }
         while sent < 16 && sctp_pop_rto_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, g_dtls_retx_pkt) {
             g_dtls_retx_tx_pkt.clear();
             if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_retx_pkt, g_dtls_retx_tx_pkt) {
                 let _ = net::udp_sendto(s.udp_fd, s.peers[pi].host, s.peers[pi].port, g_dtls_retx_tx_pkt);
+            } else {
+                break;
             }
             sent++;
         }

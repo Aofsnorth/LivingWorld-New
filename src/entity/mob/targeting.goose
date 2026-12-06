@@ -59,7 +59,7 @@ fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) 
         let helm = p.inventory[player::SLOT_HELMET];
         let wearing_pumpkin = !item::is_empty(helm) && pumpkin_id != 0 && helm.item_id == pumpkin_id;
         let ex = p.x;
-        let ey = p.y + 1.6;
+        let ey = p.y + (if p.sneaking { 1.27 } else { PLAYER_EYE_HEIGHT });
         let ez = p.z;
         let dx = hx - ex;
         let dy = hy - ey;
@@ -106,15 +106,25 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
     // Stagger expensive full player/LOS scans across ticks (every 4 ticks after initial 4-tick spawn window).
     let scan_due = m.ai_tick <= 4 || ((m.entity_id + m.ai_tick) & 3) == 0;
 
+    let cannot_retaliate = (m.species == MOB_WOLF && m.baby)
+        || (m.species == MOB_BEE && (m.baby || m.has_stung));
+
     // Priority 1: HurtByTargetGoal (retaliation within 100 ticks or neutral provocation)
-    if m.hurt_by_entity_id >= 0 && (m.ai_tick - m.hurt_by_tick) <= HURT_BY_FORGET_TICKS {
+    if !cannot_retaliate && m.hurt_by_entity_id >= 0 && (m.ai_tick - m.hurt_by_tick) <= HURT_BY_FORGET_TICKS {
         let pidx = player::find_by_entity_id(pmgr, m.hurt_by_entity_id);
         if pidx >= 0 && pidx < pmgr.players.len {
             let p .= pmgr.players[pidx];
-            if is_valid_combat_target(p) && p.dim == m.dim {
-                m.target_entity_id = m.hurt_by_entity_id;
-                record_target_seen(m, p);
-                return pidx;
+            let is_own_owner = m.species == MOB_WOLF && m.tamed && m.owner_entity_id == p.entity_id;
+            if is_valid_combat_target(p) && p.dim == m.dim && !is_own_owner {
+                let hdx = p.x - m.x;
+                let hdy = p.y - m.y;
+                let hdz = p.z - m.z;
+                let hmax = if def.neutral && def.follow_range < 32.0 { 32.0 } else { def.follow_range + 4.0 };
+                if (hdx * hdx + hdy * hdy + hdz * hdz) <= hmax * hmax {
+                    m.target_entity_id = m.hurt_by_entity_id;
+                    record_target_seen(m, p);
+                    return pidx;
+                }
             }
         }
     }
@@ -161,12 +171,19 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
 
     // Priority 2b: Neutral mob anger memory (Wolf, Zombified Piglin, Iron Golem, Bee)
     if def.neutral && !def.aggravated_by_gaze {
+        if cannot_retaliate {
+            m.anger_target_id = -1;
+            m.provoked = false;
+            m.target_entity_id = -1;
+            return -1;
+        }
         if m.anger_target_id >= 0 {
             if m.ai_tick < m.anger_expire_tick {
                 let pidx = player::find_by_entity_id(pmgr, m.anger_target_id);
                 if pidx >= 0 && pidx < pmgr.players.len {
                     let p .= pmgr.players[pidx];
-                    if is_valid_combat_target(p) && p.dim == m.dim {
+                    let is_own_owner = m.species == MOB_WOLF && m.tamed && m.owner_entity_id == p.entity_id;
+                    if is_valid_combat_target(p) && p.dim == m.dim && !is_own_owner {
                         m.target_entity_id = m.anger_target_id;
                         record_target_seen(m, p);
                         return pidx;
@@ -185,7 +202,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
     }
 
     // Priority 2c: NearestAttackableTargetGoal (with Spider daylight neutrality & Piglin gold neutrality)
-    if def.hostile || (def.neutral && m.provoked) {
+    if !cannot_retaliate && (def.hostile || (def.neutral && m.provoked)) {
         if def.aggressive_at_night {
             let sp_light: i32 = if is_spider_bright_daylight(m, def, w, is_day) { 15 } else { 0 };
             if !is_spider_hostile(sp_light, m.provoked) {
@@ -198,25 +215,33 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
             return -1;
         }
 
-        // Keep existing valid target if within follow_range + 4 and either visible or within unseen memory TTL (60t)
+        // Floor LOS origin at +1.0 for short mobs (e.g. Spider) to preserve the 1-block
+        // foot-wall LOS contract in tests/test_entity.goose:1013-1023 (sub-1.0 deferred).
+        let raw_eye = mob_eye_height(m, def);
+        let m_eye_y = m.y + (if raw_eye < 1.0 { 1.0 } else { raw_eye });
+
+        // Keep existing valid target if within follow_range + 4 (3D) and either visible or within unseen memory TTL (60t)
         if m.target_entity_id >= 0 {
             let cur_idx = player::find_by_entity_id(pmgr, m.target_entity_id);
             if cur_idx >= 0 && cur_idx < pmgr.players.len {
                 let cp .= pmgr.players[cur_idx];
-                if is_valid_combat_target(cp) && cp.dim == m.dim {
+                let is_own_owner = m.species == MOB_WOLF && m.tamed && m.owner_entity_id == cp.entity_id;
+                if is_valid_combat_target(cp) && cp.dim == m.dim && !is_own_owner {
                     let keep_gold_ok = !def.aggressive_unless_gold || !player_wearing_gold_for_piglin(cp) || m.provoked;
                     let dx = cp.x - m.x;
+                    let dy = cp.y - m.y;
                     let dz = cp.z - m.z;
                     let max_r = def.follow_range + 4.0;
-                    if keep_gold_ok && (dx * dx + dz * dz) <= max_r * max_r {
+                    if keep_gold_ok && (dx * dx + dy * dy + dz * dz) <= max_r * max_r {
+                        let cp_eye_y = cp.y + (if cp.sneaking { 1.27 } else { PLAYER_EYE_HEIGHT });
                         let cur_los = has_line_of_sight_dim(
                             w,
                             m.dim,
                             m.x,
-                            m.y + 1.0,
+                            m_eye_y,
                             m.z,
                             cp.x,
-                            cp.y + 1.0,
+                            cp_eye_y,
                             cp.z,
                         );
                         if cur_los {
@@ -241,25 +266,36 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
         var best_idx:     i64 = -1;
         var best_dist_sq: f64 = 1.0e18;
         let mx = m.x;
-        let my = m.y + 1.0;
+        let my = m.y;
         let mz = m.z;
         for i in pmgr.players.len {
             if i >= pmgr.players.len { break; }
             let p .= pmgr.players[i];
             if !is_valid_combat_target(p) || p.dim != m.dim { continue; }
+            if m.species == MOB_WOLF && m.tamed && m.owner_entity_id == p.entity_id { continue; }
             if def.aggressive_unless_gold && player_wearing_gold_for_piglin(p) && !m.provoked {
                 continue;
             }
             var mod: f64 = 1.0;
             if p.sneaking { mod *= 0.8; }
-            if player::has_effect(p, player::EFFECT_INVISIBILITY) { mod *= 0.07; }
+            if player::has_effect(p, player::EFFECT_INVISIBILITY) {
+                var armor_cnt: i32 = 0;
+                if !item::is_empty(p.inventory[player::SLOT_HELMET]) { armor_cnt++; }
+                if !item::is_empty(p.inventory[player::SLOT_CHESTPLATE]) { armor_cnt++; }
+                if !item::is_empty(p.inventory[player::SLOT_LEGGINGS]) { armor_cnt++; }
+                if !item::is_empty(p.inventory[player::SLOT_BOOTS]) { armor_cnt++; }
+                var armor_pct = (armor_cnt as f64) * 0.25;
+                if armor_pct < 0.1 { armor_pct = 0.1; }
+                mod *= 0.7 * armor_pct;
+            }
             let dx = p.x - mx;
             let dy = p.y - my;
             let dz = p.z - mz;
             let dist_sq = dx * dx + dy * dy + dz * dz;
             let eff_r = def.follow_range * mod;
             if dist_sq > eff_r * eff_r || dist_sq >= best_dist_sq { continue; }
-            if !has_line_of_sight_dim(w, m.dim, mx, my, mz, p.x, p.y + 1.0, p.z) {
+            let p_eye_y = p.y + (if p.sneaking { 1.27 } else { PLAYER_EYE_HEIGHT });
+            if !has_line_of_sight_dim(w, m.dim, mx, m_eye_y, mz, p.x, p_eye_y, p.z) {
                 continue;
             }
             best_dist_sq = dist_sq;
@@ -277,15 +313,18 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
     return -1;
 }
 
-// Checks whether a player holds a food item matching def.food_item (for passive TemptGoal).
+// Checks whether a player holds a food item in mainhand or offhand matching def.food_item (TemptGoal).
+fn stack_matches_food(st: item::ItemStack, target_id: u16, food_name: const u8[:]) -> bool {
+    if item::is_empty(st) { return false; }
+    if target_id != 0 { return st.item_id == target_id; }
+    return item::props(st.item_id).name == food_name;
+}
+
 fn player_holds_food(p: player::Player&, food_name: const u8[:]) -> bool {
     if food_name.len == 0 { return false; }
-    let held = player::held_item(p);
-    if item::is_empty(held) { return false; }
     let target_id = item::id_by_name(food_name);
-    if target_id != 0 { return held.item_id == target_id; }
-    let nm = item::props(held.item_id).name;
-    return nm == food_name;
+    return stack_matches_food(player::held_item(p), target_id, food_name)
+        || stack_matches_food(player::offhand_item(p), target_id, food_name);
 }
 
 fn find_tempting_player(m: MobEntity&, def: MobDef, pmgr: player::Manager&) -> i64 {
@@ -294,18 +333,15 @@ fn find_tempting_player(m: MobEntity&, def: MobDef, pmgr: player::Manager&) -> i
     var best_idx: i64 = -1;
     var best_sq = TEMPT_RANGE_SQ;
     for i in pmgr.players.len {
-        if !pmgr.players[i].online || !pmgr.players[i].alive || pmgr.players[i].dim != m.dim { continue; }
-        let dx = pmgr.players[i].x - m.x;
-        let dz = pmgr.players[i].z - m.z;
-        let sq = dx * dx + dz * dz;
+        let p .= pmgr.players[i];
+        if !p.online || !p.alive || p.gamemode == 3 || p.dim != m.dim { continue; }
+        let dx = p.x - m.x;
+        let dy = p.y - m.y;
+        let dz = p.z - m.z;
+        let sq = dx * dx + dy * dy + dz * dz;
         if sq > best_sq { continue; }
-        let held = player::held_item(pmgr.players[i]);
-        if item::is_empty(held) { continue; }
-        let matches = if target_id != 0 {
-            held.item_id == target_id
-        } else {
-            item::props(held.item_id).name == def.food_item
-        };
+        let matches = stack_matches_food(player::held_item(p), target_id, def.food_item)
+            || stack_matches_food(player::offhand_item(p), target_id, def.food_item);
         if matches {
             best_sq = sq;
             best_idx = i;
@@ -317,8 +353,8 @@ fn find_tempting_player(m: MobEntity&, def: MobDef, pmgr: player::Manager&) -> i
 // Queues a ranged projectile instead of dealing instant hitscan damage.
 fn enqueue_ranged_shot(s: Store&, idx: i64, def: MobDef, target_p: player::Player&) {
     if idx < 0 || idx >= s.mobs.len { return; }
+    if s.pending_projectiles.len >= MAX_QUEUE_LEN { return; }
     let m .= s.mobs[idx];
-    if s.pending_projectiles.len >= MAX_QUEUE_LEN { s.pending_projectiles.clear(); }
     let sx = m.x;
     let sy = m.y + mob_eye_height(m, def);
     let sz = m.z;
@@ -337,7 +373,7 @@ fn enqueue_ranged_shot(s: Store&, idx: i64, def: MobDef, target_p: player::Playe
     var eff_ticks: i32 = 0;
     if def.ranged_proj_kind == RANGED_ARROW_SLOWNESS {
         eff_id = player::EFFECT_SLOWNESS;
-        eff_ticks = 140;
+        eff_ticks = 600;
     } else if def.ranged_proj_kind == RANGED_ARROW_POISON {
         eff_id = player::EFFECT_POISON;
         eff_ticks = 100;

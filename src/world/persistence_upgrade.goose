@@ -390,7 +390,7 @@ fn upgrade_level_meta_json(
     let dv32: i32 = if dv_status == UP_JSON_INT_MISSING || dv_status == UP_JSON_INT_MALFORMED {
         -1
     } else if dv_status == UP_JSON_INT_OVERFLOW_POS || raw_dv > 2147483647 {
-        2147483647 as i32
+        2147483647
     } else if dv_status == UP_JSON_INT_OVERFLOW_NEG || raw_dv < -2147483648 {
         -2147483648 as i32
     } else {

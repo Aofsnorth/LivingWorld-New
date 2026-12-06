@@ -72,6 +72,12 @@ const BR_LIGHT_RIDS: u32[16] = [
     3264, 3263, 18518, 18519, 18516, 18517, 18520, 18521,
 ];
 
+// Bedrock 26.66 *_standing_sign base RIDs in Java order (6923..7242, 32 states each):
+// spruce, birch, acacia, cherry, jungle, dark_oak, pale_oak, mangrove, poplar, bamboo.
+const BR_STANDING_SIGN_BASES: u32[10] = [
+    19948, 13, 18065, 15567, 16916, 20983, 18926, 9824, 4094, 20711,
+];
+
 // Bedrock 26.66 *_hanging_sign base RIDs in Java wall_hanging_sign order (8335..8438, 8 states each):
 // oak, spruce, birch, acacia, cherry, jungle, dark_oak, pale_oak, mangrove, poplar, crimson, warped, bamboo.
 const BR_HANGING_SIGN_BASES: u32[13] = [
@@ -186,8 +192,7 @@ fn canonical_to_bedrock_renamed(canonical: u16) -> u32, bool {
     if canonical >= 6923 && canonical <= 7242 {
         let idx = (canonical - 6923) / 32;
         let rot = ((canonical - 6923) % 32) >> 1;
-        let bases: u32[10] = [19948, 13, 18065, 15567, 16916, 20983, 18926, 9824, 4094, 20711];
-        return bases[idx] + rot, true;
+        return BR_STANDING_SIGN_BASES[idx] + rot, true;
     }
     if canonical >= 24999 && canonical <= 25030 { return 20967 + ((canonical - 24999) >> 1), true; } // crimson_standing_sign
     if canonical >= 25031 && canonical <= 25062 { return 20691 + ((canonical - 25031) >> 1), true; } // warped_standing_sign
@@ -264,7 +269,62 @@ fn bedrock_to_canonical_renamed(runtime_id: u32) -> u16, bool {
     if runtime_id == 10617 { return 35441, true; } // frog_spawn -> frogspawn
     if runtime_id == 7059 { return 16849, true; }  // undyed_shulker_box -> shulker_box[facing=up]
     if runtime_id >= 18264 && runtime_id <= 18267 {
-        return if (runtime_id & 1) == 1 { 631 } else { 633 }, true; // azalea_leaves_flowered
+        return if (runtime_id & 1) == 1 { 632 } else { 634 }, true; // azalea_leaves_flowered (waterlogged=false)
+    }
+    // Standing signs (oak + 10 overworld/bamboo + crimson/warped) -> waterlogged=false
+    if runtime_id >= 14655 && runtime_id <= 14670 {
+        return (6892 + (runtime_id - 14655) * 2) as u16, true; // standing_sign -> oak_sign
+    }
+    for idx in 10 {
+        let base = BR_STANDING_SIGN_BASES[idx];
+        if runtime_id >= base && runtime_id < base + 16 {
+            return (6924 + (idx as u32) * 32 + (runtime_id - base) * 2) as u16, true;
+        }
+    }
+    if runtime_id >= 20967 && runtime_id <= 20982 {
+        return (25000 + (runtime_id - 20967) * 2) as u16, true; // crimson_standing_sign
+    }
+    if runtime_id >= 20691 && runtime_id <= 20706 {
+        return (25032 + (runtime_id - 20691) * 2) as u16, true; // warped_standing_sign
+    }
+    // darkoak_wall_sign (13341..13346) -> dark_oak_wall_sign (waterlogged=false)
+    if runtime_id >= 13341 && runtime_id <= 13346 {
+        let dir: u32 = if runtime_id >= 13343 { runtime_id - 13343 } else { 0 };
+        return (7464 + dir * 2) as u16, true;
+    }
+    // All 13 wall_hanging_signs (facing=2..5) -> waterlogged=false
+    for idx in 13 {
+        let base = BR_HANGING_SIGN_BASES[idx];
+        if runtime_id >= base + 2 && runtime_id <= base + 5 {
+            return (8336 + (idx as u32) * 8 + (runtime_id - (base + 2)) * 2) as u16, true;
+        }
+    }
+    // Cauldrons (21768..21788: water 0..6, lava 0..6, powder_snow 0..6)
+    if runtime_id == 21768 || runtime_id == 21775 || runtime_id == 21782 { return 11194, true; }
+    if runtime_id >= 21769 && runtime_id <= 21774 {
+        return (11195 + (runtime_id - 21769) / 2) as u16, true; // water_cauldron[level=1..3]
+    }
+    if runtime_id >= 21776 && runtime_id <= 21781 { return 11198, true; } // lava_cauldron
+    if runtime_id >= 21783 && runtime_id <= 21788 {
+        return (11199 + (runtime_id - 21783) / 2) as u16, true; // powder_snow_cauldron[level=1..3]
+    }
+    // Wall heads & skulls (7 blocks, facing N/S/W/E) -> powered=false
+    if runtime_id >= 13476 && runtime_id <= 13479 { return (12715 + (runtime_id - 13476) * 2) as u16, true; }
+    if runtime_id >= 20747 && runtime_id <= 20750 { return (12755 + (runtime_id - 20747) * 2) as u16, true; }
+    if runtime_id >= 35 && runtime_id <= 38 { return (12795 + (runtime_id - 35) * 2) as u16, true; }
+    if runtime_id >= 7298 && runtime_id <= 7301 { return (12835 + (runtime_id - 7298) * 2) as u16, true; }
+    if runtime_id >= 15430 && runtime_id <= 15433 { return (12875 + (runtime_id - 15430) * 2) as u16, true; }
+    if runtime_id >= 15486 && runtime_id <= 15489 { return (12915 + (runtime_id - 15486) * 2) as u16, true; }
+    if runtime_id >= 19918 && runtime_id <= 19921 { return (12955 + (runtime_id - 19918) * 2) as u16, true; }
+    // beetroot (growth 0..7) -> beetroots (age 0..3)
+    if runtime_id >= 13262 && runtime_id <= 13269 {
+        let j_beet: u16[8] = [16792, 16792, 16793, 16793, 16794, 16794, 16794, 16795];
+        return j_beet[runtime_id - 13262], true;
+    }
+    // small_dripleaf_block (10304..10311) -> small_dripleaf (waterlogged=false)
+    if runtime_id >= 10304 && runtime_id <= 10311 {
+        let j_sd: u16[8] = [33760, 33758, 33764, 33762, 33756, 33754, 33768, 33766];
+        return j_sd[runtime_id - 10304], true;
     }
     if runtime_id == 1625 { return 2371, true; }
     if runtime_id == 1626 { return 2372, true; }
@@ -386,7 +446,7 @@ fn bedrock_item_to_java(bedrock_rid: i32) -> u16 {
     if bedrock_rid == 228 { return 681; }  // silver_glazed_terracotta -> light_gray_glazed_terracotta
     if bedrock_rid == -178 { return 793; } // end_brick_stairs -> end_stone_brick_stairs
     if bedrock_rid == 421 { return 1219; } // bed -> white_bed
-    if bedrock_rid == 423 { return 1249; } // filled_map -> buried_treasure_map
+    if bedrock_rid == 423 { return 1238; } // filled_map -> minecraft:filled_map
     if bedrock_rid == 452 { return 1363; } // zombie_pigman_spawn_egg -> zombified_piglin_spawn_egg
     if bedrock_rid == 524 { return 1375; } // frame -> item_frame
     if bedrock_rid == 638 { return 1376; } // glow_frame -> glow_item_frame

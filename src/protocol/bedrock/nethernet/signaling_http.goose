@@ -62,20 +62,19 @@ fn nn_parse_content_length(hdr: const u8[:]) -> i64 {
     return if found { first } else { 0 };
 }
 
-fn nn_contains_ci(hay: const u8[:], needle: const u8[:]) -> bool {
-    if needle.len == 0 || hay.len < needle.len { return false; }
-    let lim = hay.len - needle.len + 1;
-    for i in lim {
-        var ok = true;
-        for k in needle.len {
-            var c = hay[i + k];
-            if c >= 'A' && c <= 'Z' { c += 32; }
-            if c != needle[k] {
-                ok = false;
-                break;
-            }
+fn nn_has_header_ci(hdr: const u8[:], prefix: const u8[:]) -> bool {
+    var pos: i64 = 0;
+    while pos < hdr.len {
+        var eol = pos;
+        while eol < hdr.len && hdr[eol] != '\r' && hdr[eol] != '\n' { eol++; }
+        if nn_header_starts_with_ci(hdr[pos..eol], prefix) {
+            return true;
         }
-        if ok { return true; }
+        if eol < hdr.len && hdr[eol] == '\r' && eol + 1 < hdr.len && hdr[eol + 1] == '\n' {
+            pos = eol + 2;
+        } else {
+            pos = eol + 1;
+        }
     }
     return false;
 }
@@ -86,13 +85,57 @@ fn nn_has_header_token_ci(hdr: const u8[:], prefix: const u8[:], token: const u8
         var eol = pos;
         while eol < hdr.len && hdr[eol] != '\r' && hdr[eol] != '\n' { eol++; }
         let line = hdr[pos..eol];
-        if nn_header_starts_with_ci(line, prefix) && nn_contains_ci(line[prefix.len..], token) {
-            return true;
+        if nn_header_starts_with_ci(line, prefix) {
+            let val = line[prefix.len..];
+            var tp: i64 = 0;
+            while tp < val.len {
+                var te = tp;
+                while te < val.len && val[te] != ',' { te++; }
+                var s = tp;
+                var e = te;
+                while s < e && (val[s] == ' ' || val[s] == '\t') { s++; }
+                while e > s && (val[e - 1] == ' ' || val[e - 1] == '\t') { e--; }
+                if e > s && nn_eq_ci(val[s..e], token) {
+                    return true;
+                }
+                tp = te + 1;
+            }
         }
-        pos = eol + 1;
-        if pos < hdr.len && hdr[pos] == '\n' { pos++; }
+        if eol < hdr.len && hdr[eol] == '\r' && eol + 1 < hdr.len && hdr[eol + 1] == '\n' {
+            pos = eol + 2;
+        } else {
+            pos = eol + 1;
+        }
     }
     return false;
+}
+
+fn nn_is_safe_ice_token(s: const u8[:], max_len: i64) -> bool {
+    if s.len == 0 || s.len > max_len { return false; }
+    for i in s.len {
+        let c = s[i];
+        let ok = (c >= '0' && c <= '9')
+            || (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || c == '+'
+            || c == '/'
+            || c == '-'
+            || c == '_';
+        if !ok { return false; }
+    }
+    return true;
+}
+
+fn nn_append_log_safe(out: u8[>..]&, s: const u8[:], max_len: i64) {
+    let lim = if s.len < max_len { s.len } else { max_len };
+    for i in lim {
+        let c = s[i];
+        if c >= 0x20 && c < 0x7F {
+            out.push(c);
+        } else {
+            out.push('?');
+        }
+    }
 }
 
 // Decodes RFC 9112 Transfer-Encoding: chunked body. Returns (complete, ok).
@@ -126,12 +169,16 @@ fn nn_decode_chunked_body(raw: const u8[:], out: u8[>..]&) -> bool, bool {
             p++;
         }
         if digits == 0 { return false, false; }
+        while p < crlf && (raw[p] == ' ' || raw[p] == '\t') { p++; }
+        if p < crlf && raw[p] != ';' { return false, false; }
         pos = crlf + 2;
         if sz == 0 {
-            if pos + 2 <= raw.len && raw[pos] == '\r' && raw[pos + 1] == '\n' {
-                return true, true;
-            }
-            return false, true;
+            if pos >= raw.len { return false, true; }
+            if raw[pos] != '\r' { return false, false; }
+            if pos + 1 >= raw.len { return false, true; }
+            if raw[pos + 1] != '\n' { return false, false; }
+            if pos + 2 != raw.len { return false, false; }
+            return true, true;
         }
         if pos + sz + 2 > raw.len { return false, true; }
         if out.len + sz > 14000 { return false, false; }
@@ -205,8 +252,13 @@ fn nn_queue_http_response(
     resp.append(body);
     conn.tx_buf.clear();
     conn.tx_off = 0;
-    let lim = if resp.len < 8192 { resp.len } else { 8192 };
-    for i in lim { conn.tx_buf.push(resp[i]); }
+    if resp.len > 8192 {
+        logging::warn("bedrock", "NetherNet HTTP response exceeded 8192-byte tx buffer");
+        let err_resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 18\r\nConnection: close\r\n\r\nresponse too large";
+        for i in err_resp.len { conn.tx_buf.push(err_resp[i]); }
+    } else {
+        for i in resp.len { conn.tx_buf.push(resp[i]); }
+    }
     conn.closing = true;
 }
 
@@ -215,25 +267,21 @@ fn nn_handle_http_request(s: Server&, conn: NetherNetHttpConn&, online: i32) {
     if hdr_end < 0 { return; }
     let hdr = conn.rx_buf[..hdr_end];
     let body_off = hdr_end + 4;
-    let is_chunked = nn_has_header_token_ci(hdr, "transfer-encoding:", "chunked");
-
-    // WinHTTP / Windows GDK may send Expect: 100-continue on >1KB SDP POSTs.
-    if nn_has_header_token_ci(hdr, "expect:", "100-continue") && conn.rx_buf.len == body_off && conn.tx_buf.len == 0 {
-        let cont = "HTTP/1.1 100 Continue\r\n\r\n";
-        let _ = net::tcp_send(conn.fd, cont);
+    let has_te = nn_has_header_ci(hdr, "transfer-encoding:");
+    let has_cl = nn_has_header_ci(hdr, "content-length:");
+    if has_te && has_cl {
+        nn_queue_http_response(conn, "400 Bad Request", "text/plain", "conflicting headers");
+        return;
+    }
+    let is_chunked = has_te && nn_has_header_token_ci(hdr, "transfer-encoding:", "chunked");
+    if has_te && !is_chunked {
+        nn_queue_http_response(conn, "400 Bad Request", "text/plain", "unsupported transfer-encoding");
+        return;
     }
 
     var chunked_body: u8[>..] = [];
     var clen:         i64     = 0;
-    if is_chunked {
-        let complete, ok_ch = nn_decode_chunked_body(conn.rx_buf[body_off..], chunked_body);
-        if !ok_ch {
-            nn_queue_http_response(conn, "400 Bad Request", "text/plain", "invalid chunked body");
-            return;
-        }
-        if !complete { return; }
-        clen = chunked_body.len;
-    } else {
+    if !is_chunked {
         clen = nn_parse_content_length(hdr);
         if clen < 0 {
             nn_queue_http_response(conn, "400 Bad Request", "text/plain", "invalid content-length");
@@ -243,6 +291,23 @@ fn nn_handle_http_request(s: Server&, conn: NetherNetHttpConn&, online: i32) {
             nn_queue_http_response(conn, "413 Payload Too Large", "text/plain", "payload too large");
             return;
         }
+    }
+
+    // WinHTTP / Windows GDK may send Expect: 100-continue on >1KB SDP POSTs.
+    if nn_has_header_token_ci(hdr, "expect:", "100-continue") && conn.rx_buf.len == body_off && conn.tx_buf.len == 0 {
+        let cont = "HTTP/1.1 100 Continue\r\n\r\n";
+        let _ = net::tcp_send(conn.fd, cont);
+    }
+
+    if is_chunked {
+        let complete, ok_ch = nn_decode_chunked_body(conn.rx_buf[body_off..], chunked_body);
+        if !ok_ch {
+            nn_queue_http_response(conn, "400 Bad Request", "text/plain", "invalid chunked body");
+            return;
+        }
+        if !complete { return; }
+        clen = chunked_body.len;
+    } else {
         if conn.rx_buf.len < body_off + clen { return; }
     }
 
@@ -303,6 +368,8 @@ fn nn_handle_http_request(s: Server&, conn: NetherNetHttpConn&, online: i32) {
             nn_queue_http_response(conn, "400 Bad Request", "text/plain", "invalid network id");
             return;
         }
+        var net_id_buf: u8[>..] = [];
+        net_id_buf.append(net_id);
         let body: const u8[:] = if is_chunked { chunked_body } else { conn.rx_buf[body_off..body_off + clen] };
 
         var remote_ufrag: u8[>..] = [];
@@ -310,27 +377,16 @@ fn nn_handle_http_request(s: Server&, conn: NetherNetHttpConn&, online: i32) {
         var offer_mid:    u8[>..] = [];
         let _ = nn_parse_sdp_attr(body, "a=ice-ufrag:", remote_ufrag);
         let _ = nn_parse_sdp_attr(body, "a=ice-pwd:", remote_pwd);
+        if remote_ufrag.len > 0 && !nn_is_safe_ice_token(remote_ufrag, 32) {
+            nn_queue_http_response(conn, "400 Bad Request", "text/plain", "invalid ice-ufrag");
+            return;
+        }
+        if remote_pwd.len > 0 && !nn_is_safe_ice_token(remote_pwd, 64) {
+            nn_queue_http_response(conn, "400 Bad Request", "text/plain", "invalid ice-pwd");
+            return;
+        }
         if !nn_parse_sdp_attr(body, "a=mid:", offer_mid) {
             offer_mid.append("0");
-        }
-
-        let slot = nn_find_or_alloc_peer(net_id);
-        if slot >= 0 {
-            g_nn.peers[slot].host.clear();
-            g_nn.peers[slot].port = 0;
-            g_nn.peers[slot].nominated = false;
-            g_nn.peers[slot].last_active_ns = time_ns();
-            g_nn.peers[slot].seen_count = 0;
-            g_nn.peers[slot].ice_srv_check_acked = false;
-            g_nn.peers[slot].dtls_state = 0;
-            g_nn.peers[slot].sctp_ready = false;
-            g_nn.peers[slot].peer_idx = -1;
-            g_nn.peers[slot].dtls_reset_pending = true;
-            g_nn.peers[slot].stun_logged = false;
-            nn_copy_u8_32(g_nn.peers[slot].remote_ufrag, remote_ufrag);
-            nn_copy_u8_64(g_nn.peers[slot].remote_pwd, remote_pwd);
-            nn_copy_u8_16(g_nn.peers[slot].local_ufrag, g_nn.ice_ufrag);
-            nn_copy_u8_32(g_nn.peers[slot].local_pwd, g_nn.ice_pwd);
         }
 
         var http_host: u8[>..] = [];
@@ -338,25 +394,62 @@ fn nn_handle_http_request(s: Server&, conn: NetherNetHttpConn&, online: i32) {
         var cand_ip: u8[>..] = [];
         nn_resolve_candidate_ip(http_host, cand_ip);
 
+        // Build SDP answer before allocating or mutating peer slots so 500 errors leak no state.
+        var sdp_ans: u8[>..] = [];
+        if !build_nethernet_sdp_answer_for_offer(s, cand_ip, body, sdp_ans) {
+            logging::warn("bedrock", "NetherNet SDP answer generation failed (identity key error)");
+            nn_queue_http_response(conn, "500 Internal Server Error", "text/plain", "identity key error");
+            return;
+        }
+
+        let slot = nn_find_or_alloc_peer(net_id_buf);
+        if slot < 0 {
+            nn_queue_http_response(conn, "503 Service Unavailable", "text/plain", "server full");
+            return;
+        }
+        // Do not let an unauthenticated POST /v1/join/{networkId} reset an active connected peer.
+        if g_nn.peers[slot].dtls_state >= 2 || g_nn.peers[slot].sctp_ready || g_nn.peers[slot].peer_idx >= 0 {
+            nn_queue_http_response(conn, "409 Conflict", "text/plain", "session already active");
+            return;
+        }
+
+        g_nn.peers[slot].host.clear();
+        g_nn.peers[slot].port = 0;
+        g_nn.peers[slot].nominated = false;
+        g_nn.peers[slot].last_active_ns = time_ns();
+        g_nn.peers[slot].seen_count = 0;
+        g_nn.peers[slot].ice_srv_check_acked = false;
+        g_nn.peers[slot].dtls_state = 0;
+        g_nn.peers[slot].sctp_ready = false;
+        g_nn.peers[slot].peer_idx = -1;
+        g_nn.peers[slot].dtls_reset_pending = true;
+        g_nn.peers[slot].stun_logged = false;
+        nn_copy_u8_32(g_nn.peers[slot].remote_ufrag, remote_ufrag);
+        nn_copy_u8_64(g_nn.peers[slot].remote_pwd, remote_pwd);
+        nn_copy_u8_16(g_nn.peers[slot].local_ufrag, g_nn.ice_ufrag);
+        nn_copy_u8_32(g_nn.peers[slot].local_pwd, g_nn.ice_pwd);
+
+        var safe_net_id: u8[>..] = [];
+        nn_append_log_safe(safe_net_id, net_id_buf, 64);
+        var safe_mid: u8[>..] = [];
+        nn_append_log_safe(safe_mid, offer_mid, 32);
         var plog: u8[>..] = [];
         format(
             plog,
-            "NetherNet SDP offer received from networkId=", net_id,
-            " (", clen, " bytes, mid=", offer_mid, ", cand=", cand_ip, ":", s.port, ")",
+            "NetherNet SDP offer received from networkId=", safe_net_id,
+            " (", clen, " bytes, mid=", safe_mid, ", cand=", cand_ip, ":", s.port, ")",
         );
         logging::info("bedrock", plog);
 
-        var sdp_ans: u8[>..] = [];
-        if build_nethernet_sdp_answer_for_offer(s, cand_ip, body, sdp_ans) {
-            nn_queue_http_response(conn, "200 OK", "application/sdp", sdp_ans);
-        } else {
-            logging::warn("bedrock", "NetherNet SDP answer generation failed (identity key error)");
-            nn_queue_http_response(conn, "500 Internal Server Error", "text/plain", "identity key error");
-        }
+        nn_queue_http_response(conn, "200 OK", "application/sdp", sdp_ans);
         return;
     }
+    var safe_method: u8[>..] = [];
+    nn_append_log_safe(safe_method, method, 16);
+    var safe_path: u8[>..] = [];
+    nn_append_log_safe(safe_path, raw_path, 96);
     var nlog: u8[>..] = [];
-    format(nlog, "NetherNet HTTP 404: ", method, " ", raw_path);
+    format(nlog, "NetherNet HTTP 404: ", safe_method, " ", safe_path);
     logging::warn("bedrock", nlog);
     nn_queue_http_response(conn, "404 Not Found", "text/plain", "not found");
 }
@@ -432,6 +525,13 @@ fn nethernet_poll_http(s: Server&, pmgr: player::Manager&) {
                     continue;
                 }
                 nn_handle_http_request(s, g_nn.conns[i], online);
+                if !g_nn.conns[i].closing && g_nn.conns[i].rx_buf.len >= NN_HTTP_RX_CAP {
+                    if nn_find_crlfcrlf(g_nn.conns[i].rx_buf) < 0 {
+                        nn_queue_http_response(g_nn.conns[i], "431 Request Header Fields Too Large", "text/plain", "headers too large");
+                    } else {
+                        nn_queue_http_response(g_nn.conns[i], "413 Payload Too Large", "text/plain", "payload too large");
+                    }
+                }
             }
         }
 

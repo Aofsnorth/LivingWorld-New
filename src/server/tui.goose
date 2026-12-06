@@ -201,42 +201,73 @@ fn format_perf_stats(mspt_x10: i64, tps_x10: i64, out: u8[>..]&) {
     out.append("ms");
 }
 
-// Appends `line` to `out` while preserving ANSI CSI color sequences and truncating
-// strictly at `max_cols` visible terminal columns.
+// Appends `line` to `out` while preserving strictly safe ANSI SGR color sequences (`ESC[...m`),
+// stripping all other CSI/OSC/ESC and C0/DEL control bytes, and truncating at `max_cols` visible columns.
 fn append_ansi_trunc(out: u8[>..]&, line: const u8[:], max_cols: i64) {
+    if max_cols <= 0 { return; }
     var i:    i64 = 0;
     var cols: i64 = 0;
-    var in_ansi = false;
+    var allow_cont = false;
     while i < line.len {
         let b = line[i];
-        if b == 27 && i + 1 < line.len && line[i + 1] == '[' {
-            // Copy entire ANSI CSI sequence without counting towards visible columns
-            out.push(b);
-            i++;
-            out.push(line[i]);
-            i++;
-            in_ansi = true;
-            while i < line.len {
-                let c = line[i];
-                out.push(c);
-                i++;
-                if c >= 0x40 && c <= 0x7E {
-                    in_ansi = false;
-                    break;
+        if b == 27 {
+            allow_cont = false;
+            if i + 1 < line.len && line[i + 1] == '[' {
+                let seq_start = i;
+                var k = i + 2;
+                var sgr_params_ok = true;
+                var terminated = false;
+                var final_b: u8 = 0;
+                while k < line.len {
+                    let c = line[k];
+                    k++;
+                    if c >= 0x40 && c <= 0x7E {
+                        terminated = true;
+                        final_b = c;
+                        break;
+                    }
+                    if !((c >= '0' && c <= '9') || c == ';' || c == ':') {
+                        sgr_params_ok = false;
+                    }
                 }
+                if terminated && final_b == 'm' && sgr_params_ok && (k - seq_start) <= 32 {
+                    out.append(line[seq_start..k]);
+                }
+                i = k;
+                continue;
             }
+            if i + 1 < line.len && line[i + 1] == ']' {
+                i += 2;
+                while i < line.len {
+                    let c = line[i];
+                    if c == 0x07 { i++; break; }
+                    if c == 27 && i + 1 < line.len && line[i + 1] == '\\' { i += 2; break; }
+                    i++;
+                }
+                continue;
+            }
+            if i + 1 < line.len && line[i + 1] >= 0x40 && line[i + 1] <= 0x5F {
+                i += 2;
+                continue;
+            }
+            i++;
+            continue;
+        }
+        if b < 0x20 || b == 0x7F {
+            allow_cont = false;
+            i++;
             continue;
         }
         if (b & 0xC0) != 0x80 {
             // UTF-8 leading byte or ASCII char
             if cols >= max_cols { break; }
             cols++;
+            allow_cont = (b & 0x80) != 0;
+            out.push(b);
+        } else if allow_cont {
+            out.push(b);
         }
-        out.push(b);
         i++;
-    }
-    if in_ansi {
-        out.push('m');
     }
 }
 
@@ -377,7 +408,11 @@ fn render(st: State&, cfg: config::Config&, online: i32, ticks: i64) {
 
     // Header Line 2: stats + TPS/MSPT + uptime
     push_ansi(g_tui_frame_buf, "[38;5;117m");
-    format(g_tui_frame_buf, "Java ", cfg.java.bind, ":", cfg.java.port, "   Bedrock ", cfg.bedrock.bind, ":", cfg.bedrock.port, "   ");
+    g_tui_frame_buf.append("Java ");
+    config::format_host_port(cfg.java.bind, cfg.java.port, g_tui_frame_buf);
+    g_tui_frame_buf.append("   Bedrock ");
+    config::format_host_port(cfg.bedrock.bind, cfg.bedrock.port, g_tui_frame_buf);
+    g_tui_frame_buf.append("   ");
     push_ansi(g_tui_frame_buf, "[38;5;78m");
     format(g_tui_frame_buf, online, " online   ", g_tui_perf_buf);
     push_ansi(g_tui_frame_buf, "[38;5;240m");
@@ -421,17 +456,22 @@ fn render(st: State&, cfg: config::Config&, online: i32, ticks: i64) {
         row++;
     }
 
-    // Bottom Line: interactive command input bar (exact Charm bubbles/textinput style)
+    // Bottom Line: interactive command input bar (exact Charm bubbles/textinput style), clipped to terminal width
+    let max_input_cols: i64 = if max_cols > 3 { max_cols - 3 } else { 1 };
     g_tui_frame_buf.append("❯ ");
     if st.input.len == 0 {
         // Focused empty placeholder with reverse-video cursor on first character
         push_ansi(g_tui_frame_buf, "[7m");
         g_tui_frame_buf.push('c');
         push_ansi(g_tui_frame_buf, "[0;38;5;240m");
-        g_tui_frame_buf.append("ommand… (help, list, say <text>, stop)");
+        append_ansi_trunc(g_tui_frame_buf, "ommand… (help, list, say <text>, stop)", max_input_cols);
         push_ansi(g_tui_frame_buf, "[0m");
     } else {
-        g_tui_frame_buf.append(st.input);
+        var in_start = if st.input.len > max_input_cols { st.input.len - max_input_cols } else { 0 };
+        while in_start < st.input.len && (st.input[in_start] & 0xC0) == 0x80 {
+            in_start++;
+        }
+        append_ansi_trunc(g_tui_frame_buf, st.input[in_start..], max_input_cols);
         push_ansi(g_tui_frame_buf, "[7m ");
         push_ansi(g_tui_frame_buf, "[0m");
     }

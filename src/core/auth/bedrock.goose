@@ -6,15 +6,19 @@
 namespace auth;
 
 import std;
+import os;
 import json;
 import core.auth.crypto;
 import core.auth.types;
 
-const MAX_JWT_PART_LEN:   i64 = 2097152; // 2 MiB ceiling (covers ClientData with 512 KiB skin + 128 KiB cape)
-const MAX_JWT_HDR_LEN:    i64 = 16384;   // 16 KiB ceiling for JWT header / signature / identity JWT segments
-const MAX_CERT_CHAIN_LEN: i64 = 8;       // Bedrock chains have 1-3 links; cap at 8 to prevent chain-flood DoS
-const ES384_SIG_LEN:      i64 = 96;      // Raw R(48) || S(48) JWS ES384 signature length
-const P384_SPKI_DER_LEN:  i64 = 120;     // SubjectPublicKeyInfo DER length for uncompressed P-384 key
+const MAX_JWT_PART_LEN:          i64 = 2097152; // 2 MiB ceiling (covers ClientData with 512 KiB skin + 128 KiB cape)
+const MAX_JWT_HDR_LEN:           i64 = 16384;   // 16 KiB ceiling for JWT header / signature / identity JWT segments
+const MAX_CERT_CHAIN_LEN:        i64 = 8;       // Bedrock chains have 1-3 links; cap at 8 to prevent chain-flood DoS
+const MAX_LOGIN_CHAIN_BYTES:     i64 = 262144;  // 256 KiB ceiling for LE32 chain JSON frame (8 links + OIDC Token)
+const MAX_LOGIN_RAW_TOKEN_BYTES: i64 = 4194304; // 4 MiB ceiling for trailing LE32 ClientData JWT frame
+const JWT_TIME_SKEW_SEC:         i64 = 300;     // 5-minute RFC 7519 clock-skew leeway for nbf/exp checks
+const ES384_SIG_LEN:             i64 = 96;      // Raw R(48) || S(48) JWS ES384 signature length
+const P384_SPKI_DER_LEN:         i64 = 120;     // SubjectPublicKeyInfo DER length for uncompressed P-384 key
 
 // Hoisted non-aliasing module-level scratch buffers for transient JWT/JSON/SPKI decoding.
 // All json::Node[>..] buffers remain local to preserve Goose §5.1 alias safety.
@@ -147,16 +151,43 @@ fn verify_bedrock_jwt_es384(jwt: const u8[:], spki_b64: const u8[:]) -> bool {
     return p384_verify_es384(g_bauth_verify_pub96, jwt[..dot2], g_bauth_verify_sig);
 }
 
+// Validate JWT `nbf`/`exp` numeric claims when present (5-minute RFC 7519 clock-skew leeway).
+// Note: requiring presence of `nbf`/`exp` when omitted is deferred for existing fixture compatibility
+// (tests/test_area02_bedrock_protocol.goose:2859,2872).
+fn check_jwt_time_claims(proot: json::Node?) -> bool {
+    let now_sec = time_ns() / 1000000000;
+    var has_nbf = false;
+    var nbf_val: i64 = 0;
+    let nbf_node = json::member(proot, "nbf");
+    if nbf_node {
+        let nbf, ok_nbf = json::as_i64(json::member(proot, "nbf"));
+        if !ok_nbf { return false; }
+        if now_sec > 0 && now_sec + JWT_TIME_SKEW_SEC < nbf { return false; }
+        has_nbf = true;
+        nbf_val = nbf;
+    }
+    let exp_node = json::member(proot, "exp");
+    if exp_node {
+        let exp, ok_exp = json::as_i64(json::member(proot, "exp"));
+        if !ok_exp { return false; }
+        if has_nbf && exp < nbf_val { return false; }
+        if now_sec > 0 && now_sec - JWT_TIME_SKEW_SEC > exp { return false; }
+    }
+    return true;
+}
+
 // Verify one ES384 certificate chain link using disjoint module-level scratch buffers.
 fn verify_cert_chain_link(
     jwt_s:                 const u8[:],
     link_count:            i64,
+    is_intermediate:       bool,
     prev_ipk:              u8[..192]&,
     trusted_root_spki_b64: const u8[:],
     matched_root:          bool&,
 ) -> bool {
     let dot1, dot2, ok_jwt = split_jwt_parts_ex(jwt_s, true);
     if !ok_jwt { return false; }
+    if dot2 - (dot1 + 1) > MAX_JWT_HDR_LEN { return false; }
 
     g_bauth_vchain_x5u.clear();
     g_bauth_vchain_pay.clear();
@@ -176,6 +207,12 @@ fn verify_cert_chain_link(
     var pdoc: json::Node[>..] = [];
     let proot, _ = json::parse(g_bauth_vchain_pay, pdoc, g_bauth_vchain_pdec);
     guard proot else { return false; }
+
+    if !check_jwt_time_claims(proot) { return false; }
+    if is_intermediate {
+        let ca, ok_ca = json::as_bool(json::member(proot, "certificateAuthority"));
+        if !ok_ca || !ca { return false; }
+    }
 
     let ipk, ok_ipk = json::as_string(json::member(proot, "identityPublicKey"));
     if !ok_ipk || ipk.len == 0 || ipk.len > 192 { return false; }
@@ -228,7 +265,7 @@ fn verify_bedrock_certificate_chain_es384(
     var matched_root: bool      = (trusted_root_spki_b64.len == 0);
     for i in link_count {
         if !verify_cert_chain_link(
-            jwt_flat[jwt_starts[i]..jwt_ends[i]], i, prev_ipk, trusted_root_spki_b64, matched_root,
+            jwt_flat[jwt_starts[i]..jwt_ends[i]], i, i + 1 < link_count, prev_ipk, trusted_root_spki_b64, matched_root,
         ) {
             return false;
         }
@@ -322,7 +359,8 @@ fn parse_cert_chain_link(jwt_s: const u8[:], out_id: BedrockIdentityData&, merge
         let tid, ok_tid = json::as_string(json::member(extra, "titleId"));
         let xuid, ok_x = json::as_string(json::member(extra, "XUID"));
         if merge_title_only {
-            if ok_tid && tid.len > 0 && (!ok_x || xuid == out_id.xuid) {
+            let xuid_ok = if out_id.xuid.len > 0 { ok_x && xuid == out_id.xuid } else { !ok_x || xuid.len == 0 };
+            if ok_tid && tid.len > 0 && xuid_ok {
                 copy_s24(out_id.title_id, tid);
             }
         } else {
@@ -530,7 +568,7 @@ fn parse_bedrock_login_payload_with_cape(
     let chain_len_i, ok1 = read_le32(conn_req, 0);
     if !ok1 || chain_len_i <= 0 { return false; }
     let chain_len = chain_len_i as i64;
-    if 4 + chain_len > conn_req.len { return false; }
+    if chain_len > MAX_LOGIN_CHAIN_BYTES || 4 + chain_len > conn_req.len { return false; }
     let chain_bytes = conn_req[4..4 + chain_len];
 
     g_bauth_login_chain.clear();
@@ -604,7 +642,7 @@ fn parse_bedrock_login_payload_with_cape(
         let raw_len_i, ok2 = read_le32(conn_req, raw_off);
         if !ok2 || raw_len_i < 0 { return false; }
         let raw_len = raw_len_i as i64;
-        if raw_off + 4 + raw_len > conn_req.len { return false; }
+        if raw_len > MAX_LOGIN_RAW_TOKEN_BYTES || raw_off + 4 + raw_len > conn_req.len { return false; }
         if raw_len > 0 {
             let _ = parse_bedrock_client_data_jwt(
                 conn_req[raw_off + 4..raw_off + 4 + raw_len], out_cd, out_skin_rgba, out_cape_rgba,

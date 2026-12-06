@@ -11,6 +11,16 @@ import command.selector.selector;
 
 const DAMAGE_USAGE: const u8[:] = "Usage: /damage <target> <amount> [<damageType>] [at <location> | by <entity> [from <cause>]]";
 
+fn dmg_is_finite(v: f64) -> bool {
+    return v == v && (v - v) == 0.0;
+}
+
+fn dmg_copy96(dst: u8[..96]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 96 { src.len } else { 96 };
+    for i in n { dst.push(src[i]); }
+}
+
 // Canonical 51 vanilla Java 26.3 damage types -> protocol IDs 0..50
 // (verified against data/minecraft/damage_type/*.json alphabetical order).
 fn damage_type_protocol_id(dtype: const u8[:]) -> i32 {
@@ -124,6 +134,9 @@ fn mob_matches_filter(m: mob::MobEntity&, f: SelectorFilter&, ox: f64, oy: f64, 
             if !matched { return false; }
         }
     }
+    for nt in f.extra_neg_types {
+        if eq_ci(short_name, nt) { return false; }
+    }
     if f.has_name {
         let matched = eq_ci(short_name, f.name);
         if f.name_neg {
@@ -131,6 +144,9 @@ fn mob_matches_filter(m: mob::MobEntity&, f: SelectorFilter&, ox: f64, oy: f64, 
         } else {
             if !matched { return false; }
         }
+    }
+    for nn in f.extra_neg_names {
+        if eq_ci(short_name, nn) { return false; }
     }
     if !entity_matches_tags_and_team(short_name, f) { return false; }
     if !pos_in_selector_box(m.x, m.y, m.z, ox, oy, oz, f) { return false; }
@@ -231,7 +247,8 @@ fn resolve_mob_targets_at_dim(
 
     var max_out = cand_idx.len;
     if f.has_limit {
-        if f.limit < max_out { max_out = f.limit; }
+        if f.limit < 0 { max_out = 0; }
+        else if f.limit < max_out { max_out = f.limit; }
     } else if f.kind == 'n' {
         if max_out > 1 { max_out = 1; }
     }
@@ -294,7 +311,7 @@ fn parse_damage_args(
     }
 
     let amt, ok_amt = parse_f64(args.tokens[2]);
-    if !ok_amt || amt < 0.0 {
+    if !ok_amt || !dmg_is_finite(amt) || amt < 0.0 {
         let _ = fail_cmd(res, "Invalid damage amount (must be >= 0)");
         return parsed, false;
     }
@@ -333,7 +350,7 @@ fn parse_damage_args(
                 spitch,
                 false,
             );
-            if !ok_pos {
+            if !ok_pos || !dmg_is_finite(ax) || !dmg_is_finite(ay) || !dmg_is_finite(az) {
                 let _ = fail_cmd(res, "Invalid location coordinates for /damage ... at <x> <y> <z>");
                 return parsed, false;
             }
@@ -347,7 +364,7 @@ fn parse_damage_args(
                 return parsed, false;
             }
             parsed.has_by = true;
-            parsed.by_tok = args.tokens[5];
+            dmg_copy96(parsed.by_tok, args.tokens[5]);
             if nargs == 7 {
                 let fkw = lower_copy32(args.tokens[6]);
                 if fkw != "from" {
@@ -355,7 +372,7 @@ fn parse_damage_args(
                     return parsed, false;
                 }
                 parsed.has_from = true;
-                parsed.from_tok = args.tokens[7];
+                dmg_copy96(parsed.from_tok, args.tokens[7]);
             }
         } else {
             let _ = fail_cmd(res, DAMAGE_USAGE);

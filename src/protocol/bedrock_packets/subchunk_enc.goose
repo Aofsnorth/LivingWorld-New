@@ -69,7 +69,7 @@ fn sc_palette_intern(rid: u32, cur_len: i32) -> u16, i32 {
         g_sc_stats.hash_probes++;
         let idx = slot as i64;
         if g_sc_ht_gen[idx] != g_sc_ht_epoch {
-            if cur_len < 0 || (cur_len as i64) >= SC_BLOCKS_PER_SUBCHUNK {
+            if cur_len < 0 || cur_len >= SC_BLOCKS_PER_SUBCHUNK {
                 return 0, cur_len;
             }
             let pidx = cur_len as u16;
@@ -109,7 +109,7 @@ fn subchunk_enc_word_count(bpb: u8) -> i32 {
 
 // Write a Bedrock 26.66 runtime PalettedStorage layer using the specified `bpb` (0/1/2/3/4/5/6/8/16).
 fn subchunk_enc_write_paletted_layer(out: u8[>..]&, bpb: u8, pal_len: i32) {
-    if bpb > 32 || pal_len < 0 || (pal_len as i64) > SC_BLOCKS_PER_SUBCHUNK { return; }
+    if bpb > 32 || pal_len < 0 || pal_len > SC_BLOCKS_PER_SUBCHUNK { return; }
     if bpb == 0 || pal_len <= 1 {
         out.push(1); // (0 << 1) | 1: 0-bit single-value runtime palette
         codec::write_zigzag32(out, g_sc_palette[0] as! i32);

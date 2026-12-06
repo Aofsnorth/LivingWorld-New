@@ -11,18 +11,55 @@ import protocol.bedrock.nethernet.dtls;
 
 // --- Module-Level Alias-Safe Scratch Buffers ---
 
-var _dtlshs_hvr_buf:     u8[>..] = [];
-var _dtlshs_rand_buf:    u8[>..] = [];
-var _dtlshs_epriv_buf:   u8[>..] = [];
-var _dtlshs_epub_buf:    u8[>..] = [];
-var _dtlshs_msg_buf:     u8[>..] = [];
-var _dtlshs_exts_buf:    u8[>..] = [];
-var _dtlshs_params_buf:  u8[>..] = [];
-var _dtlshs_to_sign_buf: u8[>..] = [];
-var _dtlshs_raw_sig_buf: u8[>..] = [];
-var _dtlshs_der_sig_buf: u8[>..] = [];
-var _dtlshs_wlog_buf:    u8[>..] = [];
-var _dtlshs_pms_buf:     u8[>..] = [];
+var _dtlshs_hvr_buf:         u8[>..] = [];
+var _dtlshs_rand_buf:        u8[>..] = [];
+var _dtlshs_epriv_buf:       u8[>..] = [];
+var _dtlshs_epub_buf:        u8[>..] = [];
+var _dtlshs_msg_buf:         u8[>..] = [];
+var _dtlshs_exts_buf:        u8[>..] = [];
+var _dtlshs_params_buf:      u8[>..] = [];
+var _dtlshs_to_sign_buf:     u8[>..] = [];
+var _dtlshs_raw_sig_buf:     u8[>..] = [];
+var _dtlshs_der_sig_buf:     u8[>..] = [];
+var _dtlshs_wlog_buf:        u8[>..] = [];
+var g_dtls_cookie_key_ready: bool    = false;
+var g_dtls_cookie_key:       u8[32]  = [0; 32];
+var _dtlshs_cookie_in:       u8[>..] = [];
+var _dtlshs_alert_buf:       u8[>..] = [];
+var _dtlshs_pms_buf:         u8[>..] = [];
+
+fn dtls_ensure_cookie_key() -> bool {
+    if g_dtls_cookie_key_ready { return true; }
+    _dtlshs_rand_buf.clear();
+    auth::random_bytes(32, _dtlshs_rand_buf);
+    if _dtlshs_rand_buf.len != 32 { return false; }
+    for i in 32 { g_dtls_cookie_key[i] = _dtlshs_rand_buf[i]; }
+    g_dtls_cookie_key_ready = true;
+    return true;
+}
+
+fn dtls_compute_cookie(sess: DtlsSession&, crand: const u8[:]) -> bool {
+    if !dtls_ensure_cookie_key() { return false; }
+    _dtlshs_cookie_in.clear();
+    _dtlshs_cookie_in.append(crand);
+    if sess.peer_addr_tag.len > 0 {
+        _dtlshs_cookie_in.push(0xFF);
+        for b in sess.peer_addr_tag { _dtlshs_cookie_in.push(b); }
+    }
+    _dtlshs_rand_buf.clear();
+    auth::hmac_sha256(g_dtls_cookie_key, _dtlshs_cookie_in, _dtlshs_rand_buf);
+    if _dtlshs_rand_buf.len < DTLS_COOKIE_LEN { return false; }
+    for i in DTLS_COOKIE_LEN { sess.cookie[i] = _dtlshs_rand_buf[i]; }
+    sess.cookie_set = true;
+    return true;
+}
+
+fn dtls_send_fatal_alert(sess: DtlsSession&, desc: u8, out: u8[>..]&) {
+    _dtlshs_alert_buf.clear();
+    _dtlshs_alert_buf.push(DTLS_ALERT_LEVEL_FATAL);
+    _dtlshs_alert_buf.push(desc);
+    dtls_append_plain_record(sess, DTLS_CT_ALERT, _dtlshs_alert_buf, out);
+}
 
 // --- Handshake Message Handlers ---
 
@@ -67,6 +104,9 @@ fn dtls_handle_client_hello(
         logging::warn("bedrock", "NetherNet DTLS ClientHello too short");
         return false;
     }
+    if body[0] != DTLS_VER_MAJOR || (body[1] != DTLS_VER_MINOR && body[1] != DTLS_VER10_MINOR) {
+        return false;
+    }
     let crand = body[2..34];
     var off: i64 = 34;
 
@@ -82,7 +122,7 @@ fn dtls_handle_client_hello(
 
     if off + 2 > body.len { return false; }
     let cs_len_u16, ok_cs = binary::read_u16be(body, off);
-    if !ok_cs { return false; }
+    if !ok_cs || cs_len_u16 < 2 || (cs_len_u16 % 2) != 0 { return false; }
     let cs_start = off + 2;
     let cs_end = cs_start + cs_len_u16;
     if cs_end >= body.len { return false; }
@@ -100,8 +140,12 @@ fn dtls_handle_client_hello(
     off = cs_end;
 
     let comp_len = body[off] as i64;
+    if comp_len < 1 || off + 1 + comp_len > body.len { return false; }
+    var client_has_null_comp = false;
+    for i in comp_len {
+        if body[off + 1 + i] == 0 { client_has_null_comp = true; }
+    }
     off += 1 + comp_len;
-    if off > body.len { return false; }
 
     var client_ems = false;
     var client_ec_pt_fmt = false;
@@ -161,56 +205,74 @@ fn dtls_handle_client_hello(
         return false;
     }
 
-    // RFC 6347 s4.2.1: Send HelloVerifyRequest on initial ClientHello without cookie.
-    if cookie_len == 0 {
-        _dtlshs_rand_buf.clear();
-        auth::hmac_sha256(g_nn.op_priv, crand, _dtlshs_rand_buf);
-        if _dtlshs_rand_buf.len >= DTLS_COOKIE_LEN {
-            for i in DTLS_COOKIE_LEN { sess.cookie[i] = _dtlshs_rand_buf[i]; }
-        } else {
-            _dtlshs_rand_buf.clear();
-            auth::random_bytes(DTLS_COOKIE_LEN, _dtlshs_rand_buf);
-            if _dtlshs_rand_buf.len == DTLS_COOKIE_LEN {
-                for i in DTLS_COOKIE_LEN { sess.cookie[i] = _dtlshs_rand_buf[i]; }
+    // Do not allow spoofed epoch-0 ClientHello to reset an in-flight or active DTLS session.
+    if sess.state >= DTLS_STATE_CCS_RX {
+        if dtls_same_client_random(sess, crand) && sess.cookie_set && cookie_len == DTLS_COOKIE_LEN && dtls_ct_eq(cookie, sess.cookie) {
+            return true;
+        }
+        return false;
+    }
+    if sess.state == DTLS_STATE_HELLO_SENT {
+        if cookie_len == 0 {
+            if dtls_same_client_random(sess, crand) && sess.cookie_set {
+                dtls_send_hello_verify_request(sess, reply_out);
+                return true;
             }
+            return false;
         }
-        sess.cookie_set = true;
+        // RFC 6347 s4.2.4: Retransmitted ClientHello(cookie) with the SAME client_random
+        // re-emits cached Flight 4 without regenerating server_random/ecdhe_priv.
+        if dtls_same_client_random(sess, crand) && sess.cookie_set && cookie_len == DTLS_COOKIE_LEN && dtls_ct_eq(cookie, sess.cookie) {
+            if sess.flight4_hs.len > 0 {
+                dtls_reemit_flight4(sess, reply_out);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // RFC 6347 s4.2.1: Require HelloVerifyRequest cookie exchange (also reject unissued non-empty cookies).
+    if cookie_len == 0 || !sess.cookie_set {
+        if !dtls_compute_cookie(sess, crand) {
+            logging::warn("bedrock", "NetherNet DTLS cookie generation failed");
+            return false;
+        }
         dtls_send_hello_verify_request(sess, reply_out);
         return true;
     }
 
-    if sess.cookie_set && (cookie_len != DTLS_COOKIE_LEN || cookie != sess.cookie) {
+    if cookie_len != DTLS_COOKIE_LEN || !dtls_ct_eq(cookie, sess.cookie) {
         dtls_send_hello_verify_request(sess, reply_out);
         return true;
     }
 
-    // RFC 6347 s4.2.4: Retransmitted ClientHello(cookie) with the SAME client_random must NOT
-    // regenerate server_random/ecdhe_priv or wipe an active session; re-emit cached Flight 4 instead.
-    if dtls_same_client_random(sess, crand) {
-        if sess.state == DTLS_STATE_HELLO_SENT && sess.flight4_hs.len > 0 {
-            dtls_reemit_flight4(sess, reply_out);
-            return true;
+    if !client_has_c02b || !client_has_null_comp || (client_groups_seen && !client_has_p384) || (client_sigalgs_seen && !client_has_ecdsa_sha384) {
+        if !client_has_c02b {
+            logging::warn("bedrock", "NetherNet DTLS ClientHello did not offer cipher 0xC02B (ECDHE-ECDSA-AES128-GCM-SHA256)");
         }
-        if sess.state >= DTLS_STATE_CCS_RX {
-            return true;
+        if !client_has_null_comp {
+            logging::warn("bedrock", "NetherNet DTLS ClientHello did not offer null compression (0x00)");
         }
-    }
-
-    if !client_has_c02b {
-        logging::warn("bedrock", "NetherNet DTLS ClientHello did not offer cipher 0xC02B (ECDHE-ECDSA-AES128-GCM-SHA256)");
-    }
-    if client_groups_seen && !client_has_p384 {
-        logging::warn("bedrock", "NetherNet DTLS ClientHello supported_groups did not include secp384r1 (0x0018)");
-    }
-    if client_sigalgs_seen && !client_has_ecdsa_sha384 {
-        logging::warn("bedrock", "NetherNet DTLS ClientHello signature_algorithms did not include ecdsa_secp384r1_sha384 (0x0503)");
+        if client_groups_seen && !client_has_p384 {
+            logging::warn("bedrock", "NetherNet DTLS ClientHello supported_groups did not include secp384r1 (0x0018)");
+        }
+        if client_sigalgs_seen && !client_has_ecdsa_sha384 {
+            logging::warn("bedrock", "NetherNet DTLS ClientHello signature_algorithms did not include ecdsa_secp384r1_sha384 (0x0503)");
+        }
+        dtls_send_fatal_alert(sess, DTLS_ALERT_HANDSHAKE_FAILURE, reply_out);
+        return false;
     }
 
     // Verified ClientHello: start transcript fresh with this ClientHello (excluding HVR).
     sess.handshake_transcript.clear();
+    sess.transcript_overflow = false;
     sess.flight4_hs.clear();
     sess.server_fin_flight.clear();
     sess.server_fin_vd_set = false;
+    sess.client_fin_vd_set = false;
+    sess.rx_replay_init = false;
+    sess.rx_replay_top = 0;
+    sess.rx_replay_mask = 0;
     sess.rx_msg_seq_mask = 0;
     sess.reasm_active = false;
     sess.keys_derived = false;
@@ -231,6 +293,8 @@ fn dtls_handle_client_hello(
         return false;
     }
     for i in 48 { sess.ecdhe_priv[i] = _dtlshs_epriv_buf[i]; }
+    for i in _dtlshs_epriv_buf.len { _dtlshs_epriv_buf[i] = 0; }
+    _dtlshs_epriv_buf.clear();
     for i in 96 { sess.ecdhe_pub[i] = _dtlshs_epub_buf[i]; }
 
     // 1. ServerHello (0xC02B = TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256)
@@ -315,6 +379,10 @@ fn dtls_handle_client_hello(
     // 5. ServerHelloDone
     _dtlshs_msg_buf.clear();
     dtls_append_handshake_msg(sess, DTLS_HS_SERVER_HELLO_DONE, _dtlshs_msg_buf, true, reply_out);
+    if sess.transcript_overflow {
+        logging::warn("bedrock", "NetherNet DTLS handshake transcript overflow");
+        return false;
+    }
 
     sess.state = DTLS_STATE_HELLO_SENT;
     return true;
@@ -325,7 +393,7 @@ fn dtls_handle_client_key_exchange(sess: DtlsSession&, msg_seq: u16, body: const
         logging::warn("bedrock", "NetherNet DTLS ClientKeyExchange received in unexpected state");
         return false;
     }
-    if body.len < 98 || body[0] != 97 || body[1] != TLS_EC_POINT_UNCOMPRESSED {
+    if body.len != 98 || body[0] != 97 || body[1] != TLS_EC_POINT_UNCOMPRESSED {
         _dtlshs_wlog_buf.clear();
         format(_dtlshs_wlog_buf, "NetherNet DTLS ClientKeyExchange invalid point (len=", body.len, ")");
         logging::warn("bedrock", _dtlshs_wlog_buf);
@@ -333,13 +401,22 @@ fn dtls_handle_client_key_exchange(sess: DtlsSession&, msg_seq: u16, body: const
     }
 
     dtls_append_transcript(sess, DTLS_HS_CLIENT_KEY_EXCHANGE, msg_seq, body);
+    if sess.transcript_overflow {
+        logging::warn("bedrock", "NetherNet DTLS handshake transcript overflow");
+        return false;
+    }
 
     _dtlshs_pms_buf.clear();
     if !auth::p384_shared_secret(sess.ecdhe_priv, body[1..98], _dtlshs_pms_buf) || _dtlshs_pms_buf.len != 48 {
+        for i in _dtlshs_pms_buf.len { _dtlshs_pms_buf[i] = 0; }
+        _dtlshs_pms_buf.clear();
         logging::warn("bedrock", "NetherNet DTLS P-384 ECDHE shared secret failed");
         return false;
     }
-    if !dtls_derive_keys(sess, _dtlshs_pms_buf) {
+    let derived = dtls_derive_keys(sess, _dtlshs_pms_buf);
+    for i in _dtlshs_pms_buf.len { _dtlshs_pms_buf[i] = 0; }
+    _dtlshs_pms_buf.clear();
+    if !derived {
         logging::warn("bedrock", "NetherNet DTLS key derivation failed");
         return false;
     }

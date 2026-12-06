@@ -37,6 +37,13 @@ fn segment_hits_aabb(
     cx: f64, cy: f64, cz: f64,
     ex: f64, ey: f64, ez: f64,
 ) -> bool {
+    if !is_finite(x0) || !is_finite(y0) || !is_finite(z0)
+        || !is_finite(x1) || !is_finite(y1) || !is_finite(z1)
+        || !is_finite(cx) || !is_finite(cy) || !is_finite(cz)
+        || !is_finite(ex) || !is_finite(ey) || !is_finite(ez)
+        || ex < 0.0 || ey < 0.0 || ez < 0.0 {
+        return false;
+    }
     if abs(x0 - cx) <= ex && abs(y0 - cy) <= ey && abs(z0 - cz) <= ez {
         return true;
     }
@@ -46,6 +53,34 @@ fn segment_hits_aabb(
     if !slab_axis(y1 - y0, y0 - cy, ey, t_min, t_max) { return false; }
     if !slab_axis(z1 - z0, z0 - cz, ez, t_min, t_max) { return false; }
     return true;
+}
+
+fn apply_splash_instant_effect(p: player::Player&, eff_id: u8, amp: u8, scale: f64) {
+    if !is_finite(scale) || !(scale > 0.0) { return; }
+    let shift = if amp > 20 { 20 } else { amp as i32 };
+    if eff_id == player::EFFECT_INSTANT_HEALTH {
+        if !p.alive || p.health <= 0.0 { return; }
+        let heal = floor(scale * (4 << shift) + 0.5);
+        if is_finite(heal) && heal > 0.0 {
+            p.health += heal as f32;
+            if p.health > p.max_health { p.health = p.max_health; }
+            p.last_damage_absorbed_only = false;
+        }
+        return;
+    }
+    if eff_id == player::EFFECT_INSTANT_DAMAGE {
+        if !p.alive || p.gamemode == 1 || p.gamemode == 3 { return; }
+        let inst_dmg = floor(scale * (6 << shift) + 0.5);
+        if is_finite(inst_dmg) && inst_dmg > 0.0 {
+            let dealt = player::apply_damage_with_epf_cause(p, inst_dmg, false, true, 0, "magic");
+            if is_finite(dealt) && dealt > 0.0 {
+                p.pending_hurt = true;
+                p.pending_hurt_yaw = 0.0;
+            }
+        }
+        return;
+    }
+    let _ = player::apply_effect(p, eff_id, amp, 1);
 }
 
 fn apply_splash_potion_dim(
@@ -60,29 +95,40 @@ fn apply_splash_potion_dim(
     dmg:              f64,
     direct_target_id: i32,
 ) {
+    if !is_finite(cx) || !is_finite(cy) || !is_finite(cz) { return; }
+    let safe_dmg = if is_finite(dmg) && dmg > 0.0 { dmg } else { 0.0 };
     let r2 = SPLASH_RADIUS * SPLASH_RADIUS;
     for &p in pmgr.players {
         if !p.online || !p.alive || p.gamemode == 3 || p.dim != dim { continue; }
+        if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) { continue; }
+        let half_h = if p.sneaking { PLAYER_SNEAK_HEIGHT * 0.5 } else { PLAYER_HEIGHT * 0.5 };
         let dx = p.x - cx;
-        let dy = (p.y + 0.9) - cy;
+        let dy = (p.y + half_h) - cy;
         let dz = p.z - cz;
         let d2 = dx * dx + dy * dy + dz * dz;
-        if d2 > r2 { continue; }
-        let scale = if direct_target_id >= 0 && p.entity_id == direct_target_id {
+        if !is_finite(d2) || !(d2 <= r2) { continue; }
+        let raw_scale = if direct_target_id >= 0 && p.entity_id == direct_target_id {
             1.0
         } else {
             1.0 - (sqrt(d2) / SPLASH_RADIUS)
         };
+        if !is_finite(raw_scale) || !(raw_scale > 0.0) { continue; }
+        let scale = if raw_scale > 1.0 { 1.0 } else { raw_scale };
         if eff_id != player::EFFECT_NONE {
-            let scaled_ticks = if eff_ticks > 0 { (eff_ticks * scale) as i32 } else { 1 };
-            if eff_ticks <= 1 || scaled_ticks >= 20 {
-                let _ = player::apply_effect(p, eff_id, eff_amp, if scaled_ticks > 0 { scaled_ticks } else { 1 });
+            if eff_id == player::EFFECT_INSTANT_DAMAGE && safe_dmg > 0.0 {
+                // Explicit `dmg` below carries the scaled instant damage; skip duplicate hit.
+            } else if eff_id == player::EFFECT_INSTANT_HEALTH || eff_id == player::EFFECT_INSTANT_DAMAGE {
+                apply_splash_instant_effect(p, eff_id, eff_amp, scale);
+            } else {
+                let scaled_ticks = if eff_ticks > 0 { (eff_ticks * scale) as i32 } else { 1 };
+                if eff_ticks <= 1 || scaled_ticks >= 20 {
+                    let _ = player::apply_effect(p, eff_id, eff_amp, if scaled_ticks > 0 { scaled_ticks } else { 1 });
+                }
             }
         }
-        if dmg > 0.0 {
-            player::record_damage_cause(p, "magic", "");
-            let dealt = player::apply_damage(p, dmg * scale, false, true);
-            if dealt > 0.0 {
+        if safe_dmg > 0.0 {
+            let dealt = player::apply_damage_with_epf_cause(p, safe_dmg * scale, false, true, 0, "magic");
+            if is_finite(dealt) && dealt > 0.0 {
                 p.pending_hurt = true;
                 p.pending_hurt_yaw = 0.0;
             }
@@ -114,6 +160,7 @@ fn apply_splash_potion_by_id_dim(
     is_lingering:     bool,
     direct_target_id: i32,
 ) {
+    if !is_finite(cx) || !is_finite(cy) || !is_finite(cz) { return; }
     if potion_id < 0 || potion_id >= container::POTION_REGISTRY_COUNT { return; }
     let slot = container::potion_slot_from_protocol_id(potion_id);
     let spec = container::potion_effect_spec(slot);
@@ -124,26 +171,39 @@ fn apply_splash_potion_by_id_dim(
     let r2 = SPLASH_RADIUS * SPLASH_RADIUS;
     for &p in pmgr.players {
         if !p.online || !p.alive || p.gamemode == 3 || p.dim != dim { continue; }
+        if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) { continue; }
+        let half_h = if p.sneaking { PLAYER_SNEAK_HEIGHT * 0.5 } else { PLAYER_HEIGHT * 0.5 };
         let dx = p.x - cx;
-        let dy = (p.y + 0.9) - cy;
+        let dy = (p.y + half_h) - cy;
         let dz = p.z - cz;
         let d2 = dx * dx + dy * dy + dz * dz;
-        if d2 > r2 { continue; }
-        let scale = if direct_target_id >= 0 && p.entity_id == direct_target_id {
+        if !is_finite(d2) || !(d2 <= r2) { continue; }
+        let raw_scale = if direct_target_id >= 0 && p.entity_id == direct_target_id {
             1.0
         } else {
             1.0 - (sqrt(d2) / SPLASH_RADIUS)
         };
+        if !is_finite(raw_scale) || !(raw_scale > 0.0) { continue; }
+        let scale = if raw_scale > 1.0 { 1.0 } else { raw_scale };
+        let inst_scale = if is_lingering { scale * 0.5 } else { scale };
         if eid1 != player::EFFECT_NONE {
-            let scaled = if spec.is_instant { 1 } else { (base_dur * scale) as i32 };
-            if spec.is_instant || scaled >= 20 {
-                let _ = player::apply_effect(p, eid1, spec.amplifier1, if scaled > 0 { scaled } else { 1 });
+            if spec.is_instant || eid1 == player::EFFECT_INSTANT_HEALTH || eid1 == player::EFFECT_INSTANT_DAMAGE {
+                apply_splash_instant_effect(p, eid1, spec.amplifier1, inst_scale);
+            } else {
+                let scaled = (base_dur * scale) as i32;
+                if scaled >= 20 {
+                    let _ = player::apply_effect(p, eid1, spec.amplifier1, scaled);
+                }
             }
         }
         if eid2 != player::EFFECT_NONE {
-            let scaled = if spec.is_instant { 1 } else { (base_dur * scale) as i32 };
-            if spec.is_instant || scaled >= 20 {
-                let _ = player::apply_effect(p, eid2, spec.amplifier2, if scaled > 0 { scaled } else { 1 });
+            if spec.is_instant || eid2 == player::EFFECT_INSTANT_HEALTH || eid2 == player::EFFECT_INSTANT_DAMAGE {
+                apply_splash_instant_effect(p, eid2, spec.amplifier2, inst_scale);
+            } else {
+                let scaled = (base_dur * scale) as i32;
+                if scaled >= 20 {
+                    let _ = player::apply_effect(p, eid2, spec.amplifier2, scaled);
+                }
             }
         }
     }
@@ -169,62 +229,18 @@ fn projectile_already_pierced(pr: const Projectile&, entity_id: i32) -> bool {
 }
 
 fn projectile_record_pierce(pr: Projectile&, entity_id: i32) -> bool {
-    if pr.pierced_ids.len < 8 {
+    if !projectile_already_pierced(pr, entity_id) && pr.pierced_ids.len < 8 {
         pr.pierced_ids.push(entity_id);
     }
-    pr.pierced_count++;
-    return pr.pierce_level > 0 && pr.pierced_count <= pr.pierce_level;
-}
-
-// Side-table tracking explicit non-Overworld dimensions per Projectile.id for legacy ID-only
-// callers (`set_projectile_dim`); authoritative dimension is also stored/latched in `pr.dim`.
-struct ProjDimEntry {
-    id:  i32,
-    dim: i32,
-}
-
-var g_proj_dims: ProjDimEntry[>..] = [];
-
-fn clear_projectile_dim(proj_id: i32) {
-    var i: i64 = 0;
-    while i < g_proj_dims.len {
-        if g_proj_dims[i].id == proj_id {
-            let last = g_proj_dims.len - 1;
-            if i != last {
-                g_proj_dims[i] = g_proj_dims[last];
-            }
-            let _ = g_proj_dims.pop();
-            return;
-        }
-        i++;
+    if pr.pierced_count < 255 {
+        pr.pierced_count++;
     }
-}
-
-fn set_projectile_dim(proj_id: i32, dim: i32) {
-    if dim == world::DIM_OVERWORLD {
-        clear_projectile_dim(proj_id);
-        return;
-    }
-    for &e in g_proj_dims {
-        if e.id == proj_id {
-            e.dim = dim;
-            return;
-        }
-    }
-    g_proj_dims.push(ProjDimEntry { id: proj_id, dim: dim });
-}
-
-fn projectile_side_dim(proj_id: i32, fallback_dim: i32) -> i32 {
-    for e in g_proj_dims {
-        if e.id == proj_id { return e.dim; }
-    }
-    return fallback_dim;
+    // Cap effective pierce at 7 (8 total unique hits) matching `pierced_ids: i32[..8]`.
+    let max_pierce: u8 = if pr.pierce_level > 7 { 7 } else { pr.pierce_level };
+    return max_pierce > 0 && pr.pierced_count <= max_pierce && pr.pierced_ids.len < 8;
 }
 
 fn projectile_dim(pr: const Projectile&, pmgr: player::Manager&, mstore: mob::Store&, check_mobs: bool) -> i32 {
-    for e in g_proj_dims {
-        if e.id == pr.id { return e.dim; }
-    }
     if pr.dim != world::DIM_OVERWORLD {
         return pr.dim;
     }
@@ -244,6 +260,43 @@ fn projectile_dim(pr: const Projectile&, pmgr: player::Manager&, mstore: mob::St
     return world::DIM_OVERWORLD;
 }
 
+// Appends a projectile hit while preserving the newest `PROJ_MAX_HITS` entries (never wipes all hits).
+fn push_projectile_hit(s: ProjectileStore&, hit: ProjectileHit) {
+    if s.hits.len >= PROJ_MAX_HITS {
+        var i: i64 = 1;
+        while i < s.hits.len {
+            s.hits[i - 1] = s.hits[i];
+            i++;
+        }
+        s.hits[s.hits.len - 1] = hit;
+        return;
+    }
+    s.hits.push(hit);
+}
+
+fn fireball_explode_dim(
+    w:           world::World&,
+    dim:         i32,
+    pmgr:        player::Manager&,
+    mstore:      mob::Store&,
+    x:           f64,
+    y:           f64,
+    z:           f64,
+    blast_power: f32,
+    check_mobs:  bool,
+) {
+    if !is_finite(x) || !is_finite(y) || !is_finite(z)
+        || !is_finite(blast_power as f64) || !(blast_power > 0.0) {
+        return;
+    }
+    let clamped: f32 = if blast_power > EXPLOSION_MAX_POWER { EXPLOSION_MAX_POWER } else { blast_power };
+    apply_explosion_tnt_knockback_dim(g_primed_tnt, w, dim, -1, x, y, z, clamped);
+    let res = explode_internal_dim(w, dim, pmgr, mstore, x, y, z, clamped, true, check_mobs);
+    for tnt_hit in res.tnt_ignitions {
+        let _ = spawn_primed_tnt_chain_dim(g_primed_tnt, w, dim, tnt_hit.x, tnt_hit.y, tnt_hit.z);
+    }
+}
+
 fn tick_projectiles_internal(
     s:          ProjectileStore&,
     w:          world::World&,
@@ -252,14 +305,17 @@ fn tick_projectiles_internal(
     check_mobs: bool,
 ) -> i32 {
     var entity_hits: i32 = 0;
-    if s.hits.len >= 512 { s.hits.clear(); }
 
     for &pr in s.items {
         if !pr.alive { continue; }
+        if !is_finite(pr.x) || !is_finite(pr.y) || !is_finite(pr.z)
+            || !is_finite(pr.vx) || !is_finite(pr.vy) || !is_finite(pr.vz) {
+            pr.alive = false;
+            continue;
+        }
         pr.age_ticks++;
         if pr.age_ticks > PROJ_MAX_AGE {
             pr.alive = false;
-            clear_projectile_dim(pr.id);
             continue;
         }
 
@@ -268,9 +324,13 @@ fn tick_projectiles_internal(
         let pr_dim = if pr.age_ticks == 1 {
             projectile_dim(pr, pmgr, mstore, check_mobs)
         } else {
-            projectile_side_dim(pr.id, pr.dim)
+            pr.dim
         };
         pr.dim = pr_dim;
+        let d_min_y = combat_dim_min_y(pr_dim);
+        let d_max_y = combat_dim_max_y(pr_dim);
+        let d_min_yf = d_min_y as f64;
+        let d_max_yf = (d_max_y as f64) + 1.0;
         let grav = gravity_for_kind(pr.kind);
         let sub_dx = pr.vx / PROJ_SUBSTEPS;
         let sub_dy = pr.vy / PROJ_SUBSTEPS;
@@ -282,22 +342,30 @@ fn tick_projectiles_internal(
             let ny = pr.y + sub_dy;
             let nz = pr.z + sub_dz;
 
-            // 1. Out-of-bounds check
-            if ny < chunk::MIN_Y || ny > chunk::MAX_Y + 1.0 {
+            // 1. Out-of-bounds & non-finite check (dimension-aware Y bounds)
+            if !is_finite(nx) || !is_finite(ny) || !is_finite(nz)
+                || ny < d_min_yf || ny > d_max_yf {
                 pr.alive = false;
                 impacted = true;
                 break;
             }
 
             // 2. Solid block collision
-            let blk = world::get_block_dim(w, pr_dim, floor(nx) as i32, floor(ny) as i32, floor(nz) as i32);
+            let bx = safe_floor_i32(nx);
+            let by = safe_floor_i32(ny);
+            let bz = safe_floor_i32(nz);
+            let blk = if by >= d_min_y && by <= d_max_y {
+                world::get_block_dim(w, pr_dim, bx, by, bz)
+            } else {
+                blocks::AIR
+            };
             if blocks::is_solid(blk) {
                 pr.x = nx;
                 pr.y = ny;
                 pr.z = nz;
                 pr.alive = false;
                 impacted = true;
-                s.hits.push(ProjectileHit {
+                push_projectile_hit(s, ProjectileHit {
                     proj_id:     pr.id,
                     proj_kind:   pr.kind,
                     shooter_id:  pr.shooter,
@@ -309,8 +377,8 @@ fn tick_projectiles_internal(
                     damage:      0.0,
                     dim:         pr_dim,
                 });
-                if pr.kind == PROJ_FIREBALL && pr.blast_power > 0.0 {
-                    let _ = explode_internal_dim(w, pr_dim, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
+                if pr.kind == PROJ_FIREBALL && is_finite(pr.blast_power as f64) && pr.blast_power > 0.0 {
+                    fireball_explode_dim(w, pr_dim, pmgr, mstore, nx, ny, nz, pr.blast_power, check_mobs);
                 } else if pr.kind == PROJ_SPLASH_POTION {
                     if pr.potion_id >= 0 {
                         apply_splash_potion_by_id_dim(pmgr, pr_dim, nx, ny, nz, pr.potion_id, pr.is_lingering, -1);
@@ -324,15 +392,21 @@ fn tick_projectiles_internal(
             // 3. Swept AABB Player collision
             var stopped_on_player = false;
             for &p in pmgr.players {
-                if !p.online || !p.alive || p.gamemode == 3 || p.dim != pr_dim || p.entity_id == pr.shooter { continue; }
+                if !p.online || !p.alive || p.gamemode == 3 || p.dim != pr_dim { continue; }
+                if !pr.shooter_is_mob && p.entity_id == pr.shooter && pr.age_ticks < PROJ_SELF_HIT_TICKS { continue; }
+                if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) { continue; }
                 if projectile_already_pierced(pr, p.entity_id) { continue; }
+                let p_h = if p.sneaking { PLAYER_SNEAK_HEIGHT } else { PLAYER_HEIGHT };
                 let hit = segment_hits_aabb(
                     pr.x, pr.y, pr.z, nx, ny, nz,
-                    p.x, p.y + 0.9, p.z,
-                    PLAYER_HALF_WIDTH, PLAYER_HEIGHT * 0.5 + PLAYER_INFLATE_Y, PLAYER_HALF_WIDTH,
+                    p.x, p.y + p_h * 0.5, p.z,
+                    PLAYER_HALF_WIDTH, p_h * 0.5 + PLAYER_INFLATE_Y, PLAYER_HALF_WIDTH,
                 );
                 if hit {
-                    var eff_dmg = pr.damage + (if pr.is_crit { pr.crit_bonus } else { 0.0 });
+                    let base_d = if is_finite(pr.damage) && pr.damage > 0.0 { pr.damage } else { 0.0 };
+                    let crit_d = if pr.is_crit && is_finite(pr.crit_bonus) && pr.crit_bonus > 0.0 { pr.crit_bonus } else { 0.0 };
+                    var eff_dmg = base_d + crit_d;
+                    if !is_finite(eff_dmg) { eff_dmg = 0.0; }
                     if pr.kind == PROJ_SPLASH_POTION {
                         if pr.potion_id >= 0 {
                             apply_splash_potion_by_id_dim(pmgr, pr_dim, nx, ny, nz, pr.potion_id, pr.is_lingering, p.entity_id);
@@ -343,9 +417,11 @@ fn tick_projectiles_internal(
                         // Vanilla Java 26.3: Piercing (>0) bypasses shields; axe-disabled shields cannot block.
                         let blockable = (pr.kind == PROJ_ARROW || pr.kind == PROJ_SPECTRAL_ARROW || pr.kind == PROJ_TRIDENT)
                             && pr.pierce_level == 0
-                            && p.shield_disable_ticks == 0;
-                        let has_shield = combat::is_shield_item(player::offhand_item(p).item_id)
-                            || combat::is_shield_item(player::held_item(p).item_id);
+                            && p.shield_disable_ticks <= 0;
+                        let off_it = player::offhand_item(p);
+                        let main_it = player::held_item(p);
+                        let has_shield = (off_it.count > 0 && combat::is_shield_item(off_it.item_id))
+                            || (main_it.count > 0 && combat::is_shield_item(main_it.item_id));
                         let rem, blocked = combat::apply_shield_block(eff_dmg, has_shield && blockable, p.sneaking);
                         if blocked {
                             eff_dmg = rem;
@@ -355,17 +431,25 @@ fn tick_projectiles_internal(
                             let punch_h = if pr.punch_level > 0 { pr.punch_level * PUNCH_KB_PER_LEVEL } else { 0.0 };
                             let kb_h = BASE_PROJ_KB_HORIZ + punch_h;
                             let kb_y = if pr.punch_level > 0 { 0.4 + PUNCH_KB_UPWARD } else { 0.4 };
+                            let has_dir = is_finite(hlen) && hlen > 0.001;
+                            let kbx = if has_dir { (pr.vx / hlen) * kb_h } else { 0.0 };
+                            let kbz = if has_dir { (pr.vz / hlen) * kb_h } else { 0.0 };
                             if eff_dmg > 0.0 {
-                                player::record_damage_cause(p, "projectile", "");
-                                let dealt = player::apply_damage_with_epf(p, eff_dmg, false, false, p.projectile_protection_epf);
-                                if dealt > 0.0 {
+                                let dealt = player::apply_damage_with_epf_cause(p, eff_dmg, false, false, p.projectile_protection_epf, "projectile");
+                                if is_finite(dealt) && dealt > 0.0 {
                                     p.pending_hurt = true;
                                     p.pending_hurt_yaw = 0.0;
-                                    if hlen > 0.001 {
-                                        p.pending_kb = true;
-                                        p.pending_kb_x = (pr.vx / hlen) * kb_h;
-                                        p.pending_kb_y = kb_y;
-                                        p.pending_kb_z = (pr.vz / hlen) * kb_h;
+                                    if has_dir && is_finite(kbx) && is_finite(kbz) {
+                                        if p.pending_kb {
+                                            p.pending_kb_x = (if is_finite(p.pending_kb_x) { p.pending_kb_x } else { 0.0 }) + kbx;
+                                            p.pending_kb_y = (if is_finite(p.pending_kb_y) { p.pending_kb_y } else { 0.0 }) + kb_y;
+                                            p.pending_kb_z = (if is_finite(p.pending_kb_z) { p.pending_kb_z } else { 0.0 }) + kbz;
+                                        } else {
+                                            p.pending_kb = true;
+                                            p.pending_kb_x = kbx;
+                                            p.pending_kb_y = kb_y;
+                                            p.pending_kb_z = kbz;
+                                        }
                                     }
                                 }
                             }
@@ -380,25 +464,28 @@ fn tick_projectiles_internal(
                             }
                             if pr.flame || pr.kind == PROJ_FIREBALL {
                                 if !player::has_effect(p, player::EFFECT_FIRE_RESISTANCE) {
-                                    p.fire_ticks = FLAME_BURN_TICKS;
+                                    if p.fire_ticks < FLAME_BURN_TICKS {
+                                        p.fire_ticks = FLAME_BURN_TICKS;
+                                    }
                                     p.on_fire = true;
                                 }
                             }
-                            if pr.kind == PROJ_FIREBALL && pr.blast_power > 0.0 {
-                                let _ = explode_internal_dim(w, pr_dim, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
+                            if pr.kind == PROJ_FIREBALL && is_finite(pr.blast_power as f64) && pr.blast_power > 0.0 {
+                                fireball_explode_dim(w, pr_dim, pmgr, mstore, nx, ny, nz, pr.blast_power, check_mobs);
                             }
                             // Knockback impulse along projectile travel direction
-                            if hlen > 0.001 {
-                                p.push_vx += (pr.vx / hlen) * kb_h;
-                                p.push_vy += if pr.punch_level > 0 { PUNCH_KB_UPWARD } else { 0.1 };
-                                p.push_vz += (pr.vz / hlen) * kb_h;
+                            if has_dir && is_finite(kbx) && is_finite(kbz) {
+                                let push_y = if pr.punch_level > 0 { PUNCH_KB_UPWARD } else { 0.1 };
+                                p.push_vx = (if is_finite(p.push_vx) { p.push_vx } else { 0.0 }) + kbx;
+                                p.push_vy = (if is_finite(p.push_vy) { p.push_vy } else { 0.0 }) + push_y;
+                                p.push_vz = (if is_finite(p.push_vz) { p.push_vz } else { 0.0 }) + kbz;
                             }
                         }
                     } else {
                         eff_dmg = 0.0;
                     }
                     entity_hits++;
-                    s.hits.push(ProjectileHit {
+                    push_projectile_hit(s, ProjectileHit {
                         proj_id:     pr.id,
                         proj_kind:   pr.kind,
                         shooter_id:  pr.shooter,
@@ -431,10 +518,15 @@ fn tick_projectiles_internal(
                 for mi in mstore.mobs.len {
                     if mi >= mstore.mobs.len { break; }
                     let m .= mstore.mobs[mi];
-                    if !m.alive || m.dim != pr_dim || m.entity_id == pr.shooter { continue; }
+                    if !m.alive || m.dim != pr_dim { continue; }
+                    if pr.shooter_is_mob && m.entity_id == pr.shooter && pr.age_ticks < PROJ_SELF_HIT_TICKS { continue; }
                     if projectile_already_pierced(pr, m.entity_id) { continue; }
                     let def = mob::def_by_id(m.species);
                     let mw, mh = mob::mob_hitbox_size(m, def);
+                    if !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z)
+                        || !is_finite(mw) || !is_finite(mh) {
+                        continue;
+                    }
                     let hit = segment_hits_aabb(
                         pr.x, pr.y, pr.z, nx, ny, nz,
                         m.x, m.y + mh * 0.5, m.z,
@@ -447,11 +539,18 @@ fn tick_projectiles_internal(
                         let hlen = sqrt(pr.vx * pr.vx + pr.vz * pr.vz);
                         let kb_h = BASE_PROJ_KB_HORIZ
                             + (if pr.punch_level > 0 { pr.punch_level * PUNCH_KB_PER_LEVEL } else { 0.0 });
-                        if hlen > 0.001 {
-                            kb_x = (pr.vx / hlen) * kb_h;
-                            kb_z = (pr.vz / hlen) * kb_h;
+                        if is_finite(hlen) && hlen > 0.001 {
+                            let ckx = (pr.vx / hlen) * kb_h;
+                            let ckz = (pr.vz / hlen) * kb_h;
+                            if is_finite(ckx) && is_finite(ckz) {
+                                kb_x = ckx;
+                                kb_z = ckz;
+                            }
                         }
-                        var dmg = pr.damage + (if pr.is_crit { pr.crit_bonus } else { 0.0 });
+                        let base_d = if is_finite(pr.damage) && pr.damage > 0.0 { pr.damage } else { 0.0 };
+                        let crit_d = if pr.is_crit && is_finite(pr.crit_bonus) && pr.crit_bonus > 0.0 { pr.crit_bonus } else { 0.0 };
+                        var dmg = base_d + crit_d;
+                        if !is_finite(dmg) { dmg = 0.0; }
                         // Vanilla: snowballs deal 3.0 damage to Blazes!
                         if pr.kind == PROJ_SNOWBALL && m.species == mob::MOB_BLAZE {
                             dmg = 3.0;
@@ -462,13 +561,24 @@ fn tick_projectiles_internal(
                             } else {
                                 apply_splash_potion_dim(pmgr, pr_dim, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, dmg, -1);
                             }
+                            if dmg > 0.0 {
+                                let _, _, _ = mob::damage_mob_by_attacker(mstore, mi, pr.shooter, dmg as f32, 0.0, 0.0);
+                            }
+                        } else {
+                            let _, _, _ = mob::damage_mob_by_attacker(mstore, mi, pr.shooter, dmg as f32, kb_x, kb_z);
+                            if (pr.flame || pr.kind == PROJ_FIREBALL) && !def.fire_immune {
+                                if mi < mstore.mobs.len && mstore.mobs[mi].entity_id == mob_eid && mstore.mobs[mi].alive {
+                                    if mstore.mobs[mi].fire_ticks < FLAME_BURN_TICKS {
+                                        mstore.mobs[mi].fire_ticks = FLAME_BURN_TICKS;
+                                    }
+                                }
+                            }
                         }
-                        let _, _, _ = mob::damage_mob_by_attacker(mstore, mi, pr.shooter, dmg as f32, kb_x, kb_z);
-                        if pr.kind == PROJ_FIREBALL && pr.blast_power > 0.0 {
-                            let _ = explode_internal_dim(w, pr_dim, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
+                        if pr.kind == PROJ_FIREBALL && is_finite(pr.blast_power as f64) && pr.blast_power > 0.0 {
+                            fireball_explode_dim(w, pr_dim, pmgr, mstore, nx, ny, nz, pr.blast_power, check_mobs);
                         }
                         entity_hits++;
-                        s.hits.push(ProjectileHit {
+                        push_projectile_hit(s, ProjectileHit {
                             proj_id:     pr.id,
                             proj_kind:   pr.kind,
                             shooter_id:  pr.shooter,
@@ -503,15 +613,14 @@ fn tick_projectiles_internal(
 
         if !impacted {
             // Vanilla Java 26.3 order: scale all 3 axes by air/water drag, THEN apply gravity.
-            let in_water = world::get_block_dim(w, pr_dim, floor(pr.x) as i32, floor(pr.y) as i32, floor(pr.z) as i32) == blocks::WATER;
+            let wy = safe_floor_i32(pr.y);
+            let in_water = wy >= d_min_y && wy <= d_max_y
+                && world::get_block_dim(w, pr_dim, safe_floor_i32(pr.x), wy, safe_floor_i32(pr.z)) == blocks::WATER;
             let drag = if in_water { water_drag_for_kind(pr.kind) } else { drag_for_kind(pr.kind) };
             pr.vx *= drag;
             pr.vy *= drag;
             pr.vz *= drag;
             pr.vy -= grav;
-        }
-        if !pr.alive {
-            clear_projectile_dim(pr.id);
         }
     }
 
@@ -551,19 +660,32 @@ fn arrow_base_damage(power_level: i32) -> f64 {
     return ARROW_BASE_DAMAGE + power_level * 0.5 + 0.5;
 }
 
+fn arrow_base_int_damage(base_damage: f64, speed: f64) -> i32 {
+    if !is_finite(base_damage) || !is_finite(speed)
+        || !(base_damage > 0.0) || !(speed > 0.0) {
+        return 0;
+    }
+    let prod = speed * base_damage;
+    if !is_finite(prod) || prod >= ARROW_MAX_INT_DMG {
+        return ARROW_MAX_INT_DMG as i32;
+    }
+    let c = ceil(prod);
+    if !is_finite(c) || !(c > 0.0) { return 0; }
+    if c >= ARROW_MAX_INT_DMG { return ARROW_MAX_INT_DMG as i32; }
+    return c as i32;
+}
+
 // Vanilla Java 26.3 arrow impact damage bounds [min_dmg, max_dmg] for a given base_damage and speed.
 // Base int = ceil(max(0.0, speed * base_damage)); crit adds random.nextInt(base_int / 2 + 2) -> [0, base_int/2 + 1].
 fn arrow_crit_damage_bounds(base_damage: f64, speed: f64) -> i32, i32 {
-    let raw = if speed * base_damage > 0.0 { speed * base_damage } else { 0.0 };
-    let lo = ceil(raw) as i32;
+    let lo = arrow_base_int_damage(base_damage, speed);
     let hi = lo + (lo / 2) + 1;
     return lo, hi;
 }
 
 // Deterministic vanilla Java 26.3 arrow impact damage with explicit crit_roll in [0, base/2 + 1].
 fn arrow_impact_damage(base_damage: f64, speed: f64, is_crit: bool, crit_roll: i32) -> f64 {
-    let raw = if speed * base_damage > 0.0 { speed * base_damage } else { 0.0 };
-    var dmg = ceil(raw) as i32;
+    var dmg = arrow_base_int_damage(base_damage, speed);
     if is_crit {
         let max_bonus = (dmg / 2) + 1;
         let bonus = if crit_roll < 0 { 0 } else if crit_roll > max_bonus { max_bonus } else { crit_roll };
@@ -574,8 +696,7 @@ fn arrow_impact_damage(base_damage: f64, speed: f64, is_crit: bool, crit_roll: i
 
 // RNG-driven vanilla Java 26.3 arrow impact damage: crit adds r.rand_int(dmg / 2 + 2).
 fn arrow_impact_damage_rng(base_damage: f64, speed: f64, is_crit: bool, r: rng&) -> f64 {
-    let raw = if speed * base_damage > 0.0 { speed * base_damage } else { 0.0 };
-    var dmg = ceil(raw) as i32;
+    var dmg = arrow_base_int_damage(base_damage, speed);
     if is_crit {
         let span = (dmg / 2) + 2;
         dmg += r.rand_int(span) as i32;

@@ -18,11 +18,11 @@ const SERVER_MODE_INVALID:   u8 = 255;
 
 struct WeatherDurations {
     clear_min_sec:   i32 = 600,
-    clear_max_sec:   i32 = 1800,
-    rain_min_sec:    i32 = 180,
-    rain_max_sec:    i32 = 420,
-    thunder_min_sec: i32 = 120,
-    thunder_max_sec: i32 = 300,
+    clear_max_sec:   i32 = 9000,
+    rain_min_sec:    i32 = 600,
+    rain_max_sec:    i32 = 1200,
+    thunder_min_sec: i32 = 180,
+    thunder_max_sec: i32 = 780,
 }
 
 struct WorldConfig {
@@ -65,7 +65,7 @@ struct BedrockConfig {
     port:                  i32       = 19132,
     auth_disabled:         bool      = true,
     max_players:           i32       = 20,
-    view_distance:         i32       = 8,
+    view_distance:         i32       = 10,
     resource_pack_path:    u8[..128] = "",
     resource_pack_subpack: u8[..64]  = "",
 }
@@ -115,12 +115,12 @@ struct ExtensionsConfig {
 
 struct Config {
     server_name:      u8[..64]            = "LivingWorld Server",
-    motd:             u8[..128]           = "LivingWorld Server (Goose)",
+    motd:             u8[..128]           = "LivingWorld Server",
     server_mode:      u8                  = SERVER_MODE_CROSSPLAY,
     plugins_dir:      u8[..128]           = "",
     default_gamemode: i32                 = 0,
     mechanics_mode:   u8[..16]            = "java",
-    default_op:       u8[..32]            = "Aofsnorth",
+    default_op:       u8[..32]            = "",
     ops:              u8[..32][..64]      = [],
     world:            WorldConfig         = WorldConfig {},
     java:             JavaConfig          = JavaConfig {},
@@ -152,12 +152,28 @@ fn difficulty_byte(w: WorldConfig) -> u8 {
     return 2; // normal
 }
 
+fn format_host_port(host: const u8[:], port: i32, out: u8[>..]&) {
+    var has_colon = false;
+    for i in host.len {
+        if host[i] == ':' {
+            has_colon = true;
+            break;
+        }
+    }
+    let bracketed = host.len >= 2 && host[0] == '[' && host[host.len - 1] == ']';
+    if has_colon && !bracketed {
+        format(out, "[", host, "]:", port);
+    } else {
+        format(out, host, ":", port);
+    }
+}
+
 fn java_address(cfg: Config, out: u8[>..]&) {
-    format(out, cfg.java.bind, ":", cfg.java.port);
+    format_host_port(cfg.java.bind, cfg.java.port, out);
 }
 
 fn bedrock_address(cfg: Config, out: u8[>..]&) {
-    format(out, cfg.bedrock.bind, ":", cfg.bedrock.port);
+    format_host_port(cfg.bedrock.bind, cfg.bedrock.port, out);
 }
 
 fn copy_limited(dst: u8[..16]&, src: const u8[:]) {

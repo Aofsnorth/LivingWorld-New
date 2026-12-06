@@ -67,13 +67,76 @@ fn clear() {
     ring_dirty = true;
 }
 
+// Append untrusted log text with ANSI escape sequences (CSI/OSC/ESC) stripped and C0/DEL controls mapped to space.
+fn append_sanitized(out: u8[>..]&, src: const u8[:]) {
+    var i: i64 = 0;
+    while i < src.len {
+        let b = src[i];
+        if b == 27 {
+            i++;
+            if i < src.len && src[i] == '[' {
+                i++;
+                while i < src.len {
+                    let c = src[i];
+                    i++;
+                    if c >= 0x40 && c <= 0x7E { break; }
+                }
+            } else if i < src.len && src[i] == ']' {
+                i++;
+                while i < src.len {
+                    let c = src[i];
+                    if c == 0x07 { i++; break; }
+                    if c == 27 && i + 1 < src.len && src[i + 1] == '\\' { i += 2; break; }
+                    i++;
+                }
+            } else if i < src.len && src[i] >= 0x40 && src[i] <= 0x5F {
+                i++;
+            }
+            continue;
+        }
+        if b < 0x20 || b == 0x7F {
+            out.push(' ');
+        } else {
+            out.push(b);
+        }
+        i++;
+    }
+}
+
 fn push_line(line: const u8[:]) {
     let slot = ring_write % RING_CAP;
     if ring_lines.len <= slot {
         ring_lines.push("");
     }
     ring_lines[slot].clear();
-    let n = if line.len < LINE_MAX { line.len } else { LINE_MAX };
+    var n = if line.len < LINE_MAX { line.len } else { LINE_MAX };
+    if n < line.len {
+        // UTF-8 safe truncation: do not split inside a multi-byte sequence (10xxxxxx continuation).
+        while n > 0 && (line[n] & 0xC0) == 0x80 {
+            n--;
+        }
+        // Avoid leaving an unclosed trailing ANSI escape sequence when truncated at LINE_MAX.
+        var scan = if n > 16 { n - 16 } else { 0 };
+        var last_esc: i64 = -1;
+        while scan < n {
+            if line[scan] == 27 { last_esc = scan; }
+            scan++;
+        }
+        if last_esc >= 0 {
+            var closed = false;
+            if last_esc + 1 < n && line[last_esc + 1] == '[' {
+                var k = last_esc + 2;
+                while k < n {
+                    if line[k] >= 0x40 && line[k] <= 0x7E {
+                        closed = true;
+                        break;
+                    }
+                    k++;
+                }
+            }
+            if !closed { n = last_esc; }
+        }
+    }
     for i in n { ring_lines[slot].push(line[i]); }
     ring_write++;
     if ring_count < RING_CAP { ring_count++; }
@@ -111,7 +174,9 @@ fn append_colored_level(out: u8[>..]&, level: const u8[:]) {
     } else if level == "FATAL" {
         out.append("\x1b[31m[FATAL]\x1b[0m");
     } else {
-        format(out, "[", level, "]");
+        out.push('[');
+        append_sanitized(out, level);
+        out.push(']');
     }
 }
 
@@ -125,7 +190,9 @@ fn append_colored_tag(out: u8[>..]&, tag: const u8[:]) {
     } else if tag == "SkinBridge" || tag == "skinbridge" {
         out.append("\x1b[34m[SkinBridge]\x1b[0m");
     } else {
-        format(out, "[", tag, "]");
+        out.push('[');
+        append_sanitized(out, tag);
+        out.push(']');
     }
 }
 
@@ -139,14 +206,20 @@ fn emit(level: const u8[:], tag: const u8[:], msg: const u8[:]) {
         colored.push(' ');
         append_colored_tag(colored, tag);
         colored.push(' ');
-        colored.append(msg);
+        append_sanitized(colored, msg);
         push_line(colored);
         if !tui_active {
             print(colored);
         }
     } else {
         var line: u8[>..] = [];
-        format(line, ts, " [", level, "] [", tag, "] ", msg);
+        line.append(ts);
+        line.append(" [");
+        append_sanitized(line, level);
+        line.append("] [");
+        append_sanitized(line, tag);
+        line.append("] ");
+        append_sanitized(line, msg);
         push_line(line);
         if !tui_active {
             print(line);
@@ -155,9 +228,11 @@ fn emit(level: const u8[:], tag: const u8[:], msg: const u8[:]) {
 }
 
 fn raw(line: const u8[:]) {
-    push_line(line);
+    var clean: u8[>..] = [];
+    append_sanitized(clean, line);
+    push_line(clean);
     if !tui_active {
-        print(line);
+        print(clean);
     }
 }
 

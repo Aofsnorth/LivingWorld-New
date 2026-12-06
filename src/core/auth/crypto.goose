@@ -135,8 +135,32 @@ fn mc_server_hash(server_id: const u8[:], shared_secret: const u8[:], pub_key_de
     crypto_wipe_and_clear(g_crypto_hash_in);
 }
 
+fn is_url_unreserved(b: u8) -> bool {
+    return (b >= 'A' && b <= 'Z')
+        || (b >= 'a' && b <= 'z')
+        || (b >= '0' && b <= '9')
+        || b == '-' || b == '_' || b == '.' || b == '~';
+}
+
+fn append_url_query_escaped(src: const u8[:], out: u8[>..]&) {
+    let hex = "0123456789ABCDEF";
+    for i in src.len {
+        let b = src[i];
+        if is_url_unreserved(b) {
+            out.push(b);
+        } else {
+            out.push('%');
+            out.push(hex[(b >> 4) & 0x0F]);
+            out.push(hex[b & 0x0F]);
+        }
+    }
+}
+
 fn mojang_has_joined_url(username: const u8[:], server_hash: const u8[:], out: u8[>..]&) {
-    format(out, "https://sessionserver.mojang.com/session/minecraft/hasJoined?username=", username, "&serverId=", server_hash);
+    out.append("https://sessionserver.mojang.com/session/minecraft/hasJoined?username=");
+    append_url_query_escaped(username, out);
+    out.append("&serverId=");
+    append_url_query_escaped(server_hash, out);
 }
 
 fn aes128_cfb8_encrypt(key: const u8[:], iv: const u8[:], plain: const u8[:], out: u8[>..]&) -> bool {

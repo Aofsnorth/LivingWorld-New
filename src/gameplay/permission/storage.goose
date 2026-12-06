@@ -47,7 +47,14 @@ fn encode_json(eng: Engine&, out: u8[>..]&) {
         out.append(" {\n      \"is_op\": ");
         json::format_bool(out, eng.users[ui].is_op);
         out.append(",\n      \"op_level\": ");
-        json::format_int(out, op_level_of(eng, eng.users[ui].username));
+        let eff_lvl = if eng.users[ui].op_level > OP_LEVEL_NONE {
+            clamp_op_level(eng.users[ui].op_level)
+        } else if eng.users[ui].is_op {
+            OP_LEVEL_OWNER
+        } else {
+            OP_LEVEL_NONE
+        };
+        json::format_int(out, eff_lvl);
         out.append(",\n      \"bypasses_player_limit\": ");
         json::format_bool(out, eng.users[ui].bypasses_player_limit);
         out.append(",\n      \"groups\": [");
@@ -83,7 +90,9 @@ fn decode_json(raw: const u8[:], eng: Engine&) -> bool {
                 var g = Group { name: gkey, weight: 0, prefix: "", parents: [], permissions: [] };
                 json::each_member(r) { field =>
                     if field == "weight" {
-                        g.weight = json::read_int(r) as i32;
+                        let w64 = json::read_int(r);
+                        let wcl = if w64 < -2147483648 { -2147483648 } else if w64 > 2147483647 { 2147483647 } else { w64 };
+                        g.weight = wcl as i32;
                     } else if field == "prefix" {
                         let s = json::read_string(r, scratch);
                         copy_raw32(g.prefix, s);
@@ -91,16 +100,32 @@ fn decode_json(raw: const u8[:], eng: Engine&) -> bool {
                         json::each_element(r) {
                             let ps = json::read_string(r, scratch);
                             let pk = make_name32(ps);
-                            if pk.len > 0 && g.parents.len < MAX_GROUP_PARENTS {
-                                g.parents.push(pk);
+                            if pk.len > 0 && pk != g.name {
+                                var dup_p = false;
+                                for ep in g.parents {
+                                    if ep == pk { dup_p = true; break; }
+                                }
+                                if !dup_p && g.parents.len < MAX_GROUP_PARENTS {
+                                    g.parents.push(pk);
+                                }
                             }
                         };
                     } else if field == "permissions" {
                         json::each_member(r) { pnode =>
                             let allow = json::read_bool(r);
                             let rule = make_rule(pnode, allow);
-                            if rule.node.len > 0 && g.permissions.len < MAX_GROUP_PERMS {
-                                g.permissions.push(rule);
+                            if rule.node.len > 0 {
+                                var updated = false;
+                                for &er in g.permissions {
+                                    if er.node == rule.node {
+                                        er.allow = rule.allow;
+                                        updated = true;
+                                        break;
+                                    }
+                                }
+                                if !updated && g.permissions.len < MAX_GROUP_PERMS {
+                                    g.permissions.push(rule);
+                                }
                             }
                         };
                     } else {
@@ -108,7 +133,12 @@ fn decode_json(raw: const u8[:], eng: Engine&) -> bool {
                     }
                 };
                 if g.name.len > 0 {
-                    parsed.groups.push(g);
+                    let eidx = find_group_index(parsed, g.name);
+                    if eidx >= 0 {
+                        parsed.groups[eidx] = g;
+                    } else {
+                        parsed.groups.push(g);
+                    }
                 }
             };
         } else if top_key == "users" {
@@ -130,16 +160,32 @@ fn decode_json(raw: const u8[:], eng: Engine&) -> bool {
                         json::each_element(r) {
                             let gs = json::read_string(r, scratch);
                             let gk = make_name32(gs);
-                            if gk.len > 0 && u.groups.len < MAX_USER_GROUPS {
-                                u.groups.push(gk);
+                            if gk.len > 0 {
+                                var dup_g = false;
+                                for eg in u.groups {
+                                    if eg == gk { dup_g = true; break; }
+                                }
+                                if !dup_g && u.groups.len < MAX_USER_GROUPS {
+                                    u.groups.push(gk);
+                                }
                             }
                         };
                     } else if field == "permissions" {
                         json::each_member(r) { pnode =>
                             let allow = json::read_bool(r);
                             let rule = make_rule(pnode, allow);
-                            if rule.node.len > 0 && u.permissions.len < MAX_USER_PERMS {
-                                u.permissions.push(rule);
+                            if rule.node.len > 0 {
+                                var updated = false;
+                                for &er in u.permissions {
+                                    if er.node == rule.node {
+                                        er.allow = rule.allow;
+                                        updated = true;
+                                        break;
+                                    }
+                                }
+                                if !updated && u.permissions.len < MAX_USER_PERMS {
+                                    u.permissions.push(rule);
+                                }
                             }
                         };
                     } else {
@@ -152,7 +198,12 @@ fn decode_json(raw: const u8[:], eng: Engine&) -> bool {
                     u.op_level = OP_LEVEL_OWNER;
                 }
                 if u.username.len > 0 {
-                    parsed.users.push(u);
+                    let eidx = find_user_index(parsed, u.username);
+                    if eidx >= 0 {
+                        parsed.users[eidx] = u;
+                    } else {
+                        parsed.users.push(u);
+                    }
                 }
             };
         } else {
@@ -176,12 +227,15 @@ fn decode_json(raw: const u8[:], eng: Engine&) -> bool {
 }
 
 fn ensure_parent_dir(path: const u8[:]) {
-    var last_sep: i64 = -1;
-    for i in path.len {
-        if path[i] == '/' || path[i] == '\\' { last_sep = i; }
-    }
-    if last_sep > 0 {
-        let _ = make_dir(path[..last_sep]);
+    var i: i64 = 0;
+    while i < path.len {
+        if (path[i] == '/' || path[i] == '\\') && i > 0
+            && path[i - 1] != '/' && path[i - 1] != '\\' {
+            if !(i == 2 && path[1] == ':') {
+                let _ = make_dir(path[..i]);
+            }
+        }
+        i++;
     }
 }
 

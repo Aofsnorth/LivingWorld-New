@@ -148,6 +148,9 @@ struct PluginInfo {
     events_seen:        i64  = 0,
 }
 
+const MAX_BUS_PLUGINS:      i64 = 64;
+const MAX_BUS_HOST_ACTIONS: i64 = 256;
+
 root struct Bus {
     plugins:           PluginInfo[>..]  = [],
     host_actions:      HostAction[>..<] = [],
@@ -155,13 +158,12 @@ root struct Bus {
 }
 
 fn register(bus: Bus&, name: const u8[:], ver: const u8[:]) {
+    if name.len == 0 || bus.plugins.len >= MAX_BUS_PLUGINS { return; }
     var p = PluginInfo { name: "", version: "", enabled: true };
-    for i in name.len {
-        if i < 32 { p.name.push(name[i]); }
-    }
-    for i in ver.len {
-        if i < 16 { p.version.push(ver[i]); }
-    }
+    let nn = utf8_safe_prefix_len(name, 32);
+    for i in nn { p.name.push(name[i]); }
+    let nv = utf8_safe_prefix_len(ver, 16);
+    for i in nv { p.version.push(ver[i]); }
     bus.plugins.push(p);
 }
 
@@ -176,17 +178,19 @@ fn set_cancel_rule(bus: Bus&, plugin_idx: i64, kind: EventKind, cancel: bool) {
 }
 
 fn host_broadcast(bus: Bus&, text: const u8[:]) {
+    if bus.host_actions.len >= MAX_BUS_HOST_ACTIONS { return; }
     var act = HostAction { kind: HostActionKind.Broadcast };
-    let n = if text.len < 128 { text.len } else { 128 };
+    let n = utf8_safe_prefix_len(text, 128);
     for i in n { act.text.push(text[i]); }
     bus.host_actions.push(act);
 }
 
 fn host_kick(bus: Bus&, player_name: const u8[:], reason: const u8[:]) {
+    if bus.host_actions.len >= MAX_BUS_HOST_ACTIONS { return; }
     var act = HostAction { kind: HostActionKind.Kick };
-    let nt = if player_name.len < 32 { player_name.len } else { 32 };
+    let nt = utf8_safe_prefix_len(player_name, 32);
     for i in nt { act.target.push(player_name[i]); }
-    let nr = if reason.len < 128 { reason.len } else { 128 };
+    let nr = utf8_safe_prefix_len(reason, 128);
     for i in nr { act.text.push(reason[i]); }
     bus.host_actions.push(act);
 }
@@ -196,6 +200,7 @@ fn host_set_block(bus: Bus&, x: i32, y: i32, z: i32, block_id: u16) {
 }
 
 fn host_set_block_dim(bus: Bus&, dim: i32, x: i32, y: i32, z: i32, block_id: u16) {
+    if bus.host_actions.len >= MAX_BUS_HOST_ACTIONS { return; }
     bus.host_actions.push(HostAction {
         kind:     HostActionKind.SetBlock,
         x:        x,
@@ -217,9 +222,8 @@ fn dispatch(bus: Bus&, ev: Event&) -> bool {
     let can_cancel = is_cancellable(ev.kind);
     for &p in bus.plugins {
         if !p.enabled { continue; }
-        if (p.subscribed_mask & bit) != 0 {
-            p.events_seen++;
-        }
+        if (p.subscribed_mask & bit) == 0 { continue; }
+        p.events_seen++;
         if can_cancel {
             if (p.cancel_mask & bit) != 0 {
                 ev.cancelled = true;
@@ -241,13 +245,13 @@ var g_bus = Bus {};
 
 fn copy_actor(dst: u8[..32]&, src: const u8[:]) {
     dst.clear();
-    let n = if src.len < 32 { src.len } else { 32 };
+    let n = utf8_safe_prefix_len(src, 32);
     for i in n { dst.push(src[i]); }
 }
 
 fn copy_msg(dst: u8[..128]&, src: const u8[:]) {
     dst.clear();
-    let n = if src.len < 128 { src.len } else { 128 };
+    let n = utf8_safe_prefix_len(src, 128);
     for i in n { dst.push(src[i]); }
 }
 

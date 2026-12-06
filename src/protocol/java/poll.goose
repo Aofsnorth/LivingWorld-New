@@ -365,7 +365,7 @@ fn poll(
                 }
                 break;
             }
-            if plen <= 0 || plen > MAX_RX_PACKET_LEN || vn <= 0 || (vn + (plen as i64)) > RX_BUF_CAP {
+            if plen <= 0 || plen > MAX_RX_PACKET_LEN || vn <= 0 || (vn + plen) > RX_BUF_CAP {
                 disconnect_java_conn(s, c, w, pmgr, drop_store, "invalid packet length");
                 consumed = rx_src.len;
                 break;

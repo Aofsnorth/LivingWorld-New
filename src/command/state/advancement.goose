@@ -44,14 +44,17 @@ fn copy_stat_64(dst: u8[..64]&, src: const u8[:]) {
 }
 
 fn stat_find(store: StatStore&, username: const u8[:], raw_cat: const u8[:], raw_id: const u8[:]) -> i64 {
+    let uname = lower_copy32(username);
     let cat_lc = lower_copy96(raw_cat);
     let cat = strip_minecraft_prefix(cat_lc);
+    let c_cmp: const u8[:] = if cat.len > 24 { cat[..24] } else { cat };
     let id_lc = lower_copy96(raw_id);
     let sid = strip_minecraft_prefix(id_lc);
+    let s_cmp: const u8[:] = if sid.len > 64 { sid[..64] } else { sid };
     for i in store.entries.len {
-        if eq_ci(store.entries[i].username, username)
-            && store.entries[i].category == cat
-            && store.entries[i].stat_id == sid
+        if eq_ci(store.entries[i].username, uname)
+            && store.entries[i].category == c_cmp
+            && store.entries[i].stat_id == s_cmp
         {
             return i;
         }
@@ -277,13 +280,8 @@ fn trigger_entity_killed(store: AdvancementStore&, username: const u8[:], raw_mo
     var hi: u64 = 0;
     if mob_name == "ender_dragon" {
         adv_or_bit(lo, hi, 40); // end/kill_dragon
-    } else if mob_name == "ghast" {
-        adv_or_bit(lo, hi, 17); // nether/return_to_sender
-    } else if mob_name == "breeze" {
-        adv_or_bit(lo, hi, 48); // adventure/root
-        adv_or_bit(lo, hi, 51); // adventure/kill_a_mob
-        adv_or_bit(lo, hi, 84); // adventure/blowback
-    } else if is_hostile_mob_name(mob_name) {
+    } else if mob_name == "ghast" || mob_name == "breeze" || is_hostile_mob_name(mob_name) {
+        // return_to_sender (ghast fireball) and blowback (breeze wind charge) require deflected kills.
         adv_or_bit(lo, hi, 48); // adventure/root
         adv_or_bit(lo, hi, 51); // adventure/kill_a_mob
     }

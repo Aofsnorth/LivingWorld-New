@@ -37,7 +37,7 @@ fn is_chest_boat_item(id: u16) -> bool {
     return has_suffix(_itemprop_name_buf, "_chest_boat") || has_suffix(_itemprop_name_buf, "_chest_raft");
 }
 
-// Maps a boat or raft item ID to Bedrock EntityDataKeyVariant (0=oak..9=pale_oak).
+// Maps a boat or raft item ID to Bedrock EntityDataKeyVariant (0=oak..10=poplar).
 fn boat_wood_variant(id: u16) -> i32 {
     if id == ITEM_AIR || id >= c_item_count() { return 0; }
     _itemprop_name_buf.clear();
@@ -51,6 +51,7 @@ fn boat_wood_variant(id: u16) -> i32 {
     if has_prefix(_itemprop_name_buf, "minecraft:bamboo_") { return 7; }
     if has_prefix(_itemprop_name_buf, "minecraft:cherry_") { return 8; }
     if has_prefix(_itemprop_name_buf, "minecraft:pale_oak_") { return 9; }
+    if has_prefix(_itemprop_name_buf, "minecraft:poplar_") { return 10; }
     return 0;
 }
 

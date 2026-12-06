@@ -72,7 +72,7 @@ fn ensure_group(eng: Engine&, name: const u8[:], weight: i32, prefix: const u8[:
 fn add_group_parent(eng: Engine&, group_name: const u8[:], parent_name: const u8[:]) {
     let gidx = find_group_index(eng, group_name);
     let pkey = make_name32(parent_name);
-    if gidx < 0 || pkey.len == 0 { return; }
+    if gidx < 0 || pkey.len == 0 || eng.groups[gidx].name == pkey { return; }
     for p in eng.groups[gidx].parents {
         if p == pkey { return; }
     }
@@ -175,10 +175,15 @@ fn is_protected_spawn_block(
     if radius <= 0 { return false; }
     if !has_any_op(eng) { return false; }
     if can_bypass_spawn_protection(eng, username) { return false; }
-    let dx = if block_x >= spawn_x { block_x - spawn_x } else { spawn_x - block_x };
-    let dz = if block_z >= spawn_z { block_z - spawn_z } else { spawn_z - block_z };
+    let bx64: i64 = block_x;
+    let sx64: i64 = spawn_x;
+    let bz64: i64 = block_z;
+    let sz64: i64 = spawn_z;
+    let dx = if bx64 >= sx64 { bx64 - sx64 } else { sx64 - bx64 };
+    let dz = if bz64 >= sz64 { bz64 - sz64 } else { sz64 - bz64 };
     let dist = if dx > dz { dx } else { dz };
-    return dist <= radius;
+    let rad64: i64 = radius;
+    return dist <= rad64;
 }
 
 fn set_bypasses_player_limit(eng: Engine&, username: const u8[:], bypass: bool) {
@@ -246,24 +251,49 @@ fn unset_user_permission(eng: Engine&, username: const u8[:], node: const u8[:])
 // Match specificity matching Go permission.go:
 // -1 = no match, 1 = "*", 100 + prefix.len = "prefix.*" (matches both "prefix" and "prefix.*"),
 // 1000 + node.len = exact match.
+fn eq_ignore_ascii_span(a: const u8[:], a0: i64, b: const u8[:], b0: i64, n: i64) -> bool {
+    for i in n {
+        if ascii_lower(a[a0 + i]) != ascii_lower(b[b0 + i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 fn match_specificity(pattern: const u8[:], node: const u8[:]) -> i32 {
-    var p: u8[..64] = "";
-    copy_norm64(p, pattern);
-    var n: u8[..64] = "";
-    copy_norm64(n, node);
-    if p.len == 0 || n.len == 0 { return -1; }
-    if p == "*" { return 1; }
-    if p == n { return 1000 + (p.len as i32); }
-    if p.len >= 3 && p[p.len - 1] == '*' && p[p.len - 2] == '.' {
-        let pref = p[..p.len - 2];
-        if pref.len > 0 {
-            if n == pref { return 100 + (pref.len as i32); }
-            if n.len > pref.len && n[..pref.len] == pref && n[pref.len] == '.' {
-                return 100 + (pref.len as i32);
+    let ps, pe = trim_bounds(pattern);
+    let ns, ne = trim_bounds(node);
+    let plen = pe - ps;
+    let nlen = ne - ns;
+    if plen == 0 || nlen == 0 { return -1; }
+    if plen == 1 && pattern[ps] == '*' { return 1; }
+    if plen == nlen && eq_ignore_ascii_span(pattern, ps, node, ns, plen) {
+        let cap = if plen > 1000000 { 1000000 } else { plen as i32 };
+        return 1000 + cap;
+    }
+    if plen >= 3 && pattern[pe - 1] == '*' && pattern[pe - 2] == '.' {
+        let pref_len = plen - 2;
+        if pref_len > 0 {
+            let cap = if pref_len > 1000000 { 1000000 } else { pref_len as i32 };
+            if nlen == pref_len && eq_ignore_ascii_span(pattern, ps, node, ns, pref_len) {
+                return 100 + cap;
+            }
+            if nlen > pref_len && node[ns + pref_len] == '.'
+                && eq_ignore_ascii_span(pattern, ps, node, ns, pref_len) {
+                return 100 + cap;
             }
         }
     }
     return -1;
+}
+
+fn bfs_enqueue_unique(queue: i64[..128]&, visited: i64[..128]&, idx: i64) {
+    if idx < 0 || queue.len >= 128 || visited.len >= 128 { return; }
+    for v in visited {
+        if v == idx { return; }
+    }
+    visited.push(idx);
+    queue.push(idx);
 }
 
 // Evaluate user-direct permissions (specificity-first, negation wins ties).
@@ -299,9 +329,9 @@ fn allowed_with_level(
 ) -> bool {
     if operator_override { return true; }
 
-    var target_node: u8[..64] = "";
-    copy_norm64(target_node, node);
-    if target_node.len == 0 { return default_allowed; }
+    let ns, ne = trim_bounds(node);
+    if ns == ne { return default_allowed; }
+    let target_node = node[ns..ne];
 
     let uidx = find_user_index(eng, username);
     if uidx >= 0 {
@@ -322,12 +352,10 @@ fn allowed_with_level(
     var queue:   i64[..128] = [];
     var visited: i64[..128] = [];
 
-    let def_idx = find_group_index(eng, "default");
-    if def_idx >= 0 { queue.push(def_idx); }
+    bfs_enqueue_unique(queue, visited, find_group_index(eng, "default"));
     if uidx >= 0 {
         for gname in eng.users[uidx].groups {
-            let gidx = find_group_index(eng, gname);
-            if gidx >= 0 && queue.len < 128 { queue.push(gidx); }
+            bfs_enqueue_unique(queue, visited, find_group_index(eng, gname));
         }
     }
 
@@ -335,15 +363,6 @@ fn allowed_with_level(
     while head < queue.len {
         let gidx = queue[head];
         head++;
-        var seen = false;
-        for v in visited {
-            if v == gidx {
-                seen = true;
-                break;
-            }
-        }
-        if seen { continue; }
-        if visited.len < 128 { visited.push(gidx); }
 
         let gw = eng.groups[gidx].weight;
         for r in eng.groups[gidx].permissions {
@@ -361,8 +380,7 @@ fn allowed_with_level(
         }
 
         for pname in eng.groups[gidx].parents {
-            let pidx = find_group_index(eng, pname);
-            if pidx >= 0 && queue.len < 128 { queue.push(pidx); }
+            bfs_enqueue_unique(queue, visited, find_group_index(eng, pname));
         }
     }
 
@@ -397,26 +415,15 @@ fn prefix_for(eng: Engine&, username: const u8[:]) -> u8[..32] {
     let uidx = find_user_index(eng, username);
     if uidx >= 0 {
         for gname in eng.users[uidx].groups {
-            let gidx = find_group_index(eng, gname);
-            if gidx >= 0 && queue.len < 128 { queue.push(gidx); }
+            bfs_enqueue_unique(queue, visited, find_group_index(eng, gname));
         }
     }
-    let def_idx = find_group_index(eng, "default");
-    if def_idx >= 0 && queue.len < 128 { queue.push(def_idx); }
+    bfs_enqueue_unique(queue, visited, find_group_index(eng, "default"));
 
     var head: i64 = 0;
     while head < queue.len {
         let gidx = queue[head];
         head++;
-        var seen = false;
-        for v in visited {
-            if v == gidx {
-                seen = true;
-                break;
-            }
-        }
-        if seen { continue; }
-        if visited.len < 128 { visited.push(gidx); }
 
         if eng.groups[gidx].prefix.len > 0 && (!has_prefix || eng.groups[gidx].weight > best_weight) {
             has_prefix = true;
@@ -425,8 +432,7 @@ fn prefix_for(eng: Engine&, username: const u8[:]) -> u8[..32] {
         }
 
         for pname in eng.groups[gidx].parents {
-            let pidx = find_group_index(eng, pname);
-            if pidx >= 0 && queue.len < 128 { queue.push(pidx); }
+            bfs_enqueue_unique(queue, visited, find_group_index(eng, pname));
         }
     }
 

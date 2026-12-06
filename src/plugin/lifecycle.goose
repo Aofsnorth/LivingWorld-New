@@ -3,7 +3,7 @@
 //
 // Public invariants:
 // - Fixed capacity (`MAX_EXTENSIONS = 64`), zero heap allocations.
-// - Hard layer DAG: imports only `std`, `plugin.types`, and `plugin.resolver`.
+// - Hard layer DAG: imports only `std`, `plugin.types`, `plugin.manifest`, and `plugin.resolver`.
 // - Lifecycle transitions follow `DISCOVERED -> VALIDATED -> RESOLVED ->
 //   LOADED -> ENABLED <-> DISABLED -> UNLOADED`, with fault quarantine
 //   transitioning any active extension cleanly to `EXT_STATE_FAILED` without
@@ -13,6 +13,7 @@ namespace plugin;
 
 import std;
 import plugin.types;
+import plugin.manifest;
 import plugin.resolver;
 
 const MAX_EXTENSIONS:          i64 = 64;
@@ -51,7 +52,7 @@ fn find_extension(mgr: ExtensionManager&, ext_id: const u8[:]) -> i64 {
 // or an extension with the same ID is already registered.
 fn register_discovered(mgr: ExtensionManager&, manifest: ExtensionManifest) -> i64 {
     if mgr.records.len >= MAX_EXTENSIONS { return -1; }
-    if manifest.id.len == 0 { return -1; }
+    if manifest.id.len == 0 || manifest.id.len > MAX_EXT_ID_LEN { return -1; }
     if find_extension(mgr, manifest.id) >= 0 { return -1; }
 
     var rec = ExtensionRecord {
@@ -72,14 +73,11 @@ fn validate_extension(mgr: ExtensionManager&, idx: i64) -> bool {
     if !valid_ext_idx(mgr, idx) { return false; }
     if mgr.records[idx].state != EXT_STATE_DISCOVERED { return false; }
 
-    if mgr.records[idx].manifest.id.len == 0 {
+    var err: u8[..128] = "";
+    if !validate_manifest(mgr.records[idx].manifest, err) {
         mgr.records[idx].state = EXT_STATE_FAILED;
-        copy_ext_128(mgr.records[idx].last_error, "manifest missing id");
-        return false;
-    }
-    if mgr.records[idx].manifest.version.len == 0 {
-        mgr.records[idx].state = EXT_STATE_FAILED;
-        copy_ext_128(mgr.records[idx].last_error, "manifest missing version");
+        mgr.records[idx].granted_caps = 0;
+        copy_ext_128(mgr.records[idx].last_error, err);
         return false;
     }
 
@@ -88,6 +86,7 @@ fn validate_extension(mgr: ExtensionManager&, idx: i64) -> bool {
         let dep_id = mgr.records[idx].manifest.deps[d].id;
         if dep_id.len > 0 && ext_id_eq(dep_id, mgr.records[idx].manifest.id) {
             mgr.records[idx].state = EXT_STATE_FAILED;
+            mgr.records[idx].granted_caps = 0;
             copy_ext_128(mgr.records[idx].last_error, "extension depends on itself");
             return false;
         }
@@ -111,13 +110,42 @@ fn validate_all(mgr: ExtensionManager&) -> u32 {
 
 // Resolves deterministic load order across all registered extensions and
 // transitions validated records to `EXT_STATE_RESOLVED`.
+fn ext_state_is_active_dep(st: u8) -> bool {
+    return st == EXT_STATE_VALIDATED
+        || st == EXT_STATE_RESOLVED
+        || st == EXT_STATE_LOADED
+        || st == EXT_STATE_ENABLED;
+}
+
 fn resolve_all(mgr: ExtensionManager&) -> bool {
+    for i in mgr.records.len {
+        let st_i = mgr.records[i].state;
+        if st_i == EXT_STATE_FAILED || st_i == EXT_STATE_UNLOADED { continue; }
+        let c_len = mgr.records[i].manifest.conflicts.len;
+        for c in c_len {
+            let cid = mgr.records[i].manifest.conflicts[c];
+            if cid.len == 0 { continue; }
+            let other = find_extension(mgr, cid);
+            if other >= 0 && other != i {
+                let st_o = mgr.records[other].state;
+                if st_o != EXT_STATE_FAILED && st_o != EXT_STATE_UNLOADED {
+                    mgr.records[i].state = EXT_STATE_FAILED;
+                    mgr.records[i].granted_caps = 0;
+                    copy_ext_128(mgr.records[i].last_error, "extension conflict detected");
+                    mgr.resolved = false;
+                    return false;
+                }
+            }
+        }
+    }
+
     let ok = resolve_load_order(mgr.records, mgr.records.len, mgr.load_order);
     if !ok {
         mgr.resolved = false;
         if mgr.load_order.missing_dep_idx >= 0 {
             let mi = mgr.load_order.missing_dep_idx as i64;
             if valid_ext_idx(mgr, mi) {
+                mgr.records[mi].granted_caps = 0;
                 copy_ext_128(mgr.records[mi].last_error, "missing hard dependency");
             }
         }
@@ -125,6 +153,25 @@ fn resolve_all(mgr: ExtensionManager&) -> bool {
     }
 
     let n = mgr.load_order.order.len;
+    for i in n {
+        let idx = mgr.load_order.order[i] as i64;
+        if !valid_ext_idx(mgr, idx) || mgr.records[idx].state != EXT_STATE_VALIDATED {
+            continue;
+        }
+        let d_len = mgr.records[idx].manifest.deps.len;
+        for d in d_len {
+            if mgr.records[idx].manifest.deps[d].optional { continue; }
+            let dep_id = mgr.records[idx].manifest.deps[d].id;
+            let dep_idx = find_extension(mgr, dep_id);
+            if dep_idx < 0 || !ext_state_is_active_dep(mgr.records[dep_idx].state) {
+                mgr.records[idx].state = EXT_STATE_FAILED;
+                mgr.records[idx].granted_caps = 0;
+                copy_ext_128(mgr.records[idx].last_error, "hard dependency not validated");
+                mgr.resolved = false;
+                return false;
+            }
+        }
+    }
     for i in n {
         let idx = mgr.load_order.order[i] as i64;
         if valid_ext_idx(mgr, idx) && mgr.records[idx].state == EXT_STATE_VALIDATED {
@@ -222,10 +269,15 @@ fn unload_all_reverse(mgr: ExtensionManager&) -> u32 {
 // Returns `true` if the extension is now quarantined (`EXT_STATE_FAILED`).
 fn record_fault(mgr: ExtensionManager&, idx: i64, err: const u8[:]) -> bool {
     if !valid_ext_idx(mgr, idx) { return false; }
+    if mgr.records[idx].state == EXT_STATE_UNLOADED { return false; }
     if mgr.records[idx].fault_count < 0xFFFF {
         mgr.records[idx].fault_count = mgr.records[idx].fault_count + 1;
     }
     copy_ext_128(mgr.records[idx].last_error, err);
+    if mgr.records[idx].state == EXT_STATE_FAILED {
+        mgr.records[idx].granted_caps = 0;
+        return true;
+    }
 
     let limit = if mgr.fault_threshold > 0 { mgr.fault_threshold } else { DEFAULT_FAULT_THRESHOLD };
     if mgr.records[idx].fault_count >= limit {
@@ -238,8 +290,7 @@ fn record_fault(mgr: ExtensionManager&, idx: i64, err: const u8[:]) -> bool {
 
 fn ext_has_capability(mgr: ExtensionManager&, idx: i64, cap_bit: u32) -> bool {
     if !valid_ext_idx(mgr, idx) || cap_bit == 0 { return false; }
-    let st = mgr.records[idx].state;
-    if st == EXT_STATE_FAILED || st == EXT_STATE_UNLOADED { return false; }
+    if mgr.records[idx].state != EXT_STATE_ENABLED { return false; }
     return has_capability(mgr.records[idx].granted_caps, cap_bit);
 }
 

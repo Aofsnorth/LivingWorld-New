@@ -116,6 +116,10 @@ fn try_place_bedrock_boat(
     let is_chest = item::is_chest_boat_item(held.item_id);
     let variant = item::boat_wood_variant(held.item_id);
     let eid = boat::spawn_dim(p.dim, held.item_id, is_chest, variant, sx, sy, sz, p.yaw, boat::ORIGIN_BEDROCK);
+    if eid < 0 {
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        return true;
+    }
 
     var pkt: u8[>..] = [];
     bedrock_packets::encode_add_actor_boat(pkt, eid, is_chest, variant, sx as f32, sy as f32, sz as f32, p.yaw);
@@ -270,7 +274,11 @@ fn try_use_bedrock_spawn_egg(
         return true;
     }
 
-    let _ = mob::spawn_by_id_dim(mobs, sp, px + 0.5, py, pz + 0.5, p.dim);
+    let eid = mob::spawn_by_id_dim(mobs, sp, px + 0.5, py, pz + 0.5, p.dim);
+    if eid < 0 {
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        return true;
+    }
 
     broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
 

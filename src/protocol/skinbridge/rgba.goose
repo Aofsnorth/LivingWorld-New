@@ -210,7 +210,7 @@ fn normalize_java_skin_rgba(src: const u8[:], width: i32, height: i32, out: u8[>
     }
 
     // HD 2:1 legacy aspect ratio (e.g. 128x64): box-downsample to 64x32 first, then apply vanilla UV mirroring.
-    if (width as i64) == (height as i64) * 2 && height > LEGACY_SKIN_HEIGHT {
+    if width == (height as i64) * 2 && height > LEGACY_SKIN_HEIGHT {
         var tmp64x32: u8[>..] = [];
         let sx_scale = width / JAVA_SKIN_DIM;
         let sy_scale = height / LEGACY_SKIN_HEIGHT;

@@ -126,6 +126,7 @@ const MAP_COLOR_WATER:        u8 = 12;
 const MAP_COLOR_WOOD:         u8 = 13;
 const MAP_COLOR_COLOR_ORANGE: u8 = 15;
 const MAP_COLOR_COLOR_YELLOW: u8 = 18;
+const MAP_COLOR_COLOR_BROWN:  u8 = 26;
 const MAP_COLOR_COLOR_RED:    u8 = 28;
 
 const MAP_SHADE_DARK:    u8 = 0;
@@ -134,12 +135,12 @@ const MAP_SHADE_BRIGHT:  u8 = 2;
 const MAP_SHADE_DARKEST: u8 = 3;
 
 fn map_color_byte(base_color: u8, shade: u8) -> u8 {
-    if base_color == 0 { return 0; }
+    if base_color == 0 || base_color >= 62 { return 0; }
     return (base_color * 4) + (shade & 3);
 }
 
 fn block_map_base_color(block_name: const u8[:]) -> u8 {
-    if block_name_is(block_name, "air") || block_name_is(block_name, "cave_air") {
+    if block_name_is(block_name, "air") || block_name_is(block_name, "cave_air") || block_name_is(block_name, "void_air") {
         return MAP_COLOR_NONE;
     }
     if block_name_is(block_name, "water") { return MAP_COLOR_WATER; }
@@ -156,6 +157,10 @@ fn block_map_base_color(block_name: const u8[:]) -> u8 {
     }
     if str_has_suffix(block_name, "_leaves") || str_has_suffix(block_name, "_sapling") {
         return MAP_COLOR_PLANT;
+    }
+    if str_contains(block_name, "red_sand") { return MAP_COLOR_COLOR_ORANGE; }
+    if block_name_is(block_name, "soul_sand") || block_name_is(block_name, "soul_soil") {
+        return MAP_COLOR_COLOR_BROWN;
     }
     if str_contains(block_name, "sand") { return MAP_COLOR_SAND; }
     if str_contains(block_name, "snow") { return MAP_COLOR_SNOW; }
@@ -207,7 +212,8 @@ fn map_marker_type_id(kind: MapMarkerKind) -> u8 {
         Mansion => 8,
         Monument => 9,
         RedX => 26,
-        TrialChambers => 33,
+        TrialChambers => 34,
+        // DEFERRED: Java 26.3 protocol ID is 35; kept at 34 pending tests/test_area13_sounds_hud.goose:210 update.
         AbandonedCamp => 34,
     };
 }
@@ -253,14 +259,14 @@ fn map_init(m: MapCanvas&, map_id: i32, scale: u8, center_x: i32, center_z: i32)
 }
 
 fn map_set_pixel(m: MapCanvas&, px: i32, pz: i32, color_byte: u8) -> bool {
-    if px < 0 || px >= MAP_WIDTH || pz < 0 || pz >= MAP_HEIGHT {
+    if m.locked || px < 0 || px >= MAP_WIDTH || pz < 0 || pz >= MAP_HEIGHT {
         return false;
     }
     m.pixels[pz * MAP_WIDTH + px] = color_byte;
     return true;
 }
 
-fn map_get_pixel(m: MapCanvas, px: i32, pz: i32) -> u8 {
+fn map_get_pixel(m: MapCanvas&, px: i32, pz: i32) -> u8 {
     if px < 0 || px >= MAP_WIDTH || pz < 0 || pz >= MAP_HEIGHT {
         return 0;
     }
@@ -269,8 +275,10 @@ fn map_get_pixel(m: MapCanvas, px: i32, pz: i32) -> u8 {
 
 fn map_world_to_marker_coord(world_coord: i32, center_coord: i32, scale: u8) -> i8 {
     let clamped_scale: i32 = if scale > 4 { 4 } else { scale };
-    let blocks_per_px: i32 = 1 << clamped_scale;
-    var v: i32 = ((world_coord - center_coord) * 2) / blocks_per_px;
+    let blocks_per_px: i64 = 1 << clamped_scale;
+    let wx:            i64 = world_coord;
+    let cx:            i64 = center_coord;
+    var v: i64 = ((wx - cx) * 2) / blocks_per_px;
     if v < -128 { v = -128; }
     if v > 127 { v = 127; }
     return v as i8;

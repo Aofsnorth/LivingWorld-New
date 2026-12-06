@@ -18,6 +18,21 @@ import command.handlers.admin_bans;
 var g_cmd_admin_out: u8[>..] = [];
 var g_cmd_admin_arg: u8[>..] = [];
 
+fn effective_caller_op_level(sender: const u8[:], is_console: bool, perms: permission::Engine&) -> u8 {
+    let eff_console = if g_exec_override.active && g_exec_override.has_perm_sender {
+        g_exec_override.perm_is_console
+    } else {
+        is_console
+    };
+    if eff_console { return permission::OP_LEVEL_OWNER; }
+    let eff_sender: const u8[:] = if g_exec_override.active && g_exec_override.has_perm_sender {
+        g_exec_override.perm_sender
+    } else {
+        sender
+    };
+    return permission::op_level_of(perms, eff_sender);
+}
+
 fn dispatch_admin(
     cmd:        const u8[:],
     args:       ArgList&,
@@ -117,9 +132,20 @@ fn dispatch_admin(
             let raw = args.tokens[1];
             for i in raw.len { if i < 32 { target_name.push(raw[i]); } }
         }
+        if target_name.len == 0 {
+            return fail_cmd(res, "Invalid player name");
+        }
+        let caller_level = effective_caller_op_level(sender, is_console, perms);
+        let target_cur_level = permission::op_level_of(perms, target_name);
+        if target_cur_level > caller_level {
+            return fail_cmd(res, "Cannot modify op status of a higher-ranked operator");
+        }
         let granting = cmd == "op";
         if granting {
-            var level: u8 = permission::OP_LEVEL_OWNER;
+            if caller_level < 1 {
+                return fail_cmd(res, "Cannot grant op level higher than your own");
+            }
+            var level: u8 = if caller_level > permission::OP_LEVEL_OWNER { permission::OP_LEVEL_OWNER } else { caller_level };
             if nargs >= 2 {
                 let parsed, ok_lvl = parse_strict_i64(args.tokens[2]);
                 if !ok_lvl || parsed < 1 || parsed > 4 {
@@ -127,8 +153,12 @@ fn dispatch_admin(
                     set_out(res, "Op level must be between 1 and 4");
                     return true;
                 }
+                if (parsed as u8) > caller_level {
+                    return fail_cmd(res, "Cannot grant op level higher than your own");
+                }
                 level = parsed as u8;
             }
+            if level > caller_level { level = caller_level; }
             permission::set_op_level(perms, target_name, level);
             let _ = access::add_op(access::g_ops, target_name);
             res.action = CommandActionKind.OpChange;
@@ -223,7 +253,7 @@ fn dispatch_admin(
             let pidx = targets.indices[0];
             let uname = pmgr.players[pidx].username;
             for i in uname.len { if i < 32 { target_name.push(uname[i]); } }
-        } else if args.tokens[1][0] != '@' {
+        } else if args.tokens[1].len > 0 && args.tokens[1][0] != '@' {
             let raw = args.tokens[1];
             for i in raw.len { if i < 32 { target_name.push(raw[i]); } }
         } else {
@@ -250,7 +280,7 @@ fn dispatch_admin(
     // --- /pardon --------------------------------------------------------------------
     if cmd == "pardon" {
         if !check_perm_level(sender, is_console, perms, "ban", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "ban"); return true; }
-        if nargs < 1 {
+        if nargs < 1 || args.tokens[1].len == 0 {
             res.ok = false;
             set_out(res, "Usage: /pardon <player>");
             return true;
@@ -364,6 +394,10 @@ fn dispatch_admin(
                 set_out(res, "Op level must be between 0 and 4");
                 return true;
             }
+            let caller_level = effective_caller_op_level(sender, is_console, perms);
+            if (lvl64 as u8) > caller_level {
+                return fail_cmd(res, "Cannot set op level higher than your own");
+            }
             var target_name: u8[..32] = "";
             let pidx = find_player_ci(pmgr, target);
             if pidx >= 0 {
@@ -371,6 +405,12 @@ fn dispatch_admin(
                 for i in uname.len { if i < 32 { target_name.push(uname[i]); } }
             } else {
                 for i in target.len { if i < 32 { target_name.push(target[i]); } }
+            }
+            if target_name.len == 0 {
+                return fail_cmd(res, "Invalid player name");
+            }
+            if permission::op_level_of(perms, target_name) > caller_level {
+                return fail_cmd(res, "Cannot modify op level of a higher-ranked operator");
             }
             permission::set_op_level(perms, target_name, lvl64 as u8);
             if lvl64 > 0 {

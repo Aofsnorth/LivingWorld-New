@@ -82,8 +82,14 @@ fn is_valid_namespace(ns: const u8[:]) -> bool {
     if ns.len == 0 || ns.len > 32 {
         return false;
     }
+    if ns[0] == 46 || ns[ns.len - 1] == 46 {
+        return false;
+    }
     for i in ns.len {
         if !is_valid_ns_char(ns[i]) {
+            return false;
+        }
+        if ns[i] == 46 && i + 1 < ns.len && ns[i + 1] == 46 {
             return false;
         }
     }
@@ -94,10 +100,29 @@ fn is_valid_key(key: const u8[:]) -> bool {
     if key.len == 0 || key.len > 64 {
         return false;
     }
+    if key[0] == 47 || key[key.len - 1] == 47 {
+        return false;
+    }
+    var seg_start: i64 = 0;
     for i in key.len {
-        if !is_valid_key_char(key[i]) {
+        let b = key[i];
+        if !is_valid_key_char(b) {
             return false;
         }
+        if b == 46 && i + 1 < key.len && key[i + 1] == 46 {
+            return false;
+        }
+        if b == 47 {
+            let seg_len = i - seg_start;
+            if seg_len == 0 || (seg_len == 1 && key[seg_start] == 46) {
+                return false;
+            }
+            seg_start = i + 1;
+        }
+    }
+    let tail_len = key.len - seg_start;
+    if tail_len == 0 || (tail_len == 1 && key[seg_start] == 46) {
+        return false;
     }
     return true;
 }

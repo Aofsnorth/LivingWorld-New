@@ -187,15 +187,18 @@ fn reset_parity_stores() {
 }
 
 fn parity_enable_trigger(player_name: const u8[:], objective: const u8[:]) {
+    if player_name.len == 0 || objective.len == 0 { return; }
+    let p_cmp: const u8[:] = if player_name.len > 32 { player_name[..32] } else { player_name };
+    let o_cmp: const u8[:] = if objective.len > 32 { objective[..32] } else { objective };
     for &t in g_parity_store.triggers {
-        if eq_ci(t.player, player_name) && eq_ci(t.objective, objective) {
+        if eq_ci(t.player, p_cmp) && eq_ci(t.objective, o_cmp) {
             t.enabled = true;
             return;
         }
     }
     var rec = TriggerAccess {};
-    copy_p32(rec.player, player_name);
-    copy_p32(rec.objective, objective);
+    copy_p32(rec.player, p_cmp);
+    copy_p32(rec.objective, o_cmp);
     rec.enabled = true;
     g_parity_store.triggers.push(rec);
 }

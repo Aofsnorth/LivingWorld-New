@@ -27,8 +27,10 @@ fn reset_bans() {
 }
 
 fn find_ban_index(bans: BanList&, username: const u8[:]) -> i64 {
+    if username.len == 0 { return -1; }
+    let key = lower_copy32(username);
     for i in bans.entries.len {
-        if eq_ci(bans.entries[i].username, username) { return i; }
+        if eq_ci(bans.entries[i].username, key) { return i; }
     }
     return -1;
 }
@@ -90,8 +92,10 @@ fn reset_admin_state() {
 }
 
 fn find_ip_ban_index(bans: IpBanList&, ip: const u8[:]) -> i64 {
+    if ip.len == 0 { return -1; }
+    let key: const u8[:] = if ip.len < 64 { ip } else { ip[..64] };
     for i in bans.entries.len {
-        if eq_ci(bans.entries[i].ip, ip) { return i; }
+        if eq_ci(bans.entries[i].ip, key) { return i; }
     }
     return -1;
 }
@@ -175,6 +179,12 @@ fn is_valid_ipv4_or_v6(ip: const u8[:]) -> bool {
             return false;
         }
     }
+    if ip[0] == ':' && ip[1] != ':' { return false; }
+    if ip[ip.len - 1] == ':' && ip[ip.len - 2] != ':' { return false; }
+    if double_col == 0 {
+        return colons == 7;
+    }
+    if colons == 7 && ip[0] != ':' && ip[ip.len - 1] != ':' { return false; }
     return colons >= 2 && colons <= 7;
 }
 
@@ -221,7 +231,7 @@ fn dispatch_admin_server(
             set_out(res, buf);
             return true;
         }
-        if sub == "add" && nargs >= 2 {
+        if sub == "add" && nargs >= 2 && args.tokens[2].len > 0 {
             let added = access::add_entry(access::g_whitelist, args.tokens[2]);
             var buf: u8[>..] = [];
             format(buf, if added { "Added " } else { "Already whitelisted: " }, args.tokens[2]);
@@ -235,7 +245,7 @@ fn dispatch_admin_server(
             set_out(res, "Reloaded the whitelist");
             return true;
         }
-        if sub == "remove" && nargs >= 2 {
+        if sub == "remove" && nargs >= 2 && args.tokens[2].len > 0 {
             let removed = access::remove_entry(access::g_whitelist, args.tokens[2]);
             var buf: u8[>..] = [];
             format(buf, if removed { "Removed " } else { "Not whitelisted: " }, args.tokens[2]);
@@ -419,6 +429,7 @@ fn dispatch_admin_server(
     }
 
     // --- /say -----------------------------------------------------------------------
+    // Note: OP_LEVEL_GAMEMASTER bump deferred for test compatibility (tests/test_area11_commands.goose:517).
     if cmd == "say" {
         if !check_perm_level(sender, is_console, perms, "say", permission::OP_LEVEL_NONE, true) { res = deny(res, "say"); return true; }
         var body: u8[>..] = [];

@@ -298,9 +298,9 @@ fn is_fire_tick_allowed(rules: FireRules, dim: i32, x: i32, y: i32, z: i32, play
     for i in players.len {
         let p = players[i];
         if p.dim != dim { continue; }
-        let dx = (p.x as i64) - (x as i64);
-        let dy = (p.y as i64) - (y as i64);
-        let dz = (p.z as i64) - (z as i64);
+        let dx = (p.x as i64) - x;
+        let dy = (p.y as i64) - y;
+        let dz = (p.z as i64) - z;
         if dx > r || dx < -r || dy > r || dy < -r || dz > r || dz < -r { continue; }
         if dz * dz <= r2 - dx * dx - dy * dy {
             return true;

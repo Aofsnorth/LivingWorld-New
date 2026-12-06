@@ -38,19 +38,22 @@ fn apply_env_kv(cfg: Config&, key: const u8[:], val: const u8[:]) -> bool {
         return true;
     }
     if key == "LIVINGWORLD_JAVA_PORT" || key == "LW_JAVA_PORT" {
-        cfg.java.port = parse_i64(val, cfg.java.port) as i32;
+        cfg.java.port = parse_i32_bounded(val, 1, 65535, cfg.java.port);
         return true;
     }
     if key == "LIVINGWORLD_BEDROCK_PORT" || key == "LW_BEDROCK_PORT" {
-        cfg.bedrock.port = parse_i64(val, cfg.bedrock.port) as i32;
+        cfg.bedrock.port = parse_i32_bounded(val, 1, 65535, cfg.bedrock.port);
         return true;
     }
     if key == "LIVINGWORLD_DEFAULT_GAMEMODE" || key == "LW_DEFAULT_GAMEMODE" {
-        cfg.default_gamemode = parse_i64(val, cfg.default_gamemode) as i32;
+        cfg.default_gamemode = parse_i32_bounded(val, 0, 3, cfg.default_gamemode);
         return true;
     }
     if key == "LIVINGWORLD_DIFFICULTY" || key == "LW_DIFFICULTY" {
-        copy_limited(cfg.world.difficulty, val);
+        if eq_ignore_case(val, "peaceful") { copy_limited(cfg.world.difficulty, "peaceful"); }
+        else if eq_ignore_case(val, "easy") { copy_limited(cfg.world.difficulty, "easy"); }
+        else if eq_ignore_case(val, "normal") { copy_limited(cfg.world.difficulty, "normal"); }
+        else if eq_ignore_case(val, "hard") { copy_limited(cfg.world.difficulty, "hard"); }
         return true;
     }
     if key == "LIVINGWORLD_ONLINE_MODE" || key == "LW_ONLINE_MODE" {
@@ -76,7 +79,8 @@ fn apply_env_kv(cfg: Config&, key: const u8[:], val: const u8[:]) -> bool {
         return true;
     }
     if key == "LIVINGWORLD_SERVER_MODE" || key == "LW_SERVER_MODE" {
-        cfg.server_mode = parse_server_mode(val);
+        let mode = parse_server_mode(val);
+        if mode != SERVER_MODE_INVALID { cfg.server_mode = mode; }
         return true;
     }
     if key == "LIVINGWORLD_EXTENSIONS_ENABLED" || key == "LW_EXTENSIONS_ENABLED" {
@@ -127,6 +131,7 @@ fn apply_env_overrides(cfg: Config&) {
     _env_val_buf.clear();
     if read_env_pair("LIVINGWORLD_MINESKIN_API_KEY", "LW_MINESKIN_API_KEY", _env_val_buf) {
         let _ = apply_env_kv(cfg, "LIVINGWORLD_MINESKIN_API_KEY", _env_val_buf);
+        for i in _env_val_buf.len { _env_val_buf[i] = 0; }
     }
     _env_val_buf.clear();
     if read_env_pair("LIVINGWORLD_MECHANICS_MODE", "LW_MECHANICS_MODE", _env_val_buf) {
@@ -140,6 +145,7 @@ fn apply_env_overrides(cfg: Config&) {
     if read_env_pair("LIVINGWORLD_EXTENSIONS_ENABLED", "LW_EXTENSIONS_ENABLED", _env_val_buf) {
         let _ = apply_env_kv(cfg, "LIVINGWORLD_EXTENSIONS_ENABLED", _env_val_buf);
     }
+    _env_val_buf.clear();
 }
 
 fn derive_ops_path(config_path: const u8[:], out: u8[>..]&) {
@@ -215,7 +221,7 @@ fn default_yaml(out: u8[>..]&) {
     out.append("  seed: # leave blank or 0 for a random seed on first world creation\n");
     out.append("  spawn:\n");
     out.append("    x: 0\n");
-    out.append("    y: 4 # overworld: auto-snapped to terrain surface on startup\n");
+    out.append("    y: 64 # overworld: auto-snapped to terrain surface on startup\n");
     out.append("    z: 0\n");
     out.append("    yaw: 0\n");
     out.append("    pitch: 0\n");
@@ -231,11 +237,11 @@ fn default_yaml(out: u8[>..]&) {
     out.append("  locatorBar: true\n");
     out.append("  weatherDurations:\n");
     out.append("    clearMinSeconds: 600\n");
-    out.append("    clearMaxSeconds: 1800\n");
-    out.append("    rainMinSeconds: 180\n");
-    out.append("    rainMaxSeconds: 420\n");
-    out.append("    thunderMinSeconds: 120\n");
-    out.append("    thunderMaxSeconds: 300\n\n");
+    out.append("    clearMaxSeconds: 9000\n");
+    out.append("    rainMinSeconds: 600\n");
+    out.append("    rainMaxSeconds: 1200\n");
+    out.append("    thunderMinSeconds: 180\n");
+    out.append("    thunderMaxSeconds: 780\n\n");
     out.append("java:\n");
     out.append("  bind: 0.0.0.0\n");
     out.append("  port: 25565\n");

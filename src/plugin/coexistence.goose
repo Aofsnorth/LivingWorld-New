@@ -86,9 +86,8 @@ fn coex_normalize_cmd(dst: u8[..64]&, raw: const u8[:]) -> bool {
     var b: i64 = raw.len;
     while a < b && (raw[a] == ' ' || raw[a] == '\t' || raw[a] == '/') { a++; }
     while b > a && (raw[b - 1] == ' ' || raw[b - 1] == '\t' || raw[b - 1] == '\r' || raw[b - 1] == '\n') { b--; }
-    if a >= b { return false; }
+    if a >= b || (b - a) > 63 { return false; }
     for i in a..b {
-        if dst.len >= 63 { break; }
         let c = coex_lower(raw[i]);
         let ok = (c >= 'a' && c <= 'z')
             || (c >= '0' && c <= '9')
@@ -101,16 +100,14 @@ fn coex_normalize_cmd(dst: u8[..64]&, raw: const u8[:]) -> bool {
     return dst.len > 0;
 }
 
-fn coex_build_namespaced(dst: u8[..96]&, provider: u8, cmd: const u8[:]) {
+fn coex_build_namespaced(dst: u8[..96]&, provider: u8, cmd: const u8[:]) -> bool {
     dst.clear();
     let pfx = provider_name(provider);
-    for i in pfx.len {
-        if dst.len < 95 { dst.push(pfx[i]); }
-    }
-    if dst.len < 95 { dst.push(':'); }
-    for i in cmd.len {
-        if dst.len < 95 { dst.push(cmd[i]); }
-    }
+    if pfx.len + 1 + cmd.len > 95 { return false; }
+    for i in pfx.len { dst.push(pfx[i]); }
+    dst.push(':');
+    for i in cmd.len { dst.push(cmd[i]); }
+    return true;
 }
 
 fn coex_sub_less(a: EventSub, b: EventSub) -> bool {
@@ -129,13 +126,12 @@ fn subscribe_event(
     priority:         u8,
     ignore_cancelled: bool,
 ) -> bool {
-    if priority > PRIO_MONITOR { return false; }
+    if priority > PRIO_MONITOR || provider > PROVIDER_JAVA_DATAPACK { return false; }
 
     var free_idx: i64 = -1;
     for i in arb.subs.len {
         if arb.subs[i].active {
-            if arb.subs[i].owner_idx == owner_idx && arb.subs[i].event_kind == event_kind {
-                arb.subs[i].provider = provider;
+            if arb.subs[i].owner_idx == owner_idx && arb.subs[i].provider == provider && arb.subs[i].event_kind == event_kind {
                 arb.subs[i].priority = priority;
                 arb.subs[i].ignore_cancelled = ignore_cancelled;
                 return true;
@@ -177,6 +173,23 @@ fn unsubscribe_owner(arb: CoexistenceArbiter&, owner_idx: u16) -> u32 {
     return removed;
 }
 
+fn coex_insert_plan(chosen: EventSub[..64]&, s: EventSub) {
+    if chosen.len < MAX_DISPATCH_PLAN {
+        chosen.push(s);
+    } else if coex_sub_less(s, chosen[chosen.len - 1]) {
+        chosen[chosen.len - 1] = s;
+    } else {
+        return;
+    }
+    var j = chosen.len - 1;
+    while j > 0 && coex_sub_less(chosen[j], chosen[j - 1]) {
+        let tmp = chosen[j - 1];
+        chosen[j - 1] = chosen[j];
+        chosen[j] = tmp;
+        j--;
+    }
+}
+
 fn plan_event_dispatch(
     arb:           CoexistenceArbiter&,
     event_kind:    u8,
@@ -189,27 +202,8 @@ fn plan_event_dispatch(
     var chosen: EventSub[..64] = [];
     for i in arb.subs.len {
         let s = arb.subs[i];
-        if !s.active || s.event_kind != event_kind { continue; }
-
-        if chosen.len < MAX_DISPATCH_PLAN {
-            chosen.push(s);
-            var j = chosen.len - 1;
-            while j > 0 && coex_sub_less(chosen[j], chosen[j - 1]) {
-                let tmp = chosen[j - 1];
-                chosen[j - 1] = chosen[j];
-                chosen[j] = tmp;
-                j--;
-            }
-        } else if coex_sub_less(s, chosen[chosen.len - 1]) {
-            chosen[chosen.len - 1] = s;
-            var j = chosen.len - 1;
-            while j > 0 && coex_sub_less(chosen[j], chosen[j - 1]) {
-                let tmp = chosen[j - 1];
-                chosen[j - 1] = chosen[j];
-                chosen[j] = tmp;
-                j--;
-            }
-        }
+        if !s.active || s.event_kind != event_kind || s.priority > PRIO_MONITOR { continue; }
+        coex_insert_plan(chosen, s);
     }
 
     for i in chosen.len {
@@ -231,27 +225,8 @@ fn plan_event_dispatch_full(
     var chosen: EventSub[..64] = [];
     for i in arb.subs.len {
         let s = arb.subs[i];
-        if !s.active || s.event_kind != event_kind { continue; }
-
-        if chosen.len < MAX_DISPATCH_PLAN {
-            chosen.push(s);
-            var j = chosen.len - 1;
-            while j > 0 && coex_sub_less(chosen[j], chosen[j - 1]) {
-                let tmp = chosen[j - 1];
-                chosen[j - 1] = chosen[j];
-                chosen[j] = tmp;
-                j--;
-            }
-        } else if coex_sub_less(s, chosen[chosen.len - 1]) {
-            chosen[chosen.len - 1] = s;
-            var j = chosen.len - 1;
-            while j > 0 && coex_sub_less(chosen[j], chosen[j - 1]) {
-                let tmp = chosen[j - 1];
-                chosen[j - 1] = chosen[j];
-                chosen[j] = tmp;
-                j--;
-            }
-        }
+        if !s.active || s.event_kind != event_kind || s.priority > PRIO_MONITOR { continue; }
+        coex_insert_plan(chosen, s);
     }
 
     for i in chosen.len {
@@ -288,13 +263,18 @@ fn register_cmd_route(
     provider:  u8,
     cmd_name:  const u8[:],
 ) -> i32 {
+    if provider > PROVIDER_JAVA_DATAPACK {
+        return CMD_ROUTE_ERR_INVALID;
+    }
     var norm: u8[..64] = "";
     if !coex_normalize_cmd(norm, cmd_name) {
         return CMD_ROUTE_ERR_INVALID;
     }
 
     var ns: u8[..96] = "";
-    coex_build_namespaced(ns, provider, norm);
+    if !coex_build_namespaced(ns, provider, norm) {
+        return CMD_ROUTE_ERR_INVALID;
+    }
 
     var has_primary = false;
     var free_idx: i64 = -1;
@@ -345,12 +325,11 @@ fn resolve_cmd_route(
     var b: i64 = raw_cmd.len;
     while a < b && (raw_cmd[a] == ' ' || raw_cmd[a] == '\t' || raw_cmd[a] == '/') { a++; }
     while b > a && (raw_cmd[b - 1] == ' ' || raw_cmd[b - 1] == '\t' || raw_cmd[b - 1] == '\r' || raw_cmd[b - 1] == '\n') { b--; }
-    if a >= b { return false; }
+    if a >= b || (b - a) > 95 { return false; }
 
     var lowered: u8[..96] = "";
     var has_colon = false;
     for i in a..b {
-        if lowered.len >= 95 { break; }
         let c = coex_lower(raw_cmd[i]);
         if c == ':' { has_colon = true; }
         lowered.push(c);

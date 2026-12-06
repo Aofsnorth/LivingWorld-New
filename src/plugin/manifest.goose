@@ -95,13 +95,18 @@ fn detect_provider_from_filename(filename: const u8[:]) -> u8 {
     let base = trimmed[base_start..];
     if base.len == 0 { return PROVIDER_UNKNOWN; }
 
-    if ext_eq_ci(base, "extension.yml") || ext_eq_ci(base, "extension.yaml") {
+    if ext_eq_ci(base, "extension.yml")
+        || ext_eq_ci(base, "extension.yaml")
+        || ext_eq_ci(base, "livingworld.ext.json")
+        || ext_eq_ci(base, "lw_plugin.json") {
         return PROVIDER_NATIVE;
     }
-    if ext_eq_ci(base, "plugin.yml") || ext_eq_ci(base, "paper-plugin.yml") {
+    if ext_eq_ci(base, "plugin.yml")
+        || ext_eq_ci(base, "paper-plugin.yml")
+        || ext_eq_ci(base, "sponge_plugins.json") {
         return PROVIDER_BUKKIT;
     }
-    if ext_eq_ci(base, "fabric.mod.json") {
+    if ext_eq_ci(base, "fabric.mod.json") || ext_eq_ci(base, "quilt.mod.json") {
         return PROVIDER_FABRIC;
     }
     if ext_eq_ci(base, "mods.toml") || ext_eq_ci(base, "neoforge.mods.toml") {
@@ -110,13 +115,20 @@ fn detect_provider_from_filename(filename: const u8[:]) -> u8 {
     if ext_eq_ci(base, "pack.mcmeta") {
         return PROVIDER_JAVA_DATAPACK;
     }
+    if ext_eq_ci(base, "nukkit.yml") {
+        return PROVIDER_NUKKIT;
+    }
+    if ext_eq_ci(base, "dragonfly.toml") {
+        return PROVIDER_DRAGONFLY;
+    }
     if ext_eq_ci(base, "manifest.json") {
         return PROVIDER_BEDROCK_ADDON;
     }
-    if ext_ends_with_ci(base, ".phar") {
+    if ext_eq_ci(base, "pocketmine.yml") || (base.len > 5 && ext_ends_with_ci(base, ".phar")) {
         return PROVIDER_POCKETMINE;
     }
-    if ext_ends_with_ci(base, ".mcpack") || ext_ends_with_ci(base, ".mcaddon") {
+    if (base.len > 7 && ext_ends_with_ci(base, ".mcpack"))
+        || (base.len > 8 && ext_ends_with_ci(base, ".mcaddon")) {
         return PROVIDER_BEDROCK_ADDON;
     }
     return PROVIDER_UNKNOWN;
@@ -158,9 +170,24 @@ fn parse_capability_token(tok: const u8[:]) -> u32 {
     return 0;
 }
 
+fn ext_bytes_exact_eq(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
 fn add_manifest_dep(out: ExtensionManifest&, dep_id: const u8[:], optional: bool) {
     let clean = ext_unquote(dep_id);
-    if clean.len == 0 || out.deps.len >= MAX_EXT_DEPS { return; }
+    if clean.len == 0 || clean.len > MAX_EXT_ID_LEN { return; }
+    for i in out.deps.len {
+        if ext_bytes_exact_eq(out.deps[i].id, clean) {
+            if !optional { out.deps[i].optional = false; }
+            return;
+        }
+    }
+    if out.deps.len >= MAX_EXT_DEPS { return; }
     var spec = DependencySpec { optional: optional };
     copy_ext_64(spec.id, clean);
     out.deps.push(spec);
@@ -169,28 +196,48 @@ fn add_manifest_dep(out: ExtensionManifest&, dep_id: const u8[:], optional: bool
 
 fn add_manifest_conflict(out: ExtensionManifest&, conflict_id: const u8[:]) {
     let clean = ext_unquote(conflict_id);
-    if clean.len == 0 || out.conflicts.len >= MAX_EXT_CONFLICTS { return; }
+    if clean.len == 0 || clean.len > MAX_EXT_ID_LEN { return; }
+    for i in out.conflicts.len {
+        if ext_bytes_exact_eq(out.conflicts[i], clean) { return; }
+    }
+    if out.conflicts.len >= MAX_EXT_CONFLICTS { return; }
     var buf: u8[..64] = "";
     copy_ext_64(buf, clean);
     out.conflicts.push(buf);
     out.conflict_count = out.conflicts.len as u8;
 }
 
-fn apply_list_value(out: ExtensionManifest&, mode: i32, raw_val: const u8[:]) {
+fn apply_list_value(out: ExtensionManifest&, mode: i32, raw_val: const u8[:]) -> bool {
     var inner = ext_trim(raw_val);
     if inner.len >= 2 && inner[0] == '[' && inner[inner.len - 1] == ']' {
         inner = ext_trim(inner[1..inner.len - 1]);
     }
-    if inner.len == 0 { return; }
+    if inner.len == 0 { return true; }
 
+    var all_ok = true;
+    var in_single = false;
+    var in_double = false;
     var start: i64 = 0;
     for i in inner.len + 1 {
-        if i == inner.len || inner[i] == ',' {
+        var split = i == inner.len;
+        if !split {
+            let c = inner[i];
+            if c == '"' && !in_single { in_double = !in_double; }
+            else if c == '\'' && !in_double { in_single = !in_single; }
+            else if c == ',' && !in_single && !in_double { split = true; }
+        }
+        if split {
             let item = ext_trim(inner[start..i]);
             start = i + 1;
             if item.len == 0 { continue; }
             if mode == 1 {
-                out.capabilities |= parse_capability_token(item);
+                let cap_bit = parse_capability_token(item);
+                if cap_bit == 0 {
+                    out.capabilities |= 0x80000000;
+                    all_ok = false;
+                } else {
+                    out.capabilities |= cap_bit;
+                }
             } else if mode == 2 {
                 add_manifest_dep(out, item, false);
             } else if mode == 3 {
@@ -200,6 +247,7 @@ fn apply_list_value(out: ExtensionManifest&, mode: i32, raw_val: const u8[:]) {
             }
         }
     }
+    return all_ok;
 }
 
 // ==================== Key-Value Manifest Parser ====================
@@ -207,6 +255,7 @@ fn apply_list_value(out: ExtensionManifest&, mode: i32, raw_val: const u8[:]) {
 fn parse_extension_manifest_kv(text: const u8[:], out: ExtensionManifest&) -> bool {
     out = ExtensionManifest {};
     var saw_kv = false;
+    var had_error = false;
     // Active YAML list section: 0=none, 1=capabilities, 2=depends, 3=softDepends, 4=conflicts
     var list_mode: i32 = 0;
     var pos:       i64 = 0;
@@ -221,7 +270,7 @@ fn parse_extension_manifest_kv(text: const u8[:], out: ExtensionManifest&) -> bo
         if line.len == 0 { continue; }
 
         if list_mode != 0 && line.len >= 2 && line[0] == '-' && (line[1] == ' ' || line[1] == '\t') {
-            apply_list_value(out, list_mode, line[2..]);
+            if !apply_list_value(out, list_mode, line[2..]) { had_error = true; }
             continue;
         }
 
@@ -258,24 +307,24 @@ fn parse_extension_manifest_kv(text: const u8[:], out: ExtensionManifest&) -> bo
             saw_kv = true;
         } else if ext_eq_ci(key, "capabilities") {
             list_mode = 1;
-            apply_list_value(out, 1, val);
+            if !apply_list_value(out, 1, val) { had_error = true; }
             saw_kv = true;
         } else if ext_eq_ci(key, "depends") || ext_eq_ci(key, "depend") {
             list_mode = 2;
-            apply_list_value(out, 2, val);
+            if !apply_list_value(out, 2, val) { had_error = true; }
             saw_kv = true;
         } else if ext_eq_ci(key, "softDepends") || ext_eq_ci(key, "soft_depends") || ext_eq_ci(key, "softdepend") {
             list_mode = 3;
-            apply_list_value(out, 3, val);
+            if !apply_list_value(out, 3, val) { had_error = true; }
             saw_kv = true;
         } else if ext_eq_ci(key, "conflicts") {
             list_mode = 4;
-            apply_list_value(out, 4, val);
+            if !apply_list_value(out, 4, val) { had_error = true; }
             saw_kv = true;
         }
     }
 
-    return saw_kv;
+    return saw_kv && !had_error;
 }
 
 // ==================== Semantic Manifest Validator ====================

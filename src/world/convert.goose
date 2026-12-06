@@ -136,10 +136,10 @@ fn decompress_anvil_body(mca: const u8[:], cx: i32, cz: i32, out_raw: u8[>..]&, 
         err_out.append("chunk not present in Anvil region");
         return false;
     }
-    let base:         i64 = (loc.sector_offset as i64) * ANVIL_SECTOR_BYTES;
-    let sector_bytes: i64 = (loc.sector_count as i64) * ANVIL_SECTOR_BYTES;
+    let base:         i64 = loc.sector_offset * ANVIL_SECTOR_BYTES;
+    let sector_bytes: i64 = loc.sector_count * ANVIL_SECTOR_BYTES;
     let plen, ok2 = binary::read_i32be(mca, base);
-    let plen64: i64 = plen as i64;
+    let plen64: i64 = plen;
     if !ok2 || plen64 <= 1 || base + 4 + plen64 > mca.len {
         err_out.append("truncated Anvil chunk sector");
         return false;

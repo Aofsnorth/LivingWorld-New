@@ -113,11 +113,13 @@ fn has_nearby_iron_golem(s: Store&, cx: f64, cy: f64, cz: f64) -> bool {
 
 fn is_valid_golem_spawn_pos_dim(w: world::World&, dim: i32, bx: i32, by: i32, bz: i32) -> bool {
     let below = world::get_block_dim(w, dim, bx, by - 1, bz);
-    if !blocks::is_solid(below) { return false; }
+    if !blocks::is_solid(below) || blocks::is_fluid(below) { return false; }
     let b0 = world::get_block_dim(w, dim, bx, by, bz);
     let b1 = world::get_block_dim(w, dim, bx, by + 1, bz);
     let b2 = world::get_block_dim(w, dim, bx, by + 2, bz);
-    return !blocks::is_solid(b0) && !blocks::is_solid(b1) && !blocks::is_solid(b2);
+    return !blocks::is_solid(b0) && !blocks::is_lava(b0)
+        && !blocks::is_solid(b1) && !blocks::is_lava(b1)
+        && !blocks::is_solid(b2) && !blocks::is_lava(b2);
 }
 
 fn is_valid_golem_spawn_pos(w: world::World&, bx: i32, by: i32, bz: i32) -> bool {
@@ -218,7 +220,8 @@ fn tick_snow_golem_trail(sg: SnowGolem&, w: world::World&, biome_temp: f32, mob_
         let bx = floor(sg.x + offsets_x[i]) as i32;
         let bz = floor(sg.z + offsets_z[i]) as i32;
         let below = world::get_block_dim(w, sg.dim, bx, by - 1, bz);
-        if world::get_block_dim(w, sg.dim, bx, by, bz) == blocks::AIR && blocks::is_solid(below) {
+        let at_feet = world::get_block_dim(w, sg.dim, bx, by, bz);
+        if blocks::is_air_like(at_feet) && blocks::is_solid(below) && !blocks::is_fluid(below) && below != blocks::ICE {
             world::set_block_dim(w, sg.dim, bx, by, bz, snow_state);
             if below == blocks::GRASS_BLOCK {
                 // Vanilla MC 26.3: grass_block[snowy=true] is state ID 8 (GRASS_BLOCK - 1).

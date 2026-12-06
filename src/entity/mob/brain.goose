@@ -18,6 +18,7 @@ import entity.sound;
 import entity.piglin;
 import entity.mob.types;
 import entity.mob.registry;
+import entity.mob.vanilla_registry;
 import entity.mob.lifecycle;
 import entity.mob.physics;
 import entity.mob.movement;
@@ -44,7 +45,7 @@ fn tick_single_mob_with_scratch(
         m.ai_tick++;
         return;
     }
-    let def = def_by_id(m.species);
+    var def = def_by_id(m.species);
     if m.rider_entity_id > 0 {
         let ridx = player::find_by_entity_id(pmgr, m.rider_entity_id);
         if ridx < 0 || ridx >= pmgr.players.len || !pmgr.players[ridx].online || !pmgr.players[ridx].alive
@@ -57,7 +58,7 @@ fn tick_single_mob_with_scratch(
         } else {
             let rp .= pmgr.players[ridx];
             // Ridden mob (e.g. Horse): skip autonomous wander/panic/target AI,
-            // advance timers + temper taming, and apply gravity so jumps land smoothly.
+            // advance timers + temper taming, and apply gravity/hazard damage so jumps land smoothly.
             m.ai_tick++;
             if m.invuln_ticks > 0 {
                 m.invuln_ticks--;
@@ -66,27 +67,34 @@ fn tick_single_mob_with_scratch(
             if m.hurt_ticks > 0 { m.hurt_ticks--; }
             if m.jump_cooldown > 0 { m.jump_cooldown--; }
             if m.fire_ticks > 0 { m.fire_ticks--; }
-            if m.species == MOB_HORSE && !m.tamed {
-                if (m.ai_tick % 10) == 0 {
-                    m.temper += 15;
-                    if m.temper >= 100 {
-                        m.temper = 100;
-                        m.tamed = true;
-                        push_sound(s, m, def, sound::SoundKind.Ambient, 1.0, 1.15);
-                    }
+            if m.species == MOB_HORSE && !m.tamed && (m.ai_tick % 20) == 0 {
+                if (r.rand_int(100) as i32) < m.temper {
+                    m.tamed = true;
+                    m.owner_entity_id = rp.entity_id;
+                    m.persistence_required = true;
+                    push_sound(s, m, def, sound::SoundKind.Ambient, 1.0, 1.15);
+                } else {
+                    m.temper += 5;
+                    if m.temper > 100 { m.temper = 100; }
                 }
             }
-            if apply_gravity(s, idx, def, w) {
-                m.rider_entity_id = -1;
+            if apply_gravity(s, idx, def, w) || lava_and_fire_damage_system(s, idx, def, w) || cactus_damage_system(s, idx, def, w) {
+                if idx >= 0 && idx < s.mobs.len { s.mobs[idx].rider_entity_id = -1; }
                 rp.riding_entity_id = -1;
                 return;
             }
-            if m.on_ground && m.jump_charge > 0.0 {
-                m.jump_charge = 0.0;
+            if idx < 0 || idx >= s.mobs.len {
+                rp.riding_entity_id = -1;
+                return;
             }
-            rp.x = m.x;
-            rp.y = m.y + 0.85;
-            rp.z = m.z;
+            let rm .= s.mobs[idx];
+            if rm.on_ground && rm.jump_charge > 0.0 {
+                rm.jump_charge = 0.0;
+            }
+            let _, rbh = mob_hitbox_size(rm, def);
+            rp.x = rm.x;
+            rp.y = rm.y + rbh * 0.75;
+            rp.z = rm.z;
             rp.fall_distance = 0.0;
             return;
         }
@@ -161,8 +169,8 @@ fn tick_single_mob_with_scratch(
             m.baby = false;
         }
     }
-    if m.species == MOB_PIGLIN && !m.baby {
-        if m.admiring_gold {
+    if m.species == MOB_PIGLIN {
+        if !m.baby && m.admiring_gold {
             var ps = piglin::PiglinState {
                 id:            m.entity_id,
                 x:             m.x,
@@ -192,13 +200,20 @@ fn tick_single_mob_with_scratch(
                 });
             }
         }
+        // Both adult and baby Piglins zombify after 300 ticks outside the Nether.
         if piglin::tick_nether_zombification(m.zombify_ticks, m.dim == world::DIM_NETHER, m.immune_zombify) {
             m.species = MOB_ZOMBIFIED_PIGLIN;
-            m.kind = MobKind.Zombie;
+            m.kind = kind_from_id(MOB_ZOMBIFIED_PIGLIN);
+            m.vanilla_entity_id = species_to_vanilla_entity_id(MOB_ZOMBIFIED_PIGLIN);
             m.max_health = 20.0;
-            if m.health > 20.0 { m.health = 20.0; }
+            m.health = 20.0;
             m.admiring_gold = false;
             m.admire_ticks = 0;
+            m.zombify_ticks = 0;
+            m.provoked = false;
+            m.anger_target_id = -1;
+            m.target_entity_id = -1;
+            def = def_by_id(MOB_ZOMBIFIED_PIGLIN);
         }
     }
 
@@ -283,10 +298,11 @@ fn tick_single_mob_with_scratch(
             let d_xz_sq = dx * dx + dz * dz;
             let d3_sq = d_xz_sq + dy * dy;
             let armed_now = m.fuse_progress > 0;
-            let in_start_range = !armed_now && d_xz_sq <= 9.0 && abs(dy) <= 3.0;
+            let in_start_range = !armed_now && d3_sq < 9.0;
             let keep_swell = armed_now && d3_sq <= 49.0;
             let los = if in_start_range || keep_swell {
-                has_line_of_sight_dim(w, m.dim, m.x, m.y + 1.0, m.z, tx, ty + 1.0, tz)
+                let tp_eye = if tp.sneaking { 1.27 } else { PLAYER_EYE_HEIGHT };
+                has_line_of_sight_dim(w, m.dim, m.x, m.y + mob_eye_height(m, def), m.z, tx, ty + tp_eye, tz)
             } else {
                 false
             };
@@ -381,13 +397,17 @@ fn tick_single_mob_with_scratch(
 
     tick_mob_melee_and_passive_goals(s, idx, def, w, pmgr, r, is_day, target_idx, nearest_pidx, nearest_sq, astar_sc);
 
+    // Re-index by idx: BreedGoal inside tick_mob_melee_and_passive_goals may push and reallocate s.mobs.
+    if idx < 0 || idx >= s.mobs.len { return; }
+    let m_post .= s.mobs[idx];
+
     // 6. Body Rotation Control
-    body_rotation_system(m);
+    body_rotation_system(m_post);
 
     // 7. Ambient Sound Emission (vanilla ~0.0025 per-tick chance when not hurt)
-    if m.hurt_ticks == 0 && r.rand_flt() < 0.0025 {
+    if m_post.hurt_ticks == 0 && r.rand_flt() < 0.0025 {
         let pitch = 0.95 + r.rand_f32() * 0.1;
-        push_sound(s, m, def, sound::SoundKind.Ambient, 0.8, pitch);
+        push_sound(s, m_post, def, sound::SoundKind.Ambient, 0.8, pitch);
     }
 }
 
@@ -440,17 +460,17 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
     // 1. Player -> Mob soft collision pushing (mirrors internal/mobs/ai/systems/systems.go:470-518)
     if has_push_player {
         for &m in s.mobs {
-            if !m.alive || m.nearest_player_id < 0 { continue; }
-            var rad: f64 = 0.95;
-            if (m.species == MOB_SLIME || m.species == MOB_MAGMA_CUBE) && m.size > 1 {
-                rad += ((m.size as i32) - 1) * 0.35;
-            }
+            if !m.alive || !m.is_living || m.nearest_player_id < 0 { continue; }
+            let pdef = def_by_id(m.species);
+            let bw, bh = mob_hitbox_size(m, pdef);
+            let rad: f64 = bw * 0.5 + 0.3;
             let rad_sq = rad * rad;
             var push_x: f64 = 0.0;
             var push_z: f64 = 0.0;
             for pi in pmgr.players.len {
                 if !pmgr.players[pi].online || !pmgr.players[pi].alive || pmgr.players[pi].gamemode == 3 || pmgr.players[pi].dim != m.dim { continue; }
-                if abs(pmgr.players[pi].y - m.y) >= 1.2 { continue; }
+                if m.rider_entity_id == pmgr.players[pi].entity_id { continue; }
+                if pmgr.players[pi].y >= m.y + bh || m.y >= pmgr.players[pi].y + 1.8 { continue; }
                 var dx = m.x - pmgr.players[pi].x;
                 var dz = m.z - pmgr.players[pi].z;
                 var dist_sq = dx * dx + dz * dz;
@@ -489,7 +509,7 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
         }
         s.push_bodies.clear();
         for i in s.mobs.len {
-            if s.mobs[i].alive && s.mobs[i].dim == pdim && (!has_dim_online || is_within_sim_dist_dim(pdim, s.mobs[i].x, s.mobs[i].z, pmgr)) {
+            if s.mobs[i].alive && s.mobs[i].is_living && s.mobs[i].dim == pdim && (!has_dim_online || is_within_sim_dist_dim(pdim, s.mobs[i].x, s.mobs[i].z, pmgr)) {
                 let def = def_by_id(s.mobs[i].species);
                 let bw, _ = mob_hitbox_size(s.mobs[i], def);
                 s.push_bodies.push(spatial::Body { id: s.mobs[i].entity_id, x: s.mobs[i].x, y: s.mobs[i].y, z: s.mobs[i].z, radius: bw * 0.5, dim: pdim });
@@ -499,7 +519,7 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
             spatial::resolve_pushes_with_scratch(s.push_bodies, s.push_next);
             var bi: i64 = 0;
             for &m in s.mobs {
-                if m.alive && m.dim == pdim && (!has_dim_online || is_within_sim_dist_dim(pdim, m.x, m.z, pmgr)) {
+                if m.alive && m.is_living && m.dim == pdim && (!has_dim_online || is_within_sim_dist_dim(pdim, m.x, m.z, pmgr)) {
                     if bi >= 0 && bi < s.push_bodies.len {
                         let px = s.push_bodies[bi].push_x;
                         let pz = s.push_bodies[bi].push_z;

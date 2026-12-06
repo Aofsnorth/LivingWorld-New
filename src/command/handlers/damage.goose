@@ -107,7 +107,7 @@ fn apply_damage_to_player(
     direct_eid:    i32,
     res:           CommandResult&,
 ) -> bool {
-    if !p.alive || parsed.amount <= 0.0 {
+    if !p.alive || !dmg_is_finite(parsed.amount) || parsed.amount <= 0.0 {
         return fail_cmd(res, "Unable to apply damage");
     }
 
@@ -127,13 +127,14 @@ fn apply_damage_to_player(
     }
 
     if bypass_invuln {
+        let amt_clamped = if parsed.amount > 1.0e30 { 1.0e30 } else { parsed.amount };
         if p.gamemode == 3 {
             // #minecraft:bypasses_invulnerability (out_of_world, generic_kill) damages spectators in Java 26.3.
             p.gamemode = 1;
-            let _ = player::apply_env_damage(p, parsed.amount as f32, parsed.dtype, true);
+            let _ = player::apply_env_damage(p, amt_clamped as f32, parsed.dtype, true);
             p.gamemode = 3;
         } else {
-            let _ = player::apply_env_damage(p, parsed.amount as f32, parsed.dtype, true);
+            let _ = player::apply_env_damage(p, amt_clamped as f32, parsed.dtype, true);
         }
         if attacker_name.len > 0 {
             player::record_damage_cause(p, parsed.dtype, attacker_name);
@@ -182,11 +183,12 @@ fn apply_damage_to_mob(
     src_z:        f64,
     res:          CommandResult&,
 ) -> bool {
-    if midx < 0 || midx >= mobs.mobs.len || !mobs.mobs[midx].alive || parsed.amount <= 0.0 {
+    if midx < 0 || midx >= mobs.mobs.len || !mobs.mobs[midx].alive || !dmg_is_finite(parsed.amount) || parsed.amount <= 0.0 {
         return fail_cmd(res, "Unable to apply damage");
     }
     let bypass_invuln = damage_type_bypasses_invulnerability(parsed.dtype);
-    let amt_f32 = parsed.amount as f32;
+    let amt_clamped = if parsed.amount > 1.0e30 { 1.0e30 } else { parsed.amount };
+    let amt_f32 = amt_clamped as f32;
     let was_in_iframe = mobs.mobs[midx].invuln_ticks > 0;
     if !bypass_invuln && was_in_iframe && !mob::can_override_iframe(mobs.mobs[midx], amt_f32) {
         return fail_cmd(res, "Unable to apply damage");
@@ -198,7 +200,7 @@ fn apply_damage_to_mob(
         let dx = mobs.mobs[midx].x - src_x;
         let dz = mobs.mobs[midx].z - src_z;
         let dist = sqrt(dx * dx + dz * dz);
-        if dist > 0.0001 {
+        if dmg_is_finite(dist) && dist > 0.0001 {
             kb_x = (dx / dist) * 0.4;
             kb_z = (dz / dist) * 0.4;
         }

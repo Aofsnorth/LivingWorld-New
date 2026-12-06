@@ -99,14 +99,27 @@ fn damage_type_flags(cause: const u8[:]) -> DamageTypeFlags {
         f.is_fire = true;
         return f;
     }
-    if cause == "in_fire" || cause == "lava" || cause == "hotFloor" || cause == "hot_floor" {
+    if cause == "in_fire" || cause == "lava" || cause == "hotFloor" || cause == "hot_floor"
+        || cause == "campfire" {
         f.bypasses_shield = true;
         f.is_fire = true;
         return f;
     }
-    if cause == "drown" || cause == "starve" || cause == "inWall" || cause == "in_wall"
-        || cause == "wither" || cause == "magic" || cause == "freeze" {
+    if cause == "sonic_boom" {
         f.bypasses_armor = true;
+        f.bypasses_shield = true;
+        f.bypasses_enchantments = true;
+        return f;
+    }
+    if cause == "drown" || cause == "starve" || cause == "inWall" || cause == "in_wall"
+        || cause == "wither" || cause == "magic" || cause == "indirect_magic" || cause == "freeze"
+        || cause == "cramming" || cause == "fly_into_wall" || cause == "flyIntoWall"
+        || cause == "dragon_breath" || cause == "outside_border" || cause == "generic" {
+        f.bypasses_armor = true;
+        f.bypasses_shield = true;
+        return f;
+    }
+    if cause == "cactus" || cause == "sweet_berry_bush" || cause == "lightning_bolt" {
         f.bypasses_shield = true;
         return f;
     }

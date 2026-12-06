@@ -126,6 +126,10 @@ fn event_bus_register(
         i += 1;
     }
 
+    if slot < 0 && bus.listeners.len >= EVENT_BUS_CAP {
+        return EVENT_BUS_ERR_FULL;
+    }
+
     var entry: EventListener = EventListener {};
     eb_copy_ext_id(entry.extension_id, extension_id);
     entry.event_kind = event_kind;
@@ -139,10 +143,6 @@ fn event_bus_register(
         bus.listeners[slot] = entry;
         bus.active_count += 1;
         return slot as i32;
-    }
-
-    if bus.listeners.len >= EVENT_BUS_CAP {
-        return EVENT_BUS_ERR_FULL;
     }
 
     let idx: i64 = bus.listeners.len;
@@ -181,6 +181,7 @@ fn event_bus_apply_cancel(
     let idx: i64 = listener_idx;
     if idx < 0 || idx >= bus.listeners.len { return currently_cancelled; }
     if !bus.listeners[idx].active { return currently_cancelled; }
+    if currently_cancelled && bus.listeners[idx].ignore_cancelled { return currently_cancelled; }
     if event_priority_is_readonly(bus.listeners[idx].priority) {
         if wants_cancel != currently_cancelled {
             bus.monitor_violations += 1;

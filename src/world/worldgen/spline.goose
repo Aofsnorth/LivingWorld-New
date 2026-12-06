@@ -77,7 +77,7 @@ fn spline_lerp(t: f32, a: f32, b: f32) -> f32 {
 }
 
 recursive fn spline_eval(a: SplineArena, root: i32, coords: const f32[:]) -> f32 {
-    if root < 0 || (root as i64) >= a.nodes.len {
+    if root < 0 || root >= a.nodes.len {
         return 0.0;
     }
     let node = a.nodes[root as i64];
@@ -85,13 +85,13 @@ recursive fn spline_eval(a: SplineArena, root: i32, coords: const f32[:]) -> f32
         return node.const_val;
     }
 
-    if node.coord_id < 0 || (node.coord_id as i64) >= coords.len {
+    if node.coord_id < 0 || node.coord_id >= coords.len {
         return 0.0;
     }
     let c = coords[node.coord_id as i64];
     let n = node.point_count;
     let base = node.point_start as i64;
-    if n <= 0 || base < 0 || base + (n as i64) > a.points.len {
+    if n <= 0 || base < 0 || base + n > a.points.len {
         return 0.0;
     }
     let p_first = a.points[base];
@@ -105,7 +105,7 @@ recursive fn spline_eval(a: SplineArena, root: i32, coords: const f32[:]) -> f32
         }
         return v0 + p_first.derivative * (c - p_first.location);
     }
-    let p_last = a.points[base + (n as i64) - 1];
+    let p_last = a.points[base + n - 1];
     if c >= p_last.location {
         let vn = spline_eval(a, p_last.value_node, coords);
         if p_last.derivative == 0.0 {
@@ -119,15 +119,15 @@ recursive fn spline_eval(a: SplineArena, root: i32, coords: const f32[:]) -> f32
     var hi: i32 = n - 1;
     while lo + 1 < hi {
         let mid = lo + (hi - lo) / 2;
-        if a.points[base + (mid as i64)].location <= c {
+        if a.points[base + mid].location <= c {
             lo = mid;
         } else {
             hi = mid;
         }
     }
 
-    let p0 = a.points[base + (lo as i64)];
-    let p1 = a.points[base + (lo as i64) + 1];
+    let p0 = a.points[base + lo];
+    let p1 = a.points[base + lo + 1];
     let dx = p1.location - p0.location;
     if dx <= 0.0 || dx != dx {
         return spline_eval(a, p0.value_node, coords);
