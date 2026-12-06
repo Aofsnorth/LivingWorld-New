@@ -77,13 +77,24 @@ struct DamageTypeFlags {
     is_projectile:            bool = false,
 }
 
-fn damage_type_flags(cause: const u8[:]) -> DamageTypeFlags {
+fn damage_type_flags(raw_cause: const u8[:]) -> DamageTypeFlags {
+    let cause = if raw_cause.len > 10 && raw_cause[..10] == "minecraft:" {
+        raw_cause[10..]
+    } else {
+        raw_cause
+    };
     var f = DamageTypeFlags {};
     if cause == "void" || cause == "out_of_world" || cause == "generic_kill" {
         f.bypasses_armor = true;
         f.bypasses_shield = true;
         f.bypasses_invulnerability = true;
         f.bypasses_enchantments = true;
+        f.bypasses_resistance = true;
+        return f;
+    }
+    if cause == "starve" {
+        f.bypasses_armor = true;
+        f.bypasses_shield = true;
         f.bypasses_resistance = true;
         return f;
     }

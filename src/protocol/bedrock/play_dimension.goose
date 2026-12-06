@@ -560,8 +560,18 @@ fn tick_bedrock_portal_transition(
 }
 
 // Handles C->S ServerboundLoadingScreenPacket (312) safely with bounds & loadingScreenId validation.
+// During initial world spawn (before SetLocalPlayerAsInitialized), Bedrock 26.66 sends
+// START/END ServerboundLoadingScreen packets with no active dimension transition.
 fn handle_bedrock_serverbound_loading_screen(s: Server&, peer_idx: i64, body: const u8[:]) -> bool {
     if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return false; }
+    if !s.peers[peer_idx].dim_change.in_progress && !is_local_player_initialized(s, peer_idx) {
+        let ls, dec_ok = decode_serverbound_loading_screen(body);
+        if dec_ok && (ls.packet_type == LOADING_SCREEN_TYPE_START || ls.packet_type == LOADING_SCREEN_TYPE_END) {
+            return true;
+        }
+        logging::warn("bedrock", "Rejected malformed initial-spawn ServerboundLoadingScreen packet");
+        return false;
+    }
     let ok = handle_bedrock_loading_screen(s.peers[peer_idx].dim_change, body);
     if !ok {
         logging::warn("bedrock", "Rejected malformed or unexpected ServerboundLoadingScreen packet");

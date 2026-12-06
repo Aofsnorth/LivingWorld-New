@@ -287,7 +287,7 @@ fn tick_comparator_with_containers(
         let bz2 = bz + dir_dz(f);
         csig = comparator_container_signal_dim(cstore, w, dim, bx2, y, bz2);
     }
-    let cre: i32 = csig;
+    let cre: i32 = if csig > 0 { csig } else { -1 };
     return tick_comparator_core(w, dim, x, y, z, cre);
 }
 

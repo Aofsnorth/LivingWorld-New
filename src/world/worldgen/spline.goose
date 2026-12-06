@@ -76,8 +76,10 @@ fn spline_lerp(t: f32, a: f32, b: f32) -> f32 {
     return a + t * (b - a);
 }
 
-recursive fn spline_eval(a: SplineArena, root: i32, coords: const f32[:]) -> f32 {
-    if root < 0 || root >= a.nodes.len {
+const SPLINE_MAX_DEPTH: i32 = 32;
+
+recursive fn spline_eval_depth(a: const SplineArena&, root: i32, coords: const f32[:], depth: i32) -> f32 {
+    if depth > SPLINE_MAX_DEPTH || root < 0 || root >= a.nodes.len {
         return 0.0;
     }
     let node = a.nodes[root as i64];
@@ -96,10 +98,10 @@ recursive fn spline_eval(a: SplineArena, root: i32, coords: const f32[:]) -> f32
     }
     let p_first = a.points[base];
     if c != c {
-        return spline_eval(a, p_first.value_node, coords);
+        return spline_eval_depth(a, p_first.value_node, coords, depth + 1);
     }
     if n == 1 || c < p_first.location {
-        let v0 = spline_eval(a, p_first.value_node, coords);
+        let v0 = spline_eval_depth(a, p_first.value_node, coords, depth + 1);
         if p_first.derivative == 0.0 {
             return v0;
         }
@@ -107,7 +109,7 @@ recursive fn spline_eval(a: SplineArena, root: i32, coords: const f32[:]) -> f32
     }
     let p_last = a.points[base + n - 1];
     if c >= p_last.location {
-        let vn = spline_eval(a, p_last.value_node, coords);
+        let vn = spline_eval_depth(a, p_last.value_node, coords, depth + 1);
         if p_last.derivative == 0.0 {
             return vn;
         }
@@ -130,12 +132,16 @@ recursive fn spline_eval(a: SplineArena, root: i32, coords: const f32[:]) -> f32
     let p1 = a.points[base + lo + 1];
     let dx = p1.location - p0.location;
     if dx <= 0.0 || dx != dx {
-        return spline_eval(a, p0.value_node, coords);
+        return spline_eval_depth(a, p0.value_node, coords, depth + 1);
     }
     let t = (c - p0.location) / dx;
-    let v0 = spline_eval(a, p0.value_node, coords);
-    let v1 = spline_eval(a, p1.value_node, coords);
+    let v0 = spline_eval_depth(a, p0.value_node, coords, depth + 1);
+    let v1 = spline_eval_depth(a, p1.value_node, coords, depth + 1);
     let ka = p0.derivative * dx - (v1 - v0);
     let kb = -p1.derivative * dx + (v1 - v0);
     return spline_lerp(t, v0, v1) + t * (1.0 - t) * spline_lerp(t, ka, kb);
+}
+
+fn spline_eval(a: const SplineArena&, root: i32, coords: const f32[:]) -> f32 {
+    return spline_eval_depth(a, root, coords, 0);
 }

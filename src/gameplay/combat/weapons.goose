@@ -153,7 +153,7 @@ fn disables_shield(attacker_item: u16) -> bool {
 
 // Apply shield blocking to incoming melee damage. Returns (remaining_damage, was_blocked).
 fn apply_shield_block(damage: f64, has_shield: bool, blocking: bool) -> f64, bool {
-    if !is_finite(damage) {
+    if !is_finite(damage) || damage < 0.0 {
         return 0.0, false;
     }
     if !has_shield || !blocking || !(damage > 0.0) {

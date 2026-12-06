@@ -110,11 +110,11 @@ fn improved_noise_from_legacy(r: LegacyRandom&) -> ImprovedNoise {
     return n;
 }
 
-fn permute(n: ImprovedNoise, i: i32) -> i32 {
+fn permute(n: const ImprovedNoise&, i: i32) -> i32 {
     return n.p[(i & 255) as i64];
 }
 
-fn sample_and_lerp(n: ImprovedNoise, ix: i32, iy: i32, iz: i32, fx: f32, fy: f32, fz: f32) -> f32 {
+fn sample_and_lerp(n: const ImprovedNoise&, ix: i32, iy: i32, iz: i32, fx: f32, fy: f32, fz: f32) -> f32 {
     let a = permute(n, ix);
     let b = permute(n, ix + 1);
     let aa = permute(n, a + iy);
@@ -144,13 +144,20 @@ fn sample_and_lerp(n: ImprovedNoise, ix: i32, iy: i32, iz: i32, fx: f32, fy: f32
     return lerp_f32(w, y0, y1);
 }
 
-fn improved_noise_sample(n: ImprovedNoise, x: f64, y: f64, z: f64) -> f32 {
+fn improved_noise_sample(n: const ImprovedNoise&, x: f64, y: f64, z: f64) -> f32 {
     let dx = noise_wrap(x) + n.xo;
     let dy = noise_wrap(y) + n.yo;
     let dz = noise_wrap(z) + n.zo;
     let flx = floor(dx);
     let fly = floor(dy);
     let flz = floor(dz);
+    if flx != flx || fly != fly || flz != flz
+        || flx < -2147483648.0 || flx > 2147483647.0
+        || fly < -2147483648.0 || fly > 2147483647.0
+        || flz < -2147483648.0 || flz > 2147483647.0
+    {
+        return 0.0;
+    }
     let ix = flx as i32;
     let iy = fly as i32;
     let iz = flz as i32;
@@ -160,7 +167,7 @@ fn improved_noise_sample(n: ImprovedNoise, x: f64, y: f64, z: f64) -> f32 {
     return sample_and_lerp(n, ix, iy, iz, fx, fy, fz);
 }
 
-fn improved_noise_sample_2d(n: ImprovedNoise, x: f64, z: f64) -> f32 {
+fn improved_noise_sample_2d(n: const ImprovedNoise&, x: f64, z: f64) -> f32 {
     return improved_noise_sample(n, x, 0.0, z);
 }
 
@@ -175,12 +182,12 @@ fn perlin_noise_add_layer(p: PerlinNoise&, n: ImprovedNoise, freq: f64, amp: f32
     p.layers.push(NoiseLayer { noise: n, freq: freq, amp: amp });
 }
 
-fn perlin_noise_sample(p: PerlinNoise, x: f64, y: f64, z: f64) -> f32 {
+fn perlin_noise_sample(p: const PerlinNoise&, x: f64, y: f64, z: f64) -> f32 {
     var acc: f32 = 0.0;
     for i in p.layers.len {
-        let layer = p.layers[i];
-        let v = improved_noise_sample(layer.noise, x * layer.freq, y * layer.freq, z * layer.freq);
-        acc += v * layer.amp;
+        let freq = p.layers[i].freq;
+        let v = improved_noise_sample(p.layers[i].noise, x * freq, y * freq, z * freq);
+        acc += v * p.layers[i].amp;
     }
     return acc;
 }
@@ -311,7 +318,7 @@ fn normal_noise_create_263(
     return NormalNoise { first: first, second: second };
 }
 
-fn normal_noise_sample(n: NormalNoise, x: f64, y: f64, z: f64) -> f32 {
+fn normal_noise_sample(n: const NormalNoise&, x: f64, y: f64, z: f64) -> f32 {
     let x2 = x * INPUT_FACTOR;
     let y2 = y * INPUT_FACTOR;
     let z2 = z * INPUT_FACTOR;

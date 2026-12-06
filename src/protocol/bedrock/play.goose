@@ -62,6 +62,17 @@ fn reset_local_player_init_token(peer_idx: i64) {
     }
 }
 
+fn is_local_player_initialized(s: Server&, peer_idx: i64) -> bool {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return false; }
+    if peer_idx >= g_bplay_init_tokens.len { return false; }
+    let tok = g_bplay_init_tokens[peer_idx];
+    return tok.initialized
+        && tok.entity_id == s.peers[peer_idx].entity_id
+        && tok.player_idx == s.peers[peer_idx].player_idx
+        && tok.peer_port == s.peers[peer_idx].port
+        && tok.server_port == s.port;
+}
+
 fn claim_local_player_init_once(s: Server&, peer_idx: i64) -> bool {
     if peer_idx < 0 || peer_idx >= s.peers.len { return false; }
     while g_bplay_init_tokens.len <= peer_idx {

@@ -170,6 +170,27 @@ fn is_allowed_skin_url(url: const u8[:]) -> bool {
     return true;
 }
 
+// Validates skin/cape texture URLs and upgrades Mojang/Ely.by http:// texture
+// links (Mojang sessionserver returns http://textures.minecraft.net/...) to https://.
+fn normalize_allowed_skin_url(url: const u8[:], out: u8[>..]&) -> bool {
+    if url.len == 0 || url.len > 256 { return false; }
+    let start_len = out.len;
+    if starts_with_bytes(url, "http://textures.minecraft.net/")
+        || starts_with_bytes(url, "http://skinsystem.ely.by/")
+        || starts_with_bytes(url, "http://ely.by/") {
+        if url.len + 1 > 256 { return false; }
+        out.append("https://");
+        out.append(url[7..]);
+    } else {
+        out.append(url);
+    }
+    if !is_allowed_skin_url(out[start_len..]) {
+        out.resize(start_len);
+        return false;
+    }
+    return true;
+}
+
 fn append_json_escaped(src: const u8[:], out: u8[>..]&) {
     let hex = "0123456789abcdef";
     for i in src.len {
@@ -194,14 +215,14 @@ fn extract_skin_cape_urls(root: json::Node?, out_skin: u8[>..]&, out_cape: u8[>.
     let so = json::member(root, "SKIN");
     if so {
         let su, osu = json::as_string(json::member(so, "url"));
-        if osu && is_allowed_skin_url(su) { out_skin.append(su); }
+        if osu { let _ = normalize_allowed_skin_url(su, out_skin); }
         let mo = json::member(so, "metadata");
         if mo { let ms, om = json::as_string(json::member(mo, "model")); if om && ms == "slim" { slim = true; } }
     }
     let co = json::member(root, "CAPE");
     if co {
         let cu, ocu = json::as_string(json::member(co, "url"));
-        if ocu && is_allowed_skin_url(cu) { out_cape.append(cu); }
+        if ocu { let _ = normalize_allowed_skin_url(cu, out_cape); }
     }
     return slim;
 }

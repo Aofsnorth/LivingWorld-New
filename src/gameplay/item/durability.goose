@@ -106,35 +106,54 @@ fn unbreaking_damage_chance(unbreaking_level: i32, is_armor: bool) -> f64 {
 }
 
 // Apply durability damage to a stack respecting vanilla Unbreaking odds.
-// Returns true if the item broke (and was cleared to empty_stack).
+// Returns true if the item broke (decremented stack or cleared to empty_stack).
+// Vanilla: Elytra stops at max_durability - 1 (broken state) and is never destroyed.
 fn damage_stack(stack: ItemStack&, amount: i32, unbreaking_level: i32, r: rng&) -> bool {
     if is_empty(stack) || amount <= 0 { return false; }
-    let max_d = max_durability(stack.item_id);
+    let max_d: i64 = max_durability(stack.item_id);
     if max_d <= 0 { return false; }
 
+    let cur_dmg: i64 = if stack.durability > 0 { stack.durability } else { 0 };
+    let is_elytra = props(stack.item_id).name == "minecraft:elytra";
+    if is_elytra && cur_dmg >= max_d - 1 {
+        stack.durability = (max_d - 1) as i16;
+        return false;
+    }
+
     let is_arm = armor_slot(stack.item_id) > 0;
-    var dmg_applied: i32 = 0;
+    let ub = if unbreaking_level > 1000000 { 1000000 } else { unbreaking_level };
+    var dmg_applied: i64 = 0;
     for _ in amount {
         var prevented = false;
-        if unbreaking_level > 0 {
+        if ub > 0 {
             if is_arm {
-                if r.rand_int(100) >= ARMOR_UNBREAKING_BASE_DAMAGE_PCT && r.rand_int(unbreaking_level + 1) > 0 {
+                if r.rand_int(100) >= ARMOR_UNBREAKING_BASE_DAMAGE_PCT && r.rand_int(ub + 1) > 0 {
                     prevented = true;
                 }
             } else {
-                if r.rand_int(unbreaking_level + 1) > 0 {
+                if r.rand_int(ub + 1) > 0 {
                     prevented = true;
                 }
             }
         }
         if !prevented {
             dmg_applied++;
+            if cur_dmg + dmg_applied >= max_d { break; }
         }
     }
 
-    let next_dmg = stack.durability + dmg_applied;
+    let next_dmg = cur_dmg + dmg_applied;
+    if is_elytra && next_dmg >= max_d - 1 {
+        stack.durability = (max_d - 1) as i16;
+        return false;
+    }
     if next_dmg >= max_d {
-        stack = empty_stack();
+        if stack.count > 1 {
+            stack.count--;
+            stack.durability = 0;
+        } else {
+            stack = empty_stack();
+        }
         return true;
     }
     stack.durability = next_dmg as i16;
@@ -142,14 +161,25 @@ fn damage_stack(stack: ItemStack&, amount: i32, unbreaking_level: i32, r: rng&) 
 }
 
 // Deterministic durability wear helper (no Unbreaking RNG).
-// Increments st.durability by amount; clears st to empty_stack and returns true if broken.
+// Increments st.durability by amount; decrements count or clears st to empty_stack if broken.
 fn damage_tool(st: ItemStack&, amount: u16) -> bool {
     if is_empty(st) || amount == 0 { return false; }
-    let max_d = max_durability(st.item_id);
+    let max_d: i64 = max_durability(st.item_id);
     if max_d <= 0 { return false; }
-    let next_dmg: i32 = (st.durability as i32) + amount;
+    let cur_dmg: i64 = if st.durability > 0 { st.durability } else { 0 };
+    let is_elytra = props(st.item_id).name == "minecraft:elytra";
+    let next_dmg: i64 = cur_dmg + amount;
+    if is_elytra && next_dmg >= max_d - 1 {
+        st.durability = (max_d - 1) as i16;
+        return false;
+    }
     if next_dmg >= max_d {
-        st = empty_stack();
+        if st.count > 1 {
+            st.count--;
+            st.durability = 0;
+        } else {
+            st = empty_stack();
+        }
         return true;
     }
     st.durability = next_dmg as i16;
@@ -162,11 +192,15 @@ fn repair_with_mending(stack: ItemStack&, xp_points: i32) -> i32 {
     if is_empty(stack) || xp_points <= 0 || stack.durability <= 0 {
         return xp_points;
     }
-    let cur_dmg = stack.durability as i32;
-    let max_repair = xp_points * MENDING_DURABILITY_PER_XP;
+    if max_durability(stack.item_id) <= 0 {
+        return xp_points;
+    }
+    let cur_dmg:    i64 = stack.durability;
+    let xp64:       i64 = xp_points;
+    let max_repair: i64 = xp64 * MENDING_DURABILITY_PER_XP;
     let repaired = if max_repair < cur_dmg { max_repair } else { cur_dmg };
     stack.durability = (cur_dmg - repaired) as i16;
-    let xp_used = repaired / MENDING_DURABILITY_PER_XP;
-    let leftover = xp_points - xp_used;
-    return if leftover > 0 { leftover } else { 0 };
+    let xp_used: i64 = repaired / MENDING_DURABILITY_PER_XP;
+    let leftover = xp64 - xp_used;
+    return if leftover > 0 { leftover as i32 } else { 0 };
 }

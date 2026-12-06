@@ -395,6 +395,6 @@ recursive fn df_sample_ref(
     return 0.0;
 }
 
-fn df_sample(g: DensityGraph, node_id: i32, x: i32, y: i32, z: i32) -> f32 {
+fn df_sample(g: const DensityGraph&, node_id: i32, x: i32, y: i32, z: i32) -> f32 {
     return df_sample_ref(g, node_id, x, y, z, 0, 0, 0);
 }

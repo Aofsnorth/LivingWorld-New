@@ -966,10 +966,29 @@ fn test_crossplay_hurt_and_fall_damage_relay() {
     net::close(listener);
 }
 
+fn test_normalize_allowed_skin_url() {
+    var out: u8[>..] = [];
+    assert(auth::normalize_allowed_skin_url("http://textures.minecraft.net/texture/abc123", out));
+    assert(out == "https://textures.minecraft.net/texture/abc123");
+    out.clear();
+    assert(auth::normalize_allowed_skin_url("http://skinsystem.ely.by/textures/xyz789", out));
+    assert(out == "https://skinsystem.ely.by/textures/xyz789");
+    out.clear();
+    assert(auth::normalize_allowed_skin_url("https://textures.minecraft.net/texture/already_tls", out));
+    assert(out == "https://textures.minecraft.net/texture/already_tls");
+    out.clear();
+    assert(!auth::normalize_allowed_skin_url("http://evil.example.com/skin.png", out));
+    assert(!auth::normalize_allowed_skin_url("https://textures.minecraft.net/../secret", out));
+    assert(!auth::normalize_allowed_skin_url("https://textures.minecraft.net@evil.com/a", out));
+    assert(!auth::normalize_allowed_skin_url("https://textures.minecraft.net/a#frag", out));
+    assert(!auth::normalize_allowed_skin_url("https://textures.minecraft.net/a\r\nb", out));
+}
+
 fn main() {
     test_version_matrix_26_3_and_26_66();
     test_blockconv_2225_rids_and_assets();
     test_skinbridge_normalization();
+    test_normalize_allowed_skin_url();
     test_xt1_exhaustive_block_and_item_lut_parity();
     test_xt2_player_metadata_and_poses();
     test_xt2_mob_effects_and_attributes();

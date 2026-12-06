@@ -349,7 +349,10 @@ fn check_player_move_dt(
     };
     let base_limit = if sprinting || !on_ground || dy > 0.05 { 13.5 } else { 8.5 };
     let max_dist = base_limit * mult * eff_dt;
-    if dx * dx + dz * dz < max_dist * max_dist {
+    if is_finite(fx) && is_finite(fy) && is_finite(fz)
+        && is_finite(tx) && is_finite(ty) && is_finite(tz)
+        && dx * dx + dz * dz < max_dist * max_dist
+    {
         return true;
     }
     let ctx = make_ctx(key, fx, fy, fz, yaw, pitch, sprinting, on_ground, exempt);

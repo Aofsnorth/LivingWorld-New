@@ -738,6 +738,7 @@ bool lw_dtls12_record_encrypt(lw_csl_u8 key16, lw_csl_u8 iv4, uint8_t ct, uint16
                               lw_csl_u8 plain, gs_rref out) {
     if (key16.len != 16 || !key16.data) return false;
     if (iv4.len != 4 || !iv4.data) return false;
+    if (seq >= (1ULL << 48)) return false;
     if (plain.len < 0 || plain.len > 16384) return false;
     if (plain.len > 0 && !plain.data) return false;
 
@@ -786,6 +787,7 @@ bool lw_dtls12_record_decrypt(lw_csl_u8 key16, lw_csl_u8 iv4, uint8_t ct, uint8_
                               uint16_t epoch, uint64_t seq, lw_csl_u8 frag, gs_rref plain_out) {
     if (key16.len != 16 || !key16.data) return false;
     if (iv4.len != 4 || !iv4.data) return false;
+    if (seq >= (1ULL << 48)) return false;
     if (frag.len < 24 || frag.len > 16384 + 24 || !frag.data) return false;
 
     int64_t plain_len = frag.len - 24;

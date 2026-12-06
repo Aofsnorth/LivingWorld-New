@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/Aofsnorth/LivingWorld-New/security/advisories/new
+    about: Report security or cryptography vulnerabilities privately instead of opening a public issue.

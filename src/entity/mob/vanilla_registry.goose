@@ -449,6 +449,7 @@ fn is_vanilla_entity_hostile(vanilla_id: i32) -> bool {
         103 => true,
         104 => true,
         112 => true,
+        115 => true,
         117 => true,
         118 => true,
         120 => true,
@@ -469,6 +470,7 @@ fn is_vanilla_entity_hostile(vanilla_id: i32) -> bool {
 }
 
 fn is_vanilla_entity_living(vanilla_id: i32) -> bool {
+    if vanilla_id < 0 || vanilla_id >= VANILLA_ENTITY_COUNT { return false; }
     return match vanilla_id {
         0 => false,
         1 => false,

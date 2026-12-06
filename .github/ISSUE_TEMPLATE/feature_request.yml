@@ -1,0 +1,24 @@
+name: Feature / Vanilla Parity Request
+description: Propose a missing Vanilla 26.3 / 26.66 mechanic or server improvement
+title: "[Parity]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Describe the Vanilla mechanic or improvement requested.
+    validations:
+      required: true
+  - type: textarea
+    id: vanilla_ref
+    attributes:
+      label: Vanilla Reference / Expected Behavior
+      description: Cite exact Java 26.3 or Bedrock 26.66 behavior, packet IDs, or mechanics.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional Context
+      description: Performance considerations, crossplay mapping details, or test cases.

@@ -769,21 +769,27 @@ fn should_despawn_mob(nearest_dist_sq: f64, no_action_ticks: i32, persistent: bo
     return false;
 }
 
-// Official Java 26.3 Slime Chunk formula (java.util.Random seeded with chunk hash).
+// Official Java 26.3 Slime Chunk formula (WorldgenRandom.seedSlimeChunk + Random.nextInt(10)).
 fn is_slime_chunk(world_seed: i64, cx: i32, cz: i32) -> bool {
-    let x = cx as i64;
-    let z = cz as i64;
-    let h = world_seed
-        + (x * x * 4987142)
-        + (x * 5947611)
-        + (z * z * 4392871)
-        + (z * 389711);
-    let seed_val = (h ^ 987234911) ^ 25214903917;
-    let state = (seed_val & 281474976710655) as u64;
-    // One java.util.Random.nextInt(10) step (next(31) % 10)
-    let next_state = (state * 25214903917 + 11) & 281474976710655;
-    let bits = (next_state >> 17) as i32;
-    return (bits % 10) == 0;
+    let ux: u64 = cx as u32;
+    let uz: u64 = cz as u32;
+    let t1: i64 = ((((ux * ux) & 0xFFFFFFFF) * 4987142) as u32) as i32;
+    let t2: i64 = ((ux * 5947611) as u32) as i32;
+    let z2: i64 = ((uz * uz) as u32) as i32;
+    let t3: u64 = (z2 as u64) * 4392871;
+    let t4: i64 = ((uz * 389711) as u32) as i32;
+    let h:  u64 = (world_seed as u64) + (t1 as u64) + (t2 as u64) + t3 + (t4 as u64);
+    var state: u64 = ((h ^ 987234911) ^ 25214903917) & 281474976710655;
+    // Exact java.util.Random.nextInt(10) with rejection sampling (2^31 - 10 = 2147483638).
+    while true {
+        state = (state * 25214903917 + 11) & 281474976710655;
+        let bits = (state >> 17) as i32;
+        let val = bits % 10;
+        if bits - val <= 2147483638 {
+            return val == 0;
+        }
+    }
+    return false;
 }
 
 struct MonsterSpawner {

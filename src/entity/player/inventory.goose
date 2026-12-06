@@ -174,6 +174,7 @@ fn armor_toughness(p: Player&) -> f64 {
 fn give_item_remainder(p: Player&, stack: item::ItemStack) -> u8 {
     if item::is_empty(stack) { return 0; }
     let max_st = item::props(stack.item_id).max_stack;
+    if max_st == 0 { return stack.count; }
     var rem: i32 = stack.count;
     // Pass 1: merge into existing compatible stacks (item_id, durability, and potion_id must match).
     for i in MAIN_INVENTORY_SIZE {

@@ -94,11 +94,19 @@ checkfree inline fn cell_hash(cx: i32, cz: i32) -> i64 {
 }
 
 checkfree inline fn cell_coord(pos: f64) -> i32 {
-    return floor(pos * INV_CELL_SIZE) as i32;
+    let s = pos * INV_CELL_SIZE;
+    if s != s { return 0; }
+    if s <= -2147483646.0 { return -2147483646; }
+    if s >= 2147483646.0 { return 2147483646; }
+    return floor(s) as i32;
 }
 
 checkfree inline fn cell_coord_scaled(pos: f64, inv_cell: f64) -> i32 {
-    return floor(pos * inv_cell) as i32;
+    let s = pos * inv_cell;
+    if s != s { return 0; }
+    if s <= -2147483646.0 { return -2147483646; }
+    if s >= 2147483646.0 { return 2147483646; }
+    return floor(s) as i32;
 }
 
 checkfree inline fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
@@ -128,8 +136,10 @@ checkfree fn resolve_pushes_csr(bodies: Body[:], sorted: i32[:]) {
     var cursor: i32[GRID_BUCKETS] = [0; GRID_BUCKETS];
     var occ:    u64[OCC_WORDS]    = [0; OCC_WORDS];
 
-    // Pass 1: count bodies per bucket and populate occupancy bitmask.
+    // Pass 1: reset push outputs, count bodies per bucket, and populate occupancy bitmask.
     for i in n {
+        bodies[i].push_x = 0.0;
+        bodies[i].push_z = 0.0;
         let b = cell_hash(cell_coord(bodies[i].x), cell_coord(bodies[i].z));
         counts[b] += 1;
         occ_set(occ, b);

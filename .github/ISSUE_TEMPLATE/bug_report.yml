@@ -1,0 +1,43 @@
+name: Bug Report
+description: Report a crash, protocol bug, or Vanilla parity defect
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        LivingWorld exclusively targets **Java Edition 26.3** (proto `777`) and **Bedrock Edition 26.66** (proto `2225`).
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Client Edition
+      options:
+        - Java Edition 26.3 (protocol 777)
+        - Bedrock Edition 26.66 (protocol 2225)
+        - Crossplay (Java 26.3 + Bedrock 26.66)
+        - Server / CLI / Build
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected Vanilla behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps
+      placeholder: |
+        1. Start server with ...
+        2. Connect with ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs & Commit Hash
+      description: Include `git rev-parse --short HEAD` and relevant log output.
+      render: text

@@ -325,6 +325,28 @@ fn test_peer_portal_tick_and_dimension_handlers() {
 
     // 4. Invalid target world dimension rejected cleanly
     assert(!bedrock_proto::initiate_bedrock_dimension_change(s, p_end, w, pmgr, 77, 0.0, 64.0, 0.0, false));
+
+    // 5. Initial-join loading screen (START/END) accepted before local player init;
+    //    empty/UNKNOWN rejected; unsolicited loading screen rejected once initialized.
+    let p_init, _ = make_test_peer(s, pmgr, "InitScreen", 0, 0.5, 70.0, 0.5);
+    bedrock_proto::reset_local_player_init_token(p_init);
+    assert(!s.peers[p_init].dim_change.in_progress);
+    var init_batch: u8[>..] = [];
+    var init_body:  u8[>..] = [];
+    bedrock_proto::encode_serverbound_loading_screen(init_batch, bedrock_packets::LOADING_SCREEN_TYPE_START, true, 1);
+    unwrap_game_packet(init_batch, bedrock_packets::PK_SERVERBOUND_LOADING_SCREEN, init_body);
+    assert(bedrock_proto::handle_bedrock_serverbound_loading_screen(s, p_init, init_body));
+    init_batch.clear();
+    init_body.clear();
+    bedrock_proto::encode_serverbound_loading_screen(init_batch, bedrock_packets::LOADING_SCREEN_TYPE_END, true, 1);
+    unwrap_game_packet(init_batch, bedrock_packets::PK_SERVERBOUND_LOADING_SCREEN, init_body);
+    assert(bedrock_proto::handle_bedrock_serverbound_loading_screen(s, p_init, init_body));
+    var empty_body: u8[>..] = [];
+    var unk_body:   u8[>..] = [0, 0];
+    assert(!bedrock_proto::handle_bedrock_serverbound_loading_screen(s, p_init, empty_body));
+    assert(!bedrock_proto::handle_bedrock_serverbound_loading_screen(s, p_init, unk_body));
+    assert(bedrock_proto::claim_local_player_init_once(s, p_init));
+    assert(!bedrock_proto::handle_bedrock_serverbound_loading_screen(s, p_init, init_body));
 }
 
 fn run_all() {
