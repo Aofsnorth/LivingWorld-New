@@ -9,6 +9,7 @@ import lw.core.net;
 import lw.core.version;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
+import lw.world.world;
 import lw.entity.drops;
 import lw.entity.player;
 import lw.entity.mob;
@@ -20,6 +21,7 @@ import lw.protocol.blockconv;
 import lw.protocol.skinbridge;
 import lw.protocol.java;
 import lw.protocol.java_packets;
+import lw.protocol.java_packets.damage_feedback;
 import lw.protocol.bedrock;
 import lw.protocol.bedrock_packets;
 import lw.protocol.crossplay;
@@ -712,6 +714,258 @@ fn test_async_java_skin_applies_and_broadcasts_to_bedrock() {
     net::close(srv_udp);
 }
 
+fn test_crossplay_hurt_and_fall_damage_relay() {
+    let port: i32 = 27412;
+    let listener = net::tcp_listen("127.0.0.1", port);
+    assert(listener >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", port);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    var tries = 0;
+    while ow_srv < 0 && tries < 200 {
+        ow_srv = net::tcp_accept(listener);
+        if ow_srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(ow_srv >= 0);
+    let ne_cli = net::tcp_connect("127.0.0.1", port);
+    assert(ne_cli >= 0);
+    var ne_srv: i64 = -1;
+    tries = 0;
+    while ne_srv < 0 && tries < 200 {
+        ne_srv = net::tcp_accept(listener);
+        if ne_srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(ne_srv >= 0);
+
+    let srv_udp = net::udp_bind("127.0.0.1", 0);
+    let ow_b_port: i32 = 39476;
+    let ne_b_port: i32 = 39477;
+    let ow_b_rx = net::udp_bind("127.0.0.1", ow_b_port);
+    let ne_b_rx = net::udp_bind("127.0.0.1", ne_b_port);
+    assert(srv_udp >= 0 && ow_b_rx >= 0 && ne_b_rx >= 0);
+
+    var pmgr = player::Manager {};
+    let j_ow_idx = player::spawn_player(pmgr, "JavaFaller", version::Edition.Java, 4.5, 64.0, 4.5, 0);
+    let j_ne_idx = player::spawn_player(pmgr, "JavaNether", version::Edition.Java, 4.5, 64.0, 4.5, 0);
+    let b_ow_idx = player::spawn_player(pmgr, "BedOwWatch", version::Edition.Bedrock, 6.5, 64.0, 4.5, 0);
+    let b_ne_idx = player::spawn_player(pmgr, "BedNeWatch", version::Edition.Bedrock, 6.5, 64.0, 4.5, 0);
+    let j_ow2_idx = player::spawn_player(pmgr, "JavaAttacker", version::Edition.Java, 5.5, 64.0, 4.5, 0);
+    pmgr.players[j_ow_idx].dim = world::DIM_OVERWORLD;
+    pmgr.players[j_ne_idx].dim = world::DIM_NETHER;
+    pmgr.players[b_ow_idx].dim = world::DIM_OVERWORLD;
+    pmgr.players[b_ne_idx].dim = world::DIM_NETHER;
+    pmgr.players[j_ow2_idx].dim = world::DIM_OVERWORLD;
+    let j_eid = pmgr.players[j_ow_idx].entity_id;
+    let b_eid = pmgr.players[b_ow_idx].entity_id;
+
+    var jsrv = java_proto::Server {};
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    ow_srv,
+        state:                 java_proto::ConnState.Play,
+        username:              "JavaFaller",
+        player_idx:            j_ow_idx,
+        entity_id:             j_eid,
+        compression_threshold: -1,
+    });
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    ne_srv,
+        state:                 java_proto::ConnState.Play,
+        username:              "JavaNether",
+        player_idx:            j_ne_idx,
+        entity_id:             pmgr.players[j_ne_idx].entity_id,
+        compression_threshold: -1,
+    });
+
+    var bsrv = bedrock_proto::Server {};
+    bsrv.udp_fd = srv_udp;
+    bsrv.peers.push(bedrock_proto::BedrockPeer {
+        host:        "127.0.0.1",
+        port:        ow_b_port as u16,
+        mtu:         1400,
+        spawned:     true,
+        player_idx:  b_ow_idx,
+        entity_id:   b_eid,
+        active:      true,
+        current_dim: world::DIM_OVERWORLD,
+    });
+    bsrv.peers.push(bedrock_proto::BedrockPeer {
+        host:        "127.0.0.1",
+        port:        ne_b_port as u16,
+        mtu:         1400,
+        spawned:     true,
+        player_idx:  b_ne_idx,
+        entity_id:   pmgr.players[b_ne_idx].entity_id,
+        active:      true,
+        current_dim: world::DIM_NETHER,
+    });
+
+    // 1. Non-fatal Java fall damage -> Overworld Bedrock receives ActorEvent(HURT) + fallsmall; Java owner gets DamageEvent(FALL) and ZERO HurtAnimation.
+    pmgr.players[j_ow_idx].health = 17.0;
+    java_proto::sync_player_fall_damage(jsrv, pmgr, j_ow_idx, 3.0, blocks::STONE);
+    assert(jsrv.pending_effects.len == 1);
+    assert(jsrv.pending_effects[0].kind == crossplay::RELAY_EFFECT_ENTITY_HURT);
+    assert(jsrv.pending_effects[0].entity_id == j_eid);
+    assert((jsrv.pending_effects[0].data & crossplay::RELAY_HURT_FLAG_SMALL_FALL) != 0);
+    assert((jsrv.pending_effects[0].data & crossplay::RELAY_HURT_FLAG_FATAL) == 0);
+
+    var j_rx: u8[>..] = [];
+    tries = 0;
+    while j_rx.len == 0 && tries < 200 {
+        let _ = net::tcp_recv(ow_cli, j_rx, 4096);
+        if j_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ow_cli, j_rx, 4096);
+    var seen_dmg_ev = false;
+    var seen_hurt_anim = false;
+    var pos: i64 = 0;
+    while pos < j_rx.len {
+        let flen, nl, okl = codec::read_i32(j_rx, pos);
+        assert(okl && flen > 0 && pos + nl + flen <= j_rx.len);
+        let pid, _, okp = codec::read_i32(j_rx, pos + nl);
+        assert(okp);
+        if pid == java_packets::CB_PLAY_DAMAGE_EVENT { seen_dmg_ev = true; }
+        if pid == java_packets::CB_PLAY_HURT_ANIM { seen_hurt_anim = true; }
+        pos += nl + flen;
+    }
+    assert(seen_dmg_ev && !seen_hurt_anim);
+
+    let r1 = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+    assert(r1 == 1 && jsrv.pending_effects.len == 0);
+    // Expected 2 Bedrock packets to Overworld peer: ActorEvent(HURT) + PlaySound(damage.fallsmall).
+    assert(bsrv.peers[0].send_seq == 2 && bsrv.peers[1].send_seq == 0);
+
+    var udp_pkt:   u8[>..] = [];
+    var from_peer: u8[>..] = [];
+    var found_actor_hurt = false;
+    tries = 0;
+    while !found_actor_hurt && tries < 200 {
+        udp_pkt.clear();
+        from_peer.clear();
+        let n = net::udp_recvfrom(ow_b_rx, from_peer, udp_pkt);
+        if n > 0 {
+            var expected_ae: u8[>..] = [];
+            bedrock_packets::encode_actor_event(expected_ae, j_eid as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
+            if udp_pkt.len >= expected_ae.len {
+                var off: i64 = 0;
+                while off + expected_ae.len <= udp_pkt.len {
+                    var eq = true;
+                    for k in expected_ae.len {
+                        if udp_pkt[off + k] != expected_ae[k] {
+                            eq = false;
+                            break;
+                        }
+                    }
+                    if eq {
+                        found_actor_hurt = true;
+                        break;
+                    }
+                    off++;
+                }
+            }
+        } else {
+            sleep_ms(1);
+        }
+        tries++;
+    }
+    assert(found_actor_hurt);
+
+    // 2. Fatal Java big fall -> Overworld Bedrock receives HURT + fallbig + DEATH (3 packets); Nether gets 0.
+    pmgr.players[j_ow_idx].health = 0.0;
+    pmgr.players[j_ow_idx].alive = false;
+    let seq_before_fatal = bsrv.peers[0].send_seq;
+    java_proto::sync_player_fall_damage(jsrv, pmgr, j_ow_idx, 8.0, blocks::STONE);
+    let r2 = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+    assert(r2 == 1 && bsrv.peers[0].send_seq == seq_before_fatal + 3 && bsrv.peers[1].send_seq == 0);
+
+    // 3. Java -> Java crit melee hit -> Overworld Bedrock receives HURT + CRIT (2 packets); Nether gets 0.
+    pmgr.players[j_ow_idx].health = 16.0;
+    pmgr.players[j_ow_idx].alive = true;
+    let seq_before_melee = bsrv.peers[0].send_seq;
+    java_proto::sync_player_melee_hit(jsrv, pmgr, j_ow2_idx, j_ow_idx, 4.0, 1.0, true, false, false, 0.1, 0.4, 0.0);
+    let r3 = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+    assert(r3 == 1 && bsrv.peers[0].send_seq == seq_before_melee + 2 && bsrv.peers[1].send_seq == 0);
+
+    // 4. Java /damage targeting Bedrock player -> syncs Bedrock owner vitals + ActorEvent(HURT).
+    pmgr.players[b_ow_idx].health = 12.0;
+    let seq_before_cmd = bsrv.peers[0].send_seq;
+    java_proto::sync_player_command_damage(jsrv, pmgr, "BedOwWatch", "generic", 0, 0);
+    let r4 = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+    assert(r4 == 1 && bsrv.peers[0].send_seq >= seq_before_cmd + 2 && bsrv.peers[1].send_seq == 0);
+
+    // 5. Direct crossplay::broadcast_bedrock_player_hurt (drowning/void/starve/anvil) stays dim-isolated.
+    let seq_before_env = bsrv.peers[0].send_seq;
+    crossplay::broadcast_bedrock_player_hurt(bsrv, pmgr.players[j_ow_idx], false, "drown");
+    assert(bsrv.peers[0].send_seq == seq_before_env + 1 && bsrv.peers[1].send_seq == 0);
+    crossplay::broadcast_bedrock_player_hurt(bsrv, pmgr.players[j_ow_idx], true, "drown");
+    assert(bsrv.peers[0].send_seq == seq_before_env + 3 && bsrv.peers[1].send_seq == 0);
+
+    // Drain any buffered Java bytes from earlier steps before testing Bedrock -> Java fall relay.
+    sleep_ms(2);
+    j_rx.clear();
+    let _ = net::tcp_recv(ow_cli, j_rx, 16384);
+    var ne_rx: u8[>..] = [];
+    let _ = net::tcp_recv(ne_cli, ne_rx, 16384);
+    j_rx.clear();
+    ne_rx.clear();
+
+    // 6. Bedrock fatal big fall relay -> Overworld Java observer gets DamageEvent(FALL) + EntityEvent(DEATH); Nether Java gets 0.
+    bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay {
+        kind:      crossplay::RELAY_EFFECT_ENTITY_HURT,
+        entity_id: b_eid,
+        x:         6,
+        y:         64,
+        z:         4,
+        data:      crossplay::RELAY_HURT_FLAG_BIG_FALL | crossplay::RELAY_HURT_FLAG_FATAL,
+        dim:       world::DIM_OVERWORLD,
+    });
+    let r5 = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+    assert(r5 == 1 && bsrv.pending_effects.len == 0);
+    tries = 0;
+    while j_rx.len == 0 && tries < 200 {
+        let _ = net::tcp_recv(ow_cli, j_rx, 4096);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 4096);
+        if j_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ow_cli, j_rx, 4096);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 4096);
+    assert(ne_rx.len == 0);
+    var got_fall_dmg = false;
+    var got_death_ev = false;
+    pos = 0;
+    while pos < j_rx.len {
+        let flen, nl, okl = codec::read_i32(j_rx, pos);
+        assert(okl && flen > 0 && pos + nl + flen <= j_rx.len);
+        let pid, np, okp = codec::read_i32(j_rx, pos + nl);
+        assert(okp);
+        if pid == java_packets::CB_PLAY_DAMAGE_EVENT {
+            let deid, ne1, oke1 = codec::read_i32(j_rx, pos + nl + np);
+            let dtype, _, oke2 = codec::read_i32(j_rx, pos + nl + np + ne1);
+            assert(oke1 && oke2 && deid == b_eid && dtype == java_packets::DAMAGE_TYPE_FALL);
+            got_fall_dmg = true;
+        }
+        if pid == java_packets::CB_PLAY_ENTITY_EVENT {
+            got_death_ev = true;
+        }
+        pos += nl + flen;
+    }
+    assert(got_fall_dmg && got_death_ev);
+
+    net::close(ne_b_rx);
+    net::close(ow_b_rx);
+    net::close(srv_udp);
+    net::close(ne_cli);
+    net::close(ne_srv);
+    net::close(ow_cli);
+    net::close(ow_srv);
+    net::close(listener);
+}
+
 fn main() {
     test_version_matrix_26_3_and_26_66();
     test_blockconv_2225_rids_and_assets();
@@ -724,5 +978,6 @@ fn main() {
     test_s8_pl9_and_mob_metadata();
     test_java_drop_pickup_vanilla_packet_order();
     test_async_java_skin_applies_and_broadcasts_to_bedrock();
+    test_crossplay_hurt_and_fall_damage_relay();
     print("[PASS] test_area14_crossplay");
 }

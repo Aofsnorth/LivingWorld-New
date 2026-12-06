@@ -105,6 +105,26 @@ fn encode_combat_feedback_crossplay(
     }
 }
 
+// Broadcast Bedrock ActorEvent HURT (and DEATH + DeathInfo if fatal) to same-dim Bedrock peers.
+fn broadcast_bedrock_player_hurt(
+    bsrv:     bedrock_proto::Server&,
+    p:        player::Player&,
+    is_fatal: bool,
+    cause:    const u8[:],
+) {
+    g_combat_bpkt.clear();
+    bedrock_packets::encode_actor_event(g_combat_bpkt, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
+    bedrock_proto::broadcast_game_packet_dim(bsrv, p.dim, g_combat_bpkt);
+    if is_fatal {
+        g_combat_bdeath.clear();
+        bedrock_packets::encode_actor_event(g_combat_bdeath, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, p.dim, g_combat_bdeath);
+        if p.edition == version::Edition.Bedrock {
+            send_bedrock_death_info(bsrv, p, cause);
+        }
+    }
+}
+
 // Consume a contact damage hit once (nonlethal or lethal). The shared simulation supplies
 // the accepted damage; each adapter publishes its own hurt/death feedback.
 fn sync_player_contact_damage(
@@ -117,17 +137,7 @@ fn sync_player_contact_damage(
 ) {
     java_proto::sync_player_contact_damage(jsrv, pmgr, idx, cause);
     let p .= pmgr.players[idx];
-    g_combat_bpkt.clear();
-    bedrock_packets::encode_actor_event(g_combat_bpkt, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
-    bedrock_proto::broadcast_game_packet_dim(bsrv, p.dim, g_combat_bpkt);
-    if !p.alive || p.health <= 0.0 {
-        g_combat_bdeath.clear();
-        bedrock_packets::encode_actor_event(g_combat_bdeath, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
-        bedrock_proto::broadcast_game_packet_dim(bsrv, p.dim, g_combat_bdeath);
-        if p.edition == version::Edition.Bedrock {
-            send_bedrock_death_info(bsrv, p, cause);
-        }
-    }
+    broadcast_bedrock_player_hurt(bsrv, p, !p.alive || p.health <= 0.0, cause);
     if p.edition == version::Edition.Bedrock {
         bedrock_proto::sync_player_vitals(bsrv, p, tick, false, true);
     }

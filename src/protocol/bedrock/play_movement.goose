@@ -30,6 +30,11 @@ import protocol.bedrock.play_dimension;
 const USE_ITEM_ACTION_CLICK_BLOCK: i32 = 0;
 const USE_ITEM_ACTION_CLICK_AIR:   i32 = 1;
 const USE_ITEM_ACTION_BREAK_BLOCK: i32 = 2;
+const EFFECT_RELAY_ENTITY_HURT:    u8  = 6;
+const EFFECT_HURT_FLAG_FATAL:      i32 = 1;
+const EFFECT_HURT_FLAG_BIG_FALL:   i32 = 2;
+const EFFECT_HURT_FLAG_SMALL_FALL: i32 = 4;
+const BIG_FALL_DAMAGE_THRESHOLD:   f64 = 4.0;
 
 // Module-level reusable scratch buffers for 20 Hz Bedrock PlayerAuthInput movement hot paths.
 var g_bmv_pkt: u8[>..] = [];
@@ -218,6 +223,25 @@ fn handle_player_auth_input(
         g_bmv_pkt.clear();
         bedrock_packets::encode_actor_event(g_bmv_pkt, pmgr.players[pidx].entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
         broadcast_game_packet_dim(s, pmgr.players[pidx].dim, g_bmv_pkt);
+        if s.pending_effects.len < 32 {
+            var hflags: i32 = if fdmg > BIG_FALL_DAMAGE_THRESHOLD {
+                EFFECT_HURT_FLAG_BIG_FALL
+            } else {
+                EFFECT_HURT_FLAG_SMALL_FALL
+            };
+            if !pmgr.players[pidx].alive || pmgr.players[pidx].health <= 0.0 {
+                hflags = hflags | EFFECT_HURT_FLAG_FATAL;
+            }
+            s.pending_effects.push(BedrockEffectRelay {
+                kind:      EFFECT_RELAY_ENTITY_HURT,
+                entity_id: pmgr.players[pidx].entity_id,
+                x:         floor(ai.x) as i32,
+                y:         floor(feet_y) as i32,
+                z:         floor(ai.z) as i32,
+                data:      hflags,
+                dim:       pmgr.players[pidx].dim,
+            });
+        }
     }
     // Sync sneaking/sprinting/swimming state decoded from PlayerAuthInput flags above.
     var new_swim = pmgr.players[pidx].swimming;

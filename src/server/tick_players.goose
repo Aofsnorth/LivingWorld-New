@@ -214,6 +214,7 @@ fn tick_players_phase(
                 };
                 if p.edition == version::Edition.Java {
                     java_proto::sync_player_env_fatal_damage(java_srv, players, pi, tick_cause);
+                    crossplay::broadcast_bedrock_player_hurt(rt.bedrock_srv, p, true, tick_cause);
                 } else {
                     crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64, tick_cause);
                 }
@@ -264,10 +265,12 @@ fn tick_players_phase(
             if p.edition == version::Edition.Java {
                 if env.damage_cause == "drown" {
                     java_proto::sync_player_drowning(java_srv, players, pi);
+                    crossplay::broadcast_bedrock_player_hurt(rt.bedrock_srv, p, true, "drown");
                 } else if is_contact_damage_cause(env.damage_cause) {
                     crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64, env.damage_cause);
                 } else {
                     java_proto::sync_player_env_fatal_damage(java_srv, players, pi, fatal_cause);
+                    crossplay::broadcast_bedrock_player_hurt(rt.bedrock_srv, p, true, fatal_cause);
                 }
             } else {
                 crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64, fatal_cause);
@@ -284,6 +287,7 @@ fn tick_players_phase(
         }
         if drowning_feedback {
             java_proto::sync_player_drowning(java_srv, players, pi);
+            crossplay::broadcast_bedrock_player_hurt(rt.bedrock_srv, p, false, "drown");
             if other_visible_change {
                 java_proto::sync_player_vitals_by_idx_dim(java_srv, players, pi, true, false, false);
             }
@@ -307,6 +311,10 @@ fn tick_players_phase(
             match p.edition {
                 Bedrock => {
                     bedrock_proto::sync_player_vitals(rt.bedrock_srv, p, w.age as! u64, env.meta_changed, send_health && !contact_feedback);
+                    if took_dmg && !contact_feedback && !p.pending_hurt {
+                        p.pending_hurt = true;
+                        p.pending_hurt_yaw = 0.0;
+                    }
                 },
                 Java => {
                     let fire_only = env.meta_changed && p.on_fire != was_on_fire
@@ -316,6 +324,9 @@ fn tick_players_phase(
                         java_proto::queue_player_fire_flags(java_srv, p);
                     }
                     java_proto::sync_player_vitals_by_idx_dim(java_srv, players, pi, env.meta_changed && !fire_only, send_health && !contact_feedback, took_dmg && !contact_feedback);
+                    if took_dmg && !contact_feedback && !p.pending_hurt {
+                        crossplay::broadcast_bedrock_player_hurt(rt.bedrock_srv, p, false, env.damage_cause);
+                    }
                 },
             }
         }

@@ -333,6 +333,7 @@ fn dispatch_anvil_impacts(
                     } else {
                         java_proto::sync_player_contact_damage(java_srv, players, pi, "falling_anvil");
                     }
+                    crossplay::broadcast_bedrock_player_hurt(rt.bedrock_srv, p, died, "falling_anvil");
                 } else {
                     p.pending_hurt = true;
                 }

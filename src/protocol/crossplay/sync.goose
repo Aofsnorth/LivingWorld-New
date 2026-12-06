@@ -7,12 +7,15 @@
 // - Uses module-level scratch buffers (`g_sync_jpkt`, `g_sync_bpkt`) for allocation-free relay.
 namespace crossplay;
 
+import core.version;
 import protocol.java;
 import protocol.java_packets;
+import protocol.java_packets.damage_feedback;
 import protocol.bedrock;
 import protocol.bedrock_packets;
 import protocol.blockconv;
 import protocol.crossplay.common;
+import protocol.crossplay.players_combat;
 import protocol.crossplay.sync_world;
 import protocol.crossplay.sync_containers;
 import protocol.crossplay.sync_player_state;
@@ -24,18 +27,75 @@ import gameplay.blocks;
 import gameplay.item;
 import world.redstone;
 
-const RELAY_EFFECT_CRACK:         u8  = 1;
-const RELAY_EFFECT_DESTROY:       u8  = 2;
-const RELAY_EFFECT_STEP:          u8  = 3;
-const RELAY_EFFECT_BELL:          u8  = 4;
-const RELAY_EFFECT_DOOR:          u8  = 5;
-const RELAY_CRACK_CLEAR_STAGE:    i32 = 10;
-const BEDROCK_CRACK_DEFAULT_RATE: i32 = 2184;
-const JAVA_LEVEL_EVENT_DESTROY:   i32 = 2001;
-const JAVA_SOUND_CAT_PLAYER:      i32 = 7;
-const JAVA_BLOCK_EVENT_BELL_RING: u8  = 1;
-const BEDROCK_BOAT_LINK_RIDER:    u8  = 1;
-const BEDROCK_BOAT_LINK_REMOVE:   u8  = 0;
+const RELAY_EFFECT_CRACK:           u8  = 1;
+const RELAY_EFFECT_DESTROY:         u8  = 2;
+const RELAY_EFFECT_STEP:            u8  = 3;
+const RELAY_EFFECT_BELL:            u8  = 4;
+const RELAY_EFFECT_DOOR:            u8  = 5;
+const RELAY_EFFECT_ENTITY_HURT:     u8  = 6;
+const RELAY_HURT_FLAG_FATAL:        i32 = 1;
+const RELAY_HURT_FLAG_BIG_FALL:     i32 = 2;
+const RELAY_HURT_FLAG_SMALL_FALL:   i32 = 4;
+const RELAY_HURT_FLAG_CRIT:         i32 = 8;
+const RELAY_HURT_FLAG_SYNC_BEDROCK: i32 = 16;
+const RELAY_CRACK_CLEAR_STAGE:      i32 = 10;
+const BEDROCK_CRACK_DEFAULT_RATE:   i32 = 2184;
+const JAVA_LEVEL_EVENT_DESTROY:     i32 = 2001;
+const JAVA_SOUND_CAT_PLAYER:        i32 = 7;
+const JAVA_BLOCK_EVENT_BELL_RING:   u8  = 1;
+const BEDROCK_BOAT_LINK_RIDER:      u8  = 1;
+const BEDROCK_BOAT_LINK_REMOVE:     u8  = 0;
+
+fn relay_java_hurt_to_bedrock(bsrv: bedrock_proto::Server&, je: java_proto::JavaEffectRelay) {
+    let is_fatal = (je.data & RELAY_HURT_FLAG_FATAL) != 0;
+    let is_big_fall = (je.data & RELAY_HURT_FLAG_BIG_FALL) != 0;
+    let is_small_fall = (je.data & RELAY_HURT_FLAG_SMALL_FALL) != 0;
+    let is_crit = (je.data & RELAY_HURT_FLAG_CRIT) != 0;
+    g_sync_bpkt.clear();
+    bedrock_packets::encode_actor_event(g_sync_bpkt, je.entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
+    bedrock_proto::broadcast_game_packet_dim(bsrv, je.dim, g_sync_bpkt);
+    if is_big_fall {
+        g_sync_bpkt.clear();
+        bedrock_packets::encode_play_sound(g_sync_bpkt, "damage.fallbig", je.x + 0.5, je.y, je.z + 0.5, 1.0, 1.0);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, je.dim, g_sync_bpkt);
+    } else if is_small_fall {
+        g_sync_bpkt.clear();
+        bedrock_packets::encode_play_sound(g_sync_bpkt, "damage.fallsmall", je.x + 0.5, je.y, je.z + 0.5, 1.0, 1.0);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, je.dim, g_sync_bpkt);
+    }
+    if is_crit {
+        g_sync_bpkt.clear();
+        bedrock_packets::encode_animate(g_sync_bpkt, BEDROCK_ANIMATE_CRIT, je.entity_id as! u64, "");
+        bedrock_proto::broadcast_game_packet_dim(bsrv, je.dim, g_sync_bpkt);
+    }
+    if is_fatal {
+        g_sync_bpkt.clear();
+        bedrock_packets::encode_actor_event(g_sync_bpkt, je.entity_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, je.dim, g_sync_bpkt);
+    }
+    g_sync_bpkt.clear();
+}
+
+fn encode_bedrock_hurt_relay_to_java(out: u8[>..]&, be: bedrock_proto::BedrockEffectRelay) {
+    let bx = be.x + 0.5;
+    let by = be.y as f64;
+    let bz = be.z + 0.5;
+    let is_fatal = (be.data & RELAY_HURT_FLAG_FATAL) != 0;
+    let is_big_fall = (be.data & RELAY_HURT_FLAG_BIG_FALL) != 0;
+    let is_small_fall = (be.data & RELAY_HURT_FLAG_SMALL_FALL) != 0;
+    if is_big_fall {
+        java_packets::encode_registered_player_sound(out, java_packets::SOUND_EVENT_PLAYER_BIG_FALL, bx, by, bz, 1.0, 1.0, 0);
+    } else if is_small_fall {
+        java_packets::encode_registered_player_sound(out, java_packets::SOUND_EVENT_PLAYER_SMALL_FALL, bx, by, bz, 1.0, 1.0, 0);
+    }
+    let dtype = if is_big_fall || is_small_fall { java_packets::DAMAGE_TYPE_FALL } else { java_packets::DAMAGE_TYPE_GENERIC };
+    java_packets::encode_contact_damage_event(out, be.entity_id, dtype);
+    let hurt_snd = if is_fatal { java_packets::SOUND_EVENT_PLAYER_DEATH } else { java_packets::SOUND_EVENT_PLAYER_HURT };
+    java_packets::encode_registered_player_sound(out, hurt_snd, bx, by, bz, 1.0, 1.0, 0);
+    if is_fatal {
+        java_packets::encode_entity_event(out, be.entity_id, java_packets::ENTITY_EVENT_DEATH);
+    }
+}
 
 fn relay_boat_event_to_bedrock(bsrv: bedrock_proto::Server&, ev: boat::SyncEvent) {
     g_sync_bpkt.clear();
@@ -183,6 +243,9 @@ fn flush_cross_edition_events_dim(
                         java_packets::encode_sound(g_sync_jpkt, jsnd_d, SYNC_SOUND_CAT_BLOCKS, be.x + 0.5, be.y + 0.5, be.z + 0.5, 1.0, 1.0, 0);
                         relayed++;
                     }
+                } else if be.kind == RELAY_EFFECT_ENTITY_HURT {
+                    encode_bedrock_hurt_relay_to_java(g_sync_jpkt, be);
+                    relayed++;
                 }
                 if g_sync_jpkt.len > 0 {
                     java_proto::broadcast_play_dim(jsrv, pmgr, be.dim, g_sync_jpkt);
@@ -190,12 +253,29 @@ fn flush_cross_edition_events_dim(
             }
         } else {
             for be in bsrv.pending_effects {
-                if be.kind == RELAY_EFFECT_CRACK || be.kind == RELAY_EFFECT_DESTROY || be.kind == RELAY_EFFECT_STEP {
+                if be.kind == RELAY_EFFECT_CRACK || be.kind == RELAY_EFFECT_DESTROY || be.kind == RELAY_EFFECT_STEP || be.kind == RELAY_EFFECT_ENTITY_HURT {
                     relayed++;
                 }
             }
         }
         bsrv.pending_effects.clear();
+    }
+    if jsrv.pending_effects.len > 0 && has_active_bedrock(bsrv) {
+        for je in jsrv.pending_effects {
+            if je.kind == RELAY_EFFECT_ENTITY_HURT && (je.data & RELAY_HURT_FLAG_SYNC_BEDROCK) != 0 {
+                for pi in pmgr.players.len {
+                    if pmgr.players[pi].online && pmgr.players[pi].entity_id == je.entity_id
+                        && pmgr.players[pi].edition == version::Edition.Bedrock {
+                        let tp .= pmgr.players[pi];
+                        bedrock_proto::sync_player_vitals(bsrv, tp, 0, false, true);
+                        if (je.data & RELAY_HURT_FLAG_FATAL) != 0 {
+                            send_bedrock_death_info(bsrv, tp, tp.last_damage_cause);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
     }
     relayed += flush_cross_edition_events_core(jsrv, bsrv);
     relayed += sync_pl9_domain_store_dim(jsrv, bsrv, pmgr);
@@ -339,6 +419,9 @@ fn flush_cross_edition_events_core(
                     if bsnd_d.len > 0 {
                         bedrock_packets::encode_play_sound(g_sync_bpkt, bsnd_d, je.x + 0.5, je.y + 0.5, je.z + 0.5, 1.0, 1.0);
                     }
+                } else if je.kind == RELAY_EFFECT_ENTITY_HURT {
+                    relay_java_hurt_to_bedrock(bsrv, je);
+                    relayed++;
                 }
                 if g_sync_bpkt.len > 0 {
                     bedrock_proto::broadcast_game_packet_dim(bsrv, je.dim, g_sync_bpkt);
@@ -347,7 +430,7 @@ fn flush_cross_edition_events_core(
             }
         } else {
             for je in jsrv.pending_effects {
-                if je.kind >= RELAY_EFFECT_CRACK && je.kind <= RELAY_EFFECT_DOOR {
+                if je.kind >= RELAY_EFFECT_CRACK && je.kind <= RELAY_EFFECT_ENTITY_HURT {
                     relayed++;
                 }
             }
@@ -355,7 +438,7 @@ fn flush_cross_edition_events_core(
         jsrv.pending_effects.clear();
     }
 
-    // Relay Bedrock block crack, destroy, footstep, bell ring, & door toggle effects to Java
+    // Relay Bedrock block crack, destroy, footstep, bell ring, door toggle, & hurt effects to Java
     if bsrv.pending_effects.len > 0 {
         if j_active {
             g_sync_jpkt.clear();
@@ -385,6 +468,9 @@ fn flush_cross_edition_events_core(
                         java_packets::encode_sound(g_sync_jpkt, jsnd_d, SYNC_SOUND_CAT_BLOCKS, be.x + 0.5, be.y + 0.5, be.z + 0.5, 1.0, 1.0, 0);
                         relayed++;
                     }
+                } else if be.kind == RELAY_EFFECT_ENTITY_HURT {
+                    encode_bedrock_hurt_relay_to_java(g_sync_jpkt, be);
+                    relayed++;
                 }
             }
             if g_sync_jpkt.len > 0 {
@@ -392,7 +478,7 @@ fn flush_cross_edition_events_core(
             }
         } else {
             for be in bsrv.pending_effects {
-                if be.kind == RELAY_EFFECT_CRACK || be.kind == RELAY_EFFECT_DESTROY || be.kind == RELAY_EFFECT_STEP {
+                if be.kind == RELAY_EFFECT_CRACK || be.kind == RELAY_EFFECT_DESTROY || be.kind == RELAY_EFFECT_STEP || be.kind == RELAY_EFFECT_ENTITY_HURT {
                     relayed++;
                 }
             }

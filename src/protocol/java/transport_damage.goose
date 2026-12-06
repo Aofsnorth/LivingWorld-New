@@ -12,22 +12,46 @@ import protocol.java.transport_io;
 import protocol.java.transport_queue;
 import protocol.java.transport_vitals;
 
-const RANDOM_MANTISSA_MASK:             u64 = 0xFFFFFF;
-const RANDOM_MANTISSA_DIVISOR:          f32 = 16777216.0;
-const BIG_FALL_DAMAGE_THRESHOLD:        f64 = 4.0;
-const STRONG_ATTACK_COOLDOWN_THRESHOLD: f64 = 0.9;
-const PI_F64:                           f64 = 3.141592653589793;
-const I32_MIN_F64:                      f64 = -2147483648.0;
-const I32_MAX_F64:                      f64 = 2147483647.0;
-const STANDING_PARTICLE_HEIGHT:         f32 = 0.9;
-const LAVA_BURN_VOLUME:                 f32 = 0.4;
-const BLOCK_FALL_SOUND_VOLUME:          f32 = 0.5;
-const BLOCK_FALL_SOUND_PITCH:           f32 = 0.75;
-const WATER_SPLASH_VOLUME:              f32 = 0.01568;
-const FIRE_EXTINGUISH_VOLUME:           f32 = 0.7;
+const RANDOM_MANTISSA_MASK:              u64 = 0xFFFFFF;
+const RANDOM_MANTISSA_DIVISOR:           f32 = 16777216.0;
+const BIG_FALL_DAMAGE_THRESHOLD:         f64 = 4.0;
+const STRONG_ATTACK_COOLDOWN_THRESHOLD:  f64 = 0.9;
+const PI_F64:                            f64 = 3.141592653589793;
+const I32_MIN_F64:                       f64 = -2147483648.0;
+const I32_MAX_F64:                       f64 = 2147483647.0;
+const STANDING_PARTICLE_HEIGHT:          f32 = 0.9;
+const LAVA_BURN_VOLUME:                  f32 = 0.4;
+const BLOCK_FALL_SOUND_VOLUME:           f32 = 0.5;
+const BLOCK_FALL_SOUND_PITCH:            f32 = 0.75;
+const WATER_SPLASH_VOLUME:               f32 = 0.01568;
+const FIRE_EXTINGUISH_VOLUME:            f32 = 0.7;
+const EFFECT_RELAY_ENTITY_HURT:          u8  = 6;
+const EFFECT_HURT_FLAG_FATAL:            i32 = 1;
+const EFFECT_HURT_FLAG_BIG_FALL:         i32 = 2;
+const EFFECT_HURT_FLAG_SMALL_FALL:       i32 = 4;
+const EFFECT_HURT_FLAG_CRIT:             i32 = 8;
+const EFFECT_HURT_FLAG_SYNC_BEDROCK_OWN: i32 = 16;
 
 var g_contact_near: u8[>..] = [];
 var g_contact_burn: u8[>..] = [];
+
+// Queue a cross-edition hurt/death visual relay for Bedrock observers without altering Java wire output.
+fn queue_java_hurt_relay(s: Server&, p: player::Player&, extra_flags: i32) {
+    if s.pending_effects.len >= MAX_PENDING_RELAYS { return; }
+    var flags = extra_flags;
+    if !p.alive || p.health <= 0.0 {
+        flags = flags | EFFECT_HURT_FLAG_FATAL;
+    }
+    s.pending_effects.push(JavaEffectRelay {
+        kind:      EFFECT_RELAY_ENTITY_HURT,
+        entity_id: p.entity_id,
+        x:         floor(p.x) as i32,
+        y:         floor(p.y) as i32,
+        z:         floor(p.z) as i32,
+        data:      flags,
+        dim:       p.dim,
+    });
+}
 
 fn random_unit_f32() -> f32 {
     return (random_seed() & RANDOM_MANTISSA_MASK) / RANDOM_MANTISSA_DIVISOR;
@@ -216,6 +240,7 @@ fn sync_player_command_damage(
     java_packets::encode_registered_player_sound(
         g_contact_near, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
     broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    queue_java_hurt_relay(s, p, EFFECT_HURT_FLAG_SYNC_BEDROCK_OWN);
 
     if !p.alive {
         emit_fatal_player_death(s, pmgr, idx, dtype);
@@ -423,6 +448,12 @@ fn sync_player_fall_damage(s: Server&, pmgr: player::Manager&, idx: i64, fdmg: f
     java_packets::encode_registered_player_sound(
         g_contact_near, hurt_snd, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
     broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    let fall_flag = if fdmg > BIG_FALL_DAMAGE_THRESHOLD {
+        EFFECT_HURT_FLAG_BIG_FALL
+    } else {
+        EFFECT_HURT_FLAG_SMALL_FALL
+    };
+    queue_java_hurt_relay(s, p, fall_flag);
 
     if !p.alive {
         // Observed Java 26.3 fatal fall death tick order:

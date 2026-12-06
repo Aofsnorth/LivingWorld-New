@@ -322,6 +322,13 @@ fn handle_bedrock_command_request(
                     }
                 }
             },
+            DamageTarget => {
+                let tidx = player::find_by_name(pmgr, res.target_name);
+                if tidx >= 0 && tidx < pmgr.players.len && pmgr.players[tidx].online {
+                    pmgr.players[tidx].pending_hurt = true;
+                    pmgr.players[tidx].pending_hurt_yaw = 0.0;
+                }
+            },
             _ => {},
         }
     }
