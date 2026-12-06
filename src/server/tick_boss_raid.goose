@@ -169,6 +169,17 @@ fn raid_status_code(st: raid::RaidStatus) -> u8 {
     };
 }
 
+fn clamp_unit_ratio(v: f32) -> f32 {
+    if !is_finite(v) || v <= 0.0 { return 0.0; }
+    if v >= 1.0 { return 1.0; }
+    return v;
+}
+
+fn safe_boss_ratio(health: f32, max_health: f32) -> f32 {
+    if !is_finite(health) || !is_finite(max_health) || max_health <= 0.0 { return 0.0; }
+    return clamp_unit_ratio(health / max_health);
+}
+
 fn sync_boss_and_raid_bars(
     st:   BossRaidState&,
     jsrv: java_proto::Server&,
@@ -179,7 +190,7 @@ fn sync_boss_and_raid_bars(
     let dragon_uuid = boss_bar_uuid(1);
     if st.has_dragon && st.dragon.alive {
         let ddim = st.dragon.dim;
-        let ratio = if st.dragon.max_health > 0.0 { st.dragon.health / st.dragon.max_health } else { 0.0 };
+        let ratio = safe_boss_ratio(st.dragon.health, st.dragon.max_health);
         if !st.dragon_bar_added {
             crossplay::broadcast_bossbar_add_dim(
                 jsrv, bsrv, pmgr, ddim, dragon_uuid, BOSS_DRAGON_ACTOR_ID, "Ender Dragon", ratio,
@@ -219,7 +230,7 @@ fn sync_boss_and_raid_bars(
     let wither_uuid = boss_bar_uuid(2);
     if st.has_wither && st.wither.alive {
         let wdim = st.wither.dim;
-        let ratio = if st.wither.max_health > 0.0 { st.wither.health / st.wither.max_health } else { 0.0 };
+        let ratio = safe_boss_ratio(st.wither.health, st.wither.max_health);
         if !st.wither_bar_added {
             crossplay::broadcast_bossbar_add_dim(
                 jsrv, bsrv, pmgr, wdim, wither_uuid, BOSS_WITHER_ACTOR_ID, "Wither", ratio,
@@ -266,14 +277,15 @@ fn sync_boss_and_raid_bars(
     }
     if active_ridx >= 0 {
         let bb = raid::raid_boss_bar(st.raid_mgr.raids[active_ridx]);
+        let rprog = clamp_unit_ratio(bb.progress);
         let scode = raid_status_code(st.raid_mgr.raids[active_ridx].status);
         if !st.raid_bar_added {
             crossplay::broadcast_bossbar_add_dim(
-                jsrv, bsrv, pmgr, bb.dim, raid_uuid, BOSS_RAID_ACTOR_ID, bb.title_key, bb.progress,
+                jsrv, bsrv, pmgr, bb.dim, raid_uuid, BOSS_RAID_ACTOR_ID, bb.title_key, rprog,
                 bb.color, bb.overlay, 0,
             );
             st.raid_bar_added = true;
-            st.raid_last_progress = bb.progress;
+            st.raid_last_progress = rprog;
             st.raid_last_status = scode;
             st.last_raid_dim = bb.dim;
             st.boss_bar_events++;
@@ -281,21 +293,29 @@ fn sync_boss_and_raid_bars(
             crossplay::broadcast_bossbar_remove_dim(jsrv, bsrv, pmgr, st.last_raid_dim, raid_uuid, BOSS_RAID_ACTOR_ID);
             st.boss_bar_events++;
             crossplay::broadcast_bossbar_add_dim(
-                jsrv, bsrv, pmgr, bb.dim, raid_uuid, BOSS_RAID_ACTOR_ID, bb.title_key, bb.progress,
+                jsrv, bsrv, pmgr, bb.dim, raid_uuid, BOSS_RAID_ACTOR_ID, bb.title_key, rprog,
                 bb.color, bb.overlay, 0,
             );
-            st.raid_last_progress = bb.progress;
+            st.raid_last_progress = rprog;
             st.raid_last_status = scode;
             st.last_raid_dim = bb.dim;
             st.boss_bar_events++;
-        } else if abs(bb.progress - st.raid_last_progress) > 0.001 || scode != st.raid_last_status {
-            crossplay::broadcast_bossbar_update_health_dim(
-                jsrv, bsrv, pmgr, bb.dim, raid_uuid, BOSS_RAID_ACTOR_ID, bb.title_key, bb.progress,
-                bb.color, bb.overlay,
-            );
-            st.raid_last_progress = bb.progress;
-            st.raid_last_status = scode;
-            st.boss_bar_events++;
+        } else {
+            if abs(rprog - st.raid_last_progress) > 0.001 {
+                crossplay::broadcast_bossbar_update_health_dim(
+                    jsrv, bsrv, pmgr, bb.dim, raid_uuid, BOSS_RAID_ACTOR_ID, bb.title_key, rprog,
+                    bb.color, bb.overlay,
+                );
+                st.raid_last_progress = rprog;
+                st.boss_bar_events++;
+            }
+            if scode != st.raid_last_status {
+                crossplay::broadcast_bossbar_update_title_dim(
+                    jsrv, bsrv, pmgr, bb.dim, raid_uuid, BOSS_RAID_ACTOR_ID, bb.title_key,
+                );
+                st.raid_last_status = scode;
+                st.boss_bar_events++;
+            }
         }
     } else if st.raid_bar_added {
         crossplay::broadcast_bossbar_remove_dim(jsrv, bsrv, pmgr, st.last_raid_dim, raid_uuid, BOSS_RAID_ACTOR_ID);
@@ -415,11 +435,12 @@ fn tick_boss_raid_and_spawners(
             if omen_amp >= 0 {
                 let p_vcnt, p_vx, p_vy, p_vz = count_villagers_in_dim(mobs, p.dim);
                 if p_vcnt > 0 {
+                    let omen_level: u8 = if omen_amp >= 254 { 255 } else { (omen_amp + 1) as u8 };
                     let ridx = raid::try_trigger_raid_omen_dim(
                         st.raid_mgr,
                         p.entity_id,
                         p.x, p.y, p.z,
-                        (omen_amp + 1) as u8,
+                        omen_level,
                         p_vx, p_vy, p_vz,
                         p_vcnt,
                         w.difficulty as u8,

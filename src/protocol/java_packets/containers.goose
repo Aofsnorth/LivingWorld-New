@@ -46,9 +46,10 @@ fn encode_open_screen(out: u8[>..]&, window_id: i32, window_type: i32, title: co
     g_cont_body.clear();
     codec::write_i32(g_cont_body, window_id);
     codec::write_i32(g_cont_body, window_type);
+    let tlen = if title.len > 65535 { 65535 } else { title.len };
     g_cont_body.push(nbt::TAG_STRING);
-    binary::write_u16be(g_cont_body, title.len as u16);
-    g_cont_body.append(title);
+    binary::write_u16be(g_cont_body, tlen as u16);
+    g_cont_body.append(title[0..tlen]);
     codec::frame_java_packet(out, CB_PLAY_OPEN_SCREEN, g_cont_body);
 }
 
@@ -203,6 +204,11 @@ fn emit_java_shaped(
     inputs:   const u8[:][:],
     out_name: const u8[:],
 ) {
+    if w <= 0 || h <= 0 { return; }
+    let wi: i64 = w;
+    let hi: i64 = h;
+    let cell_count = wi * hi;
+    if cell_count > inputs.len || cell_count > 2147483647 { return; }
     let out_id = item::id_by_name(out_name);
     let ct_id = item::id_by_name("minecraft:crafting_table");
     if out_id == 0 || ct_id == 0 { return; }

@@ -111,6 +111,30 @@ fn block_name_to_pick_item_id(bname: const u8[:]) -> u16 {
     return item::ITEM_AIR;
 }
 
+fn pick_block_in_reach(p: player::Player&, bx: i32, by: i32, bz: i32) -> bool {
+    let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    let ex = p.x;
+    let ey = p.y + eye_off;
+    let ez = p.z;
+    let min_x = bx + 0.0;
+    let max_x = bx + 1.0;
+    let min_y = by + 0.0;
+    let max_y = by + 1.0;
+    let min_z = bz + 0.0;
+    let max_z = bz + 1.0;
+    let cx = if ex < min_x { min_x } else if ex > max_x { max_x } else { ex };
+    let cy = if ey < min_y { min_y } else if ey > max_y { max_y } else { ey };
+    let cz = if ez < min_z { min_z } else if ez > max_z { max_z } else { ez };
+    let dx = cx - ex;
+    let dy = cy - ey;
+    let dz = cz - ez;
+    // Vanilla Java 26.3 ServerPlayer.canInteractWithBlock(pos, 1.0):
+    // Creative BLOCK_INTERACTION_RANGE (5.0) + 1.0 = 6.0; Survival/Adventure (4.5) + 1.0 = 5.5.
+    // Strict `<` also rejects NaN and +/-Inf player coordinates.
+    let max_range = if p.gamemode == GM_CREATIVE { 6.0 } else { 5.5 };
+    return dx * dx + dy * dy + dz * dz < max_range * max_range;
+}
+
 fn handle_java_pick_block(
     s:       Server&,
     c:       JavaConn&,
@@ -124,9 +148,14 @@ fn handle_java_pick_block(
     let pidx = c.player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let p .= pmgr.players[pidx];
+    if !p.alive || p.health <= 0.0 || p.gamemode == GM_SPECTATOR { return; }
     let bx, by, bz = codec::unpack_pos(packed);
-    let blk = world::get_block_dim(w, p.dim, bx, by, bz);
-    if blocks::is_air(blk) { return; }
+    let min_y = if p.dim == world::DIM_NETHER || p.dim == world::DIM_END { 0 } else { -64 };
+    let max_y = if p.dim == world::DIM_NETHER { 127 } else if p.dim == world::DIM_END { 255 } else { 319 };
+    if by < min_y || by > max_y { return; }
+    if !pick_block_in_reach(p, bx, by, bz) { return; }
+    let blk, loaded = world::get_block_if_loaded_dim(w, p.dim, bx, by, bz);
+    if !loaded || blocks::is_air(blk) { return; }
     let item_id = block_name_to_pick_item_id(blocks::props(blk).name);
     if item_id == item::ITEM_AIR { return; }
     // 1. If already in hotbar (0..8), select that slot and notify client + equipment observers.

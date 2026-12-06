@@ -456,8 +456,14 @@ fn encode_commands_for_level(out: u8[>..]&, op_level: u8) {
     var body: u8[>..] = [];
     codec::write_i32(body, nodes.len as i32);
     for &n in nodes {
-        let has_sugg = n.suggestions_type.len > 0;
-        let flags: u8 = if has_sugg { n.flags | JCMD_FLAG_SUGGESTIONS } else { n.flags };
+        let ntype = n.flags & 0x03;
+        let has_sugg = ntype == 2 && n.suggestions_type.len > 0;
+        var flags: u8 = n.flags;
+        if has_sugg {
+            flags = flags | JCMD_FLAG_SUGGESTIONS;
+        } else if (flags & JCMD_FLAG_SUGGESTIONS) != 0 {
+            flags = flags ^ JCMD_FLAG_SUGGESTIONS;
+        }
         body.push(flags);
         codec::write_i32(body, n.children.len as i32);
         for ci in n.children.len {
@@ -466,7 +472,6 @@ fn encode_commands_for_level(out: u8[>..]&, op_level: u8) {
         if (flags & JCMD_FLAG_REDIRECT) != 0 {
             codec::write_i32(body, n.redirect_node);
         }
-        let ntype = flags & 0x03;
         if ntype == 1 {
             codec::write_string(body, n.name);
         } else if ntype == 2 {

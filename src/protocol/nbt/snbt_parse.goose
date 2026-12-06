@@ -12,17 +12,49 @@ import math;
 import protocol.nbt.dom;
 import protocol.nbt.snbt_encode;
 
-const SNBT_ESC_BACKSPACE:   u8  = 8;
-const SNBT_ESC_FORMFEED:    u8  = 12;
-const SNBT_FLOAT_BUF_CAP:   i64 = 64;
-const SNBT_I8_MIN:          i64 = -128;
-const SNBT_I8_MAX:          i64 = 127;
-const SNBT_I16_MIN:         i64 = -32768;
-const SNBT_I16_MAX:         i64 = 32767;
-const SNBT_I32_MIN:         i64 = -2147483648;
-const SNBT_I32_MAX:         i64 = 2147483647;
-const SNBT_I64_MAX_U64:     u64 = 9223372036854775807;
-const SNBT_I64_MIN_MAG_U64: u64 = 9223372036854775808;
+const SNBT_ESC_BACKSPACE:    u8  = 8;
+const SNBT_ESC_FORMFEED:     u8  = 12;
+const SNBT_FLOAT_BUF_CAP:    i64 = 64;
+const SNBT_I8_MIN:           i64 = -128;
+const SNBT_I8_MAX:           i64 = 127;
+const SNBT_I16_MIN:          i64 = -32768;
+const SNBT_I16_MAX:          i64 = 32767;
+const SNBT_I32_MIN:          i64 = -2147483648;
+const SNBT_I32_MAX:          i64 = 2147483647;
+const SNBT_I64_MAX_U64:      u64 = 9223372036854775807;
+const SNBT_I64_MIN_MAG_U64:  u64 = 9223372036854775808;
+const SNBT_MAX_INPUT_BYTES:  i64 = 2097152;
+const SNBT_MAX_NODES:        i64 = 65536;
+const SNBT_MAX_ARRAY_ELEMS:  i64 = 65536;
+const SNBT_MAX_STRING_BYTES: i64 = 2097152;
+
+fn check_snbt_node_budget(doc: NbtDoc&, err_out: u8[>..]&) -> bool {
+    if doc.nodes.len >= SNBT_MAX_NODES {
+        format(err_out, "SNBT node budget exceeded (> ", SNBT_MAX_NODES, ")");
+        return false;
+    }
+    return true;
+}
+
+fn check_snbt_elem_budget(doc: NbtDoc&, err_out: u8[>..]&) -> bool {
+    if doc.bytes.len + doc.ints.len + doc.longs.len >= SNBT_MAX_ARRAY_ELEMS {
+        format(err_out, "SNBT array element budget exceeded (> ", SNBT_MAX_ARRAY_ELEMS, ")");
+        return false;
+    }
+    return true;
+}
+
+fn check_snbt_string_budget(doc: NbtDoc&, add_len: i64, err_out: u8[>..]&) -> bool {
+    if add_len > MAX_STRING_LEN {
+        format(err_out, "SNBT string length limit exceeded (> ", MAX_STRING_LEN, ")");
+        return false;
+    }
+    if doc.strings.len + add_len > SNBT_MAX_STRING_BYTES {
+        format(err_out, "SNBT string byte budget exceeded (> ", SNBT_MAX_STRING_BYTES, ")");
+        return false;
+    }
+    return true;
+}
 
 fn skip_snbt_ws(text: const u8[:], pos: i64&) {
     while pos < text.len && (text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\r' || text[pos] == '\n') {
@@ -48,6 +80,14 @@ fn parse_snbt_quoted_into_doc(
         pos++;
         if c == quote {
             return start_off, doc.strings.len - start_off, true;
+        }
+        if doc.strings.len - start_off >= MAX_STRING_LEN {
+            format(err_out, "SNBT string length limit exceeded (> ", MAX_STRING_LEN, ")");
+            return 0, 0, false;
+        }
+        if doc.strings.len >= SNBT_MAX_STRING_BYTES {
+            format(err_out, "SNBT string byte budget exceeded (> ", SNBT_MAX_STRING_BYTES, ")");
+            return 0, 0, false;
         }
         if c == '\\' {
             if pos >= text.len {
@@ -171,7 +211,14 @@ fn parse_snbt_unquoted_token(tok: const u8[:], doc: NbtDoc&, err_out: u8[>..]&) 
     }
     if (last == 'f' || last == 'F') && head.len > 0 {
         let v, ok = parse_f64_exact(head);
-        if ok { return new_float(doc, v as f32), true; }
+        if ok {
+            let fv = v as f32;
+            if !is_finite(fv) {
+                err_out.append("SNBT float literal out of f32 range");
+                return -1, false;
+            }
+            return new_float(doc, fv), true;
+        }
     }
     if (last == 'd' || last == 'D') && head.len > 0 {
         let v, ok = parse_f64_exact(head);
@@ -190,7 +237,103 @@ fn parse_snbt_unquoted_token(tok: const u8[:], doc: NbtDoc&, err_out: u8[>..]&) 
             return new_int(doc, iv as i32), true;
         }
     }
+    if !check_snbt_string_budget(doc, tok.len, err_out) { return -1, false; }
     return new_string(doc, tok), true;
+}
+
+fn parse_snbt_typed_array_elem(
+    tok:     const u8[:],
+    kind:    u8,
+    doc:     NbtDoc&,
+    err_out: u8[>..]&,
+) -> bool {
+    if !check_snbt_elem_budget(doc, err_out) { return false; }
+    if tok.len == 0 {
+        err_out.append("expected numeric element in SNBT typed array");
+        return false;
+    }
+    let last = tok[tok.len - 1];
+    let head = tok[..tok.len - 1];
+    if kind == 'B' {
+        if tok == "true" {
+            doc.bytes.push(1);
+            return true;
+        }
+        if tok == "false" {
+            doc.bytes.push(0);
+            return true;
+        }
+        if (last == 'b' || last == 'B') && head.len > 0 {
+            let v, ok = parse_i64_exact(head);
+            if ok {
+                if v < SNBT_I8_MIN || v > SNBT_I8_MAX {
+                    err_out.append("SNBT byte literal out of range (-128..127)");
+                    return false;
+                }
+                doc.bytes.push(v as i8);
+                return true;
+            }
+        }
+        err_out.append("expected byte element in [B;...]");
+        return false;
+    }
+    if kind == 'I' {
+        if (last == 'i' || last == 'I') && head.len > 0 {
+            let v, ok = parse_i64_exact(head);
+            if ok {
+                if v < SNBT_I32_MIN || v > SNBT_I32_MAX {
+                    err_out.append("SNBT int literal out of range");
+                    return false;
+                }
+                doc.ints.push(v as i32);
+                return true;
+            }
+        }
+        if !has_float_syntax(tok) {
+            let iv, iok = parse_i64_exact(tok);
+            if iok {
+                if iv < SNBT_I32_MIN || iv > SNBT_I32_MAX {
+                    err_out.append("SNBT unsuffixed integer out of i32 range");
+                    return false;
+                }
+                doc.ints.push(iv as i32);
+                return true;
+            }
+        }
+        err_out.append("expected int element in [I;...]");
+        return false;
+    }
+    if (last == 'l' || last == 'L') && head.len > 0 {
+        let v, ok = parse_i64_exact(head);
+        if ok {
+            doc.longs.push(v);
+            return true;
+        }
+    }
+    if (last == 'i' || last == 'I') && head.len > 0 {
+        let v, ok = parse_i64_exact(head);
+        if ok {
+            if v < SNBT_I32_MIN || v > SNBT_I32_MAX {
+                err_out.append("SNBT int literal out of range");
+                return false;
+            }
+            doc.longs.push(v);
+            return true;
+        }
+    }
+    if !has_float_syntax(tok) {
+        let iv, iok = parse_i64_exact(tok);
+        if iok {
+            if iv < SNBT_I32_MIN || iv > SNBT_I32_MAX {
+                err_out.append("SNBT unsuffixed integer out of i32 range");
+                return false;
+            }
+            doc.longs.push(iv);
+            return true;
+        }
+    }
+    err_out.append("expected long element in [L;...]");
+    return false;
 }
 
 recursive fn parse_snbt_value(
@@ -202,6 +345,9 @@ recursive fn parse_snbt_value(
 ) -> i64, bool {
     if depth > MAX_NESTING_DEPTH {
         format(err_out, "SNBT nesting depth limit exceeded (> ", MAX_NESTING_DEPTH, ")");
+        return -1, false;
+    }
+    if !check_snbt_node_budget(doc, err_out) {
         return -1, false;
     }
     skip_snbt_ws(text, pos);
@@ -238,6 +384,7 @@ recursive fn parse_snbt_value(
                     err_out.append("expected key in SNBT compound");
                     return -1, false;
                 }
+                if !check_snbt_string_budget(doc, pos - ks, err_out) { return -1, false; }
                 let o, l = store_str(doc, text[ks..pos]);
                 koff = o;
                 klen = l;
@@ -296,18 +443,8 @@ recursive fn parse_snbt_value(
                     err_out.append("expected numeric element in SNBT typed array");
                     return -1, false;
                 }
-                let eidx, eok = parse_snbt_unquoted_token(text[ts..pos], doc, err_out);
-                if !eok { return -1, false; }
-                let en = doc.nodes[eidx];
-                if kind == 'B' {
-                    if en.tag != TAG_BYTE { err_out.append("expected byte element in [B;...]"); return -1, false; }
-                    doc.bytes.push(en.i_val as i8);
-                } else if kind == 'I' {
-                    if en.tag != TAG_INT { err_out.append("expected int element in [I;...]"); return -1, false; }
-                    doc.ints.push(en.i_val as i32);
-                } else {
-                    if en.tag != TAG_LONG && en.tag != TAG_INT { err_out.append("expected long element in [L;...]"); return -1, false; }
-                    doc.longs.push(en.i_val);
+                if !parse_snbt_typed_array_elem(text[ts..pos], kind, doc, err_out) {
+                    return -1, false;
                 }
                 skip_snbt_ws(text, pos);
                 if pos >= text.len {
@@ -379,6 +516,10 @@ recursive fn parse_snbt_value(
 fn parse_snbt(text: const u8[:], doc: NbtDoc&, err_out: u8[>..]&) -> i64, bool {
     clear_doc(doc);
     err_out.clear();
+    if text.len > SNBT_MAX_INPUT_BYTES {
+        format(err_out, "SNBT input length exceeds limit (> ", SNBT_MAX_INPUT_BYTES, " bytes)");
+        return -1, false;
+    }
     var pos: i64 = 0;
     let ridx, ok = parse_snbt_value(text, pos, 1, doc, err_out);
     if !ok { return -1, false; }

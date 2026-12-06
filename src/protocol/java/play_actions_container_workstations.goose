@@ -62,6 +62,7 @@ fn handle_chest_container_click(
     drop_store: drops::Store&,
     containers: container::Store&,
 ) {
+    if c.player_idx < 0 || c.player_idx >= pmgr.players.len || slot < 0 { return; }
     if c.open_is_ender_chest {
         if mode == CLICK_MODE_PICKUP_ALL {
             if !item::is_empty(c.cursor) {
@@ -151,7 +152,9 @@ fn handle_chest_container_click(
         }
     }
     let cidx: i64 = if c.open_is_ender_chest { -1 } else { container::ensure_chest_dim(containers, c.open_dim, c.open_bx, c.open_by, c.open_bz) };
+    if !c.open_is_ender_chest && (cidx < 0 || cidx >= containers.chests.len) { return; }
     if mode == CLICK_MODE_PICKUP_ALL {
+        if cidx < 0 || cidx >= containers.chests.len { return; }
         // Double-click PICKUP_ALL: gather from chest slots then player inventory
         if !item::is_empty(c.cursor) {
             let max_st = item::props(c.cursor.item_id).max_stack as i32;
@@ -177,6 +180,7 @@ fn handle_chest_container_click(
         return;
     }
     if slot < CHEST_SLOT_COUNT {
+        if cidx < 0 || cidx >= containers.chests.len { return; }
         if mode == CLICK_MODE_QUICK_MOVE {
             // Shift-click: move chest slot -> player hotbar reversed (62..54) then main reversed (53..27)
             if quick_move_to_player_inv_hotbar_rev(pmgr.players[c.player_idx], containers.chests[cidx].slots[slot]) {
@@ -234,6 +238,7 @@ fn handle_chest_container_click(
     } else if slot >= 27 && slot <= 62 {
         let inv_idx: i64 = if slot >= 54 { slot - 54 } else { slot - 18 };
         if mode == CLICK_MODE_QUICK_MOVE {
+            if cidx < 0 || cidx >= containers.chests.len { return; }
             // Shift-click: move player inventory -> chest (stack matching first, then empty 0..26)
             if quick_move_to_chest(containers.chests[cidx], pmgr.players[c.player_idx].inventory[inv_idx]) {
                 containers.dirty = true;
@@ -287,7 +292,9 @@ fn handle_furnace_container_click(
     drop_store: drops::Store&,
     containers: container::Store&,
 ) {
+    if c.player_idx < 0 || c.player_idx >= pmgr.players.len || slot < 0 { return; }
     let fidx = container::ensure_furnace_dim(containers, c.open_dim, c.open_bx, c.open_by, c.open_bz);
+    if fidx < 0 || fidx >= containers.furnaces.len { return; }
     if mode == CLICK_MODE_PICKUP_ALL {
         apply_double_click_player_inv(c, pmgr.players[c.player_idx]);
         sync_open_window_player_inv(c, win_id, 3, 30, pmgr.players[c.player_idx]);
@@ -320,8 +327,33 @@ fn handle_furnace_container_click(
             send_conn(c, g_jws_slot_pkt);
             sync_open_window_player_inv(c, win_id, 3, 30, pmgr.players[c.player_idx]);
         } else {
-            apply_slot_click(containers.furnaces[fidx].fuel, c.cursor, button);
-            containers.dirty = true;
+            var changed = false;
+            if item::is_empty(c.cursor) {
+                apply_slot_click(containers.furnaces[fidx].fuel, c.cursor, button);
+                changed = true;
+            } else if item::props(c.cursor.item_id).name == "minecraft:bucket" {
+                // Vanilla FurnaceFuelSlot allows a single empty bucket (for wet sponge drying).
+                if item::is_empty(containers.furnaces[fidx].fuel) {
+                    containers.furnaces[fidx].fuel = jslots_with_count(c.cursor, 1);
+                    if c.cursor.count <= 1 {
+                        c.cursor = item::empty_stack();
+                    } else {
+                        c.cursor.count--;
+                    }
+                    changed = true;
+                } else if c.cursor.count == 1 && containers.furnaces[fidx].fuel.item_id != c.cursor.item_id {
+                    let tmp = containers.furnaces[fidx].fuel;
+                    containers.furnaces[fidx].fuel = c.cursor;
+                    c.cursor = tmp;
+                    changed = true;
+                }
+            } else if container::fuel_burn_ticks(c.cursor.item_id) > 0 {
+                apply_slot_click(containers.furnaces[fidx].fuel, c.cursor, button);
+                changed = true;
+            }
+            if changed {
+                containers.dirty = true;
+            }
             g_jws_slot_pkt.clear();
             java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, 1, containers.furnaces[fidx].fuel);
             java_packets::encode_set_cursor_item(g_jws_slot_pkt, c.cursor);
@@ -442,13 +474,14 @@ fn handle_enchant_container_click(
     w:      world::World&,
     pmgr:   player::Manager&,
 ) {
+    if c.player_idx < 0 || c.player_idx >= pmgr.players.len || slot < 0 { return; }
     if mode == CLICK_MODE_PICKUP_ALL {
         apply_double_click_player_inv(c, pmgr.players[c.player_idx]);
         sync_open_window_player_inv(c, win_id, 2, 29, pmgr.players[c.player_idx]);
         return;
     }
     if slot == 0 || slot == 1 {
-        let eidx = slot as i64;
+        let eidx: i64 = slot;
         if mode == CLICK_MODE_QUICK_MOVE {
             let _ = quick_move_to_player_inv_main_first(pmgr.players[c.player_idx], c.enchant_slots[eidx]);
             g_jws_slot_pkt.clear();
@@ -456,7 +489,29 @@ fn handle_enchant_container_click(
             send_conn(c, g_jws_slot_pkt);
             sync_open_window_player_inv(c, win_id, 2, 29, pmgr.players[c.player_idx]);
         } else {
-            apply_slot_click(c.enchant_slots[eidx], c.cursor, button);
+            if slot == 0 {
+                // Vanilla EnchantmentMenu item slot enforces max stack size 1.
+                if item::is_empty(c.cursor) {
+                    apply_slot_click(c.enchant_slots[0], c.cursor, button);
+                } else if item::is_empty(c.enchant_slots[0]) {
+                    c.enchant_slots[0] = jslots_with_count(c.cursor, 1);
+                    if c.cursor.count <= 1 {
+                        c.cursor = item::empty_stack();
+                    } else {
+                        c.cursor.count--;
+                    }
+                } else if c.cursor.count == 1 {
+                    let tmp = c.enchant_slots[0];
+                    c.enchant_slots[0] = c.cursor;
+                    c.cursor = tmp;
+                }
+            } else {
+                // Vanilla EnchantmentMenu lapis slot accepts only minecraft:lapis_lazuli.
+                let lapis_id = jws_lapis_lazuli_id();
+                if item::is_empty(c.cursor) || (lapis_id != item::ITEM_AIR && c.cursor.item_id == lapis_id) {
+                    apply_slot_click(c.enchant_slots[1], c.cursor, button);
+                }
+            }
             g_jws_slot_pkt.clear();
             java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, slot, c.enchant_slots[eidx]);
             java_packets::encode_set_cursor_item(g_jws_slot_pkt, c.cursor);

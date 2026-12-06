@@ -103,6 +103,7 @@ fn run_all() {
     test_wave103_parity();
     test_wave104a_parity();
     test_wave104b_parity();
+    test_wave104c_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -4258,4 +4259,161 @@ fn test_wave104b_parity() {
     let n_lo, n_hi = world::spawn_ground_bounds_dim(world::DIM_NETHER);
     assert(n_lo == 0 && n_hi <= 124);
     for i in wb.chunks.len { chunk::release_sections(wb.chunks[i]); }
+}
+
+fn test_wave104c_parity() {
+    let nan32: f32 = 0.0 / 0.0;
+    let inf32: f32 = 1.0 / 0.0;
+    let nan64: f64 = 0.0 / 0.0;
+    let inf64: f64 = 1.0 / 0.0;
+
+    // FC-1: pick_block_in_reach & potion_slot_from_item protocol potion_id decoding.
+    var p_surv = player::Player { x: 0.0, y: 64.0, z: 0.0, gamemode: 0, alive: true, health: 20.0 };
+    assert(java_proto::pick_block_in_reach(p_surv, 0, 65, 3));
+    assert(!java_proto::pick_block_in_reach(p_surv, 0, 65, 10));
+    p_surv.x = nan64;
+    assert(!java_proto::pick_block_in_reach(p_surv, 0, 65, 0));
+
+    let pid_sample: i16 = 5;
+    let exp_ps = container::potion_slot_from_protocol_id(pid_sample);
+    let sp_id = item::id_by_name("minecraft:splash_potion");
+    let got_ps = java_proto::potion_slot_from_item(item::ItemStack { item_id: sp_id, count: 1, potion_id: pid_sample });
+    assert(got_ps.kind == exp_ps.kind && got_ps.is_splash && !got_ps.is_lingering);
+    let stone_ps = java_proto::potion_slot_from_item(item::ItemStack { item_id: item::id_by_name("minecraft:stone"), count: 1, potion_id: -1 });
+    assert(stone_ps.kind == container::PotionKind.Empty);
+    let bottle_ps = java_proto::potion_slot_from_item(item::ItemStack { item_id: item::id_by_name("minecraft:glass_bottle"), count: 1, potion_id: -1 });
+    assert(bottle_ps.kind == container::PotionKind.Water);
+
+    // FC-2: Java coords/rot/teleport validation & RFC 8259 SLP JSON escaping.
+    assert(java_proto::is_valid_java_coords(0.0, 64.0, 0.0));
+    assert(!java_proto::is_valid_java_coords(nan64, 64.0, 0.0));
+    assert(!java_proto::is_valid_java_coords(inf64, 64.0, 0.0));
+    assert(!java_proto::is_valid_java_coords(40000000.0, 64.0, 0.0));
+    assert(java_proto::is_valid_java_rot(0.0, 0.0));
+    assert(!java_proto::is_valid_java_rot(nan32, 0.0));
+    assert(!java_proto::is_valid_java_rot(0.0, inf32));
+    assert(java_proto::is_known_java_teleport_id(1));
+    assert(java_proto::is_known_java_teleport_id(999));
+    assert(!java_proto::is_known_java_teleport_id(42));
+    var slp_esc: u8[>..] = [];
+    java_proto::append_slp_json_escaped("A\"B\\C\n", slp_esc);
+    assert(
+        slp_esc.len == 9 && slp_esc[0] == 'A' && slp_esc[1] == '\\' && slp_esc[2] == '"'
+        && slp_esc[3] == 'B' && slp_esc[4] == '\\' && slp_esc[5] == '\\'
+        && slp_esc[6] == 'C' && slp_esc[7] == '\\' && slp_esc[8] == 'n',
+    );
+
+    // FC-3: deg_to_angle NaN/Inf/wrap, sound_coord_to_i32 saturation, creative slot & move_pos bounds.
+    assert(java_packets::deg_to_angle(nan32) == 0);
+    assert(java_packets::deg_to_angle(inf32) == 0);
+    assert(java_packets::deg_to_angle(0.0) == 0);
+    assert(java_packets::deg_to_angle(180.0) == 128);
+    assert(java_packets::deg_to_angle(-90.0) == 192);
+    assert(java_packets::deg_to_angle(720.0) == 0);
+    assert(java_packets::sound_coord_to_i32(nan64) == 0);
+    assert(java_packets::sound_coord_to_i32(inf64) == 0);
+    assert(java_packets::sound_coord_to_i32(10.0) == 80);
+    assert(java_packets::sound_coord_to_i32(1000000000.0) == 2147483647);
+    assert(java_packets::sound_coord_to_i32(-1000000000.0) == -2147483648);
+
+    var cs_bad_cnt: u8[>..] = [0, 36];
+    codec::write_i32(cs_bad_cnt, 100);
+    codec::write_i32(cs_bad_cnt, 1);
+    let _, _, _, cs_ok_cnt = java_packets::decode_set_creative_slot(cs_bad_cnt);
+    assert(!cs_ok_cnt);
+
+    var cs_bad_id: u8[>..] = [0, 36];
+    codec::write_i32(cs_bad_id, 1);
+    codec::write_i32(cs_bad_id, 0);
+    let _, _, _, cs_ok_id = java_packets::decode_set_creative_slot(cs_bad_id);
+    assert(!cs_ok_id);
+
+    var cs_good: u8[>..] = [0, 36];
+    codec::write_i32(cs_good, 64);
+    codec::write_i32(cs_good, 1);
+    let g_slot, g_id, g_cnt, cs_ok_good = java_packets::decode_set_creative_slot(cs_good);
+    assert(cs_ok_good && g_slot == 36 && g_id == 1 && g_cnt == 64);
+
+    // 25-byte move_pos payload with IEEE-754 quiet NaN in big-endian x.
+    var mv_nan: u8[>..] = [0x7F, 0xF8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    let _, _, _, _, mv_ok = java_packets::decode_move_pos(mv_nan);
+    assert(!mv_ok);
+
+    // FC-4: resourcepack UUID & URL validation on register_pack.
+    var rp_reg = resourcepack::Registry {};
+    let rp_data: u8[>..] = [0x50, 0x4B, 0x05, 0x06];
+    resourcepack::register_pack(rp_reg, "not-a-uuid", "1.0.0", "", "", rp_data, false);
+    assert(rp_reg.packs.len == 0);
+    resourcepack::register_pack(rp_reg, "11111111-2222-3333-4444-555555555555", "1.0.0", "javascript:alert(1)", "", rp_data, false);
+    assert(rp_reg.packs.len == 0);
+    resourcepack::register_pack(rp_reg, "11111111-2222-3333-4444-555555555555", "1.0.0", "", "", rp_data, false);
+    assert(rp_reg.packs.len == 1);
+
+    // FC-5: Bedrock XP attribute NaN/clamp & SNBT f32 overflow / zero orphan nodes in typed arrays.
+    var xp_pkt: u8[>..] = [];
+    bedrock_packets::encode_update_xp_attributes(xp_pkt, 1, 5, nan32, 10);
+    assert(xp_pkt.len > 0);
+    var snbt_doc = nbt::NbtDoc {};
+    var snbt_err: u8[>..] = [];
+    let _, ov_ok = nbt::parse_snbt("1e50f", snbt_doc, snbt_err);
+    assert(!ov_ok);
+    var snbt_doc2 = nbt::NbtDoc {};
+    snbt_err.clear();
+    let _, arr_ok = nbt::parse_snbt("[I;1,2,3,4,5]", snbt_doc2, snbt_err);
+    assert(arr_ok && snbt_doc2.nodes.len <= 2);
+
+    // FC-6: comparator table no-evict + dormant slot reuse, wire dot direction, boss bar ratio, candle_cake fire_charge, sky light below MIN_Y.
+    redstone::g_comparators.clear();
+    for i in 128 {
+        redstone::set_comparator_output(99, i as i32, 0, 0, 7);
+    }
+    redstone::set_comparator_output(99, 200, 0, 0, 12);
+    assert(redstone::get_comparator_output(99, 0, 0, 0) == 7);
+    assert(redstone::get_comparator_output(99, 200, 0, 0) == 0);
+    redstone::set_comparator_output(99, 5, 0, 0, 0);
+    redstone::set_comparator_output(99, 201, 0, 0, 11);
+    assert(redstone::get_comparator_output(99, 201, 0, 0) == 11);
+    redstone::g_comparators.clear();
+
+    let dot_wire = blocks::id_by_name("minecraft:redstone_wire");
+    assert(redstone::wire_points_to(dot_wire, redstone::DIR_DOWN));
+    assert(!redstone::wire_points_to(dot_wire, redstone::DIR_NORTH));
+    assert(!redstone::wire_points_to(dot_wire, redstone::DIR_EAST));
+
+    var wt = world::World {};
+    world::set_block_dim(wt, world::DIM_OVERWORLD, 10, 64, 10, blocks::id_by_name("minecraft:tnt"));
+    let ew_wire_raw = blocks::id_by_state_str("minecraft:redstone_wire[east=side,north=none,power=15,south=none,west=side]");
+    assert(ew_wire_raw >= 0);
+    world::set_block_dim(wt, world::DIM_OVERWORLD, 10, 64, 11, ew_wire_raw as u16);
+    assert(!redstone::check_tnt_redstone_ignition_dim(wt, world::DIM_OVERWORLD, 10, 64, 10).ignited);
+    let ns_wire_raw = blocks::id_by_state_str("minecraft:redstone_wire[east=none,north=side,power=15,south=side,west=none]");
+    assert(ns_wire_raw >= 0);
+    world::set_block_dim(wt, world::DIM_OVERWORLD, 10, 64, 11, ns_wire_raw as u16);
+    assert(redstone::check_tnt_redstone_ignition_dim(wt, world::DIM_OVERWORLD, 10, 64, 10).ignited);
+
+    let cc_id = blocks::id_by_name("minecraft:candle_cake");
+    let fc_item = item::id_by_name("minecraft:fire_charge");
+    let fas_item = item::id_by_name("minecraft:flint_and_steel");
+    world::set_block_dim(wt, world::DIM_OVERWORLD, 0, 64, 0, cc_id);
+    let r_fc = interact::interact_functional_blocks_part1(
+        wt, world::DIM_OVERWORLD, 0, 64, 0, cc_id, "minecraft:candle_cake", fc_item, "minecraft:fire_charge", 20, false, true,
+    );
+    assert(r_fc.handled && r_fc.block_changed && r_fc.consume_held);
+    world::set_block_dim(wt, world::DIM_OVERWORLD, 0, 64, 1, cc_id);
+    let r_fas = interact::interact_functional_blocks_part1(
+        wt, world::DIM_OVERWORLD, 0, 64, 1, cc_id, "minecraft:candle_cake", fas_item, "minecraft:flint_and_steel", 20, false, true,
+    );
+    assert(r_fas.handled && r_fas.block_changed && !r_fas.consume_held);
+
+    assert(world::get_sky_light_if_loaded_dim(wt, world::DIM_OVERWORLD, 0, chunk::MIN_Y - 1, 0) == 0);
+    assert(world::get_sky_light_if_loaded_dim(wt, world::DIM_OVERWORLD, 0, chunk::MAX_Y + 1, 0) == 15);
+    for i in wt.chunks.len { chunk::release_sections(wt.chunks[i]); }
+
+    assert(server::clamp_unit_ratio(nan32) == 0.0);
+    assert(server::clamp_unit_ratio(2.5) == 1.0);
+    assert(server::clamp_unit_ratio(-1.0) == 0.0);
+    assert(server::safe_boss_ratio(nan32, 100.0) == 0.0);
+    assert(server::safe_boss_ratio(50.0, 0.0) == 0.0);
+    assert(server::safe_boss_ratio(150.0, 100.0) == 1.0);
+    assert(server::safe_boss_ratio(25.0, 100.0) == 0.25);
 }

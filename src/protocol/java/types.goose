@@ -39,6 +39,7 @@ struct JavaConn {
     last_cx:               i32                = 0,
     last_cz:               i32                = 0,
     client_view_dist:      i32                = 0,
+    pending_teleport_id:   i32                = 0,
     compression_threshold: i32                = -1,
     keep_alive_tick:       i64                = 0,
     last_keep_alive_id:    i64                = -1,
@@ -236,7 +237,37 @@ fn stop(s: Server&) {
     }
 }
 
+const SLP_JSON_CTRL_LIMIT: u8 = 0x20;
+
+fn append_slp_json_escaped(src: const u8[:], out: u8[>..]&) {
+    let hex = "0123456789abcdef";
+    for i in src.len {
+        let ch = src[i];
+        if ch == '"' {
+            out.append("\\\"");
+        } else if ch == '\\' {
+            out.append("\\\\");
+        } else if ch == '\n' {
+            out.append("\\n");
+        } else if ch == '\r' {
+            out.append("\\r");
+        } else if ch == '\t' {
+            out.append("\\t");
+        } else if ch < SLP_JSON_CTRL_LIMIT {
+            out.append("\\u00");
+            out.push(hex[(ch >> 4) & 0x0F]);
+            out.push(hex[ch & 0x0F]);
+        } else {
+            out.push(ch);
+        }
+    }
+}
+
 fn build_slp_json(s: Server&, online: i32, out: u8[>..]&) {
     let cur = version::current();
-    format(out, "{\"version\":{\"name\":\"LivingWorld ", cur.java_builds, "\",\"protocol\":", cur.java_protocol, "},\"players\":{\"max\":", s.max_p, ",\"online\":", online, "},\"description\":{\"text\":\"", s.motd, "\"}}");
+    var esc_builds: u8[>..] = [];
+    var esc_motd:   u8[>..] = [];
+    append_slp_json_escaped(cur.java_builds, esc_builds);
+    append_slp_json_escaped(s.motd, esc_motd);
+    format(out, "{\"version\":{\"name\":\"LivingWorld ", esc_builds, "\",\"protocol\":", cur.java_protocol, "},\"players\":{\"max\":", s.max_p, ",\"online\":", online, "},\"description\":{\"text\":\"", esc_motd, "\"}}");
 }

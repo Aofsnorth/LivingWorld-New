@@ -40,13 +40,24 @@ fn try_place_java_minecart(
     item::append_name(held.item_id, iname);
     if !minecart::is_minecart_item(iname) { return false; }
 
+    let reach_ok = anticheat::check_player_block_reach_dim(
+        p.dim, p.x, p.y, p.z, p.dim, bx, by, bz, p.gamemode == GM_CREATIVE, p.ac_profile,
+    );
+    if !reach_ok {
+        sync_hotbar(c, p);
+        return true;
+    }
+
     let target_blk = world::get_block_dim(w, p.dim, bx, by, bz);
     if !minecart::is_rail_state(target_blk) {
         return true;
     }
 
     let eid = minecart::place_on_rail_dim(minecart::g_minecarts, w, p.dim, bx, by, bz, iname);
-    if eid < 0 { return true; }
+    if eid < 0 {
+        sync_hotbar(c, p);
+        return true;
+    }
 
     var sw_pkt: u8[>..] = [];
     java_packets::encode_entity_animation(sw_pkt, p.entity_id, ANIM_SWING_MAIN_HAND);
@@ -146,6 +157,10 @@ fn try_place_java_boat(
     let is_chest = item::is_chest_boat_item(held.item_id);
     let variant = item::boat_wood_variant(held.item_id);
     let eid = boat::spawn_dim(p.dim, held.item_id, is_chest, variant, sx, sy, sz, p.yaw, boat::ORIGIN_JAVA);
+    if eid < 0 {
+        sync_hotbar(c, pmgr.players[c.player_idx]);
+        return true;
+    }
 
     var pkt: u8[>..] = [];
     java_packets::encode_spawn_java_boat(pkt, eid, etype, sx, sy, sz, p.yaw);
@@ -220,7 +235,11 @@ fn try_use_java_spawn_egg(
         return true;
     }
 
-    let _ = mob::spawn_by_id_dim(mobs, sp, px + 0.5, py, pz + 0.5, p.dim);
+    let eid = mob::spawn_by_id_dim(mobs, sp, px + 0.5, py, pz + 0.5, p.dim);
+    if eid < 0 {
+        sync_hotbar(c, p);
+        return true;
+    }
 
     p.pending_swing = true;
     var anim: u8[>..] = [];
@@ -323,7 +342,15 @@ fn try_use_java_bucket(
         broadcast_play_dim(s, pmgr, pdim, snd);
         if p.gamemode != GM_CREATIVE {
             let empty_id = item::id_by_name("minecraft:bucket");
-            p.inventory[slot] = item::ItemStack { item_id: empty_id, count: 1 };
+            if p.inventory[slot].count <= 1 {
+                p.inventory[slot] = item::ItemStack { item_id: empty_id, count: 1 };
+            } else {
+                p.inventory[slot].count--;
+                let empty_st = item::ItemStack { item_id: empty_id, count: 1 };
+                if !player::give_item(p, empty_st) {
+                    let _ = drops::spawn_dim(drop_store, pdim, p.x, p.y + 0.5, p.z, empty_st);
+                }
+            }
             sync_hotbar(c, p);
         }
         return true;

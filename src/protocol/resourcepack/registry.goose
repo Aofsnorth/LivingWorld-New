@@ -25,6 +25,7 @@ struct ConvertReport {
 }
 
 const MAX_PACK_ARCHIVE_BYTES: i64 = 128 * 1024 * 1024;
+const MAX_PACK_TOTAL_BYTES:   i64 = 512 * 1024 * 1024; // cumulative `Registry.blob` cap across all packs
 const PACK_CHUNK_SIZE:        u32 = 131072; // 128 KiB standard Bedrock pack transfer chunk size
 
 const PACK_UUID_CAP:       i64 = 40;
@@ -115,46 +116,70 @@ fn clear_packs(reg: Registry&) {
     reg.blob.clear();
 }
 
-fn manifest_has_quarantined_uuid(mjson: const u8[:]) -> bool {
-    let needles: const u8[:][2] = [COOLDOWN_PACK_UUID, COOLDOWN_MODULE_UUID];
-    for needle in needles {
-        if mjson.len < needle.len { continue; }
-        for i in mjson.len - needle.len + 1 {
-            var ok = true;
-            for j in needle.len {
-                var a = mjson[i + j];
-                var b = needle[j];
-                if a >= 'A' && a <= 'Z' { a += 32; }
-                if b >= 'A' && b <= 'Z' { b += 32; }
-                if a != b { ok = false; break; }
+fn uuid_bytes_eq(a: u8[16], b: u8[16]) -> bool {
+    for k in PACK_UUID_RAW_LEN {
+        if a[k] != b[k] { return false; }
+    }
+    return true;
+}
+
+fn pack_blob_remaining(reg: Registry&) -> i64 {
+    if reg.blob.len >= MAX_PACK_TOTAL_BYTES { return 0; }
+    let rem = MAX_PACK_TOTAL_BYTES - reg.blob.len;
+    return if rem < MAX_PACK_ARCHIVE_BYTES { rem } else { MAX_PACK_ARCHIVE_BYTES };
+}
+
+fn manifest_contains_uuid_ci(hay: const u8[:], uuid_str: const u8[:]) -> bool {
+    let target, ok = parse_uuid_bytes(uuid_str);
+    if !ok || hay.len < 32 { return false; }
+    let first_hi: i32 = (target[0] >> 4) & 0x0F;
+    for i in hay.len - 31 {
+        if hex_nibble(hay[i]) != first_hi { continue; }
+        var p = i;
+        var nib:    i64 = 0;
+        var dashes: i32 = 0;
+        var matched = true;
+        while nib < 32 {
+            if p >= hay.len { matched = false; break; }
+            let c = hay[p];
+            p++;
+            if c == '-' {
+                dashes++;
+                if dashes > 4 { matched = false; break; }
+                continue;
             }
-            if ok { return true; }
+            let want_byte = target[nib >> 1];
+            let want_u8: u8  = if (nib & 1) == 0 { (want_byte >> 4) & 0x0F } else { want_byte & 0x0F };
+            let want:    i32 = want_u8;
+            if hex_nibble(c) != want { matched = false; break; }
+            nib++;
         }
+        if matched { return true; }
     }
     return false;
+}
+
+fn manifest_has_quarantined_uuid(mjson: const u8[:]) -> bool {
+    return manifest_contains_uuid_ci(mjson, COOLDOWN_PACK_UUID)
+        || manifest_contains_uuid_ci(mjson, COOLDOWN_MODULE_UUID);
 }
 
 fn is_reserved_cooldown_uuid(uuid: const u8[:]) -> bool {
     let actual, valid = parse_uuid_bytes(uuid);
     if !valid { return false; }
     let exp_hdr, _ = parse_uuid_bytes(COOLDOWN_PACK_UUID);
-    var match_hdr = true;
-    for i in PACK_UUID_RAW_LEN {
-        if actual[i] != exp_hdr[i] { match_hdr = false; break; }
-    }
-    if match_hdr { return true; }
+    if uuid_bytes_eq(actual, exp_hdr) { return true; }
     let exp_mod, _ = parse_uuid_bytes(COOLDOWN_MODULE_UUID);
-    for i in PACK_UUID_RAW_LEN {
-        if actual[i] != exp_mod[i] { return false; }
-    }
-    return true;
+    return uuid_bytes_eq(actual, exp_mod);
 }
 
 fn has_boss_cooldown_pack(reg: Registry&) -> bool {
     let expected, ok = parse_uuid_bytes(BOSS_COOLDOWN_PACK_UUID);
     if !ok { return false; }
-    let idx = find_by_uuid_bytes(reg, expected);
-    return idx >= 0 && !reg.packs[idx].java_only;
+    for pack in reg.packs {
+        if !pack.java_only && uuid_bytes_eq(pack.uuid_bytes, expected) { return true; }
+    }
+    return false;
 }
 
 fn register_pack(
@@ -167,7 +192,10 @@ fn register_pack(
     mandatory: bool,
     subpack:   const u8[:] = "",
 ) {
-    if is_reserved_cooldown_uuid(uuid) { return; }
+    let ub, ub_ok = parse_uuid_bytes(uuid);
+    if !ub_ok || is_reserved_cooldown_uuid(uuid) { return; }
+    if data.len > MAX_PACK_ARCHIVE_BYTES || data.len > pack_blob_remaining(reg) { return; }
+    if url.len > 0 && !is_valid_http_url(url) { return; }
     let off = reg.blob.len;
     reg.blob.append(data);
     var e = PackEntry {
@@ -177,6 +205,7 @@ fn register_pack(
         prompt:      "",
         size:        data.len,
         sha256:      "",
+        uuid_bytes:  ub,
         data_offset: off,
         data_len:    data.len,
         mandatory:   mandatory,
@@ -190,8 +219,6 @@ fn register_pack(
     let npr = min(prompt.len, PACK_PROMPT_CAP);
     for i in npr { e.prompt.push(prompt[i]); }
     for i in min(subpack.len, PACK_SUBPACK_CAP) { e.subpack.push(subpack[i]); }
-    let ub, ub_ok = parse_uuid_bytes(uuid);
-    if ub_ok { e.uuid_bytes = ub; }
     var h: u8[>..] = [];
     net::sha256_hex(data, h);
     for i in min(h.len, PACK_SHA256_HEX_LEN) {
@@ -269,7 +296,7 @@ fn register_java_pack(
     let ub, ub_ok = parse_uuid_bytes(uuid);
     if !ub_ok || is_reserved_cooldown_uuid(uuid) { return false; }
     if !validate_java_pack_config(url, sha1_hex) { return false; }
-    if find_by_uuid(reg, uuid) >= 0 { return true; }
+    if find_by_uuid_bytes(reg, ub) >= 0 { return true; }
 
     var e = PackEntry {
         uuid:        "",
@@ -313,14 +340,7 @@ fn find_by_uuid(reg: Registry&, uuid: const u8[:]) -> i64 {
 
 fn find_by_uuid_bytes(reg: Registry&, uuid_bytes: u8[16]) -> i64 {
     for i in reg.packs.len {
-        var eq = true;
-        for k in PACK_UUID_RAW_LEN {
-            if reg.packs[i].uuid_bytes[k] != uuid_bytes[k] {
-                eq = false;
-                break;
-            }
-        }
-        if eq { return i; }
+        if uuid_bytes_eq(reg.packs[i].uuid_bytes, uuid_bytes) { return i; }
     }
     return -1;
 }
@@ -342,14 +362,16 @@ fn match_pack_id_split(reg: Registry&, pack_id: const u8[:], split_at: i64) -> i
     for i in reg.packs.len {
         if !reg.packs[i].java_only && reg.packs[i].uuid == want_uuid {
             if split_at < 0 || pack_id[split_at + 1..] == reg.packs[i].version { return i; }
-            return -1;
         }
     }
     let ub, ok_u = parse_uuid_bytes(want_uuid);
     if ok_u {
-        let found = find_by_uuid_bytes(reg, ub);
-        if found >= 0 && !reg.packs[found].java_only {
-            if split_at < 0 || pack_id[split_at + 1..] == reg.packs[found].version { return found; }
+        for i in reg.packs.len {
+            if reg.packs[i].java_only { continue; }
+            if uuid_bytes_eq(reg.packs[i].uuid_bytes, ub)
+                && (split_at < 0 || pack_id[split_at + 1..] == reg.packs[i].version) {
+                return i;
+            }
         }
     }
     return -1;

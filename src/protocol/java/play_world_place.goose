@@ -207,6 +207,12 @@ fn resolve_bed_head_half(foot_id: u16) -> u16, i32, i32, bool {
     return blocks::AIR, 0, 0, false;
 }
 
+fn java_dim_y_in_bounds(dim: i32, y: i32) -> bool {
+    let min_y: i32 = if dim == world::DIM_OVERWORLD { -64 } else { 0 };
+    let max_y: i32 = if dim == world::DIM_NETHER { 127 } else if dim == world::DIM_END { 255 } else { 319 };
+    return y >= min_y && y <= max_y;
+}
+
 fn reject_java_placement(
     c:          JavaConn&,
     w:          world::World&,
@@ -273,12 +279,28 @@ fn place_java_block(
     let merged = blocks::try_merge_double_slab(target_blk, g_jp_place_bname, face, cy);
     let pdim = pmgr.players[c.player_idx].dim;
     if merged >= 0 {
-        if !player::can_place_block_at_dim(pmgr, pdim, bx, by, bz, merged as u16) {
+        let merged_id = merged as u16;
+        let merge_reach_ok = anticheat::check_player_block_reach_dim(
+            pdim,
+            pmgr.players[c.player_idx].x,
+            pmgr.players[c.player_idx].y,
+            pmgr.players[c.player_idx].z,
+            pdim,
+            bx,
+            by,
+            bz,
+            pmgr.players[c.player_idx].gamemode == GM_CREATIVE,
+            pmgr.players[c.player_idx].ac_profile,
+        );
+        if !java_dim_y_in_bounds(pdim, by)
+            || !merge_reach_ok
+            || !player::can_place_block_at_dim(pmgr, pdim, bx, by, bz, merged_id)
+            || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[c.player_idx].username, bx, by, bz, merged_id) {
             reject_java_placement(c, w, pmgr, bx, by, bz, bx, by, bz, false, 0, 0, 0);
             return;
         }
-        world::set_block_dim(w, pdim, bx, by, bz, merged as u16);
-        broadcast_block_update_dim(s, pmgr, pdim, bx, by, bz, merged as u16);
+        world::set_block_dim(w, pdim, bx, by, bz, merged_id);
+        broadcast_block_update_dim(s, pmgr, pdim, bx, by, bz, merged_id);
         if pmgr.players[c.player_idx].gamemode != GM_CREATIVE && pmgr.players[c.player_idx].inventory[slot].count > 0 {
             pmgr.players[c.player_idx].inventory[slot].count--;
             if pmgr.players[c.player_idx].inventory[slot].count == 0 {

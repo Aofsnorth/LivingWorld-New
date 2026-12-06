@@ -7,6 +7,8 @@
 //   hardcoding raw wire IDs.
 namespace java_packets;
 
+import std;
+
 // Java 26.3 Entity Metadata Indices (Avatar class between LivingEntity & Player)
 const META_INDEX_FLAGS:               u8 = 0;
 const META_INDEX_AIR_SUPPLY:          u8 = 1;
@@ -320,6 +322,13 @@ const SB_PLAY_USE_ITEM_ON:          i32 = 66;
 const SB_PLAY_USE_ITEM:             i32 = 67;
 
 fn deg_to_angle(deg: f32) -> u8 {
-    let v = ((deg * 256.0) / 360.0) as i32;
+    if !is_finite(deg) { return 0; }
+    let d: f64 = deg;
+    var norm = d % 360.0;
+    if norm < 0.0 {
+        norm += 360.0;
+        if norm >= 360.0 { return 255; }
+    }
+    let v = ((norm * 256.0) / 360.0) as i32;
     return (v & 0xFF) as u8;
 }

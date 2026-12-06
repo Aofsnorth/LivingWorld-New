@@ -321,6 +321,9 @@ fn interact_functional_blocks_part1(
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
+                if iname == "minecraft:fire_charge" {
+                    res.consume_held = true;
+                }
                 set_result_sound(res, "minecraft:item.flintandsteel.use", "fire.ignite", 1.0, 1.0);
                 return res;
             }

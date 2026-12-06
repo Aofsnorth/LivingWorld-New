@@ -70,17 +70,24 @@ fn get_comparator_output(dim: i32, x: i32, y: i32, z: i32) -> u8 {
 
 fn set_comparator_output(dim: i32, x: i32, y: i32, z: i32, power: u8) {
     let clamped: u8 = if power > 15 { 15 } else { power };
+    var free_idx: i64 = -1;
     for i in g_comparators.len {
         if g_comparators[i].dim == dim && g_comparators[i].x == x &&
            g_comparators[i].y == y && g_comparators[i].z == z {
             g_comparators[i].power = clamped;
             return;
         }
+        if free_idx < 0 && g_comparators[i].power == 0 {
+            free_idx = i;
+        }
     }
-    if g_comparators.len < 128 {
+    if clamped == 0 {
+        return;
+    }
+    if free_idx >= 0 {
+        g_comparators[free_idx] = ComparatorEntry { dim: dim, x: x, y: y, z: z, power: clamped };
+    } else if g_comparators.len < 128 {
         g_comparators.push(ComparatorEntry { dim: dim, x: x, y: y, z: z, power: clamped });
-    } else {
-        g_comparators[0] = ComparatorEntry { dim: dim, x: x, y: y, z: z, power: clamped };
     }
 }
 
@@ -195,14 +202,11 @@ fn is_wire_dot(id: u16) -> bool {
            wire_side_prop(id, DIR_WEST) == WIRE_NONE;
 }
 
-// Returns true if redstone wire `id` directs power horizontally in direction `d`.
-// A dot (all 4 horizontal sides == none) powers all 4 horizontal directions.
+// Returns true if redstone wire `id` directs power in direction `d`.
+// Vanilla Java 1.16+ (26.3): an isolated dot (all 4 horizontal sides == none) only powers DIR_DOWN.
 fn wire_points_to(id: u16, d: u8) -> bool {
     if d == DIR_DOWN { return true; }
     if d == DIR_UP || d == DIR_NONE { return false; }
-    if is_wire_dot(id) {
-        return true;
-    }
     return wire_side_prop(id, d) != WIRE_NONE;
 }
 

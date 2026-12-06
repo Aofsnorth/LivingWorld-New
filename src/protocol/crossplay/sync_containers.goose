@@ -55,6 +55,7 @@ const BR_ENUM_CRAFTER:             u8 = 62;
 
 const JAVA_CB_PLAY_CONTAINER_CLOSE: i32 = 17;
 const CHEST_SLOT_COUNT:             i32 = 27;
+const DOUBLE_CHEST_SLOT_COUNT:      i32 = 54;
 const BEDROCK_WIN_CHEST:            u8  = 1;
 const BEDROCK_WIN_FURNACE:          u8  = 2;
 
@@ -149,7 +150,7 @@ fn map_bedrock_player_tail_to_java(br_cid: u8, br_slot: u8, inv_start: i32) -> i
 }
 
 // Translate a Java 26.3 menu slot index into Bedrock 26.66 (ContainerEnumName, slot, ok).
-// Covers Player (-1), Chest/Barrel (2), Shulker (20), Crafting 3x3 (12),
+// Covers Player (-1), Chest/Barrel (2), Double Chest (5), Shulker (20), Crafting 3x3 (12),
 // Furnace/BlastFurnace/Smoker (14/10/22), Enchanting (13), Anvil (8),
 // Grindstone (15), Smithing (21), Stonecutter (24), Loom (18), Cartography (23),
 // Brewing Stand (11), Beacon (9), Hopper (16), Dispenser/Dropper (6), Crafter (7).
@@ -170,6 +171,12 @@ fn java_slot_to_bedrock(java_menu: i32, java_slot: i32) -> u8, u8, bool {
             return cid, java_slot as u8, true;
         }
         return map_java_player_tail_to_bedrock(java_slot, CHEST_SLOT_COUNT);
+    }
+    if java_menu == 5 {
+        if java_slot < DOUBLE_CHEST_SLOT_COUNT {
+            return BR_ENUM_LEVEL_ENTITY, java_slot as u8, true;
+        }
+        return map_java_player_tail_to_bedrock(java_slot, DOUBLE_CHEST_SLOT_COUNT);
     }
     if java_menu == 12 {
         if java_slot == 0 { return BR_ENUM_CREATED_OUTPUT, 50, true; }
@@ -274,6 +281,12 @@ fn bedrock_slot_to_java(java_menu: i32, br_cid: u8, br_slot: u8) -> i32, bool {
         }
         return map_bedrock_player_tail_to_java(br_cid, br_slot, CHEST_SLOT_COUNT);
     }
+    if java_menu == 5 {
+        if br_cid == BR_ENUM_LEVEL_ENTITY && br_slot < DOUBLE_CHEST_SLOT_COUNT as u8 {
+            return br_slot, true;
+        }
+        return map_bedrock_player_tail_to_java(br_cid, br_slot, DOUBLE_CHEST_SLOT_COUNT);
+    }
     if java_menu == 12 {
         if br_cid == BR_ENUM_CREATED_OUTPUT && br_slot == 50 { return 0, true; }
         if br_cid == BR_ENUM_CRAFTING_INPUT && br_slot >= 32 && br_slot <= 40 { return 1 + ((br_slot as i32) - 32), true; }
@@ -361,11 +374,14 @@ fn broadcast_shared_chest_slot_inner(
     slot_idx:   i32,
     stack:      item::ItemStack,
 ) -> i32 {
-    if slot_idx < 0 || slot_idx >= CHEST_SLOT_COUNT { return 0; }
+    if slot_idx < 0 || slot_idx >= DOUBLE_CHEST_SLOT_COUNT { return 0; }
     var synced: i32 = 0;
     for &c in jsrv.conns {
-        let is_chest_win = c.open_window_type == 2 || c.open_window_type == 20;
+        let is_double_win = c.open_window_type == 5;
+        let is_chest_win = c.open_window_type == 2 || c.open_window_type == 20 || is_double_win;
+        let max_slots = if is_double_win { DOUBLE_CHEST_SLOT_COUNT } else { CHEST_SLOT_COUNT };
         if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.open_window_id > 0 && is_chest_win
+            && slot_idx < max_slots
             && (!filter_dim || c.open_dim == dim)
             && c.open_bx == bx && c.open_by == by && c.open_bz == bz {
             c.state_id++;
@@ -376,8 +392,10 @@ fn broadcast_shared_chest_slot_inner(
         }
     }
     for i in bsrv.peers.len {
+        let max_slots = if bsrv.peers[i].open_has_partner { DOUBLE_CHEST_SLOT_COUNT } else { CHEST_SLOT_COUNT };
         if bsrv.peers[i].active && bsrv.peers[i].spawned && bsrv.peers[i].open_window_id == BEDROCK_WIN_CHEST
-            && (!filter_dim || bsrv.peers[i].current_dim == dim)
+            && slot_idx < max_slots
+            && (!filter_dim || bedrock_proto::peer_open_dim(bsrv, i) == dim)
             && bsrv.peers[i].open_bx == bx && bsrv.peers[i].open_by == by && bsrv.peers[i].open_bz == bz {
             g_sync_bpkt.clear();
             bedrock_packets::encode_inventory_slot(g_sync_bpkt, BEDROCK_WIN_CHEST, slot_idx as u32, stack.item_id, stack.count);
@@ -388,8 +406,8 @@ fn broadcast_shared_chest_slot_inner(
     return synced;
 }
 
-// Live cross-edition shared chest/barrel/shulker slot broadcast to open Java & Bedrock viewers
-// in `dim` (`JavaConn.open_dim` on Java, `BedrockPeer.current_dim` on Bedrock).
+// Live cross-edition shared chest/double-chest/barrel/shulker slot broadcast to open Java & Bedrock viewers
+// in `dim` (`JavaConn.open_dim` on Java, `bedrock_proto::peer_open_dim` on Bedrock).
 fn broadcast_shared_chest_slot_dim(
     jsrv:     java_proto::Server&,
     bsrv:     bedrock_proto::Server&,
@@ -444,7 +462,7 @@ fn broadcast_shared_furnace_state(
     }
     for i in bsrv.peers.len {
         if bsrv.peers[i].active && bsrv.peers[i].spawned && bsrv.peers[i].open_window_id == BEDROCK_WIN_FURNACE
-            && bsrv.peers[i].current_dim == f.dim && bsrv.peers[i].open_bx == f.x && bsrv.peers[i].open_by == f.y && bsrv.peers[i].open_bz == f.z {
+            && bedrock_proto::peer_open_dim(bsrv, i) == f.dim && bsrv.peers[i].open_bx == f.x && bsrv.peers[i].open_by == f.y && bsrv.peers[i].open_bz == f.z {
             g_sync_bpkt.clear();
             bedrock_packets::encode_container_set_data(g_sync_bpkt, BEDROCK_WIN_FURNACE, java_furnace_prop_to_bedrock(2), f.cook_ticks);
             bedrock_proto::send_reliable(bsrv, i, g_sync_bpkt);
@@ -495,7 +513,7 @@ fn broadcast_shared_container_close_inner(
     }
     for i in bsrv.peers.len {
         if bsrv.peers[i].active && bsrv.peers[i].spawned && bsrv.peers[i].open_window_id > 0
-            && (!filter_dim || bsrv.peers[i].current_dim == dim)
+            && (!filter_dim || bedrock_proto::peer_open_dim(bsrv, i) == dim)
             && bsrv.peers[i].open_bx == bx && bsrv.peers[i].open_by == by && bsrv.peers[i].open_bz == bz {
             let wid = bsrv.peers[i].open_window_id;
             let ctype = bsrv.peers[i].open_container_type;
@@ -504,6 +522,8 @@ fn broadcast_shared_container_close_inner(
             bedrock_proto::send_reliable(bsrv, i, g_sync_bpkt);
             bsrv.peers[i].open_window_id = 0;
             bsrv.peers[i].open_container_type = 0;
+            bsrv.peers[i].open_has_partner = false;
+            bedrock_proto::clear_peer_open_dim(i);
             closed++;
         }
     }

@@ -1,6 +1,7 @@
 // Java Edition 26.3 (Protocol 777) entity motion, movement, combat/respawn, effects, sound, and world-event encoders.
 namespace java_packets;
 
+import std;
 import binary;
 import math;
 import entity.player;
@@ -39,9 +40,10 @@ fn encode_take_item_entity(out: u8[>..]&, item_entity_id: i32, collector_entity_
 fn encode_player_combat_kill(out: u8[>..]&, player_id: i32, message: const u8[:]) {
     g_jp_ent_body.clear();
     codec::write_i32(g_jp_ent_body, player_id);
+    let mlen = if message.len > 65535 { 65535 } else { message.len };
     g_jp_ent_body.push(nbt::TAG_STRING);
-    binary::write_u16be(g_jp_ent_body, message.len as u16);
-    g_jp_ent_body.append(message);
+    binary::write_u16be(g_jp_ent_body, mlen as u16);
+    g_jp_ent_body.append(message[0..mlen]);
     codec::frame_java_packet(out, CB_PLAY_PLAYER_COMBAT_KILL, g_jp_ent_body);
 }
 
@@ -254,15 +256,23 @@ fn encode_level_event(out: u8[>..]&, event: i32, x: i32, y: i32, z: i32, data: i
     codec::frame_java_packet(out, CB_PLAY_LEVEL_EVENT, g_jp_ent_body);
 }
 
+fn sound_coord_to_i32(v: f64) -> i32 {
+    if !is_finite(v) { return 0; }
+    let s = v * 8.0;
+    if s >= 2147483647.0 { return 2147483647; }
+    if s <= -2147483648.0 { return -2147483647 - 1; }
+    return s as i32;
+}
+
 fn encode_sound(out: u8[>..]&, sound_name: const u8[:], source: i32, x: f64, y: f64, z: f64, volume: f32, pitch: f32, seed: i64) {
     g_jp_ent_body.clear();
     codec::write_i32(g_jp_ent_body, 0); // direct SoundEvent (not registry ID)
     codec::write_string(g_jp_ent_body, sound_name);
     g_jp_ent_body.push(0); // fixedRange = false
     codec::write_i32(g_jp_ent_body, source);
-    binary::write_i32be(g_jp_ent_body, (x * 8.0) as i32);
-    binary::write_i32be(g_jp_ent_body, (y * 8.0) as i32);
-    binary::write_i32be(g_jp_ent_body, (z * 8.0) as i32);
+    binary::write_i32be(g_jp_ent_body, sound_coord_to_i32(x));
+    binary::write_i32be(g_jp_ent_body, sound_coord_to_i32(y));
+    binary::write_i32be(g_jp_ent_body, sound_coord_to_i32(z));
     binary::write_f32be(g_jp_ent_body, volume);
     binary::write_f32be(g_jp_ent_body, pitch);
     binary::write_i64be(g_jp_ent_body, seed);

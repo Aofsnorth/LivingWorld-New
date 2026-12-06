@@ -111,15 +111,15 @@ fn adv_write_player_progress_entries(
         let in_mask = adv_mask_has(mask_lo, mask_hi, i);
         var granted: i32 = 0;
         for ci in cnt {
-            let bit = (1 as u32) << (ci as u32);
-            if (crit_mask & bit) != 0 || (in_mask && crit_mask == 0) {
+            let has_bit = ci >= 0 && ci < 32 && (crit_mask & ((1 as u32) << (ci as u32))) != 0;
+            if has_bit || (in_mask && crit_mask == 0) {
                 granted++;
             }
         }
         codec::write_i32(body, granted);
         for ci in cnt {
-            let bit = (1 as u32) << (ci as u32);
-            if (crit_mask & bit) != 0 || (in_mask && crit_mask == 0) {
+            let has_bit = ci >= 0 && ci < 32 && (crit_mask & ((1 as u32) << (ci as u32))) != 0;
+            if has_bit || (in_mask && crit_mask == 0) {
                 codec::write_string(body, command::adv_criterion_name(i, ci));
                 body.push(1); // criterion achieved = true
                 binary::write_i64be(body, now_ms);
@@ -246,13 +246,13 @@ fn encode_update_advancements_revoke_for_player(
         let crit_mask = command::adv_criterion_bitmask(store, username, i);
         var granted: i32 = 0;
         for ci in cnt {
-            if (crit_mask & ((1 as u32) << (ci as u32))) != 0 {
+            if ci >= 0 && ci < 32 && (crit_mask & ((1 as u32) << (ci as u32))) != 0 {
                 granted++;
             }
         }
         codec::write_i32(g_jadv_body, granted);
         for ci in cnt {
-            if (crit_mask & ((1 as u32) << (ci as u32))) != 0 {
+            if ci >= 0 && ci < 32 && (crit_mask & ((1 as u32) << (ci as u32))) != 0 {
                 codec::write_string(g_jadv_body, command::adv_criterion_name(i, ci));
                 g_jadv_body.push(1); // criterion achieved = true
                 binary::write_i64be(g_jadv_body, now_ms);

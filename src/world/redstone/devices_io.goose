@@ -446,7 +446,7 @@ fn check_tnt_redstone_ignition_dim(w: world::World&, dim: i32, x: i32, y: i32, z
         for d in 6 {
             let dir = d as u8;
             let nb = world::get_block_dim(w, dim, x + dir_dx(dir), y + dir_dy(dir), z + dir_dz(dir));
-            if is_redstone_wire(nb) && wire_power_of(nb) > 0 {
+            if is_redstone_wire(nb) && wire_power_of(nb) > 0 && wire_points_to(nb, dir_opposite(dir)) {
                 powered = true;
                 break;
             }

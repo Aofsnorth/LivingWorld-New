@@ -1,11 +1,14 @@
 // Historical Bedrock HUD archive quarantine; no production activation path.
 //
 // Invariants:
-// - `is_reserved_cooldown_archive` detects quarantined legacy HUD archives by manifest UUID or
-//   case-insensitive substring match; this module provides detection only and never activates a pack.
+// - `is_reserved_cooldown_archive` inspects strictly root `manifest.json` entries (CD + LFH match,
+//   bounded to `MAX_MANIFEST_DECOMPRESS_BYTES` for both STORED and DEFLATE) and detects quarantined
+//   legacy HUD UUIDs case-insensitively with or without hyphens; never activates a pack.
 namespace resourcepack;
 
 import std;
+import binary;
+import core.net;
 import protocol.resourcepack;
 
 const COOLDOWN_PACK_NAME = "livingworld_bedrock_cooldown.mcpack";
@@ -31,11 +34,94 @@ fn manifest_contains_ascii_ci(hay: const u8[:], needle: const u8[:]) -> bool {
     return false;
 }
 
-fn is_reserved_cooldown_archive(archive: const u8[:]) -> bool {
-    var manifest: u8[>..] = [];
-    var uuid:     u8[>..] = [];
-    if !extract_zip_manifest(archive, manifest) { return false; }
+fn is_reserved_cooldown_manifest(manifest: const u8[:]) -> bool {
+    if manifest.len == 0 || manifest.len > MAX_MANIFEST_DECOMPRESS_BYTES { return false; }
+    var uuid: u8[>..] = [];
     if extract_manifest_uuid(manifest, uuid) && is_reserved_cooldown_uuid(uuid) { return true; }
-    return manifest_contains_ascii_ci(manifest, COOLDOWN_PACK_UUID)
-        || manifest_contains_ascii_ci(manifest, COOLDOWN_MODULE_UUID);
+    return manifest_has_quarantined_uuid(manifest);
+}
+
+fn is_reserved_cooldown_archive(archive: const u8[:]) -> bool {
+    if archive.len < ZIP_EOCD_MIN_LEN || archive.len > MAX_PACK_ARCHIVE_BYTES { return false; }
+    let sig0, ok0 = binary::read_u32le(archive, 0);
+    if !ok0 || sig0 != ZIP_LOCAL_HEADER_SIG { return false; }
+
+    let min_eocd = if archive.len > ZIP_EOCD_MAX_SEARCH { archive.len - ZIP_EOCD_MAX_SEARCH } else { 0 };
+    var eocd_off: i64 = -1;
+    var scan:     i64 = archive.len - ZIP_EOCD_MIN_LEN;
+    while scan >= min_eocd {
+        let esig, eok = binary::read_u32le(archive, scan);
+        if eok && esig == ZIP_EOCD_SIG {
+            let cmt_len_u, ok_cmt = binary::read_u16le(archive, scan + 20);
+            let cmt_len: i64 = cmt_len_u;
+            if ok_cmt && scan + ZIP_EOCD_MIN_LEN + cmt_len == archive.len {
+                eocd_off = scan;
+                break;
+            }
+        }
+        scan--;
+    }
+    if eocd_off < 0 { return false; }
+
+    let cd_entries, ok_ce = binary::read_u16le(archive, eocd_off + 10);
+    let cd_size_u, ok_cs = binary::read_u32le(archive, eocd_off + 12);
+    let cd_off_u, ok_co = binary::read_u32le(archive, eocd_off + 16);
+    if !ok_ce || !ok_cs || !ok_co { return false; }
+    let cd_off: i64 = cd_off_u;
+    let cd_end: i64 = cd_off + cd_size_u;
+    if cd_off < 0 || cd_end > eocd_off { return false; }
+
+    var manifest: u8[>..] = [];
+    var pos:      i64     = cd_off;
+    for _ in cd_entries {
+        if pos + ZIP_CENTRAL_HEADER_LEN > cd_end { break; }
+        let csig, ok_s = binary::read_u32le(archive, pos);
+        if !ok_s || csig != ZIP_CENTRAL_DIR_SIG { break; }
+        let method, ok_m = binary::read_u16le(archive, pos + 10);
+        let comp_sz_u, ok_cz = binary::read_u32le(archive, pos + 20);
+        let uncomp_sz_u, ok_uz = binary::read_u32le(archive, pos + 24);
+        let nlen_u, ok_nl = binary::read_u16le(archive, pos + 28);
+        let elen_u, ok_el = binary::read_u16le(archive, pos + 30);
+        let clen_u, ok_cl = binary::read_u16le(archive, pos + 32);
+        let l_off_u, ok_lo = binary::read_u32le(archive, pos + 42);
+        if !ok_m || !ok_cz || !ok_uz || !ok_nl || !ok_el || !ok_cl || !ok_lo { break; }
+        let nlen:     i64 = nlen_u;
+        let next_pos: i64 = pos + ZIP_CENTRAL_HEADER_LEN + nlen + elen_u + clen_u;
+        if next_pos > cd_end { break; }
+        let entry_name = archive[(pos + ZIP_CENTRAL_HEADER_LEN)..(pos + ZIP_CENTRAL_HEADER_LEN + nlen)];
+        pos = next_pos;
+        // Strict root manifest.json only (rejects decoys such as `a/manifest.json` or `../manifest.json`).
+        if !is_manifest_entry_name(entry_name) { continue; }
+
+        let l_off: i64 = l_off_u;
+        if l_off < 0 || l_off + ZIP_LOCAL_HEADER_LEN > cd_off { continue; }
+        let lsig, ok_ls = binary::read_u32le(archive, l_off);
+        let l_nlen_u, ok_ln = binary::read_u16le(archive, l_off + 26);
+        let l_elen_u, ok_le = binary::read_u16le(archive, l_off + 28);
+        if !ok_ls || lsig != ZIP_LOCAL_HEADER_SIG || !ok_ln || !ok_le { continue; }
+        let l_nlen:  i64 = l_nlen_u;
+        let d_start: i64 = l_off + ZIP_LOCAL_HEADER_LEN + l_nlen + l_elen_u;
+        let d_end:   i64 = d_start + comp_sz_u;
+        if l_nlen != nlen || d_start < 0 || d_end > cd_off { continue; }
+        if !is_manifest_entry_name(archive[(l_off + ZIP_LOCAL_HEADER_LEN)..(l_off + ZIP_LOCAL_HEADER_LEN + l_nlen)]) {
+            continue;
+        }
+
+        manifest.clear();
+        let comp_sz:   i64 = comp_sz_u;
+        let uncomp_sz: i64 = uncomp_sz_u;
+        if method == ZIP_METHOD_STORED {
+            if comp_sz <= 0 || comp_sz > MAX_MANIFEST_DECOMPRESS_BYTES || uncomp_sz != comp_sz { continue; }
+            manifest.append(archive[d_start..d_end]);
+        } else if method == ZIP_METHOD_DEFLATE {
+            if uncomp_sz > MAX_MANIFEST_DECOMPRESS_BYTES { continue; }
+            if !net::flate_decompress_limit(archive[d_start..d_end], MAX_MANIFEST_DECOMPRESS_BYTES, manifest) {
+                continue;
+            }
+        } else {
+            continue;
+        }
+        if is_reserved_cooldown_manifest(manifest) { return true; }
+    }
+    return false;
 }

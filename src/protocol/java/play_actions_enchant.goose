@@ -157,19 +157,25 @@ fn handle_container_btn_click(
     let win_id, n1, ok1 = codec::read_i32(payload, 0);
     let btn_id, _, ok2 = codec::read_i32(payload, n1);
     if ok1 && ok2 && c.open_window_id > 0 && win_id == c.open_window_id && c.open_window_type == MENU_TYPE_ENCHANTMENT && btn_id >= 0 && btn_id < 3 {
+        let pidx = c.player_idx;
+        if pidx < 0 || pidx >= pmgr.players.len { return; }
+        let p .= pmgr.players[pidx];
+        if !p.alive || p.health <= 0.0 || p.gamemode == GM_SPECTATOR { return; }
+        if c.open_dim != p.dim { return; }
         let cost_lvl = c.enchant_costs[btn_id];
         let lapis_need = (btn_id + 1) as u8;
         let lapis_id = item::id_by_name("minecraft:lapis_lazuli");
-        let is_creative = pmgr.players[c.player_idx].gamemode == GM_CREATIVE;
-        let has_item = !item::is_empty(c.enchant_slots[0]);
-        let has_xp = is_creative || pmgr.players[c.player_idx].xp_state.level >= cost_lvl;
+        let is_creative = p.gamemode == GM_CREATIVE;
+        let has_item = !item::is_empty(c.enchant_slots[0]) && c.enchant_slots[0].count == 1;
+        let has_xp = is_creative || p.xp_state.level >= cost_lvl;
         let has_lapis = is_creative
-            || (!item::is_empty(c.enchant_slots[1])
+            || (lapis_id != item::ITEM_AIR
+                && !item::is_empty(c.enchant_slots[1])
                 && c.enchant_slots[1].item_id == lapis_id
                 && c.enchant_slots[1].count >= lapis_need);
         if has_item && cost_lvl > 0 && has_xp && has_lapis {
             if !is_creative {
-                pmgr.players[c.player_idx].xp_state = experience::add_levels(pmgr.players[c.player_idx].xp_state, -(btn_id + 1));
+                p.xp_state = experience::add_levels(p.xp_state, -(btn_id + 1));
                 if c.enchant_slots[1].count <= lapis_need {
                     c.enchant_slots[1] = item::empty_stack();
                 } else {
@@ -179,7 +185,7 @@ fn handle_container_btn_click(
             let _ = reroll_player_enchantment_seed(c.entity_id, w);
             c.state_id++;
             var epkt: u8[>..] = [];
-            let xs = pmgr.players[c.player_idx].xp_state;
+            let xs = p.xp_state;
             java_packets::encode_set_experience(epkt, xs.progress, xs.level, xs.total_xp);
             java_packets::encode_set_container_slot(epkt, win_id, c.state_id, 0, c.enchant_slots[0].item_id, c.enchant_slots[0].count);
             java_packets::encode_set_container_slot(epkt, win_id, c.state_id, 1, c.enchant_slots[1].item_id, c.enchant_slots[1].count);

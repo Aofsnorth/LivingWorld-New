@@ -25,15 +25,17 @@ fn decode_container_click(payload: const u8[:]) -> i32, i32, i16, i8, i32, bool 
     return win_id, state_id, slot, button, mode, true;
 }
 
+const MAX_CREATIVE_SLOT_COUNT: i32 = 99; // Java 26.3 DataComponent max_stack_size ceiling
+
 // Decode Serverbound SetCreativeModeSlot (slot: i16be, count: VarInt, [item_id: VarInt])
 fn decode_set_creative_slot(payload: const u8[:]) -> i16, i32, i32, bool {
     let slot, ok1 = binary::read_i16be(payload, 0);
     if !ok1 { return 0, 0, 0, false; }
     let count, n1, ok2 = codec::read_i32(payload, 2);
-    if !ok2 { return 0, 0, 0, false; }
-    if count <= 0 { return slot, 0, 0, true; }
+    if !ok2 || count < 0 || count > MAX_CREATIVE_SLOT_COUNT { return 0, 0, 0, false; }
+    if count == 0 { return slot, 0, 0, true; }
     let item_id, _, ok3 = codec::read_i32(payload, 2 + n1);
-    if !ok3 { return 0, 0, 0, false; }
+    if !ok3 || item_id <= 0 { return 0, 0, 0, false; }
     return slot, item_id, count, true;
 }
 
@@ -44,8 +46,11 @@ fn decode_move_pos(payload: const u8[:]) -> f64, f64, f64, bool, bool {
     let x, ok1 = binary::read_f64be(payload, 0);
     let y, ok2 = binary::read_f64be(payload, 8);
     let z, ok3 = binary::read_f64be(payload, 16);
+    if !ok1 || !ok2 || !ok3 || !is_finite(x) || !is_finite(y) || !is_finite(z) {
+        return 0.0, 0.0, 0.0, false, false;
+    }
     let flags = payload[24];
-    return x, y, z, (flags & 0x01) != 0, ok1 && ok2 && ok3;
+    return x, y, z, (flags & 0x01) != 0, true;
 }
 
 fn decode_move_pos_rot(payload: const u8[:]) -> f64, f64, f64, f32, f32, bool, bool {
@@ -55,16 +60,24 @@ fn decode_move_pos_rot(payload: const u8[:]) -> f64, f64, f64, f32, f32, bool, b
     let z, ok3 = binary::read_f64be(payload, 16);
     let yaw, ok4 = binary::read_f32be(payload, 24);
     let pitch, ok5 = binary::read_f32be(payload, 28);
+    if !ok1 || !ok2 || !ok3 || !ok4 || !ok5
+        || !is_finite(x) || !is_finite(y) || !is_finite(z)
+        || !is_finite(yaw) || !is_finite(pitch) {
+        return 0.0, 0.0, 0.0, 0.0, 0.0, false, false;
+    }
     let flags = payload[32];
-    return x, y, z, yaw, pitch, (flags & 0x01) != 0, ok1 && ok2 && ok3 && ok4 && ok5;
+    return x, y, z, yaw, pitch, (flags & 0x01) != 0, true;
 }
 
 fn decode_move_rot(payload: const u8[:]) -> f32, f32, bool, bool {
     if payload.len < 9 { return 0.0, 0.0, false, false; }
     let yaw, ok1 = binary::read_f32be(payload, 0);
     let pitch, ok2 = binary::read_f32be(payload, 4);
+    if !ok1 || !ok2 || !is_finite(yaw) || !is_finite(pitch) {
+        return 0.0, 0.0, false, false;
+    }
     let flags = payload[8];
-    return yaw, pitch, (flags & 0x01) != 0, ok1 && ok2;
+    return yaw, pitch, (flags & 0x01) != 0, true;
 }
 
 // Serverbound PlayerAction (status: VarInt, pos: u64, face: u8, sequence: VarInt)
@@ -90,10 +103,12 @@ fn decode_use_item_on_full(payload: const u8[:]) -> i32, i32, i32, i32, i32, f32
     if !ok3 { return 0, 0, 0, 0, 0, 0.5, 0, false; }
     let foff = n1 + 8 + n2;
     if foff + 14 >= payload.len { return 0, 0, 0, 0, 0, 0.5, 0, false; }
-    let _, cx_ok = binary::read_f32be(payload, foff);
+    let cx, cx_ok = binary::read_f32be(payload, foff);
     let cy, cy_ok = binary::read_f32be(payload, foff + 4);
-    let _, cz_ok = binary::read_f32be(payload, foff + 8);
-    if !cx_ok || !cy_ok || !cz_ok { return 0, 0, 0, 0, 0, 0.5, 0, false; }
+    let cz, cz_ok = binary::read_f32be(payload, foff + 8);
+    if !cx_ok || !cy_ok || !cz_ok || !is_finite(cx) || !is_finite(cy) || !is_finite(cz) {
+        return 0, 0, 0, 0, 0, 0.5, 0, false;
+    }
     let seq, _, ok4 = codec::read_i32(payload, foff + 14);
     if !ok4 { return 0, 0, 0, 0, 0, 0.5, 0, false; }
     let x, y, z = codec::unpack_pos(packed);

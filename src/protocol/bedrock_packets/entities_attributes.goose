@@ -88,7 +88,7 @@ fn encode_update_xp_attributes(
 
     let lvl_f: f32 = if level > 0 { level } else { 0.0 };
     var prog_f = progress;
-    if prog_f < 0.0 { prog_f = 0.0; }
+    if !is_finite(prog_f) || prog_f < 0.0 { prog_f = 0.0; }
     else if prog_f > 1.0 { prog_f = 1.0; }
 
     write_attr_entry(g_battr_body, 0.0, ATTR_MAX_XP_LEVEL, lvl_f, 0.0, ATTR_MAX_XP_LEVEL, 0.0, "minecraft:player.level");

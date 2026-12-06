@@ -35,9 +35,10 @@ fn encode_config_ping(out: u8[>..]&, id: i32) {
 
 fn encode_config_disconnect(out: u8[>..]&, reason: const u8[:]) {
     g_play_state_body.clear();
+    let rlen = if reason.len > 65535 { 65535 } else { reason.len };
     g_play_state_body.push(nbt::TAG_STRING);
-    binary::write_u16be(g_play_state_body, reason.len as u16);
-    g_play_state_body.append(reason);
+    binary::write_u16be(g_play_state_body, rlen as u16);
+    g_play_state_body.append(reason[0..rlen]);
     codec::frame_java_packet(out, CB_CFG_DISCONNECT, g_play_state_body);
 }
 
@@ -55,10 +56,11 @@ fn encode_config_resource_pack_push(
     codec::write_string(g_play_state_body, hash_hex);
     g_play_state_body.push(if forced { 1 } else { 0 });
     if prompt.len > 0 {
+        let plen = if prompt.len > 65535 { 65535 } else { prompt.len };
         g_play_state_body.push(1);
         g_play_state_body.push(nbt::TAG_STRING);
-        binary::write_u16be(g_play_state_body, prompt.len as u16);
-        g_play_state_body.append(prompt);
+        binary::write_u16be(g_play_state_body, plen as u16);
+        g_play_state_body.append(prompt[0..plen]);
     } else {
         g_play_state_body.push(0);
     }

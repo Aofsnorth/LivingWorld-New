@@ -19,11 +19,29 @@ import entity.mob;
 import entity.boss;
 import protocol.java;
 import protocol.bedrock;
+import protocol.bedrock_packets;
 import protocol.crossplay;
 import plugin.plugin;
 import server.tick_state;
 import server.tick_boss_raid;
 import server.extension_host;
+
+var g_be_cmd_xp_pkt:          u8[>..]  = [];
+var g_pending_be_cmd_hp_eids: i32[>..] = [];
+
+fn queue_pending_be_cmd_hp(eid: i32) {
+    for cur in g_pending_be_cmd_hp_eids {
+        if cur == eid { return; }
+    }
+    g_pending_be_cmd_hp_eids.push(eid);
+}
+
+fn has_pending_be_cmd_hp(eid: i32) -> bool {
+    for cur in g_pending_be_cmd_hp_eids {
+        if cur == eid { return true; }
+    }
+    return false;
+}
 
 fn apply_console_command_result(
     res:      command::CommandResult,
@@ -56,6 +74,21 @@ fn apply_console_command_result(
             },
             XpChange => {
                 crossplay::sync_player_xp(java_srv, players, res.target_name);
+                if res.target_name.len > 0 {
+                    let xp_idx = player::find_by_name(players, res.target_name);
+                    if xp_idx >= 0 && players.players[xp_idx].online && players.players[xp_idx].edition == version::Edition.Bedrock {
+                        let xp_p .= players.players[xp_idx];
+                        g_be_cmd_xp_pkt.clear();
+                        bedrock_packets::encode_update_xp_attributes(
+                            g_be_cmd_xp_pkt,
+                            xp_p.entity_id as! u64,
+                            xp_p.xp_state.level,
+                            xp_p.xp_state.progress,
+                            w.age as! u64,
+                        );
+                        bedrock_proto::sync_player_xp_packet(rt.bedrock_srv, xp_p.entity_id, g_be_cmd_xp_pkt);
+                    }
+                }
             },
             SetTime => {
                 crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
@@ -94,7 +127,14 @@ fn apply_console_command_result(
                 }
             },
             OpChange => {
-                crossplay::sync_player_op_change(java_srv, rt.bedrock_srv, players, res.target_name, res.arg_i32 as u8, res.extra_text);
+                let op_lvl: u8 = if res.arg_i32 <= 0 {
+                    0
+                } else if res.arg_i32 >= 4 {
+                    4
+                } else {
+                    res.arg_i32 as u8
+                };
+                crossplay::sync_player_op_change(java_srv, rt.bedrock_srv, players, res.target_name, op_lvl, res.extra_text);
             },
             EffectChange => {
                 let eid = res.arg_i32;
@@ -104,9 +144,16 @@ fn apply_console_command_result(
                     || eid == 0;
                 if affects_hp && res.target_name.len > 0 {
                     let tidx = player::find_by_name(players, res.target_name);
-                    if tidx >= 0 && players.players[tidx].online && players.players[tidx].edition == version::Edition.Java {
-                        if eid != 0 || players.players[tidx].absorption == players.players[tidx].synced_absorption {
-                            java_proto::sync_player_health_by_idx_dim(java_srv, players, tidx);
+                    if tidx >= 0 && players.players[tidx].online {
+                        match players.players[tidx].edition {
+                            Java => {
+                                if eid != 0 || players.players[tidx].absorption == players.players[tidx].synced_absorption {
+                                    java_proto::sync_player_health_by_idx_dim(java_srv, players, tidx);
+                                }
+                            },
+                            Bedrock => {
+                                bedrock_proto::sync_player_vitals(rt.bedrock_srv, players.players[tidx], w.age as! u64, false, true);
+                            },
                         }
                     }
                 }
@@ -156,27 +203,37 @@ fn tick_command_instant_health(java_srv: java_proto::Server&, players: player::M
             && !players.players[pi].command_instant_health.health_dirty { continue; }
         let phase = player::prepare_command_instant_health_tick(players.players[pi], simulate);
         if !players.players[pi].online { continue; }
+        let is_java = players.players[pi].edition == version::Edition.Java;
+        let is_bedrock = players.players[pi].edition == version::Edition.Bedrock;
         let peid = players.players[pi].entity_id;
-        if phase.publish_health || phase.clear_particles {
-            java_proto::send_command_health_metadata_by_idx_dim(java_srv, players, pi, phase.publish_health, false, phase.clear_particles);
-        }
-        if phase.remove {
-            java_proto::send_command_instant_health_effect(java_srv, peid, 0, 0, true);
-        }
-        if phase.add {
-            java_proto::send_command_instant_health_effect(java_srv, peid, phase.amplifier, phase.duration_ticks, false);
+        if is_java {
+            if phase.publish_health || phase.clear_particles {
+                java_proto::send_command_health_metadata_by_idx_dim(java_srv, players, pi, phase.publish_health, false, phase.clear_particles);
+            }
+            if phase.remove {
+                java_proto::send_command_instant_health_effect(java_srv, peid, 0, 0, true);
+            }
+            if phase.add {
+                java_proto::send_command_instant_health_effect(java_srv, peid, phase.amplifier, phase.duration_ticks, false);
+            }
+        } else if is_bedrock && phase.publish_health {
+            queue_pending_be_cmd_hp(peid);
         }
         if !phase.apply { continue; }
-        if phase.start_particles {
+        if is_java && phase.start_particles {
             java_proto::send_command_health_metadata_by_idx_dim(java_srv, players, pi, false, true, true);
         }
-        if java_proto::g_damage_trace_enabled { java_proto::damage_trace_player(players.players[pi], "command_effect:before"); }
+        if is_java && java_proto::g_damage_trace_enabled { java_proto::damage_trace_player(players.players[pi], "command_effect:before"); }
         let outcome = player::tick_command_instant_health(players.players[pi]);
-        if outcome.expired {
-            java_proto::send_command_instant_health_effect(java_srv, peid, 0, 0, true);
+        if is_java {
+            if outcome.expired {
+                java_proto::send_command_instant_health_effect(java_srv, peid, 0, 0, true);
+            }
+            if outcome.health_changed { java_proto::sync_player_health_by_idx_dim(java_srv, players, pi); }
+            if java_proto::g_damage_trace_enabled { java_proto::damage_trace_player(players.players[pi], "command_effect:after"); }
+        } else if is_bedrock && outcome.health_changed {
+            queue_pending_be_cmd_hp(peid);
         }
-        if outcome.health_changed { java_proto::sync_player_health_by_idx_dim(java_srv, players, pi); }
-        if java_proto::g_damage_trace_enabled { java_proto::damage_trace_player(players.players[pi], "command_effect:after"); }
     }
 }
 
@@ -247,7 +304,8 @@ fn tick_players_phase(
         let hp_changed = p.health != g_prev_hp[pi];
         let food_changed = p.hunger_state.food != g_prev_food[pi];
         let took_dmg = p.health < g_prev_hp[pi] || env.damage > 0.0;
-        let send_health = hp_changed || food_changed || env.damage > 0.0;
+        let be_cmd_hp = p.edition == version::Edition.Bedrock && has_pending_be_cmd_hp(p.entity_id);
+        let send_health = hp_changed || food_changed || env.damage > 0.0 || be_cmd_hp;
         if p.edition == version::Edition.Java && env.fire_extinguished {
             java_proto::sync_player_fire_extinguished(java_srv, players, pi);
         }
@@ -331,6 +389,7 @@ fn tick_players_phase(
             }
         }
     }
+    if g_pending_be_cmd_hp_eids.len > 0 { g_pending_be_cmd_hp_eids.clear(); }
     crossplay::sync_player_effects(java_srv, rt.bedrock_srv, players, w.age as! u64);
     if online_cnt >= 2 {
         crossplay::tick_player_push(java_srv, rt.bedrock_srv, players, w.age as! u64);

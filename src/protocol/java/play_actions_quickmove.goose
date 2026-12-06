@@ -204,7 +204,7 @@ fn can_fit_all_in_player_inv(p: player::Player&, stack: item::ItemStack) -> bool
         let cur = p.inventory[i];
         if item::is_empty(cur) {
             need -= max_st;
-        } else if cur.item_id == stack.item_id && cur.durability == stack.durability && cur.count < max_st {
+        } else if cur.item_id == stack.item_id && cur.durability == stack.durability && cur.potion_id == stack.potion_id && cur.count < max_st {
             need -= max_st - cur.count;
         }
         if need <= 0 { return true; }
@@ -279,7 +279,7 @@ fn apply_double_click_player_inv(c: JavaConn&, p: player::Player&) {
         for i in player::MAIN_INVENTORY_SIZE {
             if c.cursor.count >= max_st { return; }
             let st = p.inventory[i];
-            if item::is_empty(st) || st.item_id != c.cursor.item_id { continue; }
+            if item::is_empty(st) || st.item_id != c.cursor.item_id || st.durability != c.cursor.durability || st.potion_id != c.cursor.potion_id { continue; }
             if pass == 0 && st.count >= max_st { continue; }
             let _ = merge_into_slot(c.cursor, p.inventory[i]);
         }
@@ -329,14 +329,31 @@ fn is_brewing_ingredient_item(item_id: u16) -> bool {
         || nm == "minecraft:breeze_rod";
 }
 
-// Map an occupied bottle ItemStack into a container::PotionSlot for brewing_bottle_mask().
+// Map an occupied bottle ItemStack into a container::PotionSlot for brewing_bottle_mask()
+// while preserving real potion_id (kind, extended, amplified) when present.
 fn potion_slot_from_item(stack: item::ItemStack) -> container::PotionSlot {
     if item::is_empty(stack) { return container::PotionSlot {}; }
     let nm = item::props(stack.item_id).name;
+    let is_splash = nm == "minecraft:splash_potion";
+    let is_lingering = nm == "minecraft:lingering_potion";
+    let is_potion = nm == "minecraft:potion" || is_splash || is_lingering;
+    if is_potion && stack.potion_id >= 0 && stack.potion_id < container::POTION_REGISTRY_COUNT {
+        var ps = container::potion_slot_from_protocol_id(stack.potion_id);
+        if ps.kind != container::PotionKind.Empty {
+            ps.is_splash = is_splash;
+            ps.is_lingering = is_lingering;
+            return ps;
+        }
+    }
+    if !is_potion && nm != "minecraft:glass_bottle" {
+        return container::PotionSlot {};
+    }
+    // Untagged potion (potion_id < 0) or glass_bottle: PotionKind has no GlassBottle variant,
+    // so fall back to non-Empty Water to keep brewing_bottle_mask() occupied bits accurate.
     return container::PotionSlot {
         kind:         container::PotionKind.Water,
-        is_splash:    nm == "minecraft:splash_potion",
-        is_lingering: nm == "minecraft:lingering_potion",
+        is_splash:    is_splash,
+        is_lingering: is_lingering,
     };
 }
 

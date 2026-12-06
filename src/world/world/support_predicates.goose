@@ -144,11 +144,12 @@ fn get_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) -> u16 {
 
 fn get_sky_light_if_loaded_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
     if dim != DIM_OVERWORLD { return 0; }
-    if y < chunk::MIN_Y || y > chunk::MAX_Y { return 15; }
+    if y < chunk::MIN_Y { return 0; }
+    if y > chunk::MAX_Y { return 15; }
     let cx = floor_div16(x);
     let cz = floor_div16(z);
     let idx = find_chunk_dim(w, dim, cx, cz);
-    if idx < 0 { return 15; }
+    if idx < 0 || idx >= w.chunks.len { return 15; }
     return chunk::get_sky_light_idx(w.chunks[idx], chunk::block_index(x - cx * 16, y, z - cz * 16));
 }
 

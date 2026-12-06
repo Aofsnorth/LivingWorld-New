@@ -29,8 +29,25 @@ const PLAYER_CMD_START_FALL_FLYING: i32 = 6;
 const JAVA_ANIM_WAKE_UP:            u8  = 2;
 
 // Vanilla ServerGamePacketListenerImpl.containsInvalidValues coordinate bounds.
-const MAX_ACCEPT_TP_XZ: f64 = 30000000.0;
-const MAX_ACCEPT_TP_Y:  f64 = 20000000.0;
+const MAX_ACCEPT_TP_XZ:     f64 = 30000000.0;
+const MAX_ACCEPT_TP_Y:      f64 = 20000000.0;
+const MAX_SERVER_VIEW_DIST: i32 = 12;
+
+// Known server-issued SyncPlayerPosition teleport IDs across Java & crossplay senders
+// (1=initial join, 2=command, 3=respawn, 9=dismount, 998=crossplay command, 999=snapback).
+fn is_known_java_teleport_id(tp_id: i32) -> bool {
+    return tp_id == 1 || tp_id == 2 || tp_id == 3 || tp_id == 9 || tp_id == 998 || tp_id == 999;
+}
+
+fn is_valid_java_coords(x: f64, y: f64, z: f64) -> bool {
+    return x >= -MAX_ACCEPT_TP_XZ && x <= MAX_ACCEPT_TP_XZ
+        && y >= -MAX_ACCEPT_TP_Y && y <= MAX_ACCEPT_TP_Y
+        && z >= -MAX_ACCEPT_TP_XZ && z <= MAX_ACCEPT_TP_XZ;
+}
+
+fn is_valid_java_rot(yaw: f32, pitch: f32) -> bool {
+    return (yaw - yaw) == 0.0 && (pitch - pitch) == 0.0;
+}
 
 fn handle_play_world(
     s:          Server&,
@@ -61,22 +78,18 @@ fn handle_play_world(
     if pidx < 0 || pidx >= pmgr.players.len { return true; }
     if pid == java_packets::SB_PLAY_MOVE_POS {
         let nx, ny, nz, on_ground, ok = java_packets::decode_move_pos(payload);
-        if ok {
+        if ok && is_valid_java_coords(nx, ny, nz) {
             let yaw = pmgr.players[pidx].yaw;
             let pitch = pmgr.players[pidx].pitch;
-            if w.tick_frozen && !pmgr.players[pidx].tp_pending {
-                pmgr.players[pidx].last_move_ns = clock_ns();
-            } else if !validate_java_move(c, nx, ny, nz, yaw, pitch, on_ground, w, pmgr) {
+            if !validate_java_move(c, nx, ny, nz, yaw, pitch, on_ground, w, pmgr) {
                 return true;
             }
             finish_java_move(s, c, nx, ny, nz, on_ground, false, w, pmgr);
         }
     } else if pid == java_packets::SB_PLAY_MOVE_POS_ROT {
         let nx, ny, nz, yaw, pitch, on_ground, ok = java_packets::decode_move_pos_rot(payload);
-        if ok {
-            if w.tick_frozen && !pmgr.players[pidx].tp_pending {
-                pmgr.players[pidx].last_move_ns = clock_ns();
-            } else if !validate_java_move(c, nx, ny, nz, yaw, pitch, on_ground, w, pmgr) {
+        if ok && is_valid_java_coords(nx, ny, nz) && is_valid_java_rot(yaw, pitch) {
+            if !validate_java_move(c, nx, ny, nz, yaw, pitch, on_ground, w, pmgr) {
                 return true;
             }
             let p .= pmgr.players[pidx];
@@ -87,7 +100,7 @@ fn handle_play_world(
         }
     } else if pid == java_packets::SB_PLAY_MOVE_ROT {
         let yaw, pitch, on_ground, ok = java_packets::decode_move_rot(payload);
-        if ok {
+        if ok && is_valid_java_rot(yaw, pitch) {
             let p .= pmgr.players[pidx];
             let rot_changed = yaw != p.yaw || pitch != p.pitch || on_ground != p.on_ground;
             p.yaw = yaw;
@@ -112,26 +125,35 @@ fn handle_play_world(
     } else if pid == java_packets::SB_PLAY_ACCEPT_TELEPORT {
         // SB 0x00: minecraft:accept_teleportation (Java 26.3 Protocol 777:
         // VarInt id, f64 x, f64 y, f64 z, f32 yRot, f32 xRot).
-        // JavaConn/Player do not track a per-teleport pending_teleport_id yet; enforce
-        // positive server-issued ids (> 0) and Vanilla containsInvalidValues bounds/finiteness,
-        // and only clear/stamp last_move_ns when a teleport is actually pending.
+        // Enforce exact pending_teleport_id when tracked on JavaConn (fallback to known
+        // server-issued teleport IDs for legacy callers), Vanilla containsInvalidValues
+        // bounds/finiteness, and proximity to the pending teleport target.
         let tp_id, n1, ok1 = codec::read_i32(payload, 0);
-        if ok1 && tp_id > 0 && n1 + 32 <= payload.len {
+        let id_matches = if c.pending_teleport_id > 0 {
+            tp_id == c.pending_teleport_id
+        } else {
+            is_known_java_teleport_id(tp_id)
+        };
+        if ok1 && id_matches && n1 + 32 <= payload.len {
             let tx, ok_x = binary::read_f64be(payload, n1);
             let ty, ok_y = binary::read_f64be(payload, n1 + 8);
             let tz, ok_z = binary::read_f64be(payload, n1 + 16);
             let tyr, ok_yr = binary::read_f32be(payload, n1 + 24);
             let txr, ok_xr = binary::read_f32be(payload, n1 + 28);
             let coords_valid = ok_x && ok_y && ok_z && ok_yr && ok_xr
-                && tx >= -MAX_ACCEPT_TP_XZ && tx <= MAX_ACCEPT_TP_XZ
-                && ty >= -MAX_ACCEPT_TP_Y && ty <= MAX_ACCEPT_TP_Y
-                && tz >= -MAX_ACCEPT_TP_XZ && tz <= MAX_ACCEPT_TP_XZ
-                && (tyr - tyr) == 0.0 && (txr - txr) == 0.0;
+                && is_valid_java_coords(tx, ty, tz)
+                && is_valid_java_rot(tyr, txr);
             if coords_valid {
                 let p .= pmgr.players[pidx];
                 if p.tp_pending {
-                    p.tp_pending = false;
-                    p.last_move_ns = clock_ns();
+                    let tdx = tx - p.tp_x;
+                    let tdy = ty - p.tp_y;
+                    let tdz = tz - p.tp_z;
+                    if (tdx * tdx + tdy * tdy + tdz * tdz) <= 4.0 {
+                        p.tp_pending = false;
+                        c.pending_teleport_id = 0;
+                        p.last_move_ns = clock_ns();
+                    }
                 }
             }
         }
@@ -256,7 +278,12 @@ fn handle_play_world(
         let _, n1, ok1 = codec::read_string(payload, 0, 32);
         if ok1 && n1 >= 0 && n1 < payload.len {
             let vd = payload[n1] as i32;
-            if vd > 0 { c.client_view_dist = vd; }
+            if vd > 0 {
+                var max_vd = s.view_dist;
+                if max_vd < 1 { max_vd = 1; }
+                if max_vd > MAX_SERVER_VIEW_DIST { max_vd = MAX_SERVER_VIEW_DIST; }
+                c.client_view_dist = if vd > max_vd { max_vd } else { vd };
+            }
             let _, n2, ok2 = codec::read_i32(payload, n1 + 1);
             if ok2 {
                 let sp_off = n1 + 1 + n2 + 1;
