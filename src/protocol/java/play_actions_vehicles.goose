@@ -302,6 +302,7 @@ fn finish_java_dismount(
     broadcast_play_dim(s, pmgr, p.dim, sp);
     var tp_pkt: u8[>..] = [];
     java_packets::encode_sync_player_pos(tp_pkt, vx, safe_y, vz, p.yaw, p.pitch, TP_ID_DISMOUNT);
+    c.pending_teleport_id = TP_ID_DISMOUNT;
     send_conn(c, tp_pkt);
 }
 

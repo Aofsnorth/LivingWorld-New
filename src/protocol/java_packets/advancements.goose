@@ -23,9 +23,10 @@ fn adv_mask_has(mask_lo: u64, mask_hi: u64, idx: i64) -> bool {
 }
 
 fn adv_write_nbt_string(body: u8[>..]&, s: const u8[:]) {
+    let n = if s.len > 65535 { 65535 } else { s.len };
     body.push(nbt::TAG_STRING);
-    binary::write_u16be(body, s.len as u16);
-    body.append(s);
+    binary::write_u16be(body, n as u16);
+    body.append(s[0..n]);
 }
 
 // Java 26.3 ItemStackTemplate.STREAM_CODEC:

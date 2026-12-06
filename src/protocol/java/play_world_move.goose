@@ -312,12 +312,14 @@ fn validate_java_move(
             || p.ac_profile.exempt;
         if near_tp || ac_ex_tp {
             p.tp_pending = false;
+            c.pending_teleport_id = 0;
             p.last_move_ns = now_ns;
             just_acked_tp = true;
         } else if now_ns < p.tp_grace_until_ns {
             return false;
         } else {
             p.tp_pending = false;
+            c.pending_teleport_id = 0;
         }
     }
     // Vanilla Java 26.3 ServerGamePacketListenerImpl.handleMovePlayer "moved too quickly!"
@@ -332,6 +334,7 @@ fn validate_java_move(
             player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_SNAPBACK);
             g_pw_pkt.clear();
             java_packets::encode_sync_player_pos(g_pw_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_SNAPBACK);
+            c.pending_teleport_id = TP_ID_SNAPBACK;
             send_conn(c, g_pw_pkt);
             return false;
         }
@@ -361,6 +364,7 @@ fn validate_java_move(
                 player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_SNAPBACK);
                 g_pw_pkt.clear();
                 java_packets::encode_sync_player_pos(g_pw_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_SNAPBACK);
+                c.pending_teleport_id = TP_ID_SNAPBACK;
                 send_conn(c, g_pw_pkt);
                 return false;
             }

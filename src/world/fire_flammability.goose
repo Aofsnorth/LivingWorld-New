@@ -161,9 +161,8 @@ fn flammability_by_name(name: const u8[:]) -> Flammability {
         return Flammability { encouragement: 30, flammability: 60 };
     }
 
-    // Moss carpets & moss blocks: (60, 100); wool carpets: (60, 20).
+    // Moss carpet & pale moss: (60, 100) (minecraft:moss_block is non-flammable in vanilla FireBlock); wool carpets: (60, 20).
     if name == "minecraft:moss_carpet"
-        || name == "minecraft:moss_block"
         || name == "minecraft:pale_moss_carpet"
         || name == "minecraft:pale_moss_block"
         || name == "minecraft:pale_hanging_moss" {

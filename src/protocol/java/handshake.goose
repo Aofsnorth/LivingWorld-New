@@ -38,6 +38,7 @@ import protocol.java.types;
 import protocol.java.transport;
 import protocol.java.chunks;
 import protocol.java.respawn;
+import protocol.java.play_world;
 
 // Hoisted non-aliasing module-level scratch buffers for transient Java handshake/login/config/join packets.
 var g_jhs_skin_tval:   u8[>..] = [];
@@ -226,6 +227,7 @@ fn send_initial_play(
         java_packets::encode_weather(g_jhs_play_wire, raining, w.weather_state.rain_level, w.weather_state.thunder_level);
     }
     java_packets::encode_sync_player_pos(g_jhs_play_wire, p.x, p.y, p.z, p.yaw, p.pitch, 1);
+    c.pending_teleport_id = 1;
     pmgr.players[c.player_idx].last_move_ns = clock_ns();
     java_packets::encode_set_health(g_jhs_play_wire, p.health, p.hunger_state.food, p.hunger_state.saturation);
     java_packets::encode_set_experience(g_jhs_play_wire, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
@@ -632,9 +634,14 @@ fn handle_pre_play(
                 let _, _ = binary::read_i32be(payload, 0);
             } else if pid == java_packets::SB_CFG_CLIENT_INFO {
                 let _, n1, ok1 = codec::read_string(payload, 0, 32);
-                if ok1 && n1 < payload.len {
+                if ok1 && n1 >= 0 && n1 < payload.len {
                     let vd = payload[n1] as i32;
-                    if vd > 0 { c.client_view_dist = vd; }
+                    if vd > 0 {
+                        var max_vd = s.view_dist;
+                        if max_vd < 1 { max_vd = 1; }
+                        if max_vd > MAX_SERVER_VIEW_DIST { max_vd = MAX_SERVER_VIEW_DIST; }
+                        c.client_view_dist = if vd > max_vd { max_vd } else { vd };
+                    }
                     let _, n2, ok2 = codec::read_i32(payload, n1 + 1);
                     if ok2 {
                         let sp_off = n1 + 1 + n2 + 1;

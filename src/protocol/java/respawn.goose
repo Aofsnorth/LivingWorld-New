@@ -74,6 +74,7 @@ fn begin_player_respawn(
         sea_level:         respawn_sea_level,
     }, target_dim);
     java_packets::encode_sync_player_pos(owner, p.x, p.y, p.z, p.yaw, p.pitch, 3);
+    c.pending_teleport_id = 3;
     let spawn_y = floor(sy) as i32;
     java_packets::encode_set_default_spawn_dim(owner, sx, spawn_y, sz, 0.0, world::DIM_OVERWORLD);
     java_packets::encode_change_difficulty(owner, s.difficulty, false);

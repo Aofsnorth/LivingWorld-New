@@ -104,6 +104,7 @@ fn run_all() {
     test_wave104a_parity();
     test_wave104b_parity();
     test_wave104c_parity();
+    test_wave104d_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -4416,4 +4417,62 @@ fn test_wave104c_parity() {
     assert(server::safe_boss_ratio(50.0, 0.0) == 0.0);
     assert(server::safe_boss_ratio(150.0, 100.0) == 1.0);
     assert(server::safe_boss_ratio(25.0, 100.0) == 0.25);
+}
+
+fn test_wave104d_parity() {
+    // FD-1: Bedrock MobEffect protocol mapping & raw tick duration (Protocol 2225 expects ticks, not seconds).
+    assert(player::EFFECT_DURATION_INFINITE == -1);
+    assert(crossplay::java_effect_to_bedrock(player::effect_protocol_id(1)) == 1);
+    assert(crossplay::java_effect_to_bedrock(27) == 27);
+    assert(crossplay::java_effect_to_bedrock(28) == 26);
+    assert(crossplay::java_effect_to_bedrock(30) == 28);
+    assert(crossplay::java_effect_to_bedrock(32) == 30);
+    assert(crossplay::java_effect_to_bedrock(23) == 0);
+    assert(crossplay::java_effect_to_bedrock(29) == 0);
+    var me_pkt_ticks: u8[>..] = [];
+    bedrock_packets::encode_mob_effect(me_pkt_ticks, 1, 1, 1, 0, true, 600, 10);
+    var me_pkt_sec: u8[>..] = [];
+    bedrock_packets::encode_mob_effect(me_pkt_sec, 1, 1, 1, 0, true, 30, 10);
+    assert(me_pkt_ticks.len > 0 && me_pkt_ticks.len != me_pkt_sec.len);
+    var me_pkt_inf: u8[>..] = [];
+    bedrock_packets::encode_mob_effect(me_pkt_inf, 1, 1, 1, 0, false, player::EFFECT_DURATION_INFINITE, 10);
+    assert(me_pkt_inf.len > 0);
+
+    // FD-2: Java pending_teleport_id initialized cleanly & snapback ID matches wire contract.
+    assert(java_proto::TP_ID_SNAPBACK == 999);
+    var jconn = java_proto::JavaConn {};
+    assert(jconn.pending_teleport_id == 0);
+
+    // FD-3: Per-dimension Java Y bounds (Overworld -64..319, Nether 0..127, End 0..255).
+    assert(!java_proto::java_dim_y_in_bounds(world::DIM_OVERWORLD, -65));
+    assert(java_proto::java_dim_y_in_bounds(world::DIM_OVERWORLD, -64));
+    assert(java_proto::java_dim_y_in_bounds(world::DIM_OVERWORLD, 319));
+    assert(!java_proto::java_dim_y_in_bounds(world::DIM_OVERWORLD, 320));
+    assert(!java_proto::java_dim_y_in_bounds(world::DIM_NETHER, -1));
+    assert(java_proto::java_dim_y_in_bounds(world::DIM_NETHER, 0));
+    assert(java_proto::java_dim_y_in_bounds(world::DIM_NETHER, 127));
+    assert(!java_proto::java_dim_y_in_bounds(world::DIM_NETHER, 128));
+    assert(!java_proto::java_dim_y_in_bounds(world::DIM_END, -1));
+    assert(java_proto::java_dim_y_in_bounds(world::DIM_END, 0));
+    assert(java_proto::java_dim_y_in_bounds(world::DIM_END, 255));
+    assert(!java_proto::java_dim_y_in_bounds(world::DIM_END, 256));
+
+    // FD-3: Advancement NBT string prefix clamps payload length to u16 max (65535).
+    var big_s: u8[>..] = [];
+    for _ in 66000 { big_s.push('a'); }
+    var adv_big: u8[>..] = [];
+    java_packets::adv_write_nbt_string(adv_big, big_s);
+    assert(adv_big.len == 65538);
+    assert(adv_big[0] == nbt::TAG_STRING && adv_big[1] == 0xFF && adv_big[2] == 0xFF);
+    var adv_small: u8[>..] = [];
+    java_packets::adv_write_nbt_string(adv_small, "ok");
+    assert(adv_small.len == 5 && adv_small[0] == nbt::TAG_STRING && adv_small[1] == 0 && adv_small[2] == 2);
+
+    // FD-3: Vanilla moss_block is non-flammable while moss_carpet and pale_moss_block remain (60, 100).
+    let f_moss_block = fire::flammability_of(blocks::id_by_name("minecraft:moss_block"));
+    assert(f_moss_block.encouragement == 0 && f_moss_block.flammability == 0);
+    let f_moss_carpet = fire::flammability_of(blocks::id_by_name("minecraft:moss_carpet"));
+    assert(f_moss_carpet.encouragement == 60 && f_moss_carpet.flammability == 100);
+    let f_pale_moss = fire::flammability_of(blocks::id_by_name("minecraft:pale_moss_block"));
+    assert(f_pale_moss.encouragement == 60 && f_pale_moss.flammability == 100);
 }

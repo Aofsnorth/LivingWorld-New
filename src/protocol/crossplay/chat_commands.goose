@@ -122,6 +122,7 @@ fn sync_player_teleport(
             java_packets::encode_sync_player_pos(g_cc_jpkt, p.x, p.y, p.z, p.yaw, p.pitch, JAVA_TELEPORT_SYNC_ID);
             for &c in jsrv.conns {
                 if c.fd >= 0 && c.entity_id == p.entity_id {
+                    c.pending_teleport_id = JAVA_TELEPORT_SYNC_ID;
                     java_proto::send_conn(c, g_cc_jpkt);
                     break;
                 }
@@ -200,6 +201,7 @@ fn sync_player_teleport_dim(
                         java_packets::encode_player_abilities(g_cc_jpkt, pmgr.players[pidx].gamemode);
                         java_packets::encode_change_difficulty(g_cc_jpkt, jsrv.difficulty, false);
                         java_packets::encode_sync_player_pos(g_cc_jpkt, px, py, pz, pyaw, ppitch, JAVA_TELEPORT_SYNC_ID);
+                        jsrv.conns[ci].pending_teleport_id = JAVA_TELEPORT_SYNC_ID;
                         java_packets::encode_respawn_world_clocks(
                             g_cc_jpkt,
                             w.age,
@@ -213,6 +215,7 @@ fn sync_player_teleport_dim(
                     } else {
                         g_cc_jpkt.clear();
                         java_packets::encode_sync_player_pos(g_cc_jpkt, px, py, pz, pyaw, ppitch, JAVA_TELEPORT_SYNC_ID);
+                        jsrv.conns[ci].pending_teleport_id = JAVA_TELEPORT_SYNC_ID;
                         java_proto::send_conn(jsrv.conns[ci], g_cc_jpkt);
                         if ncx != jsrv.conns[ci].last_cx || ncz != jsrv.conns[ci].last_cz {
                             jsrv.conns[ci].last_cx = ncx;

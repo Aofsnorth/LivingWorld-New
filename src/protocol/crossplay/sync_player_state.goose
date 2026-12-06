@@ -8,6 +8,7 @@ import protocol.java_packets;
 import protocol.bedrock;
 import protocol.bedrock_packets;
 import protocol.crossplay.common;
+import protocol.crossplay.entities_effects;
 import protocol.crossplay.sync_world;
 import entity.player;
 import gameplay.experience;
@@ -26,7 +27,6 @@ const PLAYER_PUSH_TOTAL_MAX:     f64 = 0.45;
 const PLAYER_PUSH_DIST_SQ_EPS:   f64 = 0.000001;
 const PLAYER_PUSH_MOVE_STALE:    u64 = 2;
 const PLAYER_PUSH_JUMP_VY_EPS:   f64 = 0.02;
-const TICKS_PER_SECOND:          i32 = 20;
 const NS_PER_MS:                 i64 = 1000000;
 const BEDROCK_EFFECT_ACT_ADD:    u8  = 1;
 const BEDROCK_EFFECT_ACT_REMOVE: u8  = 3;
@@ -128,6 +128,7 @@ fn compute_player_push_motion(pmgr: player::Manager&, idx: i64, tick: u64) -> Pl
     var out_vx = cur_vx + acc_x;
     var out_vz = cur_vz + acc_z;
     let out_mag = sqrt(out_vx * out_vx + out_vz * out_vz);
+    if (out_mag - out_mag) != 0.0 { return PlayerPushMotion {}; }
     if out_mag > PLAYER_PUSH_TOTAL_MAX {
         let clamp_s = PLAYER_PUSH_TOTAL_MAX / out_mag;
         out_vx *= clamp_s;
@@ -178,7 +179,7 @@ fn sync_player_effects(
             let eff_id = pmgr.players[pi].effects[ei].effect_id;
             let eff_inf = pmgr.players[pi].effects[ei].infinite;
             let eff_dur = pmgr.players[pi].effects[ei].duration_ticks;
-            if eff_id >= 1 && eff_id <= player::EFFECT_MAX && (eff_inf || eff_dur > 0) {
+            if eff_id >= 1 && eff_id <= player::EFFECT_MAX && eff_id < 64 && (eff_inf || eff_dur > 0) {
                 let eff_amp = pmgr.players[pi].effects[ei].amplifier;
                 let eff_particles = pmgr.players[pi].effects[ei].show_particles;
                 let bit: u64 = (1 as u64) << eff_id;
@@ -200,9 +201,13 @@ fn sync_player_effects(
                             }
                         },
                         Bedrock => {
-                            var dur_sec = if eff_inf { -1 } else { eff_dur / TICKS_PER_SECOND };
-                            if !eff_inf && dur_sec < 1 { dur_sec = 1; }
-                            bedrock_proto::send_mob_effect_opts(bsrv, peid, BEDROCK_EFFECT_ACT_ADD, eff_id, eff_amp, eff_particles, dur_sec, tick);
+                            let proto_id = player::effect_protocol_id(eff_id);
+                            let beff = java_effect_to_bedrock(proto_id);
+                            if beff > 0 {
+                                var b_dur = wire_dur;
+                                if !eff_inf && b_dur < 1 { b_dur = 1; }
+                                bedrock_proto::send_mob_effect_opts(bsrv, peid, BEDROCK_EFFECT_ACT_ADD, beff, eff_amp, eff_particles, b_dur, tick);
+                            }
                         },
                     }
                 } else if eff_id == player::EFFECT_ABSORPTION {
@@ -223,7 +228,7 @@ fn sync_player_effects(
         let removed = synced_mask & (~cur_mask);
         if removed != 0 {
             var eid: u64 = 1;
-            while eid <= player::EFFECT_MAX {
+            while eid <= player::EFFECT_MAX && eid < 64 {
                 if (removed & ((1 as u64) << eid)) != 0 {
                     match pedition {
                         Java => {
@@ -238,7 +243,11 @@ fn sync_player_effects(
                             }
                         },
                         Bedrock => {
-                            bedrock_proto::send_mob_effect(bsrv, peid, BEDROCK_EFFECT_ACT_REMOVE, eid as i32, 0, 0, tick);
+                            let proto_id = player::effect_protocol_id(eid as u8);
+                            let beff = java_effect_to_bedrock(proto_id);
+                            if beff > 0 {
+                                bedrock_proto::send_mob_effect(bsrv, peid, BEDROCK_EFFECT_ACT_REMOVE, beff, 0, 0, tick);
+                            }
                         },
                     }
                 }

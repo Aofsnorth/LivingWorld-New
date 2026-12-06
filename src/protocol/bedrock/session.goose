@@ -775,32 +775,32 @@ fn send_player_motion(s: Server&, entity_id: i32, vx: f32, vy: f32, vz: f32, tic
 }
 
 fn send_mob_effect(
-    s:            Server&,
-    entity_id:    i32,
-    operation:    u8,
-    effect_type:  i32,
-    amplifier:    i32,
-    duration_sec: i32,
-    tick:         u64,
+    s:              Server&,
+    entity_id:      i32,
+    operation:      u8,
+    effect_type:    i32,
+    amplifier:      i32,
+    duration_ticks: i32,
+    tick:           u64,
 ) {
-    send_mob_effect_opts(s, entity_id, operation, effect_type, amplifier, operation != MOB_EFFECT_OP_REMOVE, duration_sec, tick);
+    send_mob_effect_opts(s, entity_id, operation, effect_type, amplifier, operation != MOB_EFFECT_OP_REMOVE, duration_ticks, tick);
 }
 
 fn send_mob_effect_opts(
-    s:            Server&,
-    entity_id:    i32,
-    operation:    u8,
-    effect_type:  i32,
-    amplifier:    i32,
-    particles:    bool,
-    duration_sec: i32,
-    tick:         u64,
+    s:              Server&,
+    entity_id:      i32,
+    operation:      u8,
+    effect_type:    i32,
+    amplifier:      i32,
+    particles:      bool,
+    duration_ticks: i32,
+    tick:           u64,
 ) {
     for i in s.peers.len {
         if !s.peers[i].active || !s.peers[i].spawned { continue; }
         if s.peers[i].entity_id == entity_id {
             g_sess_pkt.clear();
-            bedrock_packets::encode_mob_effect(g_sess_pkt, entity_id as! u64, operation, effect_type, amplifier, particles, duration_sec, tick);
+            bedrock_packets::encode_mob_effect(g_sess_pkt, entity_id as! u64, operation, effect_type, amplifier, particles, duration_ticks, tick);
             send_reliable(s, i, g_sess_pkt);
             return;
         }

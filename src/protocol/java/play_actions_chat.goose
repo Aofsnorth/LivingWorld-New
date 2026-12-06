@@ -318,6 +318,7 @@ fn sync_java_conn_teleport(
         }, new_dim);
         java_packets::encode_player_abilities(_chat_pkt_buf, p.gamemode);
         java_packets::encode_sync_player_pos(_chat_pkt_buf, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_COMMAND);
+        tc.pending_teleport_id = TP_ID_COMMAND;
         java_packets::encode_change_difficulty(_chat_pkt_buf, s.difficulty, false);
         java_packets::encode_set_experience(_chat_pkt_buf, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
         java_packets::encode_respawn_world_clocks(_chat_pkt_buf, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
@@ -329,6 +330,7 @@ fn sync_java_conn_teleport(
     } else {
         _chat_pkt_buf.clear();
         java_packets::encode_sync_player_pos(_chat_pkt_buf, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_COMMAND);
+        tc.pending_teleport_id = TP_ID_COMMAND;
         send_conn(tc, _chat_pkt_buf);
     }
     update_chunk_window(s, tc, ncx, ncz);
