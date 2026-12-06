@@ -22,6 +22,11 @@ const FIRE_ASPECT_TICKS_PER_LEVEL:          i32 = 80;
 const QUICK_CHARGE_BASE_TICKS:              i32 = 25;
 const QUICK_CHARGE_REDUCTION_PER_LEVEL:     i32 = 5;
 
+fn clamp_ench_lvl(lvl: i32) -> i32 {
+    if lvl <= 0 { return 0; }
+    return if lvl > MAX_ENCHANT_LEVEL_CLAMP { MAX_ENCHANT_LEVEL_CLAMP } else { lvl };
+}
+
 // Vanilla Sharpness bonus damage: 0.5 * level + 0.5 for level >= 1.
 fn sharpness_bonus(lvl: i32) -> f64 {
     if lvl <= 0 { return 0.0; }
@@ -36,14 +41,16 @@ fn smite_bonus(lvl: i32) -> f64 {
 
 // Vanilla Efficiency mining speed bonus: level^2 + 1 for level >= 1.
 fn efficiency_bonus(lvl: i32) -> f32 {
-    if lvl <= 0 { return 0.0; }
-    return (lvl * lvl) + 1;
+    let clamped = clamp_ench_lvl(lvl);
+    if clamped <= 0 { return 0.0; }
+    return (clamped * clamped) + 1;
 }
 
 // Vanilla 26.3 Mace Density bonus damage: 0.5 * level * fall_distance.
 fn density_bonus(lvl: i32, fall_distance: f64) -> f64 {
-    if lvl <= 0 || fall_distance <= 0.0 { return 0.0; }
-    return 0.5 * lvl * fall_distance;
+    let clamped = clamp_ench_lvl(lvl);
+    if clamped <= 0 || !is_finite(fall_distance) || !(fall_distance > 0.0) { return 0.0; }
+    return 0.5 * clamped * fall_distance;
 }
 
 // Vanilla 26.3 Mace Breach armor effectiveness reduction: 0.15 * level (capped at 1.0).
@@ -55,25 +62,30 @@ fn breach_armor_reduction(lvl: i32) -> f64 {
 
 // Vanilla 26.3 Sweeping Edge ratio: level / (level + 1).
 fn sweeping_edge_ratio(lvl: i32) -> f64 {
-    if lvl <= 0 { return 0.0; }
-    return (lvl as f64) / (lvl + 1);
+    let clamped = clamp_ench_lvl(lvl);
+    if clamped <= 0 { return 0.0; }
+    return (clamped as f64) / (clamped + 1);
 }
 
 // Vanilla 26.3 Fire Aspect burn duration: 80 ticks (4 seconds) per level.
 fn fire_aspect_burn_ticks(lvl: i32) -> i32 {
-    if lvl <= 0 { return 0; }
-    return lvl * FIRE_ASPECT_TICKS_PER_LEVEL;
+    let clamped = clamp_ench_lvl(lvl);
+    if clamped <= 0 { return 0; }
+    return clamped * FIRE_ASPECT_TICKS_PER_LEVEL;
 }
 
 // Vanilla 26.3 Power arrow damage multiplier bonus: 0.25 * (level + 1).
 fn power_arrow_bonus(lvl: i32) -> f64 {
-    if lvl <= 0 { return 0.0; }
-    return 0.25 * (lvl + 1);
+    let clamped = clamp_ench_lvl(lvl);
+    if clamped <= 0 { return 0.0; }
+    return 0.25 * (clamped + 1);
 }
 
 // Vanilla 26.3 Crossbow Quick Charge draw time in ticks: max(0, 25 - 5 * level).
 fn quick_charge_ticks(lvl: i32) -> i32 {
-    let t = QUICK_CHARGE_BASE_TICKS - lvl * QUICK_CHARGE_REDUCTION_PER_LEVEL;
+    let clamped = clamp_ench_lvl(lvl);
+    if clamped <= 0 { return QUICK_CHARGE_BASE_TICKS; }
+    let t = QUICK_CHARGE_BASE_TICKS - clamped * QUICK_CHARGE_REDUCTION_PER_LEVEL;
     return if t > 0 { t } else { 0 };
 }
 
@@ -191,11 +203,12 @@ fn apply_epf_reduction(damage: f64, epf: i32) -> f64 {
 
 // Returns true if Unbreaking prevents 1 point of durability loss.
 fn unbreaking_prevents_damage(lvl: i32, is_armor: bool, r: rng&) -> bool {
-    if lvl <= 0 { return false; }
+    let clamped = clamp_ench_lvl(lvl);
+    if clamped <= 0 { return false; }
     if is_armor {
         // Armor has 60% base chance to take damage; remaining 40% is divided by (lvl + 1).
         if r.rand_int(100) < ARMOR_UNBREAKING_BASE_DAMAGE_PCT { return false; }
-        return r.rand_int(lvl + 1) > 0;
+        return r.rand_int(clamped + 1) > 0;
     }
-    return r.rand_int(lvl + 1) > 0;
+    return r.rand_int(clamped + 1) > 0;
 }

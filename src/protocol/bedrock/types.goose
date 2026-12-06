@@ -210,6 +210,7 @@ var g_reasm: PeerReasm[>..] = [];
 var g_retx:  PeerRetx[>..]  = [];
 
 fn ensure_peer_buffers(idx: i64) {
+    if idx < 0 || idx >= 32 { return; }
     while g_reasm.len <= idx {
         g_reasm.push(PeerReasm {});
     }
@@ -243,6 +244,10 @@ fn start(s: Server&, cfg: config::Config) -> bool {
     for i in cfg.motd.len {
         if i < 128 { s.motd.push(cfg.motd[i]); }
     }
+    s.pending_blocks.clear();
+    s.pending_chats.clear();
+    s.pending_effects.clear();
+    s.pending_container_slots.clear();
     s.udp_fd = net::udp_bind(cfg.bedrock.bind, cfg.bedrock.port);
     if s.udp_fd < 0 {
         logging::err("bedrock", "failed to bind Bedrock UDP listener");
@@ -269,9 +274,10 @@ fn stop(s: Server&) {
 }
 
 fn ensure_peer(s: Server&, host: const u8[:], port: i32) -> i64 {
+    let host_key = if host.len <= 64 { host } else { host[..64] };
     var free_idx: i64 = -1;
     for i in s.peers.len {
-        if s.peers[i].active && s.peers[i].port == port && s.peers[i].host == host {
+        if s.peers[i].active && s.peers[i].port == port && s.peers[i].host == host_key {
             return i;
         }
         if !s.peers[i].active && free_idx < 0 {
@@ -279,8 +285,7 @@ fn ensure_peer(s: Server&, host: const u8[:], port: i32) -> i64 {
         }
     }
     var peer = BedrockPeer { host: "", port: port, active: true, last_recv_ns: time_ns() };
-    let n = if host.len < 64 { host.len } else { 64 };
-    for i in n { peer.host.push(host[i]); }
+    for i in host_key.len { peer.host.push(host_key[i]); }
     if free_idx >= 0 {
         s.peers[free_idx] = peer;
         ensure_peer_buffers(free_idx);

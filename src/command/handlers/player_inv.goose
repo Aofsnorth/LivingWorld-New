@@ -202,14 +202,13 @@ fn dispatch_player_inv(
         var cnt: i64 = 1;
         if cnt_tok.len > 0 {
             let parsed, ok_cnt = parse_strict_i64(cnt_tok);
-            if !ok_cnt {
+            if !ok_cnt || parsed < 1 {
                 res.ok = false;
                 set_out(res, "Invalid item count");
                 return true;
             }
             cnt = parsed;
         }
-        if cnt < 1 { cnt = 1; }
         if cnt > 2304 { cnt = 2304; }
         let raw_max: i64 = item::max_stack(iid);
         let max_st:  i64 = if raw_max < 1 { 1 } else { raw_max };
@@ -266,7 +265,7 @@ fn dispatch_player_inv(
         if sub == "query" {
             let pidx = targets.indices[0];
             let cur = pmgr.players[pidx].xp_state;
-            let orbs = experience::split_into_orbs(cur.total_xp);
+            let orb_cnt = experience::count_orbs(cur.total_xp);
             let pct = (cur.progress * 100.0) as i32;
             res.arg_i32 = cur.level;
             res.arg_i64 = cur.total_xp;
@@ -281,7 +280,7 @@ fn dispatch_player_inv(
                 " total XP, ",
                 pct,
                 "% to next, ",
-                orbs.len,
+                orb_cnt,
                 " orbs)",
             );
             set_out(res, buf);
@@ -308,12 +307,22 @@ fn dispatch_player_inv(
             if unit.len > 0 && unit[0] == 'l' { is_levels = true; }
         }
         let val64, ok_val = parse_strict_i64(raw_amt);
-        if !ok_val {
+        if !ok_val || val64 < -2147483648 || val64 > 2147483647 {
             res.ok = false;
             set_out(res, "Invalid XP amount");
             return true;
         }
-        let val = val64 as i32;
+        if sub == "set" && val64 < 0 {
+            res.ok = false;
+            set_out(res, "XP amount must be non-negative");
+            return true;
+        }
+        let max_lvl64: i64 = experience::MAX_LEVEL_I32;
+        var val: i32 = val64 as i32;
+        if is_levels {
+            if val64 > max_lvl64 { val = experience::MAX_LEVEL_I32; }
+            else if val64 < -max_lvl64 { val = -experience::MAX_LEVEL_I32; }
+        }
         for pidx in targets.indices {
             var next = pmgr.players[pidx].xp_state;
             if sub == "add" {
@@ -323,11 +332,10 @@ fn dispatch_player_inv(
                     next = experience::add_points(next, val);
                 }
             } else {
-                let clamped = if val < 0 { 0 } else { val };
                 if is_levels {
-                    next = experience::state_from_total_xp(experience::total_xp_for_level(clamped));
+                    next = experience::state_from_total_xp(experience::total_xp_for_level(val));
                 } else {
-                    next = experience::state_from_total_xp(clamped);
+                    next = experience::state_from_total_xp(val);
                 }
             }
             pmgr.players[pidx].xp_state = next;
@@ -426,17 +434,20 @@ fn dispatch_player_inv(
         if iid == item::ITEM_AIR {
             return fail_cmd(res, "Unknown item name");
         }
+        let raw_max: i64 = item::max_stack(iid);
+        let max_st:  i64 = if raw_max < 1 { 1 } else if raw_max > 99 { 99 } else { raw_max };
         var cnt: i64 = 1;
         if nargs >= 7 {
             let parsed, ok_c = parse_strict_i64(args.tokens[7]);
-            if !ok_c || parsed < 1 || parsed > 64 {
-                return fail_cmd(res, "Invalid item count (1..64)");
+            if !ok_c || parsed < 1 || parsed > max_st {
+                return fail_cmd(res, "Invalid item count for item max stack");
             }
             cnt = parsed;
         }
         var modified: i32 = 0;
         for pidx in targets.indices {
             let idx_slot = if slot_idx < 0 { pmgr.players[pidx].selected_slot as i64 } else { slot_idx };
+            if idx_slot < 0 || idx_slot >= player::INVENTORY_SIZE { continue; }
             if mode == "fill" {
                 let cur = pmgr.players[pidx].inventory[idx_slot];
                 if cur.item_id != item::ITEM_AIR && cur.count > 0 {
@@ -484,15 +495,23 @@ fn dispatch_player_inv(
         var applied: i32 = 0;
         for pidx in targets.indices {
             let hslot = pmgr.players[pidx].selected_slot as i64;
+            if hslot < 0 || hslot >= player::INVENTORY_SIZE { continue; }
             if pmgr.players[pidx].inventory[hslot].item_id == item::ITEM_AIR { continue; }
+            // Cap accumulated EPF at Vanilla maximum (20 => 80% max reduction) to prevent uncapped immunity.
             if ench == "protection" {
-                pmgr.players[pidx].protection_epf += (lvl as i32);
+                let cur: i64 = if pmgr.players[pidx].protection_epf < 0 { 0 } else { pmgr.players[pidx].protection_epf };
+                let sum = cur + lvl;
+                pmgr.players[pidx].protection_epf = if sum > 20 { 20 } else { sum as i32 };
             } else if ench == "blast_protection" {
-                pmgr.players[pidx].blast_protection_epf += (lvl as i32) * 2;
+                let cur: i64 = if pmgr.players[pidx].blast_protection_epf < 0 { 0 } else { pmgr.players[pidx].blast_protection_epf };
+                let sum = cur + lvl * 2;
+                pmgr.players[pidx].blast_protection_epf = if sum > 20 { 20 } else { sum as i32 };
             } else if ench == "projectile_protection" {
-                pmgr.players[pidx].projectile_protection_epf += (lvl as i32) * 2;
+                let cur: i64 = if pmgr.players[pidx].projectile_protection_epf < 0 { 0 } else { pmgr.players[pidx].projectile_protection_epf };
+                let sum = cur + lvl * 2;
+                pmgr.players[pidx].projectile_protection_epf = if sum > 20 { 20 } else { sum as i32 };
             } else if ench == "feather_falling" {
-                pmgr.players[pidx].feather_falling_level = lvl as i32;
+                pmgr.players[pidx].feather_falling_level = if lvl > 4 { 4 } else { lvl as i32 };
             }
             applied++;
         }
@@ -579,6 +598,26 @@ fn dispatch_player_inv(
             let v_idx = vehs.indices[0];
             if v_idx == r_idx {
                 return fail_cmd(res, "Entity cannot mount itself");
+            }
+            if pmgr.players[r_idx].dim != pmgr.players[v_idx].dim {
+                return fail_cmd(res, "Cannot mount entity in another dimension");
+            }
+            let rider_eid = pmgr.players[r_idx].entity_id;
+            var cur_vid = pmgr.players[v_idx].riding_entity_id;
+            var hops: i64 = 0;
+            while cur_vid >= 0 && hops < pmgr.players.len {
+                if cur_vid == rider_eid {
+                    return fail_cmd(res, "Cannot mount entity: ride cycle detected");
+                }
+                var next_vid: i32 = -1;
+                for i in pmgr.players.len {
+                    if pmgr.players[i].entity_id == cur_vid {
+                        next_vid = pmgr.players[i].riding_entity_id;
+                        break;
+                    }
+                }
+                cur_vid = next_vid;
+                hops++;
             }
             pmgr.players[r_idx].riding_entity_id = pmgr.players[v_idx].entity_id;
             res.arg_i32 = pmgr.players[v_idx].entity_id;

@@ -74,6 +74,14 @@ fn chunk_abs_i32(v: i32) -> i32 {
     return v;
 }
 
+fn chunk_dist_i64(a: i32, b: i32) -> i64 {
+    let ai: i64 = a;
+    let bi: i64 = b;
+    let d = ai - bi;
+    if d < 0 { return -d; }
+    return d;
+}
+
 fn chunk_clamp_radius(radius: i32) -> i32 {
     if radius < 0 { return 0; }
     if radius > CHUNK_Q_MAX_RADIUS { return CHUNK_Q_MAX_RADIUS; }
@@ -243,7 +251,7 @@ fn chunk_q_prune_outside(q: ChunkStreamQueue&, center_cx: i32, center_cz: i32, r
     while i < q.count {
         let cx = q.cx[idx];
         let cz = q.cz[idx];
-        if chunk_abs_i32(cx - center_cx) <= r && chunk_abs_i32(cz - center_cz) <= r {
+        if chunk_dist_i64(cx, center_cx) <= r && chunk_dist_i64(cz, center_cz) <= r {
             kept_cx[kept] = cx;
             kept_cz[kept] = cz;
             kept++;
@@ -277,7 +285,7 @@ fn chunk_q_enqueue_if_delta(
     old_cz: i32,
     r:      i32,
 ) -> i64 {
-    if chunk_abs_i32(cx - old_cx) > r || chunk_abs_i32(cz - old_cz) > r {
+    if chunk_dist_i64(cx, old_cx) > r || chunk_dist_i64(cz, old_cz) > r {
         if chunk_q_enqueue(q, cx, cz) { return 1; }
     }
     return 0;
@@ -527,7 +535,7 @@ fn peer_chunk_q_prune_outside(peer: BedrockPeer&, center_cx: i32, center_cz: i32
     while i < total {
         let cx = peer.chunk_q_cx[i];
         let cz = peer.chunk_q_cz[i];
-        if chunk_abs_i32(cx - center_cx) <= r && chunk_abs_i32(cz - center_cz) <= r {
+        if chunk_dist_i64(cx, center_cx) <= r && chunk_dist_i64(cz, center_cz) <= r {
             peer.chunk_q_cx[write_idx] = cx;
             peer.chunk_q_cz[write_idx] = cz;
             write_idx++;
@@ -593,20 +601,20 @@ fn peer_chunk_q_enqueue_move(
     var ring:  i32 = 0;
     while ring <= r {
         if ring == 0 {
-            if chunk_abs_i32(new_cx - old_cx) > r || chunk_abs_i32(new_cz - old_cz) > r {
+            if chunk_dist_i64(new_cx, old_cx) > r || chunk_dist_i64(new_cz, old_cz) > r {
                 if peer_chunk_q_enqueue(peer, new_cx, new_cz) { added++; }
             }
         } else {
-            if chunk_abs_i32(new_cx - old_cx) > r || chunk_abs_i32((new_cz - ring) - old_cz) > r {
+            if chunk_dist_i64(new_cx, old_cx) > r || chunk_dist_i64(new_cz - ring, old_cz) > r {
                 if peer_chunk_q_enqueue(peer, new_cx, new_cz - ring) { added++; }
             }
-            if chunk_abs_i32(new_cx - old_cx) > r || chunk_abs_i32((new_cz + ring) - old_cz) > r {
+            if chunk_dist_i64(new_cx, old_cx) > r || chunk_dist_i64(new_cz + ring, old_cz) > r {
                 if peer_chunk_q_enqueue(peer, new_cx, new_cz + ring) { added++; }
             }
-            if chunk_abs_i32((new_cx - ring) - old_cx) > r || chunk_abs_i32(new_cz - old_cz) > r {
+            if chunk_dist_i64(new_cx - ring, old_cx) > r || chunk_dist_i64(new_cz, old_cz) > r {
                 if peer_chunk_q_enqueue(peer, new_cx - ring, new_cz) { added++; }
             }
-            if chunk_abs_i32((new_cx + ring) - old_cx) > r || chunk_abs_i32(new_cz - old_cz) > r {
+            if chunk_dist_i64(new_cx + ring, old_cx) > r || chunk_dist_i64(new_cz, old_cz) > r {
                 if peer_chunk_q_enqueue(peer, new_cx + ring, new_cz) { added++; }
             }
             var k: i32 = 1;
@@ -616,7 +624,7 @@ fn peer_chunk_q_enqueue_move(
                 for j in 8 {
                     let cx = new_cx + dxs[j];
                     let cz = new_cz + dzs[j];
-                    if chunk_abs_i32(cx - old_cx) > r || chunk_abs_i32(cz - old_cz) > r {
+                    if chunk_dist_i64(cx, old_cx) > r || chunk_dist_i64(cz, old_cz) > r {
                         if peer_chunk_q_enqueue(peer, cx, cz) { added++; }
                     }
                 }
@@ -627,7 +635,7 @@ fn peer_chunk_q_enqueue_move(
             for j in 4 {
                 let cx = new_cx + cxs[j];
                 let cz = new_cz + czs[j];
-                if chunk_abs_i32(cx - old_cx) > r || chunk_abs_i32(cz - old_cz) > r {
+                if chunk_dist_i64(cx, old_cx) > r || chunk_dist_i64(cz, old_cz) > r {
                     if peer_chunk_q_enqueue(peer, cx, cz) { added++; }
                 }
             }

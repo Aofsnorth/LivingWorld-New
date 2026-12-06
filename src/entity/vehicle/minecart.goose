@@ -118,11 +118,19 @@ fn tick_minecart_on_rail(m: Minecart&, w: world::World&, bx: i32, by: i32, bz: i
     let next_x = m.x + move_x;
     let next_z = m.z + move_z;
 
-    // Stop against solid wall blocks at cart height (unless ascending into the slope)
+    // Stop against solid wall blocks at cart height (check by + 1 when climbing out the high end of an ascending rail)
     let nbx = floor(next_x) as i32;
     let nbz = floor(next_z) as i32;
-    if (nbx != bx || nbz != bz) && !is_ascending_shape(shape) {
-        let next_blk = world::get_block_dim(w, m.dim, nbx, by, nbz);
+    if nbx != bx || nbz != bz {
+        let moving_up_slope = match shape {
+            AscendingEast => nbx > bx,
+            AscendingWest => nbx < bx,
+            AscendingNorth => nbz < bz,
+            AscendingSouth => nbz > bz,
+            _ => false,
+        };
+        let check_y = if moving_up_slope { by + 1 } else { by };
+        let next_blk = world::get_block_dim(w, m.dim, nbx, check_y, nbz);
         if blocks::is_solid(next_blk) && !is_rail_state(next_blk) {
             m.vx = 0.0;
             m.vz = 0.0;
@@ -199,11 +207,31 @@ fn tick_minecart_off_rail(m: Minecart&, w: world::World&) {
     let next_y = m.y + m.vy;
     let next_z = m.z + clamp_f64(m.vz, -MINECART_MAX_SPEED, MINECART_MAX_SPEED);
 
-    let bx = floor(next_x) as i32;
+    // Resolve horizontal wall collision first so off-rail carts cannot climb vertical walls.
+    let cur_bx = floor(m.x) as i32;
+    let cur_bz = floor(m.z) as i32;
+    let next_bx = floor(next_x) as i32;
+    let next_bz = floor(next_z) as i32;
+    if next_bx != cur_bx || next_bz != cur_bz {
+        let side_blk = world::get_block_dim(w, m.dim, next_bx, floor(m.y + 0.1) as i32, next_bz);
+        if !blocks::is_solid(side_blk) || is_rail_state(side_blk) {
+            m.x = next_x;
+            m.z = next_z;
+        } else {
+            m.vx = 0.0;
+            m.vz = 0.0;
+        }
+    } else {
+        m.x = next_x;
+        m.z = next_z;
+    }
+
+    let rbx = floor(m.x) as i32;
+    let rbz = floor(m.z) as i32;
+    let cur_by = floor(m.y) as i32;
     let by = floor(next_y) as i32;
-    let bz = floor(next_z) as i32;
-    let below = world::get_block_dim(w, m.dim, bx, by, bz);
-    if blocks::is_solid(below) && m.vy <= 0.0 {
+    let below = world::get_block_dim(w, m.dim, rbx, by, rbz);
+    if blocks::is_solid(below) && !is_rail_state(below) && m.vy <= 0.0 && (by < cur_by || (by + 1) <= m.y + 0.05) {
         m.y = by + 1;
         m.vy = 0.0;
         m.on_ground = true;
@@ -215,14 +243,6 @@ fn tick_minecart_off_rail(m: Minecart&, w: world::World&) {
         m.vx *= MINECART_AIR_DRAG;
         m.vy *= MINECART_AIR_DRAG;
         m.vz *= MINECART_AIR_DRAG;
-    }
-    let side_blk = world::get_block_dim(w, m.dim, bx, floor(m.y + 0.1) as i32, bz);
-    if !blocks::is_solid(side_blk) || is_rail_state(side_blk) {
-        m.x = next_x;
-        m.z = next_z;
-    } else {
-        m.vx = 0.0;
-        m.vz = 0.0;
     }
     if abs(m.vx) < 0.0005 { m.vx = 0.0; }
     if abs(m.vz) < 0.0005 { m.vz = 0.0; }

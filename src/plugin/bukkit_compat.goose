@@ -10,7 +10,7 @@ namespace plugin;
 import std;
 import plugin.types;
 
-const MAX_BUKKIT_DEPENDS: i64 = 8;
+const MAX_BUKKIT_DEPENDS: i64 = MAX_EXT_DEPS;
 
 const BUKKIT_DEFAULT_CAPS: u32 = CAP_COMMANDS
     | CAP_EVENTS
@@ -40,14 +40,14 @@ const BUKKIT_EV_ITEM_PICKUP:     i32 = 15;
 const BUKKIT_EV_PLAYER_RESPAWN:  i32 = 16;
 
 struct BukkitPluginMeta {
-    name:            u8[..64]      = "",
-    version:         u8[..32]      = "",
-    main_class:      u8[..128]     = "",
-    api_version:     u8[..16]      = "",
-    is_paper_plugin: bool          = false,
-    folia_supported: bool          = false,
-    depend_count:    u8            = 0,
-    depends:         u8[..64][..8] = [],
+    name:            u8[..64]       = "",
+    version:         u8[..32]       = "",
+    main_class:      u8[..128]      = "",
+    api_version:     u8[..16]       = "",
+    is_paper_plugin: bool           = false,
+    folia_supported: bool           = false,
+    depend_count:    u8             = 0,
+    depends:         u8[..64][..16] = [],
 }
 
 // ==================== Internal ASCII / YAML Helpers ====================
@@ -75,13 +75,32 @@ fn bk_trim(s: const u8[:]) -> const u8[:] {
 fn bk_strip_comment(line: const u8[:]) -> const u8[:] {
     var in_double = false;
     var in_single = false;
-    for i in line.len {
+    var i: i64 = 0;
+    while i < line.len {
         let c = line[i];
-        if c == '"' && !in_single { in_double = !in_double; }
-        else if c == '\'' && !in_double { in_single = !in_single; }
-        if c == '#' && !in_double && !in_single { return line[..i]; }
+        if in_double {
+            if c == '\\' && i + 1 < line.len { i += 2; continue; }
+            if c == '"' { in_double = false; }
+        } else if in_single {
+            if c == '\'' && i + 1 < line.len && line[i + 1] == '\'' { i += 2; continue; }
+            if c == '\'' { in_single = false; }
+        } else if c == '"' {
+            in_double = true;
+        } else if c == '\'' {
+            in_single = true;
+        } else if c == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t') {
+            return line[..i];
+        }
+        i++;
     }
     return line;
+}
+
+fn bk_is_doc_marker(t: const u8[:]) -> bool {
+    return t.len == 3 && (
+        (t[0] == '-' && t[1] == '-' && t[2] == '-')
+        || (t[0] == '.' && t[1] == '.' && t[2] == '.')
+    );
 }
 
 fn bk_unquote(s: const u8[:]) -> const u8[:] {
@@ -105,30 +124,43 @@ fn bk_parse_bool(val: const u8[:]) -> bool {
 
 fn bk_push_depend(out: BukkitPluginMeta&, raw: const u8[:]) {
     let dep = bk_unquote(raw);
-    if dep.len == 0 || out.depend_count >= MAX_BUKKIT_DEPENDS { return; }
+    if dep.len == 0 || out.depends.len >= MAX_BUKKIT_DEPENDS { return; }
     var entry: u8[..64] = "";
     copy_ext_64(entry, dep);
     out.depends.push(entry);
-    out.depend_count++;
+    out.depend_count = out.depends.len as u8;
 }
 
 fn bk_parse_inline_list(out: BukkitPluginMeta&, val: const u8[:]) {
     let t = bk_trim(val);
-    if t.len < 2 || t[0] != '[' || t[t.len - 1] != ']' {
-        if t.len > 0 { bk_push_depend(out, t); }
+    if t.len == 0 { return; }
+    if t[0] == '[' {
+        if t.len < 2 || t[t.len - 1] != ']' { return; }
+        let inner = t[1..t.len - 1];
+        var start: i64 = 0;
+        var in_single = false;
+        var in_double = false;
+        var i: i64 = 0;
+        while i <= inner.len {
+            if i == inner.len || (inner[i] == ',' && !in_single && !in_double) {
+                bk_push_depend(out, inner[start..i]);
+                start = i + 1;
+            } else {
+                let c = inner[i];
+                if in_double {
+                    if c == '\\' && i + 1 < inner.len { i++; }
+                    else if c == '"' { in_double = false; }
+                } else if in_single {
+                    if c == '\'' && i + 1 < inner.len && inner[i + 1] == '\'' { i++; }
+                    else if c == '\'' { in_single = false; }
+                } else if c == '"' { in_double = true; }
+                else if c == '\'' { in_single = true; }
+            }
+            i++;
+        }
         return;
     }
-    let inner = t[1..t.len - 1];
-    var start: i64 = 0;
-    for i in inner.len {
-        if inner[i] == ',' {
-            bk_push_depend(out, inner[start..i]);
-            start = i + 1;
-        }
-    }
-    if start <= inner.len {
-        bk_push_depend(out, inner[start..]);
-    }
+    bk_push_depend(out, t);
 }
 
 fn bk_normalize_id(dst: u8[..64]&, src: const u8[:]) -> bool {
@@ -152,6 +184,9 @@ fn bk_normalize_id(dst: u8[..64]&, src: const u8[:]) -> bool {
                 prev_dot = false;
             }
         }
+    }
+    while dst.len > 0 && (dst[dst.len - 1] == '.' || dst[dst.len - 1] == '-' || dst[dst.len - 1] == '_') {
+        let _ = dst.pop();
     }
     return dst.len > 0;
 }
@@ -183,9 +218,17 @@ fn parse_bukkit_plugin_yml(text: const u8[:], is_paper: bool, out: BukkitPluginM
         var indent: i64 = 0;
         while indent < clean.len && (clean[indent] == ' ' || clean[indent] == '\t') { indent++; }
 
+        if bk_is_doc_marker(trimmed) {
+            in_depend_list = false;
+            continue;
+        }
+
         if in_depend_list {
-            if trimmed[0] == '-' {
-                bk_push_depend(out, trimmed[1..]);
+            if trimmed.len >= 2 && trimmed[0] == '-' && (trimmed[1] == ' ' || trimmed[1] == '\t') {
+                bk_push_depend(out, trimmed[2..]);
+                continue;
+            }
+            if trimmed.len == 1 && trimmed[0] == '-' {
                 continue;
             }
             if indent == 0 {

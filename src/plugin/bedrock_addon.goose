@@ -15,21 +15,24 @@ import std;
 import plugin.registry;
 
 const BA_MAX_JSON_DEPTH: i32 = 16;
+const BA_MAX_DEPS:       i64 = 16;
+const BA_UUID_MAX_LEN:   i64 = 40;
 
 struct BedrockAddonManifest {
-    format_version:       i32       = 0,
-    name:                 u8[..64]  = "",
-    uuid:                 u8[..40]  = "",
-    version_major:        u16       = 0,
-    version_minor:        u16       = 0,
-    version_patch:        u16       = 0,
-    has_data_module:      bool      = false,
-    has_resources_module: bool      = false,
-    has_script_module:    bool      = false,
-    script_entry:         u8[..128] = "",
-    dep_uuid:             u8[..40]  = "",
-    has_dep:              bool      = false,
-    valid:                bool      = false,
+    format_version:       i32            = 0,
+    name:                 u8[..64]       = "",
+    uuid:                 u8[..40]       = "",
+    version_major:        u16            = 0,
+    version_minor:        u16            = 0,
+    version_patch:        u16            = 0,
+    has_data_module:      bool           = false,
+    has_resources_module: bool           = false,
+    has_script_module:    bool           = false,
+    script_entry:         u8[..128]      = "",
+    dep_uuid:             u8[..40]       = "",
+    dep_uuids:            u8[..40][..16] = [],
+    has_dep:              bool           = false,
+    valid:                bool           = false,
 }
 
 fn ba_is_ws(b: u8) -> bool {
@@ -40,7 +43,72 @@ fn ba_skip_ws(src: const u8[:], pos: i64&) {
     while pos < src.len && ba_is_ws(src[pos]) { pos++; }
 }
 
-fn ba_parse_str(src: const u8[:], pos: i64&, dst: u8[..128]&) -> bool {
+fn ba_hex_val(c: u8) -> i32 {
+    if c >= 48 && c <= 57 { let v: i32 = c - 48; return v; }
+    if c >= 65 && c <= 70 { let v: i32 = c - 55; return v; }
+    if c >= 97 && c <= 102 { let v: i32 = c - 87; return v; }
+    return -1;
+}
+
+fn ba_is_valid_uuid(s: const u8[:]) -> bool {
+    if s.len != 36 { return false; }
+    for i in s.len {
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if s[i] != 45 { return false; }
+        } else if ba_hex_val(s[i]) < 0 {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn ba_push_str_byte(dst: u8[..128]&, b: u8, max_len: i64, reject_overlong: bool) -> bool {
+    if dst.len >= max_len || dst.len >= 128 {
+        return !reject_overlong;
+    }
+    dst.push(b);
+    return true;
+}
+
+fn ba_parse_hex4(src: const u8[:], pos: i64&, out_cp: i32&) -> bool {
+    if pos + 4 > src.len { return false; }
+    var acc: i32 = 0;
+    for i in 4 {
+        let d = ba_hex_val(src[pos + i]);
+        if d < 0 { return false; }
+        acc = (acc << 4) | d;
+    }
+    pos += 4;
+    out_cp = acc;
+    return true;
+}
+
+fn ba_push_utf8(dst: u8[..128]&, cp: i32, max_len: i64, reject_overlong: bool) -> bool {
+    if cp <= 0x7F {
+        return ba_push_str_byte(dst, cp as u8, max_len, reject_overlong);
+    }
+    if cp <= 0x7FF {
+        if !ba_push_str_byte(dst, (0xC0 | (cp >> 6)) as u8, max_len, reject_overlong) { return false; }
+        return ba_push_str_byte(dst, (0x80 | (cp & 0x3F)) as u8, max_len, reject_overlong);
+    }
+    if cp <= 0xFFFF {
+        if !ba_push_str_byte(dst, (0xE0 | (cp >> 12)) as u8, max_len, reject_overlong) { return false; }
+        if !ba_push_str_byte(dst, (0x80 | ((cp >> 6) & 0x3F)) as u8, max_len, reject_overlong) { return false; }
+        return ba_push_str_byte(dst, (0x80 | (cp & 0x3F)) as u8, max_len, reject_overlong);
+    }
+    if !ba_push_str_byte(dst, (0xF0 | (cp >> 18)) as u8, max_len, reject_overlong) { return false; }
+    if !ba_push_str_byte(dst, (0x80 | ((cp >> 12) & 0x3F)) as u8, max_len, reject_overlong) { return false; }
+    if !ba_push_str_byte(dst, (0x80 | ((cp >> 6) & 0x3F)) as u8, max_len, reject_overlong) { return false; }
+    return ba_push_str_byte(dst, (0x80 | (cp & 0x3F)) as u8, max_len, reject_overlong);
+}
+
+fn ba_parse_str_ex(
+    src:             const u8[:],
+    pos:             i64&,
+    dst:             u8[..128]&,
+    max_len:         i64,
+    reject_overlong: bool,
+) -> bool {
     dst.clear();
     ba_skip_ws(src, pos);
     if pos >= src.len || src[pos] != 34 { return false; }
@@ -48,17 +116,50 @@ fn ba_parse_str(src: const u8[:], pos: i64&, dst: u8[..128]&) -> bool {
     while pos < src.len {
         let ch = src[pos];
         if ch == 34 { pos++; return true; }
+        if ch < 32 { return false; }
         if ch == 92 {
             pos++;
             if pos >= src.len { return false; }
-            if dst.len < 128 { dst.push(src[pos]); }
+            let esc = src[pos];
             pos++;
+            if esc == 34 || esc == 92 || esc == 47 {
+                if !ba_push_str_byte(dst, esc, max_len, reject_overlong) { return false; }
+            } else if esc == 98 {
+                if !ba_push_str_byte(dst, 8, max_len, reject_overlong) { return false; }
+            } else if esc == 102 {
+                if !ba_push_str_byte(dst, 12, max_len, reject_overlong) { return false; }
+            } else if esc == 110 {
+                if !ba_push_str_byte(dst, 10, max_len, reject_overlong) { return false; }
+            } else if esc == 114 {
+                if !ba_push_str_byte(dst, 13, max_len, reject_overlong) { return false; }
+            } else if esc == 116 {
+                if !ba_push_str_byte(dst, 9, max_len, reject_overlong) { return false; }
+            } else if esc == 117 {
+                var cp: i32 = 0;
+                if !ba_parse_hex4(src, pos, cp) { return false; }
+                if cp >= 0xDC00 && cp <= 0xDFFF { return false; }
+                if cp >= 0xD800 && cp <= 0xDBFF {
+                    if pos + 2 > src.len || src[pos] != 92 || src[pos + 1] != 117 { return false; }
+                    pos += 2;
+                    var lo: i32 = 0;
+                    if !ba_parse_hex4(src, pos, lo) { return false; }
+                    if lo < 0xDC00 || lo > 0xDFFF { return false; }
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                }
+                if !ba_push_utf8(dst, cp, max_len, reject_overlong) { return false; }
+            } else {
+                return false;
+            }
             continue;
         }
-        if dst.len < 128 { dst.push(ch); }
+        if !ba_push_str_byte(dst, ch, max_len, reject_overlong) { return false; }
         pos++;
     }
     return false;
+}
+
+fn ba_parse_str(src: const u8[:], pos: i64&, dst: u8[..128]&) -> bool {
+    return ba_parse_str_ex(src, pos, dst, 128, true);
 }
 
 fn ba_copy_64(dst: u8[..64]&, src: const u8[:]) {
@@ -86,9 +187,12 @@ fn ba_parse_int(src: const u8[:], pos: i64&, out_val: i32&) -> bool {
     var neg = false;
     if src[pos] == 45 { neg = true; pos++; }
     if pos >= src.len || src[pos] < 48 || src[pos] > 57 { return false; }
+    let limit: i64 = if neg { 2147483648 } else { 2147483647 };
     var val: i64 = 0;
     while pos < src.len && src[pos] >= 48 && src[pos] <= 57 {
-        val = val * 10 + (src[pos] - 48);
+        let digit: i64 = src[pos] - 48;
+        if val > (limit - digit) / 10 { return false; }
+        val = val * 10 + digit;
         pos++;
     }
     out_val = (if neg { -val } else { val }) as i32;
@@ -102,7 +206,7 @@ fn ba_skip_value(src: const u8[:], pos: i64&, depth: i32) -> bool {
     let first = src[pos];
     if first == 34 {
         var dummy: u8[..128] = "";
-        return ba_parse_str(src, pos, dummy);
+        return ba_parse_str_ex(src, pos, dummy, 128, false);
     }
     if first != 123 && first != 91 {
         while pos < src.len {
@@ -117,7 +221,7 @@ fn ba_skip_value(src: const u8[:], pos: i64&, depth: i32) -> bool {
         let c = src[pos];
         if c == 34 {
             var dummy: u8[..128] = "";
-            if !ba_parse_str(src, pos, dummy) { return false; }
+            if !ba_parse_str_ex(src, pos, dummy, 128, false) { return false; }
             continue;
         }
         if c == 123 || c == 91 {
@@ -143,13 +247,19 @@ fn ba_parse_version_array(src: const u8[:], pos: i64&, out: BedrockAddonManifest
     while pos < src.len && src[pos] != 93 {
         var v: i32 = 0;
         if !ba_parse_int(src, pos, v) { return false; }
-        if idx < 3 && v >= 0 { parts[idx] = v; }
+        if idx >= 3 || v < 0 || v > 65535 { return false; }
+        parts[idx] = v;
         idx++;
         ba_skip_ws(src, pos);
-        if pos < src.len && src[pos] == 44 { pos++; continue; }
+        if pos < src.len && src[pos] == 44 {
+            pos++;
+            ba_skip_ws(src, pos);
+            if pos >= src.len || src[pos] == 93 { return false; }
+            continue;
+        }
         break;
     }
-    if pos >= src.len || src[pos] != 93 { return false; }
+    if pos >= src.len || src[pos] != 93 || idx != 3 { return false; }
     pos++;
     out.version_major = parts[0] as u16;
     out.version_minor = parts[1] as u16;
@@ -167,10 +277,11 @@ fn ba_parse_header(src: const u8[:], pos: i64&, out: BedrockAddonManifest&) -> b
         var val: u8[..128] = "";
         if !ba_parse_str(src, pos, key) || !ba_expect_colon(src, pos) { return false; }
         if bytes_eq(key, "name") {
-            if !ba_parse_str(src, pos, val) { return false; }
+            if !ba_parse_str_ex(src, pos, val, 128, false) { return false; }
             ba_copy_64(out.name, val);
         } else if bytes_eq(key, "uuid") {
-            if !ba_parse_str(src, pos, val) { return false; }
+            if !ba_parse_str_ex(src, pos, val, BA_UUID_MAX_LEN, true) { return false; }
+            if !ba_is_valid_uuid(val) { return false; }
             ba_copy_40(out.uuid, val);
         } else if bytes_eq(key, "version") {
             if !ba_parse_version_array(src, pos, out) { return false; }
@@ -249,10 +360,20 @@ fn ba_parse_dependencies(src: const u8[:], pos: i64&, out: BedrockAddonManifest&
             if !ba_parse_str(src, pos, key) || !ba_expect_colon(src, pos) { return false; }
             if bytes_eq(key, "uuid") {
                 var dep: u8[..128] = "";
-                if !ba_parse_str(src, pos, dep) { return false; }
-                if !out.has_dep && dep.len > 0 {
-                    ba_copy_40(out.dep_uuid, dep);
+                if !ba_parse_str_ex(src, pos, dep, BA_UUID_MAX_LEN, true) { return false; }
+                if !ba_is_valid_uuid(dep) { return false; }
+                var dep_buf: u8[..40] = "";
+                ba_copy_40(dep_buf, dep);
+                if !out.has_dep {
+                    ba_copy_40(out.dep_uuid, dep_buf);
                     out.has_dep = true;
+                }
+                var seen = false;
+                for i in out.dep_uuids.len {
+                    if bytes_eq_ignore_case(out.dep_uuids[i], dep_buf) { seen = true; break; }
+                }
+                if !seen && out.dep_uuids.len < BA_MAX_DEPS {
+                    out.dep_uuids.push(dep_buf);
                 }
             } else {
                 if !ba_skip_value(src, pos, 3) { return false; }
@@ -299,10 +420,21 @@ fn parse_bedrock_manifest_json(json_text: const u8[:], out: BedrockAddonManifest
         break;
     }
     if pos >= json_text.len || json_text[pos] != 125 { return false; }
+    pos++;
+    ba_skip_ws(json_text, pos);
+    if pos != json_text.len { return false; }
     let has_mod = out.has_data_module || out.has_resources_module || out.has_script_module;
-    if out.format_version >= 1 && out.format_version <= 2 && out.name.len > 0 && out.uuid.len > 0 && has_mod {
+    if out.format_version >= 1 && out.format_version <= 2 && out.name.len > 0 && ba_is_valid_uuid(out.uuid) && has_mod {
         out.valid = true;
         return true;
+    }
+    return false;
+}
+
+fn ba_manifest_has_dep(m: BedrockAddonManifest&, target_uuid: const u8[:]) -> bool {
+    if m.has_dep && bytes_eq_ignore_case(m.dep_uuid, target_uuid) { return true; }
+    for i in m.dep_uuids.len {
+        if bytes_eq_ignore_case(m.dep_uuids[i], target_uuid) { return true; }
     }
     return false;
 }
@@ -312,8 +444,8 @@ fn validate_bedrock_addon_pair(bp: BedrockAddonManifest&, rp: BedrockAddonManife
     if !bp.valid || !rp.valid { return false; }
     if !(bp.has_data_module || bp.has_script_module) || !rp.has_resources_module { return false; }
     if bp.uuid.len == 0 || rp.uuid.len == 0 || bytes_eq_ignore_case(bp.uuid, rp.uuid) { return false; }
-    if bp.has_dep && bytes_eq_ignore_case(bp.dep_uuid, rp.uuid) { return true; }
-    if rp.has_dep && bytes_eq_ignore_case(rp.dep_uuid, bp.uuid) { return true; }
+    if ba_manifest_has_dep(bp, rp.uuid) { return true; }
+    if ba_manifest_has_dep(rp, bp.uuid) { return true; }
     return false;
 }
 

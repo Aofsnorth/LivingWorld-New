@@ -6,7 +6,7 @@ namespace plugin;
 import std;
 import plugin.types;
 
-const MAX_NUKKIT_DEPENDS:    i64 = 8;
+const MAX_NUKKIT_DEPENDS:    i64 = MAX_EXT_DEPS;
 const NUKKIT_LOAD_POSTWORLD: u8  = 0;
 const NUKKIT_LOAD_STARTUP:   u8  = 1;
 const NUKKIT_DEFAULT_CAPS:   u32 = CAP_COMMANDS | CAP_EVENTS | CAP_WORLD_READ | CAP_WORLD_WRITE
@@ -32,13 +32,13 @@ const NUKKIT_EV_ITEM_PICKUP:     i32 = 15;
 const NUKKIT_EV_PLAYER_RESPAWN:  i32 = 16;
 
 struct NukkitPluginMeta {
-    name:         u8[..64]      = "",
-    version:      u8[..32]      = "",
-    main_class:   u8[..128]     = "",
-    api_version:  u8[..16]      = "",
-    load_order:   u8            = NUKKIT_LOAD_POSTWORLD,
-    depend_count: u8            = 0,
-    depends:      u8[..64][..8] = [],
+    name:         u8[..64]       = "",
+    version:      u8[..32]       = "",
+    main_class:   u8[..128]      = "",
+    api_version:  u8[..16]       = "",
+    load_order:   u8             = NUKKIT_LOAD_POSTWORLD,
+    depend_count: u8             = 0,
+    depends:      u8[..64][..16] = [],
 }
 
 fn nk_ascii_lower(c: u8) -> u8 {
@@ -72,13 +72,36 @@ fn nk_unquote(s: const u8[:]) -> const u8[:] {
 fn nk_strip_comment(line: const u8[:]) -> const u8[:] {
     var in_s = false;
     var in_d = false;
-    for i in line.len {
+    var i: i64 = 0;
+    while i < line.len {
         let c = line[i];
-        if c == '\'' && !in_d { in_s = !in_s; }
-        else if c == '"' && !in_s { in_d = !in_d; }
-        else if c == '#' && !in_s && !in_d { return line[..i]; }
+        if in_d {
+            if c == '\\' && i + 1 < line.len { i += 2; continue; }
+            if c == '"' { in_d = false; }
+        } else if in_s {
+            if c == '\'' && i + 1 < line.len && line[i + 1] == '\'' { i += 2; continue; }
+            if c == '\'' { in_s = false; }
+        } else if c == '\'' {
+            in_s = true;
+        } else if c == '"' {
+            in_d = true;
+        } else if c == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t') {
+            return line[..i];
+        }
+        i++;
     }
     return line;
+}
+
+fn nk_is_doc_marker(t: const u8[:]) -> bool {
+    return t.len == 3 && (
+        (t[0] == '-' && t[1] == '-' && t[2] == '-')
+        || (t[0] == '.' && t[1] == '.' && t[2] == '.')
+    );
+}
+
+fn nk_is_list_item(t: const u8[:]) -> bool {
+    return t.len >= 2 && t[0] == '-' && (t[1] == ' ' || t[1] == '\t');
 }
 
 fn nk_copy_16(dst: u8[..16]&, src: const u8[:]) {
@@ -115,20 +138,40 @@ fn nk_push_depend(out: NukkitPluginMeta&, raw: const u8[:]) {
 fn nk_parse_inline_depends(out: NukkitPluginMeta&, raw: const u8[:]) {
     let t = nk_trim(raw);
     if t.len == 0 { return; }
-    let inner = if t.len >= 2 && t[0] == '[' && t[t.len - 1] == ']' { t[1..t.len - 1] } else { t };
-    var start: i64 = 0;
-    for i in inner.len + 1 {
-        if i == inner.len || inner[i] == ',' {
-            nk_push_depend(out, inner[start..i]);
-            start = i + 1;
+    if t[0] == '[' {
+        if t.len < 2 || t[t.len - 1] != ']' { return; }
+        let inner = t[1..t.len - 1];
+        var start: i64 = 0;
+        var in_s = false;
+        var in_d = false;
+        var i: i64 = 0;
+        while i <= inner.len {
+            if i == inner.len || (inner[i] == ',' && !in_s && !in_d) {
+                nk_push_depend(out, inner[start..i]);
+                start = i + 1;
+            } else {
+                let c = inner[i];
+                if in_d {
+                    if c == '\\' && i + 1 < inner.len { i++; }
+                    else if c == '"' { in_d = false; }
+                } else if in_s {
+                    if c == '\'' && i + 1 < inner.len && inner[i + 1] == '\'' { i++; }
+                    else if c == '\'' { in_s = false; }
+                } else if c == '"' { in_d = true; }
+                else if c == '\'' { in_s = true; }
+            }
+            i++;
         }
+        return;
     }
+    nk_push_depend(out, t);
 }
 
 fn nk_extract_first_api(raw: const u8[:]) -> const u8[:] {
     let t = nk_trim(raw);
     if t.len == 0 { return ""; }
-    if t.len >= 2 && t[0] == '[' && t[t.len - 1] == ']' {
+    if t[0] == '[' {
+        if t.len < 2 || t[t.len - 1] != ']' { return ""; }
         let inner = t[1..t.len - 1];
         var comma: i64 = inner.len;
         for i in inner.len {
@@ -164,15 +207,23 @@ fn parse_nukkit_plugin_yml(text: const u8[:], out: NukkitPluginMeta&) -> bool {
         var indent: i64 = 0;
         while indent < clean.len && (clean[indent] == ' ' || clean[indent] == '\t') { indent++; }
 
+        if nk_is_doc_marker(trimmed) {
+            in_depend_list = false;
+            in_api_list = false;
+            continue;
+        }
+
         if in_depend_list {
-            if trimmed[0] == '-' { nk_push_depend(out, trimmed[1..]); continue; }
+            if nk_is_list_item(trimmed) { nk_push_depend(out, trimmed[2..]); continue; }
+            if trimmed.len == 1 && trimmed[0] == '-' { continue; }
             if indent == 0 { in_depend_list = false; } else { continue; }
         }
         if in_api_list {
-            if trimmed[0] == '-' {
-                if out.api_version.len == 0 { nk_copy_16(out.api_version, nk_unquote(trimmed[1..])); }
+            if nk_is_list_item(trimmed) {
+                if out.api_version.len == 0 { nk_copy_16(out.api_version, nk_unquote(trimmed[2..])); }
                 continue;
             }
+            if trimmed.len == 1 && trimmed[0] == '-' { continue; }
             if indent == 0 { in_api_list = false; } else { continue; }
         }
         if indent != 0 { continue; }

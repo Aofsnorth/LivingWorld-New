@@ -13,14 +13,62 @@ import entity.mob.lifecycle;
 
 // --- Rotation, Line-of-Sight & Collision Primitives (mirrors ai/movement/movement.go) ---
 
+const COORD_I32_MIN_F64:     f64 = -2147483648.0;
+const COORD_I32_MAX_F64:     f64 = 2147483647.0;
+const COORD_I32_MIN:         i32 = -2147483647 - 1;
+const COORD_I32_MAX:         i32 = 2147483647;
+const MAX_FALL_SWEEP_BLOCKS: i64 = 256;
+const DIM_OVERWORLD_MIN_Y:   f64 = -64.0;
+const DIM_OVERWORLD_MAX_Y:   f64 = 319.0;
+const DIM_NETHER_MIN_Y:      f64 = 0.0;
+const DIM_NETHER_ROOF_Y:     f64 = 127.0;
+const DIM_END_MIN_Y:         f64 = 0.0;
+const DIM_END_MAX_Y:         f64 = 255.0;
+
+fn clamp_floor_i32(v: f64) -> i32 {
+    if !is_finite(v) { return 0; }
+    let fv = floor(v);
+    if fv >= COORD_I32_MAX_F64 { return COORD_I32_MAX; }
+    if fv <= COORD_I32_MIN_F64 { return COORD_I32_MIN; }
+    return fv as i32;
+}
+
+fn mob_dim_min_y(dim: i32) -> f64 {
+    if dim == world::DIM_NETHER { return DIM_NETHER_MIN_Y; }
+    if dim == world::DIM_END { return DIM_END_MIN_Y; }
+    return DIM_OVERWORLD_MIN_Y;
+}
+
+fn mob_dim_max_y(dim: i32) -> f64 {
+    if dim == world::DIM_NETHER { return DIM_NETHER_ROOF_Y; }
+    if dim == world::DIM_END { return DIM_END_MAX_Y; }
+    return DIM_OVERWORLD_MAX_Y;
+}
+
+fn mob_hitbox_height(m: MobEntity&, def: MobDef) -> f64 {
+    let base: f64 = if is_finite(def.height) && def.height > 0.0 { def.height } else { 1.0 };
+    return if m.baby { base * 0.5 } else { base };
+}
+
+fn mob_fly_max_y(m: MobEntity&, def: MobDef) -> f64 {
+    let h = mob_hitbox_height(m, def);
+    let top = mob_dim_max_y(m.dim);
+    let cap = if m.dim == world::DIM_NETHER { top - h - 0.5 } else { top - h };
+    let lo = mob_dim_min_y(m.dim);
+    return if cap > lo { cap } else { lo };
+}
+
 fn wrap_degrees(d: f64) -> f64 {
-    var a = d;
-    while a > 180.0 { a -= 360.0; }
-    while a <= -180.0 { a += 360.0; }
+    if !is_finite(d) { return 0.0; }
+    var a = d - floor((d + 180.0) / 360.0) * 360.0;
+    if !is_finite(a) { return 0.0; }
+    if a <= -180.0 { a += 360.0; }
+    else if a > 180.0 { a -= 360.0; }
     return a;
 }
 
 fn approach_angle(cur: f64, target: f64, max_step: f64) -> f64 {
+    if !is_finite(cur) || !is_finite(target) || !is_finite(max_step) { return 0.0; }
     var d = wrap_degrees(target - cur);
     if d > max_step { d = max_step; }
     else if d < -max_step { d = -max_step; }
@@ -55,10 +103,12 @@ fn look_at(m: MobEntity&, def: MobDef, tx: f64, ty: f64, tz: f64, turn_body: boo
 }
 
 fn solid_at_footprint_dim(w: world::World&, dim: i32, x: f64, by: i32, z: f64, half_w: f64) -> bool {
-    let min_x = floor(x - half_w) as i32;
-    let max_x = floor(x + half_w) as i32;
-    let min_z = floor(z - half_w) as i32;
-    let max_z = floor(z + half_w) as i32;
+    if !is_finite(x) || !is_finite(z) || !is_finite(half_w) || half_w < 0.0 { return false; }
+    let hw = if half_w > 16.0 { 16.0 } else { half_w };
+    let min_x = clamp_floor_i32(x - hw);
+    let max_x = clamp_floor_i32(x + hw);
+    let min_z = clamp_floor_i32(z - hw);
+    let max_z = clamp_floor_i32(z + hw);
     var bx = min_x;
     while bx <= max_x {
         var bz = min_z;
@@ -66,8 +116,10 @@ fn solid_at_footprint_dim(w: world::World&, dim: i32, x: f64, by: i32, z: f64, h
             if blocks::is_solid(world::get_block_dim(w, dim, bx, by, bz)) {
                 return true;
             }
+            if bz == max_z { break; }
             bz++;
         }
+        if bx == max_x { break; }
         bx++;
     }
     return false;
@@ -78,18 +130,24 @@ fn solid_at_footprint(w: world::World&, x: f64, by: i32, z: f64, half_w: f64) ->
 }
 
 fn has_line_of_sight_dim(w: world::World&, dim: i32, x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64) -> bool {
+    if !is_finite(x0) || !is_finite(y0) || !is_finite(z0)
+        || !is_finite(x1) || !is_finite(y1) || !is_finite(z1) {
+        return false;
+    }
     let dx = x1 - x0;
     let dy = y1 - y0;
     let dz = z1 - z0;
     let dist = sqrt(dx * dx + dy * dy + dz * dz);
+    if !is_finite(dist) { return false; }
     if dist < 0.001 { return true; }
-    var steps = ceil(dist * 2.0) as i32;
-    if steps > 200 { steps = 200; }
+    let raw_steps = ceil(dist * 2.0);
+    let steps: i32 = if !is_finite(raw_steps) || raw_steps > 200.0 { 200 } else { raw_steps as i32 };
+    if steps <= 0 { return true; }
     for i in 1..steps + 1 {
         let t = (i as f64) / steps;
-        let bx = floor(x0 + dx * t) as i32;
-        let by = floor(y0 + dy * t) as i32;
-        let bz = floor(z0 + dz * t) as i32;
+        let bx = clamp_floor_i32(x0 + dx * t);
+        let by = clamp_floor_i32(y0 + dy * t);
+        let bz = clamp_floor_i32(z0 + dz * t);
         if blocks::is_solid(world::get_block_dim(w, dim, bx, by, bz)) {
             return false;
         }
@@ -171,13 +229,16 @@ fn finish_mob_landing(s: Store&, idx: i64, def: MobDef, w: world::World&, land_y
     if is_fall_immune(def) || fall_dist <= combat::FALL_SAFE_BLOCKS {
         return false;
     }
-    let lx = floor(s.mobs[idx].x) as i32;
-    let ly = floor(land_y) as i32;
-    let lz = floor(s.mobs[idx].z) as i32;
+    if !is_finite(s.mobs[idx].x) || !is_finite(land_y) || !is_finite(s.mobs[idx].z) {
+        return false;
+    }
+    let lx = clamp_floor_i32(s.mobs[idx].x);
+    let ly = clamp_floor_i32(land_y);
+    let lz = clamp_floor_i32(s.mobs[idx].z);
     let mdim = s.mobs[idx].dim;
     let landing_blk = world::get_block_dim(w, mdim, lx, ly, lz);
     let below_blk = world::get_block_dim(w, mdim, lx, ly - 1, lz);
-    if blocks::is_water(landing_blk) || blocks::is_fall_reset(landing_blk) || blocks::is_fall_reset(below_blk) {
+    if is_block_wet(landing_blk) || blocks::is_fall_reset(landing_blk) || blocks::is_fall_reset(below_blk) {
         return false;
     }
     let dmg = combat::fall_damage(fall_dist, 0) as f32;
@@ -204,11 +265,17 @@ fn mob_step_height(def: MobDef) -> f64 {
 fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
     if idx < 0 || idx >= s.mobs.len { return false; }
     let m .= s.mobs[idx];
-    let fx = floor(m.x) as i32;
-    let fy = floor(m.y) as i32;
-    let fz = floor(m.z) as i32;
+    if !m.alive { return false; }
+    if !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z) || !is_finite(m.vy) {
+        m.vy = 0.0;
+        m.fall_distance = 0.0;
+        return false;
+    }
+    let fx = clamp_floor_i32(m.x);
+    let fy = clamp_floor_i32(m.y);
+    let fz = clamp_floor_i32(m.z);
     let feet_blk = world::get_block_dim(w, m.dim, fx, fy, fz);
-    let mid_blk = world::get_block_dim(w, m.dim, fx, floor(m.y + 0.4) as i32, fz);
+    let mid_blk = world::get_block_dim(w, m.dim, fx, clamp_floor_i32(m.y + 0.4), fz);
     let in_water = is_block_wet(feet_blk) || is_block_wet(mid_blk);
     let in_lava = !in_water && (blocks::is_lava(feet_blk) || blocks::is_lava(mid_blk));
 
@@ -232,21 +299,34 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
                 }
                 return false;
             }
-            // Non-water-sensitive flyers (Phantom/Bee) lift gently out of water.
-            m.y += 0.06;
+            // Non-water-sensitive flyers (Phantom/Bee) lift gently out of water without exceeding dim roof.
+            let max_y = mob_fly_max_y(m, def);
+            if m.y < max_y {
+                m.y += 0.06;
+                if m.y > max_y { m.y = max_y; }
+            }
             m.vy = 0.0;
             m.on_ground = false;
             return false;
         }
         // Flying mobs (Phantom/Blaze/Bee) control vertical position directly without gravity.
         // Only enforce minimum hover altitude when idle so pursuing bees/phantoms can swoop to ground targets.
+        let min_y = mob_dim_min_y(m.dim);
+        let max_y = mob_fly_max_y(m, def);
         if m.target_entity_id < 0 {
-            let sy = world::surface_y_dim(w, m.dim, fx, fz) + 1;
-            let min_alt = (sy as f64) + 1.5;
-            if m.y < min_alt {
+            let sy = world::surface_y_dim(w, m.dim, fx, fz);
+            if m.dim != world::DIM_NETHER || sy < 120 {
+                var min_alt = ((sy + 1) as f64) + 1.5;
+                if min_alt > max_y { min_alt = max_y; }
+                if m.y < min_alt {
+                    m.y += 0.08;
+                }
+            } else if m.y < min_y + 2.0 {
                 m.y += 0.08;
             }
         }
+        if m.y > max_y { m.y = max_y; }
+        else if m.y < min_y { m.y = min_y; }
         m.vy = 0.0;
         m.on_ground = false;
         m.fall_distance = 0.0;
@@ -353,13 +433,29 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
     }
 
     if def.movement_mode == MOVE_HOVER {
-        // Ghast gently hovers above terrain with reduced vertical drift.
-        let sy = world::surface_y_dim(w, m.dim, fx, fz) + 1;
-        let desired_y = (sy as f64) + 4.0;
-        if m.y < desired_y { m.vy += 0.02; } else { m.vy -= 0.02; }
+        // Ghast gently hovers above terrain with reduced vertical drift; cap strictly below dim roof (Nether y=127).
+        let min_y = mob_dim_min_y(m.dim);
+        let max_y = mob_fly_max_y(m, def);
+        let sy = world::surface_y_dim(w, m.dim, fx, fz);
+        if m.dim != world::DIM_NETHER || sy < 120 {
+            var desired_y = ((sy + 1) as f64) + 4.0;
+            if desired_y > max_y { desired_y = max_y; }
+            if m.y < desired_y { m.vy += 0.02; } else { m.vy -= 0.02; }
+        } else {
+            if m.y >= max_y { m.vy -= 0.02; }
+            else if m.y < min_y + 8.0 { m.vy += 0.02; }
+            else { m.vy *= 0.9; }
+        }
         if m.vy > 0.08 { m.vy = 0.08; }
         if m.vy < -0.08 { m.vy = -0.08; }
         m.y += m.vy;
+        if m.y > max_y {
+            m.y = max_y;
+            if m.vy > 0.0 { m.vy = 0.0; }
+        } else if m.y < min_y {
+            m.y = min_y;
+            if m.vy < 0.0 { m.vy = 0.0; }
+        }
         m.on_ground = false;
         m.fall_distance = 0.0;
         return false;
@@ -374,26 +470,41 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
     // Vanilla LivingEntity.travelInAir: gravity -0.08 followed by 0.98 vertical air drag (terminal vy = -3.92).
     m.vy = (m.vy - AIR_GRAVITY) * AIR_DRAG_Y;
 
-    let new_head_y = (floor(m.y) as i32) + 1;
-    if m.vy > 0.0 && new_head_y > fy + 1 && solid_at_footprint_dim(w, m.dim, m.x, new_head_y, m.z, MOB_HALF_WIDTH) {
+    let hitbox_h = mob_hitbox_height(m, def);
+    let prev_head_y = clamp_floor_i32(prev_y + hitbox_h - 0.01);
+    let new_head_y = clamp_floor_i32(m.y + hitbox_h - 0.01);
+    if m.vy > 0.0 && new_head_y > prev_head_y && solid_at_footprint_dim(w, m.dim, m.x, new_head_y, m.z, MOB_HALF_WIDTH) {
         m.vy = 0.0;
         m.y = prev_y;
     }
 
     if m.vy <= 0.0 {
-        var start_y = floor(prev_y) as i32;
-        let end_y = floor(m.y) as i32;
-        if end_y > start_y { start_y = end_y; }
-        var check_y = start_y;
-        while check_y >= end_y {
-            if solid_at_footprint_dim(w, m.dim, m.x, check_y, m.z, MOB_HALF_WIDTH) {
-                return finish_mob_landing(s, idx, def, w, check_y + 1, prev_y);
+        var start_y = clamp_floor_i32(prev_y);
+        var end_y = clamp_floor_i32(m.y);
+        let min_dim_y_f = mob_dim_min_y(m.dim);
+        let min_dim_y = min_dim_y_f as i32;
+        if start_y >= min_dim_y {
+            if end_y < min_dim_y { end_y = min_dim_y; }
+            if start_y < end_y { start_y = end_y; }
+            let start_i64: i64 = start_y;
+            let end_i64:   i64 = end_y;
+            if start_i64 - end_i64 > MAX_FALL_SWEEP_BLOCKS {
+                start_y = (end_i64 + MAX_FALL_SWEEP_BLOCKS) as i32;
             }
-            check_y--;
-        }
-        let below_y = end_y - 1;
-        if m.y <= end_y + 0.0001 && solid_at_footprint_dim(w, m.dim, m.x, below_y, m.z, MOB_HALF_WIDTH) {
-            return finish_mob_landing(s, idx, def, w, below_y + 1, prev_y);
+            var check_y = start_y;
+            while check_y >= end_y {
+                if solid_at_footprint_dim(w, m.dim, m.x, check_y, m.z, MOB_HALF_WIDTH) {
+                    return finish_mob_landing(s, idx, def, w, check_y + 1, prev_y);
+                }
+                if check_y == end_y { break; }
+                check_y--;
+            }
+            if end_y > COORD_I32_MIN && m.y >= min_dim_y_f {
+                let below_y = end_y - 1;
+                if m.y <= end_y + 0.0001 && solid_at_footprint_dim(w, m.dim, m.x, below_y, m.z, MOB_HALF_WIDTH) {
+                    return finish_mob_landing(s, idx, def, w, below_y + 1, prev_y);
+                }
+            }
         }
     }
 

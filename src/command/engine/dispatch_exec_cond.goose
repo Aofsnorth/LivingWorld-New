@@ -49,10 +49,14 @@ fn reset_scores() {
 
 fn set_score(holder: const u8[:], objective: const u8[:], value: i32) {
     if holder.len == 0 || objective.len == 0 { return; }
+    var norm_h: u8[..32] = "";
+    var norm_o: u8[..32] = "";
+    copy_u8_32(norm_h, holder);
+    copy_u8_32(norm_o, objective);
     // Sync into PL9 /scoreboard store (update or insert) so /scoreboard & /execute always agree.
     var synced_pl9 = false;
     for &ps in g_pl9_store.scores {
-        if eq_ci(ps.holder, holder) && eq_ci(ps.objective, objective) {
+        if eq_ci(ps.holder, norm_h) && eq_ci(ps.objective, norm_o) {
             ps.value = value;
             synced_pl9 = true;
             break;
@@ -60,32 +64,37 @@ fn set_score(holder: const u8[:], objective: const u8[:], value: i32) {
     }
     if !synced_pl9 {
         var prec = ScoreValue {};
-        copy_u8_32(prec.holder, holder);
-        copy_u8_32(prec.objective, objective);
+        prec.holder = norm_h;
+        prec.objective = norm_o;
         prec.value = value;
         g_pl9_store.scores.push(prec);
     }
     for &e in g_scores.entries {
-        if eq_ci(e.holder, holder) && eq_ci(e.objective, objective) {
+        if eq_ci(e.holder, norm_h) && eq_ci(e.objective, norm_o) {
             e.value = value;
             return;
         }
     }
     var rec = ScoreEntry {};
-    copy_u8_32(rec.holder, holder);
-    copy_u8_32(rec.objective, objective);
+    rec.holder = norm_h;
+    rec.objective = norm_o;
     rec.value = value;
     g_scores.entries.push(rec);
 }
 
 fn get_score(holder: const u8[:], objective: const u8[:]) -> i32, bool {
+    if holder.len == 0 || objective.len == 0 { return 0, false; }
+    var norm_h: u8[..32] = "";
+    var norm_o: u8[..32] = "";
+    copy_u8_32(norm_h, holder);
+    copy_u8_32(norm_o, objective);
     for e in g_scores.entries {
-        if eq_ci(e.holder, holder) && eq_ci(e.objective, objective) {
+        if eq_ci(e.holder, norm_h) && eq_ci(e.objective, norm_o) {
             return e.value, true;
         }
     }
     for ps in g_pl9_store.scores {
-        if eq_ci(ps.holder, holder) && eq_ci(ps.objective, objective) {
+        if eq_ci(ps.holder, norm_h) && eq_ci(ps.objective, norm_o) {
             return ps.value, true;
         }
     }
@@ -165,6 +174,64 @@ fn resolve_score_holder(pmgr: player::Manager&, ctx: ExecuteContext&, tok: const
     return out, true;
 }
 
+fn eval_blocks_match_checked(
+    w:      world::World&,
+    dim:    i32,
+    x1:     i32,
+    y1:     i32,
+    z1:     i32,
+    x2:     i32,
+    y2:     i32,
+    z2:     i32,
+    dx:     i32,
+    dy:     i32,
+    dz:     i32,
+    masked: bool,
+) -> bool, bool {
+    let min_x: i64 = if x1 < x2 { x1 } else { x2 };
+    let max_x: i64 = if x1 > x2 { x1 } else { x2 };
+    let min_y: i64 = if y1 < y2 { y1 } else { y2 };
+    let max_y: i64 = if y1 > y2 { y1 } else { y2 };
+    let min_z: i64 = if z1 < z2 { z1 } else { z2 };
+    let max_z: i64 = if z1 > z2 { z1 } else { z2 };
+    let span_x = max_x - min_x + 1;
+    let span_y = max_y - min_y + 1;
+    let span_z = max_z - min_z + 1;
+    if span_x <= 0 || span_y <= 0 || span_z <= 0 { return false, false; }
+    if span_x > MAX_FILL_VOLUME || span_y > MAX_FILL_VOLUME || span_z > MAX_FILL_VOLUME {
+        return false, false;
+    }
+    let area_xy = span_x * span_y;
+    if area_xy > MAX_FILL_VOLUME || area_xy * span_z > MAX_FILL_VOLUME {
+        return false, false;
+    }
+    let dx64: i64 = dx;
+    let dy64: i64 = dy;
+    let dz64: i64 = dz;
+    if dx64 + span_x - 1 > 2147483647 || dy64 + span_y - 1 > 2147483647 || dz64 + span_z - 1 > 2147483647 {
+        return false, false;
+    }
+
+    for ox in span_x {
+        let sx = (min_x + ox) as i32;
+        let tx = (dx64 + ox) as i32;
+        for oy in span_y {
+            let sy = (min_y + oy) as i32;
+            let ty = (dy64 + oy) as i32;
+            for oz in span_z {
+                let sz = (min_z + oz) as i32;
+                let tz = (dz64 + oz) as i32;
+                let sb = world::get_block_dim(w, dim, sx, sy, sz);
+                if !(masked && sb == blocks::AIR) {
+                    let db = world::get_block_dim(w, dim, tx, ty, tz);
+                    if sb != db { return false, true; }
+                }
+            }
+        }
+    }
+    return true, true;
+}
+
 fn eval_blocks_match(
     w:      world::World&,
     dim:    i32,
@@ -179,33 +246,8 @@ fn eval_blocks_match(
     dz:     i32,
     masked: bool,
 ) -> bool {
-    let min_x = if x1 < x2 { x1 } else { x2 };
-    let max_x = if x1 > x2 { x1 } else { x2 };
-    let min_y = if y1 < y2 { y1 } else { y2 };
-    let max_y = if y1 > y2 { y1 } else { y2 };
-    let min_z = if z1 < z2 { z1 } else { z2 };
-    let max_z = if z1 > z2 { z1 } else { z2 };
-    let vol: i64 = ((max_x - min_x + 1) as i64) * (max_y - min_y + 1) * (max_z - min_z + 1);
-    if vol <= 0 || vol > MAX_FILL_VOLUME { return false; }
-
-    var sx = min_x;
-    while sx <= max_x {
-        var sy = min_y;
-        while sy <= max_y {
-            var sz = min_z;
-            while sz <= max_z {
-                let sb = world::get_block_dim(w, dim, sx, sy, sz);
-                if !(masked && sb == blocks::AIR) {
-                    let db = world::get_block_dim(w, dim, dx + (sx - min_x), dy + (sy - min_y), dz + (sz - min_z));
-                    if sb != db { return false; }
-                }
-                sz++;
-            }
-            sy++;
-        }
-        sx++;
-    }
-    return true;
+    let matched, ok = eval_blocks_match_checked(w, dim, x1, y1, z1, x2, y2, z2, dx, dy, dz, masked);
+    return ok && matched;
 }
 
 var g_cmd_coexistence = plugin::CoexistenceArbiter {};
@@ -304,15 +346,37 @@ fn parse_block_pos_ctx(
 fn build_run_args(args: ArgList&, run_idx: i64, ctx: ExecuteContext&) -> ArgList, bool {
     var out = ArgList {};
     if run_idx >= args.tokens.len { return out, false; }
-    let sub_cmd = canonical_command(args.tokens[run_idx]);
+    var cmd_idx = run_idx;
+    while cmd_idx + 2 < args.tokens.len
+        && canonical_command(args.tokens[cmd_idx]) == "return"
+        && lower_copy32(args.tokens[cmd_idx + 1]) == "run" {
+        cmd_idx += 2;
+    }
+    let sub_cmd = canonical_command(args.tokens[cmd_idx]);
+    let rewrite_local_vec3 = sub_cmd == "setblock"
+        || sub_cmd == "fill"
+        || sub_cmd == "clone"
+        || sub_cmd == "fillbiome"
+        || sub_cmd == "place"
+        || sub_cmd == "spawnpoint"
+        || sub_cmd == "setworldspawn"
+        || sub_cmd == "tp"
+        || sub_cmd == "summon"
+        || sub_cmd == "particle"
+        || sub_cmd == "playsound"
+        || sub_cmd == "rotate"
+        || sub_cmd == "damage"
+        || sub_cmd == "data"
+        || sub_cmd == "loot";
     let int_coords = sub_cmd == "setblock" || sub_cmd == "fill" || sub_cmd == "clone"
+        || sub_cmd == "fillbiome" || sub_cmd == "place"
         || sub_cmd == "spawnpoint" || sub_cmd == "setworldspawn";
     let base_y = ctx.y + (if ctx.anchor_eyes { 1.62 } else { 0.0 });
 
     var i = run_idx;
     while i < args.tokens.len {
         let tok = args.tokens[i];
-        if tok.len > 0 && tok[0] == '^' {
+        if rewrite_local_vec3 && i > cmd_idx && tok.len > 0 && tok[0] == '^' {
             if i + 2 >= args.tokens.len { return out, false; }
             let lx, ly, lz, ok = parse_local_vec3(
                 args.tokens[i],
@@ -386,8 +450,15 @@ fn eval_player_slots_cond(p: player::Player&, slot_tok: const u8[:], item_tok: c
         return false, true;
     }
     if sp == "weapon.*" {
-        if slot_matches_item(p.inventory[p.selected_slot as i64], match_any, want_air, want_id) { return true, true; }
-        if slot_matches_item(p.inventory[player::SLOT_OFFHAND], match_any, want_air, want_id) { return true, true; }
+        let sel: i64 = p.selected_slot;
+        if sel >= 0 && sel < 9 && sel < p.inventory.len
+            && slot_matches_item(p.inventory[sel], match_any, want_air, want_id) {
+            return true, true;
+        }
+        if player::SLOT_OFFHAND >= 0 && player::SLOT_OFFHAND < p.inventory.len
+            && slot_matches_item(p.inventory[player::SLOT_OFFHAND], match_any, want_air, want_id) {
+            return true, true;
+        }
         return false, true;
     }
     if sp == "container.*" || sp == "*" {
@@ -396,7 +467,11 @@ fn eval_player_slots_cond(p: player::Player&, slot_tok: const u8[:], item_tok: c
     }
     let sidx, ok_s = resolve_item_slot_name(slot_tok);
     if !ok_s { return false, false; }
-    let real_idx = if sidx < 0 { p.selected_slot as i64 } else { sidx };
+    let real_idx: i64 = if sidx < 0 { p.selected_slot } else { sidx };
+    if sidx < 0 && (real_idx < 0 || real_idx >= 9 || real_idx >= p.inventory.len) {
+        return false, true;
+    }
+    if real_idx < 0 || real_idx >= p.inventory.len { return false, true; }
     return slot_matches_item(p.inventory[real_idx], match_any, want_air, want_id), true;
 }
 
@@ -449,7 +524,14 @@ fn eval_execute_if_unless(
             if !ok1 || !ok2 || !ok3 {
                 let _ = fail_cmd(res, "Invalid coordinates in /execute if blocks"); return false;
             }
-            let matched = eval_blocks_match(w, c.dim, x1, y1, z1, x2, y2, z2, dx, dy, dz, is_masked);
+            let matched, ok_vol = eval_blocks_match_checked(w, c.dim, x1, y1, z1, x2, y2, z2, dx, dy, dz, is_masked);
+            if !ok_vol {
+                if c.store_mode != EXEC_STORE_NONE {
+                    set_score(c.store_tgt, c.store_obj, 0);
+                }
+                let _ = fail_cmd(res, "Too many blocks in the specified area");
+                return false;
+            }
             let pass = if negate { !matched } else { matched };
             if pass {
                 next.push(c);

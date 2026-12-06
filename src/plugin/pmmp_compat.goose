@@ -6,7 +6,7 @@ namespace plugin;
 import std;
 import plugin.types;
 
-const MAX_PMMP_DEPENDS:  i64 = 8;
+const MAX_PMMP_DEPENDS:  i64 = MAX_EXT_DEPS;
 const PMMP_DEFAULT_CAPS: u32 = CAP_COMMANDS | CAP_EVENTS | CAP_WORLD_READ | CAP_WORLD_WRITE | CAP_ENTITIES | CAP_INVENTORY | CAP_SCHEDULER;
 
 // Canonical EventKind ordinals matching `src/plugin/plugin.goose`.
@@ -29,13 +29,13 @@ const PMMP_EV_ITEM_PICKUP:     i32 = 15;
 const PMMP_EV_PLAYER_RESPAWN:  i32 = 16;
 
 struct PmmpPluginMeta {
-    name:          u8[..64]      = "",
-    version:       u8[..32]      = "",
-    main_class:    u8[..128]     = "",
-    api_version:   u8[..16]      = "",
-    mcpe_protocol: i32           = 0,
-    depend_count:  u8            = 0,
-    depends:       u8[..64][..8] = [],
+    name:          u8[..64]       = "",
+    version:       u8[..32]       = "",
+    main_class:    u8[..128]      = "",
+    api_version:   u8[..16]       = "",
+    mcpe_protocol: i32            = 0,
+    depend_count:  u8             = 0,
+    depends:       u8[..64][..16] = [],
 }
 
 fn pm_lower(c: u8) -> u8 { return if c >= 'A' && c <= 'Z' { c + 32 } else { c }; }
@@ -57,13 +57,32 @@ fn pm_trim(s: const u8[:]) -> const u8[:] {
 fn pm_strip_comment(line: const u8[:]) -> const u8[:] {
     var sq = false;
     var dq = false;
-    for i in line.len {
+    var i: i64 = 0;
+    while i < line.len {
         let c = line[i];
-        if c == '\'' && !dq { sq = !sq; }
-        else if c == '"' && !sq { dq = !dq; }
-        else if c == '#' && !sq && !dq { return line[0..i]; }
+        if dq {
+            if c == '\\' && i + 1 < line.len { i += 2; continue; }
+            if c == '"' { dq = false; }
+        } else if sq {
+            if c == '\'' && i + 1 < line.len && line[i + 1] == '\'' { i += 2; continue; }
+            if c == '\'' { sq = false; }
+        } else if c == '\'' {
+            sq = true;
+        } else if c == '"' {
+            dq = true;
+        } else if c == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t') {
+            return line[0..i];
+        }
+        i++;
     }
     return line;
+}
+
+fn pm_is_doc_marker(t: const u8[:]) -> bool {
+    return t.len == 3 && (
+        (t[0] == '-' && t[1] == '-' && t[2] == '-')
+        || (t[0] == '.' && t[1] == '.' && t[2] == '.')
+    );
 }
 
 fn pm_unquote(raw: const u8[:]) -> const u8[:] {
@@ -80,14 +99,35 @@ fn pm_copy_16(dst: u8[..16]&, src: const u8[:]) {
     for i in n { dst.push(src[i]); }
 }
 
-fn pm_normalize_id(dst: u8[..64]&, src: const u8[:]) {
+fn pm_normalize_id(dst: u8[..64]&, src: const u8[:]) -> bool {
     dst.clear();
-    let lim = if src.len < MAX_EXT_ID_LEN { src.len } else { MAX_EXT_ID_LEN };
+    let trimmed = pm_trim(src);
+    if trimmed.len == 0 { return false; }
+    // Reject explicit path traversal segments (`..`, `.`) and path separators.
+    if (trimmed.len == 1 && trimmed[0] == '.')
+        || (trimmed.len == 2 && trimmed[0] == '.' && trimmed[1] == '.')
+    {
+        return false;
+    }
+    for i in trimmed.len {
+        let raw_c = trimmed[i];
+        if raw_c == '/' || raw_c == '\\' || raw_c == 0 { return false; }
+        if raw_c == '.' && i + 1 < trimmed.len && trimmed[i + 1] == '.' { return false; }
+    }
+    let lim = if trimmed.len < MAX_EXT_ID_LEN { trimmed.len } else { MAX_EXT_ID_LEN };
+    var has_alnum = false;
     for i in lim {
-        let c = pm_lower(src[i]);
-        let ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+        let c = pm_lower(trimmed[i]);
+        let is_alnum = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        if is_alnum { has_alnum = true; }
+        let ok = is_alnum || c == '_' || c == '-' || c == '.';
         dst.push(if ok { c } else { '_' });
     }
+    if !has_alnum || dst.len == 0 || dst[0] == '.' || dst[dst.len - 1] == '.' {
+        dst.clear();
+        return false;
+    }
+    return true;
 }
 
 fn pm_parse_i32(raw: const u8[:]) -> i32 {
@@ -96,21 +136,25 @@ fn pm_parse_i32(raw: const u8[:]) -> i32 {
     var idx: i64 = 0;
     var neg = false;
     if s[0] == '-' { neg = true; idx = 1; } else if s[0] == '+' { idx = 1; }
-    var acc:    i64 = 0;
-    var digits: i64 = 0;
-    while idx < s.len && s[idx] >= '0' && s[idx] <= '9' {
-        acc = acc * 10 + (s[idx] - '0');
-        if acc > 2147483647 { acc = 2147483647; }
-        digits++;
+    if idx >= s.len { return 0; }
+    let max_mag: i64 = if neg { 2147483648 } else { 2147483647 };
+    var acc: i64 = 0;
+    while idx < s.len {
+        let c = s[idx];
+        if c < '0' || c > '9' { return 0; }
+        let digit: i64 = c - '0';
+        if acc > (max_mag - digit) / 10 { return 0; }
+        acc = acc * 10 + digit;
         idx++;
     }
-    if digits == 0 { return 0; }
     return (if neg { -acc } else { acc }) as i32;
 }
 
 fn pm_first_inline(raw: const u8[:]) -> const u8[:] {
     let s = pm_trim(raw);
-    if s.len >= 2 && s[0] == '[' && s[s.len - 1] == ']' {
+    if s.len == 0 { return ""; }
+    if s[0] == '[' {
+        if s.len < 2 || s[s.len - 1] != ']' { return ""; }
         let inner = s[1..s.len - 1];
         var comma: i64 = inner.len;
         for i in inner.len { if inner[i] == ',' { comma = i; break; } }
@@ -121,7 +165,7 @@ fn pm_first_inline(raw: const u8[:]) -> const u8[:] {
 
 fn pm_push_depend(out: PmmpPluginMeta&, raw: const u8[:]) {
     let dep = pm_unquote(raw);
-    if dep.len == 0 || out.depend_count >= MAX_PMMP_DEPENDS { return; }
+    if dep.len == 0 || out.depends.len >= MAX_PMMP_DEPENDS { return; }
     var item: u8[..64] = "";
     copy_ext_64(item, dep);
     out.depends.push(item);
@@ -131,14 +175,27 @@ fn pm_push_depend(out: PmmpPluginMeta&, raw: const u8[:]) {
 fn pm_parse_inline_depends(out: PmmpPluginMeta&, raw: const u8[:]) {
     let s = pm_trim(raw);
     if s.len == 0 { return; }
-    if s.len >= 2 && s[0] == '[' && s[s.len - 1] == ']' {
+    if s[0] == '[' {
+        if s.len < 2 || s[s.len - 1] != ']' { return; }
         let inner = s[1..s.len - 1];
         var start: i64 = 0;
         var pos:   i64 = 0;
+        var sq = false;
+        var dq = false;
         while pos <= inner.len {
-            if pos == inner.len || inner[pos] == ',' {
+            if pos == inner.len || (inner[pos] == ',' && !sq && !dq) {
                 pm_push_depend(out, inner[start..pos]);
                 start = pos + 1;
+            } else {
+                let c = inner[pos];
+                if dq {
+                    if c == '\\' && pos + 1 < inner.len { pos++; }
+                    else if c == '"' { dq = false; }
+                } else if sq {
+                    if c == '\'' && pos + 1 < inner.len && inner[pos + 1] == '\'' { pos++; }
+                    else if c == '\'' { sq = false; }
+                } else if c == '"' { dq = true; }
+                else if c == '\'' { sq = true; }
             }
             pos++;
         }
@@ -168,6 +225,11 @@ fn parse_pmmp_plugin_yml(text: const u8[:], out: PmmpPluginMeta&) -> bool {
         while indent < raw_line.len && (raw_line[indent] == ' ' || raw_line[indent] == '\t') { indent++; }
         let trimmed = pm_trim(raw_line);
         if trimmed.len == 0 { continue; }
+
+        if pm_is_doc_marker(trimmed) {
+            list_mode = 0;
+            continue;
+        }
 
         if list_mode != 0 && trimmed.len >= 2 && trimmed[0] == '-' && (trimmed[1] == ' ' || trimmed[1] == '\t') {
             let item = pm_unquote(trimmed[2..]);
@@ -201,20 +263,19 @@ fn parse_pmmp_plugin_yml(text: const u8[:], out: PmmpPluginMeta&) -> bool {
 
 fn pmmp_meta_to_manifest(meta: PmmpPluginMeta&, out: ExtensionManifest&) -> bool {
     if meta.name.len == 0 || meta.main_class.len == 0 || meta.api_version.len == 0 { return false; }
-    pm_normalize_id(out.id, meta.name);
+    if !pm_normalize_id(out.id, meta.name) { return false; }
     copy_ext_64(out.name, meta.name);
     copy_ext_32(out.version, if meta.version.len > 0 { meta.version } else { "0.0.0" });
     copy_ext_32(out.api_version, meta.api_version);
     out.provider = PROVIDER_POCKETMINE;
     out.capabilities = PMMP_DEFAULT_CAPS;
     out.deps.clear();
-    let dlim = if meta.depend_count < meta.depends.len { meta.depend_count as i64 } else { meta.depends.len };
+    let dlim: i64 = if meta.depend_count < meta.depends.len { meta.depend_count } else { meta.depends.len };
     for i in dlim {
         if out.deps.len >= MAX_EXT_DEPS { break; }
         var spec = DependencySpec {};
-        pm_normalize_id(spec.id, meta.depends[i]);
         spec.optional = false;
-        if spec.id.len > 0 { out.deps.push(spec); }
+        if pm_normalize_id(spec.id, meta.depends[i]) { out.deps.push(spec); }
     }
     out.dep_count = out.deps.len as u8;
     out.conflicts.clear();
@@ -222,13 +283,75 @@ fn pmmp_meta_to_manifest(meta: PmmpPluginMeta&, out: ExtensionManifest&) -> bool
     return true;
 }
 
+fn pm_is_ident_char(c: u8) -> bool {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
 fn is_valid_phar_stub(bytes: const u8[:]) -> bool {
     let marker = "__HALT_COMPILER();";
-    if bytes.len < marker.len { return false; }
-    let last_start = bytes.len - marker.len;
-    var i: i64 = 0;
-    while i <= last_start {
-        if pm_eq_ci(bytes[i..i + marker.len], marker) { return true; }
+    let scan_len: i64 = if bytes.len < 65536 { bytes.len } else { 65536 };
+    var start: i64 = 0;
+    // Allow optional UTF-8 BOM before opening `<?php` tag.
+    if scan_len >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+        start = 3;
+    }
+    if scan_len - start < 6 + marker.len + 2 { return false; }
+    if !pm_eq_ci(bytes[start..start + 5], "<?php") { return false; }
+    let after_tag = bytes[start + 5];
+    if after_tag != ' ' && after_tag != '\t' && after_tag != '\r' && after_tag != '\n' {
+        return false;
+    }
+    var i: i64 = start + 6;
+    var in_sq = false;
+    var in_dq = false;
+    var in_line_cmt = false;
+    var in_blk_cmt = false;
+    while i < scan_len {
+        let c = bytes[i];
+        if c == 0 { return false; }
+        if in_line_cmt {
+            if c == '\n' { in_line_cmt = false; }
+            i++;
+            continue;
+        }
+        if in_blk_cmt {
+            if c == '*' && i + 1 < scan_len && bytes[i + 1] == '/' {
+                in_blk_cmt = false;
+                i += 2;
+                continue;
+            }
+            i++;
+            continue;
+        }
+        if in_sq {
+            if c == '\\' && i + 1 < scan_len { i += 2; continue; }
+            if c == '\'' { in_sq = false; }
+            i++;
+            continue;
+        }
+        if in_dq {
+            if c == '\\' && i + 1 < scan_len { i += 2; continue; }
+            if c == '"' { in_dq = false; }
+            i++;
+            continue;
+        }
+        if c == '\'' { in_sq = true; i++; continue; }
+        if c == '"' { in_dq = true; i++; continue; }
+        if c == '/' && i + 1 < scan_len && bytes[i + 1] == '/' { in_line_cmt = true; i += 2; continue; }
+        if c == '#' { in_line_cmt = true; i++; continue; }
+        if c == '/' && i + 1 < scan_len && bytes[i + 1] == '*' { in_blk_cmt = true; i += 2; continue; }
+
+        if i + marker.len <= scan_len
+            && !pm_is_ident_char(bytes[i - 1])
+            && pm_eq_ci(bytes[i..i + marker.len], marker)
+        {
+            var k: i64 = i + marker.len;
+            while k < scan_len && (bytes[k] == ' ' || bytes[k] == '\t') { k++; }
+            if k + 2 <= scan_len && bytes[k] == '?' && bytes[k + 1] == '>' {
+                return true;
+            }
+            return false;
+        }
         i++;
     }
     return false;

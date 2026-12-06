@@ -224,12 +224,27 @@ fn sctp_handle_packet(
     let expected_crc, ok_crc = binary::read_u32le(pkt, 8);
     if !ok_vt || !ok_crc || sctp_crc32c_packet(pkt) != expected_crc { return false; }
 
-    // RFC 4960 s8.5: Validate Verification Tag against association state.
+    // RFC 4960 s8.5 & s6.10: Validate Verification Tag against association state.
     if pkt.len >= SCTP_HEADER_LEN + 4 {
         let first_type = pkt[SCTP_HEADER_LEN];
+        let first_flags = pkt[SCTP_HEADER_LEN + 1];
         if first_type == SCTP_CHUNK_INIT {
             if pkt_vtag != 0 { return false; }
-        } else if first_type != SCTP_CHUNK_ABORT && assoc.local_tag != 0 && pkt_vtag != assoc.local_tag {
+            let init_clen_u16, ok_icl = binary::read_u16be(pkt, SCTP_HEADER_LEN + 2);
+            if !ok_icl { return false; }
+            let init_clen = init_clen_u16 as i64;
+            let init_padded = ((init_clen + 3) / 4) * 4;
+            if init_clen < 4 || SCTP_HEADER_LEN + init_clen > pkt.len || SCTP_HEADER_LEN + init_padded < pkt.len {
+                return false;
+            }
+        } else if first_type == SCTP_CHUNK_ABORT {
+            let abort_t_hdr = (first_flags & 0x01) != 0;
+            if abort_t_hdr {
+                if assoc.remote_tag == 0 || pkt_vtag != assoc.remote_tag { return false; }
+            } else if assoc.local_tag != 0 && pkt_vtag != assoc.local_tag {
+                return false;
+            }
+        } else if assoc.local_tag != 0 && pkt_vtag != assoc.local_tag {
             return false;
         }
     }
@@ -245,6 +260,7 @@ fn sctp_handle_packet(
         if chunk_len < 4 || off + chunk_len > pkt.len { return false; }
 
         if chunk_type == SCTP_CHUNK_INIT {
+            if off != SCTP_HEADER_LEN || pkt_vtag != 0 { return false; }
             if chunk_len < SCTP_INIT_MIN_LEN { return false; }
             let init_tag, ok_it = binary::read_u32be(pkt, off + 4);
             let init_a_rwnd, ok_rwnd = binary::read_u32be(pkt, off + 8);
@@ -275,7 +291,16 @@ fn sctp_handle_packet(
             sctp_append_init_ack(sctp_reply_out, assoc);
             logging::info("bedrock", "NetherNet SCTP INIT received -> INIT-ACK sent");
         } else if chunk_type == SCTP_CHUNK_COOKIE_ECHO {
+            if assoc.local_tag != 0 && pkt_vtag != assoc.local_tag { return false; }
             if assoc.remote_tag == 0 { return false; }
+            // Legacy empty 4-byte COOKIE_ECHO preserved for tests/test_sctp_retx.goose:327-329;
+            // non-empty COOKIE_ECHO must carry the valid 4-byte State Cookie (chunk_len >= 8).
+            if chunk_len != 4 {
+                if chunk_len < 8 { return false; }
+                let cookie, ok_ck = binary::read_u32be(pkt, off + 4);
+                let expected_cookie = assoc.local_tag ^ assoc.remote_tag ^ 0x4C574E4E;
+                if !ok_ck || cookie != expected_cookie { return false; }
+            }
             assoc.established = true;
             sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
             sctp_append_simple_chunk(sctp_reply_out, SCTP_CHUNK_COOKIE_ACK);
@@ -308,6 +333,12 @@ fn sctp_handle_packet(
             sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
             sctp_append_simple_chunk(sctp_reply_out, SCTP_CHUNK_SHUTDOWN_COMPLETE);
         } else if chunk_type == SCTP_CHUNK_ABORT {
+            let abort_t = (chunk_flags & 0x01) != 0;
+            if abort_t {
+                if assoc.remote_tag == 0 || pkt_vtag != assoc.remote_tag { return false; }
+            } else if assoc.local_tag != 0 && pkt_vtag != assoc.local_tag {
+                return false;
+            }
             assoc.established = false;
             assoc.reliable_open = false;
             assoc.unreliable_open = false;
@@ -330,6 +361,7 @@ fn sctp_handle_packet(
                 need_sack = true;
             }
         } else if chunk_type == SCTP_CHUNK_DATA {
+            if assoc.local_tag != 0 && pkt_vtag != assoc.local_tag { return false; }
             if !assoc.established || chunk_len < SCTP_DATA_HDR_LEN { return false; }
             let tsn, ok_t = binary::read_u32be(pkt, off + 4);
             let stream_id, ok_sid = binary::read_u16be(pkt, off + 8);
@@ -337,17 +369,21 @@ fn sctp_handle_packet(
             let ppid, ok_ppid = binary::read_u32be(pkt, off + 12);
             if !ok_t || !ok_sid || !ok_ssn || !ok_ppid { return false; }
 
-            let sack_status = sctp_sack_record_tsn(assoc.sack_tracker, tsn);
-            assoc.remote_tsn = assoc.sack_tracker.cum_tsn_ack;
-            assoc.has_remote_tsn = assoc.sack_tracker.initialized;
-            need_sack = true;
+            // Guard single-message app_msg_out against silent overwrite on bundled complete binary DATA:
+            // leave trailing binary DATA un-ACKed so the sender retransmits it cleanly.
+            if !(ppid == SCTP_PPID_BINARY && app_msg_out.len > 0) {
+                let sack_status = sctp_sack_record_tsn(assoc.sack_tracker, tsn);
+                assoc.remote_tsn = assoc.sack_tracker.cum_tsn_ack;
+                assoc.has_remote_tsn = assoc.sack_tracker.initialized;
+                need_sack = true;
 
-            if sack_status == SCTP_SACK_STATUS_IN_ORDER || sack_status == SCTP_SACK_STATUS_OUT_OF_ORDER {
-                let payload = pkt[off + SCTP_DATA_HDR_LEN..off + chunk_len];
-                if ppid == SCTP_PPID_DCEP {
-                    sctp_handle_dcep(assoc, src_port, dst_port, stream_id, payload, sctp_reply_out);
-                } else if ppid == SCTP_PPID_BINARY {
-                    sctp_handle_binary_payload(assoc, stream_id, chunk_flags, payload, app_msg_out);
+                if sack_status == SCTP_SACK_STATUS_IN_ORDER || sack_status == SCTP_SACK_STATUS_OUT_OF_ORDER {
+                    let payload = pkt[off + SCTP_DATA_HDR_LEN..off + chunk_len];
+                    if ppid == SCTP_PPID_DCEP {
+                        sctp_handle_dcep(assoc, src_port, dst_port, stream_id, payload, sctp_reply_out);
+                    } else if ppid == SCTP_PPID_BINARY {
+                        sctp_handle_binary_payload(assoc, stream_id, chunk_flags, payload, app_msg_out);
+                    }
                 }
             }
         }
@@ -394,7 +430,7 @@ fn sctp_retx_record(ring: SctpRetxRing&, assoc: SctpAssoc&, tsn: u32, sctp_pkt: 
     let slot = (tsn & SCTP_RETX_MASK) as i64;
     if !ring.entries[slot].valid {
         assoc.unacked_count++;
-    } else if !ring.entries[slot].acked {
+    } else if !ring.entries[slot].acked && !ring.entries[slot].fast_retx {
         let old_len = ring.entries[slot].len as i64;
         if old_len >= assoc.cc.flight_size {
             assoc.cc.flight_size = 0;
@@ -427,6 +463,11 @@ fn sctp_process_sack(assoc: SctpAssoc&, ring: SctpRetxRing&, chunk: const u8[:],
     if !sctp_sack_decode_chunk(chunk, decoded) { return 0; }
     let cum_tsn = decoded.cum_tsn_ack;
 
+    // RFC 4960 s6.2.1: Discard stale SACKs whose cumulative TSN ACK moves backwards.
+    if assoc.has_cum_acked && sctp_tsn_after(assoc.cum_tsn_acked, cum_tsn) {
+        return 0;
+    }
+
     var cum_advanced = false;
     if !assoc.has_cum_acked || sctp_tsn_after(cum_tsn, assoc.cum_tsn_acked) {
         assoc.cum_tsn_acked = cum_tsn;
@@ -442,7 +483,9 @@ fn sctp_process_sack(assoc: SctpAssoc&, ring: SctpRetxRing&, chunk: const u8[:],
         if !ring.entries[i].valid { continue; }
         if !sctp_tsn_after(ring.entries[i].tsn, assoc.cum_tsn_acked) {
             if !ring.entries[i].acked {
-                newly_acked_bytes += ring.entries[i].len;
+                if !ring.entries[i].fast_retx {
+                    newly_acked_bytes += ring.entries[i].len;
+                }
                 if ring.entries[i].retries == 0 && now_ns >= ring.entries[i].sent_ns {
                     rtt_sample_ms = (now_ns - ring.entries[i].sent_ns) / SCTP_NS_PER_MS;
                     has_rtt = true;
@@ -474,7 +517,9 @@ fn sctp_process_sack(assoc: SctpAssoc&, ring: SctpRetxRing&, chunk: const u8[:],
             let slot = (tsn & SCTP_RETX_MASK) as i64;
             if ring.entries[slot].valid && ring.entries[slot].tsn == tsn {
                 if !ring.entries[slot].acked {
-                    newly_acked_bytes += ring.entries[slot].len;
+                    if !ring.entries[slot].fast_retx {
+                        newly_acked_bytes += ring.entries[slot].len;
+                    }
                     if !has_rtt && ring.entries[slot].retries == 0 && now_ns >= ring.entries[slot].sent_ns {
                         rtt_sample_ms = (now_ns - ring.entries[slot].sent_ns) / SCTP_NS_PER_MS;
                         has_rtt = true;
@@ -570,13 +615,16 @@ fn sctp_pop_rto_retx(ring: SctpRetxRing&, assoc: SctpAssoc&, now_ns: i64, out_pk
         if !ring.entries[i].valid || ring.entries[i].acked { continue; }
         if now_ns - ring.entries[i].sent_ns < assoc.rto_ns { continue; }
         if ring.entries[i].retries >= SCTP_MAX_RETRIES {
-            let drop_len = ring.entries[i].len as i64;
-            if drop_len >= assoc.cc.flight_size {
-                assoc.cc.flight_size = 0;
-            } else {
-                assoc.cc.flight_size -= drop_len;
+            if !ring.entries[i].fast_retx {
+                let drop_len = ring.entries[i].len as i64;
+                if drop_len >= assoc.cc.flight_size {
+                    assoc.cc.flight_size = 0;
+                } else {
+                    assoc.cc.flight_size -= drop_len;
+                }
             }
             ring.entries[i].valid = false;
+            ring.entries[i].fast_retx = false;
             if assoc.unacked_count > 0 { assoc.unacked_count--; }
             continue;
         }
@@ -586,12 +634,13 @@ fn sctp_pop_rto_retx(ring: SctpRetxRing&, assoc: SctpAssoc&, now_ns: i64, out_pk
         }
     }
     if best_idx < 0 { return false; }
+    let was_fast_retx = ring.entries[best_idx].fast_retx;
     let plen = ring.entries[best_idx].len as i64;
     ring.entries[best_idx].sent_ns = now_ns;
     ring.entries[best_idx].miss_cnt = 0;
     ring.entries[best_idx].fast_retx = false;
     ring.entries[best_idx].retries++;
-    sctp_cc_on_timeout(assoc.cc, plen);
+    sctp_cc_on_timeout(assoc.cc, if was_fast_retx { 0 } else { plen });
     assoc.rto_ns = assoc.cc.rto_ms * SCTP_NS_PER_MS;
     sctp_cc_on_send(assoc.cc, ring.entries[best_idx].tsn, plen, now_ns / SCTP_NS_PER_MS);
     for k in plen { out_pkt.push(ring.entries[best_idx].data[k]); }

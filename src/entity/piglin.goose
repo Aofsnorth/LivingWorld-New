@@ -131,7 +131,7 @@ fn within_guard_range(p: PiglinState&, bx: f64, by: f64, bz: f64) -> bool {
 }
 
 fn on_player_break_block(p: PiglinState&, player_id: i64, bx: f64, by: f64, bz: f64, block_name: const u8[:]) -> bool {
-    if p.is_baby || !is_guarded_gold_block(block_name) {
+    if p.is_baby || player_id <= 0 || (!is_guarded_gold_block(block_name) && !is_guarded_container(block_name)) {
         return false;
     }
     if !within_guard_range(p, bx, by, bz) {
@@ -142,7 +142,7 @@ fn on_player_break_block(p: PiglinState&, player_id: i64, bx: f64, by: f64, bz: 
 }
 
 fn on_player_open_container(p: PiglinState&, player_id: i64, bx: f64, by: f64, bz: f64, block_name: const u8[:]) -> bool {
-    if p.is_baby || !is_guarded_container(block_name) {
+    if p.is_baby || player_id <= 0 || !is_guarded_container(block_name) {
         return false;
     }
     if !within_guard_range(p, bx, by, bz) {
@@ -153,6 +153,8 @@ fn on_player_open_container(p: PiglinState&, player_id: i64, bx: f64, by: f64, b
 }
 
 fn on_player_attack(p: PiglinState&, player_id: i64) {
+    p.admiring_gold = false;
+    p.admire_ticks = 0;
     anger_at(p, player_id);
 }
 

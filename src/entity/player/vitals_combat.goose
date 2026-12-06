@@ -196,14 +196,14 @@ fn apply_damage_with_epf_cause(
 ) -> f64 {
     if !p.alive || p.gamemode == 1 || p.gamemode == 3 { return 0.0; }
     let incoming_raw = if !bypass_armor && is_crit { combat::critical(raw_damage) } else { raw_damage };
-    if incoming_raw <= 0.0 { return 0.0; }
+    if !is_finite(incoming_raw) || !(incoming_raw > 0.0) { return 0.0; }
 
     var effective_raw = incoming_raw;
     let in_iframe = p.invuln_ticks > 0;
     if in_iframe {
         if p.hurt_time <= 0 { return 0.0; }
         let prev_raw, has_prev = last_hurt_get(p.entity_id);
-        if !has_prev || incoming_raw <= prev_raw { return 0.0; }
+        if !has_prev || !is_finite(prev_raw) || !(incoming_raw > prev_raw) { return 0.0; }
         effective_raw = incoming_raw - prev_raw;
     }
 
@@ -219,7 +219,7 @@ fn apply_damage_with_epf_cause(
             dmg = combat::after_protection(dmg, extra_epf);
         }
     }
-    if dmg <= 0.0 { return 0.0; }
+    if !is_finite(dmg) || !(dmg > 0.0) { return 0.0; }
 
     last_hurt_set(p.entity_id, incoming_raw);
     if cause.len > 0 { record_damage_cause(p, cause, ""); }
@@ -302,8 +302,9 @@ fn apply_melee_damage_impl(
     attacker_x:       f64,
     attacker_z:       f64,
 ) -> f64, bool {
-    if !p.alive || raw_damage <= 0.0 || p.gamemode == 1 || p.gamemode == 3 { return 0.0, false; }
+    if !p.alive || !is_finite(raw_damage) || !(raw_damage > 0.0) || p.gamemode == 1 || p.gamemode == 3 { return 0.0, false; }
     let incoming_raw = if is_crit { combat::critical(raw_damage) } else { raw_damage };
+    if !is_finite(incoming_raw) || !(incoming_raw > 0.0) { return 0.0, false; }
     if p.invuln_ticks > 0 && !can_override_iframe(p, incoming_raw) { return 0.0, false; }
     let has_shield = combat::is_shield_item(offhand_item(p).item_id) || combat::is_shield_item(held_item(p).item_id);
     let facing_ok = !has_attacker_pos || shield_faces_attacker(p, attacker_x, attacker_z);
@@ -344,7 +345,7 @@ fn apply_melee_damage(p: Player&, raw_damage: f64, is_crit: bool, attacker_item_
 // Direct damage helper for periodic environmental/status ticks that bypass armor and I-frames
 // (matching Go Manager.applyDamage).
 fn apply_env_damage(p: Player&, amount: f32, cause: const u8[:], allow_creative: bool) -> bool {
-    if !p.alive || p.health <= 0.0 || amount <= 0.0 { return false; }
+    if !p.alive || p.health <= 0.0 || !is_finite(amount) || !(amount > 0.0) { return false; }
     if !allow_creative && (p.gamemode == 1 || p.gamemode == 3) { return false; }
     if p.gamemode == 3 { return false; }
     record_damage_cause(p, cause, "");
@@ -510,7 +511,6 @@ fn is_falling_for_crit(p: Player&) -> bool {
 
 fn consume_crit_at_ns(p: Player&, w: world::World&, now_ns: i64) -> bool {
     if !can_crit_at_ns(p, w, now_ns) { return false; }
-    p.fall_distance = 0.0;
     p.last_fall_distance = 0.0;
     p.last_airborne_ns = 0;
     return true;
@@ -529,6 +529,7 @@ fn update_movement_at_ns_rules(
     now_ns:              i64,
     fall_damage_enabled: bool,
 ) -> f64 {
+    if !is_finite(nx) || !is_finite(ny) || !is_finite(nz) { return 0.0; }
     let dy = ny - p.y;
     let prev_on_ground = p.on_ground;
     // A lethal landing records the destination as the death location.

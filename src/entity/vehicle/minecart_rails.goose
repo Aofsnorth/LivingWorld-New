@@ -265,11 +265,20 @@ fn place_on_rail_dim(
 
     let shape = rail_shape_from_state(blk);
     let kind = kind_from_item_name(item_name);
-    let eid = store.next_id;
-    store.next_id++;
-    if store.next_id > 89999 {
-        store.next_id = 80000;
+    var cand = if store.next_id < 80000 || store.next_id > 89999 { 80000 } else { store.next_id };
+    var eid: i32 = -1;
+    for _ in 10000 {
+        if find_by_id(store, cand) < 0 {
+            eid = cand;
+            break;
+        }
+        cand++;
+        if cand > 89999 {
+            cand = 80000;
+        }
     }
+    if eid < 0 { return -1; }
+    store.next_id = if eid >= 89999 { 80000 } else { eid + 1 };
 
     store.items.push(Minecart {
         id:              eid,
@@ -301,6 +310,7 @@ fn place_on_rail(
 
 // Mount a player into a regular minecart in the same dimension. Returns true on success.
 fn mount_player(store: Store&, cart_id: i32, p: player::Player&) -> bool {
+    if !p.alive || p.health <= 0.0 || p.gamemode == 3 { return false; }
     let idx = find_by_id(store, cart_id);
     if idx < 0 || idx >= store.items.len { return false; }
     let cart .= store.items[idx];
@@ -343,10 +353,11 @@ fn dismount_player(store: Store&, p: player::Player&) -> i32 {
 
 // Apply player forward/backward propulsion nudge while riding a minecart.
 fn nudge_from_rider(store: Store&, cart_id: i32, yaw_deg: f32, forward: bool, backward: bool) {
-    if !forward && !backward { return; }
+    if forward == backward || !is_finite(yaw_deg) { return; }
     let idx = find_by_id(store, cart_id);
     if idx < 0 || idx >= store.items.len { return; }
     let cart .= store.items[idx];
+    if cart.rider_entity_id <= 0 { return; }
     let rad = (yaw_deg as f64) * 0.017453292519943295;
     let dir: f64 = if forward { 1.0 } else { -1.0 };
     let ax = -sin(rad) * 0.015 * dir;

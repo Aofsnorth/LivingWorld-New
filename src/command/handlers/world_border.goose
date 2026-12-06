@@ -50,6 +50,9 @@ fn copy_wb_128(dst: u8[..128]&, src: const u8[:]) {
 }
 
 fn data_storage_find(sid: const u8[:], path: const u8[:]) -> i64 {
+    if sid.len == 0 || sid.len > 64 || path.len == 0 || path.len > 64 {
+        return -1;
+    }
     for i in g_data_storage.entries.len {
         if eq_ci(g_data_storage.entries[i].storage_id, sid) && g_data_storage.entries[i].key_path == path {
             return i;
@@ -202,7 +205,7 @@ fn dispatch_world_border_data(
         }
         if sub == "set" && nargs >= 2 {
             let dist, ok = parse_f64(args.tokens[2]);
-            if !ok || dist < 1.0 || dist > 59999968.0 {
+            if !ok || !(dist >= 1.0 && dist <= 59999968.0) {
                 return fail_cmd(res, "World border diameter must be between 1 and 59999968");
             }
             g_worldborder.diameter = dist;
@@ -214,9 +217,9 @@ fn dispatch_world_border_data(
         }
         if sub == "add" && nargs >= 2 {
             let delta, ok = parse_f64(args.tokens[2]);
-            if !ok { return fail_cmd(res, "Invalid world border delta"); }
+            if !ok || !(delta == delta && (delta - delta) == 0.0) { return fail_cmd(res, "Invalid world border delta"); }
             let next = g_worldborder.diameter + delta;
-            if next < 1.0 || next > 59999968.0 {
+            if !(next >= 1.0 && next <= 59999968.0) {
                 return fail_cmd(res, "Resulting world border diameter out of bounds");
             }
             g_worldborder.diameter = next;
@@ -259,15 +262,16 @@ fn dispatch_world_border_data(
             let wsub = lower_copy32(args.tokens[2]);
             let v, ok = parse_strict_i64(args.tokens[3]);
             if !ok || v < 0 { return fail_cmd(res, "Invalid warning value"); }
+            let clamped: i32 = if v > 2147483647 { 2147483647 } else { v as i32 };
             if wsub == "distance" {
-                g_worldborder.warning_dist = v as i32;
-                res.arg_i32 = v as i32;
+                g_worldborder.warning_dist = clamped;
+                res.arg_i32 = clamped;
                 set_out(res, "Set world border warning distance");
                 return true;
             }
             if wsub == "time" {
-                g_worldborder.warning_time = v as i32;
-                res.arg_i32 = v as i32;
+                g_worldborder.warning_time = clamped;
+                res.arg_i32 = clamped;
                 set_out(res, "Set world border warning time");
                 return true;
             }
@@ -316,8 +320,14 @@ fn dispatch_world_border_data(
             return fail_cmd(res, "Only 'storage' target is supported in /data");
         }
         let sid = args.tokens[3];
+        if sid.len == 0 || sid.len > 64 {
+            return fail_cmd(res, "Storage ID must be 1..64 bytes");
+        }
         if op == "merge" && nargs >= 5 {
             let key = args.tokens[4];
+            if key.len == 0 || key.len > 64 {
+                return fail_cmd(res, "Storage key path must be 1..64 bytes");
+            }
             let val = args.tokens[5];
             let idx = data_storage_find(sid, key);
             if idx >= 0 {
@@ -334,6 +344,9 @@ fn dispatch_world_border_data(
         }
         if op == "get" && nargs >= 4 {
             let key = args.tokens[4];
+            if key.len == 0 || key.len > 64 {
+                return fail_cmd(res, "Storage key path must be 1..64 bytes");
+            }
             let idx = data_storage_find(sid, key);
             if idx < 0 { return fail_cmd(res, "Found no elements matching path"); }
             set_extra(res, g_data_storage.entries[idx].value_snbt);
@@ -344,6 +357,9 @@ fn dispatch_world_border_data(
         }
         if op == "remove" && nargs >= 4 {
             let key = args.tokens[4];
+            if key.len == 0 || key.len > 64 {
+                return fail_cmd(res, "Storage key path must be 1..64 bytes");
+            }
             let idx = data_storage_find(sid, key);
             if idx < 0 { return fail_cmd(res, "Nothing changed. The specified properties already have these values"); }
             let last = g_data_storage.entries.len - 1;

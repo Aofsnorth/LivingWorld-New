@@ -90,6 +90,9 @@ fn merge_nearby_drops(s: Store&) {
                         if s.items[j].age_ticks < s.items[i].age_ticks {
                             s.items[i].age_ticks = s.items[j].age_ticks;
                         }
+                        if s.items[j].pickup_delay > s.items[i].pickup_delay {
+                            s.items[i].pickup_delay = s.items[j].pickup_delay;
+                        }
                         if moved >= avail {
                             s.items[j].alive = false;
                             s.items[j].despawn_notified = false;
@@ -125,12 +128,29 @@ fn tick_physics<SolidAt>(s: Store&) {
 
         d.vy -= DROP_GRAVITY;
 
-        // Integrate Y and resolve floor landing.
+        // Integrate Y and resolve floor/ceiling collision.
         let next_y = d.y + d.vy;
-        if d.vy < 0.0 && SolidAt(floor(d.x) as i32, floor(next_y) as i32, floor(d.z) as i32) {
+        let bx = floor(d.x) as i32;
+        let bz = floor(d.z) as i32;
+        if d.vy < 0.0 && SolidAt(bx, floor(next_y) as i32, bz) {
             d.y = floor(next_y) + 1.0;
             d.vy = 0.0;
             d.on_ground = true;
+        } else if d.vy > 0.0 {
+            let cy_feet = floor(next_y) as i32;
+            let cy_head = floor(next_y + DROP_HEIGHT) as i32;
+            if SolidAt(bx, cy_feet, bz) {
+                let stop_y = floor(next_y) - DROP_HEIGHT;
+                if stop_y > d.y { d.y = stop_y; }
+                d.vy = 0.0;
+            } else if cy_head != cy_feet && SolidAt(bx, cy_head, bz) {
+                let stop_y = floor(next_y + DROP_HEIGHT) - DROP_HEIGHT;
+                if stop_y > d.y { d.y = stop_y; }
+                d.vy = 0.0;
+            } else {
+                d.y = next_y;
+            }
+            d.on_ground = false;
         } else {
             d.y = next_y;
             d.on_ground = false;
@@ -183,10 +203,27 @@ fn tick_physics<SolidAt>(s: Store&) {
         o.vy -= ORB_GRAVITY;
 
         let next_y = o.y + o.vy;
-        if o.vy < 0.0 && SolidAt(floor(o.x) as i32, floor(next_y) as i32, floor(o.z) as i32) {
+        let bx = floor(o.x) as i32;
+        let bz = floor(o.z) as i32;
+        if o.vy < 0.0 && SolidAt(bx, floor(next_y) as i32, bz) {
             o.y = floor(next_y) + 1.0;
             o.vy = 0.0;
             o.on_ground = true;
+        } else if o.vy > 0.0 {
+            let cy_feet = floor(next_y) as i32;
+            let cy_head = floor(next_y + ORB_HEIGHT) as i32;
+            if SolidAt(bx, cy_feet, bz) {
+                let stop_y = floor(next_y) - ORB_HEIGHT;
+                if stop_y > o.y { o.y = stop_y; }
+                o.vy = 0.0;
+            } else if cy_head != cy_feet && SolidAt(bx, cy_head, bz) {
+                let stop_y = floor(next_y + ORB_HEIGHT) - ORB_HEIGHT;
+                if stop_y > o.y { o.y = stop_y; }
+                o.vy = 0.0;
+            } else {
+                o.y = next_y;
+            }
+            o.on_ground = false;
         } else {
             o.y = next_y;
             o.on_ground = false;
@@ -228,7 +265,34 @@ fn no_solid(bx: i32, by: i32, bz: i32) -> bool {
     return false;
 }
 
-// World-aware drop & XP orb physics tick with real solid-block floor/wall collision.
+fn is_world_solid(w: world::World&, dim: i32, bx: i32, by: i32, bz: i32) -> bool {
+    let blk = world::get_block_dim(w, dim, bx, by, bz);
+    return !blocks::is_air_like(blk) && blocks::is_solid(blk);
+}
+
+fn resolve_y_world(w: world::World&, dim: i32, x: f64, y: f64, z: f64, vy: f64, height: f64) -> f64, f64, bool {
+    let next_y = y + vy;
+    let bx = floor(x) as i32;
+    let bz = floor(z) as i32;
+    if vy < 0.0 && is_world_solid(w, dim, bx, floor(next_y) as i32, bz) {
+        return floor(next_y) + 1.0, 0.0, true;
+    }
+    if vy > 0.0 {
+        let cy_feet = floor(next_y) as i32;
+        let cy_head = floor(next_y + height) as i32;
+        if is_world_solid(w, dim, bx, cy_feet, bz) {
+            let stop_y = floor(next_y) - height;
+            return if stop_y > y { stop_y } else { y }, 0.0, false;
+        }
+        if cy_head != cy_feet && is_world_solid(w, dim, bx, cy_head, bz) {
+            let stop_y = floor(next_y + height) - height;
+            return if stop_y > y { stop_y } else { y }, 0.0, false;
+        }
+    }
+    return next_y, vy, false;
+}
+
+// World-aware drop & XP orb physics tick with real solid-block floor/ceiling/wall collision.
 fn tick_world(s: Store&, w: world::World&) {
     s.tick_counter++;
 
@@ -259,16 +323,10 @@ fn tick_world(s: Store&, w: world::World&) {
 
         d.vy -= DROP_GRAVITY;
 
-        let next_y = d.y + d.vy;
-        let fy_blk = world::get_block_dim(w, d.dim, floor(d.x) as i32, floor(next_y) as i32, floor(d.z) as i32);
-        if d.vy < 0.0 && !blocks::is_air_like(fy_blk) && blocks::is_solid(fy_blk) {
-            d.y = floor(next_y) + 1.0;
-            d.vy = 0.0;
-            d.on_ground = true;
-        } else {
-            d.y = next_y;
-            d.on_ground = false;
-        }
+        let new_y, new_vy, new_og = resolve_y_world(w, d.dim, d.x, d.y, d.z, d.vy, DROP_HEIGHT);
+        d.y = new_y;
+        d.vy = new_vy;
+        d.on_ground = new_og;
 
         let next_x = d.x + d.vx;
         let fx_blk = world::get_block_dim(w, d.dim, floor(next_x) as i32, floor(d.y) as i32, floor(d.z) as i32);
@@ -318,16 +376,10 @@ fn tick_world(s: Store&, w: world::World&) {
 
         o.vy -= ORB_GRAVITY;
 
-        let next_y = o.y + o.vy;
-        let fy_blk = world::get_block_dim(w, o.dim, floor(o.x) as i32, floor(next_y) as i32, floor(o.z) as i32);
-        if o.vy < 0.0 && !blocks::is_air_like(fy_blk) && blocks::is_solid(fy_blk) {
-            o.y = floor(next_y) + 1.0;
-            o.vy = 0.0;
-            o.on_ground = true;
-        } else {
-            o.y = next_y;
-            o.on_ground = false;
-        }
+        let new_y, new_vy, new_og = resolve_y_world(w, o.dim, o.x, o.y, o.z, o.vy, ORB_HEIGHT);
+        o.y = new_y;
+        o.vy = new_vy;
+        o.on_ground = new_og;
 
         let next_x = o.x + o.vx;
         let fx_blk = world::get_block_dim(w, o.dim, floor(next_x) as i32, floor(o.y) as i32, floor(o.z) as i32);
@@ -375,11 +427,14 @@ fn merge_nearby_orbs(s: Store&) {
                 let dy = s.orbs[i].y - s.orbs[j].y;
                 let dz = s.orbs[i].z - s.orbs[j].z;
                 if dx * dx + dy * dy + dz * dz <= 0.25 {
-                    let sum = s.orbs[i].experience + s.orbs[j].experience;
-                    if sum <= 32767 {
-                        s.orbs[i].experience = sum;
+                    let sum = (s.orbs[i].experience as i64) + s.orbs[j].experience;
+                    if sum <= MAX_XP_ORB_VALUE {
+                        s.orbs[i].experience = sum as i32;
                         if s.orbs[j].age_ticks < s.orbs[i].age_ticks {
                             s.orbs[i].age_ticks = s.orbs[j].age_ticks;
+                        }
+                        if s.orbs[j].pickup_delay > s.orbs[i].pickup_delay {
+                            s.orbs[i].pickup_delay = s.orbs[j].pickup_delay;
                         }
                         s.orbs[j].alive = false;
                         s.orbs[j].despawn_notified = false;
@@ -473,9 +528,17 @@ fn tick_orbs_for_player_dim(s: Store&, dim: i32, px: f64, py: f64, pz: f64) -> i
         let dz = pz - o.z;
         let dist_sq = dx * dx + dy * dy + dz * dz;
         if dist_sq <= ORB_PICKUP_RADIUS_SQ {
-            collected += o.experience;
+            if o.experience > 0 {
+                if collected <= 2147483647 - o.experience {
+                    collected += o.experience;
+                } else {
+                    collected = 2147483647;
+                }
+            }
             o.alive = false;
-            o.despawn_notified = true;
+            // Leave despawn_notified = false so crossplay bridges can drain and remove
+            // network-spawned XP orbs (un-spawned orbs are still reclaimed immediately).
+            o.despawn_notified = false;
             continue;
         }
         if dist_sq <= ORB_MAGNET_RADIUS_SQ && dist_sq > 0.0001 {

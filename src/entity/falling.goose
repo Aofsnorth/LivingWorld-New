@@ -2,8 +2,10 @@
 // (sand, red sand, gravel, concrete powder, anvil, dragon egg, etc.).
 //
 // Invariants:
-// - Entity IDs start at `Store.next_id = 70000`; entities expire after `MAX_FALLING_TICKS` (600)
-//   or below `VOID_Y` (-64.0).
+// - Entity IDs wrap inside `[FALLING_EID_MIN, FALLING_EID_MAX]` (`70000..79999`), disjoint from
+//   `drops` (`50000..69999`), `minecart` (`80000..89999`), and `boat` (`90000+`).
+// - Entities expire after `MAX_FALLING_TICKS` (600) or below per-dimension `dim_min_y(dim)`
+//   (Overworld `-64..319`, Nether `0..127`, End `0..255`).
 // - Anvil impact damage is clamped to `ANVIL_MAX_DAMAGE` (40.0) and degradation probability to
 //   [0, 100]%; `degrade_anvil_state` preserves block facing across anvil -> chipped -> damaged -> AIR.
 namespace falling;
@@ -17,6 +19,8 @@ import world.chunk;
 import world.world;
 import entity.drops;
 
+const FALLING_EID_MIN:          i64 = 70000;
+const FALLING_EID_MAX:          i64 = 79999;
 const FALLING_GRAVITY:          f64 = 0.04;
 const FALLING_AIR_DRAG:         f64 = 0.98;
 const MAX_FALLING_TICKS:        i32 = 600;
@@ -61,10 +65,50 @@ struct PendingPop {
 }
 
 root struct Store {
-    next_id:      i64                = 70000,
+    next_id:      i64                = FALLING_EID_MIN,
     blocks:       FallingBlock[>..<] = [],
     last_impacts: AnvilImpact[>..<]  = [],
     pending_pops: PendingPop[>..<]   = [],
+}
+
+fn dim_min_y(dim: i32) -> i32 {
+    if dim == world::DIM_NETHER || dim == world::DIM_END { return 0; }
+    return chunk::MIN_Y;
+}
+
+fn dim_max_y(dim: i32) -> i32 {
+    if dim == world::DIM_NETHER { return 127; }
+    if dim == world::DIM_END { return 255; }
+    return chunk::MAX_Y;
+}
+
+fn is_id_in_use(s: Store&, id: i64) -> bool {
+    for fb in s.blocks {
+        if (fb.alive || (fb.spawned_net && !fb.despawn_notified)) && fb.id == id { return true; }
+    }
+    return false;
+}
+
+fn alloc_id(s: Store&) -> i64 {
+    let span = FALLING_EID_MAX - FALLING_EID_MIN + 1;
+    var tries: i64 = 0;
+    while tries < span {
+        if s.next_id < FALLING_EID_MIN || s.next_id > FALLING_EID_MAX {
+            s.next_id = FALLING_EID_MIN;
+        }
+        let id = s.next_id;
+        s.next_id++;
+        if s.next_id > FALLING_EID_MAX {
+            s.next_id = FALLING_EID_MIN;
+        }
+        if !is_id_in_use(s, id) {
+            return id;
+        }
+        tries++;
+    }
+    let fallback = if s.next_id >= FALLING_EID_MIN && s.next_id <= FALLING_EID_MAX { s.next_id } else { FALLING_EID_MIN };
+    s.next_id = if fallback >= FALLING_EID_MAX { FALLING_EID_MIN } else { fallback + 1 };
+    return fallback;
 }
 
 // Module-level reusable scratch buffers for zero-allocation falling-block physics hot paths.
@@ -304,8 +348,7 @@ fn can_place_landed(state: u16) -> bool {
 }
 
 fn spawn_dim(s: Store&, dim: i32, bx: i32, by: i32, bz: i32, block_state: u16) -> i64 {
-    let id = s.next_id;
-    s.next_id++;
+    let id = alloc_id(s);
     insert_falling(s, FallingBlock {
         id:          id,
         dim:         dim,
@@ -332,8 +375,9 @@ fn is_cactus_state(state: u16) -> bool {
 
 // Pops any stacked sugar_cane or cactus column above a falling block when it detaches.
 fn pop_column_above_on_fall(s: Store&, w: world::World&, dim: i32, x: i32, start_y: i32, z: i32) {
+    let max_y = dim_max_y(dim);
     var cy = start_y;
-    while cy <= chunk::MAX_Y {
+    while cy <= max_y {
         let b, ok = world::get_block_if_loaded_dim(w, dim, x, cy, z);
         if !ok || (!is_sugar_cane_state(b) && !is_cactus_state(b)) { break; }
         world::set_block_dim(w, dim, x, cy, z, blocks::AIR);
@@ -350,13 +394,14 @@ fn pop_column_above_on_fall(s: Store&, w: world::World&, dim: i32, x: i32, start
 
 // Pops any cactus column horizontally adjacent to a newly landed solid block.
 fn pop_adjacent_cactus_on_land(w: world::World&, drop_store: drops::Store&, dim: i32, bx: i32, by: i32, bz: i32) {
+    let max_y = dim_max_y(dim);
     let dx4: i32[4] = [1, -1, 0, 0];
     let dz4: i32[4] = [0, 0, 1, -1];
     for d in 4 {
         let nx = bx + dx4[d];
         let nz = bz + dz4[d];
         var cy = by;
-        while cy <= chunk::MAX_Y {
+        while cy <= max_y {
             let nb, ok = world::get_block_if_loaded_dim(w, dim, nx, cy, nz);
             if !ok || !is_cactus_state(nb) { break; }
             world::set_block_dim(w, dim, nx, cy, nz, blocks::AIR);
@@ -373,7 +418,9 @@ fn spawn_due_from_world(s: Store&, w: world::World&) -> i32 {
     world::drain_due_gravity(w, g_fall_due);
     var spawned: i32 = 0;
     for st in g_fall_due {
-        if st.y <= chunk::MIN_Y { continue; }
+        let min_y = dim_min_y(st.dim);
+        let max_y = dim_max_y(st.dim);
+        if st.y <= min_y || st.y > max_y { continue; }
         let cur = world::get_block_dim(w, st.dim, st.x, st.y, st.z);
         if !blocks::has_gravity(cur) { continue; }
         let concrete_id, is_powder = concrete_powder_to_concrete(cur);
@@ -424,7 +471,9 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
         let bx = floor(fb.x) as i32;
         let bz = floor(fb.z) as i32;
 
-        if next_y < VOID_Y {
+        let min_y = dim_min_y(fb.dim);
+        let max_y = dim_max_y(fb.dim);
+        if next_y < min_y {
             fb.alive = false;
             continue;
         }
@@ -442,9 +491,16 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
         while sy >= end_cell_y {
             let hit = world::get_block_dim(w, fb.dim, bx, sy, bz);
             if !blocks::is_solid(hit) {
-                if is_powder && sy >= chunk::MIN_Y && touches_water(w, fb.dim, bx, sy, bz) {
+                if is_powder && sy >= min_y && sy <= max_y && touches_water(w, fb.dim, bx, sy, bz) {
                     let place_y = if can_place_landed(hit) { sy } else { sy + 1 };
-                    world::set_block_dim(w, fb.dim, bx, place_y, bz, concrete_id);
+                    let can_place_water = place_y >= min_y && place_y <= max_y
+                        && (place_y == sy || can_place_landed(world::get_block_dim(w, fb.dim, bx, place_y, bz)));
+                    if can_place_water {
+                        world::set_block_dim(w, fb.dim, bx, place_y, bz, concrete_id);
+                        pop_adjacent_cactus_on_land(w, drop_store, fb.dim, bx, place_y, bz);
+                    } else {
+                        drop_broken_falling_block(w, drop_store, fb.dim, bx, place_y, bz, concrete_id);
+                    }
                     fb.y = place_y;
                     fb.vy = 0.0;
                     fb.alive = false;
@@ -481,13 +537,19 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
                         degraded:      anvil_degraded,
                         destroyed:     anvil_destroyed,
                     });
-                } else if is_powder && touches_water(w, fb.dim, bx, land_y, bz) {
+                } else if is_powder && land_y >= min_y && land_y <= max_y && touches_water(w, fb.dim, bx, land_y, bz) {
                     placed_state = concrete_id;
                 }
 
-                let dest = world::get_block_dim(w, fb.dim, bx, land_y, bz);
+                let in_bounds = land_y >= min_y && land_y <= max_y;
+                let dest = if in_bounds { world::get_block_dim(w, fb.dim, bx, land_y, bz) } else { blocks::AIR };
                 if anvil_destroyed {
                     // Damaged anvil shattered completely on impact (no block placed, no item drop).
+                } else if is_suspicious_block(placed_state) {
+                    // Vanilla BrushableBlock (suspicious_sand/gravel): shatters on any landing with no block placed and no drop.
+                } else if !in_bounds {
+                    // Landed outside dimension build height bounds: break into an item drop instead of out-of-range write.
+                    drop_broken_falling_block(w, drop_store, fb.dim, bx, land_y, bz, placed_state);
                 } else if is_partial_break_support(hit) {
                     // Landed on a non-full-top solid block (e.g. bottom slab): break at partial top height.
                     drop_broken_falling_block(w, drop_store, fb.dim, bx, sy + 0.5, bz, placed_state);

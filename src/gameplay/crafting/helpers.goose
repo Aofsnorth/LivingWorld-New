@@ -57,6 +57,7 @@ fn is_any_log(id: u16) -> bool {
     if id == item::ITEM_OAK_LOG { return true; }
     var name: u8[>..] = [];
     item::append_name(id, name);
+    if name == "minecraft:mushroom_stem" { return false; }
     return item::has_suffix(name, "_log")
         || item::has_suffix(name, "_wood")
         || item::has_suffix(name, "_stem")
@@ -100,19 +101,23 @@ fn planks_for_log(id: u16) -> u16 {
     return item::id_by_name(out);
 }
 
-// Resolve a wood-specific crafted item from a plank ID (e.g., poplar_planks + "_slab" -> poplar_slab).
-// Falls back to oak_<suffix> when planks are mixed.
+// Resolve a wood-specific crafted item from identical planks (e.g., poplar_planks + "_slab" -> poplar_slab,
+// bamboo_planks + "_boat" -> bamboo_raft). Mixed planks and non-existent variants (e.g., Nether boats) return empty.
 fn wood_variant_stack(plank_id: u16, all_same: bool, suffix: const u8[:], count: u8) -> item::ItemStack {
-    if all_same {
-        let specific = replace_suffix_item(plank_id, "_planks", suffix);
-        if specific != item::ITEM_AIR {
-            return item::ItemStack { item_id: specific, count: count };
+    if !all_same || plank_id == item::ITEM_AIR { return item::empty_stack(); }
+    if suffix == "_boat" {
+        if is_named(plank_id, "minecraft:bamboo_planks") {
+            return stack_named("minecraft:bamboo_raft", count);
+        }
+        if is_named(plank_id, "minecraft:crimson_planks") || is_named(plank_id, "minecraft:warped_planks") {
+            return item::empty_stack();
         }
     }
-    var fallback: u8[>..] = [];
-    fallback.append("minecraft:oak");
-    fallback.append(suffix);
-    return stack_named(fallback, count);
+    let specific = replace_suffix_item(plank_id, "_planks", suffix);
+    if specific != item::ITEM_AIR {
+        return item::ItemStack { item_id: specific, count: count };
+    }
+    return item::empty_stack();
 }
 
 fn is_pot_ingredient(id: u16) -> bool {
@@ -138,6 +143,14 @@ fn is_stone_tool_mat(id: u16) -> bool {
     return id == item::ITEM_COBBLESTONE
         || is_named(id, "minecraft:cobbled_deepslate")
         || is_named(id, "minecraft:blackstone");
+}
+
+fn same_tool_mat(a: u16, b: u16) -> bool {
+    if a == item::ITEM_AIR || b == item::ITEM_AIR { return false; }
+    if a == b { return true; }
+    if is_any_plank(a) && is_any_plank(b) { return true; }
+    if is_stone_tool_mat(a) && is_stone_tool_mat(b) { return true; }
+    return false;
 }
 
 // Trim empty outer rows & columns so shaped recipes match anywhere in a 2x2 or 3x3 grid.
@@ -225,6 +238,7 @@ fn tool_hoe_id(mat: u16) -> u16 {
 
 fn armor_helmet_id(mat: u16) -> u16 {
     if is_named(mat, "minecraft:leather") { return named("minecraft:leather_helmet"); }
+    if is_named(mat, "minecraft:turtle_scute") { return named("minecraft:turtle_helmet"); }
     if is_named(mat, "minecraft:copper_ingot") { return named("minecraft:copper_helmet"); }
     if mat == item::ITEM_IRON_INGOT { return named("minecraft:iron_helmet"); }
     if mat == item::ITEM_GOLD_INGOT { return named("minecraft:golden_helmet"); }
@@ -270,6 +284,11 @@ fn storage_block_for_9(mat: u16) -> u16 {
     if is_named(mat, "minecraft:lapis_lazuli") { return named("minecraft:lapis_block"); }
     if is_named(mat, "minecraft:copper_ingot") { return named("minecraft:copper_block"); }
     if is_named(mat, "minecraft:copper_nugget") { return named("minecraft:copper_ingot"); }
+    if is_named(mat, "minecraft:iron_nugget") { return item::ITEM_IRON_INGOT; }
+    if is_named(mat, "minecraft:gold_nugget") { return item::ITEM_GOLD_INGOT; }
+    if is_named(mat, "minecraft:raw_iron") { return named("minecraft:raw_iron_block"); }
+    if is_named(mat, "minecraft:raw_gold") { return named("minecraft:raw_gold_block"); }
+    if is_named(mat, "minecraft:raw_copper") { return named("minecraft:raw_copper_block"); }
     if is_named(mat, "minecraft:netherite_ingot") { return named("minecraft:netherite_block"); }
     if is_named(mat, "minecraft:bone_meal") { return named("minecraft:bone_block"); }
     return item::ITEM_AIR;
@@ -301,6 +320,11 @@ fn unpack_storage_block(blk: u16) -> u16 {
     if is_named(blk, "minecraft:lapis_block") { return named("minecraft:lapis_lazuli"); }
     if is_named(blk, "minecraft:copper_block") { return named("minecraft:copper_ingot"); }
     if is_named(blk, "minecraft:copper_ingot") { return named("minecraft:copper_nugget"); }
+    if blk == item::ITEM_IRON_INGOT { return named("minecraft:iron_nugget"); }
+    if blk == item::ITEM_GOLD_INGOT { return named("minecraft:gold_nugget"); }
+    if is_named(blk, "minecraft:raw_iron_block") { return named("minecraft:raw_iron"); }
+    if is_named(blk, "minecraft:raw_gold_block") { return named("minecraft:raw_gold"); }
+    if is_named(blk, "minecraft:raw_copper_block") { return named("minecraft:raw_copper"); }
     if is_named(blk, "minecraft:netherite_block") { return named("minecraft:netherite_ingot"); }
     if is_named(blk, "minecraft:bone_block") { return named("minecraft:bone_meal"); }
     return item::ITEM_AIR;

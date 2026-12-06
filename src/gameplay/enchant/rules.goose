@@ -3,7 +3,7 @@
 //
 // Public invariants:
 // - `set_enchant` clamps levels to `[1..max_level(id)]`, rejects `level == 0` or unknown IDs, enforces
-//   `are_compatible` mutual exclusions, and caps entries at `MAX_ITEM_ENCHANTS = 8`.
+//   `are_compatible` mutual exclusions, and caps entries at `MAX_ITEM_ENCHANTS = 16`.
 // - `remove_enchant` preserves remaining entry order via left-shift; `is_applicable_to_item` rejects `ITEM_AIR`.
 namespace enchant;
 
@@ -110,6 +110,7 @@ fn is_applicable_to_item(ench_id: u8, item_id: u16) -> bool {
     if ench_id == ENCH_VANISHING_CURSE {
         return is_durability_enchantable
             || name == "minecraft:compass"
+            || name == "minecraft:recovery_compass"
             || name == "minecraft:carved_pumpkin"
             || is_skull;
     }
@@ -181,15 +182,23 @@ fn anvil_combine(base: EnchantSet, sacrifice: EnchantSet) -> EnchantSet, i32 {
         if cap == 0 || s.level == 0 { continue; }
         let cur = get_level(out, s.id);
         if cur > 0 {
-            var next = if cur == s.level { cur + 1 } else if s.level > cur { s.level } else { cur };
-            if next > cap { next = cap; }
+            var next_i: i32 = if cur == s.level {
+                (cur as i32) + 1
+            } else if s.level > cur {
+                s.level
+            } else {
+                cur
+            };
+            if next_i > cap { next_i = cap; }
+            let next = next_i as u8;
             if next > cur {
                 let _ = set_enchant(out, s.id, next);
-                cost += next;
+                cost += next_i;
             }
         } else {
-            if set_enchant(out, s.id, s.level) {
-                cost += s.level;
+            let clamped = if s.level > cap { cap } else { s.level };
+            if set_enchant(out, s.id, clamped) {
+                cost += clamped;
             }
         }
     }

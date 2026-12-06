@@ -6,7 +6,8 @@
 // Invariants:
 // - `TargetList.indices` is capped at 64 entries (`i64[..64]`).
 // - `SelectorMetaStore` stores entity tags and team memberships case-insensitively with 32-byte
-//   inline strings; `add_entity_tag` is idempotent and `remove_entity_tag` tombstones in place.
+//   normalized inline strings; `add_entity_tag` is idempotent and `remove_entity_tag` / empty
+//   `set_entity_team` swap-remove entries without leaving tombstones.
 namespace command;
 
 import std;
@@ -51,27 +52,48 @@ fn reset_selector_meta() {
 
 fn add_entity_tag(entity: const u8[:], tag: const u8[:]) {
     if entity.len == 0 || tag.len == 0 { return; }
+    var norm_e: u8[..32] = "";
+    var norm_t: u8[..32] = "";
+    copy_u8_32(norm_e, entity);
+    copy_u8_32(norm_t, tag);
     for e in g_selector_meta.tags {
-        if eq_ci(e.entity, entity) && eq_ci(e.tag, tag) { return; }
+        if e.entity.len > 0 && eq_ci(e.entity, norm_e) && eq_ci(e.tag, norm_t) { return; }
     }
     var rec = EntityTagEntry {};
-    copy_u8_32(rec.entity, entity);
-    copy_u8_32(rec.tag, tag);
+    rec.entity = norm_e;
+    rec.tag = norm_t;
     g_selector_meta.tags.push(rec);
 }
 
 fn remove_entity_tag(entity: const u8[:], tag: const u8[:]) {
-    for &e in g_selector_meta.tags {
-        if eq_ci(e.entity, entity) && eq_ci(e.tag, tag) {
-            e.entity.clear();
-            e.tag.clear();
+    if entity.len == 0 || tag.len == 0 { return; }
+    var norm_e: u8[..32] = "";
+    var norm_t: u8[..32] = "";
+    copy_u8_32(norm_e, entity);
+    copy_u8_32(norm_t, tag);
+    var i: i64 = 0;
+    while i < g_selector_meta.tags.len {
+        let e = g_selector_meta.tags[i];
+        if e.entity.len == 0 || (eq_ci(e.entity, norm_e) && eq_ci(e.tag, norm_t)) {
+            let last = g_selector_meta.tags.len - 1;
+            if i != last {
+                g_selector_meta.tags[i] = g_selector_meta.tags[last];
+            }
+            let _ = g_selector_meta.tags.pop();
+        } else {
+            i++;
         }
     }
 }
 
 fn has_entity_tag(entity: const u8[:], tag: const u8[:]) -> bool {
+    if entity.len == 0 || tag.len == 0 { return false; }
+    var norm_e: u8[..32] = "";
+    var norm_t: u8[..32] = "";
+    copy_u8_32(norm_e, entity);
+    copy_u8_32(norm_t, tag);
     for e in g_selector_meta.tags {
-        if e.entity.len > 0 && eq_ci(e.entity, entity) && eq_ci(e.tag, tag) {
+        if e.entity.len > 0 && eq_ci(e.entity, norm_e) && eq_ci(e.tag, norm_t) {
             return true;
         }
     }
@@ -79,9 +101,12 @@ fn has_entity_tag(entity: const u8[:], tag: const u8[:]) -> bool {
 }
 
 fn entity_tag_count(entity: const u8[:]) -> i32 {
+    if entity.len == 0 { return 0; }
+    var norm_e: u8[..32] = "";
+    copy_u8_32(norm_e, entity);
     var cnt: i32 = 0;
     for e in g_selector_meta.tags {
-        if e.entity.len > 0 && eq_ci(e.entity, entity) {
+        if e.entity.len > 0 && eq_ci(e.entity, norm_e) {
             cnt++;
         }
     }
@@ -90,22 +115,44 @@ fn entity_tag_count(entity: const u8[:]) -> i32 {
 
 fn set_entity_team(entity: const u8[:], team: const u8[:]) {
     if entity.len == 0 { return; }
+    var norm_e: u8[..32] = "";
+    copy_u8_32(norm_e, entity);
+    if team.len == 0 {
+        var i: i64 = 0;
+        while i < g_selector_meta.teams.len {
+            if g_selector_meta.teams[i].entity.len == 0 || eq_ci(g_selector_meta.teams[i].entity, norm_e) {
+                let last = g_selector_meta.teams.len - 1;
+                if i != last {
+                    g_selector_meta.teams[i] = g_selector_meta.teams[last];
+                }
+                let _ = g_selector_meta.teams.pop();
+            } else {
+                i++;
+            }
+        }
+        return;
+    }
+    var norm_t: u8[..32] = "";
+    copy_u8_32(norm_t, team);
     for &e in g_selector_meta.teams {
-        if eq_ci(e.entity, entity) {
-            copy_u8_32(e.team, team);
+        if eq_ci(e.entity, norm_e) {
+            e.team = norm_t;
             return;
         }
     }
     var rec = EntityTeamEntry {};
-    copy_u8_32(rec.entity, entity);
-    copy_u8_32(rec.team, team);
+    rec.entity = norm_e;
+    rec.team = norm_t;
     g_selector_meta.teams.push(rec);
 }
 
 fn get_entity_team(entity: const u8[:]) -> u8[..32] {
     var out: u8[..32] = "";
+    if entity.len == 0 { return out; }
+    var norm_e: u8[..32] = "";
+    copy_u8_32(norm_e, entity);
     for e in g_selector_meta.teams {
-        if e.entity.len > 0 && eq_ci(e.entity, entity) {
+        if e.entity.len > 0 && eq_ci(e.entity, norm_e) {
             out = e.team;
             return out;
         }
@@ -118,59 +165,63 @@ fn get_entity_team(entity: const u8[:]) -> u8[..32] {
 // =============================================================================
 
 struct SelectorFilter {
-    kind:              u8          = 0, // 'p', 'a', 'r', 's', 'e', 'n'
-    has_name:          bool        = false,
-    name_neg:          bool        = false,
-    name:              u8[..32]    = "",
-    has_gamemode:      bool        = false,
-    gamemode_neg:      bool        = false,
-    gamemode:          i32         = 0,
-    has_type:          bool        = false,
-    type_neg:          bool        = false,
-    entity_type:       u8[..32]    = "",
-    has_dist_min:      bool        = false,
-    dist_min:          f64         = 0.0,
-    has_dist_max:      bool        = false,
-    dist_max:          f64         = 0.0,
-    has_x:             bool        = false,
-    ox:                f64         = 0.0,
-    has_y:             bool        = false,
-    oy:                f64         = 0.0,
-    has_z:             bool        = false,
-    oz:                f64         = 0.0,
-    has_dx:            bool        = false,
-    dx:                f64         = 0.0,
-    has_dy:            bool        = false,
-    dy:                f64         = 0.0,
-    has_dz:            bool        = false,
-    dz:                f64         = 0.0,
-    has_limit:         bool        = false,
-    limit:             i32         = 0,
-    sort_mode:         u8          = SELECTOR_SORT_DEFAULT,
-    has_level_min:     bool        = false,
-    level_min:         i32         = 0,
-    has_level_max:     bool        = false,
-    level_max:         i32         = 0,
-    has_tag:           bool        = false,
-    tag_neg:           bool        = false,
-    tag_empty:         bool        = false,
-    tag:               u8[..32]    = "",
-    extra_tag_count:   i32         = 0,
-    extra_tag_negs:    bool[4]     = [false, false, false, false],
-    extra_tag_empties: bool[4]     = [false, false, false, false],
-    extra_tags:        u8[..32][4] = ["", "", "", ""],
-    has_team:          bool        = false,
-    team_neg:          bool        = false,
-    team_empty:        bool        = false,
-    team:              u8[..32]    = "",
-    has_xrot_min:      bool        = false,
-    xrot_min:          f64         = 0.0,
-    has_xrot_max:      bool        = false,
-    xrot_max:          f64         = 0.0,
-    has_yrot_min:      bool        = false,
-    yrot_min:          f64         = 0.0,
-    has_yrot_max:      bool        = false,
-    yrot_max:          f64         = 0.0,
+    kind:                   u8             = 0, // 'p', 'a', 'r', 's', 'e', 'n'
+    has_name:               bool           = false,
+    name_neg:               bool           = false,
+    name:                   u8[..32]       = "",
+    extra_neg_names:        u8[..32][..16] = [],
+    has_gamemode:           bool           = false,
+    gamemode_neg:           bool           = false,
+    gamemode:               i32            = 0,
+    extra_neg_gamemodes:    i32[..8]       = [],
+    has_type:               bool           = false,
+    type_neg:               bool           = false,
+    entity_type:            u8[..32]       = "",
+    extra_neg_types:        u8[..32][..16] = [],
+    has_dist_min:           bool           = false,
+    dist_min:               f64            = 0.0,
+    has_dist_max:           bool           = false,
+    dist_max:               f64            = 0.0,
+    has_x:                  bool           = false,
+    ox:                     f64            = 0.0,
+    has_y:                  bool           = false,
+    oy:                     f64            = 0.0,
+    has_z:                  bool           = false,
+    oz:                     f64            = 0.0,
+    has_dx:                 bool           = false,
+    dx:                     f64            = 0.0,
+    has_dy:                 bool           = false,
+    dy:                     f64            = 0.0,
+    has_dz:                 bool           = false,
+    dz:                     f64            = 0.0,
+    has_limit:              bool           = false,
+    limit:                  i32            = 0,
+    sort_mode:              u8             = SELECTOR_SORT_DEFAULT,
+    has_level_min:          bool           = false,
+    level_min:              i32            = 0,
+    has_level_max:          bool           = false,
+    level_max:              i32            = 0,
+    has_tag:                bool           = false,
+    tag_neg:                bool           = false,
+    tag_empty:              bool           = false,
+    tag:                    u8[..32]       = "",
+    extra_tag_negs:         bool[..16]     = [],
+    extra_tag_empties:      bool[..16]     = [],
+    extra_tags:             u8[..32][..16] = [],
+    has_team:               bool           = false,
+    team_neg:               bool           = false,
+    team_empty:             bool           = false,
+    team:                   u8[..32]       = "",
+    extra_team_require_any: bool           = false,
+    extra_neg_teams:        u8[..32][..16] = [],
+    has_xrot_min:           bool           = false,
+    xrot_min:               f64            = 0.0,
+    has_xrot_max:           bool           = false,
+    xrot_max:               f64            = 0.0,
+    has_yrot_min:           bool           = false,
+    yrot_min:               f64            = 0.0,
+    has_yrot_max:           bool           = false,
+    yrot_max:               f64            = 0.0,
 }
 
 fn find_dotdot(s: const u8[:]) -> i64 {
@@ -242,7 +293,7 @@ fn parse_i32_range(val: const u8[:]) -> bool, i32, bool, i32, bool {
     let dd = find_dotdot(val);
     if dd < 0 {
         let exact, ok = parse_strict_i64(val);
-        if !ok { return false, 0, false, 0, false; }
+        if !ok || exact < -2147483648 || exact > 2147483647 { return false, 0, false, 0, false; }
         return true, exact as i32, true, exact as i32, true;
     }
     var has_lo = false;
@@ -251,13 +302,13 @@ fn parse_i32_range(val: const u8[:]) -> bool, i32, bool, i32, bool {
     var hi: i32 = 0;
     if dd > 0 {
         let parsed, ok = parse_strict_i64(val[..dd]);
-        if !ok { return false, 0, false, 0, false; }
+        if !ok || parsed < -2147483648 || parsed > 2147483647 { return false, 0, false, 0, false; }
         has_lo = true;
         lo = parsed as i32;
     }
     if dd + 2 < val.len {
         let parsed, ok = parse_strict_i64(val[dd + 2..]);
-        if !ok { return false, 0, false, 0, false; }
+        if !ok || parsed < -2147483648 || parsed > 2147483647 { return false, 0, false, 0, false; }
         has_hi = true;
         hi = parsed as i32;
     }
@@ -275,9 +326,13 @@ fn trim_slice(s: const u8[:]) -> const u8[:] {
 }
 
 fn wrap_degrees_180(deg: f64) -> f64 {
-    var d = deg;
-    while d >= 180.0 { d -= 360.0; }
-    while d < -180.0 { d += 360.0; }
+    if !is_finite(deg) { return 0.0; }
+    var d = deg % 360.0;
+    if !is_finite(d) { return 0.0; }
+    if d >= 180.0 { d -= 360.0; }
+    if d < -180.0 { d += 360.0; }
+    if d >= 180.0 { d -= 360.0; }
+    if d == 0.0 { return 0.0; }
     return d;
 }
 
@@ -297,14 +352,17 @@ fn pos_in_selector_box(px: f64, py: f64, pz: f64, ox: f64, oy: f64, oz: f64, f: 
 
 fn rot_matches_filter(yaw: f32, pitch: f32, f: SelectorFilter&) -> bool {
     if f.has_xrot_min || f.has_xrot_max {
-        let p = wrap_degrees_180(pitch);
-        let lo = if f.has_xrot_min { wrap_degrees_180(f.xrot_min) } else { -180.0 };
-        let hi = if f.has_xrot_max { wrap_degrees_180(f.xrot_max) } else { 180.0 };
-        if f.has_xrot_min && p < lo { return false; }
-        if f.has_xrot_max && p > hi { return false; }
+        let p: f64 = pitch;
+        if !is_finite(p) { return false; }
+        if f.has_xrot_min && (!is_finite(f.xrot_min) || p < f.xrot_min) { return false; }
+        if f.has_xrot_max && (!is_finite(f.xrot_max) || p > f.xrot_max) { return false; }
     }
     if f.has_yrot_min || f.has_yrot_max {
-        let y = wrap_degrees_180(yaw);
+        let y_raw: f64 = yaw;
+        if !is_finite(y_raw) { return false; }
+        if f.has_yrot_min && !is_finite(f.yrot_min) { return false; }
+        if f.has_yrot_max && !is_finite(f.yrot_max) { return false; }
+        let y = wrap_degrees_180(y_raw);
         if f.has_yrot_min && f.has_yrot_max {
             let lo = wrap_degrees_180(f.yrot_min);
             let hi = wrap_degrees_180(f.yrot_max);

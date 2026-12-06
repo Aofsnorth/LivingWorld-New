@@ -3,7 +3,8 @@
 // player throw arcs, pickup delay, XP orb magnetic pull, and 6000-tick despawn.
 //
 // Invariants:
-// - Entity IDs start at `Store.next_id = 50000` and are strictly monotonic.
+// - Entity IDs wrap inside `[DROP_EID_MIN, DROP_EID_MAX]` (`50000..69999`), disjoint from
+//   `falling` (`70000..79999`), `minecart` (`80000..89999`), and `boat` (`90000+`).
 // - A slot is reclaimable (`is_reclaimable_drop`/`is_reclaimable_orb`) only when
 //   `!alive && (!spawned_net || despawn_notified)`, preventing premature reuse before net despawn.
 // - `compact_dead` swap-removes reclaimable slots to bound array growth; callers must not cache
@@ -16,6 +17,9 @@ import math;
 import gameplay.item;
 import gameplay.experience;
 
+const DROP_EID_MIN:         i64 = 50000;
+const DROP_EID_MAX:         i64 = 69999;
+const MAX_XP_ORB_VALUE:     i32 = 32767;
 const DESPAWN_TICKS:        i32 = 6000;
 const DEFAULT_PICKUP_DELAY: i32 = 10;
 const PLAYER_THROW_DELAY:   i32 = 40;
@@ -24,9 +28,11 @@ const MERGE_RADIUS_SQ:      f64 = 0.25; // 0.5 blocks squared (vanilla ItemEntit
 const ORB_MAGNET_RADIUS:    f64 = 8.0;
 const ORB_MAGNET_RADIUS_SQ: f64 = 64.0;
 const ORB_PICKUP_RADIUS_SQ: f64 = 2.25;
+const DROP_HEIGHT:          f64 = 0.25;
+const ORB_HEIGHT:           f64 = 0.5;
 
 const DROP_GRAVITY:    f64 = 0.04;
-const ORB_GRAVITY:     f64 = 0.05;
+const ORB_GRAVITY:     f64 = 0.03; // Vanilla Java 26.3 ExperienceOrb.getDefaultGravity()
 const AIR_DRAG:        f64 = 0.98;
 const GROUND_FRICTION: f64 = 0.6;
 const SETTLE_EPS:      f64 = 0.005;
@@ -75,11 +81,43 @@ struct XPOrb {
 }
 
 root struct Store {
-    next_id:       i64              = 50000,
+    next_id:       i64              = DROP_EID_MIN,
     tick_counter:  i64              = 0,
     has_new_drops: bool             = false,
     items:         DropEntity[>..<] = [],
     orbs:          XPOrb[>..<]      = [],
+}
+
+fn is_id_in_use(s: Store&, id: i64) -> bool {
+    for d in s.items {
+        if (d.alive || (d.spawned_net && !d.despawn_notified)) && d.id == id { return true; }
+    }
+    for o in s.orbs {
+        if (o.alive || (o.spawned_net && !o.despawn_notified)) && o.id == id { return true; }
+    }
+    return false;
+}
+
+fn alloc_id(s: Store&) -> i64 {
+    let span = DROP_EID_MAX - DROP_EID_MIN + 1;
+    var tries: i64 = 0;
+    while tries < span {
+        if s.next_id < DROP_EID_MIN || s.next_id > DROP_EID_MAX {
+            s.next_id = DROP_EID_MIN;
+        }
+        let id = s.next_id;
+        s.next_id++;
+        if s.next_id > DROP_EID_MAX {
+            s.next_id = DROP_EID_MIN;
+        }
+        if !is_id_in_use(s, id) {
+            return id;
+        }
+        tries++;
+    }
+    let fallback = if s.next_id >= DROP_EID_MIN && s.next_id <= DROP_EID_MAX { s.next_id } else { DROP_EID_MIN };
+    s.next_id = if fallback >= DROP_EID_MAX { DROP_EID_MIN } else { fallback + 1 };
+    return fallback;
 }
 
 fn is_reclaimable_drop(d: DropEntity) -> bool {
@@ -175,6 +213,9 @@ fn spawn_dim(s: Store&, dim: i32, x: f64, y: f64, z: f64, stack: item::ItemStack
                 let add = if rem < space { rem } else { space };
                 d.stack.count = (d.stack.count + add) as u8;
                 d.age_ticks = 0;
+                if DEFAULT_PICKUP_DELAY > d.pickup_delay {
+                    d.pickup_delay = DEFAULT_PICKUP_DELAY;
+                }
                 rem -= add;
                 merged_id = d.id;
                 if rem <= 0 { return d.id; }
@@ -182,8 +223,7 @@ fn spawn_dim(s: Store&, dim: i32, x: f64, y: f64, z: f64, stack: item::ItemStack
         }
     }
 
-    let id = s.next_id;
-    s.next_id++;
+    let id = alloc_id(s);
     let vx, vz = scatter_vel(id);
     var out_stack = stack;
     out_stack.count = rem as u8;
@@ -209,8 +249,7 @@ fn spawn(s: Store&, x: f64, y: f64, z: f64, stack: item::ItemStack) -> i64 {
 
 fn spawn_with_vel_dim(s: Store&, dim: i32, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, stack: item::ItemStack, delay: i32) -> i64 {
     if item::is_empty(stack) { return 0; }
-    let id = s.next_id;
-    s.next_id++;
+    let id = alloc_id(s);
     insert_drop(s, DropEntity {
         id:           id,
         x:            x,
@@ -267,26 +306,31 @@ fn spawn_from_player(
     return spawn_from_player_dim(s, 0, x, y, z, pitch_deg, yaw_deg, stack);
 }
 
-// Spawn an experience orb with vanilla scatter velocity, merging into nearby orbs.
+// Spawn an experience orb with vanilla scatter velocity, merging into nearby orbs (capped at 32767).
 fn spawn_xp_dim(s: Store&, dim: i32, amount: i32, x: f64, y: f64, z: f64) -> i64 {
     if amount <= 0 { return 0; }
+    let capped = if amount > MAX_XP_ORB_VALUE { MAX_XP_ORB_VALUE } else { amount };
     for &o in s.orbs {
         if !o.alive || o.dim != dim { continue; }
         let dx = o.x - x;
         let dy = o.y - y;
         let dz = o.z - z;
         if dx * dx + dy * dy + dz * dz <= MERGE_RADIUS_SQ {
-            o.experience += amount;
-            o.age_ticks = 0;
-            return o.id;
+            if o.experience < MAX_XP_ORB_VALUE && capped <= MAX_XP_ORB_VALUE - o.experience {
+                o.experience += capped;
+                o.age_ticks = 0;
+                if DEFAULT_PICKUP_DELAY > o.pickup_delay {
+                    o.pickup_delay = DEFAULT_PICKUP_DELAY;
+                }
+                return o.id;
+            }
         }
     }
-    let id = s.next_id;
-    s.next_id++;
+    let id = alloc_id(s);
     let vx, vz = scatter_vel(id);
     insert_orb(s, XPOrb {
         id:           id,
-        experience:   amount,
+        experience:   capped,
         x:            x,
         y:            y,
         z:            z,
@@ -310,12 +354,13 @@ fn spawn_xp_split_dim(s: Store&, dim: i32, total_xp: i32, x: f64, y: f64, z: f64
     let sizes = experience::split_into_orbs(total_xp);
     var spawned: i32 = 0;
     for sz in sizes {
-        let id = s.next_id;
-        s.next_id++;
+        if sz <= 0 { continue; }
+        let capped_sz = if sz > MAX_XP_ORB_VALUE { MAX_XP_ORB_VALUE } else { sz };
+        let id = alloc_id(s);
         let vx, vz = scatter_vel(id);
         insert_orb(s, XPOrb {
             id:           id,
-            experience:   sz,
+            experience:   capped_sz,
             x:            x,
             y:            y,
             z:            z,

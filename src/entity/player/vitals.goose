@@ -16,6 +16,7 @@ import world.world;
 import world.hunger;
 import entity.player.types;
 import entity.player.effects;
+import entity.player.vitals_combat;
 import entity.player.vitals_damage;
 
 import entity.player.vitals_spawn;
@@ -104,7 +105,7 @@ fn tick_elytra_motion(p: Player&) {
     p.motion_x = vx * 0.99;
     p.motion_y = vy * 0.98;
     p.motion_z = vz * 0.99;
-    p.fall_distance = 0.0;
+    if p.motion_y > -0.5 { p.fall_distance = 0.0; }
 }
 
 // Effective horizontal move speed factor for sneaking (0.3x) and sprinting (1.3x).
@@ -141,8 +142,9 @@ fn tick_player_motion(p: Player&, w: world::World&) {
     };
 
     if p.elytra_flying {
-        if p.on_ground || p.flying || is_player_in_water_dim(w, p.dim, p.x, p.y, p.z) || !is_wearing_usable_elytra(p) {
+        if p.on_ground || p.flying || p.gamemode == 3 || has_effect(p, EFFECT_LEVITATION) || is_player_in_water_dim(w, p.dim, p.x, p.y, p.z) || !is_wearing_usable_elytra(p) {
             p.elytra_flying = false;
+            p.meta_dirty = true;
         } else {
             tick_elytra_motion(p);
             if p.motion_x != prev_x || p.motion_y != prev_y || p.motion_z != prev_z {
@@ -173,7 +175,7 @@ fn tick_player_motion(p: Player&, w: world::World&) {
         if p.motion_x > 0.15 { p.motion_x = 0.15; }
         if p.motion_z < -0.15 { p.motion_z = -0.15; }
         if p.motion_z > 0.15 { p.motion_z = 0.15; }
-        if p.sneaking {
+        if p.sneaking && blocks::props(feet_id).name != "minecraft:scaffolding" {
             if p.motion_y < 0.0 { p.motion_y = 0.0; }
         } else if p.motion_y < -0.15 {
             p.motion_y = -0.15;
@@ -366,9 +368,20 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                             record_damage_cause(p, "starve", "");
                             let _ = apply_absorbed_health_loss(p, sdmg);
                             p.meta_dirty = true;
-                            p.invuln_ticks = combat::INVULN_TICKS;
-                            p.hurt_time = combat::HURT_TIME_TICKS;
-                            p.pending_hurt = true;
+                            if p.health <= 0.0 {
+                                if !try_consume_totem_of_undying(p, "starve") {
+                                    last_hurt_clear(p.entity_id);
+                                    finalize_player_death(p);
+                                } else {
+                                    p.invuln_ticks = combat::INVULN_TICKS;
+                                    p.hurt_time = combat::HURT_TIME_TICKS;
+                                    p.pending_hurt = true;
+                                }
+                            } else {
+                                p.invuln_ticks = combat::INVULN_TICKS;
+                                p.hurt_time = combat::HURT_TIME_TICKS;
+                                p.pending_hurt = true;
+                            }
                         }
                     }
                 } else if p.health > 0.0 && p.health < p.max_health {
@@ -376,7 +389,7 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                     if p.health > p.max_health { p.health = p.max_health; }
                     p.last_damage_absorbed_only = false;
                 }
-                if p.health <= 0.0 {
+                if p.health <= 0.0 && p.alive {
                     finalize_player_death(p);
                 }
             }

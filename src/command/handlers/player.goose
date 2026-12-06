@@ -11,6 +11,23 @@ import command.handlers.player_meta;
 
 import command.handlers.player_inv;
 
+fn tp_is_finite(v: f64) -> bool {
+    return v == v && (v - v) == 0.0;
+}
+
+fn clear_cross_dim_ride(pmgr: player::Manager&, pidx: i64, next_dim: i32) {
+    if pmgr.players[pidx].dim == next_dim { return; }
+    pmgr.players[pidx].riding_entity_id = -1;
+    let eid = pmgr.players[pidx].entity_id;
+    if eid >= 0 {
+        for i in pmgr.players.len {
+            if pmgr.players[i].riding_entity_id == eid {
+                pmgr.players[i].riding_entity_id = -1;
+            }
+        }
+    }
+}
+
 fn dispatch_player(
     cmd:        const u8[:],
     args:       ArgList&,
@@ -85,13 +102,21 @@ fn dispatch_player(
             let tx = pmgr.players[tidx].x;
             let ty = pmgr.players[tidx].y;
             let tz = pmgr.players[tidx].z;
+            let tyaw = pmgr.players[tidx].yaw;
+            let tpitch = pmgr.players[tidx].pitch;
+            if !tp_is_finite(tx) || !tp_is_finite(ty) || !tp_is_finite(tz) || !tp_is_finite(tyaw) || !tp_is_finite(tpitch) {
+                res.ok = false;
+                set_out(res, "Destination coordinates are not finite");
+                return true;
+            }
             let tdim = pmgr.players[tidx].dim;
+            clear_cross_dim_ride(pmgr, sidx, tdim);
             pmgr.players[sidx].x = tx;
             pmgr.players[sidx].y = ty;
             pmgr.players[sidx].z = tz;
             pmgr.players[sidx].dim = tdim;
-            pmgr.players[sidx].yaw = pmgr.players[tidx].yaw;
-            pmgr.players[sidx].pitch = pmgr.players[tidx].pitch;
+            pmgr.players[sidx].yaw = tyaw;
+            pmgr.players[sidx].pitch = tpitch;
             pmgr.players[sidx].fall_distance = 0.0;
             res.action = CommandActionKind.Teleport;
             set_target(res, pmgr.players[sidx].username);
@@ -125,7 +150,13 @@ fn dispatch_player(
             let tdim = pmgr.players[p2].dim;
             let tyaw = pmgr.players[p2].yaw;
             let tpitch = pmgr.players[p2].pitch;
+            if !tp_is_finite(tx) || !tp_is_finite(ty) || !tp_is_finite(tz) || !tp_is_finite(tyaw) || !tp_is_finite(tpitch) {
+                res.ok = false;
+                set_out(res, "Destination coordinates are not finite");
+                return true;
+            }
             for p1 in src_targets.indices {
+                clear_cross_dim_ride(pmgr, p1, tdim);
                 pmgr.players[p1].x = tx;
                 pmgr.players[p1].y = ty;
                 pmgr.players[p1].z = tz;
@@ -163,12 +194,13 @@ fn dispatch_player(
             let nx, ox = parse_coord_f64(args.tokens[1], bx);
             let ny, oy = parse_coord_f64(args.tokens[2], by);
             let nz, oz = parse_coord_f64(args.tokens[3], bz);
-            if !ox || !oy || !oz {
+            if !ox || !oy || !oz || !tp_is_finite(nx) || !tp_is_finite(ny) || !tp_is_finite(nz) {
                 res.ok = false;
                 set_out(res, "Coordinates must be numbers or ~");
                 return true;
             }
             let tdim = sender_dim(pmgr, sender);
+            clear_cross_dim_ride(pmgr, sidx, tdim);
             pmgr.players[sidx].x = nx;
             pmgr.players[sidx].y = ny;
             pmgr.players[sidx].z = nz;
@@ -206,7 +238,7 @@ fn dispatch_player(
             let nx, ox = parse_coord_f64(args.tokens[2], bx);
             let ny, oy = parse_coord_f64(args.tokens[3], by);
             let nz, oz = parse_coord_f64(args.tokens[4], bz);
-            if !ox || !oy || !oz {
+            if !ox || !oy || !oz || !tp_is_finite(nx) || !tp_is_finite(ny) || !tp_is_finite(nz) {
                 res.ok = false;
                 set_out(res, "Coordinates must be numbers or ~");
                 return true;
@@ -217,7 +249,7 @@ fn dispatch_player(
             if nargs >= 6 {
                 let yv, oyaw = parse_coord_f64(args.tokens[5], pmgr.players[first_p].yaw);
                 let pv, opitch = parse_coord_f64(args.tokens[6], pmgr.players[first_p].pitch);
-                if !oyaw || !opitch {
+                if !oyaw || !opitch || !tp_is_finite(yv) || !tp_is_finite(pv) || yv < -1000000000.0 || yv > 1000000000.0 {
                     res.ok = false;
                     set_out(res, "Rotation values must be numbers or ~");
                     return true;
@@ -228,6 +260,7 @@ fn dispatch_player(
             }
             let tdim = sender_dim(pmgr, sender);
             for pidx in targets.indices {
+                clear_cross_dim_ride(pmgr, pidx, tdim);
                 pmgr.players[pidx].x = nx;
                 pmgr.players[pidx].y = ny;
                 pmgr.players[pidx].z = nz;

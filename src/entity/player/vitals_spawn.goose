@@ -34,6 +34,7 @@ fn start_sleep(
 ) -> bool {
     if p.dim != world::DIM_OVERWORLD { return false; }
     if !is_bed_block(block_id) { return false; }
+    if !p.alive || p.gamemode == 3 { return false; }
     let is_straw = is_straw_bed_block(block_id);
     if !is_straw {
         p.has_respawn_point = true;
@@ -42,12 +43,13 @@ fn start_sleep(
         p.respawn_y = bed_y + 1.0;
         p.respawn_z = bed_z + 0.5;
     }
-    if !p.alive || p.gamemode == 3 || !is_night_or_storm {
+    if !is_night_or_storm {
         return false;
     }
     p.sleeping = true;
     p.sleep_ticks = 0;
     p.sleeping_in_straw_bed = is_straw;
+    p.meta_dirty = true;
     if is_straw {
         p.times_slept_in_straw_bed++;
     }
@@ -55,6 +57,9 @@ fn start_sleep(
 }
 
 fn wake_up(p: Player&) {
+    if p.sleeping {
+        p.meta_dirty = true;
+    }
     p.sleeping = false;
     p.sleep_ticks = 0;
     p.sleeping_in_straw_bed = false;
@@ -110,11 +115,23 @@ fn set_player_gamemode(p: Player&, new_gm: i32) -> bool {
         p.fire_ticks = 0;
         p.air_supply = MAX_AIR_SUPPLY;
         p.fall_distance = 0.0;
+        p.elytra_flying = false;
+        p.sleeping = false;
+        p.sleep_ticks = 0;
+        p.sleeping_in_straw_bed = false;
+        p.frozen_ticks = 0;
+        p.in_powder_snow = false;
     } else if new_gm == 1 {
         p.on_fire = false;
         p.fire_ticks = 0;
         p.air_supply = MAX_AIR_SUPPLY;
         p.fall_distance = 0.0;
+        p.elytra_flying = false;
+        p.sleeping = false;
+        p.sleep_ticks = 0;
+        p.sleeping_in_straw_bed = false;
+        p.frozen_ticks = 0;
+        p.in_powder_snow = false;
     } else {
         p.flying = false;
     }
@@ -135,6 +152,8 @@ fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     p.sneaking = false;
     p.sprinting = false;
     p.swimming = false;
+    p.elytra_flying = false;
+    p.climbing = false;
     p.sleeping = false;
     p.sleep_ticks = 0;
     p.sleeping_in_straw_bed = false;
@@ -142,6 +161,12 @@ fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     p.breathing = true;
     p.air_supply = MAX_AIR_SUPPLY;
     p.fire_ticks = cleared_fire_ticks_for();
+    p.frozen_ticks = 0;
+    p.in_powder_snow = false;
+    p.suffocation_ticks = 0;
+    p.shield_disable_ticks = 0;
+    p.pending_hurt = false;
+    p.pending_hurt_yaw = 0.0;
     p.input_flags = 0;
     p.motion_x = 0.0;
     p.motion_y = if uses_java_player_mechanics() { java_ground_motion_y() } else { 0.0 };
@@ -158,6 +183,7 @@ fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     p.last_damage_cause.clear();
     p.last_attacker.clear();
     p.pending_death_msg.clear();
+    p.meta_dirty = true;
     mark_server_teleport(p, sx, sy, sz, 1000000000);
 }
 

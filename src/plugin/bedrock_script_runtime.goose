@@ -1,6 +1,6 @@
 // Milestone 4 Bedrock Script API Runtime foundation (`@minecraft/server` 2.x).
 // Hard DAG rule: leaf `plugin` package only (`std`, `plugin.types`, `plugin.manifest`,
-// `plugin.bedrock_addon`, `plugin.bridge`); ZERO cross-layer `src/` imports, zero heap.
+// `plugin.bedrock_addon`, `plugin.bridge`, `plugin.security`); ZERO cross-layer `src/` imports, zero heap.
 // All event subscriptions, interval registrations, and ABI v1 IPC dispatches are capability-gated.
 namespace plugin;
 
@@ -9,6 +9,7 @@ import plugin.types;
 import plugin.manifest;
 import plugin.bedrock_addon;
 import plugin.bridge;
+import plugin.security;
 
 // ==================== Archive, Script API & IPC Constants ====================
 
@@ -22,6 +23,9 @@ const BSR_MAX_INTERVALS:        i64 = 16;
 const BSR_IPC_HEADER_BYTES:     i64 = 16;
 const BSR_MAX_IPC_FRAME:        i64 = 1024;
 const BSR_MAX_IPC_PAYLOAD:      i64 = 1008;
+const BSR_MAX_PATH_LEN:         i64 = 128;
+const BSR_U32_MAX:              u32 = 0xFFFFFFFF;
+const BSR_U64_MAX:              u64 = 0xFFFFFFFFFFFFFFFF;
 
 const BSR_PHASE_BEFORE: u8 = 0;
 const BSR_PHASE_AFTER:  u8 = 1;
@@ -102,6 +106,7 @@ fn init_bedrock_pack_archive(
     granted_caps: u32,
 ) -> bool {
     out = BedrockPackArchive {};
+    if path.len == 0 || path.len > BSR_MAX_PATH_LEN { return false; }
     out.archive_kind = detect_bedrock_archive_kind(path);
     if out.archive_kind == BSR_ARCHIVE_UNKNOWN { return false; }
     copy_ext_128(out.path, path);
@@ -112,10 +117,12 @@ fn init_bedrock_pack_archive(
 
     if bp_json.len > 0 {
         if !parse_bedrock_manifest_json(bp_json, out.behavior_pack) { return false; }
+        if !(out.behavior_pack.has_data_module || out.behavior_pack.has_script_module) { return false; }
         out.has_bp = true;
     }
     if rp_json.len > 0 {
         if !parse_bedrock_manifest_json(rp_json, out.resource_pack) { return false; }
+        if !out.resource_pack.has_resources_module { return false; }
         out.has_rp = true;
     }
     if !out.has_bp && !out.has_rp { return false; }
@@ -124,7 +131,7 @@ fn init_bedrock_pack_archive(
     }
     if out.has_bp && out.behavior_pack.has_script_module {
         if out.script_api_major < BSR_SCRIPT_API_MIN_MAJOR { return false; }
-        if out.behavior_pack.script_entry.len == 0 { return false; }
+        if !is_safe_rel_path(out.behavior_pack.script_entry) { return false; }
     }
     out.valid = true;
     return true;
@@ -167,20 +174,29 @@ fn bsr_runtime_init(rt: BedrockScriptRuntime&, host_handle: i32, granted_caps: u
     return true;
 }
 
+fn bsr_alloc_id(counter: u32&) -> u32 {
+    let id = if counter == 0 { 1 } else { counter };
+    counter = if id == BSR_U32_MAX { 1 } else { id + 1 };
+    return id;
+}
+
+fn bsr_sat_add_u64(a: u64, b: u64) -> u64 {
+    if a > BSR_U64_MAX - b { return BSR_U64_MAX; }
+    return a + b;
+}
+
 fn bsr_subscribe_event(rt: BedrockScriptRuntime&, phase: u8, event_kind: u16) -> u32 {
     if phase != BSR_PHASE_BEFORE && phase != BSR_PHASE_AFTER { return 0; }
     if !bsr_has_capability(rt, bsr_required_cap_for_event(event_kind)) { return 0; }
     for i in rt.subs.len {
         if !rt.subs[i].active {
-            let id = rt.next_sub_id;
-            rt.next_sub_id++;
+            let id = bsr_alloc_id(rt.next_sub_id);
             rt.subs[i] = ScriptEventSub { sub_id: id, phase: phase, event_kind: event_kind, active: true };
             return id;
         }
     }
     if rt.subs.len >= BSR_MAX_SUBSCRIPTIONS { return 0; }
-    let id = rt.next_sub_id;
-    rt.next_sub_id++;
+    let id = bsr_alloc_id(rt.next_sub_id);
     rt.subs.push(ScriptEventSub { sub_id: id, phase: phase, event_kind: event_kind, active: true });
     return id;
 }
@@ -199,11 +215,11 @@ fn bsr_unsubscribe_event(rt: BedrockScriptRuntime&, sub_id: u32) -> bool {
 fn bsr_run_interval(rt: BedrockScriptRuntime&, interval_ticks: u32, current_tick: u64) -> u32 {
     if !bsr_has_capability(rt, CAP_SCHEDULER) { return 0; }
     let period:    u32 = if interval_ticks == 0 { 1 } else { interval_ticks };
-    let next_tick: u64 = current_tick + period;
+    let period64:  u64 = period;
+    let next_tick: u64 = bsr_sat_add_u64(current_tick, period64);
     for i in rt.intervals.len {
         if !rt.intervals[i].active {
-            let id = rt.next_task_id;
-            rt.next_task_id++;
+            let id = bsr_alloc_id(rt.next_task_id);
             rt.intervals[i] = ScriptIntervalTask {
                 task_id: id, interval_ticks: period, next_run_tick: next_tick, active: true,
             };
@@ -211,8 +227,7 @@ fn bsr_run_interval(rt: BedrockScriptRuntime&, interval_ticks: u32, current_tick
         }
     }
     if rt.intervals.len >= BSR_MAX_INTERVALS { return 0; }
-    let id = rt.next_task_id;
-    rt.next_task_id++;
+    let id = bsr_alloc_id(rt.next_task_id);
     rt.intervals.push(ScriptIntervalTask {
         task_id: id, interval_ticks: period, next_run_tick: next_tick, active: true,
     });
@@ -312,7 +327,7 @@ fn bsr_tick_intervals(rt: BedrockScriptRuntime&, current_tick: u64) -> i32 {
     for i in rt.intervals.len {
         if !rt.intervals[i].active || current_tick < rt.intervals[i].next_run_tick { continue; }
         let period: u64 = rt.intervals[i].interval_ticks;
-        rt.intervals[i].next_run_tick = current_tick + period;
+        rt.intervals[i].next_run_tick = bsr_sat_add_u64(current_tick, period);
         if !bsr_encode_ipc_frame(frame, BSR_OP_INTERVAL_TICK, 0, rt.intervals[i].task_id, 0, tick_bytes[..]) {
             rt.frames_dropped++;
             continue;

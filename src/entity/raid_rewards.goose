@@ -60,10 +60,14 @@ fn raid_boss_bar(r: Raid&) -> RaidBossBar {
 // Vanilla Villager.updateSpecialPrices Hero of the Village discount:
 // max(1, floor(base_cost * (0.3 + 0.0625 * (hero_level - 1)))).
 fn hero_discount_amount(base_cost: u8, hero_level: u8) -> u8 {
-    if hero_level == 0 { return 0; }
+    if hero_level == 0 || base_cost == 0 { return 0; }
     let pct = 0.3 + 0.0625 * ((hero_level - 1) as f64);
     var disc = floor(base_cost * pct) as i32;
     if disc < 1 { disc = 1; }
+    if base_cost > 1 {
+        let max_disc: i32 = base_cost - 1;
+        if disc > max_disc { disc = max_disc; }
+    }
     if disc > 64 { disc = 64; }
     return disc as u8;
 }
@@ -211,7 +215,7 @@ fn try_spawn_patrol_dim(
     dim:                 i32,
 ) -> Patrol, bool {
     var pat = Patrol { dim: dim };
-    if !do_patrol_spawning || difficulty == DIFFICULTY_PEACEFUL {
+    if !do_patrol_spawning || difficulty < DIFFICULTY_EASY || difficulty > DIFFICULTY_HARD {
         return pat, false;
     }
     if day_time < PATROL_INITIAL_DELAY_TICKS {
@@ -228,7 +232,14 @@ fn try_spawn_patrol_dim(
         return pat, false;
     }
 
-    var count = (ceil(regional_difficulty) as i32) + 1;
+    var count: i32 = 1;
+    if is_finite(regional_difficulty) && regional_difficulty > 0.0 {
+        if regional_difficulty >= MAX_PATROL_MEMBERS {
+            count = MAX_PATROL_MEMBERS;
+        } else {
+            count = (ceil(regional_difficulty) as i32) + 1;
+        }
+    }
     if count < 1 { count = 1; }
     if count > MAX_PATROL_MEMBERS { count = MAX_PATROL_MEMBERS; }
 

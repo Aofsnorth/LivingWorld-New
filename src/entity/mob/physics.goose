@@ -64,35 +64,42 @@ fn sunburn_system(s: Store&, idx: i64, def: MobDef, w: world::World&, is_day: bo
 fn lava_and_fire_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
     if def.fire_immune || idx < 0 || idx >= s.mobs.len { return false; }
     let m .= s.mobs[idx];
-    let fx = floor(m.x) as i32;
-    let fy = floor(m.y) as i32;
-    let fz = floor(m.z) as i32;
+    if !m.alive { return false; }
+    if !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z) { return false; }
+    let fx = clamp_floor_i32(m.x);
+    let fy = clamp_floor_i32(m.y);
+    let fz = clamp_floor_i32(m.z);
     let in_lava = blocks::is_lava(world::get_block_dim(w, m.dim, fx, fy, fz))
-        || blocks::is_lava(world::get_block_dim(w, m.dim, fx, floor(m.y + 0.4) as i32, fz));
+        || blocks::is_lava(world::get_block_dim(w, m.dim, fx, clamp_floor_i32(m.y + 0.4), fz));
     if in_lava {
         if m.fire_ticks < LAVA_FIRE_TICKS {
             m.fire_ticks = LAVA_FIRE_TICKS;
         }
-        if m.invuln_ticks == 0 {
+        if m.invuln_ticks <= 0 {
+            if !is_finite(m.health) { m.health = 0.0; }
             let _ = damage_mob(s, idx, LAVA_DAMAGE);
-            if !m.alive { return true; }
+            if idx >= s.mobs.len || !s.mobs[idx].alive { return true; }
         }
     }
     if m.fire_ticks > 0 {
         m.burn_tick++;
         if m.burn_tick >= 20 {
             m.burn_tick = 0;
-            m.health -= 1.0;
-            m.hurt_ticks = 10;
-            if m.health <= 0.0 {
-                m.health = 0.0;
-                m.alive = false;
-                m.despawn = true;
-                release_mob_path(s, idx);
-                push_sound(s, m, def, sound::SoundKind.Death, 1.0, 1.0);
-                return true;
+            if !m.alive { return true; }
+            if m.invuln_ticks <= 0 {
+                if !is_finite(m.health) { m.health = 0.0; }
+                m.health -= 1.0;
+                m.hurt_ticks = 10;
+                if !is_finite(m.health) || m.health <= 0.0 {
+                    m.health = 0.0;
+                    m.alive = false;
+                    m.despawn = true;
+                    release_mob_path(s, idx);
+                    push_sound(s, m, def, sound::SoundKind.Death, 1.0, 1.0);
+                    return true;
+                }
+                push_sound(s, m, def, sound::SoundKind.Hurt, 1.0, 1.0);
             }
-            push_sound(s, m, def, sound::SoundKind.Hurt, 1.0, 1.0);
         }
     } else {
         m.burn_tick = 0;
@@ -104,15 +111,45 @@ fn lava_and_fire_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World
 fn teleport_enderman_random(s: Store&, idx: i64, w: world::World&, r: rng&) -> bool {
     if idx < 0 || idx >= s.mobs.len { return false; }
     let m .= s.mobs[idx];
-    let ox = floor(m.x) as i32;
-    let oz = floor(m.z) as i32;
+    if !m.alive || !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z) { return false; }
+    let ox = clamp_floor_i32(m.x);
+    let oz = clamp_floor_i32(m.z);
+    let max_ground_y: i32 = if m.dim == world::DIM_NETHER {
+        123 // sy + 3 <= 126, strictly below Nether bedrock roof at y=127
+    } else {
+        (mob_dim_max_y(m.dim) as i32) - 3
+    };
     for attempt in 32 {
         let radius: i32 = if attempt < 16 { 32 } else { 16 };
         let span = radius * 2 + 1;
         let tx = ox + (r.rand_int(span) as i32) - radius;
         let tz = oz + (r.rand_int(span) as i32) - radius;
         if tx == ox && tz == oz { continue; }
-        let sy = world::surface_y_dim(w, m.dim, tx, tz);
+        var sy = world::surface_y_dim(w, m.dim, tx, tz);
+        if m.dim == world::DIM_NETHER && sy > max_ground_y {
+            let _, loaded = world::get_block_if_loaded_dim(w, m.dim, tx, max_ground_y, tz);
+            if !loaded { continue; }
+            var found_y: i32 = -1;
+            var cy = max_ground_y;
+            while cy >= 1 {
+                let g = world::get_block_dim(w, m.dim, tx, cy, tz);
+                if blocks::is_solid(g) && !is_block_wet(g) {
+                    let c0 = world::get_block_dim(w, m.dim, tx, cy + 1, tz);
+                    let c1 = world::get_block_dim(w, m.dim, tx, cy + 2, tz);
+                    let c2 = world::get_block_dim(w, m.dim, tx, cy + 3, tz);
+                    if !blocks::is_solid(c0) && !blocks::is_solid(c1) && !blocks::is_solid(c2)
+                        && !blocks::is_fluid(c0) && !blocks::is_fluid(c1) && !blocks::is_fluid(c2)
+                        && !is_block_wet(c0) && !is_block_wet(c1) && !is_block_wet(c2) {
+                        found_y = cy;
+                        break;
+                    }
+                }
+                cy--;
+            }
+            if found_y < 0 { continue; }
+            sy = found_y;
+        }
+        if sy > max_ground_y { continue; }
         let ground, ok_g = world::get_block_if_loaded_dim(w, m.dim, tx, sy, tz);
         if !ok_g || !blocks::is_solid(ground) || is_block_wet(ground) { continue; }
         let b0 = world::get_block_dim(w, m.dim, tx, sy + 1, tz);
@@ -146,9 +183,11 @@ fn try_enderman_dodge_projectile(s: Store&, mob_idx: i64, w: world::World&, r: r
 fn water_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rng&) -> bool {
     if !def.water_sensitive || idx < 0 || idx >= s.mobs.len { return false; }
     let m .= s.mobs[idx];
-    let fx = floor(m.x) as i32;
-    let fy = floor(m.y) as i32;
-    let fz = floor(m.z) as i32;
+    if !m.alive { return false; }
+    if !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z) { return false; }
+    let fx = clamp_floor_i32(m.x);
+    let fy = clamp_floor_i32(m.y);
+    let fz = clamp_floor_i32(m.z);
     var wet = is_block_wet(world::get_block_dim(w, m.dim, fx, fy, fz))
         || is_block_wet(world::get_block_dim(w, m.dim, fx, fy + 1, fz));
     if !wet && def.height >= 2.0 {
@@ -164,19 +203,23 @@ fn water_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rn
     m.water_dmg_tick++;
     if m.water_dmg_tick >= WATER_DAMAGE_TICKS {
         m.water_dmg_tick = 0;
-        m.health -= 1.0;
-        m.hurt_ticks = 10;
-        if m.health <= 0.0 {
-            m.health = 0.0;
-            m.alive = false;
-            m.despawn = true;
-            release_mob_path(s, idx);
-            push_sound(s, m, def, sound::SoundKind.Death, 1.0, 1.0);
-            return true;
-        }
-        push_sound(s, m, def, sound::SoundKind.Hurt, 1.0, 1.0);
-        if m.species == MOB_ENDERMAN {
-            let _ = teleport_enderman_random(s, idx, w, r);
+        if !m.alive { return true; }
+        if m.invuln_ticks <= 0 {
+            if !is_finite(m.health) { m.health = 0.0; }
+            m.health -= 1.0;
+            m.hurt_ticks = 10;
+            if !is_finite(m.health) || m.health <= 0.0 {
+                m.health = 0.0;
+                m.alive = false;
+                m.despawn = true;
+                release_mob_path(s, idx);
+                push_sound(s, m, def, sound::SoundKind.Death, 1.0, 1.0);
+                return true;
+            }
+            push_sound(s, m, def, sound::SoundKind.Hurt, 1.0, 1.0);
+            if m.species == MOB_ENDERMAN {
+                let _ = teleport_enderman_random(s, idx, w, r);
+            }
         }
     }
     return false;
@@ -186,14 +229,18 @@ fn water_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rn
 fn cactus_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
     if idx < 0 || idx >= s.mobs.len { return false; }
     let m .= s.mobs[idx];
-    if m.invuln_ticks > 0 { return false; }
-    let hw = def.width * 0.5 + 0.08;
-    let min_x = floor(m.x - hw) as i32;
-    let max_x = floor(m.x + hw) as i32;
-    let min_y = floor(m.y - 0.08) as i32;
-    let max_y = floor(m.y + def.height) as i32;
-    let min_z = floor(m.z - hw) as i32;
-    let max_z = floor(m.z + hw) as i32;
+    if !m.alive || m.invuln_ticks > 0 { return false; }
+    if !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z) { return false; }
+    let w_base: f64 = if is_finite(def.width) && def.width > 0.0 { def.width } else { 0.6 };
+    let scaled_w = if m.baby { w_base * 0.5 } else { w_base };
+    let scaled_h = mob_hitbox_height(m, def);
+    let hw = scaled_w * 0.5 + 0.08;
+    let min_x = clamp_floor_i32(m.x - hw);
+    let max_x = clamp_floor_i32(m.x + hw);
+    let min_y = clamp_floor_i32(m.y - 0.08);
+    let max_y = clamp_floor_i32(m.y + scaled_h);
+    let min_z = clamp_floor_i32(m.z - hw);
+    let max_z = clamp_floor_i32(m.z + hw);
     var touching = false;
     var bx = min_x;
     while bx <= max_x && !touching {
@@ -205,15 +252,19 @@ fn cactus_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> b
                 if blk >= blocks::CACTUS && blk < blocks::CACTUS + 16 {
                     touching = true;
                 }
+                if bz == max_z { break; }
                 bz++;
             }
+            if by == max_y { break; }
             by++;
         }
+        if bx == max_x { break; }
         bx++;
     }
     if !touching { return false; }
     let _ = damage_mob(s, idx, 1.0);
-    return !m.alive;
+    if idx >= s.mobs.len { return true; }
+    return !s.mobs[idx].alive;
 }
 
 // Canonical Java 26.3 mob category caps (per 289 spawnable chunks = 17x17 area).
@@ -230,8 +281,11 @@ const OVERWORLD_MONSTER_MAX_SKY_LIGHT:   u8 = 7;
 
 // Java 26.3 chunk-scaled mob cap: (category_cap * spawnable_chunks) / 289.
 fn java_mob_cap(base_cap: i32, spawnable_chunks: i32) -> i32 {
-    if spawnable_chunks <= 0 { return 0; }
-    return (base_cap * spawnable_chunks) / MOB_CAP_CHUNK_DIVISOR;
+    if base_cap <= 0 || spawnable_chunks <= 0 { return 0; }
+    let base_i64: i64 = base_cap;
+    let cap = (base_i64 * spawnable_chunks) / MOB_CAP_CHUNK_DIVISOR;
+    if cap > COORD_I32_MAX { return COORD_I32_MAX; }
+    return cap as i32;
 }
 
 // Canonical base mob cap for a MobDef `spawn_cat`.
@@ -251,6 +305,8 @@ fn can_overworld_monster_spawn_light(block_light: u8, sky_light: u8) -> bool {
 
 // World-backed monster light-level check in the specified dimension using loaded-chunk light guards.
 fn can_overworld_monster_spawn_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let _, loaded = world::get_block_if_loaded_dim(w, dim, x, y, z);
+    if !loaded { return false; }
     let bl = world::get_block_light_if_loaded_dim(w, dim, x, y, z);
     let sl = world::get_sky_light_if_loaded_dim(w, dim, x, y, z);
     return can_overworld_monster_spawn_light(bl, sl);
@@ -300,15 +356,17 @@ fn despawn_system_with_dist(m: MobEntity&, def: MobDef, has_online: bool, neares
 
 fn despawn_system(m: MobEntity&, def: MobDef, pmgr: player::Manager&, r: rng&) -> bool {
     if !can_mob_naturally_despawn(m, def) { return false; }
+    if !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z) { return false; }
     var has_online = false;
     var nearest_sq: f64 = 1.0e18;
     for &p in pmgr.players {
-        if !p.online || p.dim != m.dim { continue; }
-        has_online = true;
+        if !p.online || !p.alive || p.gamemode == 3 || p.dim != m.dim { continue; }
         let dx = p.x - m.x;
         let dy = p.y - m.y;
         let dz = p.z - m.z;
         let sq = dx * dx + dy * dy + dz * dz;
+        if !is_finite(sq) { continue; }
+        has_online = true;
         if sq < nearest_sq { nearest_sq = sq; }
     }
     return despawn_system_with_dist(m, def, has_online, nearest_sq, r);

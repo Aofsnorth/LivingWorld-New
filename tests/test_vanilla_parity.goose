@@ -44,7 +44,11 @@ import lw.gameplay.item;
 import lw.gameplay.container;
 import lw.gameplay.permission;
 import lw.gameplay.anticheat;
+import lw.gameplay.enchant;
+import lw.gameplay.experience;
 import lw.plugin.plugin;
+import lw.plugin.datapack_loader;
+import lw.plugin.datapack_runtime;
 import lw.command.command;
 import lw.command.data.advancement_data;
 import lw.command.state.advancement;
@@ -106,6 +110,7 @@ fn run_all() {
     test_wave104c_parity();
     test_wave104d_parity();
     test_wave104e_parity();
+    test_wave104f_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -4635,4 +4640,109 @@ fn test_wave104e_parity() {
     assert(bedrock_proto::bmv_clamp_view_dist(0) == 2);
     assert(bedrock_proto::bmv_clamp_view_dist(32) == 10);
     assert(bedrock_proto::bmv_clamp_view_dist(6) == 6);
+}
+
+var g_w104f_dp_rt = plugin::DatapackRuntime {};
+
+fn test_wave104f_parity() {
+    var nan64_b:  u8[>..] = [0x7F, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    var pinf64_b: u8[>..] = [0x7F, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    var ninf64_b: u8[>..] = [0xFF, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    let nan64, ok_n64 = binary::read_f64be(nan64_b, 0);
+    let pinf64, ok_p64 = binary::read_f64be(pinf64_b, 0);
+    let ninf64, ok_m64 = binary::read_f64be(ninf64_b, 0);
+    assert(ok_n64 && ok_p64 && ok_m64);
+
+    // FF-02: mob::wrap_degrees O(1) NaN/Inf/large wrap (-180, 180] and mob::java_mob_cap i64 guard.
+    assert(mob::wrap_degrees(nan64) == 0.0);
+    assert(mob::wrap_degrees(pinf64) == 0.0);
+    assert(mob::wrap_degrees(ninf64) == 0.0);
+    assert(mob::wrap_degrees(360.0) == 0.0);
+    assert(mob::wrap_degrees(-180.0) == 180.0);
+    assert(mob::wrap_degrees(180.0) == 180.0);
+    assert(mob::wrap_degrees(360000000045.0) == 45.0);
+    assert(mob::wrap_degrees(-360000000045.0) == -45.0);
+
+    assert(mob::java_mob_cap(0, 289) == 0);
+    assert(mob::java_mob_cap(-70, 289) == 0);
+    assert(mob::java_mob_cap(70, 0) == 0);
+    assert(mob::java_mob_cap(70, -10) == 0);
+    assert(mob::java_mob_cap(70, 289) == 70);
+    assert(mob::java_mob_cap(1000000, 289000) == 1000000000);
+
+    // FF-07: command::wrap_degrees_180 O(1) NaN/Inf/large wrap [-180, 180).
+    assert(command::wrap_degrees_180(nan64) == 0.0);
+    assert(command::wrap_degrees_180(pinf64) == 0.0);
+    assert(command::wrap_degrees_180(ninf64) == 0.0);
+    assert(command::wrap_degrees_180(180.0) == -180.0);
+    assert(command::wrap_degrees_180(-180.0) == -180.0);
+    assert(command::wrap_degrees_180(540.0) == -180.0);
+    assert(command::wrap_degrees_180(360000000045.0) == 45.0);
+    assert(command::wrap_degrees_180(-360000000045.0) == -45.0);
+
+    // FF-05: experience MAX_LEVEL_I32 / state_from_total_xp i64 safety and enchant::java_random_next_int.
+    assert(experience::MAX_LEVEL_I32 == 21863);
+    let xp_neg = experience::state_from_total_xp(-50);
+    assert(xp_neg.total_xp == 0 && xp_neg.level == 0);
+    let xp_30 = experience::state_from_total_xp(1395);
+    assert(xp_30.level == 30);
+    assert(experience::total_xp_for_level(experience::MAX_LEVEL_I32) == 2147407943);
+    assert(experience::total_xp_for_level(experience::MAX_LEVEL_I32 + 1) == 2147483647);
+    let xp_max = experience::state_from_total_xp(2147483647);
+    assert(xp_max.level == experience::MAX_LEVEL_I32 && xp_max.total_xp == 2147483647);
+    assert(xp_max.progress >= 0.0 && xp_max.progress < 1.0);
+
+    var jr1 = enchant::java_random_from_seed(12345);
+    var jr2 = enchant::java_random_from_seed(12345);
+    assert(enchant::java_random_next_int(jr1, 0) == 0);
+    assert(enchant::java_random_next_int(jr1, -7) == 0);
+    let r_p2 = enchant::java_random_next_int(jr1, 16);
+    assert(r_p2 >= 0 && r_p2 < 16 && r_p2 == enchant::java_random_next_int(jr2, 16));
+    let r_big = enchant::java_random_next_int(jr1, 2147483647);
+    assert(r_big >= 0 && r_big < 2147483647 && r_big == enchant::java_random_next_int(jr2, 2147483647));
+    for _ in 32 {
+        let rv = enchant::java_random_next_int(jr1, 3);
+        assert(rv >= 0 && rv < 3 && rv == enchant::java_random_next_int(jr2, 3));
+    }
+
+    // FF-08: plugin::pm_normalize_id traversal reject & parse_levilamina_manifest \u002d + monotonic hooks.
+    var pid: u8[..64] = "";
+    assert(!plugin::pm_normalize_id(pid, ""));
+    assert(!plugin::pm_normalize_id(pid, "."));
+    assert(!plugin::pm_normalize_id(pid, ".."));
+    assert(!plugin::pm_normalize_id(pid, "../escape"));
+    assert(!plugin::pm_normalize_id(pid, "foo..bar"));
+    assert(!plugin::pm_normalize_id(pid, "foo/bar"));
+    assert(!plugin::pm_normalize_id(pid, "foo\\bar"));
+    assert(!plugin::pm_normalize_id(pid, ".hidden"));
+    assert(!plugin::pm_normalize_id(pid, "trail."));
+    assert(plugin::pm_normalize_id(pid, "  My-Plugin_1.0  ") && pid == "my-plugin_1.0");
+
+    var ll_esc = plugin::LeviLaminaMeta {};
+    assert(plugin::parse_levilamina_manifest("{\"name\":\"ll-esc\",\"version\":\"1.0.0\",\"type\":\"preload\\u002dnative\"}", ll_esc));
+    assert(ll_esc.type_str == "preload-native" && ll_esc.uses_bds_hooks);
+    var ll_mono = plugin::LeviLaminaMeta {};
+    assert(plugin::parse_levilamina_manifest("{\"name\":\"ll-mono\",\"type\":\"native-hook\",\"type\":\"script\",\"uses_bds_hooks\":false}", ll_mono));
+    assert(ll_mono.uses_bds_hooks);
+    var ll_ok = plugin::LeviLaminaMeta {};
+    assert(plugin::parse_levilamina_manifest("{\"name\":\"ll-clean\",\"version\":\"1.0.0\",\"type\":\"script\"}", ll_ok));
+    assert(!ll_ok.uses_bds_hooks);
+    assert(!plugin::parse_levilamina_manifest("{\"name\":\"unclosed\"", ll_ok));
+
+    // FF-09: plugin::parse_pack_mcmeta strict JSON & datapack_queue_function recursive tick budget guard.
+    var dpm = plugin::DataPackMeta {};
+    assert(plugin::parse_pack_mcmeta("{\"pack\":{\"pack_format\":121,\"description\":\"ok\"}}", dpm));
+    assert(dpm.valid && dpm.pack_format == 121);
+    assert(!plugin::parse_pack_mcmeta("{\"pack\":{\"pack_format\":121,\"description\":\"ok\"}} junk", dpm));
+    assert(!plugin::parse_pack_mcmeta("{\"pack\":{\"pack_format\":121,}}", dpm));
+
+    g_w104f_dp_rt = plugin::DatapackRuntime {};
+    var fan_script = plugin::McFunctionScript {};
+    let n_lines = plugin::parse_mcfunction("function demo:fan\nfunction demo:fan\n", fan_script);
+    assert(n_lines == 2);
+    assert(!plugin::datapack_register_function(g_w104f_dp_rt, "demo:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", fan_script));
+    assert(plugin::datapack_register_function(g_w104f_dp_rt, "demo:fan", fan_script));
+    var budget_used: i32 = 0;
+    let queued = plugin::datapack_queue_function(g_w104f_dp_rt, "demo:fan", budget_used);
+    assert(queued == 0 && budget_used == plugin::DP_MAX_CMDS_PER_TICK && g_w104f_dp_rt.stats.tick_budget_hits >= 1);
 }

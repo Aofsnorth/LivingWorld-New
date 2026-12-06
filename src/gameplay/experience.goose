@@ -10,6 +10,9 @@ import std;
 import math;
 
 const ORB_THRESHOLDS: i32[11] = [2477, 1237, 617, 307, 149, 73, 37, 17, 7, 3, 1];
+const MAX_XP_I32:     i32     = 2147483647;
+const MAX_XP_I64:     i64     = 2147483647;
+const MAX_LEVEL_I32:  i32     = 21863; // Highest level with total_xp_for_level(level) <= MAX_XP_I32 (2147407943)
 
 struct State {
     total_xp: i32 = 0,
@@ -36,30 +39,59 @@ fn split_into_orbs(total: i32) -> i32[>..] {
     return orbs;
 }
 
+fn count_orbs(total: i32) -> i64 {
+    if total <= 0 { return 0; }
+    var count: i64 = 0;
+    var rem:   i32 = total;
+    for t in ORB_THRESHOLDS {
+        if rem >= t {
+            let q = rem / t;
+            count += q;
+            rem -= q * t;
+        }
+    }
+    return count;
+}
+
 fn xp_to_next_level(level: i32) -> i32 {
     if level < 0 { return 7; }
     if level <= 15 { return 2 * level + 7; }
     if level <= 30 { return 5 * level - 38; }
-    return 9 * level - 158;
+    let v: i64 = 9 * (level as i64) - 158;
+    return if v > MAX_XP_I64 { MAX_XP_I32 } else { v as i32 };
+}
+
+fn total_xp_for_level_i64(level: i32) -> i64 {
+    if level <= 0 { return 0; }
+    let li: i64 = level;
+    if level <= 16 { return li * li + 6 * li; }
+    if level <= 31 { return (5 * li * li - 81 * li + 720) / 2; }
+    if level > MAX_LEVEL_I32 { return MAX_XP_I64 + 1; }
+    return (9 * li * li - 325 * li + 4440) / 2;
 }
 
 fn total_xp_for_level(level: i32) -> i32 {
     if level <= 0 { return 0; }
-    if level <= 16 { return level * level + 6 * level; }
-    let lf = level as f64;
-    if level <= 31 {
-        return round(2.5 * lf * lf - 40.5 * lf + 360.0) as i32;
-    }
-    return round(4.5 * lf * lf - 162.5 * lf + 2220.0) as i32;
+    if level > MAX_LEVEL_I32 { return MAX_XP_I32; }
+    let v = total_xp_for_level_i64(level);
+    return if v > MAX_XP_I64 { MAX_XP_I32 } else { v as i32 };
 }
 
 fn state_from_total_xp(total: i32) -> State {
     if total <= 0 { return State {}; }
-    var lvl: i32 = 0;
-    while total_xp_for_level(lvl + 1) <= total {
-        lvl++;
+    let total64: i64 = total;
+    var lo: i32 = 0;
+    var hi: i32 = MAX_LEVEL_I32;
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        if total_xp_for_level_i64(mid) <= total64 {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
     }
-    let into_level = total - total_xp_for_level(lvl);
+    let lvl = lo;
+    let into_level = total64 - total_xp_for_level_i64(lvl);
     let needed = xp_to_next_level(lvl);
     var prog: f32 = 0.0;
     if needed > 0 {
@@ -72,9 +104,10 @@ fn state_from_total_xp(total: i32) -> State {
 
 fn add_points(s: State, delta: i32) -> State {
     if delta == 0 { return s; }
-    var total = s.total_xp + delta;
-    if total < 0 { total = 0; }
-    var lvl = s.level;
+    let total64: i64 = (s.total_xp as i64) + delta;
+    if total64 >= MAX_XP_I64 { return state_from_total_xp(MAX_XP_I32); }
+    let total: i32 = if total64 < 0 { 0 } else { total64 as i32 };
+    var lvl = if s.level < 0 { 0 } else if s.level > MAX_LEVEL_I32 { MAX_LEVEL_I32 } else { s.level };
     var prog: f32 = s.progress + (delta as f32) / xp_to_next_level(lvl);
     while prog < 0.0 {
         let rem = prog * xp_to_next_level(lvl);
@@ -86,6 +119,9 @@ fn add_points(s: State, delta: i32) -> State {
         prog = 1.0 + rem / xp_to_next_level(lvl);
     }
     while prog >= 1.0 {
+        if lvl >= MAX_LEVEL_I32 {
+            return state_from_total_xp(total);
+        }
         let rem = (prog - 1.0) * xp_to_next_level(lvl);
         lvl++;
         prog = rem / xp_to_next_level(lvl);
@@ -94,11 +130,15 @@ fn add_points(s: State, delta: i32) -> State {
 }
 
 fn add_levels(s: State, delta_levels: i32) -> State {
-    let target = s.level + delta_levels;
-    if target <= 0 { return State {}; }
-    let base = total_xp_for_level(target);
-    let extra = round((s.progress as f64) * xp_to_next_level(target)) as i32;
-    return state_from_total_xp(base + extra);
+    let target64: i64 = (s.level as i64) + delta_levels;
+    if target64 <= 0 { return State {}; }
+    let target: i32 = if target64 > MAX_LEVEL_I32 { MAX_LEVEL_I32 } else { target64 as i32 };
+    let base64 = total_xp_for_level_i64(target);
+    let clamped_prog: f64 = if s.progress < 0.0 { 0.0 } else if s.progress >= 1.0 { 0.9999999 } else { s.progress };
+    let extra64 = round(clamped_prog * xp_to_next_level(target)) as i64;
+    let sum64 = base64 + extra64;
+    let total: i32 = if sum64 <= 0 { 0 } else if sum64 > MAX_XP_I64 { MAX_XP_I32 } else { sum64 as i32 };
+    return state_from_total_xp(total);
 }
 
 // Vanilla XP orb pickup with optional Mending gear repair (2 durability per 1 XP).
@@ -129,9 +169,10 @@ fn restore_state(total_xp: i32, level: i32, progress: f32) -> State {
     if clamped_prog >= 1.0 { clamped_prog = 0.9999999; }
     if clamped_level > 0 || clamped_prog > 0.0 {
         if clamped_total == 0 {
-            let base = total_xp_for_level(clamped_level);
-            let extra = round((clamped_prog as f64) * xp_to_next_level(clamped_level)) as i32;
-            clamped_total = base + extra;
+            let base64: i64 = total_xp_for_level(clamped_level);
+            let extra64 = round((clamped_prog as f64) * xp_to_next_level(clamped_level)) as i64;
+            let sum64 = base64 + extra64;
+            clamped_total = if sum64 <= 0 { 0 } else if sum64 > MAX_XP_I64 { MAX_XP_I32 } else { sum64 as i32 };
         }
         return State { total_xp: clamped_total, level: clamped_level, progress: clamped_prog };
     }
@@ -144,6 +185,6 @@ fn restore_state(total_xp: i32, level: i32, progress: f32) -> State {
 // Vanilla player death XP drop: min(level * 7, 100).
 fn death_xp_drop(level: i32) -> i32 {
     if level <= 0 { return 0; }
-    let drop = level * 7;
-    return if drop > 100 { 100 } else { drop };
+    if level >= 15 { return 100; }
+    return level * 7;
 }

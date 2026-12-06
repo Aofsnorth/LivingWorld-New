@@ -15,15 +15,28 @@ import entity.mob.physics;
 fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, dz: f64, speed: f64, face: bool) {
     if idx < 0 || idx >= s.mobs.len { return; }
     let m .= s.mobs[idx];
+    if !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z)
+        || !is_finite(dx) || !is_finite(dz) || !is_finite(speed) || speed <= 0.0 {
+        return;
+    }
     let dl = sqrt(dx * dx + dz * dz);
-    if dl < 0.0001 { return; }
+    if !is_finite(dl) || dl < 0.0001 { return; }
 
     var step = speed * SPEED_TO_BLOCKS_PER_TICK;
     if m.baby { step *= 1.5; }
+    if !is_finite(step) || step <= 0.0 { return; }
 
     if def.movement_mode == MOVE_FLY || def.movement_mode == MOVE_HOVER {
-        m.x += (dx / dl) * step;
-        m.z += (dz / dl) * step;
+        let nx = m.x + (dx / dl) * step;
+        let nz = m.z + (dz / dl) * step;
+        if is_finite(nx) && is_finite(nz) {
+            m.x = nx;
+            m.z = nz;
+        }
+        let min_y = mob_dim_min_y(m.dim);
+        let max_y = mob_fly_max_y(m, def);
+        if m.y > max_y { m.y = max_y; }
+        else if m.y < min_y { m.y = min_y; }
         if face {
             set_body_yaw(m, atan2(-dx, dz) * RAD_TO_DEG);
         }
@@ -232,26 +245,40 @@ fn navigate_to_with_scratch(
 ) {
     if idx < 0 || idx >= s.mobs.len { return; }
     let m .= s.mobs[idx];
+    if !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z)
+        || !is_finite(tx) || !is_finite(ty) || !is_finite(tz) || !is_finite(speed) {
+        return;
+    }
     if def.movement_mode == MOVE_FLY || def.movement_mode == MOVE_HOVER {
-        // Flying/hovering mobs glide smoothly in 3D toward target altitude.
-        let dy = (ty + 1.5) - m.y;
+        // Flying/hovering mobs glide smoothly in 3D toward target altitude within dimension Y bounds.
+        let min_y = mob_dim_min_y(m.dim);
+        let max_y = mob_fly_max_y(m, def);
+        var goal_y = ty + 1.5;
+        if goal_y > max_y { goal_y = max_y; }
+        else if goal_y < min_y { goal_y = min_y; }
+        let dy = goal_y - m.y;
         let vstep = if dy > 0.12 { 0.12 } else if dy < -0.12 { -0.12 } else { dy };
-        m.y += vstep;
+        if is_finite(vstep) {
+            m.y += vstep;
+        }
+        if m.y > max_y { m.y = max_y; }
+        else if m.y < min_y { m.y = min_y; }
         step_horizontal(s, idx, def, w, tx - m.x, tz - m.z, speed, true);
         return;
     }
 
     if def.movement_mode == MOVE_SWIM {
-        let fx = floor(m.x) as i32;
-        let fy = floor(m.y) as i32;
-        let fz = floor(m.z) as i32;
+        let fx = clamp_floor_i32(m.x);
+        let fy = clamp_floor_i32(m.y);
+        let fz = clamp_floor_i32(m.z);
         let in_water = is_block_wet(world::get_block_dim(w, m.dim, fx, fy, fz))
-            || is_block_wet(world::get_block_dim(w, m.dim, fx, floor(m.y + 0.4) as i32, fz));
+            || is_block_wet(world::get_block_dim(w, m.dim, fx, clamp_floor_i32(m.y + 0.4), fz));
         if in_water {
             // Aquatic 3D swimming: adjust vertical velocity smoothly toward target without bouncing out of water.
             let dy = ty - m.y;
             var dv = dy * 0.08;
             if dv > 0.04 { dv = 0.04; } else if dv < -0.04 { dv = -0.04; }
+            if !is_finite(m.vy) { m.vy = 0.0; }
             m.vy += dv;
             if m.vy > 0.12 { m.vy = 0.12; }
             else if m.vy < -0.12 { m.vy = -0.12; }
@@ -260,9 +287,9 @@ fn navigate_to_with_scratch(
         }
     }
 
-    let gx = floor(tx) as i32;
-    let gy = floor(ty) as i32;
-    let gz = floor(tz) as i32;
+    let gx = clamp_floor_i32(tx);
+    let gy = clamp_floor_i32(ty);
+    let gz = clamp_floor_i32(tz);
     if path_goal_stale(s, idx, gx, gz) || m.path_tick <= 0 {
         replan_path_with_scratch(s, idx, def, w, gx, gy, gz, sc);
     }
@@ -396,16 +423,19 @@ fn wander_step(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rng&) {
             if m.vy > 0.06 { m.vy = 0.06; }
             else if m.vy < -0.06 { m.vy = -0.06; }
         }
-        // WaterAvoidingRandomStrollGoal: avoid walking off >2-block cliffs or into water when dry.
+        // WaterAvoidingRandomStrollGoal: avoid walking off >2-block cliffs, into lava, or into water when dry.
         if def.movement_mode != MOVE_SWIM && def.movement_mode != MOVE_FLY && def.movement_mode != MOVE_HOVER {
-            let ahead_x = floor(m.x + dx * 0.8) as i32;
-            let ahead_z = floor(m.z + dz * 0.8) as i32;
-            let ahead_water = is_block_wet(world::get_block_dim(w, m.dim, ahead_x, fy0, ahead_z))
-                || is_block_wet(world::get_block_dim(w, m.dim, ahead_x, fy0 - 1, ahead_z));
-            let has_ground = blocks::is_solid(world::get_block_dim(w, m.dim, ahead_x, fy0, ahead_z))
-                || blocks::is_solid(world::get_block_dim(w, m.dim, ahead_x, fy0 - 1, ahead_z))
+            let ahead_x = clamp_floor_i32(m.x + dx * 0.8);
+            let ahead_z = clamp_floor_i32(m.z + dz * 0.8);
+            let ahead_b0 = world::get_block_dim(w, m.dim, ahead_x, fy0, ahead_z);
+            let ahead_b1 = world::get_block_dim(w, m.dim, ahead_x, fy0 - 1, ahead_z);
+            let ahead_water = is_block_wet(ahead_b0) || is_block_wet(ahead_b1);
+            let in_lava_cur = blocks::is_lava(world::get_block_dim(w, m.dim, fx0, fy0, fz0));
+            let ahead_lava = blocks::is_lava(ahead_b0) || blocks::is_lava(ahead_b1);
+            let has_ground = blocks::is_solid(ahead_b0)
+                || blocks::is_solid(ahead_b1)
                 || blocks::is_solid(world::get_block_dim(w, m.dim, ahead_x, fy0 - 2, ahead_z));
-            if (!in_water_cur && ahead_water) || (!in_water_cur && !has_ground) {
+            if (!in_water_cur && ahead_water) || (!in_lava_cur && ahead_lava) || (!in_water_cur && !has_ground) {
                 set_body_yaw(m, (m.yaw as f64) + 120.0 + r.rand_flt() * 120.0);
                 m.walk_ticks = 0;
                 m.wander_timer = 15 + (r.rand_int(35) as i16);

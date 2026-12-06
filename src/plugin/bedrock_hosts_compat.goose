@@ -86,14 +86,114 @@ fn bh_copy_version_or_default(dst: u8[..32]&, ver: const u8[:]) {
     if ver.len > 0 { copy_ext_32(dst, ver); } else { copy_ext_32(dst, "0.1.0"); }
 }
 
-fn bh_contains_ci(haystack: const u8[:], needle: const u8[:]) -> bool {
-    if needle.len == 0 { return true; }
-    if haystack.len < needle.len { return false; }
-    let limit = haystack.len - needle.len + 1;
-    for i in limit {
-        if ext_eq_ci(haystack[i..i + needle.len], needle) { return true; }
+fn bh_eq(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        if a[i] != b[i] { return false; }
     }
-    return false;
+    return true;
+}
+
+fn bh_is_endstone_ep_header(hdr: const u8[:]) -> bool {
+    // Match exact dotted header `project.entry-points.endstone` (last segment optionally quoted).
+    var seg: i32 = 0;
+    var i:   i64 = 0;
+    while i <= hdr.len {
+        var in_dq = false;
+        var in_sq = false;
+        let start = i;
+        while i < hdr.len {
+            let c = hdr[i];
+            if in_dq {
+                if c == '\\' && i + 1 < hdr.len { i += 2; continue; }
+                if c == '"' { in_dq = false; }
+            } else if in_sq {
+                if c == '\'' { in_sq = false; }
+            } else if c == '"' {
+                in_dq = true;
+            } else if c == '\'' {
+                in_sq = true;
+            } else if c == '.' {
+                break;
+            }
+            i++;
+        }
+        if in_dq || in_sq { return false; }
+        let part = ext_unquote(hdr[start..i]);
+        if seg == 0 && !bh_eq(part, "project") { return false; }
+        if seg == 1 && !bh_eq(part, "entry-points") { return false; }
+        if seg == 2 && !bh_eq(part, "endstone") { return false; }
+        seg++;
+        if i == hdr.len { break; }
+        i++;
+    }
+    return seg == 3;
+}
+
+fn bh_toml_strip_comment(line: const u8[:]) -> const u8[:] {
+    var in_dq = false;
+    var in_sq = false;
+    var i: i64 = 0;
+    while i < line.len {
+        let c = line[i];
+        if in_dq {
+            if c == '\\' && i + 1 < line.len { i += 2; continue; }
+            if c == '"' { in_dq = false; }
+        } else if in_sq {
+            if c == '\'' { in_sq = false; }
+        } else if c == '"' {
+            in_dq = true;
+        } else if c == '\'' {
+            in_sq = true;
+        } else if c == '#' {
+            return line[..i];
+        }
+        i++;
+    }
+    return line;
+}
+
+fn bh_toml_has_triple(s: const u8[:], pos: i64, q: u8) -> bool {
+    return pos + 3 <= s.len && s[pos] == q && s[pos + 1] == q && s[pos + 2] == q;
+}
+
+fn bh_toml_find_ml_close(s: const u8[:], start: i64, q: u8) -> i64 {
+    var i = start;
+    while i < s.len {
+        if q == '"' && s[i] == '\\' && i + 1 < s.len { i += 2; continue; }
+        if bh_toml_has_triple(s, i, q) { return i + 3; }
+        i++;
+    }
+    return -1;
+}
+
+fn bh_toml_find_eq(line: const u8[:]) -> i64 {
+    var in_dq = false;
+    var in_sq = false;
+    var i: i64 = 0;
+    while i < line.len {
+        let c = line[i];
+        if in_dq {
+            if c == '\\' && i + 1 < line.len { i += 2; continue; }
+            if c == '"' { in_dq = false; }
+        } else if in_sq {
+            if c == '\'' { in_sq = false; }
+        } else if c == '"' {
+            in_dq = true;
+        } else if c == '\'' {
+            in_sq = true;
+        } else if c == '=' {
+            return i;
+        }
+        i++;
+    }
+    return -1;
+}
+
+fn bh_is_native_entrypoint(ep: const u8[:]) -> bool {
+    return ext_ends_with_ci(ep, ".so")
+        || ext_ends_with_ci(ep, ".dll")
+        || ext_ends_with_ci(ep, ".dylib");
 }
 
 fn bh_is_bds_hook_type(t: const u8[:]) -> bool {
@@ -112,52 +212,103 @@ fn parse_endstone_pyproject(text: const u8[:], out: EndstonePluginMeta&) -> bool
     out.is_python = true;
 
     // Sections: 0=other, 1=[project], 2=[project.entry-points."endstone"], 3=[tool.endstone]
-    var section: u8  = 0;
-    var pos:     i64 = 0;
+    var section:  u8  = 0;
+    var ml_quote: u8  = 0;
+    var pos:      i64 = 0;
     while pos < text.len {
         var end = pos;
         while end < text.len && text[end] != '\n' { end++; }
-        let line = ext_trim(ext_strip_comment(text[pos..end]));
+        let raw_line = text[pos..end];
         pos = if end < text.len { end + 1 } else { text.len };
 
+        if ml_quote != 0 {
+            let close_pos = bh_toml_find_ml_close(raw_line, 0, ml_quote);
+            if close_pos >= 0 { ml_quote = 0; }
+            continue;
+        }
+
+        let trimmed_raw = ext_trim(raw_line);
+        if trimmed_raw.len == 0 || trimmed_raw[0] == '#' { continue; }
+
+        let eq_raw = bh_toml_find_eq(raw_line);
+        if eq_raw > 0 {
+            let rhs_raw = ext_trim(raw_line[eq_raw + 1..]);
+            if bh_toml_has_triple(rhs_raw, 0, '"') || bh_toml_has_triple(rhs_raw, 0, '\'') {
+                let q = rhs_raw[0];
+                let close_pos = bh_toml_find_ml_close(rhs_raw, 3, q);
+                if close_pos < 0 {
+                    ml_quote = q;
+                    continue;
+                }
+                let key = ext_unquote(raw_line[..eq_raw]);
+                let val = rhs_raw[3..close_pos - 3];
+                if section == 1 {
+                    if bh_eq(key, "name") { copy_ext_64(out.name, val); }
+                    else if bh_eq(key, "version") { copy_ext_32(out.version, val); }
+                } else if section == 2 {
+                    if out.entrypoint.len == 0 && val.len > 0 {
+                        copy_ext_128(out.entrypoint, val);
+                        if out.name.len == 0 && key.len > 0 { copy_ext_64(out.name, key); }
+                    }
+                } else if section == 3 {
+                    if bh_eq(key, "api-version") || bh_eq(key, "api_version") {
+                        copy_ext_32(out.api_version, val);
+                    } else if bh_eq(key, "entrypoint") && out.entrypoint.len == 0 {
+                        copy_ext_128(out.entrypoint, val);
+                    }
+                }
+                continue;
+            }
+        }
+
+        let line = ext_trim(bh_toml_strip_comment(raw_line));
         if line.len == 0 { continue; }
         if line[0] == '[' && line[line.len - 1] == ']' {
+            if line.len >= 2 && line[1] == '[' {
+                section = 0;
+                continue;
+            }
             let hdr = ext_trim(line[1..line.len - 1]);
-            if ext_eq_ci(hdr, "project") { section = 1; }
-            else if bh_contains_ci(hdr, "entry-points") && bh_contains_ci(hdr, "endstone") { section = 2; }
-            else if ext_eq_ci(hdr, "tool.endstone") { section = 3; }
+            if bh_eq(hdr, "project") { section = 1; }
+            else if bh_is_endstone_ep_header(hdr) { section = 2; }
+            else if bh_eq(hdr, "tool.endstone") { section = 3; }
             else { section = 0; }
             continue;
         }
 
-        var eq_idx: i64 = -1;
-        for i in line.len {
-            if line[i] == '=' { eq_idx = i; break; }
-        }
+        let eq_idx = bh_toml_find_eq(line);
         if eq_idx <= 0 { continue; }
-        let key = ext_unquote(line[..eq_idx]);
-        let val = ext_unquote(line[eq_idx + 1..]);
+        let key_raw = ext_trim(line[..eq_idx]);
+        let val_raw = ext_trim(line[eq_idx + 1..]);
+        if key_raw.len == 0 || val_raw.len == 0 { continue; }
+        // Reject unclosed single-line string values.
+        if (val_raw[0] == '"' && (val_raw.len < 2 || val_raw[val_raw.len - 1] != '"'))
+            || (val_raw[0] == '\'' && (val_raw.len < 2 || val_raw[val_raw.len - 1] != '\''))
+        {
+            continue;
+        }
+        let key = ext_unquote(key_raw);
+        let val = ext_unquote(val_raw);
 
         if section == 1 {
-            if ext_eq_ci(key, "name") { copy_ext_64(out.name, val); }
-            else if ext_eq_ci(key, "version") { copy_ext_32(out.version, val); }
+            if bh_eq(key, "name") { copy_ext_64(out.name, val); }
+            else if bh_eq(key, "version") { copy_ext_32(out.version, val); }
         } else if section == 2 {
             if out.entrypoint.len == 0 && val.len > 0 {
                 copy_ext_128(out.entrypoint, val);
                 if out.name.len == 0 && key.len > 0 { copy_ext_64(out.name, key); }
             }
         } else if section == 3 {
-            if ext_eq_ci(key, "api-version") || ext_eq_ci(key, "api_version") {
+            if bh_eq(key, "api-version") || bh_eq(key, "api_version") {
                 copy_ext_32(out.api_version, val);
-            } else if ext_eq_ci(key, "entrypoint") && out.entrypoint.len == 0 {
+            } else if bh_eq(key, "entrypoint") && out.entrypoint.len == 0 {
                 copy_ext_128(out.entrypoint, val);
             }
         }
     }
 
-    if ext_ends_with_ci(out.entrypoint, ".so")
-        || ext_ends_with_ci(out.entrypoint, ".dll")
-        || ext_ends_with_ci(out.entrypoint, ".dylib") {
+    if ml_quote != 0 { return false; }
+    if bh_is_native_entrypoint(out.entrypoint) {
         out.is_python = false;
     }
     return out.name.len > 0;
@@ -165,6 +316,7 @@ fn parse_endstone_pyproject(text: const u8[:], out: EndstonePluginMeta&) -> bool
 
 fn endstone_meta_to_manifest(meta: EndstonePluginMeta&, out: ExtensionManifest&) -> bool {
     bh_reset_manifest(out, PROVIDER_ENDSTONE);
+    if !meta.is_python || bh_is_native_entrypoint(meta.entrypoint) { return false; }
     bh_normalize_id(out.id, meta.name);
     if out.id.len == 0 { return false; }
     copy_ext_64(out.name, meta.name);
@@ -226,16 +378,100 @@ fn bh_json_skip_ws(s: const u8[:], pos: i64) -> i64 {
     return i;
 }
 
-fn bh_json_read_quoted(s: const u8[:], start: i64) -> const u8[:], i64, bool {
-    if start >= s.len || s[start] != '"' { return "", start, false; }
+fn bh_hex_val(c: u8) -> i32 {
+    if c >= '0' && c <= '9' { return c - '0'; }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10; }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10; }
+    return -1;
+}
+
+fn bh_parse_hex4(s: const u8[:], pos: i64) -> i32 {
+    if pos + 4 > s.len { return -1; }
+    let d0 = bh_hex_val(s[pos]);
+    let d1 = bh_hex_val(s[pos + 1]);
+    let d2 = bh_hex_val(s[pos + 2]);
+    let d3 = bh_hex_val(s[pos + 3]);
+    if d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0 { return -1; }
+    return (d0 << 12) | (d1 << 8) | (d2 << 4) | d3;
+}
+
+fn bh_push_utf8_128(dst: u8[..128]&, cp: i32) {
+    if cp <= 0x7F {
+        if dst.len < 128 { dst.push(cp as u8); }
+    } else if cp <= 0x7FF {
+        if dst.len + 2 <= 128 {
+            dst.push((0xC0 | (cp >> 6)) as u8);
+            dst.push((0x80 | (cp & 0x3F)) as u8);
+        }
+    } else if cp <= 0xFFFF {
+        if dst.len + 3 <= 128 {
+            dst.push((0xE0 | (cp >> 12)) as u8);
+            dst.push((0x80 | ((cp >> 6) & 0x3F)) as u8);
+            dst.push((0x80 | (cp & 0x3F)) as u8);
+        }
+    } else if cp <= 0x10FFFF {
+        if dst.len + 4 <= 128 {
+            dst.push((0xF0 | (cp >> 18)) as u8);
+            dst.push((0x80 | ((cp >> 12) & 0x3F)) as u8);
+            dst.push((0x80 | ((cp >> 6) & 0x3F)) as u8);
+            dst.push((0x80 | (cp & 0x3F)) as u8);
+        }
+    }
+}
+
+fn bh_json_read_quoted(s: const u8[:], start: i64, dst: u8[..128]&) -> i64, bool {
+    dst.clear();
+    if start >= s.len || s[start] != '"' { return start, false; }
     var i = start + 1;
-    let body_start = i;
     while i < s.len {
-        if s[i] == '\\' && i + 1 < s.len { i = i + 2; continue; }
-        if s[i] == '"' { return s[body_start..i], i + 1, true; }
+        let c = s[i];
+        if c == '"' { return i + 1, true; }
+        if c < 0x20 { return s.len, false; }
+        if c == '\\' {
+            i++;
+            if i >= s.len { return s.len, false; }
+            let esc = s[i];
+            i++;
+            if esc == '"' || esc == '\\' || esc == '/' {
+                if dst.len < 128 { dst.push(esc); }
+            } else if esc == 'b' {
+                if dst.len < 128 { dst.push(8); }
+            } else if esc == 'f' {
+                if dst.len < 128 { dst.push(12); }
+            } else if esc == 'n' {
+                if dst.len < 128 { dst.push(10); }
+            } else if esc == 'r' {
+                if dst.len < 128 { dst.push(13); }
+            } else if esc == 't' {
+                if dst.len < 128 { dst.push(9); }
+            } else if esc == 'u' {
+                let u1 = bh_parse_hex4(s, i);
+                if u1 < 0 { return s.len, false; }
+                i += 4;
+                var cp = u1;
+                if u1 >= 0xD800 && u1 <= 0xDBFF {
+                    if i + 6 > s.len || s[i] != '\\' || s[i + 1] != 'u' { return s.len, false; }
+                    let u2 = bh_parse_hex4(s, i + 2);
+                    if u2 < 0xDC00 || u2 > 0xDFFF { return s.len, false; }
+                    i += 6;
+                    cp = 0x10000 + ((u1 - 0xD800) << 10) + (u2 - 0xDC00);
+                } else if u1 >= 0xDC00 && u1 <= 0xDFFF {
+                    return s.len, false;
+                }
+                bh_push_utf8_128(dst, cp);
+            } else {
+                return s.len, false;
+            }
+            continue;
+        }
+        if dst.len < 128 { dst.push(c); }
         i++;
     }
-    return "", s.len, false;
+    return s.len, false;
+}
+
+fn bh_json_is_delim(c: u8) -> bool {
+    return c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
 
 fn parse_levilamina_manifest(json_text: const u8[:], out: LeviLaminaMeta&) -> bool {
@@ -245,43 +481,77 @@ fn parse_levilamina_manifest(json_text: const u8[:], out: LeviLaminaMeta&) -> bo
     out.type_str.clear();
     out.uses_bds_hooks = false;
 
-    var depth: i32 = 0;
-    var i:     i64 = 0;
+    var depth:     i32       = 0;
+    var arr_depth: i32       = 0;
+    var saw_root:  bool      = false;
+    var key:       u8[..128] = "";
+    var val:       u8[..128] = "";
+    var i:         i64       = 0;
     while i < json_text.len {
         let c = json_text[i];
-        if c == '{' { depth++; i++; continue; }
-        if c == '}' { if depth > 0 { depth--; } i++; continue; }
+        if c == '{' {
+            depth++;
+            saw_root = true;
+            i++;
+            continue;
+        }
+        if c == '}' {
+            if depth <= 0 { return false; }
+            depth--;
+            i++;
+            continue;
+        }
+        if c == '[' { arr_depth++; i++; continue; }
+        if c == ']' {
+            if arr_depth <= 0 { return false; }
+            arr_depth--;
+            i++;
+            continue;
+        }
         if c == '"' {
-            let key, next_i, ok = bh_json_read_quoted(json_text, i);
+            let next_i, ok = bh_json_read_quoted(json_text, i, key);
             i = next_i;
-            if !ok || depth != 1 { continue; }
+            if !ok { return false; }
+            if depth != 1 || arr_depth != 0 { continue; }
             let colon = bh_json_skip_ws(json_text, i);
             if colon >= json_text.len || json_text[colon] != ':' { continue; }
             let val_pos = bh_json_skip_ws(json_text, colon + 1);
-            if val_pos >= json_text.len { break; }
+            if val_pos >= json_text.len { return false; }
 
-            if json_text[val_pos] == '"' {
-                let val, after_val, vok = bh_json_read_quoted(json_text, val_pos);
+            let vc = json_text[val_pos];
+            if vc == '"' {
+                let after_val, vok = bh_json_read_quoted(json_text, val_pos, val);
                 i = after_val;
-                if !vok { continue; }
+                if !vok { return false; }
                 if ext_eq_ci(key, "name") { copy_ext_64(out.name, val); }
                 else if ext_eq_ci(key, "version") { copy_ext_32(out.version, val); }
                 else if ext_eq_ci(key, "entry") { copy_ext_128(out.entry, val); }
-                else if ext_eq_ci(key, "type") { copy_ext_32(out.type_str, val); }
-            } else if val_pos + 4 <= json_text.len && ext_eq_ci(json_text[val_pos..val_pos + 4], "true") {
+                else if ext_eq_ci(key, "type") {
+                    copy_ext_32(out.type_str, val);
+                    if bh_is_bds_hook_type(val) { out.uses_bds_hooks = true; }
+                }
+            } else if vc == '{' || vc == '[' || vc == '}' || vc == ']' {
+                // Re-enter main loop so nesting depth stays accurate on nested objects/arrays.
+                i = val_pos;
+            } else if val_pos + 4 <= json_text.len
+                && bh_eq(json_text[val_pos..val_pos + 4], "true")
+                && (val_pos + 4 == json_text.len || bh_json_is_delim(json_text[val_pos + 4]))
+            {
                 if ext_eq_ci(key, "uses_bds_hooks") || ext_eq_ci(key, "bds_hooks")
                     || ext_eq_ci(key, "binary_patch") || ext_eq_ci(key, "memory_hooks") {
                     out.uses_bds_hooks = true;
                 }
                 i = val_pos + 4;
             } else {
-                i = val_pos + 1;
+                i = val_pos;
+                while i < json_text.len && !bh_json_is_delim(json_text[i]) { i++; }
             }
             continue;
         }
         i++;
     }
 
+    if !saw_root || depth != 0 || arr_depth != 0 { return false; }
     if bh_is_bds_hook_type(out.type_str) { out.uses_bds_hooks = true; }
     return out.name.len > 0;
 }

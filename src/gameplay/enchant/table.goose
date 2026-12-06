@@ -44,7 +44,8 @@ fn java_random_next_int(jr: JavaRandom&, bound: i32) -> i32 {
     while true {
         bits = java_random_next(jr, 31);
         val = bits % bound;
-        if bits - val + (bound - 1) >= 0 { break; }
+        // Exact Java Random.nextInt rejection condition in i64 (avoids i32 wrap UB; Java rejects when sum > 0x7FFFFFFF).
+        if (bits as i64) - val + (bound - 1) <= 2147483647 { break; }
     }
     return val;
 }
@@ -131,9 +132,10 @@ fn is_table_enchantable(item_id: u16) -> bool {
 
 fn is_anvil_enchantable(item_id: u16) -> bool {
     if item_id == item::ITEM_AIR { return false; }
-    if item_enchantability(item_id) > 0 { return true; }
     var name: u8[>..] = [];
     item::append_name(item_id, name);
+    if name == "minecraft:book" { return false; }
+    if item_enchantability(item_id) > 0 { return true; }
     return name == "minecraft:enchanted_book"
         || name == "minecraft:compass"
         || name == "minecraft:recovery_compass"
@@ -152,7 +154,7 @@ fn is_enchant_eligible(ench_id: u8, item_id: u16, via_anvil: bool) -> bool {
     item::append_name(item_id, name);
 
     if name == "minecraft:book" {
-        return true;
+        return !via_anvil;
     }
     if name == "minecraft:enchanted_book" {
         return via_anvil;
@@ -166,7 +168,6 @@ fn is_enchant_eligible(ench_id: u8, item_id: u16, via_anvil: bool) -> bool {
     if name == "minecraft:shears" {
         return via_anvil
             && (ench_id == ENCH_EFFICIENCY
-                || ench_id == ENCH_SILK_TOUCH
                 || ench_id == ENCH_UNBREAKING
                 || ench_id == ENCH_MENDING
                 || ench_id == ENCH_VANISHING_CURSE);
@@ -369,7 +370,8 @@ fn roll_enchant(item_id: u16, tier: i32, r: rng&) -> u8, u8 {
     var t = tier;
     if t < 0 { t = 0; }
     if t > 2 { t = 2; }
-    var lvl = 1 + t + (r.rand_int(2) as i32);
+    let spread: i64 = if t == 2 && cap >= 5 { 3 } else { 2 };
+    var lvl = 1 + t + (r.rand_int(spread) as i32);
     if lvl > cap { lvl = cap; }
     if lvl < 1 { lvl = 1; }
     return ench, lvl as u8;

@@ -141,7 +141,9 @@ fn dispatch_world(
                 set_out(res, "Invalid tick amount");
                 return true;
             }
-            var next = (w.daytime + delta) % 24000;
+            let base_mod = w.daytime % 24000;
+            let delta_mod = delta % 24000;
+            var next = (base_mod + delta_mod) % 24000;
             if next < 0 { next += 24000; }
             w.daytime = next;
             res.action = CommandActionKind.SetTime;
@@ -483,10 +485,13 @@ fn dispatch_world(
             set_out(res, "Unknown biome");
             return true;
         }
+        let dim = sender_dim(pmgr, sender);
+        let dim_min_y = if dim == world::DIM_NETHER || dim == world::DIM_END { 0 } else { chunk::MIN_Y };
+        let dim_max_y = if dim == world::DIM_NETHER { 127 } else if dim == world::DIM_END { 255 } else { chunk::MAX_Y };
         let min_x = min(x1, x2);
         let max_x = max(x1, x2);
-        let min_y = max(min(y1, y2), chunk::MIN_Y);
-        let max_y = min(max(y1, y2), chunk::MAX_Y);
+        let min_y = max(min(y1, y2), dim_min_y);
+        let max_y = min(max(y1, y2), dim_max_y);
         let min_z = min(z1, z2);
         let max_z = max(z1, z2);
         if min_y > max_y {
@@ -494,13 +499,14 @@ fn dispatch_world(
             set_out(res, "Y range out of world bounds");
             return true;
         }
-        let vol: i64 = ((max_x - min_x + 1) as i64) * (max_y - min_y + 1) * (max_z - min_z + 1);
-        if vol > 32768 {
+        let sx_len = (max_x as i64) - min_x + 1;
+        let sy_len = (max_y as i64) - min_y + 1;
+        let sz_len = (max_z as i64) - min_z + 1;
+        if sx_len > 32768 || sy_len > 32768 || sz_len > 32768 || sx_len * sy_len > 32768 || sx_len * sy_len * sz_len > 32768 {
             res.ok = false;
             set_out(res, "Too many blocks in the specified area (max 32768)");
             return true;
         }
-        let dim = sender_dim(pmgr, sender);
         var changed: i32 = 0;
         var bz = min_z;
         while bz <= max_z {
@@ -557,19 +563,23 @@ fn dispatch_world(
             let scz = world::floor_div16(sz as i32);
             let loc_dim = sender_dim(pmgr, sender);
             var found = false;
-            var fx: i32 = sx as i32;
-            var fz: i32 = sz as i32;
+            var best_dist_sq: i64 = 257;
+            var fx:           i32 = sx as i32;
+            var fz:           i32 = sz as i32;
             for i in w.chunks.len {
                 let c .= w.chunks[i];
                 if c.dim != loc_dim { continue; }
-                let dx = c.cx - scx;
-                let dz = c.cz - scz;
-                if dx * dx + dz * dz > 256 { continue; }
+                let dx: i64 = (c.cx as i64) - scx;
+                let dz: i64 = (c.cz as i64) - scz;
+                if dx < -16 || dx > 16 || dz < -16 || dz > 16 { continue; }
+                let dist_sq = dx * dx + dz * dz;
+                if dist_sq > 256 || dist_sq >= best_dist_sq { continue; }
                 if chunk::get_biome(c, 8, 8) == target_bid {
+                    best_dist_sq = dist_sq;
                     fx = c.cx * 16 + 8;
                     fz = c.cz * 16 + 8;
                     found = true;
-                    break;
+                    if dist_sq == 0 { break; }
                 }
             }
             res.dim = loc_dim;

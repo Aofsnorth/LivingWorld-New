@@ -6,8 +6,10 @@
 // Invariants:
 // - `apply_selector_kv` rejects empty keys, malformed quoted names, invalid gamemodes, or
 //   unrecognized keys by returning `false` without panicking.
-// - Supports up to 5 concurrent `tag=` predicates per selector (1 primary + 4 `extra_tags`) and
-//   truncates tag/team/name values safely to 32 bytes.
+// - Supports up to 17 distinct `tag=` predicates per selector (1 primary + 16 `extra_tags`),
+//   up to 17 distinct negated `type=!`/`name=!`/`team=!` predicates, up to 9 negated `gamemode=!`
+//   predicates, rejects overflow or duplicate positive `type=`/`name=`/`gamemode=`/`team=` instead
+//   of silently overwriting/dropping, and truncates tag/team/name values safely to 32 bytes.
 namespace command;
 
 import std;
@@ -15,6 +17,24 @@ import math;
 import command.parser.parser;
 
 import command.selector.meta;
+
+fn push_unique_neg_str(list: u8[..32][..16]&, val: u8[..32]) -> bool {
+    for existing in list {
+        if eq_ci(existing, val) { return true; }
+    }
+    if list.len >= 16 { return false; }
+    list.push(val);
+    return true;
+}
+
+fn push_unique_neg_i32(list: i32[..8]&, val: i32) -> bool {
+    for existing in list {
+        if existing == val { return true; }
+    }
+    if list.len >= 8 { return false; }
+    list.push(val);
+    return true;
+}
 
 fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8[:]) -> bool {
     let key = lower_copy32(trim_slice(key_raw));
@@ -44,40 +64,66 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
             f.tag_neg = is_neg;
             f.tag_empty = is_empty;
             f.tag = tag_val;
-        } else if f.extra_tag_count < 4 {
-            let slot = f.extra_tag_count;
-            f.extra_tag_negs[slot] = is_neg;
-            f.extra_tag_empties[slot] = is_empty;
-            f.extra_tags[slot] = tag_val;
-            f.extra_tag_count++;
+            return true;
         }
+        if f.tag_neg == is_neg && f.tag_empty == is_empty && (is_empty || eq_ci(f.tag, tag_val)) {
+            return true;
+        }
+        for i in f.extra_tags.len {
+            if f.extra_tag_negs[i] == is_neg && f.extra_tag_empties[i] == is_empty
+                && (is_empty || eq_ci(f.extra_tags[i], tag_val)) {
+                return true;
+            }
+        }
+        if f.extra_tags.len >= 16 { return false; }
+        f.extra_tag_negs.push(is_neg);
+        f.extra_tag_empties.push(is_empty);
+        f.extra_tags.push(tag_val);
         return true;
     }
 
     if key == "team" {
-        f.has_team = true;
+        var is_neg = false;
+        var is_empty = false;
+        var team_val: u8[..32] = "";
         if val.len == 0 {
-            f.team_neg = false;
-            f.team_empty = true;
-            f.team.clear();
-            return true;
-        }
-        if val == "!" {
-            f.team_neg = true;
-            f.team_empty = true;
-            f.team.clear();
-            return true;
-        }
-        var v = val;
-        if v[0] == '!' {
-            f.team_neg = true;
-            v = v[1..];
+            is_empty = true;
+        } else if val == "!" {
+            is_neg = true;
+            is_empty = true;
         } else {
-            f.team_neg = false;
+            var v = val;
+            if v[0] == '!' {
+                is_neg = true;
+                v = v[1..];
+            }
+            if v.len == 0 { return false; }
+            copy_u8_32(team_val, v);
         }
-        if v.len == 0 { return false; }
-        f.team_empty = false;
-        copy_u8_32(f.team, v);
+        if !f.has_team {
+            f.has_team = true;
+            f.team_neg = is_neg;
+            f.team_empty = is_empty;
+            f.team = team_val;
+            return true;
+        }
+        if is_neg {
+            if is_empty {
+                f.extra_team_require_any = true;
+                return true;
+            }
+            if f.team_neg && !f.team_empty && eq_ci(f.team, team_val) { return true; }
+            return push_unique_neg_str(f.extra_neg_teams, team_val);
+        }
+        if !f.team_neg { return false; }
+        if f.team_empty {
+            f.extra_team_require_any = true;
+        } else if !push_unique_neg_str(f.extra_neg_teams, f.team) {
+            return false;
+        }
+        f.team_neg = false;
+        f.team_empty = is_empty;
+        f.team = team_val;
         return true;
     }
 
@@ -85,53 +131,90 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
 
     if key == "name" {
         var v = val;
+        var is_neg = false;
         if v[0] == '!' {
-            f.name_neg = true;
+            is_neg = true;
             v = v[1..];
-        } else {
-            f.name_neg = false;
         }
         if v.len == 0 { return false; }
+        var norm_name: u8[..32] = "";
         if v[0] == '"' || v[0] == '\'' {
             let unq, ok_q = parse_quoted_string(v);
             if !ok_q || unq.len == 0 { return false; }
+            norm_name = lower_copy32(unq);
+        } else {
+            norm_name = lower_copy32(v);
+        }
+        if !f.has_name {
             f.has_name = true;
-            f.name = lower_copy32(unq);
+            f.name_neg = is_neg;
+            f.name = norm_name;
             return true;
         }
-        f.has_name = true;
-        f.name = lower_copy32(v);
+        if is_neg {
+            if f.name_neg && eq_ci(f.name, norm_name) { return true; }
+            return push_unique_neg_str(f.extra_neg_names, norm_name);
+        }
+        if !f.name_neg { return false; }
+        if !push_unique_neg_str(f.extra_neg_names, f.name) { return false; }
+        f.name_neg = false;
+        f.name = norm_name;
         return true;
     }
 
     if key == "gamemode" || key == "m" {
         var v = val;
+        var is_neg = false;
         if v[0] == '!' {
-            f.gamemode_neg = true;
+            is_neg = true;
             v = v[1..];
-        } else {
-            f.gamemode_neg = false;
         }
         let gm, ok = parse_gamemode(v);
         if !ok { return false; }
-        f.has_gamemode = true;
+        if !f.has_gamemode {
+            f.has_gamemode = true;
+            f.gamemode_neg = is_neg;
+            f.gamemode = gm;
+            return true;
+        }
+        if is_neg {
+            if f.gamemode_neg && f.gamemode == gm { return true; }
+            return push_unique_neg_i32(f.extra_neg_gamemodes, gm);
+        }
+        if !f.gamemode_neg { return false; }
+        if !push_unique_neg_i32(f.extra_neg_gamemodes, f.gamemode) { return false; }
+        f.gamemode_neg = false;
         f.gamemode = gm;
         return true;
     }
 
     if key == "type" {
         var v = val;
+        var is_neg = false;
         if v[0] == '!' {
-            f.type_neg = true;
+            is_neg = true;
             v = v[1..];
-        } else {
-            f.type_neg = false;
         }
         if v.len == 0 { return false; }
-        let lc = lower_copy32(v);
+        let lc = lower_copy96(v);
+        if lc == "minecraft:" { return false; }
         let stripped = strip_minecraft_prefix(lc);
-        f.has_type = true;
-        f.entity_type = lower_copy32(stripped);
+        if stripped.len == 0 { return false; }
+        let norm_type = lower_copy32(stripped);
+        if !f.has_type {
+            f.has_type = true;
+            f.type_neg = is_neg;
+            f.entity_type = norm_type;
+            return true;
+        }
+        if is_neg {
+            if f.type_neg && eq_ci(f.entity_type, norm_type) { return true; }
+            return push_unique_neg_str(f.extra_neg_types, norm_type);
+        }
+        if !f.type_neg { return false; }
+        if !push_unique_neg_str(f.extra_neg_types, f.entity_type) { return false; }
+        f.type_neg = false;
+        f.entity_type = norm_type;
         return true;
     }
 

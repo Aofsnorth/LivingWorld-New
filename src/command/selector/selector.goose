@@ -32,7 +32,7 @@ fn single_tag_matches(entity: const u8[:], is_neg: bool, is_empty: bool, tag: co
 fn entity_matches_tags_and_team(entity: const u8[:], f: SelectorFilter&) -> bool {
     if f.has_tag {
         if !single_tag_matches(entity, f.tag_neg, f.tag_empty, f.tag) { return false; }
-        for i in f.extra_tag_count {
+        for i in f.extra_tags.len {
             if !single_tag_matches(entity, f.extra_tag_negs[i], f.extra_tag_empties[i], f.extra_tags[i]) {
                 return false;
             }
@@ -54,6 +54,10 @@ fn entity_matches_tags_and_team(entity: const u8[:], f: SelectorFilter&) -> bool
             } else {
                 if !matched { return false; }
             }
+        }
+        if f.extra_team_require_any && cur_team.len == 0 { return false; }
+        for nt in f.extra_neg_teams {
+            if cur_team.len > 0 && eq_ci(cur_team, nt) { return false; }
         }
     }
     return true;
@@ -85,12 +89,17 @@ fn selector_is_world_limited(f: SelectorFilter&) -> bool {
 
 fn player_matches_filter(p: player::Player&, f: SelectorFilter&, ox: f64, oy: f64, oz: f64) -> bool {
     if !p.online { return false; }
+    // Vanilla Java 26.3: @p, @r, @e, @n require living targets; @a and @s include dead online players.
+    if !p.alive && (f.kind == 'p' || f.kind == 'r' || f.kind == 'e' || f.kind == 'n') { return false; }
     if f.has_type {
         let is_player = f.entity_type == "player";
         if f.type_neg {
             if is_player { return false; }
         } else {
             if !is_player { return false; }
+        }
+        for nt in f.extra_neg_types {
+            if nt == "player" { return false; }
         }
     }
     if f.has_name {
@@ -100,6 +109,9 @@ fn player_matches_filter(p: player::Player&, f: SelectorFilter&, ox: f64, oy: f6
         } else {
             if !matched { return false; }
         }
+        for nn in f.extra_neg_names {
+            if eq_ci(p.username, nn) { return false; }
+        }
     }
     if f.has_gamemode {
         let matched = p.gamemode == f.gamemode;
@@ -107,6 +119,9 @@ fn player_matches_filter(p: player::Player&, f: SelectorFilter&, ox: f64, oy: f6
             if matched { return false; }
         } else {
             if !matched { return false; }
+        }
+        for ng in f.extra_neg_gamemodes {
+            if p.gamemode == ng { return false; }
         }
     }
     if !entity_matches_tags_and_team(p.username, f) { return false; }
@@ -119,10 +134,17 @@ fn player_matches_filter(p: player::Player&, f: SelectorFilter&, ox: f64, oy: f6
         let dy = p.y - oy;
         let dz = p.z - oz;
         let d = sqrt(dx * dx + dy * dy + dz * dz);
-        if f.has_dist_min && d < f.dist_min { return false; }
-        if f.has_dist_max && d > f.dist_max { return false; }
+        if !is_finite(d) { return false; }
+        if f.has_dist_min && !(d >= f.dist_min) { return false; }
+        if f.has_dist_max && !(d <= f.dist_max) { return false; }
     }
     return true;
+}
+
+fn dist_comes_before(cand_d: f64, existing_d: f64, furthest: bool) -> bool {
+    if !is_finite(cand_d) { return false; }
+    if !is_finite(existing_d) { return true; }
+    return if furthest { cand_d > existing_d } else { cand_d < existing_d };
 }
 
 fn player_matches_filter_dim(
@@ -183,51 +205,66 @@ fn resolve_targets_at_dim(
         return out, true;
     }
 
-    // Collect all matching online players + their squared distance to origin.
-    var cand_idx:   i64[..64] = [];
-    var cand_dist2: f64[..64] = [];
+    // Determine effective sort mode & collect sorted top-64 across all matching players before capping.
+    let sort_m = selector_effective_sort(f);
+    let is_dist_sort = sort_m == SELECTOR_SORT_NEAREST || sort_m == SELECTOR_SORT_FURTHEST;
+    let furthest = sort_m == SELECTOR_SORT_FURTHEST;
+
+    var cand_idx:      i64[..64] = [];
+    var cand_dist2:    f64[..64] = [];
+    var total_matches: i64       = 0;
     for i in pmgr.players.len {
         if !player_matches_filter_dim(pmgr.players[i], f, ox, oy, oz, exec_dim) { continue; }
-        if cand_idx.len >= 64 { break; }
-        let dx = pmgr.players[i].x - ox;
-        let dy = pmgr.players[i].y - oy;
-        let dz = pmgr.players[i].z - oz;
-        cand_idx.push(i);
-        cand_dist2.push(dx * dx + dy * dy + dz * dz);
+        total_matches++;
+        if is_dist_sort {
+            let dx = pmgr.players[i].x - ox;
+            let dy = pmgr.players[i].y - oy;
+            let dz = pmgr.players[i].z - oz;
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if cand_idx.len < 64 {
+                var pos = cand_idx.len;
+                cand_idx.push(i);
+                cand_dist2.push(d2);
+                while pos > 0 && dist_comes_before(d2, cand_dist2[pos - 1], furthest) {
+                    cand_idx[pos] = cand_idx[pos - 1];
+                    cand_dist2[pos] = cand_dist2[pos - 1];
+                    pos--;
+                }
+                cand_idx[pos] = i;
+                cand_dist2[pos] = d2;
+            } else if dist_comes_before(d2, cand_dist2[63], furthest) {
+                var pos: i64 = 63;
+                while pos > 0 && dist_comes_before(d2, cand_dist2[pos - 1], furthest) {
+                    cand_idx[pos] = cand_idx[pos - 1];
+                    cand_dist2[pos] = cand_dist2[pos - 1];
+                    pos--;
+                }
+                cand_idx[pos] = i;
+                cand_dist2[pos] = d2;
+            }
+        } else if cand_idx.len < 64 {
+            cand_idx.push(i);
+        }
     }
 
     if cand_idx.len == 0 { return out, true; }
 
-    // Determine effective sort mode & limit.
-    let sort_m = selector_effective_sort(f);
-
-    if sort_m == SELECTOR_SORT_NEAREST || sort_m == SELECTOR_SORT_FURTHEST {
-        var i: i64 = 1;
-        while i < cand_idx.len {
-            let ki = cand_idx[i];
-            let kd = cand_dist2[i];
-            var j = i - 1;
-            while j >= 0 {
-                let swap = if sort_m == SELECTOR_SORT_NEAREST {
-                    cand_dist2[j] > kd
-                } else {
-                    cand_dist2[j] < kd
-                };
-                if !swap { break; }
-                cand_idx[j + 1] = cand_idx[j];
-                cand_dist2[j + 1] = cand_dist2[j];
-                j--;
-            }
-            cand_idx[j + 1] = ki;
-            cand_dist2[j + 1] = kd;
-            i++;
-        }
-    } else if sort_m == SELECTOR_SORT_RANDOM && cand_idx.len > 1 {
-        let pick = deterministic_pick_index(sender, cand_idx.len);
-        if pick != 0 {
+    if sort_m == SELECTOR_SORT_RANDOM && total_matches > 1 {
+        let pick = deterministic_pick_index(sender, total_matches);
+        if pick > 0 && pick < cand_idx.len {
             let tmp = cand_idx[0];
             cand_idx[0] = cand_idx[pick];
             cand_idx[pick] = tmp;
+        } else if pick >= cand_idx.len {
+            var seen: i64 = 0;
+            for i in pmgr.players.len {
+                if !player_matches_filter_dim(pmgr.players[i], f, ox, oy, oz, exec_dim) { continue; }
+                if seen == pick {
+                    cand_idx[0] = i;
+                    break;
+                }
+                seen++;
+            }
         }
     }
 

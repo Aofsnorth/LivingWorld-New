@@ -124,6 +124,16 @@ fn spawn_dim(
     yaw:           f32,
     origin:        u8,
 ) -> i32 {
+    var slot: i64 = -1;
+    for i in g_boats.len {
+        if !g_boats[i].alive {
+            slot = i;
+            break;
+        }
+    }
+    if slot < 0 && g_boats.len >= 128 {
+        return -1;
+    }
     let eid = g_next_eid;
     g_next_eid++;
     let b = Boat {
@@ -140,15 +150,9 @@ fn spawn_dim(
         alive:         true,
         dim:           dim,
     };
-    var placed = false;
-    for i in g_boats.len {
-        if !g_boats[i].alive {
-            g_boats[i] = b;
-            placed = true;
-            break;
-        }
-    }
-    if !placed && g_boats.len < 128 {
+    if slot >= 0 {
+        g_boats[slot] = b;
+    } else {
         g_boats.push(b);
     }
     push_event(SyncEvent {
@@ -183,6 +187,7 @@ fn spawn(
 fn mount(bidx: i64, player_eid: i32, origin: u8) -> bool {
     if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive { return false; }
     if player_eid <= 0 || g_boats[bidx].passenger_id > 0 { return false; }
+    if find_by_passenger(player_eid) >= 0 { return false; }
     g_boats[bidx].passenger_id = player_eid;
     push_event(SyncEvent {
         kind:         EV_MOUNT,
@@ -206,8 +211,8 @@ fn mount_dim(bidx: i64, dim: i32, player_eid: i32, origin: u8) -> bool {
 }
 
 fn dismount(bidx: i64, player_eid: i32, origin: u8) -> bool {
-    if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive { return false; }
-    if player_eid > 0 && g_boats[bidx].second_passenger_id == player_eid {
+    if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive || player_eid <= 0 { return false; }
+    if g_boats[bidx].second_passenger_id == player_eid {
         g_boats[bidx].second_passenger_id = -1;
         push_event(SyncEvent {
             kind:         EV_DISMOUNT,
@@ -222,14 +227,13 @@ fn dismount(bidx: i64, player_eid: i32, origin: u8) -> bool {
         });
         return true;
     }
-    let old_p = if g_boats[bidx].passenger_id > 0 { g_boats[bidx].passenger_id } else { player_eid };
-    if g_boats[bidx].passenger_id != player_eid && player_eid > 0 { return false; }
+    if g_boats[bidx].passenger_id != player_eid { return false; }
     g_boats[bidx].passenger_id = -1;
     push_event(SyncEvent {
         kind:         EV_DISMOUNT,
         origin:       origin,
         entity_id:    g_boats[bidx].entity_id,
-        passenger_id: old_p,
+        passenger_id: player_eid,
         x:            g_boats[bidx].x,
         y:            g_boats[bidx].y,
         z:            g_boats[bidx].z,
@@ -298,10 +302,25 @@ fn damage_boat(bidx: i64, amount: f32, instant_break: bool, origin: u8) -> bool,
         return false, -1, item::ITEM_AIR, bx, by, bz;
     }
     let old_rider = g_boats[bidx].passenger_id;
+    let old_second = g_boats[bidx].second_passenger_id;
+    let byaw = g_boats[bidx].yaw;
     let drop_item = g_boats[bidx].item_id;
     g_boats[bidx].passenger_id = -1;
     g_boats[bidx].second_passenger_id = -1;
     g_boats[bidx].alive = false;
+    if old_second > 0 {
+        push_event(SyncEvent {
+            kind:         EV_DISMOUNT,
+            origin:       origin,
+            entity_id:    eid,
+            passenger_id: old_second,
+            x:            bx,
+            y:            by,
+            z:            bz,
+            yaw:          byaw,
+            dim:          bdim,
+        });
+    }
     push_event(SyncEvent {
         kind:         EV_REMOVE,
         origin:       origin,
@@ -353,11 +372,11 @@ fn passenger_count(bidx: i64) -> i32 {
 // Mounts a second passenger in a regular boat (chest boats only allow 1 passenger in vanilla).
 fn mount_passenger(bidx: i64, entity_eid: i32, origin: u8) -> bool {
     if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive || entity_eid <= 0 { return false; }
+    if find_by_passenger(entity_eid) >= 0 { return false; }
     if g_boats[bidx].passenger_id <= 0 {
         return mount(bidx, entity_eid, origin);
     }
     if g_boats[bidx].is_chest_boat || g_boats[bidx].second_passenger_id > 0 { return false; }
-    if g_boats[bidx].passenger_id == entity_eid { return false; }
     g_boats[bidx].second_passenger_id = entity_eid;
     push_event(SyncEvent {
         kind:         EV_MOUNT,
@@ -389,9 +408,26 @@ fn tick_bubble_column(bidx: i64, in_bubble_column: bool) -> bool {
     }
     g_boats[bidx].bubble_ticks++;
     if g_boats[bidx].bubble_ticks >= BOAT_BUBBLE_SINK_TICKS {
+        let old_p1 = g_boats[bidx].passenger_id;
+        let old_p2 = g_boats[bidx].second_passenger_id;
+        let eid = g_boats[bidx].entity_id;
+        let bx = g_boats[bidx].x;
+        let by = g_boats[bidx].y;
+        let bz = g_boats[bidx].z;
+        let byaw = g_boats[bidx].yaw;
+        let bdim = g_boats[bidx].dim;
         g_boats[bidx].passenger_id = -1;
         g_boats[bidx].second_passenger_id = -1;
         g_boats[bidx].bubble_ticks = 0;
+        // Server-initiated ejection: emit for both relay origins so crossplay/sync notifies both Bedrock & Java.
+        if old_p1 > 0 {
+            push_event(SyncEvent { kind: EV_DISMOUNT, origin: ORIGIN_JAVA, entity_id: eid, passenger_id: old_p1, x: bx, y: by, z: bz, yaw: byaw, dim: bdim });
+            push_event(SyncEvent { kind: EV_DISMOUNT, origin: ORIGIN_BEDROCK, entity_id: eid, passenger_id: old_p1, x: bx, y: by, z: bz, yaw: byaw, dim: bdim });
+        }
+        if old_p2 > 0 {
+            push_event(SyncEvent { kind: EV_DISMOUNT, origin: ORIGIN_JAVA, entity_id: eid, passenger_id: old_p2, x: bx, y: by, z: bz, yaw: byaw, dim: bdim });
+            push_event(SyncEvent { kind: EV_DISMOUNT, origin: ORIGIN_BEDROCK, entity_id: eid, passenger_id: old_p2, x: bx, y: by, z: bz, yaw: byaw, dim: bdim });
+        }
         return true;
     }
     return false;

@@ -23,6 +23,49 @@ var g_ice_name_buf:    u8[>..] = [];
 var g_suff_name_buf:   u8[>..] = [];
 var g_ps_name_buf:     u8[>..] = [];
 
+const FREEZE_CD_CAP: i64 = 128;
+var g_freeze_cd_eids:   i32[128] = [-1; 128];
+var g_freeze_cd_ticks:  i32[128] = [0; 128];
+var g_freeze_cd_cursor: i64      = 0;
+
+fn freeze_cd_get(entity_id: i32) -> i32 {
+    for i in FREEZE_CD_CAP {
+        if g_freeze_cd_eids[i] == entity_id {
+            return g_freeze_cd_ticks[i];
+        }
+    }
+    return 0;
+}
+
+fn freeze_cd_set(entity_id: i32, ticks: i32) {
+    var free_idx: i64 = -1;
+    for i in FREEZE_CD_CAP {
+        if g_freeze_cd_eids[i] == entity_id {
+            g_freeze_cd_ticks[i] = ticks;
+            return;
+        }
+        if free_idx < 0 && g_freeze_cd_eids[i] < 0 {
+            free_idx = i;
+        }
+    }
+    let slot = if free_idx >= 0 { free_idx } else { g_freeze_cd_cursor };
+    if free_idx < 0 {
+        g_freeze_cd_cursor = (g_freeze_cd_cursor + 1) & (FREEZE_CD_CAP - 1);
+    }
+    g_freeze_cd_eids[slot] = entity_id;
+    g_freeze_cd_ticks[slot] = ticks;
+}
+
+fn freeze_cd_clear(entity_id: i32) {
+    for i in FREEZE_CD_CAP {
+        if g_freeze_cd_eids[i] == entity_id {
+            g_freeze_cd_eids[i] = -1;
+            g_freeze_cd_ticks[i] = 0;
+            return;
+        }
+    }
+}
+
 fn mark_server_teleport(p: Player&, x: f64, y: f64, z: f64, grace_ns: i64) {
     p.tp_pending = true;
     p.tp_x = x;
@@ -319,7 +362,23 @@ fn is_suffocating_block(id: u16) -> bool {
         || g_suff_name_buf == "minecraft:powder_snow" || g_suff_name_buf == "minecraft:ice"
         || g_suff_name_buf == "minecraft:slime_block" || g_suff_name_buf == "minecraft:honey_block"
         || g_suff_name_buf == "minecraft:soul_sand" || g_suff_name_buf == "minecraft:farmland"
-        || g_suff_name_buf == "minecraft:dirt_path" {
+        || g_suff_name_buf == "minecraft:dirt_path"
+        || ends_with(g_suff_name_buf, "_door") || ends_with(g_suff_name_buf, "_trapdoor")
+        || ends_with(g_suff_name_buf, "_fence_gate") || ends_with(g_suff_name_buf, "_bed")
+        || ends_with(g_suff_name_buf, "_chest") || g_suff_name_buf == "minecraft:chest"
+        || ends_with(g_suff_name_buf, "_anvil") || g_suff_name_buf == "minecraft:anvil"
+        || g_suff_name_buf == "minecraft:hopper" || g_suff_name_buf == "minecraft:cauldron"
+        || ends_with(g_suff_name_buf, "_cauldron") || g_suff_name_buf == "minecraft:iron_bars"
+        || ends_with(g_suff_name_buf, "_button") || ends_with(g_suff_name_buf, "_pressure_plate")
+        || ends_with(g_suff_name_buf, "_sign") || ends_with(g_suff_name_buf, "_banner")
+        || ends_with(g_suff_name_buf, "_head") || ends_with(g_suff_name_buf, "_skull")
+        || g_suff_name_buf == "minecraft:chain" || g_suff_name_buf == "minecraft:lantern"
+        || g_suff_name_buf == "minecraft:soul_lantern" || g_suff_name_buf == "minecraft:bell"
+        || g_suff_name_buf == "minecraft:brewing_stand" || g_suff_name_buf == "minecraft:enchanting_table"
+        || g_suff_name_buf == "minecraft:end_portal_frame" || g_suff_name_buf == "minecraft:lectern"
+        || g_suff_name_buf == "minecraft:composter" || g_suff_name_buf == "minecraft:grindstone"
+        || g_suff_name_buf == "minecraft:stonecutter" || g_suff_name_buf == "minecraft:daylight_detector"
+        || g_suff_name_buf == "minecraft:cake" {
         return false;
     }
     return true;
@@ -331,9 +390,9 @@ fn tick_player_suffocation(p: Player&, w: world::World&) -> f64 {
         p.suffocation_ticks = 0;
         return 0.0;
     }
-    let eye_offset = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    let eye_offset = if p.sleeping { 0.2 } else if p.swimming || p.elytra_flying { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
     let eye_y = p.y + eye_offset;
-    let half_w: f64 = 0.04; // 0.1 * 0.8 / 2
+    let half_w: f64 = 0.24; // 0.6 * 0.8 / 2
     let min_x = floor(p.x - half_w) as i32;
     let max_x = floor(p.x + half_w) as i32;
     let by = floor(eye_y) as i32;
@@ -371,31 +430,81 @@ fn is_powder_snow_block(id: u16) -> bool {
 // Tick powder snow freezing (Java 26.3: +1/tick up to 140, 1 HP every 40 ticks while fully frozen unless leather armor or on fire).
 fn tick_player_powder_snow_freeze(p: Player&, w: world::World&, freeze_damage_enabled: bool) -> f64 {
     if !p.online || !p.alive || p.gamemode == 1 || p.gamemode == 3 {
-        p.frozen_ticks = 0;
+        if p.frozen_ticks != 0 {
+            p.frozen_ticks = 0;
+            p.meta_dirty = true;
+        }
         p.in_powder_snow = false;
+        freeze_cd_clear(p.entity_id);
         return 0.0;
     }
-    let bx = floor(p.x) as i32;
-    let by = floor(p.y) as i32;
-    let bz = floor(p.z) as i32;
-    let feet = world::get_block_or_air_dim(w, p.dim, bx, by, bz);
-    let body = world::get_block_or_air_dim(w, p.dim, bx, floor(p.y + 0.9) as i32, bz);
-    let in_ps = is_powder_snow_block(feet) || is_powder_snow_block(body);
+    let min_x = floor(p.x - 0.3) as i32;
+    let max_x = floor(p.x + 0.3) as i32;
+    let min_z = floor(p.z - 0.3) as i32;
+    let max_z = floor(p.z + 0.3) as i32;
+    let by0 = floor(p.y) as i32;
+    let by1 = floor(p.y + 0.9) as i32;
+    var in_ps = false;
+    var sx = min_x;
+    while sx <= max_x && !in_ps {
+        var sz = min_z;
+        while sz <= max_z {
+            if is_powder_snow_block(world::get_block_or_air_dim(w, p.dim, sx, by0, sz))
+                || (by1 != by0 && is_powder_snow_block(world::get_block_or_air_dim(w, p.dim, sx, by1, sz))) {
+                in_ps = true;
+                break;
+            }
+            sz++;
+        }
+        sx++;
+    }
     p.in_powder_snow = in_ps;
-    if in_ps && !wearing_any_leather_armor(p) && !p.on_fire {
-        p.frozen_ticks++;
-        if p.frozen_ticks >= MAX_FROZEN_TICKS
-            && ((p.frozen_ticks - MAX_FROZEN_TICKS) % FREEZE_DAMAGE_TICK) == 0 {
+    let prev_frozen = p.frozen_ticks;
+    var extinguished = false;
+    if in_ps && p.on_fire {
+        p.on_fire = false;
+        p.fire_ticks = cleared_fire_ticks_for();
+        p.meta_dirty = true;
+        extinguished = true;
+    }
+    if in_ps && !extinguished && !wearing_any_leather_armor(p) {
+        var should_dmg = false;
+        if p.frozen_ticks < MAX_FROZEN_TICKS {
+            p.frozen_ticks++;
+            if p.frozen_ticks >= MAX_FROZEN_TICKS {
+                p.frozen_ticks = MAX_FROZEN_TICKS;
+                freeze_cd_set(p.entity_id, 0);
+                should_dmg = true;
+            } else {
+                freeze_cd_clear(p.entity_id);
+            }
+        } else {
             if p.frozen_ticks > MAX_FROZEN_TICKS {
                 p.frozen_ticks = MAX_FROZEN_TICKS;
             }
-            if freeze_damage_enabled {
-                return apply_damage_with_epf_cause(p, 1.0, false, true, p.protection_epf, "freeze");
+            let next_cd = freeze_cd_get(p.entity_id) + 1;
+            if next_cd >= FREEZE_DAMAGE_TICK {
+                freeze_cd_set(p.entity_id, 0);
+                should_dmg = true;
+            } else {
+                freeze_cd_set(p.entity_id, next_cd);
             }
+        }
+        if p.frozen_ticks != prev_frozen {
+            p.meta_dirty = true;
+        }
+        if should_dmg && freeze_damage_enabled {
+            return apply_damage_with_epf_cause(p, 1.0, false, true, p.protection_epf, "freeze");
         }
     } else if p.frozen_ticks > 0 {
         p.frozen_ticks -= 2;
         if p.frozen_ticks < 0 { p.frozen_ticks = 0; }
+        freeze_cd_clear(p.entity_id);
+        if p.frozen_ticks != prev_frozen {
+            p.meta_dirty = true;
+        }
+    } else {
+        freeze_cd_clear(p.entity_id);
     }
     return 0.0;
 }

@@ -13,12 +13,7 @@ fn is_repairable_gear(id: u16) -> bool {
     if id == item::ITEM_AIR { return false; }
     let pr = item::props(id);
     if pr.max_stack != 1 { return false; }
-    if item::max_durability(id) > 0 { return true; }
-    let is_tool = match pr.tool_kind {
-        None => false,
-        _ => true,
-    };
-    return pr.armor_points > 0.0 || is_tool;
+    return item::max_durability(id) > 0;
 }
 
 // Vanilla RepairItemRecipe durability formula (`ItemStack.durability` is damage taken: 0 = new, max_d = broken).
@@ -40,8 +35,9 @@ fn compute_repair_damage(item_id: u16, d1: i16, d2: i16) -> i16 {
 
 // Match vanilla shapeless 2-item gear repair from live ItemStacks, applying the 5% durability bonus.
 fn match_shapeless_repair_stacks(grid: const item::ItemStack[:], total: i64) -> item::ItemStack {
-    let limit = if total < grid.len { total } else { grid.len };
+    var limit = if total < grid.len { total } else { grid.len };
     if limit <= 0 { return item::empty_stack(); }
+    if limit > 9 { limit = 9; }
     var non_empty: i32 = 0;
     var idx0:      i64 = -1;
     var idx1:      i64 = -1;
@@ -60,7 +56,7 @@ fn match_shapeless_repair_stacks(grid: const item::ItemStack[:], total: i64) -> 
     if non_empty != 2 { return item::empty_stack(); }
     let a = grid[idx0];
     let b = grid[idx1];
-    if a.item_id != b.item_id || !is_repairable_gear(a.item_id) {
+    if a.count != 1 || b.count != 1 || a.item_id != b.item_id || !is_repairable_gear(a.item_id) {
         return item::empty_stack();
     }
     return item::ItemStack {
@@ -71,10 +67,14 @@ fn match_shapeless_repair_stacks(grid: const item::ItemStack[:], total: i64) -> 
 }
 
 fn match_shapeless(grid: const u16[:], total: i64) -> item::ItemStack {
+    var limit = if total < grid.len { total } else { grid.len };
+    if limit <= 0 { return item::empty_stack(); }
+    if limit > 9 { limit = 9; }
     var non_empty: i32    = 0;
     var items:     u16[9] = [0; 9];
-    for i in total {
+    for i in limit {
         if grid[i] != item::ITEM_AIR {
+            if non_empty >= 9 { return item::empty_stack(); }
             items[non_empty] = grid[i];
             non_empty++;
         }

@@ -29,6 +29,67 @@ import command.handlers.damage;
 
 import command.engine.dispatch_exec_cond;
 
+// Iteratively unwrap one or more `/return` prefixes without recursion.
+// Returns (is_return, has_inner, inner_args).
+fn unwrap_return_cmd(
+    cmd:        const u8[:],
+    args:       ArgList&,
+    sender:     const u8[:],
+    is_console: bool,
+    perms:      permission::Engine&,
+    res:        CommandResult&,
+) -> bool, bool, ArgList {
+    var cur_args = ArgList {};
+    if cmd != "return" { return false, false, cur_args; }
+    cur_args = args;
+    loop {
+        if !check_perm_level(sender, is_console, perms, "return", permission::OP_LEVEL_GAMEMASTER, false) {
+            res = deny(res, "return");
+            return true, false, cur_args;
+        }
+        let cur_nargs = cur_args.tokens.len - 1;
+        if cur_nargs < 1 {
+            let _ = fail_cmd(res, "Usage: /return (<value> | fail | run <command>)");
+            return true, false, cur_args;
+        }
+        let sub = lower_copy32(cur_args.tokens[1]);
+        if sub == "fail" {
+            res.ok = false;
+            res.arg_i32 = 0;
+            set_out(res, "Returned failure");
+            return true, false, cur_args;
+        }
+        if sub == "run" {
+            if cur_nargs < 2 {
+                let _ = fail_cmd(res, "Usage: /return run <command>");
+                return true, false, cur_args;
+            }
+            var next_args = ArgList {};
+            var i: i64 = 2;
+            while i < cur_args.tokens.len {
+                if next_args.tokens.len < 32 { next_args.tokens.push(cur_args.tokens[i]); }
+                i++;
+            }
+            cur_args = next_args;
+            if canonical_command(cur_args.tokens[0]) == "return" {
+                continue;
+            }
+            return true, true, cur_args;
+        }
+        let val64, ok_v = parse_strict_i64(cur_args.tokens[1]);
+        if !ok_v || val64 < -2147483648 || val64 > 2147483647 {
+            let _ = fail_cmd(res, "Invalid integer return value");
+            return true, false, cur_args;
+        }
+        res.ok = true;
+        res.arg_i32 = val64 as i32;
+        var buf: u8[>..] = [];
+        format(buf, "Returned ", res.arg_i32);
+        set_out(res, buf);
+        return true, false, cur_args;
+    }
+}
+
 fn dispatch_execute_impl(
     cmd:        const u8[:],
     args:       ArgList&,
@@ -76,8 +137,20 @@ fn dispatch_execute_impl(
             if idx >= args.tokens.len {
                 return fail_cmd(res, "Expected command after 'run'");
             }
-            if canonical_command(args.tokens[idx]) == "execute" {
-                idx++;
+            var look = idx;
+            while look + 2 < args.tokens.len
+                && canonical_command(args.tokens[look]) == "return"
+                && lower_copy32(args.tokens[look + 1]) == "run" {
+                look += 2;
+            }
+            if canonical_command(args.tokens[look]) == "execute" {
+                if look > idx && ctxs.len > 0 {
+                    if !check_perm_level(sender, is_console, perms, "return", permission::OP_LEVEL_GAMEMASTER, false) {
+                        res = deny(res, "return");
+                        return true;
+                    }
+                }
+                idx = look + 1;
                 if idx >= args.tokens.len {
                     return fail_cmd(res, "Usage: /execute <as|at|positioned|rotated|facing|align|anchored|in|if|unless|store|run> ...");
                 }
@@ -253,12 +326,13 @@ fn dispatch_execute_impl(
             if idx + 3 >= args.tokens.len { return fail_cmd(res, "Expected <x> <y> <z> after 'facing'"); }
             for &c in ctxs {
                 let oy = c.y + (if c.anchor_eyes { 1.62 } else { 0.0 });
+                let parse_by = c.y + (if c.anchor_eyes && args.tokens[idx + 1].len > 0 && args.tokens[idx + 1][0] == '^' { 1.62 } else { 0.0 });
                 let tx, ty, tz, ok = parse_vec3_coords(
                     args.tokens[idx + 1],
                     args.tokens[idx + 2],
                     args.tokens[idx + 3],
                     c.x,
-                    oy,
+                    parse_by,
                     c.z,
                     c.yaw,
                     c.pitch,
@@ -381,6 +455,7 @@ fn dispatch_execute_impl(
 
     var any_ok = false;
     var last_res = CommandResult {};
+    var last_ok_res = CommandResult {};
     for c in ctxs {
         let sub_args, ok_sub = build_run_args(args, idx, c);
         if !ok_sub || sub_args.tokens.len == 0 {
@@ -410,7 +485,19 @@ fn dispatch_execute_impl(
         let sub_cmd = canonical_command(sub_args.tokens[0]);
         let sub_nargs = sub_args.tokens.len - 1;
         var handled = false;
-        if has_mobs && sub_cmd == "damage" {
+        if sub_cmd == "return" {
+            let _, has_inner, inner_args = unwrap_return_cmd(sub_cmd, sub_args, c.sender, c.is_console, perms, sub_res);
+            handled = true;
+            if has_inner {
+                let inner_cmd = canonical_command(inner_args.tokens[0]);
+                let inner_nargs = inner_args.tokens.len - 1;
+                if has_mobs && inner_cmd == "damage" {
+                    let _ = dispatch_damage_with_mobs(inner_cmd, inner_args, inner_nargs, c.sender, c.is_console, w, pmgr, mobs, perms, sub_res);
+                } else if !dispatch_inner(inner_cmd, inner_args, inner_nargs, c.sender, c.is_console, w, pmgr, perms, sub_res) {
+                    let _ = fail_cmd(sub_res, "Unknown command in /return run");
+                }
+            }
+        } else if has_mobs && sub_cmd == "damage" {
             handled = dispatch_damage_with_mobs(sub_cmd, sub_args, sub_nargs, c.sender, c.is_console, w, pmgr, mobs, perms, sub_res);
         } else {
             handled = dispatch_inner(sub_cmd, sub_args, sub_nargs, c.sender, c.is_console, w, pmgr, perms, sub_res);
@@ -436,11 +523,45 @@ fn dispatch_execute_impl(
         } else if c.store_mode == EXEC_STORE_SUCCESS {
             set_score(c.store_tgt, c.store_obj, if sub_res.ok { 1 } else { 0 });
         }
-        if sub_res.ok { any_ok = true; }
+        if sub_res.ok {
+            any_ok = true;
+            last_ok_res = sub_res;
+        }
         last_res = sub_res;
     }
 
-    res = last_res;
-    if !any_ok { res.ok = false; }
+    res = if any_ok { last_ok_res } else { last_res };
+    res.ok = any_ok;
     return true;
+}
+
+fn dispatch_return_impl(
+    cmd:        const u8[:],
+    args:       ArgList&,
+    nargs:      i64,
+    sender:     const u8[:],
+    is_console: bool,
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    has_mobs:   bool,
+    mobs:       mob::Store&,
+    perms:      permission::Engine&,
+    res:        CommandResult&,
+) -> bool {
+    let _ = nargs;
+    let is_ret, has_inner, inner_args = unwrap_return_cmd(cmd, args, sender, is_console, perms, res);
+    if !is_ret { return false; }
+    if !has_inner { return true; }
+    let sub_cmd = canonical_command(inner_args.tokens[0]);
+    let sub_nargs = inner_args.tokens.len - 1;
+    if dispatch_execute_impl(sub_cmd, inner_args, sub_nargs, sender, is_console, w, pmgr, has_mobs, mobs, perms, res) {
+        return true;
+    }
+    if has_mobs && sub_cmd == "damage" {
+        return dispatch_damage_with_mobs(sub_cmd, inner_args, sub_nargs, sender, is_console, w, pmgr, mobs, perms, res);
+    }
+    if dispatch_inner(sub_cmd, inner_args, sub_nargs, sender, is_console, w, pmgr, perms, res) {
+        return true;
+    }
+    return fail_cmd(res, "Unknown command in /return run");
 }

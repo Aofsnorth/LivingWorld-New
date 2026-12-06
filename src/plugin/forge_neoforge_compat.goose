@@ -14,17 +14,17 @@ const FORGE_SIDE_CLIENT: u8 = 2;
 const FORGE_TIER_UNSUPPORTED: u8 = 0;
 const FORGE_TIER_SUPPORTED:   u8 = 1;
 
-const MAX_FORGE_DEPS: i64 = 8;
+const MAX_FORGE_DEPS: i64 = MAX_EXT_DEPS;
 
 struct ForgeModMeta {
-    mod_loader:   u8[..32]      = "",
-    mod_id:       u8[..64]      = "",
-    version:      u8[..32]      = "",
-    display_name: u8[..64]      = "",
-    is_neoforge:  bool          = false,
-    side:         u8            = FORGE_SIDE_BOTH,
-    dep_count:    u8            = 0,
-    depends:      u8[..64][..8] = [],
+    mod_loader:   u8[..32]       = "",
+    mod_id:       u8[..64]       = "",
+    version:      u8[..32]       = "",
+    display_name: u8[..64]       = "",
+    is_neoforge:  bool           = false,
+    side:         u8             = FORGE_SIDE_BOTH,
+    dep_count:    u8             = 0,
+    depends:      u8[..64][..16] = [],
 }
 
 fn fg_ascii_lower(b: u8) -> u8 {
@@ -112,13 +112,55 @@ fn fg_has_dep(meta: ForgeModMeta&, dep_id: const u8[:]) -> bool {
     return false;
 }
 
+fn fg_is_valid_deps_header(clean: const u8[:]) -> bool {
+    // Must be `[[dependencies.<modid>]]` with non-empty valid target segment.
+    if clean.len < 18 || !fg_starts_with(clean, "[[dependencies.") { return false; }
+    if !fg_eq(clean[clean.len - 2..clean.len], "]]") { return false; }
+    let raw_target: const u8[:] = fg_trim(clean[15..clean.len - 2]);
+    if raw_target.len == 0 { return false; }
+    if (raw_target[0] == 34 && raw_target[raw_target.len - 1] == 34)
+        || (raw_target[0] == 39 && raw_target[raw_target.len - 1] == 39)
+    {
+        if raw_target.len < 3 { return false; }
+        let q: u8 = raw_target[0];
+        var i: i64 = 1;
+        while i < raw_target.len - 1 {
+            if raw_target[i] == q { return false; }
+            i += 1;
+        }
+        return true;
+    }
+    for i in raw_target.len {
+        let c:  u8   = raw_target[i];
+        let ok: bool = (c >= 97 && c <= 122) || (c >= 65 && c <= 90)
+            || (c >= 48 && c <= 57) || c == 95 || c == 45;
+        if !ok { return false; }
+    }
+    return true;
+}
+
 fn fg_add_dep(meta: ForgeModMeta&, dep_id: const u8[:]) {
-    if dep_id.len == 0 || meta.depends.len >= MAX_FORGE_DEPS { return; }
-    if fg_has_dep(meta, dep_id) { return; }
+    if dep_id.len == 0 || dep_id.len > MAX_EXT_ID_LEN || meta.depends.len >= MAX_FORGE_DEPS { return; }
     var buf: u8[..64] = "";
     copy_ext_64(buf, dep_id);
+    if fg_has_dep(meta, buf) { return; }
     meta.depends.push(buf);
     meta.dep_count = meta.depends.len as u8;
+}
+
+fn fg_flush_dep(
+    out:          ForgeModMeta&,
+    active:       bool,
+    invalid_id:   bool,
+    mod_id:       const u8[:],
+    mandatory:    bool,
+    optional:     bool,
+    incompatible: bool,
+    side:         u8,
+) {
+    if !active || invalid_id || mod_id.len == 0 { return; }
+    if !mandatory || optional || incompatible || side == FORGE_SIDE_CLIENT { return; }
+    fg_add_dep(out, mod_id);
 }
 
 fn parse_mods_toml(toml_text: const u8[:], is_neoforge: bool, out: ForgeModMeta&) -> bool {
@@ -132,8 +174,15 @@ fn parse_mods_toml(toml_text: const u8[:], is_neoforge: bool, out: ForgeModMeta&
     out.depends.clear();
 
     // Section state: 0=root, 1=[[mods]] (primary), 2=[[dependencies.*]], 3=other
-    var sec:       u8 = 0;
-    var mods_seen: u8 = 0;
+    var sec:           u8       = 0;
+    var mods_seen:     i64      = 0;
+    var dep_active:    bool     = false;
+    var dep_invalid:   bool     = false;
+    var dep_mod_id:    u8[..64] = "";
+    var dep_mandatory: bool     = true;
+    var dep_optional:  bool     = false;
+    var dep_incompat:  bool     = false;
+    var dep_side:      u8       = FORGE_SIDE_BOTH;
     let n: i64 = toml_text.len;
     var pos: i64 = 0;
 
@@ -145,11 +194,38 @@ fn parse_mods_toml(toml_text: const u8[:], is_neoforge: bool, out: ForgeModMeta&
         if clean.len == 0 { continue; }
 
         if clean[0] == 91 {
+            fg_flush_dep(out, dep_active, dep_invalid, dep_mod_id, dep_mandatory, dep_optional, dep_incompat, dep_side);
+            dep_active = false;
+            dep_invalid = false;
+            dep_mod_id.clear();
+            dep_mandatory = true;
+            dep_optional = false;
+            dep_incompat = false;
+            dep_side = FORGE_SIDE_BOTH;
+
+            if fg_starts_with(clean, "[[") {
+                if clean.len < 5 || !fg_eq(clean[clean.len - 2..clean.len], "]]") {
+                    return false;
+                }
+            } else if clean.len < 3 || clean[clean.len - 1] != 93 {
+                return false;
+            }
+
             if fg_eq(clean, "[[mods]]") {
-                mods_seen += 1;
+                if mods_seen < 2 { mods_seen += 1; }
                 if mods_seen == 1 { sec = 1; } else { sec = 3; }
             } else if fg_starts_with(clean, "[[dependencies") {
-                sec = 2;
+                // Distinguish malformed `[[dependencies...]]` from unrelated `[[dependencies_foo]]`.
+                if clean.len == 16 && fg_eq(clean, "[[dependencies]]") {
+                    return false;
+                }
+                if clean.len > 14 && (clean[14] == 46 || clean[14] == 93 || fg_is_ws(clean[14])) {
+                    if !fg_is_valid_deps_header(clean) { return false; }
+                    sec = 2;
+                    dep_active = true;
+                } else {
+                    sec = 3;
+                }
             } else {
                 sec = 3;
             }
@@ -189,11 +265,33 @@ fn parse_mods_toml(toml_text: const u8[:], is_neoforge: bool, out: ForgeModMeta&
             }
         } else if sec == 2 {
             if fg_eq(key, "modId") {
-                fg_add_dep(out, val);
+                if val.len > MAX_EXT_ID_LEN {
+                    dep_invalid = true;
+                    dep_mod_id.clear();
+                } else {
+                    dep_invalid = false;
+                    copy_ext_64(dep_mod_id, val);
+                }
+            } else if fg_eq(key, "mandatory") {
+                if fg_eq_ci(val, "false") { dep_mandatory = false; }
+                else if fg_eq_ci(val, "true") { dep_mandatory = true; }
+            } else if fg_eq(key, "type") {
+                if fg_eq_ci(val, "optional") || fg_eq_ci(val, "discouraged") {
+                    dep_optional = true;
+                    dep_incompat = false;
+                } else if fg_eq_ci(val, "incompatible") {
+                    dep_incompat = true;
+                } else if fg_eq_ci(val, "required") {
+                    dep_optional = false;
+                    dep_incompat = false;
+                }
+            } else if fg_eq(key, "side") {
+                dep_side = fg_parse_side(val);
             }
         }
     }
 
+    fg_flush_dep(out, dep_active, dep_invalid, dep_mod_id, dep_mandatory, dep_optional, dep_incompat, dep_side);
     return out.mod_id.len > 0;
 }
 
@@ -241,6 +339,7 @@ fn forge_meta_to_manifest(meta: ForgeModMeta&, out: ExtensionManifest&) -> bool 
     out.deps.clear();
     for i in meta.depends.len {
         if out.deps.len >= MAX_EXT_DEPS { break; }
+        if meta.depends[i].len == 0 || meta.depends[i].len > MAX_EXT_ID_LEN { continue; }
         var spec: DependencySpec = DependencySpec {};
         copy_ext_64(spec.id, meta.depends[i]);
         spec.optional = false;

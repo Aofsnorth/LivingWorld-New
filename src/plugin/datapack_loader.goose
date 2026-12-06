@@ -10,6 +10,7 @@ import plugin.registry;
 const DATAPACK_FORMAT_26_3: i32 = 121;
 const MAX_MCFUNC_LINES:     i64 = 64;
 const MAX_MCFUNC_LINE_LEN:  i64 = 128;
+const DP_MAX_JSON_DEPTH:    i32 = 32;
 
 struct DataPackMeta {
     pack_format: i32       = 0,
@@ -47,9 +48,12 @@ fn dp_parse_i32(src: const u8[:], pos: i64, out_val: i32&, out_next: i64&) -> bo
     var neg: bool = false;
     if src[i] == 45 { neg = true; i += 1; }
     if i >= n || src[i] < 48 || src[i] > 57 { return false; }
+    let limit: i64 = if neg { 2147483648 } else { 2147483647 };
     var acc: i64 = 0;
     while i < n && src[i] >= 48 && src[i] <= 57 {
-        if acc < 200000000 { acc = acc * 10 + (src[i] - 48); }
+        let digit: i64 = src[i] - 48;
+        if acc > (limit - digit) / 10 { return false; }
+        acc = acc * 10 + digit;
         i += 1;
     }
     if neg { acc = -acc; }
@@ -82,15 +86,16 @@ fn dp_parse_json_str(src: const u8[:], pos: i64, out_buf: u8[..128]&, out_next: 
     return false;
 }
 
-fn dp_skip_json_val(src: const u8[:], pos: i64) -> i64 {
+fn dp_skip_json_val_checked(src: const u8[:], pos: i64, out_next: i64&) -> bool {
     let n: i64 = src.len;
     var i: i64 = dp_skip_ws(src, pos);
-    if i >= n { return n; }
+    if i >= n { out_next = n; return false; }
     if src[i] == 34 {
         var dummy:  u8[..128] = "";
         var next_i: i64       = i;
-        if dp_parse_json_str(src, i, dummy, next_i) { return next_i; }
-        return n;
+        if dp_parse_json_str(src, i, dummy, next_i) { out_next = next_i; return true; }
+        out_next = n;
+        return false;
     }
     if src[i] == 123 || src[i] == 91 {
         var depth:  i32  = 0;
@@ -98,22 +103,63 @@ fn dp_skip_json_val(src: const u8[:], pos: i64) -> i64 {
         while i < n {
             let c: u8 = src[i];
             if in_str {
-                if c == 92 { i += 2; continue; }
+                if c == 92 {
+                    if i + 1 >= n { out_next = n; return false; }
+                    i += 2;
+                    continue;
+                }
                 if c == 34 { in_str = false; }
             } else if c == 34 {
                 in_str = true;
             } else if c == 123 || c == 91 {
                 depth += 1;
+                if depth > DP_MAX_JSON_DEPTH { out_next = n; return false; }
             } else if c == 125 || c == 93 {
                 depth -= 1;
-                if depth == 0 { return i + 1; }
+                if depth < 0 { out_next = n; return false; }
+                if depth == 0 { out_next = i + 1; return true; }
             }
             i += 1;
         }
-        return n;
+        out_next = n;
+        return false;
     }
+    let start: i64 = i;
     while i < n && src[i] != 44 && src[i] != 125 && src[i] != 93 && !dp_is_ws(src[i]) { i += 1; }
-    return i;
+    out_next = i;
+    return i > start;
+}
+
+fn dp_skip_json_val(src: const u8[:], pos: i64) -> i64 {
+    var next_i: i64 = pos;
+    let _ = dp_skip_json_val_checked(src, pos, next_i);
+    return next_i;
+}
+
+fn dp_parse_format_ver(src: const u8[:], pos: i64, out_major: i32&, out_next: i64&) -> bool {
+    let n: i64 = src.len;
+    var i: i64 = dp_skip_ws(src, pos);
+    if i >= n { return false; }
+    var next_i: i64 = i;
+    if src[i] == 91 {
+        var major: i32 = 0;
+        var minor: i32 = 0;
+        if !dp_parse_i32(src, i + 1, major, next_i) || major < 0 { return false; }
+        i = dp_skip_ws(src, next_i);
+        if i < n && src[i] == 44 {
+            if !dp_parse_i32(src, i + 1, minor, next_i) || minor < 0 { return false; }
+            i = dp_skip_ws(src, next_i);
+        }
+        if i >= n || src[i] != 93 { return false; }
+        out_major = major;
+        out_next = i + 1;
+        return true;
+    }
+    var val: i32 = 0;
+    if !dp_parse_i32(src, i, val, next_i) || val < 0 { return false; }
+    out_major = val;
+    out_next = next_i;
+    return true;
 }
 
 fn dp_parse_supported(src: const u8[:], pos: i64, out: DataPackMeta&, out_next: i64&) -> bool {
@@ -127,41 +173,66 @@ fn dp_parse_supported(src: const u8[:], pos: i64, out: DataPackMeta&, out_next: 
         i += 1;
         if !dp_parse_i32(src, i, lo, next_i) { out_next = dp_skip_json_val(src, pos); return false; }
         i = dp_skip_ws(src, next_i);
-        if i < n && src[i] == 44 && dp_parse_i32(src, i + 1, hi, next_i) {
-            out.min_format = lo; out.max_format = hi; i = dp_skip_ws(src, next_i);
+        if i < n && src[i] == 44 {
+            if !dp_parse_i32(src, i + 1, hi, next_i) { out_next = dp_skip_json_val(src, pos); return false; }
+            i = dp_skip_ws(src, next_i);
         } else {
-            out.min_format = lo; out.max_format = lo;
+            hi = lo;
         }
-        while i < n && src[i] != 93 { i += 1; }
-        if i < n { i += 1; }
-        out_next = i;
+        if i >= n || src[i] != 93 { out_next = dp_skip_json_val(src, pos); return false; }
+        out_next = i + 1;
+        if lo <= 0 || hi < lo { return false; }
+        out.min_format = lo;
+        out.max_format = hi;
         return true;
     }
     if src[i] == 123 {
         i += 1;
+        var has_min: bool = false;
+        var has_max: bool = false;
         while i < n {
             i = dp_skip_ws(src, i);
-            if i >= n || src[i] == 125 { if i < n { i += 1; } out_next = i; return true; }
+            if i >= n { out_next = n; return false; }
+            if src[i] == 125 {
+                out_next = i + 1;
+                if !has_min || !has_max || lo <= 0 || hi < lo { return false; }
+                out.min_format = lo;
+                out.max_format = hi;
+                return true;
+            }
             var key: u8[..128] = "";
             if !dp_parse_json_str(src, i, key, next_i) { out_next = dp_skip_json_val(src, pos); return false; }
             i = dp_skip_ws(src, next_i);
             if i >= n || src[i] != 58 { out_next = dp_skip_json_val(src, pos); return false; }
             i = dp_skip_ws(src, i + 1);
-            if bytes_eq(key, "min_inclusive") && dp_parse_i32(src, i, lo, next_i) {
-                out.min_format = lo; i = next_i;
-            } else if bytes_eq(key, "max_inclusive") && dp_parse_i32(src, i, hi, next_i) {
-                out.max_format = hi; i = next_i;
+            if bytes_eq(key, "min_inclusive") {
+                if !dp_parse_i32(src, i, lo, next_i) { out_next = dp_skip_json_val(src, pos); return false; }
+                has_min = true; i = next_i;
+            } else if bytes_eq(key, "max_inclusive") {
+                if !dp_parse_i32(src, i, hi, next_i) { out_next = dp_skip_json_val(src, pos); return false; }
+                has_max = true; i = next_i;
             } else {
-                i = dp_skip_json_val(src, i);
+                if !dp_skip_json_val_checked(src, i, next_i) { out_next = n; return false; }
+                i = next_i;
             }
             i = dp_skip_ws(src, i);
-            if i < n && src[i] == 44 { i += 1; }
+            if i < n && src[i] == 44 {
+                i = dp_skip_ws(src, i + 1);
+                if i >= n || src[i] == 125 { out_next = dp_skip_json_val(src, pos); return false; }
+            } else if i >= n || src[i] != 125 {
+                out_next = dp_skip_json_val(src, pos);
+                return false;
+            }
         }
         out_next = n;
-        return true;
+        return false;
     }
     if dp_parse_i32(src, i, lo, next_i) {
-        out.min_format = lo; out.max_format = lo; out_next = next_i; return true;
+        out_next = next_i;
+        if lo <= 0 { return false; }
+        out.min_format = lo;
+        out.max_format = lo;
+        return true;
     }
     out_next = dp_skip_json_val(src, pos);
     return false;
@@ -183,14 +254,17 @@ fn dp_parse_pack_obj(src: const u8[:], pos: i64, out: DataPackMeta&) -> bool {
         if i >= n || src[i] != 58 { return false; }
         i = dp_skip_ws(src, i + 1);
         var num_val: i32 = 0;
-        if bytes_eq(key, "pack_format") && dp_parse_i32(src, i, num_val, next_i) {
+        if bytes_eq(key, "pack_format") {
+            if !dp_parse_i32(src, i, num_val, next_i) { return false; }
             out.pack_format = num_val; i = next_i;
-        } else if bytes_eq(key, "min_format") && dp_parse_i32(src, i, num_val, next_i) {
+        } else if bytes_eq(key, "min_format") {
+            if !dp_parse_format_ver(src, i, num_val, next_i) { return false; }
             out.min_format = num_val; i = next_i;
-        } else if bytes_eq(key, "max_format") && dp_parse_i32(src, i, num_val, next_i) {
+        } else if bytes_eq(key, "max_format") {
+            if !dp_parse_format_ver(src, i, num_val, next_i) { return false; }
             out.max_format = num_val; i = next_i;
         } else if bytes_eq(key, "supported_formats") {
-            let _ok: bool = dp_parse_supported(src, i, out, next_i);
+            if !dp_parse_supported(src, i, out, next_i) { return false; }
             i = next_i;
         } else if bytes_eq(key, "description") && i < n && src[i] == 34 {
             var desc: u8[..128] = "";
@@ -198,10 +272,16 @@ fn dp_parse_pack_obj(src: const u8[:], pos: i64, out: DataPackMeta&) -> bool {
             copy_ext_128(out.description, desc);
             i = next_i;
         } else {
-            i = dp_skip_json_val(src, i);
+            if !dp_skip_json_val_checked(src, i, next_i) { return false; }
+            i = next_i;
         }
         i = dp_skip_ws(src, i);
-        if i < n && src[i] == 44 { i += 1; }
+        if i < n && src[i] == 44 {
+            i = dp_skip_ws(src, i + 1);
+            if i >= n || src[i] == 125 { return false; }
+        } else if i >= n || src[i] != 125 {
+            return false;
+        }
     }
     return false;
 }
@@ -218,9 +298,15 @@ fn parse_pack_mcmeta(json_text: const u8[:], out: DataPackMeta&) -> bool {
     if i >= n || json_text[i] != 123 { return false; }
     i += 1;
     var found_pack: bool = false;
+    var closed:     bool = false;
     while i < n {
         i = dp_skip_ws(json_text, i);
-        if i >= n || json_text[i] == 125 { break; }
+        if i >= n { return false; }
+        if json_text[i] == 125 {
+            i += 1;
+            closed = true;
+            break;
+        }
         var key:    u8[..128] = "";
         var next_i: i64       = i;
         if !dp_parse_json_str(json_text, i, key, next_i) { return false; }
@@ -231,10 +317,19 @@ fn parse_pack_mcmeta(json_text: const u8[:], out: DataPackMeta&) -> bool {
             if !dp_parse_pack_obj(json_text, i, out) { return false; }
             found_pack = true;
         }
-        i = dp_skip_ws(json_text, dp_skip_json_val(json_text, i));
-        if i < n && json_text[i] == 44 { i += 1; }
+        var skip_next: i64 = i;
+        if !dp_skip_json_val_checked(json_text, i, skip_next) { return false; }
+        i = dp_skip_ws(json_text, skip_next);
+        if i < n && json_text[i] == 44 {
+            i = dp_skip_ws(json_text, i + 1);
+            if i >= n || json_text[i] == 125 { return false; }
+        } else if i >= n || json_text[i] != 125 {
+            return false;
+        }
     }
-    if !found_pack { return false; }
+    if !closed || !found_pack { return false; }
+    i = dp_skip_ws(json_text, i);
+    if i != n { return false; }
     let exact_ok: bool = out.pack_format == DATAPACK_FORMAT_26_3;
     let range_ok: bool = out.min_format > 0 && out.max_format >= out.min_format
         && DATAPACK_FORMAT_26_3 >= out.min_format && DATAPACK_FORMAT_26_3 <= out.max_format;
@@ -269,11 +364,10 @@ fn parse_mcfunction(text: const u8[:], out: McFunctionScript&) -> u16 {
             k += 1;
         }
         if !ok { continue; }
+        if e - s > MAX_MCFUNC_LINE_LEN { out.truncated = true; continue; }
         if out.lines.len >= MAX_MCFUNC_LINES { out.truncated = true; continue; }
-        var line:     McFunctionLine = McFunctionLine {};
-        var copy_end: i64            = e;
-        if copy_end - s > MAX_MCFUNC_LINE_LEN { copy_end = s + MAX_MCFUNC_LINE_LEN; }
-        copy_ext_128(line.text, text[s..copy_end]);
+        var line: McFunctionLine = McFunctionLine {};
+        copy_ext_128(line.text, text[s..e]);
         out.lines.push(line);
     }
     out.line_count = out.lines.len as u16;

@@ -71,6 +71,10 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
         if c[0] != air && c[1] == c[0] && c[2] == c[0] && c[3] == c[0] {
             let wood_blk = replace_suffix_item(c[0], "_log", "_wood");
             if wood_blk != air { return item::ItemStack { item_id: wood_blk, count: 3 }; }
+            if !is_named(c[0], "minecraft:mushroom_stem") {
+                let hyphae_blk = replace_suffix_item(c[0], "_stem", "_hyphae");
+                if hyphae_blk != air { return item::ItemStack { item_id: hyphae_blk, count: 3 }; }
+            }
         }
         if c[0] == item::ITEM_SAND && c[1] == item::ITEM_SAND && c[2] == item::ITEM_SAND && c[3] == item::ITEM_SAND {
             return stack_named("minecraft:sandstone", 1);
@@ -141,7 +145,7 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
 
     // --- 1x3 recipes (swords, shovels, arrows) -------------------------------------
     if n.w == 1 && n.h == 3 {
-        if c[0] == c[1] && c[2] == s {
+        if same_tool_mat(c[0], c[1]) && c[2] == s {
             let sw = tool_sword_id(c[0]);
             if sw != air { return item::ItemStack { item_id: sw, count: 1 }; }
         }
@@ -171,15 +175,15 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
         }
         let m = c[0];
         // Axes (left or right mirrored)
-        let left_axe = c[1] == m && c[2] == m && c[3] == s && c[4] == air && c[5] == s;
-        let right_axe = c[1] == m && c[2] == s && c[3] == m && c[4] == s && c[5] == air;
+        let left_axe = same_tool_mat(m, c[1]) && same_tool_mat(m, c[2]) && c[3] == s && c[4] == air && c[5] == s;
+        let right_axe = same_tool_mat(m, c[1]) && c[2] == s && same_tool_mat(m, c[3]) && c[4] == s && c[5] == air;
         if left_axe || right_axe {
             let ax = tool_axe_id(m);
             if ax != air { return item::ItemStack { item_id: ax, count: 1 }; }
         }
         // Hoes (left or right mirrored)
-        let left_hoe = c[1] == m && c[2] == air && c[3] == s && c[4] == air && c[5] == s;
-        let right_hoe = c[1] == m && c[2] == s && c[3] == air && c[4] == s && c[5] == air;
+        let left_hoe = same_tool_mat(m, c[1]) && c[2] == air && c[3] == s && c[4] == air && c[5] == s;
+        let right_hoe = same_tool_mat(m, c[1]) && c[2] == s && c[3] == air && c[4] == s && c[5] == air;
         if left_hoe || right_hoe {
             let ho = tool_hoe_id(m);
             if ho != air { return item::ItemStack { item_id: ho, count: 1 }; }
@@ -295,7 +299,7 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
         }
 
         // Pickaxes: [M, M, M, 0, S, 0, 0, S, 0]
-        if c[1] == m && c[2] == m && c[3] == air && c[4] == s && c[5] == air && c[6] == air && c[7] == s && c[8] == air {
+        if same_tool_mat(m, c[1]) && same_tool_mat(m, c[2]) && c[3] == air && c[4] == s && c[5] == air && c[6] == air && c[7] == s && c[8] == air {
             let pk = tool_pickaxe_id(m);
             if pk != air { return item::ItemStack { item_id: pk, count: 1 }; }
         }
@@ -347,10 +351,14 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
             return item::ItemStack { item_id: item::ITEM_REDSTONE_LAMP, count: 1 };
         }
 
-        // TNT: checkerboard 5 gunpowder + 4 sand
-        if is_named(c[0], "minecraft:gunpowder") && c[1] == item::ITEM_SAND && c[2] == c[0]
-            && c[3] == item::ITEM_SAND && c[4] == c[0] && c[5] == item::ITEM_SAND
-            && c[6] == c[0] && c[7] == item::ITEM_SAND && c[8] == c[0] {
+        // TNT: checkerboard 5 gunpowder + 4 sand/red_sand
+        let sand1 = c[1] == item::ITEM_SAND || is_named(c[1], "minecraft:red_sand");
+        let sand3 = c[3] == item::ITEM_SAND || is_named(c[3], "minecraft:red_sand");
+        let sand5 = c[5] == item::ITEM_SAND || is_named(c[5], "minecraft:red_sand");
+        let sand7 = c[7] == item::ITEM_SAND || is_named(c[7], "minecraft:red_sand");
+        if is_named(c[0], "minecraft:gunpowder") && sand1 && c[2] == c[0]
+            && sand3 && c[4] == c[0] && sand5
+            && c[6] == c[0] && sand7 && c[8] == c[0] {
             return item::ItemStack { item_id: item::ITEM_TNT, count: 1 };
         }
 
@@ -436,6 +444,7 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
 
 // Evaluate a live ItemStack grid without mutating it.
 fn preview_stacks(grid: const item::ItemStack[:], width: i32, height: i32) -> item::ItemStack {
+    if width <= 0 || height <= 0 || width > 3 || height > 3 { return item::empty_stack(); }
     var ids: u16[9] = [0; 9];
     let total = (width as i64) * height;
     if total <= 0 || total > 9 || grid.len < total { return item::empty_stack(); }

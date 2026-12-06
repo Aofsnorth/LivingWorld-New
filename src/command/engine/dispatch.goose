@@ -51,51 +51,8 @@ fn dispatch_return(
     perms:      permission::Engine&,
     res:        CommandResult&,
 ) -> bool {
-    if cmd != "return" { return false; }
-    if !check_perm_level(sender, is_console, perms, "return", permission::OP_LEVEL_GAMEMASTER, false) {
-        res = deny(res, "return");
-        return true;
-    }
-    if nargs < 1 {
-        return fail_cmd(res, "Usage: /return (<value> | fail | run <command>)");
-    }
-    let sub = lower_copy32(args.tokens[1]);
-    if sub == "fail" {
-        res.ok = false;
-        res.arg_i32 = 0;
-        set_out(res, "Returned failure");
-        return true;
-    }
-    if sub == "run" {
-        if nargs < 2 {
-            return fail_cmd(res, "Usage: /return run <command>");
-        }
-        var sub_args = ArgList {};
-        var i: i64 = 2;
-        while i < args.tokens.len {
-            if sub_args.tokens.len < 32 { sub_args.tokens.push(args.tokens[i]); }
-            i++;
-        }
-        let sub_cmd = canonical_command(sub_args.tokens[0]);
-        let sub_nargs = sub_args.tokens.len - 1;
-        if dispatch_execute(sub_cmd, sub_args, sub_nargs, sender, is_console, w, pmgr, perms, res) {
-            return true;
-        }
-        if dispatch_inner(sub_cmd, sub_args, sub_nargs, sender, is_console, w, pmgr, perms, res) {
-            return true;
-        }
-        return fail_cmd(res, "Unknown command in /return run");
-    }
-    let val64, ok_v = parse_strict_i64(args.tokens[1]);
-    if !ok_v || val64 < -2147483648 || val64 > 2147483647 {
-        return fail_cmd(res, "Invalid integer return value");
-    }
-    res.ok = true;
-    res.arg_i32 = val64 as i32;
-    var buf: u8[>..] = [];
-    format(buf, "Returned ", res.arg_i32);
-    set_out(res, buf);
-    return true;
+    var empty_mobs = mob::Store {};
+    return dispatch_return_impl(cmd, args, nargs, sender, is_console, w, pmgr, false, empty_mobs, perms, res);
 }
 
 fn dispatch(
@@ -149,6 +106,9 @@ fn dispatch_with_mobs(
     let cmd = canonical_command(args.tokens[0]);
     let nargs = args.tokens.len - 1;
 
+    if dispatch_return_impl(cmd, args, nargs, sender, is_console, w, pmgr, true, mobs, perms, res) {
+        return res;
+    }
     if dispatch_execute_impl(cmd, args, nargs, sender, is_console, w, pmgr, true, mobs, perms, res) {
         return res;
     }

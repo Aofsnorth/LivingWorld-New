@@ -193,7 +193,7 @@ fn tick_player_environment_cached_chunk(
 
     let feet_y = floor(p.y) as i32;
     let body_y = floor(p.y + 0.4) as i32;
-    let eye_offset = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    let eye_offset = if p.sleeping { 0.2 } else if p.swimming || p.elytra_flying { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
     let eye_y = floor(p.y + eye_offset) as i32;
 
     let feet_id = if has_col_cache && feet_y == cached_feet_y {
@@ -222,7 +222,7 @@ fn tick_player_environment_cached_chunk(
         env_get_block_fast(w, p.dim, has_chunk, cidx, cx0, cx1, cz0, cz1, bx, eye_y, bz)
     };
 
-    let in_lava = blocks::is_lava(feet_id) || blocks::is_lava(body_id) || blocks::is_lava(eye_id);
+    var in_lava = blocks::is_lava(feet_id) || blocks::is_lava(body_id) || blocks::is_lava(eye_id);
     let eye_in_water = blocks::is_water(eye_id);
     let has_fire_res = has_effect(p, EFFECT_FIRE_RESISTANCE);
     let java_mech = uses_java_player_mechanics();
@@ -243,17 +243,19 @@ fn tick_player_environment_cached_chunk(
     let wy2 = floor(p.y + 1.2) as i32;
     let wy3 = floor(p.y + 1.62) as i32;
 
+    let body_h = if p.sleeping { 0.2 } else if p.swimming || p.elytra_flying { 0.6 } else if p.sneaking { 1.5 } else { 1.8 };
     let f_min_x = floor(p.x - 0.3) as i32;
     let f_max_x = floor(p.x + 0.3) as i32;
     let f_min_y = feet_y;
-    let f_max_y = floor(p.y + 1.8 - 0.001) as i32;
+    let f_max_y = floor(p.y + body_h - 0.001) as i32;
     let f_min_z = floor(p.z - 0.3) as i32;
     let f_max_z = floor(p.z + 0.3) as i32;
 
+    let c_max_h = if body_h < 1.8 { body_h } else { 1.75 };
     let c_min_x = if check_cactus { floor(p.x - 0.35) as i32 } else { f_min_x };
     let c_max_x = if check_cactus { floor(p.x + 0.35) as i32 } else { f_max_x };
     let c_min_y = if check_cactus { floor(p.y - 0.08) as i32 } else { feet_y };
-    let c_max_y_raw = if check_cactus { floor(p.y + 1.75) as i32 } else { f_max_y };
+    let c_max_y_raw = if check_cactus { floor(p.y + c_max_h) as i32 } else { f_max_y };
     var scan_max_y = if c_max_y_raw > f_max_y { c_max_y_raw } else { f_max_y };
     if wy3 > scan_max_y { scan_max_y = wy3; }
     let c_min_z = if check_cactus { floor(p.z - 0.35) as i32 } else { f_min_z };
@@ -262,19 +264,21 @@ fn tick_player_environment_cached_chunk(
     var sx = c_min_x;
     while sx <= c_max_x {
         let in_wx = sx >= w_min_x && sx <= w_max_x;
-        let in_fx = java_mech && !in_lava && sx >= f_min_x && sx <= f_max_x;
+        let in_fx = sx >= f_min_x && sx <= f_max_x;
         var sy = c_min_y;
         while sy <= scan_max_y {
             let in_wy = sy == wy0 || sy == wy1 || sy == wy2 || sy == wy3;
             let in_fy = sy >= f_min_y && sy <= f_max_y;
             let in_cy = check_cactus && sy <= c_max_y_raw;
-            if (in_wx && in_wy && !in_water) || (in_fx && in_fy && !in_fire) || (in_cy && !touching_cactus) {
+            if (in_wx && in_wy && !in_water) || (in_fx && in_fy && !in_lava) || (in_cy && !touching_cactus) {
                 var sz = c_min_z;
                 while sz <= c_max_z {
+                    let in_fz = sz >= f_min_z && sz <= f_max_z;
                     let need_w = !in_water && in_wx && in_wy && sz >= w_min_z && sz <= w_max_z;
-                    let need_f = !in_fire && in_fx && in_fy && sz >= f_min_z && sz <= f_max_z;
+                    let need_l = !in_lava && in_fx && in_fy && in_fz;
+                    let need_f = !in_fire && !in_lava && in_fx && in_fy && in_fz;
                     let need_c = !touching_cactus && in_cy;
-                    if need_w || need_f || need_c {
+                    if need_w || need_l || need_f || need_c {
                         var blk: u16 = 0;
                         if sx == bx && sz == bz {
                             if sy == feet_y {
@@ -295,7 +299,8 @@ fn tick_player_environment_cached_chunk(
                         }
                         if blk != blocks::AIR {
                             if need_w && blocks::is_water(blk) { in_water = true; }
-                            if need_f && is_fire_state(blk) { in_fire = true; }
+                            if need_l && blocks::is_lava(blk) { in_lava = true; in_fire = false; }
+                            if need_f && !in_lava && is_fire_state(blk) { in_fire = true; }
                             if need_c && is_cactus_state(blk) { touching_cactus = true; }
                         }
                     }
@@ -306,7 +311,7 @@ fn tick_player_environment_cached_chunk(
         }
         sx++;
     }
-    if in_water || eye_in_water { in_fire = false; }
+    if in_water || eye_in_water || in_lava { in_fire = false; }
 
     if in_water {
         p.fall_distance = 0.0;
@@ -415,11 +420,11 @@ fn tick_player_environment_cached_chunk(
     if java_mech {
         if p.fire_ticks > 0 && (!in_lava || has_fire_res) {
             if !has_fire_res && dmg == 0.0 && p.on_fire && (p.fire_ticks % 20) == 0 {
-                let dealt = apply_damage_with_epf_cause(p, 1.0, false, true, 0, "on_fire");
+                let dealt = apply_damage_with_epf_cause(p, 1.0, false, true, p.protection_epf, "on_fire");
                 if dealt > 0.0 {
                     out.damage += dealt as f32;
                     copy_cause(out.damage_cause, "on_fire");
-                    out.died = !p.alive;
+                    out.died = out.died || !p.alive;
                 }
             }
             p.fire_ticks--;
@@ -452,7 +457,7 @@ fn tick_player_environment_cached_chunk(
                 if dealt > 0.0 {
                     out.damage += dealt as f32;
                     copy_cause(out.damage_cause, "in_fire");
-                    out.died = !p.alive;
+                    out.died = out.died || !p.alive;
                 }
             }
         } else {
@@ -463,8 +468,19 @@ fn tick_player_environment_cached_chunk(
             }
         }
     } else {
-        // Preserve the unverified Bedrock fire arithmetic until BDS evidence exists.
-        if p.fire_ticks > 0 {
+        // Preserve the unverified Bedrock residual burn arithmetic while scanning physical fire contact.
+        if in_fire {
+            p.fire_ticks = 160;
+            if !p.on_fire {
+                p.on_fire = true;
+                out.meta_changed = true;
+            }
+            if !has_fire_res && p.invuln_ticks <= 0 {
+                dmg += 1.0;
+                p.invuln_ticks = 10;
+                if cause.len == 0 { copy_cause(cause, "in_fire"); }
+            }
+        } else if p.fire_ticks > 0 {
             if !in_lava || has_fire_res { p.fire_ticks--; }
             if !in_lava && (p.fire_ticks % 20) == 0 && !has_fire_res {
                 dmg += 1.0;
@@ -478,28 +494,41 @@ fn tick_player_environment_cached_chunk(
     }
 
     // 6. Cactus contact damage (1.0 HP every 10 ticks, vanilla 1:1)
-    if check_cactus && touching_cactus {
+    if p.alive && check_cactus && touching_cactus {
         dmg += 1.0;
         p.invuln_ticks = 10;
         if cause.len == 0 { copy_cause(cause, "cactus"); }
     }
 
     // 7. Magma block floor damage (1.0 HP every 10 ticks unless sneaking or Fire Resistance)
-    if dmg == 0.0 && p.invuln_ticks <= 0 && p.on_ground && !p.sneaking && !has_fire_res {
+    if p.alive && dmg == 0.0 && p.invuln_ticks <= 0 && p.on_ground && !p.sneaking && !has_fire_res {
         let under_y = floor(p.y - 0.08) as i32;
-        let under_blk = if under_y == feet_y {
-            feet_id
-        } else {
-            env_get_block_fast(w, p.dim, has_chunk, cidx, cx0, cx1, cz0, cz1, bx, under_y, bz)
-        };
-        if under_blk == blocks::MAGMA_BLOCK {
+        var on_magma = false;
+        var mx = f_min_x;
+        while mx <= f_max_x && !on_magma {
+            var mz = f_min_z;
+            while mz <= f_max_z {
+                let under_blk = if mx == bx && mz == bz && under_y == feet_y {
+                    feet_id
+                } else {
+                    env_get_block_fast(w, p.dim, has_chunk, cidx, cx0, cx1, cz0, cz1, mx, under_y, mz)
+                };
+                if under_blk == blocks::MAGMA_BLOCK {
+                    on_magma = true;
+                    break;
+                }
+                mz++;
+            }
+            mx++;
+        }
+        if on_magma {
             dmg += 1.0;
             p.invuln_ticks = 10;
             if cause.len == 0 { copy_cause(cause, "hotFloor"); }
         }
     }
 
-    if dmg > 0.0 {
+    if p.alive && dmg > 0.0 {
         let res_dmg = combat::after_resistance(dmg, resistance_level(p)) as f32;
         if res_dmg > 0.0 {
             // Distinguish isolated drowning from aggregated environmental damage.
@@ -511,7 +540,7 @@ fn tick_player_environment_cached_chunk(
                 p.pending_hurt = true;
                 p.pending_hurt_yaw = 0.0;
             }
-            out.died = apply_env_damage(p, res_dmg, cause, false);
+            out.died = out.died || apply_env_damage(p, res_dmg, cause, false);
         }
     }
     return out;

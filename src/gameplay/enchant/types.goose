@@ -2,7 +2,7 @@
 //
 // Public invariants:
 // - Canonical IDs are dense `1..ENCH_COUNT` (`43`) with `ENCH_NONE = 0`; unknown IDs report `max_level == 0`.
-// - `EnchantSet` is a fixed-capacity inline array (`EnchantEntry[..8]`, `MAX_ITEM_ENCHANTS = 8`) with zero dynamic allocation.
+// - `EnchantSet` is a fixed-capacity inline array (`EnchantEntry[..16]`, `MAX_ITEM_ENCHANTS = 16`) with zero dynamic allocation.
 namespace enchant;
 
 import std;
@@ -53,7 +53,7 @@ const ENCH_WIND_BURST:            u8 = 42;
 const ENCH_LUNGE:                 u8 = 43;
 
 const ENCH_COUNT:        i32 = 43;
-const MAX_ITEM_ENCHANTS: i64 = 8;
+const MAX_ITEM_ENCHANTS: i64 = 16;
 
 fn count() -> i32 {
     return ENCH_COUNT;
@@ -66,7 +66,7 @@ struct EnchantEntry {
 
 // Inline fixed-capacity enchantment set attachable to inventory items or combat queries.
 struct EnchantSet {
-    entries: EnchantEntry[..8] = [],
+    entries: EnchantEntry[..16] = [],
 }
 
 fn max_level(ench_id: u8) -> u8 {

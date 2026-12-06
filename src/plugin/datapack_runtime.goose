@@ -21,6 +21,7 @@ const DP_MAX_TAG_ENTRIES:   i64 = 32;
 const DP_MAX_EXEC_QUEUE:    i64 = 256;
 const DP_MAX_RECIPES:       i64 = 64;
 const DP_MAX_LOOT_TABLES:   i64 = 64;
+const DP_MAX_ID_LEN:        i64 = 64;
 
 const DP_TAG_LOAD: u8 = 0;
 const DP_TAG_TICK: u8 = 1;
@@ -112,7 +113,11 @@ fn dpr_extract_subfunction(cmd: const u8[:], out_id: u8[..64]&) -> bool {
     while pos < cmd.len {
         let ch = cmd[pos];
         if ch == 32 || ch == 9 || ch == 10 || ch == 13 { break; }
-        if out_id.len < 64 { out_id.push(ch); }
+        if out_id.len >= DP_MAX_ID_LEN {
+            out_id.clear();
+            return false;
+        }
+        out_id.push(ch);
         pos++;
     }
     return out_id.len > 0;
@@ -132,7 +137,7 @@ fn datapack_find_function(rt: DatapackRuntime&, func_id: const u8[:]) -> i64 {
 }
 
 fn datapack_register_function(rt: DatapackRuntime&, func_id: const u8[:], script: McFunctionScript&) -> bool {
-    if func_id.len == 0 { return false; }
+    if func_id.len == 0 || func_id.len > DP_MAX_ID_LEN { return false; }
     let existing = datapack_find_function(rt, func_id);
     if existing >= 0 {
         rt.functions[existing].script = script;
@@ -147,7 +152,7 @@ fn datapack_register_function(rt: DatapackRuntime&, func_id: const u8[:], script
 }
 
 fn datapack_add_tag_entry(rt: DatapackRuntime&, tag_kind: u8, func_id: const u8[:]) -> bool {
-    if func_id.len == 0 { return false; }
+    if func_id.len == 0 || func_id.len > DP_MAX_ID_LEN { return false; }
     var id_buf: u8[..64] = "";
     copy_ext_64(id_buf, func_id);
     if tag_kind == DP_TAG_LOAD {
@@ -170,6 +175,23 @@ fn datapack_add_tag_entry(rt: DatapackRuntime&, tag_kind: u8, func_id: const u8[
 }
 
 // ==================== Bounded .mcfunction Execution Queue ====================
+
+fn dpr_compact_exec_queue(rt: DatapackRuntime&) {
+    if rt.exec_head <= 0 { return; }
+    if rt.exec_head >= rt.exec_queue.len {
+        rt.exec_queue.clear();
+        rt.exec_head = 0;
+        return;
+    }
+    let rem = rt.exec_queue.len - rt.exec_head;
+    for i in rem {
+        rt.exec_queue[i] = rt.exec_queue[rt.exec_head + i];
+    }
+    while rt.exec_queue.len > rem {
+        rt.exec_queue.pop();
+    }
+    rt.exec_head = 0;
+}
 
 fn datapack_queue_function(rt: DatapackRuntime&, func_id: const u8[:], budget_used: i32&) -> i32 {
     let root_idx = datapack_find_function(rt, func_id);
@@ -203,6 +225,11 @@ fn datapack_queue_function(rt: DatapackRuntime&, func_id: const u8[:], budget_us
         if line_text.len == 0 { continue; }
 
         if dpr_extract_subfunction(line_text, sub_id) {
+            if budget_used >= DP_MAX_CMDS_PER_TICK {
+                rt.stats.tick_budget_hits += 1;
+                break;
+            }
+            budget_used += 1;
             if (cur_depth as i32) + 1 >= DP_MAX_CALL_DEPTH {
                 rt.stats.depth_limit_hits += 1;
                 continue;
@@ -225,6 +252,9 @@ fn datapack_queue_function(rt: DatapackRuntime&, func_id: const u8[:], budget_us
             continue;
         }
 
+        if rt.exec_head > 0 {
+            dpr_compact_exec_queue(rt);
+        }
         if budget_used >= DP_MAX_CMDS_PER_TICK || rt.exec_queue.len >= DP_MAX_EXEC_QUEUE {
             rt.stats.tick_budget_hits += 1;
             break;
@@ -287,6 +317,8 @@ fn datapack_pop_exec_command(rt: DatapackRuntime&, out_cmd: DatapackExecItem&) -
     if rt.exec_head >= rt.exec_queue.len {
         rt.exec_queue.clear();
         rt.exec_head = 0;
+    } else if rt.exec_head >= DP_MAX_EXEC_QUEUE / 2 {
+        dpr_compact_exec_queue(rt);
     }
     return true;
 }
@@ -308,7 +340,7 @@ fn datapack_register_recipe(
     result_count: u16,
     pack_id:      const u8[:],
 ) -> bool {
-    if recipe_id.len == 0 || result_item.len == 0 { return false; }
+    if recipe_id.len == 0 || recipe_id.len > DP_MAX_ID_LEN || result_item.len == 0 { return false; }
     var entry = DatapackRecipeEntry {};
     copy_ext_64(entry.id, recipe_id);
     dpr_copy_48(entry.recipe_type, recipe_type);
@@ -340,7 +372,7 @@ fn datapack_register_loot_table(
     pool_count: u16,
     pack_id:    const u8[:],
 ) -> bool {
-    if loot_id.len == 0 { return false; }
+    if loot_id.len == 0 || loot_id.len > DP_MAX_ID_LEN { return false; }
     var entry = DatapackLootEntry {};
     copy_ext_64(entry.id, loot_id);
     dpr_copy_48(entry.loot_type, loot_type);

@@ -248,7 +248,7 @@ fn try_trigger_raid_omen_dim(
     player_dim:      i32,
     village_dim:     i32,
 ) -> i32 {
-    if difficulty == DIFFICULTY_PEACEFUL || bad_omen_level == 0 || villagers_alive <= 0 {
+    if difficulty < DIFFICULTY_EASY || difficulty > DIFFICULTY_HARD || bad_omen_level == 0 || villagers_alive <= 0 {
         return -1;
     }
     if player_dim != village_dim {
@@ -257,12 +257,41 @@ fn try_trigger_raid_omen_dim(
     let dx = px - village_x;
     let dy = py - village_y;
     let dz = pz - village_z;
-    if dx * dx + dy * dy + dz * dz > VILLAGE_RAID_RADIUS_SQ {
+    let d2 = dx * dx + dy * dy + dz * dz;
+    if !(d2 <= VILLAGE_RAID_RADIUS_SQ) {
         return -1;
     }
     let clamped_omen: u8 = if bad_omen_level > 5 { 5 } else { bad_omen_level };
     let base_w = base_waves_for_difficulty(difficulty);
     let total_w = total_waves_for(difficulty, clamped_omen);
+    if base_w == 0 || total_w == 0 {
+        return -1;
+    }
+
+    // Merge/upgrade an existing active raid in the same village & dimension instead of stacking.
+    for i in mgr.raids.len {
+        if !mgr.raids[i].active || mgr.raids[i].dim != village_dim {
+            continue;
+        }
+        if mgr.raids[i].status != RaidStatus.OmenCountdown && mgr.raids[i].status != RaidStatus.Ongoing {
+            continue;
+        }
+        let rdx = mgr.raids[i].center_x - village_x;
+        let rdy = mgr.raids[i].center_y - village_y;
+        let rdz = mgr.raids[i].center_z - village_z;
+        let rd2 = rdx * rdx + rdy * rdy + rdz * rdz;
+        if rd2 <= VILLAGE_RAID_RADIUS_SQ {
+            if clamped_omen > mgr.raids[i].omen_level {
+                mgr.raids[i].omen_level = clamped_omen;
+                let upgraded_total = total_waves_for(mgr.raids[i].difficulty, clamped_omen);
+                if upgraded_total > mgr.raids[i].total_waves {
+                    mgr.raids[i].total_waves = upgraded_total;
+                }
+            }
+            add_hero_participant(mgr.raids[i], player_id);
+            return i as i32;
+        }
+    }
 
     var raid_obj = Raid {
         active:          true,
@@ -326,7 +355,7 @@ fn try_trigger_raid_omen(
 }
 
 fn damage_raider(r: Raid&, raider_idx: i32, attacker_player_id: i64, amount: f32) -> bool {
-    if r.status != RaidStatus.Ongoing || amount <= 0.0 {
+    if r.status != RaidStatus.Ongoing || !(amount > 0.0) {
         return false;
     }
     if raider_idx < 0 || raider_idx >= (r.raiders.len as i32) {
@@ -337,7 +366,7 @@ fn damage_raider(r: Raid&, raider_idx: i32, attacker_player_id: i64, amount: f32
     }
     add_hero_participant(r, attacker_player_id);
     r.raiders[raider_idx].hp -= amount;
-    if r.raiders[raider_idx].hp <= 0.0 {
+    if !(r.raiders[raider_idx].hp > 0.0) {
         r.raiders[raider_idx].hp = 0.0;
         r.raiders[raider_idx].alive = false;
         return true;
@@ -347,7 +376,12 @@ fn damage_raider(r: Raid&, raider_idx: i32, attacker_player_id: i64, amount: f32
 
 fn tick_raid(r: Raid&, villagers_alive: i32) {
     if !r.active { return; }
-    if r.status == RaidStatus.Victory || r.status == RaidStatus.Defeat || r.status == RaidStatus.Expired {
+    if r.status != RaidStatus.OmenCountdown && r.status != RaidStatus.Ongoing {
+        r.active = false;
+        return;
+    }
+    if r.total_waves == 0 || r.difficulty < DIFFICULTY_EASY || r.difficulty > DIFFICULTY_HARD {
+        r.status = RaidStatus.Expired;
         r.active = false;
         return;
     }
@@ -367,6 +401,10 @@ fn tick_raid(r: Raid&, villagers_alive: i32) {
         }
         return;
     }
+    if r.status != RaidStatus.Ongoing {
+        r.active = false;
+        return;
+    }
 
     // Ongoing raid.
     r.elapsed_ticks++;
@@ -377,7 +415,7 @@ fn tick_raid(r: Raid&, villagers_alive: i32) {
     }
 
     if alive_raiders_count(r) == 0 {
-        if r.current_wave >= r.total_waves {
+        if r.current_wave > 0 && r.current_wave >= r.total_waves {
             r.status = RaidStatus.Victory;
             r.active = false;
             r.hero_awarded = true;

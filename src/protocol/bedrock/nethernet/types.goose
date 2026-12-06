@@ -91,6 +91,11 @@ fn nn_copy_u8_32(dst: u8[..32]&, src: const u8[:]) {
     for i in n { dst.push(src[i]); }
 }
 
+fn nn_prefix_64(s: const u8[:]) -> const u8[:] {
+    if s.len <= 64 { return s; }
+    return s[..64];
+}
+
 fn nn_copy_u8_64(dst: u8[..64]&, src: const u8[:]) {
     dst.clear();
     let n = if src.len < 64 { src.len } else { 64 };
@@ -104,9 +109,10 @@ fn nn_reset_peers() {
 }
 
 fn nn_record_seen_addr(slot: i64, host: const u8[:], port: i32) {
-    if slot < 0 || slot >= NN_MAX_PEERS || port <= 0 { return; }
+    if slot < 0 || slot >= NN_MAX_PEERS || port <= 0 || port > 65535 { return; }
+    let hkey = nn_prefix_64(host);
     for k in g_nn.peers[slot].seen_count {
-        if g_nn.peers[slot].seen_ports[k] == port && g_nn.peers[slot].seen_hosts[k] == host {
+        if g_nn.peers[slot].seen_ports[k] == port && g_nn.peers[slot].seen_hosts[k] == hkey {
             return;
         }
     }
@@ -137,15 +143,18 @@ fn nn_find_peer_by_seen_addr(host: const u8[:], port: i32) -> i64 {
 }
 
 fn nn_find_or_alloc_peer(net_id: const u8[:]) -> i64 {
+    if net_id.len == 0 { return -1; }
+    let nid = nn_prefix_64(net_id);
     for i in NN_MAX_PEERS {
-        if g_nn.peers[i].active && g_nn.peers[i].network_id == net_id {
+        if g_nn.peers[i].active && g_nn.peers[i].network_id == nid {
             return i;
         }
     }
+    let now_ns = time_ns();
     for i in NN_MAX_PEERS {
         if !g_nn.peers[i].active {
-            g_nn.peers[i] = NetherNetPeer { active: true };
-            nn_copy_u8_64(g_nn.peers[i].network_id, net_id);
+            g_nn.peers[i] = NetherNetPeer { active: true, last_active_ns: now_ns };
+            nn_copy_u8_64(g_nn.peers[i].network_id, nid);
             return i;
         }
     }
@@ -161,8 +170,8 @@ fn nn_find_or_alloc_peer(net_id: const u8[:]) -> i64 {
         }
     }
     if evict >= 0 {
-        g_nn.peers[evict] = NetherNetPeer { active: true, dtls_reset_pending: true };
-        nn_copy_u8_64(g_nn.peers[evict].network_id, net_id);
+        g_nn.peers[evict] = NetherNetPeer { active: true, last_active_ns: now_ns, dtls_reset_pending: true };
+        nn_copy_u8_64(g_nn.peers[evict].network_id, nid);
         return evict;
     }
     return -1;
@@ -179,8 +188,10 @@ fn nn_find_peer_by_ufrag(remote_ufrag: const u8[:]) -> i64 {
 }
 
 fn nn_find_peer_by_addr(host: const u8[:], port: i32) -> i64 {
+    if port <= 0 || port > 65535 { return -1; }
+    let hkey = nn_prefix_64(host);
     for i in NN_MAX_PEERS {
-        if g_nn.peers[i].active && g_nn.peers[i].port == port && g_nn.peers[i].host == host {
+        if g_nn.peers[i].active && g_nn.peers[i].port == port && g_nn.peers[i].host == hkey {
             return i;
         }
     }
@@ -188,19 +199,23 @@ fn nn_find_peer_by_addr(host: const u8[:], port: i32) -> i64 {
 }
 
 fn nn_find_or_alloc_peer_by_addr(host: const u8[:], port: i32) -> i64 {
-    let existing = nn_find_peer_by_addr(host, port);
+    if port <= 0 || port > 65535 { return -1; }
+    let hkey = nn_prefix_64(host);
+    let existing = nn_find_peer_by_addr(hkey, port);
     if existing >= 0 { return existing; }
+    let now_ns = time_ns();
     for i in NN_MAX_PEERS {
         if g_nn.peers[i].active && g_nn.peers[i].port == 0 {
-            nn_copy_u8_64(g_nn.peers[i].host, host);
+            nn_copy_u8_64(g_nn.peers[i].host, hkey);
             g_nn.peers[i].port = port;
+            g_nn.peers[i].last_active_ns = now_ns;
             return i;
         }
     }
     for i in NN_MAX_PEERS {
         if !g_nn.peers[i].active {
-            g_nn.peers[i] = NetherNetPeer { active: true, port: port };
-            nn_copy_u8_64(g_nn.peers[i].host, host);
+            g_nn.peers[i] = NetherNetPeer { active: true, port: port, last_active_ns: now_ns };
+            nn_copy_u8_64(g_nn.peers[i].host, hkey);
             return i;
         }
     }

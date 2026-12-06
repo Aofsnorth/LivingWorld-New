@@ -4,6 +4,7 @@
 namespace mob;
 
 import std;
+import math;
 
 // --- Shearing & Milking ---
 fn shear_sheep(sheared: bool&, r: rng&) -> i32 {
@@ -56,12 +57,20 @@ fn try_tame_wolf(w: TamedWolf&, player_id: i64, r: rng&) -> bool {
 // Vanilla 26.3 Wolf Armor absorbs 100% of non-bypassing damage until broken.
 // Returns HP damage passed through to the wolf.
 fn damage_tamed_wolf(w: TamedWolf&, amount: f32, bypasses_armor: bool) -> f32 {
-    if amount <= 0.0 { return 0.0; }
+    if !is_finite(amount) || amount <= 0.0 { return 0.0; }
     if !bypasses_armor && w.armor_durability > 0 {
+        if amount >= 2147483520.0 || amount >= w.armor_durability {
+            w.armor_durability = 0;
+            return 0.0;
+        }
         let dur_loss = amount as i32;
         let loss = if dur_loss < 1 { 1 } else { dur_loss };
         w.armor_durability -= loss;
         if w.armor_durability < 0 { w.armor_durability = 0; }
+        return 0.0;
+    }
+    if !is_finite(w.health) || w.health <= 0.0 {
+        w.health = 0.0;
         return 0.0;
     }
     let applied = if amount > w.health { w.health } else { amount };

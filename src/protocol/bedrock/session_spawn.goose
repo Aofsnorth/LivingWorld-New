@@ -38,6 +38,7 @@ fn spawn_wire_bedrock_dim(world_dim: i32) -> i32 {
 // sends JigsawStructureData -> VoxelShapes -> StartGame -> ItemRegistry, then waits for
 // the client's RequestChunkRadius before sending ChunkRadiusUpdated + PlayerSpawn + chunks.
 fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: player::Manager&) {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let p = pmgr.players[pidx];
@@ -73,6 +74,7 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
 // Phase 2 of Bedrock 26.66 spawn sequence: called right after ChunkRadiusUpdated on the
 // client's first RequestChunkRadius (Protocol 2225 / v1.26.66 order).
 fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: player::Manager&, drop_store: drops::Store&, mobs: mob::Store&, is_op: bool) {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let p = pmgr.players[pidx];
@@ -210,15 +212,21 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     g_spawn_pkt.clear();
     if player::has_skin_slot(pmgr, pidx) {
         let sslot = pmgr.players[pidx].skin_slot;
-        bedrock_packets::encode_player_list_add_skin(
+        bedrock_packets::encode_player_list_add_full(
             g_spawn_pkt,
             self_uuid,
             p.entity_id,
             p.username,
+            p.xuid,
+            p.playfab_id,
             pmgr.skins[sslot].skin_rgba,
             pmgr.skins[sslot].skin_width,
             pmgr.skins[sslot].skin_height,
             pmgr.skins[sslot].skin_slim,
+            pmgr.skins[sslot].cape_rgba,
+            pmgr.skins[sslot].cape_width,
+            pmgr.skins[sslot].cape_height,
+            pmgr.skins[sslot].cape_id,
         );
     } else {
         bedrock_packets::encode_player_list_add_skin(
@@ -307,6 +315,7 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
                     );
                     send_reliable(s, peer_idx, g_spawn_pkt);
                 }
+                pmgr.players[oi].bedrock_spawned = true;
             }
             if player::has_skin_slot(pmgr, oi) {
                 let oslot = pmgr.players[oi].skin_slot;
@@ -330,7 +339,6 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
                     }
                 }
             }
-            pmgr.players[oi].bedrock_spawned = true;
         }
     }
 

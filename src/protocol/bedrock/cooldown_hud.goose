@@ -151,14 +151,15 @@ fn crosshair_nearest_living_dist(
         let m .= mobs.mobs[mi];
         if !m.alive || m.health <= 0.0 || m.dim != pdim { continue; }
         if p.riding_entity_id > 0 && m.entity_id == p.riding_entity_id { continue; }
+        let def = mob::def_by_id(m.species);
+        let scale:     f64 = if m.baby { 0.5 } else { 1.0 };
+        let hw:        f64 = def.width * scale * 0.5 + 0.1;
+        let h:         f64 = def.height * scale;
+        let mob_pre_r: f64 = max_reach + hw * 1.5 + h + 0.5;
         let mx = m.x - ox;
         let my = m.y - oy;
         let mz = m.z - oz;
-        if mx * mx + my * my + mz * mz > pre_r2 { continue; }
-        let def = mob::def_by_id(m.species);
-        let scale: f64 = if m.baby { 0.5 } else { 1.0 };
-        let hw:    f64 = def.width * scale * 0.5 + 0.1;
-        let h:     f64 = def.height * scale;
+        if mx * mx + my * my + mz * mz > mob_pre_r * mob_pre_r { continue; }
         let d = ray_hits_aabb_dist(ox, oy, oz, dx, dy, dz, max_reach, m.x - hw, m.y - 0.1, m.z - hw, m.x + hw, m.y + h + 0.1, m.z + hw);
         if d >= 0.0 && (best < 0.0 || d < best) { best = d; }
     }
@@ -262,7 +263,18 @@ fn format_cooldown_boss_title(out: u8[>..]&, step: i32) {
 
 fn sync_cooldown_hud(s: Server&, pmgr: player::Manager&, mobs: mob::Store&, w: world::World&) {
     for pi in s.peers.len {
-        if !s.peers[pi].active || !s.peers[pi].spawned || !s.peers[pi].cooldown_hud_enabled {
+        if !s.peers[pi].active || !s.peers[pi].spawned {
+            continue;
+        }
+        if !s.peers[pi].cooldown_hud_enabled {
+            if s.peers[pi].cooldown_hud_active {
+                let boss_uid_off: i64 = s.peers[pi].entity_id;
+                g_cd_pkt.clear();
+                bedrock_packets::encode_boss_event_remove(g_cd_pkt, boss_uid_off);
+                send_reliable(s, pi, g_cd_pkt);
+                s.peers[pi].cooldown_hud_active = false;
+            }
+            s.peers[pi].cooldown_hud_step = COOLDOWN_HUD_HIDDEN;
             continue;
         }
         let pidx = s.peers[pi].player_idx;
