@@ -58,12 +58,15 @@ fn moon_brightness(day_time: i64) -> f32 {
 fn next_morning_time(day_time: i64) -> i64 {
     let base = if day_time < 0 { 0 } else { day_time };
     let tod = base % DAY_LENGTH_TICKS;
-    return base + (DAY_LENGTH_TICKS - tod);
+    let delta = DAY_LENGTH_TICKS - tod;
+    if base > 9223372036854775807 - delta { return 9223372036854775807; }
+    return base + delta;
 }
 
 // Monotonic Overworld dayTime tick step (preserves day count & moon phase).
 fn advance_day_time(day_time: i64, do_daylight_cycle: bool, always_day: bool) -> i64 {
     if always_day { return TIME_NOON; }
     if !do_daylight_cycle { return day_time; }
+    if day_time >= 9223372036854775807 { return day_time; }
     return day_time + 1;
 }

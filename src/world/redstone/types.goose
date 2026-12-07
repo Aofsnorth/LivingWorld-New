@@ -190,11 +190,12 @@ fn is_replaceable(id: u16) -> bool {
 
 fn get_prop_value(st: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
+    if key.len == 0 { return false; }
     _rstypes_needle_buf.clear();
     _rstypes_needle_buf.append(key);
     _rstypes_needle_buf.push('=');
     let nlen = _rstypes_needle_buf.len;
-    if nlen == 0 || st.len < nlen { return false; }
+    if st.len < nlen { return false; }
     let limit = st.len - nlen + 1;
     for i in limit {
         let end0 = i + nlen;
@@ -238,7 +239,9 @@ fn get_prop_int(id: u16, key: const u8[:], default_val: i32) -> i32 {
     var acc: i32 = 0;
     for ch in _rstypes_val_buf {
         if ch < '0' || ch > '9' { return default_val; }
-        acc = acc * 10 + (ch - '0');
+        let digit = ch - '0';
+        if acc > 214748364 || (acc == 214748364 && digit > 7) { return default_val; }
+        acc = acc * 10 + digit;
     }
     return acc;
 }
@@ -259,11 +262,12 @@ fn get_facing(id: u16) -> u8 {
 
 // Replace a single `key=old_val` substring inside a canonical blockstate string and resolve its ID.
 fn swap_state_prop(id: u16, old_prop: const u8[:], new_prop: const u8[:]) -> u16, bool {
+    if old_prop.len == 0 || old_prop == new_prop { return id, false; }
     _rstypes_swap_st_buf.clear();
     _rstypes_swap_next_buf.clear();
     blocks::append_canonical_state(id, _rstypes_swap_st_buf);
     let olen = old_prop.len;
-    if olen == 0 || _rstypes_swap_st_buf.len < olen { return id, false; }
+    if _rstypes_swap_st_buf.len < olen { return id, false; }
     var pos: i64 = -1;
     let limit = _rstypes_swap_st_buf.len - olen + 1;
     for i in limit {
@@ -291,17 +295,19 @@ fn swap_state_prop(id: u16, old_prop: const u8[:], new_prop: const u8[:]) -> u16
             }
         }
     }
+    if pos < 0 { return id, false; }
     let end_pos = pos + olen;
-    if pos < 0 || pos > _rstypes_swap_st_buf.len || end_pos < pos || end_pos > _rstypes_swap_st_buf.len { return id, false; }
+    if pos > _rstypes_swap_st_buf.len || end_pos < pos || end_pos > _rstypes_swap_st_buf.len { return id, false; }
     _rstypes_swap_next_buf.append(_rstypes_swap_st_buf[..pos]);
     _rstypes_swap_next_buf.append(new_prop);
     _rstypes_swap_next_buf.append(_rstypes_swap_st_buf[end_pos..]);
     let nid = blocks::id_by_state_str(_rstypes_swap_next_buf);
-    if nid >= 0 { return nid as u16, true; }
+    if nid >= 0 && nid <= 65535 { return nid as u16, true; }
     return id, false;
 }
 
 fn set_prop_str(id: u16, key: const u8[:], new_val: const u8[:]) -> u16, bool {
+    if key.len == 0 || new_val.len == 0 { return id, false; }
     _rstypes_st_buf.clear();
     _rstypes_val_buf.clear();
     _rstypes_old_prop_buf.clear();
@@ -325,6 +331,7 @@ fn set_bool_prop(id: u16, key: const u8[:], val: bool) -> u16, bool {
 }
 
 fn toggle_bool_prop(id: u16, prop_key: const u8[:]) -> u16, bool {
+    if prop_key.len == 0 { return id, false; }
     _rstypes_new_prop_buf.clear();
     _rstypes_old_prop_buf.clear();
     format(_rstypes_new_prop_buf, prop_key, "=true");
@@ -394,7 +401,7 @@ fn rs_ensure_cached(id: u16) -> u16 {
     else if _rstypes_name_buf == "minecraft:piston_head" { kind = RSK_PISTON_HEAD; }
     else if _rstypes_name_buf == "minecraft:bell" { kind = RSK_BELL; }
 
-    if has_sub(_rstypes_name_buf, "_door") && !has_sub(_rstypes_name_buf, "_trapdoor") && !has_sub(_rstypes_name_buf, "trapdoor") { flags |= RS_DOOR; }
+    if has_sub(_rstypes_name_buf, "_door") && !has_sub(_rstypes_name_buf, "trapdoor") { flags |= RS_DOOR; }
     if has_sub(_rstypes_name_buf, "trapdoor") { flags |= RS_TRAPDOOR; }
     if has_sub(_rstypes_name_buf, "fence_gate") { flags |= RS_FENCE_GATE; }
     if _rstypes_name_buf == "minecraft:lever" { flags |= RS_LEVER; }

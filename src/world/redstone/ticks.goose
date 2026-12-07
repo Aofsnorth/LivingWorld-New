@@ -24,9 +24,11 @@ import world.redstone.devices_io;
 import world.redstone.devices;
 import world.redstone.propagate;
 
+const MAX_ACTIVE_PLATES:    i64 = 256;
 const MAX_RELEASED_PLATES:  i64 = 64;
 const MAX_PENDING_DISPENSE: i64 = 128;
 const MAX_PENDING_TNT_HITS: i64 = 128;
+const TICK_I64_MAX:         i64 = 9223372036854775807;
 
 struct ActivePlate {
     dim:      i32,
@@ -80,7 +82,7 @@ fn set_plate_occupied(dim: i32, x: i32, y: i32, z: i32, occupied: bool) {
         }
     }
     if !occupied { return; }
-    if g_active_plates.len < 256 {
+    if g_active_plates.len < MAX_ACTIVE_PLATES {
         g_active_plates.push(ActivePlate { dim: dim, x: x, y: y, z: z, occupied: true });
     } else {
         for i in g_active_plates.len {
@@ -159,9 +161,29 @@ fn propagate_scheduled_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) {
     }
 }
 
+fn schedule_redstone_tick_safe(
+    w:           world::World&,
+    dim:         i32,
+    x:           i32,
+    y:           i32,
+    z:           i32,
+    delay_ticks: i64,
+    priority:    i8,
+) {
+    var delay: i64 = if delay_ticks > 0 { delay_ticks } else { 1 };
+    if w.age >= 0 {
+        let headroom = TICK_I64_MAX - w.age;
+        if headroom <= 0 { return; }
+        if delay > headroom { delay = headroom; }
+    }
+    world::schedule_tick(w, dim, x, y, z, delay, world::TICK_KIND_REDSTONE, priority);
+}
+
 fn propagate_diode_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, out_dir: u8) {
     propagate_scheduled_dim(w, dim, x, y, z);
-    propagate_scheduled_dim(w, dim, x + dir_dx(out_dir), y + dir_dy(out_dir), z + dir_dz(out_dir));
+    if out_dir != DIR_NONE {
+        propagate_scheduled_dim(w, dim, x + dir_dx(out_dir), y + dir_dy(out_dir), z + dir_dz(out_dir));
+    }
 }
 
 fn tick_torch(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
@@ -176,7 +198,7 @@ fn tick_torch(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
             world::set_block_dim(w, dim, x, y, z, next);
             let burned = record_torch_toggle(dim, x, y, z, w.age);
             if burned {
-                world::schedule_tick(w, dim, x, y, z, TORCH_BURNOUT_COOLDOWN, world::TICK_KIND_REDSTONE, 0);
+                schedule_redstone_tick_safe(w, dim, x, y, z, TORCH_BURNOUT_COOLDOWN, TICK_PRIORITY_NORMAL);
             }
             propagate_scheduled_dim(w, dim, x, y, z);
             return true;
@@ -188,7 +210,7 @@ fn tick_torch(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
             // and preserve the 160-tick Vanilla auto-restart tick (scheduler keeps 1 tick per pos).
             let restart = torch_restart_remaining_dim(w, dim, x, y, z);
             let delay = if restart > rem { restart } else { rem };
-            world::schedule_tick(w, dim, x, y, z, delay, world::TICK_KIND_REDSTONE, 0);
+            schedule_redstone_tick_safe(w, dim, x, y, z, delay, TICK_PRIORITY_NORMAL);
             return false;
         }
         let next, ok = set_bool_prop(cur, "lit", true);
@@ -231,7 +253,7 @@ fn tick_repeater(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
         if ok {
             world::set_block_dim(w, dim, x, y, z, next);
             if !want_powered {
-                world::schedule_tick(w, dim, x, y, z, delay_ticks, world::TICK_KIND_REDSTONE, diode_tick_priority_dim(w, dim, x, y, z, next));
+                schedule_redstone_tick_safe(w, dim, x, y, z, delay_ticks, diode_tick_priority_dim(w, dim, x, y, z, next));
             }
             propagate_diode_dim(w, dim, x, y, z, dir_opposite(f));
             return true;
@@ -307,7 +329,7 @@ fn tick_observer(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
         let next, ok = set_bool_prop(cur, "powered", true);
         if ok {
             world::set_block_dim(w, dim, x, y, z, next);
-            world::schedule_tick(w, dim, x, y, z, 2, world::TICK_KIND_REDSTONE, 0);
+            schedule_redstone_tick_safe(w, dim, x, y, z, 2, TICK_PRIORITY_NORMAL);
             propagate_diode_dim(w, dim, x, y, z, out_dir);
             return true;
         }
@@ -353,7 +375,7 @@ fn tick_scheduled_one(w: world::World&, st: world::ScheduledTick) -> i32 {
         let is_weighted = has_sub(_rstick_name_buf, "weighted_pressure_plate");
         if is_plate_occupied(st.dim, st.x, st.y, st.z) {
             let recheck_delay: i64 = if is_weighted { 10 } else { 20 };
-            world::schedule_tick(w, st.dim, st.x, st.y, st.z, recheck_delay, world::TICK_KIND_REDSTONE, 0);
+            schedule_redstone_tick_safe(w, st.dim, st.x, st.y, st.z, recheck_delay, TICK_PRIORITY_NORMAL);
             return 0;
         }
         var updated = false;
@@ -420,8 +442,9 @@ fn tick_scheduled(w: world::World&) -> i32 {
     for i in _rstick_due_buf.len {
         let st = _rstick_due_buf[i];
         let rc = tick_scheduled_one(w, st);
-        if rc != 0 { processed++; }
+        if rc > 0 { processed++; }
     }
+    _rstick_due_buf.clear();
     return processed;
 }
 
@@ -445,7 +468,7 @@ fn tick_scheduled_with_containers(w: world::World&, containers: container::Store
         if rc > 0 {
             processed++;
         } else if rc < 0 {
-            var disp_rng: u64 = ((w.rng_state.rand_int(0x7FFFFFFF) as! u64) << 31) ^ (w.rng_state.rand_int(0x7FFFFFFF) as! u64);
+            let disp_rng: u64 = ((w.rng_state.rand_int(0x7FFFFFFF) as! u64) << 31) ^ (w.rng_state.rand_int(0x7FFFFFFF) as! u64);
             let dres = execute_persistent_dispenser_or_dropper_tick_dim(w, st.dim, containers, st.x, st.y, st.z, disp_rng);
             if dres.fired && g_pending_dispenses.len < MAX_PENDING_DISPENSE {
                 g_pending_dispenses.push(PendingDispense {
@@ -459,5 +482,6 @@ fn tick_scheduled_with_containers(w: world::World&, containers: container::Store
             processed++;
         }
     }
+    _rstick_due_buf.clear();
     return processed;
 }

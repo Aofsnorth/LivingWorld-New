@@ -8,10 +8,25 @@ namespace redstone;
 
 import std;
 import gameplay.blocks;
+import world.chunk;
 import world.world;
 import world.redstone.types;
 
 import world.redstone.power_wire;
+
+fn in_dim_y_bounds(dim: i32, y: i32) -> bool {
+    return y >= chunk::dim_min_y(dim) && y <= chunk::dim_max_y(dim);
+}
+
+fn clamp_power_u8(p: u8) -> u8 {
+    return if p > 15 { 15 } else { p };
+}
+
+fn clamp_power_i32(p: i32) -> u8 {
+    if p <= 0 { return 0; }
+    if p >= 15 { return 15; }
+    return p as u8;
+}
 
 fn emitted_power_in_dir_dim(
     w:            world::World&,
@@ -23,13 +38,14 @@ fn emitted_power_in_dir_dim(
     strong_only:  bool,
     include_wire: bool,
 ) -> u8 {
+    if to_dir > DIR_DOWN || !in_dim_y_bounds(dim, sy) { return 0; }
     let id = world::get_block_dim(w, dim, sx, sy, sz);
     if blocks::is_air_like(id) { return 0; }
 
     if is_redstone_wire(id) {
         if !include_wire { return 0; }
         if wire_points_to(id, to_dir) {
-            return wire_power_of(id);
+            return clamp_power_u8(wire_power_of(id));
         }
         return 0;
     }
@@ -63,8 +79,7 @@ fn emitted_power_in_dir_dim(
         if get_prop_bool(id, "powered") {
             p = 15;
         } else {
-            let pv = get_prop_int(id, "power", 0);
-            if pv > 0 { p = if pv > 15 { 15 } else { pv as u8 }; }
+            p = clamp_power_i32(get_prop_int(id, "power", 0));
         }
         if p == 0 { return 0; }
         if strong_only {
@@ -83,7 +98,7 @@ fn emitted_power_in_dir_dim(
         let out_dir = dir_opposite(get_facing(id));
         if to_dir != out_dir { return 0; }
         let stored = get_comparator_output(dim, sx, sy, sz);
-        if stored > 0 { return stored; }
+        if stored > 0 { return clamp_power_u8(stored); }
         return if get_prop_bool(id, "powered") { 15 } else { 0 };
     }
 
@@ -95,9 +110,7 @@ fn emitted_power_in_dir_dim(
 
     if is_daylight_detector(id) || is_target_block(id) || is_sculk_sensor_wire_block(id) {
         if strong_only { return 0; }
-        let pv = get_prop_int(id, "power", 0);
-        if pv <= 0 { return 0; }
-        return if pv > 15 { 15 } else { pv as u8 };
+        return clamp_power_i32(get_prop_int(id, "power", 0));
     }
     return 0;
 }
@@ -120,6 +133,7 @@ fn emitted_power_in_dir(
 // to a wire at (cx + dx, cy + 1, cz + dz). Transparent diode blocks (glass, top slab, glowstone)
 // under the upper wire ALLOW upward transmission as long as (cx, cy + 1, cz) is not an opaque conductor.
 fn wire_can_propagate_up_dim(w: world::World&, dim: i32, cx: i32, cy: i32, cz: i32, dir: u8) -> bool {
+    if dir > DIR_WEST || cy < chunk::dim_min_y(dim) || cy >= chunk::dim_max_y(dim) { return false; }
     let above = world::get_block_dim(w, dim, cx, cy + 1, cz);
     if is_opaque_conductor(above) { return false; }
     let nx = cx + dir_dx(dir);
@@ -137,6 +151,7 @@ fn wire_can_propagate_up(w: world::World&, cx: i32, cy: i32, cz: i32, dir: u8) -
 // to a wire at (cx + dx, cy - 1, cz + dz). Vanilla Java 26.3 diode rule: downward transmission is
 // BLOCKED when the block directly under (cx, cy, cz) is transparent (glass, top slab, glowstone).
 fn wire_can_propagate_down_dim(w: world::World&, dim: i32, cx: i32, cy: i32, cz: i32, dir: u8) -> bool {
+    if dir > DIR_WEST || cy <= chunk::dim_min_y(dim) || cy > chunk::dim_max_y(dim) { return false; }
     let below_self = world::get_block_dim(w, dim, cx, cy - 1, cz);
     if !is_opaque_conductor(below_self) { return false; }
     let nx = cx + dir_dx(dir);
@@ -153,10 +168,14 @@ fn wire_can_propagate_down(w: world::World&, cx: i32, cy: i32, cz: i32, dir: u8)
 // Computes target dust power (0..15) at (x, y, z) from external non-wire sources and adjacent wires,
 // enforcing 15->0 attenuation and transparent-block upward-only diode behavior (glass/top slab/glowstone).
 fn calculate_wire_target_strength_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
-    var best = get_wire_external_power_dim(w, dim, x, y, z);
-    if best == 15 { return 15; }
+    let min_y = chunk::dim_min_y(dim);
+    let max_y = chunk::dim_max_y(dim);
+    if y < min_y || y > max_y { return 0; }
 
-    let above_opaque = is_opaque_conductor(world::get_block_dim(w, dim, x, y + 1, z));
+    var best = get_wire_external_power_dim(w, dim, x, y, z);
+    if best >= 15 { return 15; }
+
+    let above_opaque = y < max_y && is_opaque_conductor(world::get_block_dim(w, dim, x, y + 1, z));
     let hdirs: u8[4] = [DIR_NORTH, DIR_EAST, DIR_SOUTH, DIR_WEST];
     var max_wire: u8 = 0;
 
@@ -166,25 +185,25 @@ fn calculate_wire_target_strength_dim(w: world::World&, dim: i32, x: i32, y: i32
         let nb = world::get_block_dim(w, dim, nx, y, nz);
 
         if is_redstone_wire(nb) {
-            let p = wire_power_of(nb);
+            let p = clamp_power_u8(wire_power_of(nb));
             if p > max_wire { max_wire = p; }
         }
 
         if is_opaque_conductor(nb) {
             // Pull DOWN from upper wire sitting on an opaque conductor (if nothing opaque is above us).
-            if !above_opaque {
+            if !above_opaque && y < max_y {
                 let nb_up = world::get_block_dim(w, dim, nx, y + 1, nz);
                 if is_redstone_wire(nb_up) {
-                    let p = wire_power_of(nb_up);
+                    let p = clamp_power_u8(wire_power_of(nb_up));
                     if p > max_wire { max_wire = p; }
                 }
             }
-        } else {
+        } else if y > min_y {
             // Non-opaque neighbor (air, glass, top slab, glowstone):
             // NEVER pull down from (nx, y + 1, nz), only pull UP from (nx, y - 1, nz).
             let nb_dn = world::get_block_dim(w, dim, nx, y - 1, nz);
             if is_redstone_wire(nb_dn) {
-                let p = wire_power_of(nb_dn);
+                let p = clamp_power_u8(wire_power_of(nb_dn));
                 if p > max_wire { max_wire = p; }
             }
         }
@@ -194,7 +213,7 @@ fn calculate_wire_target_strength_dim(w: world::World&, dim: i32, x: i32, y: i32
         let attenuated: u8 = max_wire - 1;
         if attenuated > best { best = attenuated; }
     }
-    return best;
+    return clamp_power_u8(best);
 }
 
 fn calculate_wire_target_strength(w: world::World&, x: i32, y: i32, z: i32) -> u8 {
@@ -203,13 +222,18 @@ fn calculate_wire_target_strength(w: world::World&, x: i32, y: i32, z: i32) -> u
 
 // Strong power entering block (x, y, z) from its 6 neighbors (excludes redstone wire).
 fn get_strong_power_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
+    let min_y = chunk::dim_min_y(dim);
+    let max_y = chunk::dim_max_y(dim);
+    if y < min_y - 1 || y > max_y + 1 { return 0; }
     var best: u8 = 0;
     for d in 6 {
         let dir = d as u8;
-        let nx = x + dir_dx(dir);
         let ny = y + dir_dy(dir);
+        if ny < min_y || ny > max_y { continue; }
+        let nx = x + dir_dx(dir);
         let nz = z + dir_dz(dir);
         let p = emitted_power_in_dir_dim(w, dim, nx, ny, nz, dir_opposite(dir), true, false);
+        if p >= 15 { return 15; }
         if p > best { best = p; }
     }
     return best;
@@ -221,13 +245,18 @@ fn get_strong_power_at(w: world::World&, x: i32, y: i32, z: i32) -> u8 {
 
 // Direct power entering opaque block (x, y, z), including wire pointing into / sitting on it.
 fn get_opaque_received_power_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
+    let min_y = chunk::dim_min_y(dim);
+    let max_y = chunk::dim_max_y(dim);
+    if y < min_y - 1 || y > max_y + 1 { return 0; }
     var best: u8 = 0;
     for d in 6 {
         let dir = d as u8;
-        let nx = x + dir_dx(dir);
         let ny = y + dir_dy(dir);
+        if ny < min_y || ny > max_y { continue; }
+        let nx = x + dir_dx(dir);
         let nz = z + dir_dz(dir);
         let p = emitted_power_in_dir_dim(w, dim, nx, ny, nz, dir_opposite(dir), true, true);
+        if p >= 15 { return 15; }
         if p > best { best = p; }
     }
     return best;
@@ -256,23 +285,30 @@ fn is_weakly_powered(w: world::World&, x: i32, y: i32, z: i32) -> bool {
 // Total power received by a redstone consumer/mechanism at (x, y, z) from its 6 neighbors.
 // `exclude_dir` optionally skips one neighbor direction (e.g. DIR_NONE to check all 6, or
 // piston facing direction so a piston is not powered through its front face).
+// Note: allows `y == dim_max_y(dim) + 1` so quasi-connectivity queries at build height stay safe.
 fn get_power_into_component_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, exclude_dir: u8) -> u8 {
+    let min_y = chunk::dim_min_y(dim);
+    let max_y = chunk::dim_max_y(dim);
+    if y < min_y - 1 || y > max_y + 1 { return 0; }
     var best: u8 = 0;
     for d in 6 {
         let dir = d as u8;
         if dir == exclude_dir { continue; }
-        let nx = x + dir_dx(dir);
         let ny = y + dir_dy(dir);
+        if ny < min_y || ny > max_y { continue; }
+        let nx = x + dir_dx(dir);
         let nz = z + dir_dz(dir);
         let nb = world::get_block_dim(w, dim, nx, ny, nz);
 
         // Direct weak/strong emission from neighbor into (x, y, z)
         let direct = emitted_power_in_dir_dim(w, dim, nx, ny, nz, dir_opposite(dir), false, true);
+        if direct >= 15 { return 15; }
         if direct > best { best = direct; }
 
         // Conducted power through an adjacent opaque conductor block (both strong & weak!)
         if is_opaque_conductor(nb) {
             let cond = get_opaque_received_power_dim(w, dim, nx, ny, nz);
+            if cond >= 15 { return 15; }
             if cond > best { best = cond; }
         }
     }
@@ -286,19 +322,25 @@ fn get_power_into_component(w: world::World&, x: i32, y: i32, z: i32, exclude_di
 // External (non-wire) power received by a redstone wire at (x, y, z).
 // Reads direct non-wire sources AND strongly-powered opaque neighbors (NEVER weakly-powered opaque blocks!).
 fn get_wire_external_power_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
+    let min_y = chunk::dim_min_y(dim);
+    let max_y = chunk::dim_max_y(dim);
+    if y < min_y - 1 || y > max_y + 1 { return 0; }
     var best: u8 = 0;
     for d in 6 {
         let dir = d as u8;
-        let nx = x + dir_dx(dir);
         let ny = y + dir_dy(dir);
+        if ny < min_y || ny > max_y { continue; }
+        let nx = x + dir_dx(dir);
         let nz = z + dir_dz(dir);
         let nb = world::get_block_dim(w, dim, nx, ny, nz);
 
         let direct = emitted_power_in_dir_dim(w, dim, nx, ny, nz, dir_opposite(dir), false, false);
+        if direct >= 15 { return 15; }
         if direct > best { best = direct; }
 
         if is_opaque_conductor(nb) {
             let strong = get_strong_power_at_dim(w, dim, nx, ny, nz);
+            if strong >= 15 { return 15; }
             if strong > best { best = strong; }
         }
     }

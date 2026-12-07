@@ -158,7 +158,8 @@ fn crop_growth_speed(w: world::World&, x: i32, y: i32, z: i32, crop_name: const 
 
 // Vanilla CropBlock.randomTick bound: (int)(25.0F / f) + 1; grows when nextInt(bound) == 0.
 fn crop_growth_bound(speed: f32) -> i64 {
-    if speed <= 0.0 { return 26; }
+    if !(speed > 0.0) { return 26; }
+    if speed < 0.001 { return 25001; }
     let inv = (25.0 / speed) as i32;
     return inv + 1;
 }
@@ -273,7 +274,7 @@ fn sapling_wood_blocks(sapling_name: const u8[:]) -> u16, u16 {
 
 fn try_grow_sapling_tree_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z: i32, sapling_name: const u8[:]) -> bool {
     let trunk_h: i32 = 4 + (r.rand_int(2) as i32); // 4 or 5 blocks
-    if y + trunk_h + 2 > chunk::MAX_Y { return false; }
+    if y < chunk::dim_min_y(dim) || y + trunk_h + 2 > chunk::dim_max_y(dim) { return false; }
     // Verify vertical clearance along trunk
     var dy: i32 = 1;
     while dy <= trunk_h + 1 {

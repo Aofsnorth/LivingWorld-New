@@ -34,6 +34,7 @@ struct ComparatorCrafterEntry {
     data:   crafting::CrafterData = crafting::CrafterData {},
 }
 
+const COMP_WORKSTATION_CAP: i64 = 1024;
 var g_comp_brewing_stands: container::BrewingStandData[>..] = [];
 var g_comp_crafters:       ComparatorCrafterEntry[>..]      = [];
 
@@ -66,7 +67,9 @@ fn set_comparator_brewing_stand_dim(dim: i32, x: i32, y: i32, z: i32, b: contain
             return;
         }
     }
-    g_comp_brewing_stands.push(entry);
+    if g_comp_brewing_stands.len < COMP_WORKSTATION_CAP {
+        g_comp_brewing_stands.push(entry);
+    }
 }
 
 fn remove_comparator_brewing_stand_dim(dim: i32, x: i32, y: i32, z: i32) -> bool {
@@ -109,7 +112,9 @@ fn set_comparator_crafter_dim(dim: i32, x: i32, y: i32, z: i32, c: crafting::Cra
             return;
         }
     }
-    g_comp_crafters.push(entry);
+    if g_comp_crafters.len < COMP_WORKSTATION_CAP {
+        g_comp_crafters.push(entry);
+    }
 }
 
 fn remove_comparator_crafter_dim(dim: i32, x: i32, y: i32, z: i32) -> bool {
@@ -228,8 +233,11 @@ fn block_has_analog_signal(id: u16) -> bool {
 // Vanilla Java 26.3 container fullness formula:
 //   empty -> 0; otherwise floor(1 + 14 * (fill_sum / total_slots)) clamped to 1..15.
 fn comparator_fullness_signal(fill_sum: f64, total_slots: i32, has_any: bool) -> u8 {
-    if !has_any || total_slots <= 0 { return 0; }
-    let sig = (floor((fill_sum / total_slots) * 14.0) as i32) + 1;
+    if !has_any || total_slots <= 0 || !is_finite(fill_sum) || fill_sum < 0.0 { return 0; }
+    let ratio = fill_sum / total_slots;
+    if !is_finite(ratio) || ratio < 0.0 { return 0; }
+    let scaled = if ratio >= 1.0 { 14.0 } else { floor(ratio * 14.0) };
+    let sig = (scaled as i32) + 1;
     if sig < 1 { return 1; }
     if sig > 15 { return 15; }
     return sig as u8;

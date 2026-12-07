@@ -10,6 +10,7 @@ import gameplay.blocks;
 import gameplay.item;
 import gameplay.container;
 import gameplay.crafting;
+import world.chunk;
 import world.world;
 import world.redstone.types;
 import world.redstone.power;
@@ -17,6 +18,10 @@ import world.redstone.components;
 
 // Vanilla Java 26.3 redstone device timing & fuse constants
 import world.redstone.devices_io;
+
+fn device_y_in_bounds(dim: i32, y: i32) -> bool {
+    return y >= chunk::dim_min_y(dim) && y <= chunk::dim_max_y(dim);
+}
 
 fn note_block_instrument_from_below(below_id: u16) -> const u8[:] {
     if blocks::is_air_like(below_id) { return "harp"; }
@@ -103,12 +108,18 @@ fn note_block_instrument_from_below(below_id: u16) -> const u8[:] {
 // Plays on rising edge ONLY when the block directly above (x, y + 1, z) is air-like.
 fn update_note_block_redstone_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> NoteBlockTrigger {
     var res = NoteBlockTrigger {};
+    if !device_y_in_bounds(dim, y) { return res; }
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_note_block(cur) { return res; }
 
     let want_powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
     let was_powered = get_prop_bool(cur, "powered");
-    let inst = note_block_instrument_from_below(world::get_block_dim(w, dim, x, y - 1, z));
+    let below_id = if device_y_in_bounds(dim, y - 1) {
+        world::get_block_dim(w, dim, x, y - 1, z)
+    } else {
+        blocks::AIR
+    };
+    let inst = note_block_instrument_from_below(below_id);
 
     var updated = cur;
     let s1, ok1 = set_prop_str(updated, "instrument", inst);
@@ -126,7 +137,9 @@ fn update_note_block_redstone_dim(w: world::World&, dim: i32, x: i32, y: i32, z:
     for i in inst.len {
         if i < 32 { res.instrument.push(inst[i]); }
     }
-    if want_powered && !was_powered && blocks::is_air_like(world::get_block_dim(w, dim, x, y + 1, z)) {
+    let above_air = !device_y_in_bounds(dim, y + 1)
+        || blocks::is_air_like(world::get_block_dim(w, dim, x, y + 1, z));
+    if want_powered && !was_powered && above_air {
         res.played = true;
     }
     return res;
@@ -141,14 +154,17 @@ fn update_note_block_redstone(w: world::World&, x: i32, y: i32, z: i32) -> NoteB
 // Edge-triggered redstone update for doors (both halves synced), trapdoors, and fence gates.
 // Preserves manual hand-toggled `open` state on wooden/copper openables when redstone does not change.
 fn update_openable_redstone_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if !device_y_in_bounds(dim, y) { return false; }
     let cur = world::get_block_dim(w, dim, x, y, z);
     if is_door(cur) {
         let powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
         var st: u8[>..] = [];
         blocks::append_canonical_state(cur, st);
         let other_y = if has_sub(st, "half=lower") { y + 1 } else { y - 1 };
-        let other = world::get_block_dim(w, dim, x, other_y, z);
-        let other_powered = is_door(other) && get_power_into_component_dim(w, dim, x, other_y, z, DIR_NONE) > 0;
+        let other_in_bounds = device_y_in_bounds(dim, other_y);
+        let other = if other_in_bounds { world::get_block_dim(w, dim, x, other_y, z) } else { blocks::AIR };
+        let other_powered = other_in_bounds && is_door(other)
+            && get_power_into_component_dim(w, dim, x, other_y, z, DIR_NONE) > 0;
         let want_powered = powered || other_powered;
         let cur_powered = get_prop_bool(cur, "powered");
         let other_cur_powered = is_door(other) && get_prop_bool(other, "powered");
@@ -207,6 +223,7 @@ fn update_openable_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
 
 // Updates bell `powered` state and returns true ONLY on the rising edge (bell rings).
 fn update_bell_redstone_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if !device_y_in_bounds(dim, y) { return false; }
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_bell(cur) { return false; }
 
@@ -233,6 +250,7 @@ fn update_bell_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
 // On rising edge (`powered`: false -> true), toggles `lit`; on falling edge, clears `powered`
 // while preserving `lit`. Returns true if blockstate changed.
 fn update_copper_bulb_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if !device_y_in_bounds(dim, y) { return false; }
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_copper_bulb(cur) { return false; }
 
@@ -278,6 +296,7 @@ fn is_crafter(id: u16) -> bool {
 // On rising edge (`triggered`: false -> true), schedules a 4-tick TICK_KIND_REDSTONE craft tick.
 // Returns true if the blockstate changed.
 fn update_crafter_redstone_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if !device_y_in_bounds(dim, y) { return false; }
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_crafter(cur) { return false; }
 
@@ -311,8 +330,9 @@ fn pulse_crafter_redstone_dim(
     z:   i32,
     c:   crafting::CrafterData&,
 ) -> item::ItemStack, bool {
+    if !device_y_in_bounds(dim, y) || c.dim != dim { return item::empty_stack(), false; }
     let cur = world::get_block_dim(w, dim, x, y, z);
-    if !is_crafter(cur) || c.dim != dim { return item::empty_stack(), false; }
+    if !is_crafter(cur) { return item::empty_stack(), false; }
 
     let powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
     let was_triggered = get_prop_bool(cur, "triggered");
@@ -364,8 +384,9 @@ fn pulse_crafter_eject_redstone_dim(
     has_container: bool,
     dst:           item::ItemStack[:],
 ) -> crafting::CrafterEjectResult {
+    if !device_y_in_bounds(dim, y) || c.dim != dim { return crafting::CrafterEjectResult { dim: dim }; }
     let cur = world::get_block_dim(w, dim, x, y, z);
-    if !is_crafter(cur) || c.dim != dim { return crafting::CrafterEjectResult { dim: dim }; }
+    if !is_crafter(cur) { return crafting::CrafterEjectResult { dim: dim }; }
 
     let was_triggered = get_prop_bool(cur, "triggered");
     let res = crafting::crafter_pulse_eject_dim(c, powered, dim, x, y, z, facing, has_container, dst);
@@ -402,6 +423,9 @@ fn pulse_crafter_eject_redstone(
     has_container: bool,
     dst:           item::ItemStack[:],
 ) -> crafting::CrafterEjectResult {
+    if !device_y_in_bounds(world::DIM_OVERWORLD, y) {
+        return crafting::CrafterEjectResult { dim: world::DIM_OVERWORLD };
+    }
     let powered = get_power_into_component_dim(w, world::DIM_OVERWORLD, x, y, z, DIR_NONE) > 0;
     return pulse_crafter_eject_redstone_dim(
         w, world::DIM_OVERWORLD, x, y, z, c, powered, facing, has_container, dst);
@@ -409,6 +433,7 @@ fn pulse_crafter_eject_redstone(
 
 // Clears `crafting=true` back to `crafting=false` when the 6-tick post-craft scheduled tick fires.
 fn tick_crafter_reset_crafting(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if !device_y_in_bounds(dim, y) { return false; }
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_crafter(cur) || !get_prop_bool(cur, "crafting") { return false; }
 
@@ -426,8 +451,9 @@ fn tick_crafter_reset_crafting(w: world::World&, dim: i32, x: i32, y: i32, z: i3
 // Synchronizes both hopper blockstate `enabled` and persistent `container::Store.hoppers`
 // `locked` state at (x, y, z). Falls back to blockstate-only update when no HopperData exists.
 fn sync_hopper_store_lock_dim(w: world::World&, dim: i32, cstore: container::Store&, x: i32, y: i32, z: i32) -> bool {
+    if !device_y_in_bounds(dim, y) { return false; }
     let idx = container::find_hopper_dim(cstore, dim, x, y, z);
-    if idx < 0 {
+    if idx < 0 || idx >= cstore.hoppers.len {
         return update_hopper_blockstate_lock_dim(w, dim, x, y, z);
     }
     var h = cstore.hoppers[idx];
@@ -453,6 +479,7 @@ fn tick_all_hoppers_with_redstone_dim(w: world::World&, dim: i32, cstore: contai
         let hx = cstore.hoppers[i].x;
         let hy = cstore.hoppers[i].y;
         let hz = cstore.hoppers[i].z;
+        if !device_y_in_bounds(dim, hy) { continue; }
         if !is_hopper(world::get_block_dim(w, dim, hx, hy, hz)) { continue; }
         var h = cstore.hoppers[i];
         let prev_locked = h.locked;
@@ -482,17 +509,18 @@ fn execute_persistent_dispenser_or_dropper_tick_dim(
     z:         i32,
     rng_state: u64&,
 ) -> DispenseResult {
+    if !device_y_in_bounds(dim, y) { return DispenseResult { dim: dim }; }
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_dispenser_or_dropper(cur) { return DispenseResult { dim: dim }; }
     let idx = container::find_dispenser_dim(cstore, dim, x, y, z);
-    if idx < 0 { return DispenseResult { dim: dim }; }
+    if idx < 0 || idx >= cstore.dispensers.len { return DispenseResult { dim: dim }; }
 
     var inv = DispenserInventory {};
     for i in 9 {
         inv.slots[i] = cstore.dispensers[idx].slots[i];
     }
     let res = execute_dispenser_or_dropper_tick_dim(w, dim, cstore, x, y, z, inv, rng_state);
-    if res.fired {
+    if res.fired && idx < cstore.dispensers.len {
         for i in 9 {
             cstore.dispensers[idx].slots[i] = inv.slots[i];
         }
@@ -515,8 +543,9 @@ fn execute_persistent_dispenser_or_dropper_tick(
 
 // Comparator analog output (0..15) for a persistent hopper in `container::Store` at (x, y, z).
 fn comparator_store_hopper_signal_dim(cstore: container::Store&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
+    if !device_y_in_bounds(dim, y) { return 0; }
     let idx = container::find_hopper_dim(cstore, dim, x, y, z);
-    if idx < 0 { return 0; }
+    if idx < 0 || idx >= cstore.hoppers.len { return 0; }
     var h = cstore.hoppers[idx];
     return comparator_hopper_signal(h);
 }
@@ -527,8 +556,9 @@ fn comparator_store_hopper_signal(cstore: container::Store&, x: i32, y: i32, z: 
 
 // Comparator analog output (0..15) for a persistent dispenser/dropper in `container::Store`.
 fn comparator_store_dispenser_signal_dim(cstore: container::Store&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
+    if !device_y_in_bounds(dim, y) { return 0; }
     let idx = container::find_dispenser_dim(cstore, dim, x, y, z);
-    if idx < 0 { return 0; }
+    if idx < 0 || idx >= cstore.dispensers.len { return 0; }
     var sum: f64 = 0.0;
     var has_any = false;
     for s in 9 {
@@ -542,6 +572,7 @@ fn comparator_store_dispenser_signal_dim(cstore: container::Store&, dim: i32, x:
     }
     if !has_any { return 0; }
     let sig = ((sum / 9.0) * 14.0) as i32 + 1;
+    if sig < 0 { return 0; }
     return if sig > 15 { 15 } else { sig as u8 };
 }
 

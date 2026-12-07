@@ -46,8 +46,10 @@ fn sleepers_needed(active_players: i32, percentage: i32) -> i32 {
         return 1;
     }
     let scaled:   i64 = (active_players as i64) * percentage;
-    let ceil_val: i32 = ((scaled + 99) / 100) as i32;
-    return if ceil_val < 1 { 1 } else { ceil_val };
+    let ceil_i64: i64 = (scaled + 99) / 100;
+    if ceil_i64 < 1 { return 1; }
+    if ceil_i64 > 2147483647 { return 2147483647; }
+    return ceil_i64 as i32;
 }
 
 // Vanilla Player.isSleepingLongEnough(): isSleeping() && sleepCounter >= 100.

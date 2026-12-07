@@ -10,6 +10,7 @@ import std;
 import gameplay.blocks;
 import gameplay.item;
 import gameplay.container;
+import world.chunk;
 import world.world;
 import world.redstone.types;
 import world.redstone.power;
@@ -162,11 +163,14 @@ fn comparator_hopper_signal(h: container::HopperData&) -> u8 {
 
 // 1. Dispenser / Dropper: rising-edge trigger (4-tick delay), quasi-connectivity,
 //    and uniform random non-empty slot selection (reservoir sampling over 9 slots).
+//    (Uses `in_dim_y_bounds` from `world.redstone.power`.)
 
 // Returns true if (x, y, z) receives direct/conducted power OR quasi-connectivity power
 // at (x, y + 1, z), matching Java 26.3 DispenserBlock/DropperBlock hasNeighborSignal.
 fn is_qc_powered_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if !in_dim_y_bounds(dim, y) { return false; }
     if get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0 { return true; }
+    if !in_dim_y_bounds(dim, y + 1) { return false; }
     return get_power_into_component_dim(w, dim, x, y + 1, z, DIR_NONE) > 0;
 }
 
@@ -177,6 +181,7 @@ fn is_qc_powered(w: world::World&, x: i32, y: i32, z: i32) -> bool {
 // Updates dispenser/dropper `triggered` state on rising/falling redstone edge (with QC).
 // On rising edge, schedules a 4-tick delayed TICK_KIND_REDSTONE execution and returns true.
 fn update_dispenser_or_dropper_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if !in_dim_y_bounds(dim, y) { return false; }
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_dispenser_or_dropper(cur) { return false; }
 
@@ -224,8 +229,8 @@ fn select_random_non_empty_slot(inv: DispenserInventory&, rng_state: u64&) -> i3
 }
 
 // Executes the 4-tick delayed dispense/drop action for a dispenser or dropper at (x, y, z).
-// Dropper facing a chest inserts 1 item into the chest (without consuming if full);
-// dispenser (or dropper facing non-container) ejects 1 item toward its facing target.
+// Dropper facing a container (chest, hopper, or dispenser/dropper) inserts 1 item into it
+// (preserving potion metadata and keeping the item if full); otherwise ejects 1 item.
 fn execute_dispenser_or_dropper_tick_dim(
     w:         world::World&,
     dim:       i32,
@@ -237,6 +242,7 @@ fn execute_dispenser_or_dropper_tick_dim(
     rng_state: u64&,
 ) -> DispenseResult {
     var res = DispenseResult { dim: dim };
+    if !in_dim_y_bounds(dim, y) { return res; }
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_dispenser_or_dropper(cur) { return res; }
 
@@ -244,10 +250,11 @@ fn execute_dispenser_or_dropper_tick_dim(
     res.is_dropper = is_drop;
 
     let slot = select_random_non_empty_slot(inv, rng_state);
-    if slot < 0 { return res; }
+    if slot < 0 || slot >= 9 { return res; }
 
     let st = inv.slots[slot];
     let f = get_facing(cur);
+    if f == DIR_NONE { return res; }
     let tx = x + dir_dx(f);
     let ty = y + dir_dy(f);
     let tz = z + dir_dz(f);
@@ -258,16 +265,45 @@ fn execute_dispenser_or_dropper_tick_dim(
     res.target_y = ty;
     res.target_z = tz;
 
-    if is_drop {
+    if is_drop && in_dim_y_bounds(dim, ty) {
+        let one = item::ItemStack {
+            item_id:    st.item_id,
+            count:      1,
+            durability: st.durability,
+            potion_id:  st.potion_id,
+        };
         let cid = container::find_chest_dim(cstore, dim, tx, ty, tz);
         if cid >= 0 {
-            let rem = container::chest_insert_stack(cstore, cid, item::ItemStack {
-                item_id:    st.item_id,
-                count:      1,
-                durability: st.durability,
-            });
-            if rem > 0 {
+            if container::chest_insert_stack(cstore, cid, one) > 0 {
                 return res; // Target container full: keep item in dropper, do not eject
+            }
+            if st.count <= 1 {
+                inv.slots[slot] = item::empty_stack();
+            } else {
+                inv.slots[slot].count--;
+            }
+            res.fired = true;
+            res.transferred_to_container = true;
+            return res;
+        }
+        let hid = container::find_hopper_dim(cstore, dim, tx, ty, tz);
+        if hid >= 0 {
+            if container::hopper_insert_stack(cstore, hid, one) > 0 {
+                return res;
+            }
+            if st.count <= 1 {
+                inv.slots[slot] = item::empty_stack();
+            } else {
+                inv.slots[slot].count--;
+            }
+            res.fired = true;
+            res.transferred_to_container = true;
+            return res;
+        }
+        let did = container::find_dispenser_dim(cstore, dim, tx, ty, tz);
+        if did >= 0 {
+            if container::dispenser_insert_stack(cstore, did, one) > 0 {
+                return res;
             }
             if st.count <= 1 {
                 inv.slots[slot] = item::empty_stack();
@@ -306,6 +342,7 @@ fn execute_dispenser_or_dropper_tick(
 // Synchronizes hopper `enabled` blockstate against redstone power at (x, y, z).
 // Returns true if the hopper blockstate changed.
 fn update_hopper_blockstate_lock_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if !in_dim_y_bounds(dim, y) { return false; }
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_hopper(cur) { return false; }
 
@@ -336,6 +373,7 @@ fn update_hopper_redstone_lock_dim(
     z:   i32,
     h:   container::HopperData&,
 ) -> bool {
+    if !in_dim_y_bounds(dim, y) { return false; }
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_hopper(cur) || h.dim != dim { return false; }
 
@@ -363,8 +401,8 @@ fn update_hopper_redstone_lock(
     return update_hopper_redstone_lock_dim(w, world::DIM_OVERWORLD, x, y, z, h);
 }
 
-// Advances a hopper by 1 tick: updates redstone lock, resolves chest above & chest in
-// facing direction, and runs vanilla's 8-tick transfer cooldown engine.
+// Advances a hopper by 1 tick: updates redstone lock, routes push/pull across chests,
+// hoppers, dispensers/droppers, and furnaces, and enforces vanilla's 8-tick transfer cooldown.
 fn tick_hopper_with_redstone_dim(
     w:      world::World&,
     dim:    i32,
@@ -374,14 +412,94 @@ fn tick_hopper_with_redstone_dim(
     z:      i32,
     h:      container::HopperData&,
 ) -> i32 {
+    if !in_dim_y_bounds(dim, y) { return 0; }
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_hopper(cur) || h.dim != dim { return 0; }
 
     let _ = update_hopper_redstone_lock_dim(w, dim, x, y, z, h);
-    let src_chest = container::find_chest_dim(cstore, dim, x, y + 1, z);
+    if !h.active { return 0; }
+    if h.cooldown_ticks > 0 {
+        h.cooldown_ticks--;
+    }
+    if h.locked || h.cooldown_ticks > 0 { return 0; }
+
+    var moved: i32 = 0;
+
+    // 1. Push 1 item into target container in facing direction (down or horizontal).
     let f = get_facing(cur);
-    let dst_chest = container::find_chest_dim(cstore, dim, x + dir_dx(f), y + dir_dy(f), z + dir_dz(f));
-    return container::tick_hopper_chests(cstore, h, src_chest, dst_chest);
+    if f != DIR_NONE && f != DIR_UP {
+        let dx = x + dir_dx(f);
+        let dy = y + dir_dy(f);
+        let dz = z + dir_dz(f);
+        if in_dim_y_bounds(dim, dy) {
+            let dst_chest = container::find_chest_dim(cstore, dim, dx, dy, dz);
+            if dst_chest >= 0 {
+                if container::hopper_push_to_chest(cstore, h, dst_chest) {
+                    moved++;
+                }
+            } else {
+                let dst_hopper = container::find_hopper_dim(cstore, dim, dx, dy, dz);
+                if dst_hopper >= 0 {
+                    let self_idx = container::find_hopper_dim(cstore, dim, x, y, z);
+                    let dst_already_ticked = self_idx >= 0 && dst_hopper < self_idx;
+                    if container::hopper_push_to_hopper_ref(cstore, h, dst_hopper, dst_already_ticked) {
+                        moved++;
+                    }
+                } else {
+                    let dst_disp = container::find_dispenser_dim(cstore, dim, dx, dy, dz);
+                    if dst_disp >= 0 {
+                        if container::hopper_push_to_dispenser(cstore, h, dst_disp) {
+                            moved++;
+                        }
+                    } else {
+                        let dst_furn = container::find_furnace_dim(cstore, dim, dx, dy, dz);
+                        if dst_furn >= 0 {
+                            let from_side = f != DIR_DOWN;
+                            if container::hopper_push_to_furnace(cstore, h, dst_furn, from_side) {
+                                moved++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Pull 1 item from source container directly above (x, y + 1, z).
+    if in_dim_y_bounds(dim, y + 1) {
+        let src_chest = container::find_chest_dim(cstore, dim, x, y + 1, z);
+        if src_chest >= 0 {
+            if container::hopper_pull_from_chest(cstore, h, src_chest) {
+                moved++;
+            }
+        } else {
+            let src_hopper = container::find_hopper_dim(cstore, dim, x, y + 1, z);
+            if src_hopper >= 0 {
+                if container::hopper_pull_from_hopper_ref(cstore, h, src_hopper) {
+                    moved++;
+                }
+            } else {
+                let src_disp = container::find_dispenser_dim(cstore, dim, x, y + 1, z);
+                if src_disp >= 0 {
+                    if container::hopper_pull_from_dispenser(cstore, h, src_disp) {
+                        moved++;
+                    }
+                } else {
+                    let src_furn = container::find_furnace_dim(cstore, dim, x, y + 1, z);
+                    if src_furn >= 0 {
+                        if container::hopper_pull_from_furnace(cstore, h, src_furn) {
+                            moved++;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if moved > 0 {
+        h.cooldown_ticks = container::HOPPER_TRANSFER_COOLDOWN;
+    }
+    return moved;
 }
 
 fn tick_hopper_with_redstone(
@@ -401,6 +519,7 @@ fn tick_hopper_with_redstone(
 // Turns ON immediately when powered; schedules a 4-tick delayed turn-off when unpowered.
 // Returns true if the lamp changed state immediately (i.e. turned ON).
 fn update_redstone_lamp_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if !in_dim_y_bounds(dim, y) { return false; }
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_redstone_lamp(cur) { return false; }
 
@@ -423,6 +542,7 @@ fn update_redstone_lamp(w: world::World&, x: i32, y: i32, z: i32) -> bool {
 // Scheduled 4-tick turn-off handler for a redstone lamp.
 // Turns OFF only if still unpowered; stays LIT if power returned within the 4-tick window.
 fn tick_redstone_lamp(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if !in_dim_y_bounds(dim, y) { return false; }
     let cur = world::get_block_dim(w, dim, x, y, z);
     if cur != blocks::REDSTONE_LAMP_LIT { return false; }
     if get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0 { return false; }
@@ -438,6 +558,7 @@ fn tick_redstone_lamp(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
 // notifies observers, and returns a TntIgnition record with Java 26.3's 80-tick fuse.
 fn check_tnt_redstone_ignition_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> TntIgnition {
     var res = TntIgnition { dim: dim };
+    if !in_dim_y_bounds(dim, y) { return res; }
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_tnt(cur) { return res; }
 
@@ -445,7 +566,9 @@ fn check_tnt_redstone_ignition_dim(w: world::World&, dim: i32, x: i32, y: i32, z
     if !powered {
         for d in 6 {
             let dir = d as u8;
-            let nb = world::get_block_dim(w, dim, x + dir_dx(dir), y + dir_dy(dir), z + dir_dz(dir));
+            let ny = y + dir_dy(dir);
+            if !in_dim_y_bounds(dim, ny) { continue; }
+            let nb = world::get_block_dim(w, dim, x + dir_dx(dir), ny, z + dir_dz(dir));
             if is_redstone_wire(nb) && wire_power_of(nb) > 0 && wire_points_to(nb, dir_opposite(dir)) {
                 powered = true;
                 break;
@@ -468,7 +591,3 @@ fn check_tnt_redstone_ignition_dim(w: world::World&, dim: i32, x: i32, y: i32, z
 fn check_tnt_redstone_ignition(w: world::World&, x: i32, y: i32, z: i32) -> TntIgnition {
     return check_tnt_redstone_ignition_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
-
-// 5. Note Block: instrument lookup from block below + 25-pitch cycle (0..24) + redstone edge.
-
-// Resolves the Java 26.3 note block instrument name from the block directly below.

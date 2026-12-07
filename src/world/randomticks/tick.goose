@@ -36,6 +36,7 @@ fn tick_block_state_collect_drops_dim(
     out_drops: LeafDrop[>..]&,
 ) {
     if id == blocks::STONE || id == blocks::DIRT || id == blocks::BEDROCK || blocks::is_air_like(id) { return; }
+    if y < chunk::dim_min_y(dim) || y > chunk::dim_max_y(dim) { return; }
 
     if is_spreading_snowy_dirt(id) {
         let _ = tick_spreading_snowy_dirt_world_dim(w, dim, x, y, z, id);
@@ -47,7 +48,7 @@ fn tick_block_state_collect_drops_dim(
         let cx = world::floor_div16(x);
         let cz = world::floor_div16(z);
         let cidx = world::find_chunk_dim(w, dim, cx, cz);
-        if cidx >= 0 {
+        if cidx >= 0 && cidx < w.chunks.len {
             let biome = chunk::get_biome_3d(w.chunks[cidx], x - cx * 16, y, z - cz * 16);
             if is_cold_biome(biome) && world::get_block_light_if_loaded_dim(w, dim, x, y, z) < 10 {
                 let above, aok = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
@@ -70,9 +71,9 @@ fn tick_block_state_collect_drops_dim(
         }
     } else if id == blocks::ICE {
         // Vanilla IceBlock.randomTick: block light > 11 - opacity (11 - 1 = 10 -> >= 11).
-        let opacity = blocks::light_opacity(id) as i32;
+        let opacity = blocks::light_opacity(id);
         let bl = block_light_with_fallback_dim(w, dim, x, y, z);
-        if bl > 11 - opacity {
+        if bl + opacity > 11 {
             let melted = if dim == world::DIM_NETHER { blocks::AIR } else { blocks::WATER };
             world::set_block_dim(w, dim, x, y, z, melted);
         }
@@ -81,7 +82,9 @@ fn tick_block_state_collect_drops_dim(
         let bl = block_light_with_fallback_dim(w, dim, x, y, z);
         if bl > 11 {
             world::set_block_dim(w, dim, x, y, z, blocks::AIR);
-            let _ = sync_snowy_dirt_dim(w, dim, x, y - 1, z);
+            if y > chunk::dim_min_y(dim) {
+                let _ = sync_snowy_dirt_dim(w, dim, x, y - 1, z);
+            }
         }
     } else if tick_growth_block_dim(w, dim, r, x, y, z) {
         return;
@@ -167,13 +170,16 @@ fn tick_chunk_sections_collect_drops(
     speed:     i32,
     t_start:   i64,
     out_drops: LeafDrop[>..]&,
-) {
+) -> bool {
+    if speed <= 0 { return false; }
+    let min_y = chunk::dim_min_y(dim);
+    let max_y = chunk::dim_max_y(dim);
     let cx16 = cx * 16;
     let cz16 = cz * 16;
     var sec_mask = tick_mask;
     var sec: i32 = 0;
     var exhausted = false;
-    while sec_mask != 0 {
+    while sec_mask != 0 && sec < chunk::SECTIONS {
         if (sec_mask & 0x0F) == 0 {
             sec_mask = sec_mask >> 4;
             sec += 4;
@@ -181,36 +187,45 @@ fn tick_chunk_sections_collect_drops(
         }
         if (sec_mask & 1) != 0 {
             let sec_y0 = chunk::MIN_Y + sec * 16;
-            for sample in speed {
-                // High operator-configured speeds must not bypass the
-                // existing per-tick work budget inside a single section.
-                if speed > 64 && (sample & 63) == 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
-                    exhausted = true;
-                    break;
-                }
-                let lx, ly_off, lz = next_section_lcg_pos(g_lcg_rand_value);
-                let wy = sec_y0 + ly_off;
-                let wx = cx16 + lx;
-                let wz = cz16 + lz;
-                if ci >= 0 && ci < w.chunks.len {
-                    let id = chunk::get_section_block_at(w.chunks[ci], sec, ((ly_off as i64) << 8) | ((lz as i64) << 4) | lx);
-                    if id == 0 || id == blocks::STONE || id == blocks::DIRT || id == blocks::BEDROCK || blocks::is_air_like(id) {
+            if sec_y0 > max_y {
+                break;
+            }
+            if sec_y0 + 15 >= min_y {
+                for sample in speed {
+                    // Enforce the per-tick work budget at section entry and every
+                    // 64 samples when high operator-configured speeds are active.
+                    if (sample & 63) == 0 && (speed > 64 || sample == 0) && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
+                        exhausted = true;
+                        break;
+                    }
+                    let lx, ly_off, lz = next_section_lcg_pos(g_lcg_rand_value);
+                    let wy = sec_y0 + ly_off;
+                    if wy < min_y || wy > max_y {
                         continue;
                     }
-                    if is_spreading_snowy_dirt(id) {
-                        let _ = tick_spreading_snowy_dirt_world_in_chunk_dim(w, dim, ci, cx16, cz16, wx, wy, wz, id);
+                    let wx = cx16 + lx;
+                    let wz = cz16 + lz;
+                    if ci >= 0 && ci < w.chunks.len && w.chunks[ci].dim == dim && w.chunks[ci].cx == cx && w.chunks[ci].cz == cz {
+                        let id = chunk::get_section_block_at(w.chunks[ci], sec, (ly_off << 8) | (lz << 4) | lx);
+                        if id == 0 || id == blocks::STONE || id == blocks::DIRT || id == blocks::BEDROCK || blocks::is_air_like(id) {
+                            continue;
+                        }
+                        if is_spreading_snowy_dirt(id) {
+                            let _ = tick_spreading_snowy_dirt_world_in_chunk_dim(w, dim, ci, cx16, cz16, wx, wy, wz, id);
+                        } else {
+                            tick_block_state_collect_drops_dim(w, dim, r, wx, wy, wz, id, out_drops);
+                        }
                     } else {
-                        tick_block_state_collect_drops_dim(w, dim, r, wx, wy, wz, id, out_drops);
+                        tick_block_dim_collect_drops(w, dim, r, wx, wy, wz, out_drops);
                     }
-                } else {
-                    tick_block_dim_collect_drops(w, dim, r, wx, wy, wz, out_drops);
                 }
+                if exhausted { break; }
             }
-            if exhausted { break; }
         }
         sec_mask = sec_mask >> 1;
         sec++;
     }
+    return exhausted;
 }
 
 fn tick_world_near_players_collect_drops(
@@ -270,9 +285,10 @@ fn tick_world_near_players_collect_drops(
     let bb_min_cz = min_cz - radius;
     let bb_max_cz = max_cz + radius;
 
-    if g_rt_cursor >= nchunks { g_rt_cursor = 0; }
+    if g_rt_cursor < 0 || g_rt_cursor >= nchunks { g_rt_cursor = 0; }
     var scanned: i64 = 0;
     var ci = g_rt_cursor;
+    var budget_exhausted = false;
     while scanned < nchunks {
         if scanned > 0 && (scanned & 7) == 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
             break;
@@ -303,13 +319,16 @@ fn tick_world_near_players_collect_drops(
                     near = is_chunk_near_any_player(dim, cx, cz, centers, radius);
                 }
                 if near {
-                    tick_chunk_sections_collect_drops(w, r, ci, dim, cx, cz, tick_mask, speed, t_start, out_drops);
+                    if tick_chunk_sections_collect_drops(w, r, ci, dim, cx, cz, tick_mask, speed, t_start, out_drops) {
+                        budget_exhausted = true;
+                    }
                 }
             }
         }
         ci++;
         if ci >= nchunks { ci = 0; }
         scanned++;
+        if budget_exhausted { break; }
     }
     g_rt_cursor = ci;
 }
@@ -319,9 +338,10 @@ fn tick_world_collect_drops(w: world::World&, r: rng&, speed: i32, out_drops: Le
     let nchunks = w.chunks.len;
     if nchunks == 0 { return; }
     let t_start = clock_ns();
-    if g_rt_cursor >= nchunks { g_rt_cursor = 0; }
+    if g_rt_cursor < 0 || g_rt_cursor >= nchunks { g_rt_cursor = 0; }
     var scanned: i64 = 0;
     var ci = g_rt_cursor;
+    var budget_exhausted = false;
     while scanned < nchunks {
         if scanned > 0 && (scanned & 7) == 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
             break;
@@ -332,16 +352,19 @@ fn tick_world_collect_drops(w: world::World&, r: rng&, speed: i32, out_drops: Le
             let dim = w.chunks[ci].dim;
             let cx = w.chunks[ci].cx;
             let cz = w.chunks[ci].cz;
-            tick_chunk_sections_collect_drops(w, r, ci, dim, cx, cz, tick_mask, speed, t_start, out_drops);
+            if tick_chunk_sections_collect_drops(w, r, ci, dim, cx, cz, tick_mask, speed, t_start, out_drops) {
+                budget_exhausted = true;
+            }
         }
         ci++;
         if ci >= nchunks { ci = 0; }
         scanned++;
+        if budget_exhausted { break; }
     }
     g_rt_cursor = ci;
 }
 
 fn tick_world(w: world::World&, r: rng&, speed: i32) {
-    var unused: LeafDrop[>..] = [];
-    tick_world_collect_drops(w, r, speed, unused);
+    g_rt_unused_drops.clear();
+    tick_world_collect_drops(w, r, speed, g_rt_unused_drops);
 }

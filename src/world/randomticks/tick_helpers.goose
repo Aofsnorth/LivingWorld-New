@@ -69,7 +69,8 @@ fn try_decay_leaf_dim(
             out_drops.push(LeafDrop { x: x, y: y, z: z, item_id: ds.item_id, count: ds.count, dim: dim });
         }
     }
-    world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+    let replacement = if blocks::is_waterlogged(id) { blocks::WATER } else { blocks::AIR };
+    world::set_block_dim(w, dim, x, y, z, replacement);
     return true;
 }
 
@@ -162,7 +163,7 @@ fn try_grow_vine_head_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z
     let is_twisting = name == "minecraft:twisting_vines";
     let is_cave = name == "minecraft:cave_vines";
     let ty = if is_twisting { y + 1 } else { y - 1 };
-    if ty < chunk::MIN_Y || ty > chunk::MAX_Y { return false; }
+    if ty < chunk::dim_min_y(dim) || ty > chunk::dim_max_y(dim) { return false; }
     let target, tok = world::get_block_if_loaded_dim(w, dim, x, ty, z);
     if !tok || !blocks::is_air_like(target) { return false; }
 
@@ -198,6 +199,8 @@ fn try_grow_vine_head_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z
 
 // Vanilla VineBlock random tick: 1/4 chance, max 4 vines in 9x3x9 box, downward/horizontal spread.
 fn try_spread_vine_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z: i32, id: u16) -> bool {
+    let min_y = chunk::dim_min_y(dim);
+    if y < min_y || y > chunk::dim_max_y(dim) { return false; }
     if r.rand_int(4) != 0 { return false; }
     let vine_base = blocks::id_by_name("minecraft:vine");
     if vine_base == blocks::AIR { return false; }
@@ -216,7 +219,7 @@ fn try_spread_vine_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z: i
                     blocks::append_name(nb, g_rt_name_buf);
                     if g_rt_name_buf == "minecraft:vine" {
                         count++;
-                        if count >= 5 { return false; }
+                        if count >= 4 { return false; }
                     }
                 }
                 dx++;
@@ -233,8 +236,8 @@ fn try_spread_vine_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z: i
     let has_s = has_sub(g_rt_state_buf, "south=true");
     let has_w = has_sub(g_rt_state_buf, "west=true");
 
-    let dir = r.rand_int(6) as i32; // 0=down, 1=up, 2=north, 3=south, 4=east, 5=west
-    if dir == 0 && y > chunk::MIN_Y {
+    let dir = r.rand_int(6); // 0=down, 1=up, 2=north, 3=south, 4=east, 5=west
+    if dir == 0 && y > min_y {
         let below, bok = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
         if !bok || !blocks::is_air_like(below) { return false; }
         let ne = has_e && r.rand_int(2) == 0;
@@ -303,7 +306,7 @@ fn try_grow_amethyst_bud_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32
     let nx = x + dx6[d];
     let ny = y + dy6[d];
     let nz = z + dz6[d];
-    if ny < chunk::MIN_Y || ny > chunk::MAX_Y { return false; }
+    if ny < chunk::dim_min_y(dim) || ny > chunk::dim_max_y(dim) { return false; }
     let nb, ok = world::get_block_if_loaded_dim(w, dim, nx, ny, nz);
     if !ok { return false; }
 

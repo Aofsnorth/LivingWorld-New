@@ -172,7 +172,7 @@ checkfree fn heightmap_version(c: Chunk&) -> u32 {
 }
 
 checkfree inline fn encode_block_tag(tier: i32, slot: i32) -> i32 {
-    return (tier << BLOCK_TIER_SHIFT) | (slot & BLOCK_SLOT_MASK);
+    return ((tier & 3) << BLOCK_TIER_SHIFT) | (slot & BLOCK_SLOT_MASK);
 }
 
 checkfree inline fn block_tag_tier(tag: i32) -> i32 {
@@ -188,7 +188,8 @@ checkfree fn encode_uniform_block(state: u16) -> i32 {
 }
 
 checkfree fn decode_uniform_block(tag: i32) -> u16 {
-    return (-tag - 1) as u16;
+    if tag >= 0 || tag < -65536 { return 0; }
+    return (-(tag + 1)) as u16;
 }
 
 checkfree fn encode_uniform_sky(lvl: u8) -> i32 {
@@ -196,7 +197,8 @@ checkfree fn encode_uniform_sky(lvl: u8) -> i32 {
 }
 
 checkfree fn decode_uniform_sky(tag: i32) -> u8 {
-    return (((-tag - 1) as u8) ^ 0x0F) & 0x0F;
+    if tag >= 0 || tag < -16 { return 15; }
+    return (((-(tag + 1)) as u8) ^ 0x0F) & 0x0F;
 }
 
 checkfree fn encode_uniform_blk(lvl: u8) -> i32 {
@@ -204,7 +206,8 @@ checkfree fn encode_uniform_blk(lvl: u8) -> i32 {
 }
 
 checkfree fn decode_uniform_blk(tag: i32) -> u8 {
-    return ((-tag - 1) as u8) & 0x0F;
+    if tag >= 0 || tag < -16 { return 0; }
+    return ((-(tag + 1)) as u8) & 0x0F;
 }
 
 checkfree fn encode_uniform_biome(biome_id: u8) -> i32 {
@@ -212,7 +215,8 @@ checkfree fn encode_uniform_biome(biome_id: u8) -> i32 {
 }
 
 checkfree fn decode_uniform_biome(tag: i32) -> u8 {
-    return (((-tag - 1) as u8) ^ BIOME_PLAINS);
+    if tag >= 0 || tag < -256 { return BIOME_PLAINS; }
+    return ((-(tag + 1)) as u8) ^ BIOME_PLAINS;
 }
 
 fn is_block_tickable(state: u16) -> bool {
@@ -226,6 +230,7 @@ fn is_block_tickable(state: u16) -> bool {
 
 fn set_section_counters(c: Chunk&, sec: i32, na: u16, fl: u16, tk: u16) {
     assert(sec >= 0 && sec < SECTIONS);
+    assert(na <= 4096 && fl <= 4096 && tk <= 4096);
     c.non_air_cnt[sec] = na;
     c.fluid_cnt[sec] = fl;
     c.tickable_cnt[sec] = tk;
@@ -281,18 +286,21 @@ fn alloc_block_sec4_raw() -> i32 {
     if g_block4_free.len > 0 {
         return g_block4_free.pop();
     }
+    assert(g_block_sec4.len <= BLOCK_SLOT_MASK);
     let slot = g_block_sec4.len as i32;
     g_block_sec4.push(BlockSec4 {});
     return slot;
 }
 
 fn alloc_block_sec4_from_uniform(cur: u16, off: i64, state: u16) -> i32 {
+    assert(off >= 0 && off < SECTION_VOLUME);
     var slot: i32 = 0;
     if g_block4_free.len > 0 {
         slot = g_block4_free.pop();
-        assert(slot >= 0 && slot < g_block_sec4.len);
+        assert(slot >= 0 && slot < g_block_sec4.len && slot <= BLOCK_SLOT_MASK);
         for w in 256 { g_block_sec4[slot].data[w] = 0; }
     } else {
+        assert(g_block_sec4.len <= BLOCK_SLOT_MASK);
         slot = g_block_sec4.len as i32;
         g_block_sec4.push(BlockSec4 {});
         assert(slot >= 0 && slot < g_block_sec4.len);
@@ -316,6 +324,7 @@ fn alloc_block_sec8_raw() -> i32 {
     if g_block8_free.len > 0 {
         return g_block8_free.pop();
     }
+    assert(g_block_sec8.len <= BLOCK_SLOT_MASK);
     let slot = g_block_sec8.len as i32;
     g_block_sec8.push(BlockSec8 {});
     return slot;
@@ -331,6 +340,7 @@ fn alloc_block_sec16_raw() -> i32 {
     if g_block16_free.len > 0 {
         return g_block16_free.pop();
     }
+    assert(g_block_sec16.len <= BLOCK_SLOT_MASK);
     let slot = g_block_sec16.len as i32;
     g_block_sec16.push(BlockSec16 {});
     return slot;
@@ -350,7 +360,7 @@ fn free_block_tag(tag: i32) {
         free_block_sec4(slot);
     } else if tier == BLOCK_TIER_8 {
         free_block_sec8(slot);
-    } else {
+    } else if tier == BLOCK_TIER_16 {
         free_block_sec16(slot);
     }
 }
@@ -464,7 +474,7 @@ fn chunk_memory_bytes(c: Chunk&) -> i64 {
                 total += BLOCK_SEC4_BYTES;
             } else if tier == BLOCK_TIER_8 {
                 total += BLOCK_SEC8_BYTES;
-            } else {
+            } else if tier == BLOCK_TIER_16 {
                 total += BLOCK_SEC16_BYTES;
             }
         }
@@ -550,7 +560,9 @@ fn pack_idxs_into_sec4(slot: i32, pal: const u16[:], pal_len: i32, idxs: const u
         let base = w << 4;
         var word: u64 = 0;
         for k in 16 {
-            word |= ((idxs[base + k] & 0x0F) as u64) << ((k << 2) as u64);
+            let raw_idx = idxs[base + k] & 0x0F;
+            let idx = if raw_idx < pal_len { raw_idx } else { 0 };
+            word |= (idx as u64) << ((k << 2) as u64);
         }
         g_block_sec4[slot].data[w] = word;
     }
@@ -563,5 +575,8 @@ fn pack_idxs_into_sec8(slot: i32, pal: const u16[:], pal_len: i32, idxs: const u
     assert(idxs.len >= 4096);
     g_block_sec8[slot].pal_len_m1 = (pal_len - 1) as u8;
     for p in pal_len { g_block_sec8[slot].pal[p] = pal[p]; }
-    for j in 4096 { g_block_sec8[slot].data[j] = idxs[j]; }
+    for j in 4096 {
+        let raw_idx = idxs[j];
+        g_block_sec8[slot].data[j] = if raw_idx < pal_len { raw_idx } else { 0 };
+    }
 }

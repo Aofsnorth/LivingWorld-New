@@ -124,6 +124,9 @@ fn is_destroyable_by_piston(id: u16) -> bool {
        name == "minecraft:sugar_cane" || name == "minecraft:bamboo" ||
        name == "minecraft:bamboo_sapling" || name == "minecraft:cactus" ||
        name == "minecraft:vine" || name == "minecraft:glow_lichen" ||
+       name == "minecraft:weeping_vines" || name == "minecraft:weeping_vines_plant" ||
+       name == "minecraft:twisting_vines" || name == "minecraft:twisting_vines_plant" ||
+       name == "minecraft:cave_vines" || name == "minecraft:cave_vines_plant" ||
        name == "minecraft:sculk_vein" || name == "minecraft:lily_pad" ||
        name == "minecraft:wheat" || name == "minecraft:carrots" ||
        name == "minecraft:potatoes" || name == "minecraft:beetroots" ||
@@ -160,6 +163,7 @@ fn is_destroyable_by_piston(id: u16) -> bool {
        (piston_ends_with(name, "_head") && name != "minecraft:piston_head") ||
        piston_ends_with(name, "_skull") ||
        has_sub(name, ":potted_") || has_sub(name, "_candle") ||
+       name == "minecraft:candle" || name == "minecraft:candle_cake" ||
        (has_sub(name, "_coral") && !has_sub(name, "_coral_block")) ||
        piston_ends_with(name, "_amethyst_bud") ||
        piston_ends_with(name, "shulker_box") {
@@ -320,6 +324,7 @@ fn add_block_line_dim(
     to_push:    BlockPos[>..]&,
     to_destroy: BlockPos[>..]&,
 ) -> bool {
+    if !piston_y_in_bounds(dim, oy) { return true; }
     let start_blk = world::get_block_dim(w, dim, ox, oy, oz);
     if blocks::is_air_like(start_blk) { return true; }
     if !can_push_block_at_dim(w, dim, ox, oy, oz, false, true) { return true; }
@@ -335,29 +340,28 @@ fn add_block_line_dim(
     // so a non-sticky block (e.g. stone) stops the backward pull chain and never pulls
     // another slime/honey block behind it, and stops if a block is already in `to_push`.
     var back_count: i32 = 1;
-    var cur_blk = start_blk;
-    if is_sticky_block(cur_blk) {
-        while is_sticky_block(cur_blk) {
-            let bx = ox - dx * back_count;
-            let by = oy - dy * back_count;
-            let bz = oz - dz * back_count;
-            let prev_blk = cur_blk;
-            cur_blk = world::get_block_dim(w, dim, bx, by, bz);
-            if blocks::is_air_like(cur_blk) ||
-               !can_stick_to_each_other(prev_blk, cur_blk) ||
-               !can_push_block_at_dim(w, dim, bx, by, bz, false, false) ||
-               (bx == px && by == py && bz == pz) ||
-               find_pos_in_list(to_push, bx, by, bz) >= 0 {
-                break;
-            }
-            back_count++;
-            if back_count + to_push.len > PISTON_PUSH_LIMIT {
-                return false;
-            }
-        }
-    }
     if back_count + to_push.len > PISTON_PUSH_LIMIT {
         return false;
+    }
+    var cur_blk = start_blk;
+    while is_sticky_block(cur_blk) {
+        let bx = ox - dx * back_count;
+        let by = oy - dy * back_count;
+        let bz = oz - dz * back_count;
+        if !piston_y_in_bounds(dim, by) { break; }
+        let prev_blk = cur_blk;
+        cur_blk = world::get_block_dim(w, dim, bx, by, bz);
+        if blocks::is_air_like(cur_blk) ||
+           !can_stick_to_each_other(prev_blk, cur_blk) ||
+           !can_push_block_at_dim(w, dim, bx, by, bz, false, false) ||
+           (bx == px && by == py && bz == pz) ||
+           find_pos_in_list(to_push, bx, by, bz) >= 0 {
+            break;
+        }
+        back_count++;
+        if back_count + to_push.len > PISTON_PUSH_LIMIT {
+            return false;
+        }
     }
 
     // 2. Append backward-attached blocks + origin (farthest back first)
@@ -442,7 +446,7 @@ fn resolve_piston_structure_dim(
     let start_y = if extending { py + fdy } else { py + fdy * 2 };
     let start_z = if extending { pz + fdz } else { pz + fdz * 2 };
 
-    if !piston_y_in_bounds(dim, start_y) { return false; }
+    if !piston_y_in_bounds(dim, start_y) { return !extending; }
     let start_blk = world::get_block_dim(w, dim, start_x, start_y, start_z);
     if blocks::is_air_like(start_blk) { return true; }
 

@@ -116,13 +116,15 @@ fn step_weather_level(cur: f32, target: f32) -> f32 {
 
 fn roll_uniform_ticks(lo: i32, hi: i32, r: rng&) -> i32 {
     if hi <= lo { return lo; }
-    let span = hi - lo + 1;
-    return lo + (r.rand_int(span) as i32);
+    let span: i64 = (hi as i64) - lo + 1;
+    return (lo + r.rand_int(span)) as i32;
 }
 
 fn resolve_duration_bounds(min_sec: i32, max_sec: i32, default_lo: i32, default_hi: i32) -> i32, i32 {
-    let lo = if min_sec > 0 { min_sec * TICKS_PER_SECOND } else { default_lo };
-    let raw_hi = if max_sec > 0 { max_sec * TICKS_PER_SECOND } else { default_hi };
+    let clamped_min = if min_sec > 100000000 { 100000000 } else { min_sec };
+    let clamped_max = if max_sec > 100000000 { 100000000 } else { max_sec };
+    let lo = if clamped_min > 0 { clamped_min * TICKS_PER_SECOND } else { default_lo };
+    let raw_hi = if clamped_max > 0 { clamped_max * TICKS_PER_SECOND } else { default_hi };
     let hi = if raw_hi >= lo { raw_hi } else { lo };
     return lo, hi;
 }
@@ -329,8 +331,10 @@ fn perform_sleep_skip(
 // Vanilla Level.updateSkyBrightness() weather attenuation factor in [0.47265625, 1.0].
 // Uses effective thunder level (thunder_level * rain_level) per Vanilla Level.getThunderLevel(1.0).
 fn sky_brightness_factor(w: WeatherState&) -> f32 {
-    let eff_thunder = w.thunder_level * w.rain_level;
-    let rain_fac:    f32 = 1.0 - (w.rain_level * SKY_WEATHER_WEIGHT) / SKY_WEATHER_DIVISOR;
+    let rl = clamp_unit_f32(w.rain_level);
+    let tl = clamp_unit_f32(w.thunder_level);
+    let eff_thunder = tl * rl;
+    let rain_fac:    f32 = 1.0 - (rl * SKY_WEATHER_WEIGHT) / SKY_WEATHER_DIVISOR;
     let thunder_fac: f32 = 1.0 - (eff_thunder * SKY_WEATHER_WEIGHT) / SKY_WEATHER_DIVISOR;
     return rain_fac * thunder_fac;
 }

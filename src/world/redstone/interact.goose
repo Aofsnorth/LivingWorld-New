@@ -121,9 +121,10 @@ fn step_pressure_plate_dim(
 
     if _rsint_name_buf == "minecraft:heavy_weighted_pressure_plate" {
         var target_p: i32 = 0;
-        if entity_count > 0 {
+        if entity_count >= 150 {
+            target_p = 15;
+        } else if entity_count > 0 {
             target_p = (entity_count + 9) / 10;
-            if target_p > 15 { target_p = 15; }
         }
         let next, ok = set_prop_int(cur, "power", target_p);
         if ok {
@@ -200,9 +201,10 @@ fn press_pressure_plate_dim(
 
     if _rsint_name_buf == "minecraft:heavy_weighted_pressure_plate" {
         var target_p: i32 = 0;
-        if entity_count > 0 {
+        if entity_count >= 150 {
+            target_p = 15;
+        } else if entity_count > 0 {
             target_p = (entity_count + 9) / 10;
-            if target_p > 15 { target_p = 15; }
         }
         if target_p > 0 {
             set_plate_occupied(dim, x, y, z, true);
@@ -291,8 +293,7 @@ fn release_pressure_plate_dim(
     }
 
     if is_heavy {
-        var target_p = (remaining_count + 9) / 10;
-        if target_p > 15 { target_p = 15; }
+        let target_p = if remaining_count >= 150 { 15 } else { (remaining_count + 9) / 10 };
         let next, ok = set_prop_int(cur, "power", target_p);
         if ok {
             world::set_block_dim(w, dim, x, y, z, next);
