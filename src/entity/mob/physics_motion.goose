@@ -115,10 +115,10 @@ fn mob_get_block_fast(
     by:          i32,
     bz:          i32,
 ) -> u16 {
-    if by < chunk::MIN_Y || by > chunk::MAX_Y {
+    if by < chunk::dim_min_y(dim) || by > chunk::dim_max_y(dim) {
         return blocks::AIR;
     }
-    if cached_cidx >= 0 && cached_cidx < w.chunks.len {
+    if cached_cidx >= 0 && cached_cidx < w.chunks.len && w.chunks[cached_cidx].dim == dim {
         let cx = world::floor_div16(bx);
         let cz = world::floor_div16(bz);
         if cx == cached_cx && cz == cached_cz {
@@ -220,6 +220,9 @@ fn jump_mob(m: MobEntity&) {
 // --- Always-On Systems (mirrors internal/mobs/ai/systems/systems.go) ---
 
 fn knockback_system(m: MobEntity&, w: world::World&) {
+    if !is_finite(m.kb_vx) { m.kb_vx = 0.0; }
+    if !is_finite(m.kb_vy) { m.kb_vy = 0.0; }
+    if !is_finite(m.kb_vz) { m.kb_vz = 0.0; }
     if m.kb_vy != 0.0 {
         if m.on_ground {
             let next_vy = m.vy * 0.5 + m.kb_vy;
@@ -234,7 +237,7 @@ fn knockback_system(m: MobEntity&, w: world::World&) {
     if abs(m.kb_vx) > 0.005 || abs(m.kb_vz) > 0.005 {
         let nx = m.x + m.kb_vx * 0.45;
         let nz = m.z + m.kb_vz * 0.45;
-        let fy = floor(m.y) as i32;
+        let fy = clamp_floor_i32(m.y);
         if !solid_at_footprint_dim(w, m.dim, nx, fy, m.z, MOB_HALF_WIDTH) && !solid_at_footprint_dim(w, m.dim, nx, fy + 1, m.z, MOB_HALF_WIDTH) {
             m.x = nx;
         } else {

@@ -39,7 +39,7 @@ const MOB_SLIME:      u8 = 14;
 const MOB_BLAZE:      u8 = 15;
 const MOB_GHAST:      u8 = 16;
 const MOB_PIGLIN:     u8 = 17;
-// 18..27 complete full 1:1 parity with all 24 Go LivingWorld mob species.
+// 18..29 complete full 1:1 parity with all 24 Go LivingWorld mob species + 6 legacy/extra species.
 const MOB_HUSK:             u8 = 18;
 const MOB_ZOMBIE_VILLAGER:  u8 = 19;
 const MOB_DROWNED:          u8 = 20;
@@ -184,7 +184,7 @@ enum MobKind {
     Piglin,
 }
 
-// Complete 28-species enum covering all 24 Go LivingWorld species + 4 legacy extras.
+// Complete 30-species enum covering IDs 0..29 (`MOB_SPECIES_COUNT`).
 enum MobSpecies {
     Cow,
     Pig,
@@ -508,14 +508,22 @@ root struct Store {
     push_next:           i32[>..<]              = [],
 }
 
+fn mtyp_path_free_contains(s: Store&, slot: i32) -> bool {
+    for i in s.path_free.len {
+        if s.path_free[i] == slot { return true; }
+    }
+    return false;
+}
+
 fn alloc_mob_path(s: Store&) -> i32 {
-    if s.path_free.len > 0 {
+    while s.path_free.len > 0 {
         let slot = s.path_free.pop();
         if slot >= 0 && slot < s.paths.len {
             s.paths[slot].nodes.clear();
             return slot;
         }
     }
+    if s.paths.len >= 2147483647 { return -1; }
     let slot = s.paths.len as i32;
     s.paths.push(MobPath {});
     return slot;
@@ -526,8 +534,11 @@ fn release_mob_path(s: Store&, idx: i64) {
     let slot = s.mobs[idx].path_slot;
     if slot >= 0 && slot < s.paths.len {
         s.paths[slot].nodes.clear();
-        s.path_free.push(slot);
+        if !mtyp_path_free_contains(s, slot) {
+            s.path_free.push(slot);
+        }
     }
     s.mobs[idx].path_slot = -1;
     s.mobs[idx].path_idx = 0;
+    s.mobs[idx].path_tick = 0;
 }

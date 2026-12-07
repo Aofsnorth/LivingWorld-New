@@ -308,9 +308,9 @@ fn tick_single_mob_inner(
     if def.can_float && def.species_id != MOB_IRON_GOLEM
         && def.movement_mode != MOVE_SWIM && def.movement_mode != MOVE_FLY && def.movement_mode != MOVE_HOVER {
         let sub_off = if mob_eye_height(m, def) < 0.9 { 0.35 } else { 0.45 };
-        let fx = floor(m.x) as i32;
-        let fz = floor(m.z) as i32;
-        if is_block_wet(world::get_block_dim(w, m.dim, fx, floor(m.y + sub_off) as i32, fz))
+        let fx = clamp_floor_i32(m.x);
+        let fz = clamp_floor_i32(m.z);
+        if is_block_wet(world::get_block_dim(w, m.dim, fx, clamp_floor_i32(m.y + sub_off), fz))
             && try_acquire_goal(m, GoalKind.Float) {
             if m.vy < WATER_SWIM_MAX_VY {
                 m.vy += WATER_SWIM_IMPULSE;

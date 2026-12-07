@@ -43,11 +43,11 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
         return;
     }
 
-    let fx = floor(m.x) as i32;
-    let fy = floor(m.y) as i32;
-    let fz = floor(m.z) as i32;
+    let fx = clamp_floor_i32(m.x);
+    let fy = clamp_floor_i32(m.y);
+    let fz = clamp_floor_i32(m.z);
     let feet_blk = world::get_block_dim(w, m.dim, fx, fy, fz);
-    let mid_blk = world::get_block_dim(w, m.dim, fx, floor(m.y + 0.4) as i32, fz);
+    let mid_blk = world::get_block_dim(w, m.dim, fx, clamp_floor_i32(m.y + 0.4), fz);
     let in_water = is_block_wet(feet_blk) || is_block_wet(mid_blk);
     let in_lava = !in_water && (blocks::is_lava(feet_blk) || blocks::is_lava(mid_blk));
     if in_water && def.movement_mode != MOVE_SWIM {
@@ -70,7 +70,7 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
         set_body_yaw(m, approach_angle(m.yaw, target_yaw, 30.0));
     }
 
-    let base_y = floor(m.y) as i32;
+    let base_y = clamp_floor_i32(m.y);
     if def.movement_mode == MOVE_CLIMB {
         if solid_at_footprint_dim(w, m.dim, nx, base_y, nz, MOB_HALF_WIDTH) || solid_at_footprint_dim(w, m.dim, nx, base_y + 1, nz, MOB_HALF_WIDTH) {
             if m.jump_cooldown == 0 {
@@ -84,8 +84,8 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
     // (vanilla jump apex is ~1.25 blocks), and let gravity land it smoothly without snapping y upward.
     let eff_y = if !m.on_ground && (m.y - base_y) >= 0.95 { base_y + 1 } else { base_y };
 
-    let probe_x = floor(nx + copysign(MOB_HALF_WIDTH, dx)) as i32;
-    let probe_z = floor(nz + copysign(MOB_HALF_WIDTH, dz)) as i32;
+    let probe_x = clamp_floor_i32(nx + copysign(MOB_HALF_WIDTH, dx));
+    let probe_z = clamp_floor_i32(nz + copysign(MOB_HALF_WIDTH, dz));
     let blocked_feet = solid_at_footprint_dim(w, m.dim, nx, eff_y, nz, MOB_HALF_WIDTH);
     let blocked_head = solid_at_footprint_dim(w, m.dim, nx, eff_y + 1, nz, MOB_HALF_WIDTH);
 
@@ -197,9 +197,9 @@ fn path_goal_stale(s: Store&, idx: i64, gx: i32, gz: i32) -> bool {
 fn replan_path_with_scratch(s: Store&, idx: i64, def: MobDef, w: world::World&, gx: i32, gy: i32, gz: i32, sc: pathfind::AStarScratch&) {
     if idx < 0 || idx >= s.mobs.len { return; }
     let m .= s.mobs[idx];
-    let sx = floor(m.x) as i32;
-    let sy = floor(m.y) as i32;
-    let sz = floor(m.z) as i32;
+    let sx = clamp_floor_i32(m.x);
+    let sy = clamp_floor_i32(m.y);
+    let sz = clamp_floor_i32(m.z);
     let prof = pathfind::nav_profile_for_species(def.name);
     let found, _, _ = pathfind::find_path_into_scratch_dim(w, m.dim, sx, sy, sz, gx, gy, gz, 256, prof, sc);
     m.path_idx = 0;
@@ -351,11 +351,12 @@ fn flee_from(s: Store&, idx: i64, def: MobDef, w: world::World&, fx: f64, fz: f6
 fn wander_step(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rng&) {
     if idx < 0 || idx >= s.mobs.len { return; }
     let m .= s.mobs[idx];
-    let fx0 = floor(m.x) as i32;
-    let fy0 = floor(m.y) as i32;
-    let fz0 = floor(m.z) as i32;
+    if !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z) { return; }
+    let fx0 = clamp_floor_i32(m.x);
+    let fy0 = clamp_floor_i32(m.y);
+    let fz0 = clamp_floor_i32(m.z);
     let in_water_cur = is_block_wet(world::get_block_dim(w, m.dim, fx0, fy0, fz0))
-        || is_block_wet(world::get_block_dim(w, m.dim, fx0, floor(m.y + 0.4) as i32, fz0));
+        || is_block_wet(world::get_block_dim(w, m.dim, fx0, clamp_floor_i32(m.y + 0.4), fz0));
 
     // Pure aquatic fish/sea mobs (non-undead MOVE_SWIM) flop helplessly on dry land.
     if def.movement_mode == MOVE_SWIM && !def.is_undead && !in_water_cur {

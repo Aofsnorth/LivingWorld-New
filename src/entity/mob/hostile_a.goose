@@ -36,14 +36,20 @@ fn tick_underwater_conversion(st: DrownConvertState&, in_water: bool) -> bool, u
         return false, st.species;
     }
     if !st.is_converting {
-        st.submerged_ticks++;
+        if st.submerged_ticks < 0 { st.submerged_ticks = 0; }
+        if st.submerged_ticks < ZOMBIE_DROWN_SUBMERGE_TICKS {
+            st.submerged_ticks++;
+        }
         if st.submerged_ticks >= ZOMBIE_DROWN_SUBMERGE_TICKS {
             st.is_converting = true;
             st.converting_ticks = 0;
         }
         return false, st.species;
     }
-    st.converting_ticks++;
+    if st.converting_ticks < 0 { st.converting_ticks = 0; }
+    if st.converting_ticks < ZOMBIE_DROWN_CONVERT_TICKS {
+        st.converting_ticks++;
+    }
     if st.converting_ticks >= ZOMBIE_DROWN_CONVERT_TICKS {
         let next_sp = if st.species == MOB_HUSK { MOB_ZOMBIE } else { MOB_DROWNED };
         st.species = next_sp;
@@ -109,11 +115,16 @@ fn creeper_swell_dir(fuse: i32, ignited: bool) -> i32 {
 // Once ignited == true, the fuse advances unconditionally regardless of target distance or LOS.
 // Returns (exploded, explosion_power).
 fn tick_creeper_fuse_ignited(fuse: i32&, dist_sq: f64, has_los: bool, charged: bool, ignited: bool) -> bool, f32 {
+    if fuse < 0 { fuse = 0; }
     // Java 26.3 SwellGoal: canUse() requires dist_sq < 9.0; tick() cancels when dist_sq > 49.0 or no LOS.
+    // Guard dist_sq >= 0.0 to reject NaN, -Inf, and negative invalid distances.
+    let valid_dist = dist_sq >= 0.0;
     let should_swell = ignited
-        || (has_los && (dist_sq < CREEPER_IGNITE_RANGE_SQ || (fuse > 0 && dist_sq <= CREEPER_CANCEL_RANGE_SQ)));
+        || (has_los && valid_dist && (dist_sq < CREEPER_IGNITE_RANGE_SQ || (fuse > 0 && dist_sq <= CREEPER_CANCEL_RANGE_SQ)));
     if should_swell {
-        fuse++;
+        if fuse < CREEPER_FUSE_TICKS {
+            fuse++;
+        }
         if fuse >= CREEPER_FUSE_TICKS {
             fuse = 0;
             return true, creeper_explosion_power(charged);

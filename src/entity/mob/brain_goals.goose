@@ -269,7 +269,7 @@ fn tick_mob_melee_and_passive_goals(
 
     // Vanilla 26.3 Witch self-defense potion drinking (FireResistance / Healing).
     if def.species_id == MOB_WITCH && m.alive {
-        let in_water = is_block_wet(world::get_block_dim(w, m.dim, floor(m.x) as i32, floor(m.y + mob_eye_height(m, def)) as i32, floor(m.z) as i32));
+        let in_water = is_block_wet(world::get_block_dim(w, m.dim, clamp_floor_i32(m.x), clamp_floor_i32(m.y + mob_eye_height(m, def)), clamp_floor_i32(m.z)));
         var t_sq: f64 = 0.0;
         if target_idx >= 0 && target_idx < pmgr.players.len {
             let wdx = pmgr.players[target_idx].x - m.x;

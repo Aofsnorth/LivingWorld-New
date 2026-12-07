@@ -65,8 +65,9 @@ fn is_bright_daylight(w: world::World&) -> bool {
 }
 
 fn is_sky_exposed_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
-    let bx = floor(x) as i32;
-    let bz = floor(z) as i32;
+    if !is_finite(x) || !is_finite(y) || !is_finite(z) { return false; }
+    let bx = clamp_floor_i32(x);
+    let bz = clamp_floor_i32(z);
     let sy = world::surface_y_dim(w, dim, bx, bz);
     return y >= sy;
 }
@@ -105,9 +106,10 @@ fn sunburn_system(s: Store&, idx: i64, def: MobDef, w: world::World&, is_day: bo
     let wearing_helmet = m.has_helmet || m.equip_head != 0;
     let can_sunburn = m.dim == world::DIM_OVERWORLD && def.burns_in_daylight && !def.fire_immune && is_day && !wearing_helmet;
     if !can_extinguish && !can_sunburn { return false; }
-    let fx = floor(m.x) as i32;
-    let fy = floor(m.y) as i32;
-    let fz = floor(m.z) as i32;
+    if !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z) { return false; }
+    let fx = clamp_floor_i32(m.x);
+    let fy = clamp_floor_i32(m.y);
+    let fz = clamp_floor_i32(m.z);
     let cx = world::floor_div16(fx);
     let cz = world::floor_div16(fz);
     let cidx = world::find_chunk_dim(w, m.dim, cx, cz);

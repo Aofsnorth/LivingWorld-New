@@ -30,7 +30,7 @@ fn projectile_kind_from_name(name: const u8[:]) -> u8 {
     if name == "egg" { return PROJ_EGG; }
     if name == "trident" { return PROJ_TRIDENT; }
     if name == "fireball" || name == "small_fireball" || name == "large_fireball" { return PROJ_FIREBALL; }
-    if name == "splash_potion" || name == "potion" { return PROJ_SPLASH_POTION; }
+    if name == "splash_potion" || name == "lingering_potion" || name == "potion" { return PROJ_SPLASH_POTION; }
     if name == "ender_pearl" { return PROJ_ENDER_PEARL; }
     if name == "wind_charge" || name == "breeze_wind_charge" { return PROJ_WIND_CHARGE; }
     return PROJ_ARROW;
@@ -222,13 +222,37 @@ fn sanitize_proj_damage(damage: f64) -> f64 {
     return if damage > ARROW_MAX_INT_DMG { ARROW_MAX_INT_DMG } else { damage };
 }
 
+// Vanilla Java 26.3 world coordinate limit (Level.MAX_LEVEL_SIZE) and safe velocity/angle bounds
+// to prevent downstream i32 block-coordinate overflow and trig/pitch-offset precision collapse.
+const PRJS_MAX_COORD:     f64 = 30000000.0;
+const PRJS_MAX_SPEED:     f64 = 1000.0;
+const PRJS_MAX_ANGLE_DEG: f64 = 1000000.0;
+
+fn prjs_is_valid_angle(deg: f64) -> bool {
+    return is_finite(deg) && abs(deg) <= PRJS_MAX_ANGLE_DEG;
+}
+
+fn prjs_count_alive(s: ProjectileStore&) -> i32 {
+    var count: i32 = 0;
+    for pr in s.items {
+        if pr.alive { count++; }
+    }
+    return count;
+}
+
 fn is_valid_proj_pos_vel(x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> bool {
     if !is_finite(x) || !is_finite(y) || !is_finite(z)
         || !is_finite(vx) || !is_finite(vy) || !is_finite(vz) {
         return false;
     }
-    return is_finite(vx * vx + vy * vy + vz * vz)
-        && is_finite(x + vx) && is_finite(y + vy) && is_finite(z + vz);
+    if abs(x) > PRJS_MAX_COORD || abs(y) > PRJS_MAX_COORD || abs(z) > PRJS_MAX_COORD {
+        return false;
+    }
+    let speed_sq = vx * vx + vy * vy + vz * vz;
+    if !is_finite(speed_sq) || speed_sq > PRJS_MAX_SPEED * PRJS_MAX_SPEED {
+        return false;
+    }
+    return is_finite(x + vx) && is_finite(y + vy) && is_finite(z + vz);
 }
 
 fn sanitize_proj_blast(blast_power: f32) -> f32 {
@@ -268,15 +292,15 @@ fn alloc_proj_id(s: ProjectileStore&) -> i32 {
 
 fn has_projectile_slot(s: ProjectileStore&) -> bool {
     if s.items.len < PROJ_MAX_ACTIVE { return true; }
-    for pr in s.items {
-        if !pr.alive { return true; }
-    }
-    return false;
+    return prjs_count_alive(s) < PROJ_MAX_ACTIVE;
 }
 
 // Recycles any finished (!alive, including age_ticks == 0) projectile slot or pushes a new slot
 // up to `PROJ_MAX_ACTIVE`, returning -1 when full so `ProjectileStore.items` stays bounded.
 fn store_projectile_slot(s: ProjectileStore&, pr: Projectile) -> i64 {
+    if s.items.len >= PROJ_MAX_ACTIVE && prjs_count_alive(s) >= PROJ_MAX_ACTIVE {
+        return -1;
+    }
     for i in s.items.len {
         if !s.items[i].alive {
             s.items[i] = pr;
@@ -407,14 +431,11 @@ fn spawn_projectile_aimed_dim(
     dim:            i32,
 ) -> i32 {
     if !is_finite(x) || !is_finite(y) || !is_finite(z)
-        || !is_finite(yaw_deg) || !is_finite(pitch_deg) {
+        || !prjs_is_valid_angle(yaw_deg) || !prjs_is_valid_angle(pitch_deg) {
         return -1;
     }
     let yaw_f32 = yaw_deg as f32;
     let pitch_f32 = pitch_deg as f32;
-    if !is_finite(yaw_f32 as f64) || !is_finite(pitch_f32 as f64) {
-        return -1;
-    }
     let safe_kind = sanitize_proj_kind(kind);
     let safe_blast = sanitize_proj_blast(blast_power);
     let spd = if shooter_is_mob && safe_kind == PROJ_WIND_CHARGE {
@@ -492,14 +513,11 @@ fn spawn_thrown_potion_dim(
     dim:          i32,
 ) -> i32 {
     if !is_finite(x) || !is_finite(y) || !is_finite(z)
-        || !is_finite(yaw_deg) || !is_finite(pitch_deg) {
+        || !prjs_is_valid_angle(yaw_deg) || !prjs_is_valid_angle(pitch_deg) {
         return -1;
     }
     let yaw_f32 = yaw_deg as f32;
     let pitch_f32 = pitch_deg as f32;
-    if !is_finite(yaw_f32 as f64) || !is_finite(pitch_f32 as f64) {
-        return -1;
-    }
     let spd = THROWN_POTION_PLAYER_SPEED;
     let yr = yaw_deg * DEG_TO_RAD;
     let pr = pitch_deg * DEG_TO_RAD;

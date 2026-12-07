@@ -1,37 +1,37 @@
-// 28-Species Mob Registry, lookup helpers, eye height, and hitbox sizing.
+// 30-Species Mob Registry definitions (`def_by_id`).
 namespace mob;
 
 import std;
 import entity.mob.types;
 
-// --- Complete 28-Species Registry (all 24 Go LivingWorld species + 4 legacy extras) ---
+// --- Complete 30-Species Registry (all 24 Go LivingWorld species + 6 extras) ---
 
 fn def_by_id(species_id: u8) -> MobDef {
     return match species_id {
         MOB_COW => MobDef {
             species_id: MOB_COW, name: "minecraft:cow", max_health: 10.0,
-            width:      0.9, height: 1.4, eye_height: 1.05,
+            width:      0.9, height: 1.4, eye_height: 1.3,
             hostile:    false, neutral: false, move_speed: 0.20, wander_speed: 0.20, chase_speed: 0.20,
             attack_dmg: 0.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
             food_item:  "minecraft:wheat", xp_drop: 2,
         },
         MOB_PIG => MobDef {
             species_id: MOB_PIG, name: "minecraft:pig", max_health: 10.0,
-            width:      0.9, height: 0.9, eye_height: 0.77,
+            width:      0.9, height: 0.9, eye_height: 0.765,
             hostile:    false, neutral: false, move_speed: 0.20, wander_speed: 0.20, chase_speed: 0.20,
             attack_dmg: 0.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
             food_item:  "minecraft:carrot", xp_drop: 2,
         },
         MOB_SHEEP => MobDef {
             species_id: MOB_SHEEP, name: "minecraft:sheep", max_health: 8.0,
-            width:      0.9, height: 1.3, eye_height: 0.77,
+            width:      0.9, height: 1.3, eye_height: 1.235,
             hostile:    false, neutral: false, move_speed: 0.20, wander_speed: 0.20, chase_speed: 0.20,
             attack_dmg: 0.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
             food_item:  "minecraft:wheat", xp_drop: 2,
         },
         MOB_CHICKEN => MobDef {
             species_id: MOB_CHICKEN, name: "minecraft:chicken", max_health: 4.0,
-            width:      0.4, height: 0.7, eye_height: 0.64,
+            width:      0.4, height: 0.7, eye_height: 0.644,
             hostile:    false, neutral: false, move_speed: 0.20, wander_speed: 0.20, chase_speed: 0.20,
             attack_dmg: 0.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
             food_item:  "minecraft:wheat_seeds", xp_drop: 2,
@@ -142,7 +142,7 @@ fn def_by_id(species_id: u8) -> MobDef {
         },
         MOB_SLIME => MobDef {
             species_id:     MOB_SLIME, name: "minecraft:slime", max_health: 16.0,
-            width:          1.04, height: 1.04, eye_height: 0.7,
+            width:          1.04, height: 1.04, eye_height: 0.65,
             hostile:        true, neutral: false, move_speed: 0.30, wander_speed: 0.20, chase_speed: 0.30,
             attack_dmg:     2.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
             split_on_death: true, no_knockback: true, movement_mode: MOVE_HOP, default_size: 2, xp_drop: 4,
@@ -150,7 +150,7 @@ fn def_by_id(species_id: u8) -> MobDef {
         },
         MOB_MAGMA_CUBE => MobDef {
             species_id:     MOB_MAGMA_CUBE, name: "minecraft:magma_cube", max_health: 16.0,
-            width:          1.04, height: 1.04, eye_height: 0.7,
+            width:          1.04, height: 1.04, eye_height: 0.65,
             hostile:        true, neutral: false, move_speed: 0.30, wander_speed: 0.20, chase_speed: 0.30,
             attack_dmg:     4.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
             split_on_death: true, fire_immune: true, no_knockback: true, movement_mode: MOVE_HOP, default_size: 2, xp_drop: 4,
@@ -192,14 +192,14 @@ fn def_by_id(species_id: u8) -> MobDef {
         },
         MOB_PIGLIN => MobDef {
             species_id:             MOB_PIGLIN, name: "minecraft:piglin", max_health: 16.0,
-            width:                  0.6, height: 1.95, eye_height: 1.74,
+            width:                  0.6, height: 1.95, eye_height: 1.79,
             hostile:                true, neutral: false, move_speed: 0.35, wander_speed: 0.20, chase_speed: 0.35,
             attack_dmg:             3.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
             aggressive_unless_gold: true, xp_drop: 5, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_ZOMBIFIED_PIGLIN => MobDef {
             species_id:  MOB_ZOMBIFIED_PIGLIN, name: "minecraft:zombified_piglin", max_health: 20.0,
-            width:       0.6, height: 1.95, eye_height: 1.74,
+            width:       0.6, height: 1.95, eye_height: 1.79,
             hostile:     false, neutral: true, move_speed: 0.35, wander_speed: 0.23, chase_speed: 0.35,
             attack_dmg:  8.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 35.0,
             fire_immune: true, burns_in_daylight: false, baby_chance: 0.05, xp_drop: 5,
@@ -207,7 +207,7 @@ fn def_by_id(species_id: u8) -> MobDef {
         },
         MOB_IRON_GOLEM => MobDef {
             species_id:   MOB_IRON_GOLEM, name: "minecraft:iron_golem", max_health: 100.0,
-            width:        1.4, height: 2.7, eye_height: 2.3,
+            width:        1.4, height: 2.7, eye_height: 2.295,
             hostile:      false, neutral: true, move_speed: 0.40, wander_speed: 0.20, chase_speed: 0.40,
             attack_dmg:   6.0, attack_range_sq: 9.0, attack_cooldown: 20, follow_range: 16.0,
             throw_damage: 4.0, can_float: false, xp_drop: 0,
@@ -227,32 +227,34 @@ fn def_by_id(species_id: u8) -> MobDef {
         },
         MOB_HORSE => MobDef {
             species_id: MOB_HORSE, name: "minecraft:horse", max_health: 22.0,
-            width:      1.3965, height: 1.6, eye_height: 1.52,
+            width:      1.3964844, height: 1.6, eye_height: 1.52,
             hostile:    false, neutral: false, move_speed: 0.24, wander_speed: 0.24, chase_speed: 0.24,
             attack_dmg: 0.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 12.0, xp_drop: 2,
         },
         MOB_BEE => MobDef {
             species_id:    MOB_BEE, name: "minecraft:bee", max_health: 10.0,
-            width:         0.7, height: 0.6, eye_height: 0.3,
+            width:         0.55, height: 0.5, eye_height: 0.3,
             hostile:       false, neutral: true, move_speed: 0.22, wander_speed: 0.22, chase_speed: 0.28,
             attack_dmg:    2.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
             movement_mode: MOVE_FLY, xp_drop: 1, is_arthropod: true, spawn_cat: SPAWN_CAT_CREATURE,
         },
         MOB_SNOW_GOLEM => MobDef {
-            species_id: MOB_SNOW_GOLEM, name: "minecraft:snow_golem", max_health: 4.0,
-            width:      0.7, height: 1.9, eye_height: 1.7,
-            hostile:    false, neutral: false, move_speed: 0.20, wander_speed: 0.20, chase_speed: 0.20,
-            attack_dmg: 0.0, attack_range_sq: 100.0, attack_cooldown: 20, follow_range: 16.0, xp_drop: 0,
+            species_id:      MOB_SNOW_GOLEM, name: "minecraft:snow_golem", max_health: 4.0,
+            width:           0.7, height: 1.9, eye_height: 1.7,
+            hostile:         false, neutral: false, move_speed: 0.20, wander_speed: 0.20, chase_speed: 0.20,
+            attack_dmg:      0.0, attack_range_sq: 100.0, attack_cooldown: 20, follow_range: 16.0,
+            water_sensitive: true, xp_drop: 0,
         },
         MOB_VANILLA_GENERIC => MobDef {
             species_id: MOB_VANILLA_GENERIC, name: "minecraft:marker", max_health: 20.0,
             width:      0.6, height: 1.8, eye_height: 1.6,
             hostile:    false, neutral: false, move_speed: 0.25, wander_speed: 0.20, chase_speed: 0.25,
-            attack_dmg: 0.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0, xp_drop: 0,
+            attack_dmg: 0.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
+            xp_drop:    0, spawn_cat: SPAWN_CAT_MISC,
         },
         _ => MobDef {
             species_id: MOB_COW, name: "minecraft:cow", max_health: 10.0,
-            width:      0.9, height: 1.4, eye_height: 1.05,
+            width:      0.9, height: 1.4, eye_height: 1.3,
             hostile:    false, neutral: false, move_speed: 0.20, wander_speed: 0.20, chase_speed: 0.20,
             attack_dmg: 0.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
             food_item:  "minecraft:wheat", xp_drop: 2,

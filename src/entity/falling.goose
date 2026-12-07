@@ -152,7 +152,7 @@ fn is_anvil(block_state: u16) -> bool {
 
 // Vanilla anvil entity fall damage: min(40, ceil(fall_distance - 1.0) * 2.0) for falls > 1 block.
 fn anvil_fall_damage(block_state: u16, fall_distance: f64) -> f64 {
-    if !is_anvil(block_state) || fall_distance <= 1.0 { return 0.0; }
+    if !is_anvil(block_state) || !is_finite(fall_distance) || fall_distance <= 1.0 { return 0.0; }
     if fall_distance >= 21.0 { return ANVIL_MAX_DAMAGE; }
     let raw = ceil(fall_distance - 1.0) * ANVIL_DAMAGE_PER_BLOCK;
     return if raw > ANVIL_MAX_DAMAGE { ANVIL_MAX_DAMAGE } else { raw };
@@ -162,7 +162,7 @@ fn anvil_fall_damage(block_state: u16, fall_distance: f64) -> f64 {
 // wearing a helmet reduces falling_anvil damage by 25% (* 0.75) and deals max(1, floor(raw / 4))
 // durability loss to the helmet (computed from pre-mitigation raw_damage).
 fn anvil_helmet_mitigation(raw_damage: f64, has_helmet: bool) -> f64, i32 {
-    if raw_damage <= 0.0 { return 0.0, 0; }
+    if !is_finite(raw_damage) || raw_damage <= 0.0 { return 0.0, 0; }
     if !has_helmet { return raw_damage, 0; }
     let dur_raw = floor(raw_damage / 4.0);
     let dur_loss: i32 = if dur_raw < 1.0 {
@@ -178,7 +178,7 @@ fn anvil_helmet_mitigation(raw_damage: f64, has_helmet: bool) -> f64, i32 {
 // Vanilla anvil degradation probability percentage: 5% + ceil(fall_distance - 1.0) * 5% for falls > 1 block.
 // Matches FallingBlockEntity.causeFallDamage: 0.05F + (float)i * 0.05F where i = ceil(fallDistance - 1.0).
 fn anvil_degrade_chance_pct(block_state: u16, fall_distance: f64) -> i32 {
-    if !is_anvil(block_state) || fall_distance <= 1.0 { return 0; }
+    if !is_anvil(block_state) || !is_finite(fall_distance) || fall_distance <= 1.0 { return 0; }
     if fall_distance >= 20.0 { return 100; }
     let steps = ceil(fall_distance - 1.0) as i32;
     let pct = 5 + steps * 5;

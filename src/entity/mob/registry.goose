@@ -106,7 +106,7 @@ fn normalize_mob_name(raw: const u8[:]) -> u8[..64] {
         lowered.push(c);
         i++;
     }
-    if lowered.len > 10 && lowered[0..10] == "minecraft:" {
+    if lowered.len >= 10 && lowered[0..10] == "minecraft:" {
         var stripped: u8[..64] = "";
         var j:        i64      = 10;
         while j < lowered.len {
@@ -233,7 +233,7 @@ fn kind_from_id(kind_id: u8) -> MobKind {
         MOB_WITCH => MobKind.Villager,
         MOB_PHANTOM => MobKind.Blaze,
         MOB_ZOMBIFIED_PIGLIN => MobKind.Piglin,
-        _ => MobKind.Piglin,
+        _ => MobKind.Cow,
     };
 }
 
@@ -292,11 +292,17 @@ fn spawn_category(species_id: u8) -> u8 {
     return def_by_id(species_id).spawn_cat;
 }
 
+fn mreg_slime_size(size: u8) -> f64 {
+    if size == 0 { return 1.0; }
+    if size > 127 { return 127.0; }
+    return size;
+}
+
 // Effective eye height accounting for Slime/MagmaCube size and Baby scaling.
 fn mob_eye_height(m: MobEntity&, def: MobDef) -> f64 {
     var h = def.eye_height;
     if m.species == MOB_SLIME || m.species == MOB_MAGMA_CUBE {
-        let sz = if m.size > 0 { m.size as f64 } else { 1.0 };
+        let sz = mreg_slime_size(m.size);
         // Vanilla: eyeHeight = 0.625 * (0.52 * size) = 0.325 * size.
         h = 0.325 * sz;
     }
@@ -308,7 +314,7 @@ fn mob_hitbox_size(m: MobEntity&, def: MobDef) -> f64, f64 {
     var w = def.width;
     var h = def.height;
     if m.species == MOB_SLIME || m.species == MOB_MAGMA_CUBE {
-        let sz = if m.size > 0 { m.size as f64 } else { 1.0 };
+        let sz = mreg_slime_size(m.size);
         w = 0.52 * sz;
         h = 0.52 * sz;
     }

@@ -14,6 +14,22 @@ import entity.player.vitals_damage;
 // Vanilla Java 26.3 Player.SLEEP_DURATION = 100 ticks.
 const MAX_SLEEP_TICKS: i32 = 100;
 
+fn plvs_dim_block_y_bounds(dim: i32) -> i32, i32 {
+    if dim == world::DIM_NETHER { return 0, 127; }
+    if dim == world::DIM_END { return 0, 255; }
+    return -64, 319;
+}
+
+fn plvs_clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+fn plvs_finite_angle(angle: f32) -> f32 {
+    return if is_finite(angle) { angle } else { 0.0 };
+}
+
 fn is_straw_bed_block(id: u16) -> bool {
     if blocks::is_air_like(id) { return false; }
     return blocks::props(id).name == "minecraft:straw_bed";
@@ -39,6 +55,9 @@ fn start_sleep(
     if p.dim != world::DIM_OVERWORLD { return false; }
     if !is_bed_block(block_id) { return false; }
     if !p.alive || p.gamemode == 3 || p.sleeping { return false; }
+    let min_by, max_by = plvs_dim_block_y_bounds(world::DIM_OVERWORLD);
+    if bed_y < min_by || bed_y > max_by { return false; }
+    if bed_x < -30000000 || bed_x > 30000000 || bed_z < -30000000 || bed_z > 30000000 { return false; }
     let is_straw = is_straw_bed_block(block_id);
     if !is_straw {
         p.has_respawn_point = true;
@@ -54,13 +73,16 @@ fn start_sleep(
     }
     p.sprinting = false;
     p.sneaking = false;
+    p.swimming = false;
+    p.elytra_flying = false;
+    p.climbing = false;
     p.riding_entity_id = -1;
     p.sleeping = true;
     p.sleep_ticks = 0;
     p.time_since_rest = 0;
     p.sleeping_in_straw_bed = is_straw;
     p.meta_dirty = true;
-    if is_straw {
+    if is_straw && p.times_slept_in_straw_bed < 2147483647 {
         p.times_slept_in_straw_bed++;
     }
     return true;
@@ -68,11 +90,11 @@ fn start_sleep(
 
 fn wake_up(p: Player&) {
     if p.sleeping {
+        p.time_since_rest = 0;
         p.meta_dirty = true;
     }
     p.sleeping = false;
     p.sleep_ticks = 0;
-    p.time_since_rest = 0;
     p.sleeping_in_straw_bed = false;
 }
 
@@ -129,7 +151,9 @@ fn set_player_gamemode(p: Player&, new_gm: i32) -> bool {
         p.riding_entity_id = -1;
         p.on_fire = false;
         p.fire_ticks = 0;
+        p.breathing = true;
         p.air_supply = MAX_AIR_SUPPLY;
+        p.suffocation_ticks = 0;
         p.fall_distance = 0.0;
         p.elytra_flying = false;
         p.sleeping = false;
@@ -140,7 +164,9 @@ fn set_player_gamemode(p: Player&, new_gm: i32) -> bool {
     } else if new_gm == 1 {
         p.on_fire = false;
         p.fire_ticks = 0;
+        p.breathing = true;
         p.air_supply = MAX_AIR_SUPPLY;
+        p.suffocation_ticks = 0;
         p.fall_distance = 0.0;
         p.elytra_flying = false;
         p.sleeping = false;
@@ -157,9 +183,15 @@ fn set_player_gamemode(p: Player&, new_gm: i32) -> bool {
 
 fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     clear_effects(p);
-    p.x = sx;
-    p.y = sy;
-    p.z = sz;
+    let safe_x = if is_finite(sx) { plvs_clamp_f64(sx, -30000000.0, 30000000.0) } else { 0.5 };
+    let safe_y = if is_finite(sy) { plvs_clamp_f64(sy, -2048.0, 2048.0) } else { 64.0 };
+    let safe_z = if is_finite(sz) { plvs_clamp_f64(sz, -30000000.0, 30000000.0) } else { 0.5 };
+    p.x = safe_x;
+    p.y = safe_y;
+    p.z = safe_z;
+    if !is_finite(p.max_health) || p.max_health <= 0.0 {
+        p.max_health = 20.0;
+    }
     p.health = p.max_health;
     p.last_damage_absorbed_only = false;
     p.alive = true;
@@ -206,6 +238,10 @@ fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     p.fall_distance = 0.0;
     p.last_fall_distance = 0.0;
     p.last_airborne_ns = 0;
+    p.step_dist = 0.0;
+    p.last_move_vx = 0.0;
+    p.last_move_vy = 0.0;
+    p.last_move_vz = 0.0;
     p.invuln_ticks = 20;
     p.hurt_time = 0;
     p.attack_ticks = 0;
@@ -218,7 +254,7 @@ fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     freeze_cd_clear(p.entity_id);
     last_hurt_clear(p.entity_id);
     p.meta_dirty = true;
-    mark_server_teleport(p, sx, sy, sz, 1000000000);
+    mark_server_teleport(p, safe_x, safe_y, safe_z, 1000000000);
 }
 
 fn is_valid_respawn_dim(dim: i32) -> bool {
@@ -226,14 +262,24 @@ fn is_valid_respawn_dim(dim: i32) -> bool {
 }
 
 fn has_valid_respawn_coords(p: Player&) -> bool {
-    return p.has_respawn_point
-        && is_valid_respawn_dim(p.respawn_dim)
-        && is_finite(p.respawn_x)
-        && is_finite(p.respawn_y)
-        && is_finite(p.respawn_z)
-        && p.respawn_x >= -30000000.0 && p.respawn_x <= 30000000.0
-        && p.respawn_y >= -20000000.0 && p.respawn_y <= 20000000.0
-        && p.respawn_z >= -30000000.0 && p.respawn_z <= 30000000.0;
+    if !p.has_respawn_point || !is_valid_respawn_dim(p.respawn_dim) {
+        return false;
+    }
+    if !is_finite(p.respawn_x) || !is_finite(p.respawn_y) || !is_finite(p.respawn_z) {
+        return false;
+    }
+    if p.respawn_x < -30000000.0 || p.respawn_x > 30000000.0
+        || p.respawn_z < -30000000.0 || p.respawn_z > 30000000.0
+    {
+        return false;
+    }
+    if p.respawn_forced {
+        return p.respawn_y >= -2048.0 && p.respawn_y <= 2048.0;
+    }
+    let min_by, max_by = plvs_dim_block_y_bounds(p.respawn_dim);
+    let min_ry: f64 = min_by + 1;
+    let max_ry: f64 = max_by + 1;
+    return p.respawn_y >= min_ry && p.respawn_y <= max_ry;
 }
 
 fn respawn_target_dim(p: Player&) -> i32 {
@@ -295,6 +341,16 @@ fn find_respawn_stand_up_dim(
     bz:                  i32,
     allow_top_non_solid: bool,
 ) -> f64, f64, f64, bool {
+    if !is_valid_respawn_dim(dim) {
+        return 0.0, 0.0, 0.0, false;
+    }
+    let min_by, max_by = plvs_dim_block_y_bounds(dim);
+    if by < min_by || by > max_by {
+        return 0.0, 0.0, 0.0, false;
+    }
+    if bx < -30000000 || bx > 30000000 || bz < -30000000 || bz > 30000000 {
+        return 0.0, 0.0, 0.0, false;
+    }
     let dx:  i32[8] = [0, -1, 0, 1, -1, 1, -1, 1];
     let dz:  i32[8] = [-1, 0, 1, 0, -1, -1, 1, 1];
     let dys: i32[3] = [0, -1, 1];
@@ -348,10 +404,8 @@ struct RespawnResolution {
 // `p.respawn_angle` are always honored even for non-bed/non-anchor blocks.
 // Otherwise consumes 1 charge from a valid Nether respawn anchor (preserving
 // `has_respawn_point` when dropping 1 -> 0 until the next death); uncharged/wrong-dim/
-// obstructed anchors and beds clear `has_respawn_point`, set `missing_block = true`,
-// and fall back to Overworld world spawn. Non-bed/non-anchor blocks with
-// `respawn_forced == false` still preserve stored coords until all `/spawnpoint` callers
-// and legacy tests set `respawn_forced = true`.
+// obstructed anchors, beds, and non-bed/non-anchor blocks clear `has_respawn_point`,
+// set `missing_block = true`, and fall back to Overworld world spawn.
 fn resolve_respawn_point(
     p:        Player&,
     w:        world::World&,
@@ -359,10 +413,11 @@ fn resolve_respawn_point(
     world_sy: f64,
     world_sz: i32,
 ) -> RespawnResolution {
+    let safe_world_sy = if is_finite(world_sy) { world_sy } else { 64.0 };
     var res = RespawnResolution {
         dim: world::DIM_OVERWORLD,
         x:   world_sx + 0.5,
-        y:   world::safe_respawn_y(w, world_sx, world_sz, world_sy),
+        y:   world::safe_respawn_y(w, world_sx, world_sz, safe_world_sy),
         z:   world_sz + 0.5,
     };
     if !p.has_respawn_point {
@@ -375,12 +430,13 @@ fn resolve_respawn_point(
         return res;
     }
     let rdim = p.respawn_dim;
+    let safe_angle = plvs_finite_angle(p.respawn_angle);
     if p.respawn_forced {
         res.dim = rdim;
         res.x = p.respawn_x;
         res.y = p.respawn_y;
         res.z = p.respawn_z;
-        res.angle = p.respawn_angle;
+        res.angle = safe_angle;
         return res;
     }
     let bx = floor(p.respawn_x) as i32;
@@ -407,7 +463,7 @@ fn resolve_respawn_point(
                 res.x = rx;
                 res.y = ry;
                 res.z = rz;
-                res.angle = p.respawn_angle;
+                res.angle = safe_angle;
                 return res;
             }
         }
@@ -425,7 +481,7 @@ fn resolve_respawn_point(
                 res.x = rx;
                 res.y = ry;
                 res.z = rz;
-                res.angle = p.respawn_angle;
+                res.angle = safe_angle;
                 return res;
             }
         }
@@ -446,10 +502,18 @@ fn is_cactus_state(id: u16) -> bool {
 }
 
 fn is_player_touching_cactus_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
+    if !is_valid_respawn_dim(dim) { return false; }
+    if !is_finite(x) || !is_finite(y) || !is_finite(z) { return false; }
+    if x < -30000000.0 || x > 30000000.0 || z < -30000000.0 || z > 30000000.0 { return false; }
+    if y < -2048.0 || y > 2048.0 { return false; }
+    let dim_min_y, dim_max_y = plvs_dim_block_y_bounds(dim);
     let min_x = floor(x - 0.35) as i32;
     let max_x = floor(x + 0.35) as i32;
-    let min_y = floor(y - 0.08) as i32;
-    let max_y = floor(y + 1.75) as i32;
+    var min_y = floor(y - 0.08) as i32;
+    var max_y = floor(y + 1.75) as i32;
+    if min_y < dim_min_y { min_y = dim_min_y; }
+    if max_y > dim_max_y { max_y = dim_max_y; }
+    if min_y > max_y { return false; }
     let min_z = floor(z - 0.35) as i32;
     let max_z = floor(z + 0.35) as i32;
     var bx = min_x;
@@ -488,10 +552,18 @@ fn is_fire_state(id: u16) -> bool {
 // supporting block. This scans the occupied block cells and leaves soul fire,
 // campfires and other hot blocks out until their own oracle fixtures exist.
 fn is_player_touching_fire_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
+    if !is_valid_respawn_dim(dim) { return false; }
+    if !is_finite(x) || !is_finite(y) || !is_finite(z) { return false; }
+    if x < -30000000.0 || x > 30000000.0 || z < -30000000.0 || z > 30000000.0 { return false; }
+    if y < -2048.0 || y > 2048.0 { return false; }
+    let dim_min_y, dim_max_y = plvs_dim_block_y_bounds(dim);
     let min_x = floor(x - 0.3) as i32;
     let max_x = floor(x + 0.3) as i32;
-    let min_y = floor(y) as i32;
-    let max_y = floor(y + 1.8 - 0.001) as i32;
+    var min_y = floor(y) as i32;
+    var max_y = floor(y + 1.8 - 0.001) as i32;
+    if min_y < dim_min_y { min_y = dim_min_y; }
+    if max_y > dim_max_y { max_y = dim_max_y; }
+    if min_y > max_y { return false; }
     let min_z = floor(z - 0.3) as i32;
     let max_z = floor(z + 0.3) as i32;
     var bx = min_x;
@@ -526,11 +598,12 @@ fn java_ground_motion_y() -> f64 {
 
 fn apply_player_motion_from_column(p: Player&, feet_id: u16, body_id: u16, eye_id: u16) {
     let prev_y = p.motion_y;
+    let cur_y = if is_finite(p.motion_y) { p.motion_y } else { 0.0 };
     if feet_id == blocks::BUBBLE_COLUMN_DRAG || body_id == blocks::BUBBLE_COLUMN_DRAG || eye_id == blocks::BUBBLE_COLUMN_DRAG {
-        let next_vy = p.motion_y - 0.03;
+        let next_vy = cur_y - 0.03;
         p.motion_y = if next_vy < -0.3 { -0.3 } else { next_vy };
     } else if feet_id == blocks::BUBBLE_COLUMN_UP || body_id == blocks::BUBBLE_COLUMN_UP || eye_id == blocks::BUBBLE_COLUMN_UP {
-        let next_vy = p.motion_y + 0.06;
+        let next_vy = cur_y + 0.06;
         p.motion_y = if next_vy > 0.7 { 0.7 } else { next_vy };
     } else if blocks::is_lava(feet_id) || blocks::is_lava(body_id) || blocks::is_lava(eye_id) {
         p.motion_y = -0.02;
@@ -543,7 +616,7 @@ fn apply_player_motion_from_column(p: Player&, feet_id: u16, body_id: u16, eye_i
         let drag_f32: f32 = 0.98;
         let drag:     f64 = drag_f32;
         if p.on_ground { p.motion_y = -gravity * drag; }
-        else { p.motion_y = (p.motion_y - gravity) * drag; }
+        else { p.motion_y = (cur_y - gravity) * drag; }
     }
-    if p.motion_y != prev_y { p.motion_dirty = true; }
+    if !is_finite(prev_y) || p.motion_y != prev_y { p.motion_dirty = true; }
 }

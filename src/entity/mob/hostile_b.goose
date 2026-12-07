@@ -12,7 +12,7 @@ const ENDERMAN_TELEPORT_VERT:     i32 = 32; // Enderman.teleport(): nextInt(64) 
 
 // Vanilla Enderman gaze check: player wearing carved pumpkin never aggravates Enderman.
 fn enderman_is_stared_at(wearing_carved_pumpkin: bool, look_dot: f64, dist: f64, has_los: bool) -> bool {
-    if wearing_carved_pumpkin || !has_los || dist <= 0.0 || dist > 64.0 {
+    if wearing_carved_pumpkin || !has_los || !is_finite(look_dot) || !is_finite(dist) || dist <= 0.0 || dist > 64.0 {
         return false;
     }
     // Vanilla threshold: dot > 1.0 - 0.025 / dist
@@ -81,10 +81,9 @@ const SILVERFISH_CALL_HORIZ: i32 = 10;
 const SILVERFISH_CALL_VERT:  i32 = 5;
 
 fn silverfish_in_call_range(dx: i32, dy: i32, dz: i32) -> bool {
-    let ax = if dx < 0 { -dx } else { dx };
-    let ay = if dy < 0 { -dy } else { dy };
-    let az = if dz < 0 { -dz } else { dz };
-    return ax <= SILVERFISH_CALL_HORIZ && ay <= SILVERFISH_CALL_VERT && az <= SILVERFISH_CALL_HORIZ;
+    return dx >= -SILVERFISH_CALL_HORIZ && dx <= SILVERFISH_CALL_HORIZ
+        && dy >= -SILVERFISH_CALL_VERT && dy <= SILVERFISH_CALL_VERT
+        && dz >= -SILVERFISH_CALL_HORIZ && dz <= SILVERFISH_CALL_HORIZ;
 }
 
 // --- Breeze (Java 26.3) ---
@@ -121,9 +120,14 @@ struct WardenAnger {
 }
 
 fn warden_add_anger(w: WardenAnger&, delta: i32) {
-    w.anger += delta;
-    if w.anger > WARDEN_ANGER_MAX { w.anger = WARDEN_ANGER_MAX; }
-    if w.anger < 0 { w.anger = 0; }
+    let next = (w.anger as i64) + delta;
+    if next > WARDEN_ANGER_MAX {
+        w.anger = WARDEN_ANGER_MAX;
+    } else if next < 0 {
+        w.anger = 0;
+    } else {
+        w.anger = next as i32;
+    }
 }
 
 fn tick_warden_anger(w: WardenAnger&) {

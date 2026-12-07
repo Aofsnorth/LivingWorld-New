@@ -194,9 +194,13 @@ fn scatter_vel(id: i64) -> f64, f64 {
     return cos(angle) * speed, sin(angle) * speed;
 }
 
+fn drst_coords_finite(x: f64, y: f64, z: f64) -> bool {
+    return is_finite(x) && is_finite(y) && is_finite(z);
+}
+
 // Spawn a broken-block or loot drop with vanilla upward scatter pop and nearby stack merging.
 fn spawn_dim(s: Store&, dim: i32, x: f64, y: f64, z: f64, stack: item::ItemStack) -> i64 {
-    if item::is_empty(stack) { return 0; }
+    if item::is_empty(stack) || !drst_coords_finite(x, y, z) { return 0; }
     let max_st = item::props(stack.item_id).max_stack;
     var rem:       i32 = stack.count;
     var merged_id: i64 = 0;
@@ -248,18 +252,21 @@ fn spawn(s: Store&, x: f64, y: f64, z: f64, stack: item::ItemStack) -> i64 {
 }
 
 fn spawn_with_vel_dim(s: Store&, dim: i32, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, stack: item::ItemStack, delay: i32) -> i64 {
-    if item::is_empty(stack) { return 0; }
+    if item::is_empty(stack) || !drst_coords_finite(x, y, z) { return 0; }
+    let svx = if is_finite(vx) { vx } else { 0.0 };
+    let svy = if is_finite(vy) { vy } else { 0.0 };
+    let svz = if is_finite(vz) { vz } else { 0.0 };
     let id = alloc_id(s);
     insert_drop(s, DropEntity {
         id:           id,
         x:            x,
         y:            y,
         z:            z,
-        vx:           vx,
-        vy:           vy,
-        vz:           vz,
+        vx:           svx,
+        vy:           svy,
+        vz:           svz,
         stack:        stack,
-        pickup_delay: delay,
+        pickup_delay: if delay < 0 { 0 } else { delay },
         dim:          dim,
     });
     return id;
@@ -308,7 +315,7 @@ fn spawn_from_player(
 
 // Spawn an experience orb with vanilla scatter velocity, merging into nearby orbs (capped at 32767).
 fn spawn_xp_dim(s: Store&, dim: i32, amount: i32, x: f64, y: f64, z: f64) -> i64 {
-    if amount <= 0 { return 0; }
+    if amount <= 0 || !drst_coords_finite(x, y, z) { return 0; }
     let capped = if amount > MAX_XP_ORB_VALUE { MAX_XP_ORB_VALUE } else { amount };
     for &o in s.orbs {
         if !o.alive || o.dim != dim { continue; }
@@ -350,7 +357,7 @@ fn spawn_xp(s: Store&, amount: i32, x: f64, y: f64, z: f64) -> i64 {
 // Spawn vanilla-split experience orbs (using experience::split_into_orbs) without merging them together.
 // Returns the number of orbs spawned.
 fn spawn_xp_split_dim(s: Store&, dim: i32, total_xp: i32, x: f64, y: f64, z: f64) -> i32 {
-    if total_xp <= 0 { return 0; }
+    if total_xp <= 0 || !drst_coords_finite(x, y, z) { return 0; }
     let sizes = experience::split_into_orbs(total_xp);
     var spawned: i32 = 0;
     for sz in sizes {

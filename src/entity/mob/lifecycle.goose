@@ -35,26 +35,59 @@ fn mob_voice_pitch() -> f32 {
     return (r1 - r2) * 0.2 + 1.0;
 }
 
+fn mlc_coords_finite(x: f64, y: f64, z: f64) -> bool {
+    return is_finite(x) && is_finite(y) && is_finite(z);
+}
+
+fn mlc_alloc_entity_id(s: Store&) -> i32 {
+    if s.next_id < 10000 || s.next_id >= 2147483647 {
+        s.next_id = 10000;
+    }
+    let id = s.next_id;
+    s.next_id++;
+    return id;
+}
+
+fn mlc_insert_mob(s: Store&, fresh: MobEntity) -> i32 {
+    let id = fresh.entity_id;
+    // Recycle settled dead/despawned slots (>= 2 ticks after death & net removal) to bound stack growth.
+    for i in s.mobs.len {
+        if i >= s.mobs.len { break; }
+        let m .= s.mobs[i];
+        if !m.alive && (!m.spawned_net || m.despawn_notified) && m.dead_ticks >= 2 {
+            release_mob_path(s, i);
+            m = fresh;
+            return id;
+        }
+    }
+    s.mobs.push(fresh);
+    return id;
+}
+
 fn push_sound(s: Store&, m: MobEntity&, def: MobDef, skind: sound::SoundKind, vol: f32, pitch: f32) {
     let sid = sound::sound_for_kind(def.name, skind);
-    if sid.len == 0 { return; }
+    if sid.len == 0 || !mlc_coords_finite(m.x, m.y, m.z) { return; }
     if s.pending_sounds.len >= MAX_QUEUE_LEN { s.pending_sounds.clear(); }
-    let eff_pitch = if m.baby { pitch + 0.5 } else { pitch };
-    s.pending_sounds.push(sound::make_emit_dim(m.entity_id, skind, sid, def.name, vol, eff_pitch, m.x, m.y, m.z, m.dim));
+    let safe_vol:   f32 = if is_finite(vol) && vol >= 0.0 { vol } else { 1.0 };
+    let safe_pitch: f32 = if is_finite(pitch) && pitch > 0.0 { pitch } else { 1.0 };
+    let eff_pitch = if m.baby { safe_pitch + 0.5 } else { safe_pitch };
+    s.pending_sounds.push(sound::make_emit_dim(m.entity_id, skind, sid, def.name, safe_vol, eff_pitch, m.x, m.y, m.z, m.dim));
 }
 
 // --- Spawning & Lookup ---
 
 fn spawn_with_options_dim(s: Store&, species_id: u8, x: f64, y: f64, z: f64, size: u8, is_baby: bool, dim: i32) -> i32 {
+    if !mlc_coords_finite(x, y, z) { return -1; }
     let def = def_by_id(species_id);
-    let id = s.next_id;
-    s.next_id++;
-    let eff_size = if size > 0 { size } else if def.default_size > 0 { def.default_size } else { 1 };
+    let id = mlc_alloc_entity_id(s);
+    var eff_size = if size > 0 { size } else if def.default_size > 0 { def.default_size } else { 1 };
     var hp = def.max_health;
     if (species_id == MOB_SLIME || species_id == MOB_MAGMA_CUBE) && eff_size > 0 {
+        if eff_size > 127 { eff_size = 127; }
         let fsz: f32 = eff_size;
         hp = fsz * fsz;
     }
+    if !is_finite(hp) || hp <= 0.0 { hp = 1.0; }
     let fresh = MobEntity {
         entity_id:         id,
         kind:              kind_from_id(species_id),
@@ -71,18 +104,7 @@ fn spawn_with_options_dim(s: Store&, species_id: u8, x: f64, y: f64, z: f64, siz
         age_ticks:         if is_baby { -BABY_GROWTH_TICKS } else { 0 },
         dim:               dim,
     };
-    // Recycle settled dead/despawned slots (>= 2 ticks after death & net removal) to bound stack growth.
-    for i in s.mobs.len {
-        if i >= s.mobs.len { break; }
-        let m .= s.mobs[i];
-        if !m.alive && (!m.spawned_net || m.despawn_notified) && m.dead_ticks >= 2 {
-            release_mob_path(s, i);
-            m = fresh;
-            return id;
-        }
-    }
-    s.mobs.push(fresh);
-    return id;
+    return mlc_insert_mob(s, fresh);
 }
 
 fn spawn_with_options(s: Store&, species_id: u8, x: f64, y: f64, z: f64, size: u8, is_baby: bool) -> i32 {
@@ -93,14 +115,17 @@ fn spawn_vanilla_entity_dim(s: Store&, vanilla_id: i32, x: f64, y: f64, z: f64, 
     if vanilla_id < 0 || vanilla_id >= VANILLA_ENTITY_COUNT {
         return -1;
     }
+    if !mlc_coords_finite(x, y, z) {
+        return -1;
+    }
     let sp = vanilla_entity_id_to_species(vanilla_id);
     if sp != MOB_VANILLA_GENERIC {
         return spawn_by_id_dim(s, sp, x, y, z, dim);
     }
-    let id = s.next_id;
-    s.next_id++;
+    let id = mlc_alloc_entity_id(s);
     let living = is_vanilla_entity_living(vanilla_id);
-    let max_hp = vanilla_entity_max_health(vanilla_id);
+    var max_hp = vanilla_entity_max_health(vanilla_id);
+    if !is_finite(max_hp) || max_hp <= 0.0 { max_hp = 1.0; }
     let fresh = MobEntity {
         entity_id:         id,
         kind:              MobKind.Cow,
@@ -116,17 +141,7 @@ fn spawn_vanilla_entity_dim(s: Store&, vanilla_id: i32, x: f64, y: f64, z: f64, 
         last_health_net:   -1.0,
         dim:               dim,
     };
-    for i in s.mobs.len {
-        if i >= s.mobs.len { break; }
-        let m .= s.mobs[i];
-        if !m.alive && (!m.spawned_net || m.despawn_notified) && m.dead_ticks >= 2 {
-            release_mob_path(s, i);
-            m = fresh;
-            return id;
-        }
-    }
-    s.mobs.push(fresh);
-    return id;
+    return mlc_insert_mob(s, fresh);
 }
 
 fn spawn_vanilla_entity(s: Store&, vanilla_id: i32, x: f64, y: f64, z: f64) -> i32 {
@@ -202,7 +217,12 @@ fn despawn_mob_if_peaceful(m: MobEntity&, difficulty: i32) -> bool {
     if !is_vanilla_entity_hostile(vid) { return false; }
     m.alive = false;
     m.despawn = true;
+    m.provoked = false;
+    m.anger_target_id = -1;
     m.target_entity_id = -1;
+    m.fuse_progress = 0;
+    m.rider_entity_id = -1;
+    m.love_ticks = 0;
     return true;
 }
 
@@ -263,15 +283,16 @@ fn is_breed_food(def: MobDef, item_name: const u8[:]) -> bool {
         return is_wolf_food(item_name);
     }
     if def.food_item.len == 0 { return false; }
-    if item_name == def.food_item { return true; }
+    let key = strip_mc_namespace(item_name);
+    if key == strip_mc_namespace(def.food_item) { return true; }
     if def.species_id == MOB_PIG {
-        if item_name == "minecraft:potato" || item_name == "minecraft:beetroot" { return true; }
+        if key == "potato" || key == "beetroot" { return true; }
     } else if def.species_id == MOB_CHICKEN {
-        if item_name == "minecraft:melon_seeds"
-            || item_name == "minecraft:pumpkin_seeds"
-            || item_name == "minecraft:beetroot_seeds"
-            || item_name == "minecraft:torchflower_seeds"
-            || item_name == "minecraft:pitcher_pod" {
+        if key == "melon_seeds"
+            || key == "pumpkin_seeds"
+            || key == "beetroot_seeds"
+            || key == "torchflower_seeds"
+            || key == "pitcher_pod" {
             return true;
         }
     }
@@ -284,7 +305,7 @@ fn feed_mob(s: Store&, mob_idx: i64, item_name: const u8[:]) -> bool {
     if !is_breed_food(def, item_name) { return false; }
     if s.mobs[mob_idx].species == MOB_WOLF {
         if !s.mobs[mob_idx].tamed { return false; }
-        if s.mobs[mob_idx].health < s.mobs[mob_idx].max_health {
+        if is_finite(s.mobs[mob_idx].health) && is_finite(s.mobs[mob_idx].max_health) && s.mobs[mob_idx].health < s.mobs[mob_idx].max_health {
             let heal = wolf_food_heal_amount(item_name);
             if heal <= 0.0 { return false; }
             s.mobs[mob_idx].health += heal;
@@ -296,9 +317,12 @@ fn feed_mob(s: Store&, mob_idx: i64, item_name: const u8[:]) -> bool {
     }
     if s.mobs[mob_idx].baby {
         // Feeding a baby accelerates remaining growth by whole-second 10% (vanilla AgeableMob).
-        let rem = -s.mobs[mob_idx].age_ticks;
+        let cur_age = s.mobs[mob_idx].age_ticks;
+        let rem = if cur_age <= -2147483647 { 2147483647 } else if cur_age < 0 { -cur_age } else { 0 };
         let boost = baby_feed_speedup_ticks(rem);
-        s.mobs[mob_idx].age_ticks += boost;
+        if cur_age < 0 {
+            s.mobs[mob_idx].age_ticks += boost;
+        }
         if s.mobs[mob_idx].age_ticks >= 0 {
             s.mobs[mob_idx].age_ticks = 0;
             s.mobs[mob_idx].baby = false;
@@ -339,7 +363,7 @@ fn feed_horse(s: Store&, mob_idx: i64, item_name: const u8[:]) -> bool {
     let st = horse_food_stats(item_name);
     if !st.valid { return false; }
     var used = false;
-    if s.mobs[mob_idx].health < s.mobs[mob_idx].max_health {
+    if is_finite(s.mobs[mob_idx].health) && is_finite(s.mobs[mob_idx].max_health) && s.mobs[mob_idx].health < s.mobs[mob_idx].max_health {
         s.mobs[mob_idx].health += st.heal;
         if s.mobs[mob_idx].health > s.mobs[mob_idx].max_health {
             s.mobs[mob_idx].health = s.mobs[mob_idx].max_health;
@@ -348,7 +372,9 @@ fn feed_horse(s: Store&, mob_idx: i64, item_name: const u8[:]) -> bool {
     }
     if s.mobs[mob_idx].baby {
         // Vanilla AbstractHorse.handleEating: fixed per-food ageUp(seconds) * 20 ticks.
-        s.mobs[mob_idx].age_ticks += st.age_up_ticks;
+        if s.mobs[mob_idx].age_ticks < 0 {
+            s.mobs[mob_idx].age_ticks += st.age_up_ticks;
+        }
         if s.mobs[mob_idx].age_ticks >= 0 {
             s.mobs[mob_idx].age_ticks = 0;
             s.mobs[mob_idx].baby = false;
@@ -356,6 +382,7 @@ fn feed_horse(s: Store&, mob_idx: i64, item_name: const u8[:]) -> bool {
         used = true;
     } else {
         if !s.mobs[mob_idx].tamed && st.temper_add > 0 && s.mobs[mob_idx].temper < HORSE_MAX_TEMPER {
+            if s.mobs[mob_idx].temper < 0 { s.mobs[mob_idx].temper = 0; }
             s.mobs[mob_idx].temper += st.temper_add;
             if s.mobs[mob_idx].temper > HORSE_MAX_TEMPER {
                 s.mobs[mob_idx].temper = HORSE_MAX_TEMPER;
@@ -478,18 +505,22 @@ fn alert_pack_anger(s: Store&, source_idx: i64, attacker_id: i32) {
 // (invuln_ticks > 0 && hurt_ticks > 0), a strictly stronger hit deals the positive delta.
 // Spawn/synthetic invulnerability (hurt_ticks <= 0) blocks all non-bypassing damage.
 fn can_override_iframe(m: MobEntity&, incoming_dmg: f32) -> bool {
-    return m.hurt_ticks > 0 && incoming_dmg > 0.0 && incoming_dmg > m.last_hurt_dmg;
+    if !is_finite(incoming_dmg) || incoming_dmg <= 0.0 || m.hurt_ticks <= 0 { return false; }
+    let prev: f32 = if is_finite(m.last_hurt_dmg) && m.last_hurt_dmg > 0.0 { m.last_hurt_dmg } else { 0.0 };
+    return incoming_dmg > prev;
 }
 
 fn damage_mob_by_attacker(s: Store&, mob_idx: i64, attacker_id: i32, dmg: f32, kb_x: f64, kb_z: f64) -> i32, bool, bool {
     if mob_idx < 0 || mob_idx >= s.mobs.len { return 0, false, false; }
+    if !is_finite(dmg) || dmg < 0.0 { return 0, false, false; }
     let m .= s.mobs[mob_idx];
     if !m.alive { return 0, false, false; }
     let in_iframe = m.invuln_ticks > 0;
     var eff_dmg = dmg;
     if in_iframe {
         if !can_override_iframe(m, dmg) { return 0, false, false; }
-        eff_dmg = dmg - m.last_hurt_dmg;
+        let base_hurt: f32 = if is_finite(m.last_hurt_dmg) && m.last_hurt_dmg > 0.0 { m.last_hurt_dmg } else { 0.0 };
+        eff_dmg = dmg - base_hurt;
     }
     let def = def_by_id(m.species);
     m.last_hurt_dmg = dmg;
@@ -502,7 +533,7 @@ fn damage_mob_by_attacker(s: Store&, mob_idx: i64, attacker_id: i32, dmg: f32, k
     let cannot_self_anger = is_own_tamed_wolf
         || (m.species == MOB_WOLF && m.baby)
         || (m.species == MOB_BEE && (m.baby || m.has_stung));
-    if attacker_id >= 0 && !is_own_tamed_wolf {
+    if attacker_id >= 0 && attacker_id != m.entity_id && !is_own_tamed_wolf {
         if !cannot_self_anger {
             m.hurt_by_entity_id = attacker_id;
             m.hurt_by_tick = m.ai_tick;
@@ -516,11 +547,17 @@ fn damage_mob_by_attacker(s: Store&, mob_idx: i64, attacker_id: i32, dmg: f32, k
         }
     }
     if !in_iframe && !def.no_knockback {
-        m.kb_vx += kb_x;
-        m.kb_vz += kb_z;
+        let skx = if is_finite(kb_x) { kb_x } else { 0.0 };
+        let skz = if is_finite(kb_z) { kb_z } else { 0.0 };
+        if !is_finite(m.kb_vx) { m.kb_vx = 0.0; }
+        if !is_finite(m.kb_vz) { m.kb_vz = 0.0; }
+        if !is_finite(m.vx) { m.vx = 0.0; }
+        if !is_finite(m.vz) { m.vz = 0.0; }
+        m.kb_vx += skx;
+        m.kb_vz += skz;
         m.kb_vy = 0.36;
-        m.vx += kb_x;
-        m.vz += kb_z;
+        m.vx += skx;
+        m.vz += skz;
     }
     let xp = damage_mob(s, mob_idx, eff_dmg);
     // Re-index by mob_idx: damage_mob may push Slime/Magma split children and reallocate s.mobs.
@@ -549,8 +586,10 @@ fn slime_split_count(r: rng&) -> i32 {
 // Apply damage to a mob; triggers passive panic, neutral retaliation, hurt/death sounds, and Slime/MagmaCube split.
 fn damage_mob(s: Store&, mob_idx: i64, dmg: f32) -> i32 {
     if mob_idx < 0 || mob_idx >= s.mobs.len { return 0; }
+    if !is_finite(dmg) || dmg < 0.0 { return 0; }
     let m .= s.mobs[mob_idx];
     if !m.alive { return 0; }
+    if !is_finite(m.health) { m.health = 0.0; }
     let sp = m.species;
     let is_generic = sp == MOB_VANILLA_GENERIC;
     let def = def_by_id(sp);
@@ -569,7 +608,7 @@ fn damage_mob(s: Store&, mob_idx: i64, dmg: f32) -> i32 {
             m.target_entity_id = m.hurt_by_entity_id;
         }
     }
-    if m.health <= 0.0 {
+    if !is_finite(m.health) || m.health <= 0.0 {
         m.health = 0.0;
         m.alive = false;
         m.despawn = true;
@@ -579,6 +618,9 @@ fn damage_mob(s: Store&, mob_idx: i64, dmg: f32) -> i32 {
         m.provoked = false;
         m.anger_target_id = -1;
         m.target_entity_id = -1;
+        m.fuse_progress = 0;
+        m.rider_entity_id = -1;
+        m.love_ticks = 0;
         let m_size = m.size;
         let m_baby = m.baby;
         let m_vid = m.vanilla_entity_id;
@@ -646,6 +688,8 @@ fn give_piglin_gold(s: Store&, mob_idx: i64, item_id: u16) -> bool {
 }
 
 fn notify_piglin_block_break_dim(s: Store&, player_id: i64, bx: f64, by: f64, bz: f64, block_name: const u8[:], dim: i32) -> i32 {
+    if player_id < 0 || player_id > 2147483647 || !mlc_coords_finite(bx, by, bz) { return 0; }
+    let pid = player_id as i32;
     var angered: i32 = 0;
     for i in s.mobs.len {
         let m .= s.mobs[i];
@@ -653,7 +697,8 @@ fn notify_piglin_block_break_dim(s: Store&, player_id: i64, bx: f64, by: f64, bz
         var ps = piglin::PiglinState { id: m.entity_id, x: m.x, y: m.y, z: m.z, is_baby: m.baby };
         if piglin::on_player_break_block(ps, player_id, bx, by, bz, block_name) {
             m.provoked = true;
-            m.anger_target_id = player_id as i32;
+            m.anger_target_id = pid;
+            m.target_entity_id = pid;
             m.anger_expire_tick = m.ai_tick + NEUTRAL_ANGER_TICKS;
             angered++;
         }
@@ -666,6 +711,8 @@ fn notify_piglin_block_break(s: Store&, player_id: i64, bx: f64, by: f64, bz: f6
 }
 
 fn notify_piglin_container_open_dim(s: Store&, player_id: i64, bx: f64, by: f64, bz: f64, block_name: const u8[:], dim: i32) -> i32 {
+    if player_id < 0 || player_id > 2147483647 || !mlc_coords_finite(bx, by, bz) { return 0; }
+    let pid = player_id as i32;
     var angered: i32 = 0;
     for i in s.mobs.len {
         let m .= s.mobs[i];
@@ -673,7 +720,8 @@ fn notify_piglin_container_open_dim(s: Store&, player_id: i64, bx: f64, by: f64,
         var ps = piglin::PiglinState { id: m.entity_id, x: m.x, y: m.y, z: m.z, is_baby: m.baby };
         if piglin::on_player_open_container(ps, player_id, bx, by, bz, block_name) {
             m.provoked = true;
-            m.anger_target_id = player_id as i32;
+            m.anger_target_id = pid;
+            m.target_entity_id = pid;
             m.anger_expire_tick = m.ai_tick + NEUTRAL_ANGER_TICKS;
             angered++;
         }
@@ -687,6 +735,7 @@ fn notify_piglin_container_open(s: Store&, player_id: i64, bx: f64, by: f64, bz:
 
 fn try_tame_wolf_in_store(s: Store&, mob_idx: i64, player_id: i64, r: rng&) -> bool {
     if mob_idx < 0 || mob_idx >= s.mobs.len || !s.mobs[mob_idx].alive { return false; }
+    if player_id <= 0 || player_id > 2147483647 { return false; }
     let m .= s.mobs[mob_idx];
     if m.species != MOB_WOLF || m.tamed || m.provoked || m.anger_target_id >= 0 { return false; }
     var tw = TamedWolf { tamed: m.tamed, sitting: m.sitting, owner_id: m.owner_entity_id, health: m.health, max_health: m.max_health };

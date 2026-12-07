@@ -40,6 +40,29 @@ const SPAWN_MAX_RADIUS:                f64 = 128.0;
 const PHANTOM_SPAWN_TICK_STEP:         i32 = 5;    // spawn_tick runs at 4 Hz (every 5 server ticks)
 const PHANTOM_TIMER_MIN_TICKS:         i32 = 1200; // Vanilla PhantomSpawner: (60 + nextInt(60)) * 20
 const BIOME_DAPPLED_FOREST:            u8  = terrain::BIOME_DAPPLED_FOREST;
+const MSPW_MAX_ABS_COORD:              f64 = 30000000.0;
+const MSPW_I32_MAX_I64:                i64 = 2147483647;
+
+fn mspw_is_finite_coord(v: f64) -> bool {
+    return v == v && v >= -MSPW_MAX_ABS_COORD && v <= MSPW_MAX_ABS_COORD;
+}
+
+fn mspw_clamp_i32(v: i64) -> i32 {
+    if v < 0 { return 0; }
+    if v > MSPW_I32_MAX_I64 { return 2147483647; }
+    return v as i32;
+}
+
+fn mspw_has_headroom_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, top_offset: i32) -> bool {
+    if y < chunk::dim_min_y(dim) || y > chunk::dim_max_y(dim) - top_offset { return false; }
+    var dy: i32 = 2;
+    while dy <= top_offset {
+        let blk, ok = world::get_block_if_loaded_dim(w, dim, x, y + dy, z);
+        if !ok || blocks::is_solid(blk) || blocks::is_fluid(blk) { return false; }
+        dy++;
+    }
+    return true;
+}
 
 // Vanilla `MobCategory.MISC` entities do not count toward natural spawn caps.
 fn is_misc_mob_species(species: u8) -> bool {
@@ -123,6 +146,7 @@ fn can_hostile_spawn_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, 
 fn can_hostile_spawn_at(w: world::World&, x: i32, y: i32, z: i32, is_night: bool) -> bool { return can_hostile_spawn_at_dim(w, world::DIM_OVERWORLD, x, y, z, is_night); }
 
 fn is_valid_spawn_col_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if y <= chunk::dim_min_y(dim) || y >= chunk::dim_max_y(dim) { return false; }
     let ground, ok_g = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
     let feet, ok_f = world::get_block_if_loaded_dim(w, dim, x, y, z);
     let head, ok_h = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
@@ -134,7 +158,7 @@ fn is_valid_spawn_col_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) ->
 fn is_valid_spawn_col(w: world::World&, x: i32, y: i32, z: i32) -> bool { return is_valid_spawn_col_dim(w, world::DIM_OVERWORLD, x, y, z); }
 
 fn get_biome_if_loaded_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u8, bool {
-    if y < chunk::MIN_Y || y > chunk::MAX_Y { return 0, false; }
+    if y < chunk::dim_min_y(dim) || y > chunk::dim_max_y(dim) { return 0, false; }
     let cx = world::floor_div16(x);
     let cz = world::floor_div16(z);
     let cidx = world::find_chunk_dim(w, dim, cx, cz);
@@ -168,7 +192,7 @@ fn is_overworld_hostile_biome(biome: u8) -> bool {
 }
 
 fn is_valid_water_spawn_col_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
-    if y <= chunk::MIN_Y || y >= chunk::MAX_Y { return false; }
+    if y <= chunk::dim_min_y(dim) || y >= chunk::dim_max_y(dim) { return false; }
     let below, ok_b = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
     let feet, ok_f = world::get_block_if_loaded_dim(w, dim, x, y, z);
     let head, ok_h = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
@@ -178,7 +202,7 @@ fn is_valid_water_spawn_col_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i
 fn is_valid_water_spawn_col(w: world::World&, x: i32, y: i32, z: i32) -> bool { return is_valid_water_spawn_col_dim(w, world::DIM_OVERWORLD, x, y, z); }
 
 fn is_valid_air_spawn_col_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
-    if y <= chunk::MIN_Y || y >= chunk::MAX_Y { return false; }
+    if y <= chunk::dim_min_y(dim) || y >= chunk::dim_max_y(dim) { return false; }
     let feet, ok_f = world::get_block_if_loaded_dim(w, dim, x, y, z);
     let head, ok_h = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
     if !ok_f || !ok_h || blocks::is_solid(feet) || blocks::is_solid(head) { return false; }
@@ -328,7 +352,7 @@ fn roll_hostile_pack_size(r: rng&, dim: i32, biome: u8, sp: u8, sy: i32) -> i32 
 // Probes up to 8 blocks downward from a random deep Y for a valid loaded cave/Nether floor.
 // Overworld probes [dim_min_y + 2 .. 47]; Nether probes [dim_min_y + 1 .. 126] (below bedrock roof).
 fn find_underground_spawn_y_dim(w: world::World&, dim: i32, x: i32, z: i32, surface_y: i32, r: rng&) -> i32, bool {
-    let min_y: i32 = if dim == world::DIM_NETHER { 1 } else if dim == world::DIM_END { 2 } else { -62 };
+    let min_y: i32 = chunk::dim_min_y(dim) + (if dim == world::DIM_NETHER { 1 } else { 2 });
     let max_y: i32 = if dim == world::DIM_NETHER {
         let cap: i32 = 126;
         if surface_y > 0 && surface_y < cap { surface_y } else { cap }
@@ -363,7 +387,12 @@ fn spawn_hostile_pack_dim(
         if !use_bedrock && hostile_cnt + spawned_hostile + added >= eff_hostile_cap { break; }
         let ox = sx + pi - 1; let oz = sz + (pi & 1);
         let obiome, ok_ob = get_biome_if_loaded_dim(w, dim, ox, sy, oz);
-        if !ok_ob || (dim == world::DIM_OVERWORLD && !is_overworld_hostile_biome(obiome)) { continue; }
+        if !ok_ob || obiome == terrain::BIOME_MUSHROOM_FIELDS || obiome == terrain::BIOME_DEEP_DARK
+            || obiome == terrain::BIOME_THE_VOID
+            || (dim == world::DIM_OVERWORLD && !is_overworld_hostile_biome(obiome))
+        {
+            continue;
+        }
         let obl = world::get_block_light_if_loaded_dim(w, dim, ox, sy, oz);
         let osl = world::get_sky_light_if_loaded_dim(w, dim, ox, sy, oz);
         if sp == mob::MOB_SLIME {
@@ -372,10 +401,8 @@ fn spawn_hostile_pack_dim(
             if !can_hostile_species_light_dim(dim, sp, obl, osl, is_night) { continue; }
             if (sp == mob::MOB_HUSK || sp == mob::MOB_STRAY) && osl < 15 { continue; }
         }
-        if sp == mob::MOB_ENDERMAN {
-            let top, ok_t = world::get_block_if_loaded_dim(w, dim, ox, sy + 2, oz);
-            if !ok_t || blocks::is_solid(top) || blocks::is_fluid(top) { continue; }
-        }
+        if sp == mob::MOB_ENDERMAN && !mspw_has_headroom_dim(w, dim, ox, sy, oz, 2) { continue; }
+        if sp == mob::MOB_GHAST && !mspw_has_headroom_dim(w, dim, ox, sy, oz, 3) { continue; }
         if can_place_in_sphere_dim(w, pmgr, dim, ox + 0.5, sy, oz + 0.5) && is_valid_spawn_col_dim(w, dim, ox, sy, oz) {
             let _ = mob::spawn_natural_dim(mstore, dim, sp, ox + 0.5, sy, oz + 0.5, r);
             added++;
@@ -431,6 +458,8 @@ fn try_spawn_drowned_dim(
     if use_bedrock && total_cnt + spawned_total >= BE_STATIC_CAP { return 0; }
     if !use_bedrock && hostile_cnt + spawned_hostile >= eff_hostile_cap { return 0; }
 
+    let dim_min = chunk::dim_min_y(dim);
+    if sy <= dim_min || sy > chunk::dim_max_y(dim) { return 0; }
     let feet, ok_f = world::get_block_if_loaded_dim(w, dim, sx, sy, sz);
     let ground, ok_g = world::get_block_if_loaded_dim(w, dim, sx, sy - 1, sz);
     var wy = sy;
@@ -441,7 +470,7 @@ fn try_spawn_drowned_dim(
     } else {
         return 0;
     }
-    if wy <= chunk::MIN_Y || wy >= terrain::SEA_LEVEL { return 0; }
+    if wy <= dim_min || wy >= terrain::SEA_LEVEL { return 0; }
 
     let biome = chunk::get_biome_3d(w.chunks[cidx], lx, wy, lz);
     if !is_drowned_biome(biome) { return 0; }
@@ -493,6 +522,7 @@ fn try_spawn_phantom_for_player(
     if use_bedrock && total_cnt + spawned_total >= BE_STATIC_CAP { return 0; }
     if !use_bedrock && hostile_cnt + spawned_hostile >= eff_hostile_cap { return 0; }
 
+    if !mspw_is_finite_coord(px_f) || !mspw_is_finite_coord(py_f) || !mspw_is_finite_coord(pz_f) { return 0; }
     let px = floor(px_f) as i32;
     let py = floor(py_f) as i32;
     let pz = floor(pz_f) as i32;
@@ -505,6 +535,7 @@ fn try_spawn_phantom_for_player(
     let ox = px + (r.rand_int(21) as i32) - 10;
     let oz = pz + (r.rand_int(21) as i32) - 10;
     let oy = py + 25 + (r.rand_int(10) as i32);
+    if oy <= chunk::dim_min_y(p_dim) || oy >= chunk::dim_max_y(p_dim) { return 0; }
 
     let cx = world::floor_div16(ox);
     let cz = world::floor_div16(oz);
@@ -650,10 +681,11 @@ fn count_spawnable_chunks_dim(w: world::World&, pmgr: player::Manager&, dim: i32
         var near = false;
         for &p in pmgr.players {
             if !p.online || !p.alive || p.gamemode == 3 || p.dim != dim { continue; }
+            if !mspw_is_finite_coord(p.x) || !mspw_is_finite_coord(p.z) { continue; }
             let pcx = world::floor_div16(floor(p.x) as i32);
             let pcz = world::floor_div16(floor(p.z) as i32);
-            let dcx = if c.cx >= pcx { c.cx - pcx } else { pcx - c.cx };
-            let dcz = if c.cz >= pcz { c.cz - pcz } else { pcz - c.cz };
+            let dcx: i64 = if c.cx >= pcx { (c.cx as i64) - pcx } else { (pcx as i64) - c.cx };
+            let dcz: i64 = if c.cz >= pcz { (c.cz as i64) - pcz } else { (pcz as i64) - c.cz };
             if dcx <= SPAWNABLE_CHUNK_RADIUS && dcz <= SPAWNABLE_CHUNK_RADIUS { near = true; break; }
         }
         if near { cnt++; }
@@ -673,7 +705,8 @@ fn spawn_tick_with_rules(
     var tod = w.daytime % 24000;
     if tod < 0 { tod += 24000; }
     let is_night = tod >= 13000 && tod <= 23000;
-    let is_thundering = (w.weather_state.thunder_level * w.weather_state.rain_level) > 0.9;
+    let is_thundering = w.weather_state.thunder_level > 0.0 && w.weather_state.rain_level > 0.0
+        && (w.weather_state.thunder_level * w.weather_state.rain_level) > 0.9;
     let is_dark_sky = is_night || is_thundering;
     let is_peaceful = w.difficulty <= 0;
 
@@ -695,9 +728,35 @@ fn spawn_tick_with_rules(
         let px_f = p.x;
         let py_f = p.y;
         let pz_f = p.z;
+        if !mspw_is_finite_coord(px_f) || !mspw_is_finite_coord(py_f) || !mspw_is_finite_coord(pz_f) { continue; }
         let p_dim = p.dim;
         let p_sleeping = p.sleeping;
         let p_time_since_rest = p.time_since_rest;
+
+        let hostile_cnt, creature_cnt, ambient_cnt, water_cnt = count_by_category_dim(mstore, p_dim);
+        let total_cnt = hostile_cnt + creature_cnt + ambient_cnt + water_cnt;
+        if use_bedrock && total_cnt >= BE_STATIC_CAP { continue; }
+
+        var eff_hostile_cap = CAP_MONSTER;
+        var eff_creature_cap = CAP_CREATURE;
+        if !use_bedrock {
+            let spawnable = count_spawnable_chunks_dim(w, pmgr, p_dim);
+            eff_hostile_cap = java_category_cap(CAP_MONSTER, spawnable);
+            eff_creature_cap = java_category_cap(CAP_CREATURE, spawnable);
+        }
+
+        var dim_spawned:         i32 = 0;
+        var dim_hostile_spawned: i32 = 0;
+        var dim_passive_spawned: i32 = 0;
+
+        if phantom_cycle_due {
+            let ps = try_spawn_phantom_for_player(
+                w, pmgr, mstore, r, px_f, py_f, pz_f, p_dim, p_sleeping,
+                p_time_since_rest, do_insomnia, is_dark_sky, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, dim_spawned, dim_hostile_spawned,
+            );
+            spawned += ps; dim_spawned += ps; dim_hostile_spawned += ps;
+        }
+
         let pcx = world::floor_div16(floor(px_f) as i32);
         let pcz = world::floor_div16(floor(pz_f) as i32);
         var dup = false;
@@ -714,31 +773,10 @@ fn spawn_tick_with_rules(
         g_spawn_seen_cx.push(pcx);
         g_spawn_seen_cz.push(pcz);
 
-        let hostile_cnt, creature_cnt, ambient_cnt, water_cnt = count_by_category_dim(mstore, p_dim);
-        let total_cnt = hostile_cnt + creature_cnt + ambient_cnt + water_cnt;
-        if use_bedrock && total_cnt >= BE_STATIC_CAP { continue; }
-
-        var eff_hostile_cap = CAP_MONSTER;
-        var eff_creature_cap = CAP_CREATURE;
-        if !use_bedrock {
-            let spawnable = count_spawnable_chunks_dim(w, pmgr, p_dim);
-            eff_hostile_cap = java_category_cap(CAP_MONSTER, spawnable);
-            eff_creature_cap = java_category_cap(CAP_CREATURE, spawnable);
-            if (is_peaceful || hostile_cnt >= eff_hostile_cap) && (is_night || creature_cnt >= eff_creature_cap) {
-                continue;
-            }
-        }
-
-        var dim_spawned:         i32 = 0;
-        var dim_hostile_spawned: i32 = 0;
-        var dim_passive_spawned: i32 = 0;
-
-        if phantom_cycle_due {
-            let ps = try_spawn_phantom_for_player(
-                w, pmgr, mstore, r, px_f, py_f, pz_f, p_dim, p_sleeping,
-                p_time_since_rest, do_insomnia, is_dark_sky, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, dim_spawned, dim_hostile_spawned,
-            );
-            spawned += ps; dim_spawned += ps; dim_hostile_spawned += ps;
+        if !use_bedrock && (is_peaceful || hostile_cnt + dim_hostile_spawned >= eff_hostile_cap)
+            && (is_night || p_dim != world::DIM_OVERWORLD || creature_cnt >= eff_creature_cap)
+        {
+            continue;
         }
 
         for attempt in 4 {
@@ -874,7 +912,9 @@ fn java_category_cap(base_cap: i32, spawnable_chunks: i32) -> i32 { return mob::
 
 // Vanilla 26.3 despawn sphere check (`Mob.checkDespawn`).
 fn should_despawn_mob_with_radius_sq(nearest_dist_sq: f64, instant_radius_sq: f64, no_action_ticks: i32, persistent: bool, r: rng&) -> bool {
-    if persistent { return false; }
+    if persistent || nearest_dist_sq != nearest_dist_sq || instant_radius_sq != instant_radius_sq || instant_radius_sq < 0.0 {
+        return false;
+    }
     if nearest_dist_sq > instant_radius_sq { return true; }
     if nearest_dist_sq > DESPAWN_SOFT_RADIUS_SQ && no_action_ticks > DESPAWN_NO_ACTION_TICKS {
         return r.rand_int(DESPAWN_RANDOM_DENOM) == 0;
@@ -914,11 +954,15 @@ struct MonsterSpawner {
 
 // Vanilla `BaseSpawner.isNearPlayer` uses strictly `< 16^2`.
 fn tick_monster_spawner(sp: MonsterSpawner&, nearest_player_dist_sq: f64, nearby_same: i32, r: rng&) -> i32 {
-    if nearest_player_dist_sq >= SPAWNER_ACTIVATION_SQ { return 0; }
+    if !(nearest_player_dist_sq >= 0.0 && nearest_player_dist_sq < SPAWNER_ACTIVATION_SQ) { return 0; }
     if sp.delay > 0 { sp.delay--; return 0; }
-    let span = sp.max_delay - sp.min_delay;
-    sp.delay = sp.min_delay + (if span > 0 { r.rand_int(span + 1) as i32 } else { 0 });
-    if nearby_same >= sp.max_nearby { return 0; }
+    let min_d:      i64 = if sp.min_delay < 0 { 0 } else { sp.min_delay };
+    let max_d_raw:  i64 = sp.max_delay;
+    let max_d:      i64 = if max_d_raw < min_d { min_d } else { max_d_raw };
+    let span:       i64 = max_d - min_d;
+    let next_delay: i64 = min_d + (if span > 0 { r.rand_int(span + 1) } else { 0 });
+    sp.delay = mspw_clamp_i32(next_delay);
+    if nearby_same >= sp.max_nearby || sp.spawn_count <= 0 { return 0; }
     return sp.spawn_count;
 }
 
@@ -935,10 +979,16 @@ struct TrialSpawner {
 }
 
 fn trial_spawner_target_mobs(ts: TrialSpawner&, active_players: i32) -> i32 {
-    return ts.base_total_mobs + ts.extra_per_player * ((if active_players < 1 { 1 } else { active_players }) - 1);
+    let extra_players: i64 = (if active_players < 1 { 1 } else { active_players }) - 1;
+    let base_mobs:     i64 = ts.base_total_mobs;
+    let extra_mobs:    i64 = ts.extra_per_player;
+    return mspw_clamp_i32(base_mobs + extra_mobs * extra_players);
 }
 fn trial_spawner_max_simultaneous(ts: TrialSpawner&, active_players: i32) -> i32 {
-    return ts.base_simultaneous + ts.sim_per_player * ((if active_players < 1 { 1 } else { active_players }) - 1);
+    let extra_players: i64 = (if active_players < 1 { 1 } else { active_players }) - 1;
+    let base_sim:      i64 = ts.base_simultaneous;
+    let extra_sim:     i64 = ts.sim_per_player;
+    return mspw_clamp_i32(base_sim + extra_sim * extra_players);
 }
 
 // Advances Trial Spawner completion/cooldown; returns true on the tick it ejects reward loot.
