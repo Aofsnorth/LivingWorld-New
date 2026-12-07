@@ -297,7 +297,7 @@ fn handle_bedrock_tx_actions(
             if valid && seen_len > 0 {
                 for i in seen_len {
                     if !item::is_empty(orig_stacks[i]) {
-                        orig_rem[i] = orig_stacks[i].count as i32;
+                        orig_rem[i] = orig_stacks[i].count;
                     }
                 }
                 // Pass 1: preserve in-place metadata first so unchanged/shrunk slots keep their exact stack.
@@ -316,7 +316,7 @@ fn handle_bedrock_tx_actions(
                 for i in seen_len {
                     let req_st = final_stacks[i];
                     if item::is_empty(req_st) || !item::is_empty(out_stacks[i]) { continue; }
-                    var need: i32 = req_st.count as i32;
+                    var need: i32 = req_st.count;
                     var tmpl = item::empty_stack();
                     if !item::is_empty(orig_stacks[i]) && orig_stacks[i].item_id == req_st.item_id && orig_rem[i] > 0 {
                         tmpl = orig_stacks[i];

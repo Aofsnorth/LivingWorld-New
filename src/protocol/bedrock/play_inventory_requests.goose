@@ -132,7 +132,7 @@ fn apply_bedrock_beacon_effects(s: Server&, pmgr: player::Manager&, b: container
     let sec_eff = bedrock_beacon_effect_to_player_id(b.secondary);
     let bx_c = (b.x as f64) + 0.5;
     let bz_c = (b.z as f64) + 0.5;
-    let by_min = (b.y as f64) - (eff_range as f64);
+    let by_min = (b.y as f64) - eff_range;
     let r_f = eff_range as f64;
     for i in pmgr.players.len {
         if !pmgr.players[i].online || !pmgr.players[i].alive || !(pmgr.players[i].health > 0.0) { continue; }
@@ -142,11 +142,11 @@ fn apply_bedrock_beacon_effects(s: Server&, pmgr: player::Manager&, b: container
         if dx < -r_f || dx > r_f || dz < -r_f || dz > r_f || pmgr.players[i].y < by_min { continue; }
         if pri_eff != player::EFFECT_NONE {
             let _ = player::apply_effect_opts(pmgr.players[i], pri_eff, b.primary_amp, eff_dur, true, false);
-            send_mob_effect_opts(s, pmgr.players[i].entity_id, BEDROCK_MOB_EFFECT_OP_ADD, pri_eff as i32, b.primary_amp as i32, true, eff_dur, tick);
+            send_mob_effect_opts(s, pmgr.players[i].entity_id, BEDROCK_MOB_EFFECT_OP_ADD, pri_eff, b.primary_amp, true, eff_dur, tick);
         }
         if sec_eff != player::EFFECT_NONE && sec_eff != pri_eff {
             let _ = player::apply_effect_opts(pmgr.players[i], sec_eff, b.secondary_amp, eff_dur, true, false);
-            send_mob_effect_opts(s, pmgr.players[i].entity_id, BEDROCK_MOB_EFFECT_OP_ADD, sec_eff as i32, b.secondary_amp as i32, true, eff_dur, tick);
+            send_mob_effect_opts(s, pmgr.players[i].entity_id, BEDROCK_MOB_EFFECT_OP_ADD, sec_eff, b.secondary_amp, true, eff_dur, tick);
         }
     }
 }
@@ -508,7 +508,7 @@ fn apply_item_stack_request_in_world_ex(
                 for ri in rem_cnt {
                     let rem_st = step_rems[ri as i64];
                     if !item::is_empty(rem_st) {
-                        stage_craft_remainder(pending_rem_ids, pending_rem_cnts, rem_st.item_id, rem_st.count as i32);
+                        stage_craft_remainder(pending_rem_ids, pending_rem_cnts, rem_st.item_id, rem_st.count);
                     }
                 }
                 step++;
@@ -882,7 +882,7 @@ fn apply_item_stack_request_in_world_ex(
                     let dstack = item::ItemStack { item_id: rid, count: unplaced };
                     let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
                 }
-                rleft -= chunk as i32;
+                rleft -= chunk;
             }
         }
         for si in 36 {

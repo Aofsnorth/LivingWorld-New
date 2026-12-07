@@ -4,13 +4,12 @@
  * Self-contained portable C99 implementations (zero external dependencies) for
  * pure-Goose NetherNet DTLS 1.2 (TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, 0xC02B)
  * and RFC 4960 SCTP:
- *   - OS CSPRNG random bytes (lw_random_bytes)
+ *   - OS CSPRNG random bytes (lw_random_bytes, lw_random_bytes_checked)
  *   - Castagnoli CRC-32C, poly 0x82F63B78 (lw_crc32c, lw_crc32c_sctp_packet)
  *   - RFC 2104 HMAC-SHA256 (lw_hmac_sha256)
  *   - RFC 5246 s5 TLS 1.2 PRF P_SHA256 (lw_tls12_prf_sha256)
  *   - NIST SP 800-38D AES-128-GCM encrypt/decrypt (lw_aes128_gcm_encrypt/decrypt)
- *   - ASN.1 DER ECDSA P-384 signature encoding (lw_p384_raw_to_der_sig)
- *   - X.509 v3 self-signed P-384 DER certificate generation (lw_p384_self_signed_cert_der)
+ *   - RFC 5288 + RFC 6347 DTLS 1.2 AES-128-GCM record framing (lw_dtls12_record_encrypt/decrypt)
  */
 
 #include "goose.h"
@@ -143,10 +142,6 @@ uint32_t lw_crc32c_sctp_packet(lw_csl_u8 pkt) {
 
 static inline uint32_t dtls_rotr32(uint32_t x, uint32_t n) {
     return (x >> n) | (x << (32u - n));
-}
-
-static inline uint64_t dtls_rotr64(uint64_t x, uint32_t n) {
-    return (x >> n) | (x << (64u - n));
 }
 
 static const uint32_t k_dtls_sha256[64] = {
@@ -297,8 +292,15 @@ static void dtls_hmac_sha256_final(dtls_hmac_sha256_ctx *hctx, uint8_t out[32]) 
     lw_secure_zero(hctx, sizeof(*hctx));
 }
 
+/* Upper bound preventing uint64_t bit-length overflow in SHA-256 (64 + 32 + label + seed) * 8 < 2^64. */
+#define DTLS_SHA256_MAX_BYTES ((int64_t)(1ULL << 58))
+#define DTLS_PRF_MAX_OUT_BYTES 256
+
 void lw_hmac_sha256(lw_csl_u8 key, lw_csl_u8 data, gs_rref out) {
-    if (key.len < 0 || data.len < 0) return;
+    if (key.len < 0 || key.len > DTLS_SHA256_MAX_BYTES ||
+        data.len < 0 || data.len > DTLS_SHA256_MAX_BYTES) {
+        return;
+    }
     if ((key.len > 0 && !key.data) || (data.len > 0 && !data.data)) return;
     dtls_hmac_sha256_ctx hctx;
     dtls_hmac_sha256_init(&hctx, key.data, (size_t)key.len);
@@ -312,9 +314,12 @@ void lw_hmac_sha256(lw_csl_u8 key, lw_csl_u8 data, gs_rref out) {
 /* ==================== RFC 5246 s5 TLS 1.2 PRF (P_SHA256) ==================== */
 
 void lw_tls12_prf_sha256(lw_csl_u8 secret, lw_csl_u8 label, lw_csl_u8 seed, int64_t out_len, gs_rref out) {
-    if (out_len <= 0) return;
-    if (out_len > 256) out_len = 256;
-    if (secret.len < 0 || label.len < 0 || seed.len < 0) return;
+    if (out_len <= 0 || out_len > DTLS_PRF_MAX_OUT_BYTES) return;
+    if (secret.len < 0 || secret.len > DTLS_SHA256_MAX_BYTES ||
+        label.len < 0 || label.len > DTLS_SHA256_MAX_BYTES ||
+        seed.len < 0 || seed.len > DTLS_SHA256_MAX_BYTES) {
+        return;
+    }
     if ((secret.len > 0 && !secret.data) ||
         (label.len > 0 && !label.data) ||
         (seed.len > 0 && !seed.data)) {

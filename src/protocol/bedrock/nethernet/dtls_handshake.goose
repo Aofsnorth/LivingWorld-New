@@ -121,15 +121,15 @@ fn dtls_der_read_tlv(buf: const u8[:], off: i64) -> u8, i64, i64, i64, bool {
     var val_len: i64 = 0;
     if lb < 0x80 {
         val_off = off + 2;
-        val_len = lb as i64;
+        val_len = lb;
     } else if lb == 0x81 {
         if off + 3 > buf.len { return 0, 0, 0, 0, false; }
-        val_len = buf[off + 2] as i64;
+        val_len = buf[off + 2];
         if val_len < 128 { return 0, 0, 0, 0, false; }
         val_off = off + 3;
     } else if lb == 0x82 {
         if off + 4 > buf.len { return 0, 0, 0, 0, false; }
-        val_len = ((buf[off + 2] as i64) << 8) | (buf[off + 3] as i64);
+        val_len = ((buf[off + 2] as i64) << 8) | buf[off + 3];
         if val_len < 256 { return 0, 0, 0, 0, false; }
         val_off = off + 4;
     } else {

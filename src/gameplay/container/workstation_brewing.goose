@@ -524,8 +524,8 @@ fn tick_brewing_stand(b: BrewingStandData&) -> bool {
             let gb = item::id_by_name("minecraft:glass_bottle");
             if gb != item::ITEM_AIR {
                 if !item::is_empty(b.pending_remainder) && b.pending_remainder.item_id == gb {
-                    let max_st = item::props(gb).max_stack as i32;
-                    if (b.pending_remainder.count as i32) < max_st {
+                    let max_st = item::props(gb).max_stack;
+                    if b.pending_remainder.count < max_st {
                         b.pending_remainder.count++;
                     }
                 } else {

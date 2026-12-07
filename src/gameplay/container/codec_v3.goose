@@ -37,16 +37,16 @@ fn lwc7_legacy_payload_len(
     sb_cnt: u32,
 ) -> i64 {
     let sb = LWC_STACK_V4_BYTES;
-    return (c_cnt as i64) * (16 + CHEST_SLOTS * sb) +
-        (f_cnt as i64) * (29 + 3 * sb) +
-        (h_cnt as i64) * (21 + HOPPER_SLOTS * sb) +
-        (d_cnt as i64) * (17 + DISPENSER_SLOTS * sb) +
-        (cf_cnt as i64) * (17 + CAMPFIRE_SLOTS * (sb + 4)) +
+    return c_cnt * (16 + CHEST_SLOTS * sb) +
+        f_cnt * (29 + 3 * sb) +
+        h_cnt * (21 + HOPPER_SLOTS * sb) +
+        d_cnt * (17 + DISPENSER_SLOTS * sb) +
+        cf_cnt * (17 + CAMPFIRE_SLOTS * (sb + 4)) +
         (jb_cnt as i64) * 18 +
         (lc_cnt as i64) * 25 +
-        (bs_cnt as i64) * (20 + BOOKSHELF_SLOTS * sb) +
-        (pt_cnt as i64) * (16 + sb) +
-        (sb_cnt as i64) * (17 + SHULKER_SLOTS * sb);
+        bs_cnt * (20 + BOOKSHELF_SLOTS * sb) +
+        pt_cnt * (16 + sb) +
+        sb_cnt * (17 + SHULKER_SLOTS * sb);
 }
 
 fn write_stack_v3(out: u8[>..]&, st: item::ItemStack) {

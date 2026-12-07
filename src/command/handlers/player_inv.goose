@@ -1095,5 +1095,5 @@ fn resolve_item_slot_name(raw: const u8[:]) -> i64, bool {
 }
 
 fn enchant_max_level(ench: const u8[:]) -> i64 {
-    return enchant::max_level(enchant::id_by_name(ench)) as i64;
+    return enchant::max_level(enchant::id_by_name(ench));
 }

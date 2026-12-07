@@ -175,7 +175,7 @@ fn encode_refresh_enchant_offers(c: JavaConn&, w: world::World&, pkt: u8[>..]&) 
             java_packets::encode_set_container_data(pkt, wid, ENCHANT_PROP_CLUE_LVL_BASE + (t as i16), ENCHANT_CLUE_NONE);
         } else {
             let rolled = enchant::select_enchantments_java(
-                seed as i64,
+                seed,
                 t as i32,
                 costs[t],
                 c.enchant_slots[0].item_id,
@@ -206,7 +206,7 @@ fn encode_refresh_enchant_offers(c: JavaConn&, w: world::World&, pkt: u8[>..]&) 
                         pkt,
                         wid,
                         ENCHANT_PROP_CLUE_LVL_BASE + (t as i16),
-                        clue.level as i16,
+                        clue.level,
                     );
                 }
             }

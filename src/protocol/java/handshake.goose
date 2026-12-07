@@ -43,7 +43,9 @@ import protocol.java.respawn;
 import protocol.java.play_world;
 import protocol.java.play_actions_containers;
 
-const JHS_CB_PLAY_DISCONNECT: i32 = 32; // MC 26.3 play/clientbound/minecraft:disconnect
+const JHS_CB_PLAY_DISCONNECT: i32 = 32;  // MC 26.3 play/clientbound/minecraft:disconnect
+const JHS_RSA1024_PRIV_LEN:   i64 = 448; // lw_rsa1024_keygen private key blob size
+const JHS_RSA1024_CIPHER_LEN: i32 = 128; // RSA-1024 PKCS#1 v1.5 ciphertext length in bytes
 
 // Hoisted non-aliasing module-level scratch buffers for transient Java handshake/login/config/join packets.
 var g_jhs_skin_tval:   u8[>..] = [];
@@ -85,14 +87,36 @@ struct OnlineLoginAuth {
 
 var g_jhs_online_auth: OnlineLoginAuth[>..] = [];
 
+fn jhs_wipe_online_auth_slot(st: OnlineLoginAuth&) {
+    for k in 16 {
+        st.rx_key[k] = 0;
+        st.rx_iv[k] = 0;
+    }
+    for k in 4 {
+        st.verify_token[k] = 0;
+    }
+    st.fd = -1;
+    st.awaiting_key = false;
+    st.rx_encrypted = false;
+}
+
+fn jhs_wipe_temp_secret_scratch() {
+    auth::crypto_wipe_and_clear(g_jhs_tok_tmp);
+    auth::crypto_wipe_and_clear(g_jhs_sec_dec);
+    auth::crypto_wipe_and_clear(g_jhs_tok_dec);
+    auth::crypto_wipe_and_clear(g_jhs_srv_hash);
+    auth::crypto_wipe_and_clear(g_jhs_rx_plain);
+    auth::crypto_wipe_and_clear(g_jhs_session_id);
+}
+
 fn jhs_ensure_rsa_keypair() -> bool {
-    if g_jhs_rsa_ready && g_jhs_rsa_priv.len == 448 && g_jhs_rsa_pub_der.len > 0 {
+    if g_jhs_rsa_ready && g_jhs_rsa_priv.len == JHS_RSA1024_PRIV_LEN && g_jhs_rsa_pub_der.len > 0 {
         return true;
     }
-    g_jhs_rsa_priv.clear();
+    auth::crypto_wipe_and_clear(g_jhs_rsa_priv);
     g_jhs_rsa_pub_der.clear();
     if auth::rsa1024_keygen(g_jhs_rsa_priv, g_jhs_rsa_pub_der)
-        && g_jhs_rsa_priv.len == 448 && g_jhs_rsa_pub_der.len > 0 {
+        && g_jhs_rsa_priv.len == JHS_RSA1024_PRIV_LEN && g_jhs_rsa_pub_der.len > 0 {
         g_jhs_rsa_ready = true;
         return true;
     }
@@ -111,21 +135,17 @@ fn jhs_find_online_auth(fd: i64) -> i64 {
 }
 
 fn jhs_clear_online_auth(fd: i64) {
+    jhs_wipe_temp_secret_scratch();
     if fd < 0 { return; }
     tx_clear_encryption(fd);
     var i: i64 = 0;
     while i < g_jhs_online_auth.len {
         if g_jhs_online_auth[i].fd == fd {
-            for k in 16 {
-                g_jhs_online_auth[i].rx_key[k] = 0;
-                g_jhs_online_auth[i].rx_iv[k] = 0;
-            }
-            for k in 4 {
-                g_jhs_online_auth[i].verify_token[k] = 0;
-            }
+            jhs_wipe_online_auth_slot(g_jhs_online_auth[i]);
             let last = g_jhs_online_auth.len - 1;
             if i != last {
                 g_jhs_online_auth[i] = g_jhs_online_auth[last];
+                jhs_wipe_online_auth_slot(g_jhs_online_auth[last]);
             }
             let _ = g_jhs_online_auth.pop();
         } else {
@@ -138,10 +158,10 @@ fn jhs_decrypt_rx_in_place(fd: i64, buf: u8[>..]&) -> bool {
     if g_jhs_online_auth.len == 0 || buf.len == 0 { return true; }
     let idx = jhs_find_online_auth(fd);
     if idx < 0 || !g_jhs_online_auth[idx].rx_encrypted { return true; }
-    g_jhs_rx_plain.clear();
+    auth::crypto_wipe_and_clear(g_jhs_rx_plain);
     if !auth::aes128_cfb8_decrypt(g_jhs_online_auth[idx].rx_key, g_jhs_online_auth[idx].rx_iv, buf, g_jhs_rx_plain)
         || g_jhs_rx_plain.len != buf.len {
-        g_jhs_rx_plain.clear();
+        auth::crypto_wipe_and_clear(g_jhs_rx_plain);
         return false;
     }
     // Advance CFB8 IV: last 16 ciphertext bytes of (old_iv || cipher).
@@ -163,7 +183,7 @@ fn jhs_decrypt_rx_in_place(fd: i64, buf: u8[>..]&) -> bool {
     for i in clen {
         buf[i] = g_jhs_rx_plain[i];
     }
-    g_jhs_rx_plain.clear();
+    auth::crypto_wipe_and_clear(g_jhs_rx_plain);
     return true;
 }
 
@@ -191,17 +211,17 @@ fn jhs_parse_uuid_hex32(hex32: const u8[:], out: u8[16]&) -> bool {
 }
 
 fn jhs_write_csprng_session_id(out: u8[>..]&, fallback_uuid: const u8[16]) {
-    g_jhs_session_id.clear();
+    auth::crypto_wipe_and_clear(g_jhs_session_id);
     auth::random_bytes(16, g_jhs_session_id);
     if g_jhs_session_id.len == 16 {
         // RFC 4122 v4 UUID version (0x40) and variant (0x80) bits.
         g_jhs_session_id[6] = (g_jhs_session_id[6] & 0x0F) | 0x40;
         g_jhs_session_id[8] = (g_jhs_session_id[8] & 0x3F) | 0x80;
         out.append(g_jhs_session_id);
-        g_jhs_session_id.clear();
+        auth::crypto_wipe_and_clear(g_jhs_session_id);
         return;
     }
-    g_jhs_session_id.clear();
+    auth::crypto_wipe_and_clear(g_jhs_session_id);
     for i in 16 { out.push(fallback_uuid[i] ^ 0xA5); }
 }
 
@@ -868,13 +888,13 @@ fn handle_pre_play(
         },
         Login => {
             if pid == java_packets::SB_LOGIN_HELLO {
-                if c.login_finished_sent || jhs_find_online_auth(c.fd) >= 0 {
+                if c.login_finished_sent || jhs_find_online_auth(c.fd) >= 0 || c.username.len > 0 {
                     close_pre_play_conn(c, pmgr);
                     return;
                 }
                 let uname, n1, ok = codec::read_string(payload, 0, 16);
                 let tail_ok = payload.len == n1 || payload.len == n1 + 16;
-                if !ok || !tail_ok || !java_packets::is_valid_java_username(uname) {
+                if !ok || n1 <= 0 || !tail_ok || !java_packets::is_valid_java_username(uname) {
                     send_login_disconnect_and_close(c, pmgr, "{\"text\":\"Invalid username\"}");
                     return;
                 }
@@ -919,17 +939,17 @@ fn handle_pre_play(
                         send_login_disconnect_and_close(c, pmgr, "{\"text\":\"Authentication unavailable\"}");
                         return;
                     }
-                    g_jhs_tok_tmp.clear();
+                    jhs_clear_online_auth(c.fd);
                     auth::random_bytes(4, g_jhs_tok_tmp);
                     if g_jhs_tok_tmp.len != 4 {
-                        g_jhs_tok_tmp.clear();
+                        auth::crypto_wipe_and_clear(g_jhs_tok_tmp);
                         send_login_disconnect_and_close(c, pmgr, "{\"text\":\"Authentication unavailable\"}");
                         return;
                     }
-                    jhs_clear_online_auth(c.fd);
                     var auth_st = OnlineLoginAuth { fd: c.fd, awaiting_key: true };
                     for i in 4 { auth_st.verify_token[i] = g_jhs_tok_tmp[i]; }
                     g_jhs_online_auth.push(auth_st);
+                    jhs_wipe_online_auth_slot(auth_st);
                     // CB_LOGIN_HELLO (0x01, Encryption Request): server_id="", pubkey_der, verify_token(4), should_authenticate=true
                     g_jhs_body_buf.clear();
                     codec::write_string(g_jhs_body_buf, "");
@@ -938,7 +958,7 @@ fn handle_pre_play(
                     codec::write_i32(g_jhs_body_buf, 4);
                     g_jhs_body_buf.append(g_jhs_tok_tmp);
                     g_jhs_body_buf.push(1);
-                    g_jhs_tok_tmp.clear();
+                    auth::crypto_wipe_and_clear(g_jhs_tok_tmp);
                     g_jhs_pkt_buf.clear();
                     codec::frame_java_packet(g_jhs_pkt_buf, java_packets::CB_LOGIN_HELLO, g_jhs_body_buf);
                     send_conn(c, g_jhs_pkt_buf);
@@ -948,31 +968,32 @@ fn handle_pre_play(
                 var empty_uuid: u8[16] = [0; 16];
                 jhs_complete_login_spawn_and_finish(s, c, w, pmgr, drop_store, false, empty_uuid, "", "");
             } else if pid == java_packets::SB_LOGIN_KEY {
-                if !s.online_mode || c.login_finished_sent {
+                if !s.online_mode || c.login_finished_sent || c.username.len == 0 {
                     close_pre_play_conn(c, pmgr);
                     return;
                 }
                 let aidx = jhs_find_online_auth(c.fd);
-                if aidx < 0 || !g_jhs_online_auth[aidx].awaiting_key || !g_jhs_rsa_ready {
+                if aidx < 0 || !g_jhs_online_auth[aidx].awaiting_key || !g_jhs_rsa_ready
+                    || g_jhs_rsa_priv.len != JHS_RSA1024_PRIV_LEN || g_jhs_rsa_pub_der.len == 0 {
                     close_pre_play_conn(c, pmgr);
                     return;
                 }
                 let slen, sn, sok = codec::read_i32(payload, 0);
-                if !sok || slen <= 0 || slen > 256 || sn <= 0 || sn + slen > payload.len {
+                if !sok || slen != JHS_RSA1024_CIPHER_LEN || sn <= 0 || sn + slen > payload.len {
                     send_login_disconnect_and_close(c, pmgr, "{\"text\":\"Invalid encryption response\"}");
                     return;
                 }
                 let sec_enc = payload[sn..sn + slen];
                 let tpos = sn + slen;
                 let tlen, tn, tok = codec::read_i32(payload, tpos);
-                if !tok || tlen <= 0 || tlen > 256 || tn <= 0 || tpos + tn + tlen != payload.len {
+                if !tok || tlen != JHS_RSA1024_CIPHER_LEN || tn <= 0 || tpos + tn + tlen != payload.len {
                     send_login_disconnect_and_close(c, pmgr, "{\"text\":\"Invalid encryption response\"}");
                     return;
                 }
                 let tok_enc = payload[tpos + tn..tpos + tn + tlen];
 
-                g_jhs_sec_dec.clear();
-                g_jhs_tok_dec.clear();
+                auth::crypto_wipe_and_clear(g_jhs_sec_dec);
+                auth::crypto_wipe_and_clear(g_jhs_tok_dec);
                 let dec_sec_ok = auth::rsa1024_pkcs1_decrypt(g_jhs_rsa_priv, sec_enc, g_jhs_sec_dec);
                 let dec_tok_ok = auth::rsa1024_pkcs1_decrypt(g_jhs_rsa_priv, tok_enc, g_jhs_tok_dec);
                 var tok_diff: u8 = 0;
@@ -983,6 +1004,9 @@ fn handle_pre_play(
                 } else {
                     tok_diff = 1;
                 }
+                for i in 4 {
+                    g_jhs_online_auth[aidx].verify_token[i] = 0;
+                }
                 auth::crypto_wipe_and_clear(g_jhs_tok_dec);
                 if !dec_sec_ok || g_jhs_sec_dec.len != 16 || tok_diff != 0 {
                     auth::crypto_wipe_and_clear(g_jhs_sec_dec);
@@ -990,7 +1014,7 @@ fn handle_pre_play(
                     return;
                 }
 
-                g_jhs_srv_hash.clear();
+                auth::crypto_wipe_and_clear(g_jhs_srv_hash);
                 auth::mc_server_hash("", g_jhs_sec_dec, g_jhs_rsa_pub_der, g_jhs_srv_hash);
 
                 // Java 26.3 clients enable AES-128-CFB8 immediately upon sending SB_LOGIN_KEY;
@@ -1004,7 +1028,7 @@ fn handle_pre_play(
                 }
                 if !tx_enable_encryption(c.fd, g_jhs_sec_dec) {
                     auth::crypto_wipe_and_clear(g_jhs_sec_dec);
-                    g_jhs_srv_hash.clear();
+                    auth::crypto_wipe_and_clear(g_jhs_srv_hash);
                     close_pre_play_conn(c, pmgr);
                     return;
                 }
@@ -1012,7 +1036,7 @@ fn handle_pre_play(
 
                 jhs_clear_mj_scratch();
                 let verified = auth::verify_mojang_has_joined(c.username, g_jhs_srv_hash, g_jhs_mj_id, g_jhs_mj_name, g_jhs_mj_tval, g_jhs_mj_tsig);
-                g_jhs_srv_hash.clear();
+                auth::crypto_wipe_and_clear(g_jhs_srv_hash);
                 var mj_uuid: u8[16] = [0; 16];
                 let uuid_ok = verified && jhs_parse_uuid_hex32(g_jhs_mj_id, mj_uuid);
                 if !uuid_ok || !java_packets::is_valid_java_username(g_jhs_mj_name) {

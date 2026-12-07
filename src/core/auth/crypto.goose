@@ -45,11 +45,15 @@ const UUID_RFC4122_VAR_MASK:  u8  = 0x3F;
 const UUID_RFC4122_VAR_BITS:  u8  = 0x80;
 const MOJANG_HTTP_TIMEOUT_MS: i32 = 10000;
 const HTTP_STATUS_OK:         i32 = 200;
+const AES128_KEY_LEN:         i64 = 16;
+const AES128_IV_LEN:          i64 = 16;
+const MC_SERVER_HASH_MAX_LEN: i64 = 41;
 const BEDROCK_AES256_KEY_LEN: i64 = 32;
 const BEDROCK_IV_PREFIX_LEN:  i64 = 12;
 const BEDROCK_IV_COUNTER_LO:  u8  = 2;
 const P384_PRIV_KEY_LEN:      i64 = 48;
 const P384_PUB_KEY_LEN:       i64 = 96;
+const P384_SIG_LEN:           i64 = 96;
 
 // Reusable scratch buffers (single-threaded core auth primitives; never returned/escaped).
 // Invariant: every buffer is empty (`len == 0`) on entry and cleared on every exit path AFTER
@@ -72,6 +76,34 @@ var g_crypto_jwt_sig:   u8[>..] = [];
 fn crypto_wipe_and_clear(buf: u8[>..]&) {
     for i in buf.len { buf[i] = 0; }
     buf.clear();
+}
+
+fn crypto_is_all_zero(buf: const u8[:]) -> bool {
+    var acc: u8 = 0;
+    for i in buf.len { acc = acc | buf[i]; }
+    return acc == 0;
+}
+
+fn is_ascii_hex(b: u8) -> bool {
+    return (b >= '0' && b <= '9')
+        || (b >= 'a' && b <= 'f')
+        || (b >= 'A' && b <= 'F');
+}
+
+fn is_valid_mc_server_hash(server_hash: const u8[:]) -> bool {
+    if server_hash.len == 0 || server_hash.len > MC_SERVER_HASH_MAX_LEN { return false; }
+    var has_digit = false;
+    for i in server_hash.len {
+        let b = server_hash[i];
+        if i == 0 && b == '-' {
+            // Optional leading minus sign for negative Minecraft two's-complement SHA-1 hex.
+        } else if !is_ascii_hex(b) {
+            return false;
+        } else {
+            has_digit = true;
+        }
+    }
+    return has_digit;
 }
 
 // ==================== UUID Generation (RFC 4122 v3 MD5) ====================
@@ -128,6 +160,7 @@ fn bedrock_identity_from_xuid(xuid: const u8[:], out: u8[>..]&) {
 
 // Compute Mojang sessionserver serverId hash from (server_id + shared_secret + pub_key_der).
 fn mc_server_hash(server_id: const u8[:], shared_secret: const u8[:], pub_key_der: const u8[:], out: u8[>..]&) {
+    if shared_secret.len == 0 || pub_key_der.len == 0 || crypto_is_all_zero(shared_secret) { return; }
     g_crypto_hash_in.append(server_id);
     g_crypto_hash_in.append(shared_secret);
     g_crypto_hash_in.append(pub_key_der);
@@ -164,10 +197,12 @@ fn mojang_has_joined_url(username: const u8[:], server_hash: const u8[:], out: u
 }
 
 fn aes128_cfb8_encrypt(key: const u8[:], iv: const u8[:], plain: const u8[:], out: u8[>..]&) -> bool {
+    if key.len != AES128_KEY_LEN || iv.len != AES128_IV_LEN { return false; }
     return aes128_cfb8_crypt(key, iv, plain, true, out);
 }
 
 fn aes128_cfb8_decrypt(key: const u8[:], iv: const u8[:], cipher: const u8[:], out: u8[>..]&) -> bool {
+    if key.len != AES128_KEY_LEN || iv.len != AES128_IV_LEN { return false; }
     return aes128_cfb8_crypt(key, iv, cipher, false, out);
 }
 
@@ -179,6 +214,7 @@ fn parse_mojang_has_joined_json(
     out_tex_val: u8[>..]&,
     out_tex_sig: u8[>..]&,
 ) -> bool {
+    if body.len == 0 { return false; }
     g_crypto_json_buf.append(body);
     // Keep doc local: Goose §5.1 forbids clearing global buf/dec if a global Node[] may hold slices into them.
     var doc: json::Node[>..] = [];
@@ -223,15 +259,16 @@ fn verify_mojang_has_joined(
     out_tex_val: u8[>..]&,
     out_tex_sig: u8[>..]&,
 ) -> bool {
+    if username.len == 0 || !is_valid_mc_server_hash(server_hash) { return false; }
     mojang_has_joined_url(username, server_hash, g_crypto_http_url);
     let status = net::http_get(g_crypto_http_url, "", MOJANG_HTTP_TIMEOUT_MS, g_crypto_http_resp);
-    g_crypto_http_url.clear();
+    crypto_wipe_and_clear(g_crypto_http_url);
     if status != HTTP_STATUS_OK {
-        g_crypto_http_resp.clear();
+        crypto_wipe_and_clear(g_crypto_http_resp);
         return false;
     }
     let ok = parse_mojang_has_joined_json(g_crypto_http_resp, out_id, out_name, out_tex_val, out_tex_sig);
-    g_crypto_http_resp.clear();
+    crypto_wipe_and_clear(g_crypto_http_resp);
     return ok;
 }
 
@@ -239,12 +276,13 @@ fn verify_mojang_has_joined(
 
 // Derive 32-byte Bedrock AES-256-CTR key: SHA256(salt || shared_secret).
 fn bedrock_derive_key(salt: const u8[:], shared_secret: const u8[:], out_key32: u8[>..]&) -> bool {
-    if salt.len == 0 || shared_secret.len == 0 { return false; }
+    if salt.len == 0 || shared_secret.len == 0 || crypto_is_all_zero(shared_secret) { return false; }
+    let start_len = out_key32.len;
     g_crypto_hash_in.append(salt);
     g_crypto_hash_in.append(shared_secret);
     sha256_raw(g_crypto_hash_in, out_key32);
     crypto_wipe_and_clear(g_crypto_hash_in);
-    return true;
+    return out_key32.len == start_len + BEDROCK_AES256_KEY_LEN;
 }
 
 // Derive 16-byte Bedrock AES-256-CTR initial IV: key[:12] || 0x00, 0x00, 0x00, 0x02.
@@ -265,9 +303,16 @@ fn build_bedrock_handshake_jwt(
     salt16:        const u8[:],
     out_jwt:       u8[>..]&,
 ) -> bool {
-    if server_priv48.len != P384_PRIV_KEY_LEN || server_pub96.len != P384_PUB_KEY_LEN || salt16.len == 0 { return false; }
+    if server_priv48.len != P384_PRIV_KEY_LEN
+        || server_pub96.len != P384_PUB_KEY_LEN
+        || salt16.len == 0
+        || crypto_is_all_zero(server_priv48)
+        || crypto_is_all_zero(server_pub96)
+    {
+        return false;
+    }
     if !p384_pub_to_spki(server_pub96, g_crypto_jwt_spki) {
-        g_crypto_jwt_spki.clear();
+        crypto_wipe_and_clear(g_crypto_jwt_spki);
         return false;
     }
     base64_std_encode(g_crypto_jwt_spki, true, g_crypto_jwt_x5u);
@@ -281,17 +326,18 @@ fn build_bedrock_handshake_jwt(
     base64url_encode(g_crypto_jwt_pay, g_crypto_jwt_sign);
 
     let signed = p384_sign_es384(server_priv48, g_crypto_jwt_sign, g_crypto_jwt_sig);
-    if signed {
+    let ok = signed && g_crypto_jwt_sig.len == P384_SIG_LEN;
+    if ok {
         out_jwt.append(g_crypto_jwt_sign);
         out_jwt.push('.');
         base64url_encode(g_crypto_jwt_sig, out_jwt);
     }
-    g_crypto_jwt_spki.clear();
-    g_crypto_jwt_x5u.clear();
-    g_crypto_jwt_salt.clear();
-    g_crypto_jwt_hdr.clear();
-    g_crypto_jwt_pay.clear();
-    g_crypto_jwt_sign.clear();
-    g_crypto_jwt_sig.clear();
-    return signed;
+    crypto_wipe_and_clear(g_crypto_jwt_spki);
+    crypto_wipe_and_clear(g_crypto_jwt_x5u);
+    crypto_wipe_and_clear(g_crypto_jwt_salt);
+    crypto_wipe_and_clear(g_crypto_jwt_hdr);
+    crypto_wipe_and_clear(g_crypto_jwt_pay);
+    crypto_wipe_and_clear(g_crypto_jwt_sign);
+    crypto_wipe_and_clear(g_crypto_jwt_sig);
+    return ok;
 }

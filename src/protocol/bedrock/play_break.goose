@@ -1011,7 +1011,7 @@ fn handle_bedrock_break_action_with_spawn_protection(
                 && same_pos
                 && pred_bt > 0
                 && s.peers[peer_idx].break_ticks > 0
-                && ((s.peers[peer_idx].break_elapsed as i64) + 1) >= (req_ticks as i64);
+                && ((s.peers[peer_idx].break_elapsed as i64) + 1) >= req_ticks;
             if !ready_to_break {
                 clear_peer_crack(s, peer_idx, pmgr, pidx);
                 resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);

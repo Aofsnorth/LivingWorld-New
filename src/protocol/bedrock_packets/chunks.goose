@@ -343,7 +343,7 @@ fn encode_subchunk_v8(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
         out.push((16 << 1) | 1);
         var i: i64 = 0;
         while i < 4096 {
-            let word = (g_bc_indices[i] as u32) | ((g_bc_indices[i + 1] as u32) << 16);
+            let word = g_bc_indices[i] | ((g_bc_indices[i + 1] as u32) << 16);
             binary::write_u32le(out, word);
             i += 2;
         }

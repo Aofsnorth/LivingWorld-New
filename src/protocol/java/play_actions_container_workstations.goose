@@ -1224,7 +1224,7 @@ fn handle_workstation_menu_click(
                 let dcnt: u8 = if button == 1 { st.count } else { 1 };
                 let p .= pmgr.players[c.player_idx];
                 let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, jslots_with_count(st, dcnt));
-                consume_one_from_slot(g_jslots_ws_temp[ti].slots[slot], dcnt as i32);
+                consume_one_from_slot(g_jslots_ws_temp[ti].slots[slot], dcnt);
             }
         } else if wt == MENU_TYPE_BEACON {
             // Beacon payment slot accepts at most 1 valid payment gem/ingot.
@@ -1271,7 +1271,7 @@ fn handle_workstation_menu_click(
                         moved = true;
                     }
                 } else {
-                    moved = quick_move_into_slice(g_jslots_ws_temp[ti].slots[..], input_cnt as i64, pmgr.players[c.player_idx].inventory[inv_idx]);
+                    moved = quick_move_into_slice(g_jslots_ws_temp[ti].slots[..], input_cnt, pmgr.players[c.player_idx].inventory[inv_idx]);
                 }
                 if !moved {
                     if inv_idx < player::HOTBAR_SIZE {
@@ -1306,7 +1306,7 @@ fn handle_workstation_menu_click(
                 let dcnt: u8 = if button == 1 { st.count } else { 1 };
                 let p .= pmgr.players[c.player_idx];
                 let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, jslots_with_count(st, dcnt));
-                consume_one_from_slot(pmgr.players[c.player_idx].inventory[inv_idx], dcnt as i32);
+                consume_one_from_slot(pmgr.players[c.player_idx].inventory[inv_idx], dcnt);
                 sync_open_window_player_inv(c, win_id, top_slots, top_slots + 27, pmgr.players[c.player_idx]);
             }
         } else {

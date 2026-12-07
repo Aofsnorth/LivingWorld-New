@@ -550,7 +550,7 @@ fn dtls_sctp_estimated_pkt_len(seg_len: i64) -> i64 {
 
 fn dtls_sctp_retx_has_slot(nn_slot: i64) -> bool {
     if nn_slot < 0 || nn_slot >= g_dtls.len || nn_slot >= g_sctp_retx.len { return false; }
-    if (g_dtls[nn_slot].sctp.unacked_count as i64) >= SCTP_RETX_SLOTS { return false; }
+    if g_dtls[nn_slot].sctp.unacked_count >= SCTP_RETX_SLOTS { return false; }
     let next_slot = (g_dtls[nn_slot].sctp.local_tsn & SCTP_RETX_MASK) as i64;
     return !g_sctp_retx[nn_slot].entries[next_slot].valid;
 }

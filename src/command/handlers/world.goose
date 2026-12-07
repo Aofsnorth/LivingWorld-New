@@ -253,7 +253,7 @@ fn resolve_loot_tool_context(
     if lc == "mainhand" || lc == "offhand" {
         let sidx = find_player_ci(pmgr, sender);
         if sidx < 0 { return item::ITEM_AIR, false, 0, 0, true; }
-        let slot: i64 = if lc == "offhand" { player::SLOT_OFFHAND } else { pmgr.players[sidx].selected_slot as i64 };
+        let slot: i64 = if lc == "offhand" { player::SLOT_OFFHAND } else { pmgr.players[sidx].selected_slot };
         let st = if lc == "offhand" {
             player::offhand_item(pmgr.players[sidx])
         } else {
@@ -1117,7 +1117,7 @@ fn dispatch_world(
                             false,
                         );
                     }
-                    delivered_items += st.count as i32;
+                    delivered_items += st.count;
                 }
             }
             res.action = CommandActionKind.GiveItem;
@@ -1126,7 +1126,7 @@ fn dispatch_world(
             for st in g_cmd_loot_drops {
                 if item::is_empty(st) { continue; }
                 enqueue_pending_drop(dim, spawn_x, spawn_y, spawn_z, 0.0, 0.0, st, false);
-                delivered_items += st.count as i32;
+                delivered_items += st.count;
             }
         } else if target_mode == "insert" {
             let tblk = world::get_block_dim(w, dim, blk_x, blk_y, blk_z);
@@ -1137,8 +1137,8 @@ fn dispatch_world(
             }
             for st in g_cmd_loot_drops {
                 if item::is_empty(st) { continue; }
-                enqueue_pending_drop(dim, (blk_x as f64) + 0.5, (blk_y as f64) + 1.0, (blk_z as f64) + 0.5, 0.0, 0.0, st, false);
-                delivered_items += st.count as i32;
+                enqueue_pending_drop(dim, blk_x + 0.5, blk_y + 1.0, blk_z + 0.5, 0.0, 0.0, st, false);
+                delivered_items += st.count;
             }
         } else if replace_is_entity {
             let max_slots: i64 = if replace_count > 0 { replace_count } else { g_cmd_loot_drops.len };
@@ -1152,7 +1152,7 @@ fn dispatch_world(
                     if dst_slot < 0 || dst_slot >= player::INVENTORY_SIZE { break; }
                     pmgr.players[pidx].inventory[dst_slot] = st;
                     clear_slot_enchants(pmgr.players[pidx].entity_id, dst_slot);
-                    delivered_items += st.count as i32;
+                    delivered_items += st.count;
                     placed++;
                 }
             }
@@ -1170,8 +1170,8 @@ fn dispatch_world(
             for st in g_cmd_loot_drops {
                 if placed >= max_slots { break; }
                 if item::is_empty(st) { continue; }
-                enqueue_pending_drop(dim, (blk_x as f64) + 0.5, (blk_y as f64) + 1.0, (blk_z as f64) + 0.5, 0.0, 0.0, st, false);
-                delivered_items += st.count as i32;
+                enqueue_pending_drop(dim, blk_x + 0.5, blk_y + 1.0, blk_z + 0.5, 0.0, 0.0, st, false);
+                delivered_items += st.count;
                 placed++;
             }
         }

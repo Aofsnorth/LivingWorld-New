@@ -569,9 +569,9 @@ fn encode_level_particles_vibration_block(
     var opts = default_particle_options();
     opts.position_source_type = PARTICLE_POS_SOURCE_BLOCK;
     opts.has_target = true;
-    opts.target_x = target_x as f64;
-    opts.target_y = target_y as f64;
-    opts.target_z = target_z as f64;
+    opts.target_x = target_x;
+    opts.target_y = target_y;
+    opts.target_z = target_z;
     opts.arrival_ticks = arrival_ticks;
     encode_level_particles_with_options(
         out, sound::PARTICLE_VIBRATION, override_limiter, always_show,

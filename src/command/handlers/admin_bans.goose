@@ -243,7 +243,7 @@ fn push_u16_hex(out: u8[..64]&, v: i32) {
 }
 
 fn parse_hex_digit(c: u8) -> i32 {
-    if c >= '0' && c <= '9' { return (c - '0') as i32; }
+    if c >= '0' && c <= '9' { return c - '0'; }
     if c >= 'a' && c <= 'f' { return 10 + ((c - 'a') as i32); }
     if c >= 'A' && c <= 'F' { return 10 + ((c - 'A') as i32); }
     return -1;
@@ -264,7 +264,7 @@ fn parse_ipv4_octets(ip: const u8[:], octs: i32[..4]&) -> bool {
         } else if c >= '0' && c <= '9' {
             if digits >= 3 { return false; }
             if digits == 1 && val == 0 { return false; }
-            val = val * 10 + ((c - '0') as i32);
+            val = val * 10 + (c - '0');
             digits++;
         } else {
             return false;

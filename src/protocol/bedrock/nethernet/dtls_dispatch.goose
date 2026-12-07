@@ -541,6 +541,7 @@ fn dtls_handle_datagram(
         if !ok_ep || !ok_sq || !ok_rl { return handled; }
         let rec_len = rec_len_u16 as i64;
         if rec_epoch == 0 && rec_len > 16384 { return handled; }
+        if rec_len > 18432 { return handled; }
         if rec_off + DTLS_RECORD_HDR_LEN + rec_len > data.len { return handled; }
 
         let frag = data[rec_off + DTLS_RECORD_HDR_LEN..rec_off + DTLS_RECORD_HDR_LEN + rec_len];
@@ -561,6 +562,7 @@ fn dtls_handle_datagram(
                     logging::warn("bedrock", alog);
                     if desc == DTLS_ALERT_CLOSE_NOTIFY || level == DTLS_ALERT_LEVEL_FATAL {
                         sess.close_requested = true;
+                        dtls_f5_release_slot(sess);
                         break;
                     }
                 }
@@ -571,6 +573,7 @@ fn dtls_handle_datagram(
                         logging::warn("bedrock", "NetherNet DTLS CCS rejected: missing or unverified client Certificate/CertificateVerify");
                         dtls_send_fatal_alert(sess, DTLS_ALERT_HANDSHAKE_FAILURE, reply_out);
                         sess.close_requested = true;
+                        dtls_f5_release_slot(sess);
                         break;
                     }
                     sess.state = DTLS_STATE_CCS_RX;
@@ -580,6 +583,10 @@ fn dtls_handle_datagram(
                     sess.rx_replay_mask = 0;
                 }
             } else if ct == DTLS_CT_HANDSHAKE {
+                // Reject out-of-state plaintext epoch-0 handshake records once ChangeCipherSpec has been received.
+                if sess.state >= DTLS_STATE_CCS_RX {
+                    continue;
+                }
                 var hoff: i64 = 0;
                 while hoff + DTLS_HS_HDR_LEN <= frag.len {
                     let msg_type = frag[hoff];

@@ -616,9 +616,15 @@ static bool p384_random_scalar(uint32_t k[12]) {
 bool lw_p384_keygen(gs_rref priv_out, gs_rref pub_out) {
     uint32_t d[12], qx[12], qy[12];
     uint8_t d_be[48], pub_be[96];
+    memset(d, 0, sizeof(d));
+    memset(qx, 0, sizeof(qx));
+    memset(qy, 0, sizeof(qy));
+    memset(d_be, 0, sizeof(d_be));
+    memset(pub_be, 0, sizeof(pub_be));
     bool ok = false;
     if (!p384_random_scalar(d)) goto cleanup;
     if (!p384_scalar_mul(qx, qy, d, k_p384_gx, k_p384_gy)) goto cleanup;
+    if (!p384_on_curve(qx, qy)) goto cleanup;
     bn_to_be(d_be, 48, d, 12);
     bn_to_be(pub_be, 48, qx, 12);
     bn_to_be(pub_be + 48, 48, qy, 12);
@@ -925,6 +931,7 @@ static void bn_mod_2n(uint32_t *r, const uint32_t *a, const uint32_t *m, int n) 
 
 /* Compute e^(-1) mod phi for e = 65537 using extended binary GCD (phi is even, e is odd). */
 static bool bn_inv_e65537(uint32_t *d_out, const uint32_t *phi, int n) {
+    if (n <= 0 || n > BN_MAX_LIMBS) return false;
     /* Since e = 65537 is prime, if phi % 65537 == 0 then no inverse exists. */
     uint32_t r0 = bn_mod_u32(phi, n, 65537u);
     if (r0 == 0) return false;
@@ -958,10 +965,15 @@ static bool bn_inv_e65537(uint32_t *d_out, const uint32_t *phi, int n) {
         if (i < n) d_out[i] = (uint32_t)q;
     }
     lw_secure_zero(tmp, sizeof(tmp));
-    return rem == 0;
+    if (rem != 0) {
+        lw_secure_zero(d_out, (size_t)n * sizeof(uint32_t));
+        return false;
+    }
+    return true;
 }
 
 static bool bn_is_probable_prime(const uint32_t *cand, int n) {
+    if (n <= 0 || n > BN_MAX_LIMBS || (cand[0] & 1u) == 0u) return false;
     static const uint32_t bases[8] = { 2, 3, 5, 7, 11, 13, 17, 19 };
     uint32_t one[BN_MAX_LIMBS], n_minus1[BN_MAX_LIMBS], d[BN_MAX_LIMBS];
     uint32_t r2[BN_MAX_LIMBS], one_m[BN_MAX_LIMBS], nm1_m[BN_MAX_LIMBS];
@@ -969,6 +981,11 @@ static bool bn_is_probable_prime(const uint32_t *cand, int n) {
     bool is_prime = true;
     bn_zero(one, n); one[0] = 1u;
     bn_sub(n_minus1, cand, one, n);
+    if (bn_is_zero(n_minus1, n)) {
+        lw_secure_zero(one, sizeof(one));
+        lw_secure_zero(n_minus1, sizeof(n_minus1));
+        return false;
+    }
     bn_copy(d, n_minus1, n);
     int s = 0;
     while ((d[0] & 1u) == 0) {
@@ -1158,7 +1175,7 @@ bool lw_rsa1024_pkcs1_encrypt(lw_csl_u8 pub, lw_csl_u8 plain, gs_rref cipher_out
     }
 
     bool ok = false;
-    uint8_t em[128], out_c[128];
+    uint8_t em[128], out_c[128], pad_b = 0;
     uint32_t m[RSA_FULL_LIMBS], n[RSA_FULL_LIMBS], c[RSA_FULL_LIMBS], e_val[1];
     memset(em, 0, sizeof(em));
     memset(m, 0, sizeof(m));
@@ -1167,11 +1184,11 @@ bool lw_rsa1024_pkcs1_encrypt(lw_csl_u8 pub, lw_csl_u8 plain, gs_rref cipher_out
     em[1] = 0x02;
     size_t ps_len = (size_t)(128 - 3 - plain.len);
     for (size_t i = 0; i < ps_len; i++) {
-        uint8_t b = 0;
-        while (b == 0) {
-            if (!lw_csprng_fill(&b, 1)) goto cleanup;
+        pad_b = 0;
+        while (pad_b == 0) {
+            if (!lw_csprng_fill(&pad_b, 1)) goto cleanup;
         }
-        em[2 + i] = b;
+        em[2 + i] = pad_b;
     }
     em[2 + ps_len] = 0x00;
     if (plain.len > 0) memcpy(em + 3 + ps_len, plain.data, (size_t)plain.len);
@@ -1187,6 +1204,7 @@ bool lw_rsa1024_pkcs1_encrypt(lw_csl_u8 pub, lw_csl_u8 plain, gs_rref cipher_out
     gs_bld_append(cipher_out, out_c, 128);
     ok = true;
 cleanup:
+    lw_secure_zero(&pad_b, sizeof(pad_b));
     lw_secure_zero(em, sizeof(em));
     lw_secure_zero(m, sizeof(m));
     return ok;
@@ -1258,8 +1276,20 @@ bool lw_rsa1024_pkcs1_decrypt(lw_csl_u8 priv448, lw_csl_u8 cipher128, gs_rref pl
     bn_from_be(qinv, RSA_HALF_LIMBS, priv448.data + 384, 64);
     bn_from_be(c,    RSA_FULL_LIMBS, cipher128.data,     128);
 
-    if ((n[0] & 1u) == 0 || (p[0] & 1u) == 0 || (q[0] & 1u) == 0) goto cleanup;
-    if (bn_is_zero(p, RSA_HALF_LIMBS) || bn_is_zero(q, RSA_HALF_LIMBS)) goto cleanup;
+    if ((n[0] & 1u) == 0 || (n[RSA_FULL_LIMBS - 1] & 0x80000000u) == 0) goto cleanup;
+    if ((p[0] & 1u) == 0 || (q[0] & 1u) == 0) goto cleanup;
+    two[0] = 2u;
+    if (bn_cmp(p, two, RSA_HALF_LIMBS) <= 0 || bn_cmp(q, two, RSA_HALF_LIMBS) <= 0) goto cleanup;
+    if (bn_is_zero(dp, RSA_HALF_LIMBS) || bn_cmp(dp, p, RSA_HALF_LIMBS) >= 0) goto cleanup;
+    if (bn_is_zero(dq, RSA_HALF_LIMBS) || bn_cmp(dq, q, RSA_HALF_LIMBS) >= 0) goto cleanup;
+    if (bn_is_zero(qinv, RSA_HALF_LIMBS) || bn_cmp(qinv, p, RSA_HALF_LIMBS) >= 0) goto cleanup;
+    {
+        uint32_t pq_check[RSA_FULL_LIMBS];
+        bn_mul_full(pq_check, p, q, RSA_HALF_LIMBS);
+        bool pq_ok = lw_ct_memeq((const uint8_t *)pq_check, (const uint8_t *)n, sizeof(n));
+        lw_secure_zero(pq_check, sizeof(pq_check));
+        if (!pq_ok) goto cleanup;
+    }
     if (bn_cmp(c, n, RSA_FULL_LIMBS) >= 0) goto cleanup;
 
     /* Multiplicative RSA blinding: sample random r in [2, n - 1] with gcd(r, n) == 1. */

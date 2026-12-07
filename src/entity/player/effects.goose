@@ -143,7 +143,7 @@ fn try_consume_totem_of_undying(p: Player&, cause: const u8[:]) -> bool {
         show_particles: true,
         infinite:       false,
     });
-    let abs_amt: f32 = 4.0 * (((TOTEM_ABSORPTION_AMP as i32) + 1) as f32);
+    let abs_amt: f32 = 4.0 * ((TOTEM_ABSORPTION_AMP as i32) + 1);
     if abs_amt > p.absorption { p.absorption = abs_amt; }
     p.meta_dirty = true;
     return true;

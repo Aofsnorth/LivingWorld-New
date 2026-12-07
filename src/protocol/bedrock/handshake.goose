@@ -304,13 +304,13 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
                     if uuid_ok && ub == 16 && hi < 0 { has_cap_uuid = true; }
                 }
                 if bcd.skin_width > 0 && bcd.skin_width <= 256 && bcd.skin_height > 0 && bcd.skin_height <= 256
-                    && g_bhs_skin_rgba.len == (bcd.skin_width as i64) * (bcd.skin_height as i64) * 4 {
+                    && g_bhs_skin_rgba.len == (bcd.skin_width as i64) * bcd.skin_height * 4 {
                     g_bhs_cap_skin.append(g_bhs_skin_rgba);
                     captured_sw = bcd.skin_width as u32;
                     captured_sh = bcd.skin_height as u32;
                 }
                 if bcd.cape_width > 0 && bcd.cape_width <= 64 && bcd.cape_height > 0 && bcd.cape_height <= 32
-                    && g_bhs_cape_rgba.len == (bcd.cape_width as i64) * (bcd.cape_height as i64) * 4 && g_bhs_cape_rgba.len <= 8192 {
+                    && g_bhs_cape_rgba.len == (bcd.cape_width as i64) * bcd.cape_height * 4 && g_bhs_cape_rgba.len <= 8192 {
                     g_bhs_cap_cape.append(g_bhs_cape_rgba);
                     captured_cw = bcd.cape_width as u32;
                     captured_ch = bcd.cape_height as u32;

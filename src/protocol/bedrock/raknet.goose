@@ -159,7 +159,7 @@ fn retx_window_over_soft_cap(peer_idx: i64) -> bool {
 // 120ms -> 240ms -> 480ms -> 960ms -> 1000ms cap (~21.8s total across 24 retries).
 fn raknet_retx_interval_ns(retries: u8) -> i64 {
     let shift: u8 = if retries > 4 { 4 } else { retries };
-    let interval = RAKNET_RETX_TIMEOUT_NS << (shift as i64);
+    let interval = RAKNET_RETX_TIMEOUT_NS << shift;
     return if interval > RAKNET_RETX_TIMEOUT_MAX_NS { RAKNET_RETX_TIMEOUT_MAX_NS } else { interval };
 }
 
@@ -228,7 +228,7 @@ fn rak_recv_window_accept(win: RakRecvWindow&, raw_seq: u32) -> u8 {
         }
         // RakNet v11 retransmissions allocate new datagram seqs (and Unreliable frames are never
         // resent), so slide base_seq forward past stale holes on bounded forward progression.
-        let shift = (delta as i64) - (RAKNET_RECV_WIN_SIZE as i64) + 1;
+        let shift = (delta as i64) - RAKNET_RECV_WIN_SIZE + 1;
         rak_recv_window_shift_right(win, shift);
         win.base_seq = seq24_mask(win.base_seq + (shift as u32));
         delta = (RAKNET_RECV_WIN_SIZE as i32) - 1;

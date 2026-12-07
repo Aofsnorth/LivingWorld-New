@@ -499,7 +499,7 @@ fn try_spawn_phantom_for_player(
     if !w.is_superflat && py < terrain::SEA_LEVEL { return 0; }
     let sky_exposed = world::get_sky_light_if_loaded_dim(w, p_dim, px, py + 1, pz) >= 15;
     let ticks_since_rest: i32 = if p_time_since_rest < 1 { 1 } else { p_time_since_rest };
-    if !mob::phantom_can_spawn_for_player(ticks_since_rest as i64, is_night, sky_exposed) { return 0; }
+    if !mob::phantom_can_spawn_for_player(ticks_since_rest, is_night, sky_exposed) { return 0; }
     if r.rand_int(ticks_since_rest) < mob::PHANTOM_INSOMNIA_TICKS { return 0; }
 
     let ox = px + (r.rand_int(21) as i32) - 10;

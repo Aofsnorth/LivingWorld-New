@@ -53,7 +53,7 @@ fn is_zlib_blob(blob: const u8[:]) -> bool {
     let flg = blob[1];
     if (cmf & 0x0F) != 8 || (cmf >> 4) > 7 { return false; }
     if (flg & 0x20) != 0 { return false; }
-    let hdr: u32 = ((cmf as u32) << 8) | (flg as u32);
+    let hdr: u32 = ((cmf as u32) << 8) | flg;
     return (hdr % 31) == 0;
 }
 
@@ -130,7 +130,7 @@ fn decode_chunk_v5_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
             return false;
         }
         for j in 4096 {
-            let id, _ = binary::read_u32le(raw, vpos + (j as i64) * 4);
+            let id, _ = binary::read_u32le(raw, vpos + j * 4);
             if id >= LWR2_BLOCK_STATE_COUNT {
                 err_out.append("chunk v5 block state ID out of range");
                 return false;
@@ -156,7 +156,7 @@ fn decode_chunk_v5_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
                 return false;
             }
             for j in 64 {
-                let bid, _ = binary::read_u16le(raw, vpos + (j as i64) * 2);
+                let bid, _ = binary::read_u16le(raw, vpos + j * 2);
                 if bid > 0xFF {
                     err_out.append("chunk v5 biome ID out of range");
                     return false;
@@ -383,7 +383,7 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
                 return false;
             }
             let vblk, _ = binary::read_u16le(raw, vpos);
-            if (vblk as u32) >= LWR2_BLOCK_STATE_COUNT {
+            if vblk >= LWR2_BLOCK_STATE_COUNT {
                 err_out.append("chunk v6 uniform block state ID out of range");
                 return false;
             }
@@ -401,7 +401,7 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
             }
             for p in vpal_len {
                 let vbid, _ = binary::read_u16le(raw, vpos + p * 2);
-                if (vbid as u32) >= LWR2_BLOCK_STATE_COUNT {
+                if vbid >= LWR2_BLOCK_STATE_COUNT {
                     err_out.append("chunk v6 palette block state ID out of range");
                     return false;
                 }
@@ -420,8 +420,8 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
                 return false;
             }
             for j in 4096 {
-                let vst, _ = binary::read_u16le(raw, vpos + (j as i64) * 2);
-                if (vst as u32) >= LWR2_BLOCK_STATE_COUNT {
+                let vst, _ = binary::read_u16le(raw, vpos + j * 2);
+                if vst >= LWR2_BLOCK_STATE_COUNT {
                     err_out.append("chunk v6 direct block state ID out of range");
                     return false;
                 }
@@ -468,7 +468,7 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
                     return false;
                 }
                 for j in 64 {
-                    let vbid, _ = binary::read_u16le(raw, vpos + (j as i64) * 2);
+                    let vbid, _ = binary::read_u16le(raw, vpos + j * 2);
                     if vbid > 0xFF {
                         err_out.append("chunk v6 mixed biome ID out of range");
                         return false;

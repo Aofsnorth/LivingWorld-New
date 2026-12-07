@@ -137,7 +137,7 @@ fn effective_buy_a_cost(offer: TradeOffer, reputation: i32, hero_level: u8) -> u
     var total = base64 + demand_adj + rep_adj + hero_adj;
     var max_cost: i64 = 64;
     if offer.buy_a_item != item::ITEM_AIR {
-        let stack_cap: i64 = item::max_stack(offer.buy_a_item) as i64;
+        let stack_cap: i64 = item::max_stack(offer.buy_a_item);
         if stack_cap >= 1 {
             max_cost = stack_cap;
         }

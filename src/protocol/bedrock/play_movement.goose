@@ -112,7 +112,7 @@ fn handle_player_auth_input(
     var wall_ticks: u64 = 0;
     if last_move_ns > 0 && now_ns > last_move_ns {
         let elapsed_ns = now_ns - last_move_ns;
-        real_dt = (elapsed_ns as f64) / 1000000000.0;
+        real_dt = elapsed_ns / 1000000000.0;
         wall_ticks = (elapsed_ns / 50000000) as! u64;
     }
     var server_ticks: u64 = if world_ticks > wall_ticks { world_ticks } else { wall_ticks };
