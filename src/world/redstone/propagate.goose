@@ -14,6 +14,20 @@ import world.redstone.components;
 import world.redstone.pistons;
 import world.redstone.devices;
 
+// Module-level reusable scratch buffers for zero-allocation hot-path propagation (VP-PF03).
+var _rsprop_seeds_buf:        BlockPos[>..]     = [];
+var _rsprop_raw_wires_buf:    WirePos[>..]      = [];
+var _rsprop_broken_wires_buf: BlockPos[>..]     = [];
+var _rsprop_wires_buf:        WirePos[>..]      = [];
+var _rsprop_targets_buf:      BlockPos[>..]     = [];
+var _rsprop_st_buf:           u8[>..]           = [];
+var _rsprop_changed_buf:      ChangedBlock[>..] = [];
+var _rsprop_tnt_hits_buf:     ChangedBlock[>..] = [];
+var _rsprop_seen_wires_buf:   WirePos[>..]      = [];
+var _rsprop_local_chg_buf:    ChangedBlock[>..] = [];
+var _rsprop_reg_changed_buf:  ChangedBlock[>..] = [];
+var _rsprop_reg_tnt_buf:      ChangedBlock[>..] = [];
+
 fn push_unique_pos(list: BlockPos[>..]&, x: i32, y: i32, z: i32) {
     for p in list {
         if p.x == x && p.y == y && p.z == z { return; }
@@ -52,8 +66,8 @@ fn collect_wire_component_dim(w: world::World&, dim: i32, seed_x: i32, seed_y: i
                 let cn, ce, cs, cw = compute_wire_connections_dim(w, dim, nx, cur.y, nz);
                 wires.push(WirePos { x: nx, y: cur.y, z: nz, power: 0, n: cn, e: ce, s: cs, w: cw });
             }
-            // Step-up wire (blocked if block above cur is opaque)
-            if !above_opaque {
+            // Step-up wire (blocked if block above cur is opaque or neighbor lacks a sturdy top face)
+            if !above_opaque && has_sturdy_top_face(nb) {
                 let nb_up = world::get_block_dim(w, dim, nx, cur.y + 1, nz);
                 if is_redstone_wire(nb_up) && find_wire_idx(wires, nx, cur.y + 1, nz) < 0 {
                     let cn, ce, cs, cw = compute_wire_connections_dim(w, dim, nx, cur.y + 1, nz);
@@ -78,18 +92,27 @@ fn collect_wire_component(w: world::World&, seed_x: i32, seed_y: i32, seed_z: i3
 
 fn collect_affected_around_dim(w: world::World&, dim: i32, cx: i32, cy: i32, cz: i32, targets: BlockPos[>..]&) {
     push_unique_pos(targets, cx, cy, cz);
+    // Quasi-connectivity (QC) air-gap wakeup reach: power changes at (cx, cy, cz) can power/unpower
+    // a piston, dispenser, or dropper at (cx, cy - 2, cz) even when (cx, cy - 1, cz) is non-opaque (air/glass).
+    push_unique_pos(targets, cx, cy - 2, cz);
     for d in 6 {
         let dir = d as u8;
         let nx = cx + dir_dx(dir);
         let ny = cy + dir_dy(dir);
         let nz = cz + dir_dz(dir);
         push_unique_pos(targets, nx, ny, nz);
+        // QC wakeup for mechanisms at (nx, ny - 1, nz) receiving QC power through (nx, ny, nz)
+        push_unique_pos(targets, nx, ny - 1, nz);
         let nb = world::get_block_dim(w, dim, nx, ny, nz);
-        // Also check mechanisms touching an adjacent opaque conductor block
+        // Also check mechanisms touching an adjacent opaque conductor block (and their QC targets 1 block below)
         if is_opaque_conductor(nb) {
             for d2 in 6 {
                 let dir2 = d2 as u8;
-                push_unique_pos(targets, nx + dir_dx(dir2), ny + dir_dy(dir2), nz + dir_dz(dir2));
+                let nnx = nx + dir_dx(dir2);
+                let nny = ny + dir_dy(dir2);
+                let nnz = nz + dir_dz(dir2);
+                push_unique_pos(targets, nnx, nny, nnz);
+                push_unique_pos(targets, nnx, nny - 1, nnz);
             }
         }
     }
@@ -111,16 +134,16 @@ fn propagate_collect_dim(
     changed:  ChangedBlock[>..]&,
     tnt_hits: ChangedBlock[>..]&,
 ) -> i32 {
-    var seeds: BlockPos[>..] = [];
-    seeds.push(BlockPos { x: sx, y: sy, z: sz });
+    _rsprop_seeds_buf.clear();
+    _rsprop_seeds_buf.push(BlockPos { x: sx, y: sy, z: sz });
     let _ = notify_observers_dim(w, dim, sx, sy, sz);
     var seed_idx:      i64 = 0;
     var lamps_updated: i32 = 0;
 
-    while seed_idx < seeds.len && seed_idx < 64 {
-        let cur_sx = seeds[seed_idx].x;
-        let cur_sy = seeds[seed_idx].y;
-        let cur_sz = seeds[seed_idx].z;
+    while seed_idx < _rsprop_seeds_buf.len && seed_idx < 64 {
+        let cur_sx = _rsprop_seeds_buf[seed_idx].x;
+        let cur_sy = _rsprop_seeds_buf[seed_idx].y;
+        let cur_sz = _rsprop_seeds_buf[seed_idx].z;
         seed_idx++;
 
         // Pre-update a daylight detector at the seed position before Phase 2 wire relaxation
@@ -135,36 +158,36 @@ fn propagate_collect_dim(
         }
 
         // Phase 1: Discover all connected wire components touching (cur_sx, cur_sy, cur_sz) or its conducted blocks
-        var raw_wires: WirePos[>..] = [];
-        collect_wire_component_dim(w, dim, cur_sx, cur_sy, cur_sz, raw_wires);
+        _rsprop_raw_wires_buf.clear();
+        collect_wire_component_dim(w, dim, cur_sx, cur_sy, cur_sz, _rsprop_raw_wires_buf);
         for d in 6 {
             let dir = d as u8;
             let nx = cur_sx + dir_dx(dir);
             let ny = cur_sy + dir_dy(dir);
             let nz = cur_sz + dir_dz(dir);
-            collect_wire_component_dim(w, dim, nx, ny, nz, raw_wires);
+            collect_wire_component_dim(w, dim, nx, ny, nz, _rsprop_raw_wires_buf);
             for d2 in 6 {
                 let dir2 = d2 as u8;
-                collect_wire_component_dim(w, dim, nx + dir_dx(dir2), ny + dir_dy(dir2), nz + dir_dz(dir2), raw_wires);
+                collect_wire_component_dim(w, dim, nx + dir_dx(dir2), ny + dir_dy(dir2), nz + dir_dz(dir2), _rsprop_raw_wires_buf);
             }
         }
 
         // Phase 1b: Enforce canSurvive() on discovered wires — break unsupported wires to air
         // before computing connections and propagating signal.
-        var broken_wires: BlockPos[>..] = [];
-        var wires:        WirePos[>..]  = [];
-        for wp in raw_wires {
+        _rsprop_broken_wires_buf.clear();
+        _rsprop_wires_buf.clear();
+        for wp in _rsprop_raw_wires_buf {
             let cur = world::get_block_dim(w, dim, wp.x, wp.y, wp.z);
             if !can_survive_dim(w, dim, wp.x, wp.y, wp.z, cur) {
                 world::set_block_dim(w, dim, wp.x, wp.y, wp.z, blocks::AIR);
                 changed.push(ChangedBlock { x: wp.x, y: wp.y, z: wp.z, state: blocks::AIR });
-                push_unique_pos(broken_wires, wp.x, wp.y, wp.z);
+                push_unique_pos(_rsprop_broken_wires_buf, wp.x, wp.y, wp.z);
             } else {
-                wires.push(wp);
+                _rsprop_wires_buf.push(wp);
             }
         }
-        if broken_wires.len > 0 {
-            for &wp in wires {
+        if _rsprop_broken_wires_buf.len > 0 {
+            for &wp in _rsprop_wires_buf {
                 let cn, ce, cs, cw = compute_wire_connections_dim(w, dim, wp.x, wp.y, wp.z);
                 wp.n = cn;
                 wp.e = ce;
@@ -174,11 +197,11 @@ fn propagate_collect_dim(
         }
 
         // Phase 2: Multi-source relaxation across wire component (0..15)
-        for &wp in wires {
+        for &wp in _rsprop_wires_buf {
             wp.power = get_wire_external_power_dim(w, dim, wp.x, wp.y, wp.z);
         }
 
-        let wslice: WirePos[:] = wires;
+        let wslice: WirePos[:] = _rsprop_wires_buf;
         let hdirs:  u8[4]      = [DIR_NORTH, DIR_EAST, DIR_SOUTH, DIR_WEST];
         var relaxed = true;
         var iter: i32 = 0;
@@ -192,7 +215,6 @@ fn propagate_collect_dim(
                 let cx = wslice[i].x;
                 let cy = wslice[i].y;
                 let cz = wslice[i].z;
-                let above_opaque = is_opaque_conductor(world::get_block_dim(w, dim, cx, cy + 1, cz));
 
                 for d in hdirs {
                     let nx = cx + dir_dx(d);
@@ -203,7 +225,7 @@ fn propagate_collect_dim(
                         wslice[idx0].power = next_p;
                         relaxed = true;
                     }
-                    if !above_opaque {
+                    if wire_can_propagate_up_dim(w, dim, cx, cy, cz, d) {
                         let idx_u = find_wire_idx(wslice, nx, cy + 1, nz);
                         if idx_u >= 0 && idx_u < wslice.len && wslice[idx_u].power < next_p {
                             wslice[idx_u].power = next_p;
@@ -222,7 +244,7 @@ fn propagate_collect_dim(
         }
 
         // Phase 3: Commit updated wire states (connections + power) once per wire
-        for wp in wires {
+        for wp in _rsprop_wires_buf {
             let cur = world::get_block_dim(w, dim, wp.x, wp.y, wp.z);
             let next, ok = build_wire_state(wp.n, wp.e, wp.s, wp.w, wp.power);
             if ok && next != cur {
@@ -232,16 +254,16 @@ fn propagate_collect_dim(
         }
 
         // Phase 4: Gather affected non-wire mechanisms & update them
-        var targets: BlockPos[>..] = [];
-        collect_affected_around_dim(w, dim, cur_sx, cur_sy, cur_sz, targets);
-        for wp in wires {
-            collect_affected_around_dim(w, dim, wp.x, wp.y, wp.z, targets);
+        _rsprop_targets_buf.clear();
+        collect_affected_around_dim(w, dim, cur_sx, cur_sy, cur_sz, _rsprop_targets_buf);
+        for wp in _rsprop_wires_buf {
+            collect_affected_around_dim(w, dim, wp.x, wp.y, wp.z, _rsprop_targets_buf);
         }
-        for bw in broken_wires {
-            collect_affected_around_dim(w, dim, bw.x, bw.y, bw.z, targets);
+        for bw in _rsprop_broken_wires_buf {
+            collect_affected_around_dim(w, dim, bw.x, bw.y, bw.z, _rsprop_targets_buf);
         }
 
-        for tp in targets {
+        for tp in _rsprop_targets_buf {
             let tx = tp.x;
             let ty = tp.y;
             let tz = tp.z;
@@ -280,9 +302,9 @@ fn propagate_collect_dim(
                 }
             } else if is_door(blk) {
                 let powered = get_power_into_component_dim(w, dim, tx, ty, tz, DIR_NONE) > 0;
-                var st: u8[>..] = [];
-                blocks::append_canonical_state(blk, st);
-                let other_y = if has_sub(st, "half=lower") { ty + 1 } else { ty - 1 };
+                _rsprop_st_buf.clear();
+                blocks::append_canonical_state(blk, _rsprop_st_buf);
+                let other_y = if has_sub(_rsprop_st_buf, "half=lower") { ty + 1 } else { ty - 1 };
                 let other = world::get_block_dim(w, dim, tx, other_y, tz);
                 let other_powered = is_door(other) && get_power_into_component_dim(w, dim, tx, other_y, tz, DIR_NONE) > 0;
                 let want_powered = powered || other_powered;
@@ -340,14 +362,14 @@ fn propagate_collect_dim(
                 schedule_torch_check_dim(w, dim, tx, ty, tz);
             } else if is_repeater(blk) {
                 if update_repeater_state_dim(w, dim, tx, ty, tz, changed) {
-                    push_unique_pos(seeds, tx, ty, tz);
+                    push_unique_pos(_rsprop_seeds_buf, tx, ty, tz);
                 }
             } else if is_comparator(blk) {
                 if !can_survive_dim(w, dim, tx, ty, tz, blk) {
                     world::set_block_dim(w, dim, tx, ty, tz, blocks::AIR);
                     set_comparator_output(dim, tx, ty, tz, 0);
                     changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: blocks::AIR });
-                    push_unique_pos(seeds, tx, ty, tz);
+                    push_unique_pos(_rsprop_seeds_buf, tx, ty, tz);
                 } else {
                     schedule_comparator_check_dim(w, dim, tx, ty, tz);
                 }
@@ -355,7 +377,7 @@ fn propagate_collect_dim(
                 if update_daylight_detector(w, dim, tx, ty, tz) {
                     let after = world::get_block_dim(w, dim, tx, ty, tz);
                     changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: after });
-                    push_unique_pos(seeds, tx, ty, tz);
+                    push_unique_pos(_rsprop_seeds_buf, tx, ty, tz);
                 }
                 schedule_daylight_detector_tick(w, dim, tx, ty, tz);
             } else if is_dispenser_or_dropper(blk) {
@@ -368,7 +390,7 @@ fn propagate_collect_dim(
                 if update_copper_bulb_dim(w, dim, tx, ty, tz) {
                     let after = world::get_block_dim(w, dim, tx, ty, tz);
                     changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: after });
-                    push_unique_pos(seeds, tx, ty, tz);
+                    push_unique_pos(_rsprop_seeds_buf, tx, ty, tz);
                 }
             } else if is_note_block(blk) {
                 let _ = update_note_block_redstone_dim(w, dim, tx, ty, tz);
@@ -407,9 +429,9 @@ fn propagate_collect(
 }
 
 fn propagate_from_dim(w: world::World&, dim: i32, sx: i32, sy: i32, sz: i32) -> i32 {
-    var changed:  ChangedBlock[>..] = [];
-    var tnt_hits: ChangedBlock[>..] = [];
-    return propagate_collect_dim(w, dim, sx, sy, sz, changed, tnt_hits);
+    _rsprop_changed_buf.clear();
+    _rsprop_tnt_hits_buf.clear();
+    return propagate_collect_dim(w, dim, sx, sy, sz, _rsprop_changed_buf, _rsprop_tnt_hits_buf);
 }
 
 fn propagate_from(w: world::World&, sx: i32, sy: i32, sz: i32) -> i32 {
@@ -466,10 +488,10 @@ fn propagate_region_collect_dim(
     let dz = (max_z - min_z + 1) as i64;
     if dx <= 0 || dy <= 0 || dz <= 0 || dx * dy * dz > 4096 { return 0; }
 
-    var seen_wires:    WirePos[>..]      = [];
-    var local_changed: ChangedBlock[>..] = [];
-    var total_lamps:   i32               = 0;
-    var runs:          i32               = 0;
+    _rsprop_seen_wires_buf.clear();
+    _rsprop_local_chg_buf.clear();
+    var total_lamps: i32 = 0;
+    var runs:        i32 = 0;
 
     var x = min_x;
     while x <= max_x && runs < 64 {
@@ -480,17 +502,17 @@ fn propagate_region_collect_dim(
                 let blk = world::get_block_dim(w, dim, x, y, z);
                 var should_run = false;
                 if is_redstone_wire(blk) {
-                    if find_wire_idx(seen_wires, x, y, z) < 0 {
-                        collect_wire_component_dim(w, dim, x, y, z, seen_wires);
+                    if find_wire_idx(_rsprop_seen_wires_buf, x, y, z) < 0 {
+                        collect_wire_component_dim(w, dim, x, y, z, _rsprop_seen_wires_buf);
                         should_run = true;
                     }
                 } else if is_redstone_block(blk) || has_adjacent_redstone_dim(w, dim, x, y, z) {
                     should_run = true;
                 }
                 if should_run {
-                    local_changed.clear();
-                    total_lamps += propagate_collect_dim(w, dim, x, y, z, local_changed, tnt_hits);
-                    for ch in local_changed {
+                    _rsprop_local_chg_buf.clear();
+                    total_lamps += propagate_collect_dim(w, dim, x, y, z, _rsprop_local_chg_buf, tnt_hits);
+                    for ch in _rsprop_local_chg_buf {
                         push_changed_dedup(changed, ch.x, ch.y, ch.z, ch.state);
                     }
                     runs++;
@@ -519,9 +541,9 @@ fn propagate_region_collect(
 }
 
 fn propagate_region_dim(w: world::World&, dim: i32, x1: i32, y1: i32, z1: i32, x2: i32, y2: i32, z2: i32) -> i32 {
-    var changed:  ChangedBlock[>..] = [];
-    var tnt_hits: ChangedBlock[>..] = [];
-    return propagate_region_collect_dim(w, dim, x1, y1, z1, x2, y2, z2, changed, tnt_hits);
+    _rsprop_reg_changed_buf.clear();
+    _rsprop_reg_tnt_buf.clear();
+    return propagate_region_collect_dim(w, dim, x1, y1, z1, x2, y2, z2, _rsprop_reg_changed_buf, _rsprop_reg_tnt_buf);
 }
 
 fn propagate_region(w: world::World&, x1: i32, y1: i32, z1: i32, x2: i32, y2: i32, z2: i32) -> i32 {

@@ -23,6 +23,7 @@ const BLAST_FURNACE_LIT:        u16 = 24119; // facing=north, lit=true (24119..2
 
 // Reusable non-aliasing scratch buffers for zero-allocation block & falling-block wire sync.
 var g_blk_update_bpkt:    u8[>..]                = [];
+var g_blk_update_l1_bpkt: u8[>..]                = [];
 var g_blk_relit:          world::DirtyChunk[>..] = [];
 var g_blk_crack_jpkt:     u8[>..]                = [];
 var g_blk_crack_bpkt:     u8[>..]                = [];
@@ -43,6 +44,9 @@ fn broadcast_block_change(
     g_blk_update_bpkt.clear();
     bedrock_packets::encode_update_block(g_blk_update_bpkt, x, y, z, canonical_state);
     bedrock_proto::broadcast_game_packet(bsrv, g_blk_update_bpkt);
+    g_blk_update_l1_bpkt.clear();
+    bedrock_packets::encode_update_block_layer1(g_blk_update_l1_bpkt, x, y, z, canonical_state);
+    bedrock_proto::broadcast_game_packet(bsrv, g_blk_update_l1_bpkt);
 }
 
 fn broadcast_block_change_dim(
@@ -59,6 +63,9 @@ fn broadcast_block_change_dim(
     g_blk_update_bpkt.clear();
     bedrock_packets::encode_update_block(g_blk_update_bpkt, x, y, z, canonical_state);
     bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_blk_update_bpkt);
+    g_blk_update_l1_bpkt.clear();
+    bedrock_packets::encode_update_block_layer1(g_blk_update_l1_bpkt, x, y, z, canonical_state);
+    bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_blk_update_l1_bpkt);
 }
 
 // Drain relit chunks from Starlight 3x3 lighting and push refreshed chunks to Java clients
@@ -395,6 +402,9 @@ fn sync_furnace_block_states(
         g_blk_update_bpkt.clear();
         bedrock_packets::encode_update_block(g_blk_update_bpkt, f.x, f.y, f.z, next_state);
         bedrock_proto::broadcast_game_packet_dim(bsrv, f.dim, g_blk_update_bpkt);
+        g_blk_update_l1_bpkt.clear();
+        bedrock_packets::encode_update_block_layer1(g_blk_update_l1_bpkt, f.x, f.y, f.z, next_state);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, f.dim, g_blk_update_l1_bpkt);
         transitions++;
     }
     return transitions;

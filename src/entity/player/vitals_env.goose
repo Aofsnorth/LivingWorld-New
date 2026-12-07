@@ -4,7 +4,6 @@ namespace player;
 import std;
 import math;
 import gameplay.blocks;
-import gameplay.combat;
 import world.chunk;
 import world.fire;
 import world.world;
@@ -71,12 +70,12 @@ fn tick_player_motion_and_environment(p: Player&, w: world::World&) -> EnvTickOu
     return tick_player_environment_cached_chunk(p, w, false, 0, 0, 0, 0, 0, 0, false, -1, 0, 0);
 }
 
-// Per-dimension void damage threshold (min_y): Overworld -64.0, Nether/End 0.0.
+// Per-dimension void damage threshold (min_y - 64): Overworld -128.0, Nether/End -64.0.
 fn void_damage_y_for_dim(dim: i32) -> f64 {
     if dim == world::DIM_OVERWORLD {
-        return VOID_DAMAGE_Y;
+        return VOID_DAMAGE_Y - 64.0;
     }
-    return VOID_DAMAGE_Y_NON_OVERWORLD;
+    return VOID_DAMAGE_Y_NON_OVERWORLD - 64.0;
 }
 
 // Per-player environment tick: swimming AABB, air supply/drowning, fire/lava, cactus/magma, and void damage.
@@ -139,8 +138,9 @@ fn tick_player_environment_cached_chunk(
     var out = EnvTickOutcome {};
     if !p.online || !p.alive || p.health <= 0.0 { return out; }
 
-    // 0. Void damage (below dimension min_y: -64 Overworld, 0 Nether/End; 4 HP every 10 ticks except spectator).
+    // 0. Void damage (below dimension min_y - 64: -128 Overworld, -64 Nether/End; 4 HP every 10 ticks except spectator).
     if p.y < void_damage_y_for_dim(p.dim) && p.gamemode != 3 {
+        if p.void_tick_cooldown > 0 { p.void_tick_cooldown--; }
         if p.void_tick_cooldown <= 0 {
             out.damage += 4.0;
             copy_cause(out.damage_cause, "void");
@@ -148,8 +148,6 @@ fn tick_player_environment_cached_chunk(
             out.died = apply_env_damage(p, 4.0, "void", true);
             out.meta_changed = true;
             if out.died { return out; }
-        } else {
-            p.void_tick_cooldown--;
         }
     } else {
         p.void_tick_cooldown = 0;
@@ -328,9 +326,6 @@ fn tick_player_environment_cached_chunk(
         out.meta_changed = true;
     }
 
-    var dmg:   f32      = 0.0;
-    var cause: u8[..24] = "";
-
     // 2. Underwater air supply & drowning (bubble columns refill air)
     let can_breathe_underwater = eye_in_water && (
         has_effect(p, EFFECT_WATER_BREATHING)
@@ -346,9 +341,15 @@ fn tick_player_environment_cached_chunk(
         p.air_supply--;
         if p.air_supply <= -20 {
             p.air_supply = 0;
-            if w.drowning_damage {
-                dmg += 2.0;
-                copy_cause(cause, "drown");
+            if w.drowning_damage && p.alive {
+                let had_damage = out.damage > 0.0;
+                let dealt = apply_damage_with_epf_cause(p, 2.0, false, true, 0, "drown");
+                if dealt > 0.0 {
+                    out.drowning_only = !had_damage;
+                    out.damage += dealt as f32;
+                    copy_cause(out.damage_cause, "drown");
+                    out.died = out.died || !p.alive;
+                }
             }
             out.meta_changed = true;
         } else if p.air_supply >= 0 && (p.air_supply % 10) == 0 {
@@ -400,9 +401,16 @@ fn tick_player_environment_cached_chunk(
             }
             if p.lava_tick_cooldown > 0 { p.lava_tick_cooldown--; }
             if p.lava_tick_cooldown <= 0 {
-                dmg += 4.0;
-                copy_cause(cause, "lava");
                 p.lava_tick_cooldown = 10;
+                if p.alive {
+                    let dealt = apply_damage_with_epf_cause(p, 4.0, false, false, 0, "lava");
+                    if dealt > 0.0 {
+                        out.drowning_only = false;
+                        out.damage += dealt as f32;
+                        copy_cause(out.damage_cause, "lava");
+                        out.died = out.died || !p.alive;
+                    }
+                }
             }
         }
     } else {
@@ -419,9 +427,10 @@ fn tick_player_environment_cached_chunk(
     // and burns visually until water extinguishes it.
     if java_mech {
         if p.fire_ticks > 0 && (!in_lava || has_fire_res) {
-            if !has_fire_res && dmg == 0.0 && p.on_fire && (p.fire_ticks % 20) == 0 {
-                let dealt = apply_damage_with_epf_cause(p, 1.0, false, true, p.protection_epf, "on_fire");
+            if p.alive && !has_fire_res && p.on_fire && (p.fire_ticks % 20) == 0 {
+                let dealt = apply_damage_with_epf_cause(p, 1.0, false, true, 0, "on_fire");
                 if dealt > 0.0 {
+                    out.drowning_only = false;
                     out.damage += dealt as f32;
                     copy_cause(out.damage_cause, "on_fire");
                     out.died = out.died || !p.alive;
@@ -452,9 +461,10 @@ fn tick_player_environment_cached_chunk(
                 p.fire_ticks += 1 + w.rng_state.rand_int(2) as i32;
                 if p.fire_ticks < 160 { p.fire_ticks = 160; }
             }
-            if !has_fire_res && dmg == 0.0 && out.damage == 0.0 && p.alive {
+            if !has_fire_res && out.damage == 0.0 && p.alive {
                 let dealt = apply_damage_with_epf_cause(p, 1.0, false, false, 0, "in_fire");
                 if dealt > 0.0 {
+                    out.drowning_only = false;
                     out.damage += dealt as f32;
                     copy_cause(out.damage_cause, "in_fire");
                     out.died = out.died || !p.alive;
@@ -475,16 +485,25 @@ fn tick_player_environment_cached_chunk(
                 p.on_fire = true;
                 out.meta_changed = true;
             }
-            if !has_fire_res && p.invuln_ticks <= 0 {
-                dmg += 1.0;
-                p.invuln_ticks = 10;
-                if cause.len == 0 { copy_cause(cause, "in_fire"); }
+            if !has_fire_res && p.alive {
+                let dealt = apply_damage_with_epf_cause(p, 1.0, false, false, 0, "in_fire");
+                if dealt > 0.0 {
+                    out.drowning_only = false;
+                    out.damage += dealt as f32;
+                    copy_cause(out.damage_cause, "in_fire");
+                    out.died = out.died || !p.alive;
+                }
             }
         } else if p.fire_ticks > 0 {
             if !in_lava || has_fire_res { p.fire_ticks--; }
-            if !in_lava && (p.fire_ticks % 20) == 0 && !has_fire_res {
-                dmg += 1.0;
-                if cause.len == 0 { copy_cause(cause, "fire"); }
+            if !in_lava && (p.fire_ticks % 20) == 0 && !has_fire_res && p.alive {
+                let dealt = apply_damage_with_epf_cause(p, 1.0, false, true, 0, "fire");
+                if dealt > 0.0 {
+                    out.drowning_only = false;
+                    out.damage += dealt as f32;
+                    copy_cause(out.damage_cause, "fire");
+                    out.died = out.died || !p.alive;
+                }
             }
             if p.fire_ticks == 0 && p.on_fire {
                 p.on_fire = false;
@@ -495,13 +514,19 @@ fn tick_player_environment_cached_chunk(
 
     // 6. Cactus contact damage (1.0 HP every 10 ticks, vanilla 1:1)
     if p.alive && check_cactus && touching_cactus {
-        dmg += 1.0;
-        p.invuln_ticks = 10;
-        if cause.len == 0 { copy_cause(cause, "cactus"); }
+        let dealt = apply_damage_with_epf_cause(p, 1.0, false, false, 0, "cactus");
+        if dealt > 0.0 {
+            out.drowning_only = false;
+            out.damage += dealt as f32;
+            copy_cause(out.damage_cause, "cactus");
+            p.pending_hurt = true;
+            p.pending_hurt_yaw = 0.0;
+            out.died = out.died || !p.alive;
+        }
     }
 
     // 7. Magma block floor damage (1.0 HP every 10 ticks unless sneaking or Fire Resistance)
-    if p.alive && dmg == 0.0 && p.invuln_ticks <= 0 && p.on_ground && !p.sneaking && !has_fire_res {
+    if p.alive && p.invuln_ticks <= 0 && p.on_ground && !p.sneaking && !has_fire_res {
         let under_y = floor(p.y - 0.08) as i32;
         var on_magma = false;
         var mx = f_min_x;
@@ -522,25 +547,15 @@ fn tick_player_environment_cached_chunk(
             mx++;
         }
         if on_magma {
-            dmg += 1.0;
-            p.invuln_ticks = 10;
-            if cause.len == 0 { copy_cause(cause, "hotFloor"); }
-        }
-    }
-
-    if p.alive && dmg > 0.0 {
-        let res_dmg = combat::after_resistance(dmg, resistance_level(p)) as f32;
-        if res_dmg > 0.0 {
-            // Distinguish isolated drowning from aggregated environmental damage.
-            // This is a feedback classification only; air and damage arithmetic stay unchanged.
-            out.drowning_only = cause == "drown" && dmg == 2.0 && out.damage == 0.0;
-            out.damage += res_dmg;
-            copy_cause(out.damage_cause, cause);
-            if cause == "cactus" || cause == "hotFloor" {
+            let dealt = apply_damage_with_epf_cause(p, 1.0, false, false, 0, "hotFloor");
+            if dealt > 0.0 {
+                out.drowning_only = false;
+                out.damage += dealt as f32;
+                copy_cause(out.damage_cause, "hotFloor");
                 p.pending_hurt = true;
                 p.pending_hurt_yaw = 0.0;
+                out.died = out.died || !p.alive;
             }
-            out.died = out.died || apply_env_damage(p, res_dmg, cause, false);
         }
     }
     return out;

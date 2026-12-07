@@ -34,6 +34,7 @@ var g_nn_sig_id_d:           u8[>..] = [];
 var g_nn_sig_id_token:       u8[>..] = [];
 var g_nn_sig_log_msg:        u8[>..] = [];
 var g_nn_sig_nonce_rnd:      u8[>..] = [];
+var g_nn_sig_ice_rnd:        u8[>..] = [];
 var g_nn_sig_ver_str:        u8[>..] = [];
 var g_nn_sig_sdp_ident:      u8[>..] = [];
 var g_nn_sig_sdp_cand:       u8[>..] = [];
@@ -215,6 +216,7 @@ fn nethernet_start_with_advertise(bind_host: const u8[:], port: i32, advertise_i
         g_nn.conns[i].last_active_ns = 0;
     }
     nn_reset_peers();
+    let _ = nn_generate_ice_credentials(g_nn.ice_ufrag, g_nn.ice_pwd);
     nn_copy_u8_64(g_nn.advertise_ip, advertise_ip);
     nn_init_identity();
     g_nn.tcp_fd = net::tcp_listen(bind_host, port);
@@ -241,6 +243,8 @@ fn nethernet_stop() {
         g_nn.conns[i].closing = false;
     }
     nn_reset_peers();
+    g_nn.ice_ufrag.clear();
+    g_nn.ice_pwd.clear();
     if g_nn.tcp_fd >= 0 {
         net::close(g_nn.tcp_fd);
         g_nn.tcp_fd = -1;
@@ -407,6 +411,35 @@ fn nn_is_valid_sdp_port(s: const u8[:]) -> bool {
     return v >= 1 && v <= 65535;
 }
 
+// Generates fresh per-session RFC 8445 §5.4 ICE credentials via CSPRNG:
+// 48 bits (12 hex chars, >= 24 bits) for ice-ufrag and 128 bits (32 hex chars, >= 128 bits) for ice-pwd.
+fn nn_generate_ice_credentials(ufrag_out: u8[..16]&, pwd_out: u8[..32]&) -> bool {
+    g_nn_sig_ice_rnd.clear();
+    auth::random_bytes(22, g_nn_sig_ice_rnd);
+    if g_nn_sig_ice_rnd.len != 22 {
+        for i in g_nn_sig_ice_rnd.len { g_nn_sig_ice_rnd[i] = 0; }
+        g_nn_sig_ice_rnd.clear();
+        logging::warn("bedrock", "NetherNet CSPRNG ICE credential generation failed");
+        return false;
+    }
+    ufrag_out.clear();
+    pwd_out.clear();
+    let hex = "0123456789abcdef";
+    for i in 6 {
+        let b = g_nn_sig_ice_rnd[i];
+        ufrag_out.push(hex[(b >> 4) & 0x0F]);
+        ufrag_out.push(hex[b & 0x0F]);
+    }
+    for i in 16 {
+        let b = g_nn_sig_ice_rnd[6 + i];
+        pwd_out.push(hex[(b >> 4) & 0x0F]);
+        pwd_out.push(hex[b & 0x0F]);
+    }
+    for i in g_nn_sig_ice_rnd.len { g_nn_sig_ice_rnd[i] = 0; }
+    g_nn_sig_ice_rnd.clear();
+    return true;
+}
+
 // Builds a full-ICE SDP answer with RFC 8827 a=identity for POST /v1/join/{networkId},
 // echoing the offer's a=mid and a=sctp-port when present.
 fn build_nethernet_sdp_answer_for_offer(
@@ -417,6 +450,7 @@ fn build_nethernet_sdp_answer_for_offer(
 ) -> bool {
     g_nn_sig_sdp_ident.clear();
     if !nn_build_identity_attr(g_nn_sig_sdp_ident) { return false; }
+    if !nn_generate_ice_credentials(g_nn.ice_ufrag, g_nn.ice_pwd) { return false; }
     g_nn_sig_sdp_cand.clear();
     if candidate_ip.len > 0 && nn_is_safe_sdp_host(candidate_ip) {
         g_nn_sig_sdp_cand.append(candidate_ip);

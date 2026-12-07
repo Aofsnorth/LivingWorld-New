@@ -456,16 +456,16 @@ fn encode_subchunk_v9(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
     }
 }
 
-// Encode Bedrock 24-section 3D biomes into `payload` using pooled chunk biome sections.
+// Encode Bedrock 3D biomes for `[start_sec, start_sec + sec_count)` into `payload` using pooled chunk biome sections.
 // Each 16x16x16 section expands the chunk's 4x4x4 quart biome grid (`off = by*16 + bz*4 + bx`)
 // into Bedrock runtime PalettedStorage in XZY order (`idx = (x << 8) | (z << 4) | y`):
 // - Uniform section (pooled uniform or all 64 cells mapping to one Bedrock biome): explicit
 //   0-bit single-value storage (`0x01` + ZigZag32 biome runtime ID; avoids `0xFF` copy-previous).
 // - Multi-biome section (2..64 distinct Bedrock biomes): minimal adaptive bpb via
 //   `write_paletted_storage` (`(bpb << 1) | 1`, padded u32le words, ZigZag32 length + entries).
-fn encode_bedrock_biomes_24(payload: u8[>..]&, c: chunk::Chunk&) {
-    for s in 24 {
-        let sec = s as i32;
+fn encode_bedrock_biomes_range(payload: u8[>..]&, c: chunk::Chunk&, start_sec: i32, sec_count: i32) {
+    for i in (sec_count as i64) {
+        let sec = start_sec + (i as i32);
         let is_uni, uni_java = chunk::is_section_uniform_biome(c, sec);
         if is_uni {
             let b0 = blockconv::java_biome_to_bedrock(uni_java);
@@ -525,26 +525,48 @@ fn encode_bedrock_biomes_24(payload: u8[>..]&, c: chunk::Chunk&) {
     }
 }
 
+// Encode Bedrock 24-section Overworld 3D biomes into `payload`.
+fn encode_bedrock_biomes_24(payload: u8[>..]&, c: chunk::Chunk&) {
+    encode_bedrock_biomes_range(payload, c, 0, chunk::SECTIONS);
+}
+
+const WORLD_DIM_NETHER: i32 = -1;
+const WORLD_DIM_END:    i32 = 1;
+
+// Map canonical world dimension ID (`world::DIM_*`) to Bedrock wire dimension and
+// `[start_sec, sec_count]` in LivingWorld's MIN_Y=-64 (24-section) chunk layout.
+fn level_chunk_dim_layout(world_dim: i32) -> i32, i32, i32 {
+    let y0_sec: i32 = -(chunk::MIN_Y / 16); // 4 (Y = 0)
+    if world_dim == WORLD_DIM_NETHER {
+        return BEDROCK_DIM_NETHER, y0_sec, 8; // Y 0..127
+    }
+    if world_dim == WORLD_DIM_END {
+        return BEDROCK_DIM_END, y0_sec, 16; // Y 0..255
+    }
+    return BEDROCK_DIM_OVERWORLD, 0, chunk::SECTIONS; // Y -64..319
+}
+
 // Bedrock 26.66 (Protocol 2225) LevelChunk (0x3A) in SubChunk-request mode:
-// SubChunkCount=0, SubChunkLimit=Some(highest), payload = 24 biome storages + 0x00 border count,
+// SubChunkCount=0, SubChunkLimit=Some(highest), payload = dimension biome storages (24/8/16) + 0x00 border count,
 // followed by IsClientBiomeUpdate (bool = 0).
 fn encode_level_chunk_subchunk_mode(out: u8[>..]&, c: chunk::Chunk&) {
+    let wire_dim, start_sec, sec_count = level_chunk_dim_layout(c.dim);
     var highest: i32 = 1;
-    var s:       i32 = 23;
-    while s >= 0 {
+    var s:       i32 = start_sec + sec_count - 1;
+    while s >= start_sec {
         let is_uni, uni_blk = chunk::is_section_uniform_block(c, s);
         if !is_uni || uni_blk != 0 {
-            highest = s + 1;
+            highest = (s - start_sec) + 1;
             break;
         }
         s--;
     }
-    if highest > 24 { highest = 24; }
+    if highest > sec_count { highest = sec_count; }
 
     g_bc_body.clear();
     codec::write_zigzag32(g_bc_body, c.cx);
     codec::write_zigzag32(g_bc_body, c.cz);
-    codec::write_zigzag32(g_bc_body, 0); // dimension Overworld
+    codec::write_zigzag32(g_bc_body, wire_dim);
     codec::write_u32(g_bc_body, 0);      // SubChunkCount = 0 (subchunk request mode)
     g_bc_body.push(1);                   // SubChunkLimit present
     codec::write_zigzag32(g_bc_body, highest);
@@ -552,7 +574,7 @@ fn encode_level_chunk_subchunk_mode(out: u8[>..]&, c: chunk::Chunk&) {
     codec::write_u32(g_bc_body, 0);      // BlobHashes count = 0
 
     g_bc_payload.clear();
-    encode_bedrock_biomes_24(g_bc_payload, c);
+    encode_bedrock_biomes_range(g_bc_payload, c, start_sec, sec_count);
     g_bc_payload.push(0); // border blocks count = 0
     codec::write_u32(g_bc_body, g_bc_payload.len as u32);
     g_bc_body.append(g_bc_payload);

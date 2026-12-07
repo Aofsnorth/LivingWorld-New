@@ -13,6 +13,7 @@ Design invariants:
 """
 from __future__ import annotations
 
+import math
 import re
 import struct
 import time
@@ -27,7 +28,7 @@ DEFAULT_MAX_STEP_CHUNK: int = 200
 CB_PLAY_TICKING_STATE: int = 0x82  # 130: float32 tick_rate + bool is_frozen
 CB_PLAY_TICKING_STEP: int = 0x83   # 131: VarInt tick_steps
 
-_RE_FROZEN = re.compile(r"\bThe game is frozen\b", re.IGNORECASE)
+_RE_FROZEN = re.compile(r"\bThe game is(?: now)? frozen\b", re.IGNORECASE)
 _RE_RUNNING = re.compile(r"\bThe game is running normally\b", re.IGNORECASE)
 _RE_STEPPING = re.compile(r"\bStepping\s+(\d+)\s+tick(?:\(s\)|s)?\b", re.IGNORECASE)
 _RE_STEPPED = re.compile(r"\bStepped\s+(\d+)\s+tick(?:\(s\)|s)?\b", re.IGNORECASE)
@@ -110,7 +111,10 @@ def decode_ticking_state_packet(data: bytes) -> tuple[float, bool]:
     if len(data) < 5:
         raise ValueError(f"ticking_state payload too short: {len(data)} bytes")
     tick_rate, is_frozen = struct.unpack_from(">f?", data, 0)
-    return float(tick_rate), bool(is_frozen)
+    rate = float(tick_rate)
+    if not math.isfinite(rate) or rate < 0.0:
+        raise ValueError(f"ticking_state invalid tick_rate: {rate!r}")
+    return rate, bool(is_frozen)
 
 
 def decode_ticking_step_packet(data: bytes) -> int:
@@ -118,6 +122,8 @@ def decode_ticking_step_packet(data: bytes) -> int:
     if not data:
         raise ValueError("ticking_step payload is empty")
     ticks, _ = _decode_varint(data, 0)
+    if ticks < 0:
+        raise ValueError(f"ticking_step must be non-negative, got {ticks}")
     return int(ticks)
 
 
@@ -204,6 +210,7 @@ class TickLockstepDriver:
     unfreeze_count: int = 0
     total_steps: int = 0
     total_ticks_stepped: int = 0
+    ack_timeouts: int = 0
     step_history: list[int] = field(default_factory=list)
 
     def _wait_for_bot_frozen(self, expected: bool) -> bool:
@@ -214,22 +221,42 @@ class TickLockstepDriver:
             self.bot.pump(0.05)
         return bool(getattr(self.bot, "tick_frozen", False)) is expected
 
-    def _wait_for_bot_step_ack(self, prev_event_count: int) -> bool:
+    def _has_positive_step_ack(self, prev_event_count: int, expected_ticks: int | None = None) -> bool:
+        events = getattr(self.bot, "tick_step_events", None)
+        if events is None or len(events) <= prev_event_count:
+            return False
+        new_events = events[prev_event_count:]
+        if expected_ticks is not None and expected_ticks > 0:
+            if any(int(v) == expected_ticks for v in new_events):
+                return True
+        return any(int(v) > 0 for v in new_events)
+
+    def _wait_for_bot_step_ack(self, prev_event_count: int, expected_ticks: int | None = None) -> bool:
         deadline = time.monotonic() + max(0.1, self.ack_timeout)
         while time.monotonic() < deadline and getattr(self.bot, "state", "play") == "play":
-            events = getattr(self.bot, "tick_step_events", None)
-            if events is not None and len(events) > prev_event_count:
+            if self._has_positive_step_ack(prev_event_count, expected_ticks):
                 return True
             self.bot.pump(0.05)
-        events = getattr(self.bot, "tick_step_events", None)
-        return events is not None and len(events) > prev_event_count
+        return self._has_positive_step_ack(prev_event_count, expected_ticks)
+
+    def _wait_for_bot_step_complete(self) -> bool:
+        if self.tick_period_sec <= 0.0:
+            return True
+        deadline = time.monotonic() + max(0.1, self.ack_timeout)
+        while time.monotonic() < deadline and getattr(self.bot, "state", "play") == "play":
+            if int(getattr(self.bot, "tick_step_remaining", 0)) <= 0:
+                return True
+            self.bot.pump(0.05)
+        return int(getattr(self.bot, "tick_step_remaining", 0)) <= 0
 
     def freeze(self) -> None:
         if self.oracle is not None:
+            already_frozen = self.frozen and bool(getattr(self.oracle, "frozen", False))
             if not getattr(self.oracle, "frozen", False):
                 self.oracle.tick_freeze()
-            self.frozen = True
-            self.freeze_count += 1
+            if not already_frozen:
+                self.frozen = True
+                self.freeze_count += 1
             if getattr(self.bot, "state", "play") == "play":
                 self.bot.pump(0.05)
             return
@@ -238,30 +265,38 @@ class TickLockstepDriver:
             return
         if not self.frozen:
             self.bot.send_command("tick freeze")
-            self._wait_for_bot_frozen(True)
+            acked = self._wait_for_bot_frozen(True)
+            if getattr(self.bot, "state", "play") != "play":
+                return
+            if not acked:
+                self.ack_timeouts += 1
             self.frozen = True
             self.freeze_count += 1
 
     def unfreeze(self) -> None:
         if self.oracle is not None:
-            if getattr(self.oracle, "frozen", False) or self.frozen:
+            was_frozen = self.frozen or bool(getattr(self.oracle, "frozen", False))
+            if was_frozen:
                 try:
                     self.oracle.tick_unfreeze()
                 except Exception:
                     pass
-            self.frozen = False
-            self.unfreeze_count += 1
+                self.frozen = False
+                self.unfreeze_count += 1
             return
 
         if getattr(self.bot, "state", "play") != "play":
             self.frozen = False
             return
         if self.frozen:
+            acked = True
             try:
                 self.bot.send_command("tick unfreeze")
-                self._wait_for_bot_frozen(False)
+                acked = self._wait_for_bot_frozen(False)
             except Exception:
                 pass
+            if not acked and getattr(self.bot, "state", "play") == "play":
+                self.ack_timeouts += 1
             self.frozen = False
             self.unfreeze_count += 1
 
@@ -272,6 +307,8 @@ class TickLockstepDriver:
             return 0
         if not self.frozen:
             self.freeze()
+            if getattr(self.bot, "state", "play") != "play":
+                return 0
 
         stepped = 0
         for part in chunk_step_ticks(target, max_chunk=self.max_chunk):
@@ -281,13 +318,22 @@ class TickLockstepDriver:
                 self.oracle.tick_step(part)
                 self.bot.pump(self.settle_sec)
             else:
+                drain_fn = getattr(self.bot, "drain", None)
+                if callable(drain_fn):
+                    drain_fn()
                 events = getattr(self.bot, "tick_step_events", None)
                 prev_len = len(events) if events is not None else 0
                 self.bot.send_command(f"tick step {part}")
-                self._wait_for_bot_step_ack(prev_len)
+                acked = self._wait_for_bot_step_ack(prev_len, expected_ticks=part)
+                if not acked and getattr(self.bot, "state", "play") == "play":
+                    self.ack_timeouts += 1
                 # Wait long enough for `part` ticks at 20 TPS plus network flush margin.
                 pump_sec = max(self.settle_sec, part * self.tick_period_sec + self.settle_sec)
                 self.bot.pump(pump_sec)
+                if not self._wait_for_bot_step_complete() and getattr(self.bot, "state", "play") == "play":
+                    self.ack_timeouts += 1
+            if getattr(self.bot, "state", "play") != "play":
+                break
             stepped += part
             self.total_steps += 1
             self.total_ticks_stepped += part
@@ -303,4 +349,5 @@ class TickLockstepDriver:
             "unfreeze_count": self.unfreeze_count,
             "total_steps": self.total_steps,
             "total_ticks_stepped": self.total_ticks_stepped,
+            "ack_timeouts": self.ack_timeouts,
         }

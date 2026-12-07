@@ -3,12 +3,15 @@ namespace server;
 
 import std;
 import core.config;
+import core.version;
 import gameplay.permission;
 import gameplay.container;
 import gameplay.anticheat;
+import command.command;
 import world.world;
 import world.crack;
 import entity.drops;
+import entity.spatial;
 import entity.player;
 import entity.mob;
 import protocol.java;
@@ -18,6 +21,118 @@ import protocol.resourcepack_http;
 import server.tick_state;
 import server.tick_world;
 import server.tick_players;
+
+// Reusable zero-allocation CSR scratch for O(P + M) per-tick player entity cramming (VP-PF06).
+var g_cram_scratch:     spatial::CrammingScratch = spatial::CrammingScratch {};
+var g_cram_player_body: i32[>..]                 = [];
+var g_cram_victim_idxs: i64[>..]                 = [];
+
+// Vanilla Java 26.3 LivingEntity.pushEntities / GameRules.RULE_MAX_ENTITY_CRAMMING player hook.
+fn tick_player_entity_cramming(
+    rt:       Runtime&,
+    w:        world::World&,
+    players:  player::Manager&,
+    mobs:     mob::Store&,
+    java_srv: java_proto::Server&,
+) {
+    let max_cramming = command::g_gamerules.max_entity_cramming;
+    if max_cramming <= 0 { return; }
+    let p_len = players.players.len;
+    let m_len = mobs.mobs.len;
+    if p_len == 0 || (p_len + m_len - 1) < max_cramming { return; }
+
+    spatial::cramming_scratch_clear(g_cram_scratch);
+    g_cram_player_body.clear();
+    g_cram_victim_idxs.clear();
+
+    // Pass 1 (O(P)): identify eligible survival/adventure cramming victims and index all pushable players.
+    for pi in p_len {
+        let p .= players.players[pi];
+        if !p.online || !p.alive || p.gamemode == 3 || p.climbing || p.sleeping || p.riding_entity_id > 0 {
+            g_cram_player_body.push(-1);
+            continue;
+        }
+        let ph = spatial::player_pose_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
+        let bidx = g_cram_scratch.bodies.len as i32;
+        g_cram_player_body.push(bidx);
+        g_cram_scratch.bodies.push(spatial::Body {
+            id:     p.entity_id,
+            x:      p.x,
+            y:      p.y,
+            z:      p.z,
+            radius: 0.3,
+            height: ph,
+            dim:    p.dim,
+        });
+        if p.gamemode == 0 || p.gamemode == 2 {
+            g_cram_victim_idxs.push(pi);
+        }
+    }
+    if g_cram_victim_idxs.len == 0 { return; }
+
+    // Pass 2 (O(M)): index living, non-ridden mobs once per tick (single def_by_id/hitbox lookup per mob).
+    for mi in m_len {
+        let m .= mobs.mobs[mi];
+        if !m.alive || !m.is_living || m.rider_entity_id > 0 { continue; }
+        let def = mob::def_by_id(m.species);
+        let mw, eh = mob::mob_hitbox_size(m, def);
+        g_cram_scratch.bodies.push(spatial::Body {
+            id:     m.entity_id,
+            x:      m.x,
+            y:      m.y,
+            z:      m.z,
+            radius: mw * 0.5,
+            height: eh,
+            dim:    m.dim,
+        });
+    }
+    if g_cram_scratch.bodies.len - 1 < max_cramming { return; }
+
+    // Build 4-block CSR grid once and query each eligible victim in O(1) average time.
+    spatial::cramming_build_csr(g_cram_scratch);
+
+    for vi in g_cram_victim_idxs.len {
+        let pi = g_cram_victim_idxs[vi];
+        let p .= players.players[pi];
+        let self_bidx = g_cram_player_body[pi];
+        let ph = g_cram_scratch.bodies[self_bidx].height;
+        let overlap_count = spatial::cramming_count_overlaps(
+            g_cram_scratch,
+            self_bidx,
+            p.dim,
+            p.x,
+            p.y,
+            p.z,
+            0.3,
+            ph,
+            max_cramming,
+        );
+
+        if overlap_count >= max_cramming {
+            let rand_mod4 = w.rng_state.rand_int(4) as i32;
+            if spatial::should_apply_cramming(overlap_count, max_cramming, rand_mod4) {
+                let cram_dmg = spatial::cramming_damage(overlap_count, max_cramming, rand_mod4);
+                let dealt = player::apply_damage_with_epf_cause(p, cram_dmg, false, true, 0, "cramming");
+                if dealt > 0.0 {
+                    let died = !p.alive;
+                    if p.edition == version::Edition.Java {
+                        if died {
+                            java_proto::sync_player_env_fatal_damage(java_srv, players, pi, "cramming");
+                        } else {
+                            java_proto::sync_player_contact_damage(java_srv, players, pi, "cramming");
+                        }
+                        crossplay::broadcast_bedrock_player_hurt(rt.bedrock_srv, p, died, "cramming");
+                    } else if died {
+                        crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64, "cramming");
+                    } else {
+                        bedrock_proto::sync_player_vitals(rt.bedrock_srv, p, w.age as! u64, true, true);
+                        p.pending_hurt = true;
+                    }
+                }
+            }
+        }
+    }
+}
 
 fn tick_once(
     rt:         Runtime&,
@@ -54,9 +169,9 @@ fn tick_once(
         }
 
         java_proto::poll(java_srv, w, players, perms, drop_store, mobs, containers);
-        if resourcepack::g_pack_http_fd >= 0 {
-            resourcepack::poll_pack_http();
-        }
+    }
+    if resourcepack::g_pack_http_fd >= 0 {
+        resourcepack::poll_pack_http();
     }
     if bedrock_on && rt.bedrock_srv.udp_fd >= 0 {
         bedrock_proto::begin_chunk_tick(rt.bedrock_srv);
@@ -66,6 +181,9 @@ fn tick_once(
             bedrock_proto::poll_nethernet_http(rt.bedrock_srv, players);
         }
     }
+    if command::has_pending_kill_requests() {
+        let _ = command::flush_pending_kill_requests(mobs, drop_store);
+    }
 
     let sim_paused = world::is_simulation_paused(w);
     if players.players.len > 0 {
@@ -73,6 +191,12 @@ fn tick_once(
     }
     if crossplay_on {
         let _ = crossplay::flush_cross_edition_events_dim(java_srv, rt.bedrock_srv, players);
+    }
+    if java_proto::has_pending_death_drops() {
+        java_proto::flush_pending_death_drops(drop_store);
+    }
+    if command::has_pending_give_drops() {
+        command::flush_pending_give_drops(drop_store);
     }
     let online_cnt, has_bedrock_player, has_pending_combat = scan_player_presence(players);
     rt.last_online_count = online_cnt;
@@ -141,6 +265,7 @@ fn tick_once(
     if has_online {
         tick_players_phase(rt, w, players, java_srv, online_cnt);
         if !sim_paused {
+            tick_player_entity_cramming(rt, w, players, mobs, java_srv);
             let _ = tick_overworld_sleep_skip(rt, w, players, java_srv);
         }
     }
@@ -152,6 +277,12 @@ fn tick_once(
     // Phase 4: Non-player entities (skipped when tick-frozen).
     if !sim_paused {
         tick_entities_phase(rt, w, players, mobs, drop_store, java_srv, has_online, tick_start_ns);
+    }
+    if java_proto::has_pending_death_drops() {
+        java_proto::flush_pending_death_drops(drop_store);
+        if has_online && drop_store.has_new_drops {
+            crossplay::sync_new_drops_dim(java_srv, rt.bedrock_srv, players, drop_store);
+        }
     }
     if rt.bench_profile {
         let now = clock_ns();
@@ -207,6 +338,8 @@ fn tick_once(
     if world::async_chunk_gen_has_work() && (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {
         let _ = world::tick_async_chunk_gen_default(w);
     }
+    // Note: extension host ticking (`tick_extensions_for_config` -> `ext_runtime_tick`) is
+    // dispatched once per tick inside `tick_maintenance_phase` only when `rt.cfg.extensions.enabled`.
     tick_maintenance_phase(rt, w, players, mobs, containers, perms, java_srv, has_online, online_cnt, tick_start_ns);
     if java_on && java_srv.conns.len > 0 {
         java_proto::flush_all_tx(java_srv);

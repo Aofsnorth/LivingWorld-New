@@ -628,21 +628,58 @@ static int lw_b64_val(uint8_t c) {
 
 bool lw_base64url_decode(lw_csl_u8 src, gs_rref out) {
     if (src.len < 0 || (src.len > 0 && !src.data)) return false;
-    uint32_t acc = 0;
-    int bits = 0;
-    for (int64_t i = 0; i < src.len; i++) {
+    if (src.len == 0) return true;
+
+    int64_t pad = 0;
+    while (pad < src.len && src.data[src.len - 1 - pad] == '=') {
+        pad++;
+    }
+    if (pad > 2) return false;
+    if (pad > 0 && (src.len % 4) != 0) return false;
+
+    int64_t data_len = src.len - pad;
+    int64_t rem = data_len % 4;
+    if (rem == 1) return false;
+
+    bool seen_std = false;
+    bool seen_url = false;
+    for (int64_t i = 0; i < data_len; i++) {
         uint8_t c = src.data[i];
-        if (c == '=' || c == '\r' || c == '\n' || c == ' ') continue;
         int v = lw_b64_val(c);
         if (v < 0) return false;
+        if (c == '+' || c == '/') seen_std = true;
+        else if (c == '-' || c == '_') seen_url = true;
+    }
+    if (seen_std && seen_url) return false;
+
+    /* RFC 4648 section 3.5: canonical encoding requires unused trailing bits to be zero. */
+    if (rem == 2) {
+        int last = lw_b64_val(src.data[data_len - 1]);
+        if ((last & 0x0F) != 0) return false;
+    } else if (rem == 3) {
+        int last = lw_b64_val(src.data[data_len - 1]);
+        if ((last & 0x03) != 0) return false;
+    }
+
+    uint8_t buf[256];
+    size_t bpos = 0;
+    uint32_t acc = 0;
+    int bits = 0;
+    for (int64_t i = 0; i < data_len; i++) {
+        int v = lw_b64_val(src.data[i]);
         acc = (acc << 6) | (uint32_t)v;
         bits += 6;
         if (bits >= 8) {
             bits -= 8;
-            uint8_t b = (uint8_t)((acc >> bits) & 0xFFu);
-            gs_bld_append(out, &b, 1);
+            buf[bpos++] = (uint8_t)((acc >> bits) & 0xFFu);
+            if (bpos == sizeof(buf)) {
+                gs_bld_append(out, buf, bpos);
+                bpos = 0;
+            }
         }
     }
+    if (bpos > 0) gs_bld_append(out, buf, bpos);
+    lw_secure_zero(buf, sizeof(buf));
     return true;
 }
 

@@ -26,10 +26,17 @@ OWNERSHIP_ROW_RE = re.compile(
 )
 YAML_FIELD_RE = re.compile(r"^([a-zA-Z0-9_-]+)\s*:\s*(.+)$", re.MULTILINE)
 MD_STATUS_RE = re.compile(
-    r"^\s*[-*]\s*\*{0,2}Status\*{0,2}\s*:?\s*\*{0,2}\s*:?\s*(.+)$",
+    r"^\s*[-*>]\s*\*{0,2}Status\*{0,2}\s*:?\s*\*{0,2}\s*:?\s*(.+)$",
     re.MULTILINE | re.IGNORECASE,
 )
-WAVE_NUM_RE = re.compile(r"^W(\d+)[-_]")
+WAVE_NUM_RE = re.compile(r"^W(\d+)[A-Z]?[-_]")
+_NEGATED_BLOCKER_RE = re.compile(
+    r"\b(?:0|zero|no)\s+(?:open\s+)?(?:fail(?:ed|ing|ures?)?|blockers?|icrs?|issues?)\b"
+    r"|\b(?:0|zero|no)\s+open\b|\bunblocked\b"
+)
+_BLOCKED_TOKEN_RE = re.compile(r"\b(?:blocked|fail(?:ed|ing|ure)?|icr)\b")
+_IN_PROGRESS_TOKEN_RE = re.compile(r"\b(?:in[_\s]progress|wip|pending|open)\b")
+_DONE_TOKEN_RE = re.compile(r"\b(?:done|complete[d]?|pass(?:ed)?|verified|merged|closed)\b")
 HEADING_RE = re.compile(r"^#{1,3}\s+(.+)$")
 SECTION_RE = re.compile(r"^#{2,3}\s+(.+)$")
 
@@ -170,14 +177,15 @@ def classify_status(raw_status: str | None) -> str:
     """Normalize a raw status string into a canonical bucket."""
     if not raw_status:
         return "unspecified"
-    low = raw_status.lower()
-    if any(tok in low for tok in ("blocked", "fail", "icr")):
-        if "done" in low or "complete" in low or "verified" in low:
+    low = raw_status.lower().replace("_", " ")
+    cleaned = _NEGATED_BLOCKER_RE.sub("", low)
+    if _BLOCKED_TOKEN_RE.search(cleaned):
+        if _DONE_TOKEN_RE.search(cleaned):
             return "done"
         return "blocked"
-    if any(tok in low for tok in ("in_progress", "in progress", "wip", "pending", "open")):
+    if _IN_PROGRESS_TOKEN_RE.search(cleaned):
         return "in_progress"
-    if any(tok in low for tok in ("done", "complete", "pass", "verified", "merged", "closed")):
+    if _DONE_TOKEN_RE.search(cleaned):
         return "done"
     if "audit" in low or "read-only" in low:
         return "audit"
@@ -190,7 +198,22 @@ def wave_bucket(stem: str) -> str:
     m = WAVE_NUM_RE.match(upper)
     if m:
         return f"W{int(m.group(1))}"
-    for prefix in ("WG", "BP", "CG", "IT", "MB", "PL", "WS", "FX", "XT", "VER", "PERF", "REL"):
+    for prefix in (
+        "WG",
+        "BP",
+        "CG",
+        "IT",
+        "MB",
+        "PL",
+        "WS",
+        "FX",
+        "XT",
+        "VER",
+        "PERF",
+        "REL",
+        "VP",
+        "RF",
+    ):
         if (
             re.match(rf"^{prefix}\d+", upper)
             or upper.startswith(f"{prefix}_")
@@ -312,7 +335,7 @@ def render_progress_md(records: list[WorkDocRecord]) -> str:
         f"- **Total WP Reports:** {len(records)}",
         f"- **Done:** {status_counts['done']} | **In Progress:** {status_counts['in_progress']} | "
         f"**Blocked:** {status_counts['blocked']} | **Audit:** {status_counts['audit']} | "
-        f"**Unspecified:** {status_counts['unspecified']}",
+        f"**Other:** {status_counts['other']} | **Unspecified:** {status_counts['unspecified']}",
         "",
         "## Wave Summary",
         "",

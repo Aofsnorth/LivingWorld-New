@@ -33,13 +33,23 @@ import server.server_loop;
 import server.extension_host;
 
 // Reusable scratch buffers for server lifecycle, resource-pack URL setup, and loop logging.
-var _srv_dim_dir_buf:      u8[>..] = [];
-var _srv_loop_dim_dir_buf: u8[>..] = [];
-var _srv_level_path_buf:   u8[>..] = [];
-var _srv_sub_dir_buf:      u8[>..] = [];
-var _srv_pack_base_buf:    u8[>..] = [];
-var _srv_pack_host_buf:    u8[>..] = [];
-var _srv_log_buf:          u8[>..] = [];
+var _srv_dim_dir_buf:         u8[>..] = [];
+var _srv_loop_dim_dir_buf:    u8[>..] = [];
+var _srv_level_path_buf:      u8[>..] = [];
+var _srv_sub_dir_buf:         u8[>..] = [];
+var _srv_pack_base_buf:       u8[>..] = [];
+var _srv_pack_host_buf:       u8[>..] = [];
+var _srv_log_buf:             u8[>..] = [];
+var _srv_level_load_failed:   bool    = false;
+var _srv_level_load_err_buf:  u8[>..] = [];
+var _srv_version_history_buf: u8[>..] = [];
+
+fn copy_srv_128(dst: u8[..128]&, src: const u8[:]) {
+    dst.clear();
+    for i in src.len {
+        if i < 128 { dst.push(src[i]); }
+    }
+}
 
 fn init_server(
     rt:    Runtime&,
@@ -48,6 +58,9 @@ fn init_server(
     perms: permission::Engine&,
 ) {
     rt.cfg = cfg;
+    _srv_level_load_failed = false;
+    _srv_level_load_err_buf.clear();
+    _srv_version_history_buf.clear();
     logging::debug_enabled = cfg.java.debug_chunks;
     combat::set_bedrock_mechanics(config::eq_ignore_case(cfg.mechanics_mode, "bedrock"));
 
@@ -70,12 +83,28 @@ fn init_server(
         format(_srv_sub_dir_buf, cfg.world.directory, "/playerdata");
         let _ = make_dir(_srv_sub_dir_buf);
 
+        let had_level_file = file_exists(_srv_level_path_buf);
         let meta, ok = persistence::load_level_meta(_srv_level_path_buf);
         if ok {
             if seed == 0 && meta.seed != 0 { seed = meta.seed; }
-            if meta.daytime > 0 { restored_daytime = meta.daytime; }
+            if meta.daytime >= 0 { restored_daytime = meta.daytime; }
             restored_raining = meta.raining;
             restored_thundering = meta.thundering;
+            if meta.version_history.len > 0 {
+                _srv_version_history_buf.append(meta.version_history);
+            }
+        } else if had_level_file || meta.error_msg.len > 0 {
+            // Fail-closed: abort startup and preserve existing corrupt/incompatible level.json untouched.
+            _srv_level_load_failed = true;
+            rt.started = false;
+            rt.stopped = true;
+            _srv_level_load_err_buf.clear();
+            format(_srv_level_load_err_buf, "Refusing to start or overwrite unreadable/incompatible level.json at ", _srv_level_path_buf);
+            if meta.error_msg.len > 0 {
+                format(_srv_level_load_err_buf, ": ", meta.error_msg);
+            }
+            logging::err("server", _srv_level_load_err_buf);
+            return;
         }
     }
     if seed == 0 {
@@ -85,7 +114,7 @@ fn init_server(
 
     world::init(w, cfg.world, seed);
     w.falling_entities_enabled = true;
-    if restored_daytime > 0 {
+    if restored_daytime >= 0 {
         w.daytime = restored_daytime;
     }
     if restored_thundering {
@@ -96,13 +125,16 @@ fn init_server(
         w.weather_state.phase = weather::Phase.Rain;
         w.weather_state.rain_level = 1.0;
     }
-    if cfg.world.persistence {
-        let init_meta = persistence::LevelMeta {
+    if cfg.world.persistence && !_srv_level_load_failed {
+        var init_meta = persistence::LevelMeta {
             seed:       w.seed,
             daytime:    w.daytime,
             raining:    w.weather_state.phase != weather::Phase.Clear,
             thundering: w.weather_state.phase == weather::Phase.Thunder,
         };
+        if _srv_version_history_buf.len > 0 {
+            copy_srv_128(init_meta.version_history, _srv_version_history_buf);
+        }
         let _ = persistence::save_level_meta(_srv_level_path_buf, init_meta);
     }
 
@@ -149,6 +181,14 @@ fn start_server(
     plugins:  plugin::Bus&,
 ) -> bool {
     if rt.started { return true; }
+    if _srv_level_load_failed {
+        if _srv_level_load_err_buf.len > 0 {
+            logging::err("server", _srv_level_load_err_buf);
+        } else {
+            logging::err("server", "cannot start server: level.json failed validation");
+        }
+        return false;
+    }
     if net::init() != 0 {
         logging::err("server", "network subsystem init failed");
         return false;
@@ -198,10 +238,11 @@ fn load_server_resource_packs(cfg: config::Config) {
         _srv_pack_base_buf.append(settings.java_base_url[..end]);
     } else {
         _srv_pack_host_buf.clear();
-        if cfg.java.bind == "0.0.0.0" || cfg.java.bind == "::" || cfg.java.bind == "*" {
+        let host_bind: const u8[:] = if config::java_enabled(cfg) { cfg.java.bind } else { cfg.bedrock.bind };
+        if host_bind == "0.0.0.0" || host_bind == "::" || host_bind == "*" {
             if !net::local_ipv4(_srv_pack_host_buf) { _srv_pack_host_buf.append("127.0.0.1"); }
         } else {
-            _srv_pack_host_buf.append(cfg.java.bind);
+            _srv_pack_host_buf.append(host_bind);
         }
         format(_srv_pack_base_buf, "http://", _srv_pack_host_buf, ":", settings.java_http_port);
     }
@@ -215,18 +256,24 @@ fn load_server_resource_packs(cfg: config::Config) {
         load_server_bedrock_pack(cfg.bedrock);
     }
 
-    if java_on {
-        for pack in resourcepack::g_packs.packs {
-            if !pack.java_only || pack.data_len == 0 { continue; }
-            _srv_log_buf.clear();
-            if resourcepack::start_pack_http(cfg.java.bind, settings.java_http_port) {
-                format(_srv_log_buf, "Java pack downloads available at ", _srv_pack_base_buf, "/resourcepacks/");
-                logging::info("resourcepack", _srv_log_buf);
+    if (java_on || bedrock_on) && resourcepack::has_hostable_http_pack(resourcepack::g_packs) {
+        _srv_log_buf.clear();
+        let bind_host: const u8[:] = if java_on { cfg.java.bind } else { cfg.bedrock.bind };
+        if resourcepack::start_pack_http(bind_host, settings.java_http_port) {
+            if bedrock_on {
+                let assigned = resourcepack::assign_bedrock_http_urls(resourcepack::g_packs, _srv_pack_base_buf);
+                if assigned > 0 {
+                    format(_srv_log_buf, "Resource pack HTTP downloads available at ", _srv_pack_base_buf, "/resourcepacks/ (", assigned, " Bedrock CDN URL(s))");
+                } else {
+                    format(_srv_log_buf, "Resource pack HTTP downloads available at ", _srv_pack_base_buf, "/resourcepacks/");
+                }
             } else {
-                format(_srv_log_buf, "Could not bind Java resource pack HTTP port ", settings.java_http_port);
-                logging::warn("resourcepack", _srv_log_buf);
+                format(_srv_log_buf, "Java pack downloads available at ", _srv_pack_base_buf, "/resourcepacks/");
             }
-            break;
+            logging::info("resourcepack", _srv_log_buf);
+        } else {
+            format(_srv_log_buf, "Could not bind resource pack HTTP port ", settings.java_http_port);
+            logging::warn("resourcepack", _srv_log_buf);
         }
     }
 }
@@ -281,9 +328,9 @@ fn stop_server(
 
     if config::java_enabled(rt.cfg) {
         java_proto::stop(java_srv);
-        if resourcepack::g_pack_http_fd >= 0 {
-            resourcepack::stop_pack_http();
-        }
+    }
+    if resourcepack::g_pack_http_fd >= 0 {
+        resourcepack::stop_pack_http();
     }
     if config::bedrock_enabled(rt.cfg) {
         bedrock_proto::nethernet_stop();
@@ -291,18 +338,21 @@ fn stop_server(
     }
     world::shutdown_async_chunk_gen();
 
-    if rt.cfg.world.persistence {
+    if rt.cfg.world.persistence && !_srv_level_load_failed {
         _srv_dim_dir_buf.clear();
         format(_srv_dim_dir_buf, rt.cfg.world.directory, "/dimensions");
         let _ = make_dir(rt.cfg.world.directory);
         let _ = make_dir(_srv_dim_dir_buf);
         let saved = world::save_dirty_chunks(w);
-        let meta = persistence::LevelMeta {
+        var meta = persistence::LevelMeta {
             seed:       w.seed,
             daytime:    w.daytime,
             raining:    w.weather_state.phase != weather::Phase.Clear,
             thundering: w.weather_state.phase == weather::Phase.Thunder,
         };
+        if _srv_version_history_buf.len > 0 {
+            copy_srv_128(meta.version_history, _srv_version_history_buf);
+        }
         _srv_level_path_buf.clear();
         format(_srv_level_path_buf, _srv_dim_dir_buf, "/level.json");
         let _ = persistence::save_level_meta(_srv_level_path_buf, meta);
@@ -326,6 +376,9 @@ fn run_loop(
     plugins:    plugin::Bus&,
     max_ticks:  i64,
 ) -> bool {
+    if _srv_level_load_failed {
+        return start_server(rt, java_srv, plugins);
+    }
     _srv_loop_dim_dir_buf.clear();
     format(_srv_loop_dim_dir_buf, rt.cfg.world.directory, "/dimensions");
     if rt.cfg.world.persistence {
@@ -392,8 +445,10 @@ fn run_loop(
                     let has_net_activity = online > 0
                         || (bedrock_on && (rt.bedrock_srv.peers.len > 0 || nn_active))
                         || (java_on && java_srv.conns.len > 0);
+                    let subtick_budget_ns = next_tick_ns - now_after;
                     let slice_ms: i64 = if has_net_activity { 2 } else { 10 };
                     while !net::stop_requested() {
+                        if subtick_network_ns >= subtick_budget_ns { break; }
                         let cur_ns = clock_ns();
                         if cur_ns >= next_tick_ns { break; }
                         let rem_ms = (next_tick_ns - cur_ns) / 1000000;
@@ -412,12 +467,17 @@ fn run_loop(
                             java_proto::flush_all_tx(java_srv);
                         }
                         subtick_network_ns += clock_ns() - poll_start_ns;
+                        if subtick_network_ns >= subtick_budget_ns { break; }
                     }
                 } else {
                     let rem_ns = next_tick_ns - now_after;
                     if rem_ns >= 1000000 {
                         sleep_ms(rem_ns / 1000000);
                     }
+                }
+                let after_wait_ns = clock_ns();
+                if after_wait_ns - next_tick_ns > step_ns * 5 {
+                    next_tick_ns = after_wait_ns;
                 }
             } else if now_after - next_tick_ns > step_ns * 5 {
                 next_tick_ns = now_after;

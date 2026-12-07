@@ -519,24 +519,29 @@ fn release_sections(c: Chunk&) {
 
 fn set_section_uniform_block(c: Chunk&, sec: i32, state: u16) {
     if sec < 0 || sec >= SECTIONS { return; }
+    let new_tag = encode_uniform_block(state);
+    if c.block_secs[sec] == new_tag { return; }
     if c.block_secs[sec] >= 0 {
         free_block_tag(c.block_secs[sec]);
     }
-    c.block_secs[sec] = encode_uniform_block(state);
+    c.block_secs[sec] = new_tag;
     set_section_counters_uniform(c, sec, state);
     mark_all_heightmap_dirty(c);
 }
 
 fn set_section_uniform_biome(c: Chunk&, sec: i32, biome_id: u8) {
     if sec < 0 || sec >= SECTIONS { return; }
+    let new_tag = encode_uniform_biome(biome_id);
+    if c.biome_secs[sec] == new_tag { return; }
     if c.biome_secs[sec] >= 0 {
         free_biome_sec(c.biome_secs[sec]);
     }
-    c.biome_secs[sec] = encode_uniform_biome(biome_id);
+    c.biome_secs[sec] = new_tag;
 }
 
 fn pack_idxs_into_sec4(slot: i32, pal: u16[256], pal_len: i32, idxs: u8[4096]) {
     assert(slot >= 0 && slot < g_block_sec4.len);
+    assert(pal_len >= 1 && pal_len <= 16);
     g_block_sec4[slot].pal_len = pal_len as u8;
     for p in pal_len { g_block_sec4[slot].pal[p] = pal[p]; }
     for w in 256 {
@@ -551,6 +556,7 @@ fn pack_idxs_into_sec4(slot: i32, pal: u16[256], pal_len: i32, idxs: u8[4096]) {
 
 fn pack_idxs_into_sec8(slot: i32, pal: u16[256], pal_len: i32, idxs: u8[4096]) {
     assert(slot >= 0 && slot < g_block_sec8.len);
+    assert(pal_len >= 1 && pal_len <= 256);
     g_block_sec8[slot].pal_len_m1 = (pal_len - 1) as u8;
     for p in pal_len { g_block_sec8[slot].pal[p] = pal[p]; }
     for j in 4096 { g_block_sec8[slot].data[j] = idxs[j]; }

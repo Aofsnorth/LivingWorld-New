@@ -1,4 +1,4 @@
-// Bounded HTTP downloads for Java packs registered from local archives.
+// Bounded HTTP downloads for Java and Bedrock packs registered from local archives.
 namespace resourcepack;
 
 import std;
@@ -8,13 +8,15 @@ import protocol.resourcepack;
 const PACK_HTTP_CONNECTIONS:       i64  = 16;
 const PACK_HTTP_REQUEST_CAP:       i64  = 4096;
 const PACK_HTTP_HEADER_CAP:        i64  = 256;
-const PACK_HTTP_SEND_CAP:          i64  = 32768;
+const PACK_HTTP_SEND_CAP:          i64  = 262144;
+const PACK_HTTP_SEND_BURST:        i64  = 4;
 const PACK_HTTP_TIMEOUT_NS:        i64  = 5000000000;
 const PACK_HTTP_HEADER_TIMEOUT_NS: i64  = 10000000000;
-const PACK_HTTP_MAX_LIFETIME_NS:   i64  = 60000000000;
+const PACK_HTTP_MAX_LIFETIME_NS:   i64  = 180000000000;
 const PACK_HTTP_MAX_READS:         i32  = 64;
 const PACK_HTTP_UUID_LEN:          i64  = 36;
 const PACK_HTTP_EXT_LEN:           i64  = 4;
+const PACK_HTTP_MCPACK_EXT_LEN:    i64  = 7;
 const PACK_HTTP_ACCEPT_BURST:      i64  = 4;
 const PACK_HTTP_PATH_PREFIX:       u8[] = "/resourcepacks/";
 
@@ -59,7 +61,51 @@ fn close_http_pack_response(client: PackHttpClient&, body_len: i64, status: cons
         response.append("Content-Type: application/zip\r\n");
     }
     response.append("\r\n");
-    for b in response { client.header.push(b); }
+    for b in response {
+        if client.header.len < PACK_HTTP_HEADER_CAP {
+            client.header.push(b);
+        }
+    }
+}
+
+fn has_http_dotdot(path: const u8[:]) -> bool {
+    if path.len < 2 { return false; }
+    for i in path.len - 1 {
+        if path[i] == '.' && path[i + 1] == '.' { return true; }
+    }
+    return false;
+}
+
+fn eq_http_ascii_ci(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        var ca = a[i];
+        var cb = b[i];
+        if ca >= 'A' && ca <= 'Z' { ca = ca - 'A' + 'a'; }
+        if cb >= 'A' && cb <= 'Z' { cb = cb - 'A' + 'a'; }
+        if ca != cb { return false; }
+    }
+    return true;
+}
+
+fn find_http_pack_index(uuid: const u8[:]) -> i64 {
+    let exact = find_by_uuid(g_packs, uuid);
+    if exact >= 0 { return exact; }
+    for i in g_packs.packs.len {
+        if eq_http_ascii_ci(g_packs.packs[i].uuid, uuid) { return i; }
+    }
+    return -1;
+}
+
+fn is_valid_http_pack_path(path: const u8[:]) -> bool {
+    let prefix = PACK_HTTP_PATH_PREFIX.len;
+    let uuid_end = prefix + PACK_HTTP_UUID_LEN;
+    let is_zip = path.len == uuid_end + PACK_HTTP_EXT_LEN && path[uuid_end..] == ".zip";
+    let is_mcpack = path.len == uuid_end + PACK_HTTP_MCPACK_EXT_LEN && path[uuid_end..] == ".mcpack";
+    if (!is_zip && !is_mcpack) || path[..prefix] != PACK_HTTP_PATH_PREFIX || has_http_dotdot(path) {
+        return false;
+    }
+    return is_canonical_uuid_str(path[prefix..uuid_end]);
 }
 
 fn queue_http_pack_response(client: PackHttpClient&, request: const u8[:]) {
@@ -73,21 +119,23 @@ fn queue_http_pack_response(client: PackHttpClient&, request: const u8[:]) {
     let path_end = find_http_char(request, ' ', method_end + 1);
     if path_end < 0 { close_http_pack_response(client, 0, "400 Bad Request"); return; }
     let path = request[method_end + 1..path_end];
-    let prefix = PACK_HTTP_PATH_PREFIX.len;
-    if path.len != prefix + PACK_HTTP_UUID_LEN + PACK_HTTP_EXT_LEN
-        || path[..prefix] != PACK_HTTP_PATH_PREFIX
-        || path[prefix + PACK_HTTP_UUID_LEN..] != ".zip"
-    {
+    if !is_valid_http_pack_path(path) {
         close_http_pack_response(client, 0, "404 Not Found");
         return;
     }
-    let index = find_by_uuid(g_packs, path[prefix..prefix + PACK_HTTP_UUID_LEN]);
-    if index < 0 || !g_packs.packs[index].java_only || g_packs.packs[index].data_len == 0 {
+    let prefix = PACK_HTTP_PATH_PREFIX.len;
+    let index = find_http_pack_index(path[prefix..prefix + PACK_HTTP_UUID_LEN]);
+    if index < 0 {
+        close_http_pack_response(client, 0, "404 Not Found");
+        return;
+    }
+    let pack = g_packs.packs[index];
+    if pack.data_len <= 0 || pack.data_offset < 0 || pack.data_offset > g_packs.blob.len - pack.data_len {
         close_http_pack_response(client, 0, "404 Not Found");
         return;
     }
     if !head { client.pack_index = index; }
-    close_http_pack_response(client, g_packs.packs[index].data_len, "200 OK");
+    close_http_pack_response(client, pack.data_len, "200 OK");
 }
 
 fn find_http_char(text: const u8[:], byte: u8, start: i64) -> i64 {
@@ -155,24 +203,41 @@ fn write_pack_http(client: PackHttpClient&, now: i64) {
     if client.header_sent < client.header.len {
         let written = net::tcp_send(client.fd, client.header[client.header_sent..]);
         if written < 0 { close_pack_http_client(client); return; }
+        if written == 0 { return; }
         client.header_sent += written;
-        if written > 0 { client.last_io = now; }
+        client.last_io = now;
         if client.header_sent < client.header.len { return; }
     }
     if client.pack_index >= 0 {
+        if client.pack_index >= g_packs.packs.len {
+            close_pack_http_client(client);
+            return;
+        }
         let pack = g_packs.packs[client.pack_index];
-        let first = pack.data_offset + client.pack_sent;
-        let end = min(first + PACK_HTTP_SEND_CAP, pack.data_offset + pack.data_len);
-        let written = net::tcp_send(client.fd, g_packs.blob[first..end]);
-        if written < 0 { close_pack_http_client(client); return; }
-        client.pack_sent += written;
-        if written > 0 { client.last_io = now; }
+        if pack.data_offset < 0 || pack.data_len <= 0 || pack.data_offset > g_packs.blob.len - pack.data_len {
+            close_pack_http_client(client);
+            return;
+        }
+        let blob_end = pack.data_offset + pack.data_len;
+        for _ in PACK_HTTP_SEND_BURST {
+            if client.pack_sent >= pack.data_len { break; }
+            let first = pack.data_offset + client.pack_sent;
+            let end = min(first + PACK_HTTP_SEND_CAP, blob_end);
+            let want = end - first;
+            let written = net::tcp_send(client.fd, g_packs.blob[first..end]);
+            if written < 0 { close_pack_http_client(client); return; }
+            if written == 0 { return; }
+            client.pack_sent += written;
+            client.last_io = now;
+            if written < want { return; }
+        }
         if client.pack_sent < pack.data_len { return; }
     }
     close_pack_http_client(client);
 }
 
-// Each connection sends at most one bounded chunk per tick; pack bytes stay in the registry.
+// Each connection writes at most PACK_HTTP_SEND_BURST bounded non-blocking slices per tick,
+// yielding immediately on EAGAIN or partial write; pack bytes stay in the registry.
 fn poll_pack_http() {
     if g_pack_http_fd < 0 { return; }
     let now = clock_ns();

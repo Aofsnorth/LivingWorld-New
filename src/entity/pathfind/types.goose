@@ -236,8 +236,34 @@ fn nav_profile_for_species(mob_type: const u8[:]) -> NavProfile {
         p.water_malus = 0.0;
         return p;
     }
-    if mob_type == "minecraft:blaze" || mob_type == "minecraft:phantom" || mob_type == "minecraft:ghast" {
+    if mob_type == "minecraft:blaze" || mob_type == "minecraft:ghast" {
         return profile_for_nav(NavType.Fly);
+    }
+    if mob_type == "minecraft:phantom" {
+        return NavProfile {
+            nav_type:           NavType.Fly,
+            can_fly:            true,
+            avoid_water:        false,
+            water_malus:        8.0,
+            lava_malus:         MALUS_BLOCKED,
+            fire_malus:         16.0,
+            danger_fire_malus:  8.0,
+            cactus_malus:       MALUS_BLOCKED,
+            danger_other_malus: 8.0,
+        };
+    }
+    if mob_type == "minecraft:bee" {
+        return NavProfile {
+            nav_type:           NavType.Fly,
+            can_fly:            true,
+            avoid_water:        true,
+            water_malus:        MALUS_BLOCKED,
+            lava_malus:         MALUS_BLOCKED,
+            fire_malus:         16.0,
+            danger_fire_malus:  MALUS_BLOCKED,
+            cactus_malus:       MALUS_BLOCKED,
+            danger_other_malus: 8.0,
+        };
     }
     return default_land_profile();
 }

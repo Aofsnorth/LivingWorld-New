@@ -3,7 +3,7 @@
 //
 // Public invariants:
 // - Canonical vertical/scale specs: Overworld (`-64..319`, scale `1.0`), Nether (`0..127`, scale `8.0`), End (`0..255`, scale `1.0`).
-// - `portal_transition` scales `(x, z)` by `from.scale / to.scale`, clamps Nether Y to `[34..120]`, and routes End to `end_spawn_platform()`.
+// - `portal_transition` scales `(x, z)` by `from.scale / to.scale`, clamps Nether Y to `[34..120]` and Overworld Y to `[-63..318]`, and routes End to `end_spawn_platform()`.
 namespace dimension;
 
 import std;
@@ -76,8 +76,12 @@ fn portal_transition(from: DimensionKind, to: DimensionKind, x: f64, y: f64, z: 
     if tid == world::DIM_NETHER {
         if ty < 34.0 { ty = 34.0; }
         if ty > 120.0 { ty = 120.0; }
-    } else if ty < 64.0 {
-        ty = 64.0;
+    } else {
+        let to_spec = spec(to);
+        let min_ow: f64 = to_spec.min_y + 1;
+        let max_ow: f64 = to_spec.min_y + to_spec.height - 2;
+        if ty < min_ow { ty = min_ow; }
+        if ty > max_ow { ty = max_ow; }
     }
     return tid, tx, ty, tz;
 }

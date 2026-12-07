@@ -198,6 +198,10 @@ fn validate_entity_persist(e: EntityPersistData&, err_out: u8[>..]&) -> bool {
         format(err_out, "entity DataVersion ", e.data_version, " > ", DATA_VERSION_26_3);
         return false;
     }
+    if e.data_version < DATA_VERSION_MIN_UPGRADEABLE {
+        format(err_out, "entity DataVersion ", e.data_version, " < ", DATA_VERSION_MIN_UPGRADEABLE);
+        return false;
+    }
     return true;
 }
 
@@ -212,6 +216,10 @@ fn validate_block_entity_persist(be: BlockEntityPersistData&, err_out: u8[>..]&)
     }
     if be.data_version > DATA_VERSION_26_3 {
         format(err_out, "block entity DataVersion ", be.data_version, " > ", DATA_VERSION_26_3);
+        return false;
+    }
+    if be.data_version < DATA_VERSION_MIN_UPGRADEABLE {
+        format(err_out, "block entity DataVersion ", be.data_version, " < ", DATA_VERSION_MIN_UPGRADEABLE);
         return false;
     }
     return true;
@@ -287,18 +295,48 @@ fn up_is_json_delim(b: u8) -> bool {
     return up_is_json_ws(b) || b == ',' || b == '}' || b == ']';
 }
 
+fn up_is_plausible_json_object(raw: const u8[:]) -> bool {
+    var start: i64 = 0;
+    var end:   i64 = raw.len;
+    while start < end && up_is_json_ws(raw[start]) { start++; }
+    while end > start && up_is_json_ws(raw[end - 1]) { end--; }
+    return (end - start) >= 2 && raw[start] == '{' && raw[end - 1] == '}';
+}
+
 fn find_json_key_pos(text: const u8[:], key: const u8[:]) -> i64 {
-    var needle: u8[>..] = [];
-    format(needle, "\"", key, "\":");
-    if text.len < needle.len { return -1; }
+    if key.len == 0 || text.len < key.len + 3 { return -1; }
     var i: i64 = 0;
-    while i + needle.len <= text.len {
-        if text[i..i + needle.len] == needle {
-            var pos = i + needle.len;
-            while pos < text.len && up_is_json_ws(text[pos]) { pos++; }
-            return pos;
+    while i < text.len {
+        if text[i] != '"' {
+            i++;
+            continue;
         }
+        let str_start = i + 1;
         i++;
+        var escaped = false;
+        while i < text.len {
+            let b = text[i];
+            if escaped {
+                escaped = false;
+            } else if b == '\\' {
+                escaped = true;
+            } else if b == '"' {
+                break;
+            }
+            i++;
+        }
+        if i >= text.len { return -1; }
+        let str_end = i;
+        i++;
+        var pos = i;
+        while pos < text.len && up_is_json_ws(text[pos]) { pos++; }
+        if pos < text.len && text[pos] == ':' {
+            if (str_end - str_start) == key.len && text[str_start..str_end] == key {
+                pos++;
+                while pos < text.len && up_is_json_ws(text[pos]) { pos++; }
+                return pos;
+            }
+        }
     }
     return -1;
 }
@@ -347,21 +385,49 @@ fn extract_i64_field(text: const u8[:], key: const u8[:], fallback: i64) -> i64 
     return val;
 }
 
-fn extract_bool_field(text: const u8[:], key: const u8[:], fallback: bool) -> bool {
+fn extract_bool_field_checked(text: const u8[:], key: const u8[:]) -> bool, i32 {
     let pos = find_json_key_pos(text, key);
-    if pos < 0 { return fallback; }
-    if pos + 4 <= text.len && text[pos..pos + 4] == "true" { return true; }
-    if pos + 5 <= text.len && text[pos..pos + 5] == "false" { return false; }
-    return fallback;
+    if pos < 0 { return false, UP_JSON_INT_MISSING; }
+    if pos + 4 <= text.len && text[pos..pos + 4] == "true" && (pos + 4 == text.len || up_is_json_delim(text[pos + 4])) {
+        return true, UP_JSON_INT_OK;
+    }
+    if pos + 5 <= text.len && text[pos..pos + 5] == "false" && (pos + 5 == text.len || up_is_json_delim(text[pos + 5])) {
+        return false, UP_JSON_INT_OK;
+    }
+    return false, UP_JSON_INT_MALFORMED;
+}
+
+fn extract_bool_field(text: const u8[:], key: const u8[:], fallback: bool) -> bool {
+    let val, status = extract_bool_field_checked(text, key);
+    if status != UP_JSON_INT_OK { return fallback; }
+    return val;
 }
 
 fn extract_array_slice(text: const u8[:], key: const u8[:]) -> const u8[:], bool {
     var pos = find_json_key_pos(text, key);
     if pos < 0 || pos >= text.len || text[pos] != '[' { return text[..0], false; }
     let start = pos;
-    while pos < text.len && text[pos] != ']' { pos++; }
-    if pos >= text.len { return text[..0], false; }
-    return text[start..pos + 1], true;
+    pos++;
+    var in_str = false;
+    var escaped = false;
+    while pos < text.len {
+        let b = text[pos];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == '\\' {
+                escaped = true;
+            } else if b == '"' {
+                in_str = false;
+            }
+        } else if b == '"' {
+            in_str = true;
+        } else if b == ']' {
+            return text[start..pos + 1], true;
+        }
+        pos++;
+    }
+    return text[..0], false;
 }
 
 fn contains_subslice(haystack: const u8[:], needle: const u8[:]) -> bool {
@@ -386,6 +452,16 @@ fn upgrade_level_meta_json(
     out_json:              u8[>..]&,
     err_out:               u8[>..]&,
 ) -> UpgradeResult {
+    if !up_is_plausible_json_object(raw_json) {
+        err_out.append("refused corrupt or empty level.json");
+        return UpgradeResult {
+            decision:       UpgradeDecision.RefuseTooOld,
+            source_version: -1,
+            target_version: DATA_VERSION_26_3,
+            upgraded:       false,
+            ok:             false,
+        };
+    }
     let raw_dv, dv_status = extract_i64_field_checked(raw_json, "dataVersion");
     let dv32: i32 = if dv_status == UP_JSON_INT_MISSING || dv_status == UP_JSON_INT_MALFORMED {
         -1
@@ -443,11 +519,47 @@ fn upgrade_level_meta_json(
         return res;
     }
 
-    let seed = extract_i64_field(raw_json, "seed", 0);
-    let dt1 = extract_i64_field(raw_json, "dayTime", -1);
-    let daytime = if dt1 >= 0 { dt1 } else { extract_i64_field(raw_json, "daytime", 6000) };
-    let raining = extract_bool_field(raw_json, "raining", false);
-    let thundering = extract_bool_field(raw_json, "thundering", false);
+    let seed_val, seed_status = extract_i64_field_checked(raw_json, "seed");
+    if seed_status != UP_JSON_INT_MISSING && seed_status != UP_JSON_INT_OK {
+        err_out.append("refused corrupt seed in level.json");
+        res.decision = UpgradeDecision.RefuseTooOld;
+        return res;
+    }
+    let dt1_val, dt1_status = extract_i64_field_checked(raw_json, "dayTime");
+    if dt1_status != UP_JSON_INT_MISSING && dt1_status != UP_JSON_INT_OK {
+        err_out.append("refused corrupt dayTime in level.json");
+        res.decision = UpgradeDecision.RefuseTooOld;
+        return res;
+    }
+    let dt2_val, dt2_status = extract_i64_field_checked(raw_json, "daytime");
+    if dt2_status != UP_JSON_INT_MISSING && dt2_status != UP_JSON_INT_OK {
+        err_out.append("refused corrupt daytime in level.json");
+        res.decision = UpgradeDecision.RefuseTooOld;
+        return res;
+    }
+    let rain_val, rain_status = extract_bool_field_checked(raw_json, "raining");
+    if rain_status != UP_JSON_INT_MISSING && rain_status != UP_JSON_INT_OK {
+        err_out.append("refused corrupt raining flag in level.json");
+        res.decision = UpgradeDecision.RefuseTooOld;
+        return res;
+    }
+    let thun_val, thun_status = extract_bool_field_checked(raw_json, "thundering");
+    if thun_status != UP_JSON_INT_MISSING && thun_status != UP_JSON_INT_OK {
+        err_out.append("refused corrupt thundering flag in level.json");
+        res.decision = UpgradeDecision.RefuseTooOld;
+        return res;
+    }
+
+    let seed = if seed_status == UP_JSON_INT_OK { seed_val } else { 0 };
+    let daytime = if dt1_status == UP_JSON_INT_OK && dt1_val >= 0 {
+        dt1_val
+    } else if dt2_status == UP_JSON_INT_OK {
+        dt2_val
+    } else {
+        6000
+    };
+    let raining = if rain_status == UP_JSON_INT_OK { rain_val } else { false };
+    let thundering = if thun_status == UP_JSON_INT_OK { thun_val } else { false };
     let hist_slice, has_hist = extract_array_slice(raw_json, "versionHistory");
 
     out_json.clear();

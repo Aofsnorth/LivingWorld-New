@@ -67,9 +67,14 @@ fn particle_id_by_name(name: const u8[:]) -> i32 {
 }
 
 // ============================================================================
-// Entity Animation IDs (Java 26.3 CB_PLAY_ANIMATE & Bedrock 26.66 Animate)
+// Entity Animation IDs (Legacy pre-26.3 Java IDs & Bedrock 26.66 Animate)
 // ============================================================================
 
+// DEFERRED (ICR-FX09-01): Java 26.3 Protocol 777 CB_PLAY_ANIMATE uses 0=WAKE_UP,
+// 1=CRITICAL_HIT, 2=MAGIC_CRITICAL_HIT (see java_packets::ANIMATE_ACTION_*), and
+// hand swings moved to CB_PLAY_SWING_ANIMATION (0=MAIN_HAND, 1=OFF_HAND).
+// Kept at legacy pre-26.3 values (0/2/3/4/5) pending coordinated split/update of
+// tests/test_area13_sounds_hud.goose:165-174 and tests/test_area13_fx3_anim_meta.goose:8-17,24.
 const ANIM_SWING_MAIN_HAND:    u8 = 0;
 const ANIM_WAKE_UP:            u8 = 2;
 const ANIM_SWING_OFF_HAND:     u8 = 3;

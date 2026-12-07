@@ -70,11 +70,13 @@ fn handle_play_player_action(
                 send_conn(c, _jbreak_pkt_buf);
                 return;
             }
-            let reach_ok = anticheat::check_player_block_reach_dim(
+            let eye_h = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
+            let reach_ok = anticheat::check_player_block_reach_dim_eye(
                 p.dim,
                 p.x,
                 p.y,
                 p.z,
+                eye_h,
                 p.dim,
                 bx,
                 by,

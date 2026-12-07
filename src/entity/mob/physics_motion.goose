@@ -102,6 +102,32 @@ fn look_at(m: MobEntity&, def: MobDef, tx: f64, ty: f64, tz: f64, turn_body: boo
     }
 }
 
+// Single-chunk fast-path block lookup for mob physics & AABB scans (VP-PF06 §4.1-4.2).
+// Reads directly from `w.chunks[cached_cidx]` when `(bx, bz)` stays in `(cached_cx, cached_cz)`
+// and falls back to `world::get_block_dim` on chunk boundaries or unloaded chunks.
+fn mob_get_block_fast(
+    w:           world::World&,
+    dim:         i32,
+    cached_cx:   i32,
+    cached_cz:   i32,
+    cached_cidx: i64,
+    bx:          i32,
+    by:          i32,
+    bz:          i32,
+) -> u16 {
+    if by < chunk::MIN_Y || by > chunk::MAX_Y {
+        return blocks::AIR;
+    }
+    if cached_cidx >= 0 && cached_cidx < w.chunks.len {
+        let cx = world::floor_div16(bx);
+        let cz = world::floor_div16(bz);
+        if cx == cached_cx && cz == cached_cz {
+            return chunk::get_block(w.chunks[cached_cidx], bx - cx * 16, by, bz - cz * 16);
+        }
+    }
+    return world::get_block_dim(w, dim, bx, by, bz);
+}
+
 fn solid_at_footprint_dim(w: world::World&, dim: i32, x: f64, by: i32, z: f64, half_w: f64) -> bool {
     if !is_finite(x) || !is_finite(z) || !is_finite(half_w) || half_w < 0.0 { return false; }
     let hw = if half_w > 16.0 { 16.0 } else { half_w };
@@ -109,11 +135,14 @@ fn solid_at_footprint_dim(w: world::World&, dim: i32, x: f64, by: i32, z: f64, h
     let max_x = clamp_floor_i32(x + hw);
     let min_z = clamp_floor_i32(z - hw);
     let max_z = clamp_floor_i32(z + hw);
+    let cached_cx = world::floor_div16(min_x);
+    let cached_cz = world::floor_div16(min_z);
+    let cached_cidx = world::find_chunk_dim(w, dim, cached_cx, cached_cz);
     var bx = min_x;
     while bx <= max_x {
         var bz = min_z;
         while bz <= max_z {
-            if blocks::is_solid(world::get_block_dim(w, dim, bx, by, bz)) {
+            if blocks::is_solid(mob_get_block_fast(w, dim, cached_cx, cached_cz, cached_cidx, bx, by, bz)) {
                 return true;
             }
             if bz == max_z { break; }
@@ -143,12 +172,33 @@ fn has_line_of_sight_dim(w: world::World&, dim: i32, x0: f64, y0: f64, z0: f64, 
     let raw_steps = ceil(dist * 2.0);
     let steps: i32 = if !is_finite(raw_steps) || raw_steps > 200.0 { 200 } else { raw_steps as i32 };
     if steps <= 0 { return true; }
+    var has_prev = false;
+    var prev_bx:     i32 = 0;
+    var prev_by:     i32 = 0;
+    var prev_bz:     i32 = 0;
+    var cached_cx:   i32 = 0;
+    var cached_cz:   i32 = 0;
+    var cached_cidx: i64 = -1;
     for i in 1..steps + 1 {
         let t = (i as f64) / steps;
         let bx = clamp_floor_i32(x0 + dx * t);
         let by = clamp_floor_i32(y0 + dy * t);
         let bz = clamp_floor_i32(z0 + dz * t);
-        if blocks::is_solid(world::get_block_dim(w, dim, bx, by, bz)) {
+        if has_prev && bx == prev_bx && by == prev_by && bz == prev_bz {
+            continue;
+        }
+        has_prev = true;
+        prev_bx = bx;
+        prev_by = by;
+        prev_bz = bz;
+        let cx = world::floor_div16(bx);
+        let cz = world::floor_div16(bz);
+        if cached_cidx < 0 || cx != cached_cx || cz != cached_cz {
+            cached_cx = cx;
+            cached_cz = cz;
+            cached_cidx = world::find_chunk_dim(w, dim, cx, cz);
+        }
+        if blocks::is_solid(mob_get_block_fast(w, dim, cached_cx, cached_cz, cached_cidx, bx, by, bz)) {
             return false;
         }
     }
@@ -274,8 +324,12 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
     let fx = clamp_floor_i32(m.x);
     let fy = clamp_floor_i32(m.y);
     let fz = clamp_floor_i32(m.z);
-    let feet_blk = world::get_block_dim(w, m.dim, fx, fy, fz);
-    let mid_blk = world::get_block_dim(w, m.dim, fx, clamp_floor_i32(m.y + 0.4), fz);
+    let gcx = world::floor_div16(fx);
+    let gcz = world::floor_div16(fz);
+    let gcidx = world::find_chunk_dim(w, m.dim, gcx, gcz);
+    let feet_blk = mob_get_block_fast(w, m.dim, gcx, gcz, gcidx, fx, fy, fz);
+    let mid_y = clamp_floor_i32(m.y + 0.4);
+    let mid_blk = if mid_y == fy { feet_blk } else { mob_get_block_fast(w, m.dim, gcx, gcz, gcidx, fx, mid_y, fz) };
     let in_water = is_block_wet(feet_blk) || is_block_wet(mid_blk);
     let in_lava = !in_water && (blocks::is_lava(feet_blk) || blocks::is_lava(mid_blk));
 

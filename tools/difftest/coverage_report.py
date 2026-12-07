@@ -96,6 +96,15 @@ SCENARIO_ACTION_PACKETS: dict[str, list[str]] = {
 
 # Mapping from java_packets:: constant short names to canonical packet keys
 JAVA_PACKET_CONST_MAP: dict[str, str] = {
+    "SB_HS_INTENTION": "handshake/serverbound/minecraft:intention",
+    "CB_STATUS_RESPONSE": "status/clientbound/minecraft:status_response",
+    "CB_STATUS_PONG": "status/clientbound/minecraft:pong_response",
+    "SB_STATUS_REQUEST": "status/serverbound/minecraft:status_request",
+    "SB_STATUS_PING": "status/serverbound/minecraft:ping_request",
+    "CB_LOGIN_DISCONNECT": "login/clientbound/minecraft:login_disconnect",
+    "CB_LOGIN_FINISHED": "login/clientbound/minecraft:login_finished",
+    "CB_LOGIN_COMPRESSION": "login/clientbound/minecraft:login_compression",
+    "SB_LOGIN_ACK": "login/serverbound/minecraft:login_acknowledged",
     "CB_CFG_FINISH": "configuration/clientbound/minecraft:finish_configuration",
     "CB_CFG_KEEP_ALIVE": "configuration/clientbound/minecraft:keep_alive",
     "CB_CFG_PING": "configuration/clientbound/minecraft:ping",
@@ -112,15 +121,27 @@ JAVA_PACKET_CONST_MAP: dict[str, str] = {
     "CB_PLAY_EXPLODE": "play/clientbound/minecraft:explode",
     "CB_PLAY_KEEP_ALIVE": "play/clientbound/minecraft:keep_alive",
     "CB_PLAY_CHUNK_DATA": "play/clientbound/minecraft:level_chunk_with_light",
+    "CB_PLAY_CHUNK_BATCH_FIN": "play/clientbound/minecraft:chunk_batch_finished",
+    "CB_PLAY_FORGET_CHUNK": "play/clientbound/minecraft:forget_level_chunk",
     "CB_PLAY_LOGIN": "play/clientbound/minecraft:login",
     "CB_PLAY_BLOCK_UPDATE": "play/clientbound/minecraft:block_update",
     "CB_PLAY_ADD_ENTITY": "play/clientbound/minecraft:add_entity",
+    "CB_PLAY_SPAWN_ENTITY": "play/clientbound/minecraft:add_entity",
+    "CB_PLAY_ENTITY_META": "play/clientbound/minecraft:set_entity_data",
+    "CB_PLAY_HURT_ANIM": "play/clientbound/minecraft:hurt_animation",
     "CB_PLAY_OPEN_SCREEN": "play/clientbound/minecraft:open_screen",
     "CB_PLAY_CONTAINER_SET_CONTENT": "play/clientbound/minecraft:container_set_content",
+    "CB_PLAY_SET_CONTENT": "play/clientbound/minecraft:container_set_content",
+    "CB_PLAY_SET_DATA": "play/clientbound/minecraft:container_set_data",
     "CB_PLAY_CONTAINER_SET_SLOT": "play/clientbound/minecraft:container_set_slot",
+    "CB_PLAY_SET_SLOT": "play/clientbound/minecraft:container_set_slot",
+    "CB_PLAY_PLAYER_INFO_ADD": "play/clientbound/minecraft:player_info_update",
+    "CB_PLAY_PLAYER_INFO_REM": "play/clientbound/minecraft:player_info_remove",
+    "CB_PLAY_SET_DEFAULT_SPAWN": "play/clientbound/minecraft:set_default_spawn_position",
     "CB_PLAY_SET_HEALTH": "play/clientbound/minecraft:set_health",
     "CB_PLAY_SET_EXPERIENCE": "play/clientbound/minecraft:set_experience",
     "CB_PLAY_PLAYER_POSITION": "play/clientbound/minecraft:player_position",
+    "CB_PLAY_SYNC_POS": "play/clientbound/minecraft:player_position",
     "CB_PLAY_SYSTEM_CHAT": "play/clientbound/minecraft:system_chat",
     "CB_PLAY_SOUND": "play/clientbound/minecraft:sound",
     "CB_PLAY_LEVEL_PARTICLES": "play/clientbound/minecraft:level_particles",
@@ -130,15 +151,19 @@ JAVA_PACKET_CONST_MAP: dict[str, str] = {
     "CB_PLAY_SET_OBJECTIVE": "play/clientbound/minecraft:set_objective",
     "CB_PLAY_SET_SCORE": "play/clientbound/minecraft:set_score",
     "CB_PLAY_SET_TIME": "play/clientbound/minecraft:set_time",
+    "CB_PLAY_UPDATE_TIME": "play/clientbound/minecraft:set_time",
     "CB_PLAY_GAME_EVENT": "play/clientbound/minecraft:game_event",
     "SB_PLAY_KEEP_ALIVE": "play/serverbound/minecraft:keep_alive",
     "SB_PLAY_ACCEPT_TELEPORT": "play/serverbound/minecraft:accept_teleportation",
     "SB_PLAY_MOVE_POS": "play/serverbound/minecraft:move_player_pos",
     "SB_PLAY_CHAT_COMMAND": "play/serverbound/minecraft:chat_command",
+    "SB_PLAY_CHAT_CMD": "play/serverbound/minecraft:chat_command",
+    "SB_PLAY_CLIENT_CMD": "play/serverbound/minecraft:client_command",
     "SB_PLAY_PLAYER_ACTION": "play/serverbound/minecraft:player_action",
     "SB_PLAY_USE_ITEM_ON": "play/serverbound/minecraft:use_item_on",
     "SB_PLAY_CONTAINER_CLICK": "play/serverbound/minecraft:container_click",
     "SB_PLAY_SET_CARRIED_ITEM": "play/serverbound/minecraft:set_carried_item",
+    "SB_PLAY_SET_HELD": "play/serverbound/minecraft:set_carried_item",
     "SB_PLAY_ATTACK": "play/serverbound/minecraft:attack",
 }
 
@@ -321,6 +346,21 @@ def scan_scenarios(
     return coverage, [os.path.basename(p) for p in scenario_files]
 
 
+_GOOSE_COMMENT_OR_STRING_RE = re.compile(
+    r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/'
+)
+
+
+def _strip_goose_comments(text: str) -> str:
+    """Strip // and /* ... */ comments from Goose source while preserving string literals."""
+    def _repl(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        if tok.startswith('"'):
+            return tok
+        return "\n" * tok.count("\n")
+    return _GOOSE_COMMENT_OR_STRING_RE.sub(_repl, text)
+
+
 def scan_goose_tests(
     tests_dir: str,
     registries: dict[str, list[str]],
@@ -348,7 +388,7 @@ def scan_goose_tests(
         fname = os.path.basename(path)
         label = f"test:{fname}"
         with open(path, "r", encoding="utf-8", errors="replace") as f:
-            text = f.read()
+            text = _strip_goose_comments(f.read())
 
         # Detect exhaustive registry iteration loops (recorded in metadata, not inflated into per-entry claims)
         if re.search(r"for\s+\w+\s+in\s+35723", text):
@@ -441,7 +481,7 @@ def scan_goose_tests(
                 parts = const.split("_", 2)
                 if len(parts) == 3:
                     dir_map = {"CB": "clientbound", "SB": "serverbound"}
-                    phase_map = {"PLAY": "play", "CFG": "configuration", "LOGIN": "login", "STATUS": "status"}
+                    phase_map = {"PLAY": "play", "CFG": "configuration", "LOGIN": "login", "STATUS": "status", "HS": "handshake"}
                     d = dir_map.get(parts[0])
                     p = phase_map.get(parts[1])
                     if d and p:
@@ -496,6 +536,13 @@ def build_report(
         total = len(entries)
         covered = len(covered_map)
         pct = round((covered / total * 100.0), 2) if total > 0 else 0.0
+        # Strict 5-tier classification (T0..T4):
+        #   T0_uncovered: no static or runtime reference
+        #   T1_unit_test_only: referenced in comment-stripped Goose unit tests only
+        #   T2_scenario_declared: referenced in difftest scenario JSONs (prerequisite only)
+        #   T3_runtime_observed: decoded & observed on both oracle and candidate (filled by runtime_coverage)
+        #   T4_strict_certified: strict 0-diff parity certified (0 until certified)
+        t1_only = covered - by_scenario
         summary[reg] = {
             "total": total,
             "covered": covered,
@@ -503,11 +550,26 @@ def build_report(
             "coverage_pct": pct,
             "covered_by_scenarios": by_scenario,
             "covered_by_tests": by_test,
+            "tiers": {
+                "T0_uncovered": len(uncovered),
+                "T1_unit_test_only": t1_only,
+                "T2_scenario_declared": by_scenario,
+                "T3_runtime_observed": 0,
+                "T4_strict_certified": 0,
+            },
         }
         details[reg] = {
             "covered": covered_map,
             "uncovered": uncovered,
         }
+
+    overall_tiers = {
+        "T0_uncovered": sum(s["tiers"]["T0_uncovered"] for s in summary.values()),
+        "T1_unit_test_only": sum(s["tiers"]["T1_unit_test_only"] for s in summary.values()),
+        "T2_scenario_declared": sum(s["tiers"]["T2_scenario_declared"] for s in summary.values()),
+        "T3_runtime_observed": 0,
+        "T4_strict_certified": 0,
+    }
 
     return {
         "mc_version": "26.3",
@@ -522,8 +584,41 @@ def build_report(
             **metadata,
             "exhaustive_registry_loops": exhaustive_loops,
         },
+        "tiers": overall_tiers,
         "summary": summary,
         "details": details,
+    }
+
+
+def apply_runtime_tiers(report: dict[str, Any], runtime: dict[str, Any]) -> None:
+    """Update T0..T4 tier counts on a coverage report using paired runtime observations."""
+    rt_summary = runtime.get("summary", {})
+    rt_details = runtime.get("details", {})
+    for reg, stats in report["summary"].items():
+        rt_obs = set(rt_details.get(reg, {}).get("observed_on_both", {}).keys())
+        t4 = int(rt_summary.get(reg, {}).get("strict_certified", 0))
+        t3 = max(0, len(rt_obs) - t4)
+        covered_map = report["details"][reg]["covered"]
+        t2 = 0
+        t1 = 0
+        for entry, refs in covered_map.items():
+            if entry in rt_obs:
+                continue
+            if any(r.startswith("scenario:") for r in refs):
+                t2 += 1
+            else:
+                t1 += 1
+        t0 = max(0, stats["total"] - (t1 + t2 + t3 + t4))
+        stats["tiers"] = {
+            "T0_uncovered": t0,
+            "T1_unit_test_only": t1,
+            "T2_scenario_declared": t2,
+            "T3_runtime_observed": t3,
+            "T4_strict_certified": t4,
+        }
+    report["tiers"] = {
+        k: sum(s["tiers"][k] for s in report["summary"].values())
+        for k in ("T0_uncovered", "T1_unit_test_only", "T2_scenario_declared", "T3_runtime_observed", "T4_strict_certified")
     }
 
 
@@ -549,6 +644,16 @@ def format_summary_text(report: dict[str, Any]) -> str:
     lines.append("-" * 69)
     overall_pct = (cov_all / tot_all * 100.0) if tot_all else 0.0
     lines.append(f"{'TOTAL':<14} {tot_all:>6} {cov_all:>8} {tot_all - cov_all:>10} {overall_pct:>7.2f}%")
+
+    tiers = report.get("tiers")
+    if isinstance(tiers, dict):
+        lines.append(
+            f"5-Tier Split: T0(uncovered)={tiers.get('T0_uncovered', 0)} "
+            f"T1(unit_test_only)={tiers.get('T1_unit_test_only', 0)} "
+            f"T2(scenario_declared)={tiers.get('T2_scenario_declared', 0)} "
+            f"T3(runtime_observed)={tiers.get('T3_runtime_observed', 0)} "
+            f"T4(strict_certified)={tiers.get('T4_strict_certified', 0)}"
+        )
 
     loops = report["metadata"].get("exhaustive_registry_loops", {})
     if loops:
@@ -661,6 +766,7 @@ def main(argv: list[str] | None = None) -> int:
                 candidate_sha256 = hashlib.file_digest(binary, 'sha256').hexdigest()
         report['runtime'] = runtime_report(args.runtime_report, report, args.reports_dir, args.data_dir,
                                            candidate_sha256=candidate_sha256)
+        apply_runtime_tiers(report, report['runtime'])
 
     if args.json_out:
         if args.json_out == "-":

@@ -117,9 +117,17 @@ fn adv_criterion_bitmask(store: AdvancementStore&, username: const u8[:], adv_id
     return mask;
 }
 
+// Strips Java 26.3 `[component=...]` suffix from an item token before matching.
+fn adv_strip_item_components(tok: const u8[:]) -> const u8[:] {
+    for i in tok.len {
+        if tok[i] == '[' { return tok[..i]; }
+    }
+    return tok;
+}
+
 // Comprehensive gameplay triggers (deterministic, zero-heap).
 fn trigger_inventory_changed(store: AdvancementStore&, username: const u8[:], raw_item: const u8[:]) -> i32 {
-    let lc = lower_copy96(raw_item);
+    let lc = lower_copy96(adv_strip_item_components(raw_item));
     let item_name = strip_minecraft_prefix(lc);
     var lo: u64 = 0;
     var hi: u64 = 0;
@@ -240,6 +248,19 @@ fn trigger_inventory_changed(store: AdvancementStore&, username: const u8[:], ra
     if item_name == "axolotl_bucket" {
         adv_or_bit(lo, hi, 95);  // husbandry/root
         adv_or_bit(lo, hi, 120); // husbandry/axolotl_in_a_bucket
+    }
+    if item_name == "ochre_froglight" || item_name == "pearlescent_froglight" || item_name == "verdant_froglight" {
+        // Vanilla Java 26.3: husbandry/froglights requires all 3 froglight variants.
+        let had_before = adv_has(store, username, "minecraft:husbandry/froglights");
+        let granted_crit = adv_grant_criterion(store, username, 121, item_name);
+        if granted_crit {
+            let pidx = ensure_adv_player(store, username);
+            store.players[pidx].trigger_count++;
+        }
+        if !had_before && adv_has(store, username, "minecraft:husbandry/froglights") {
+            return 1;
+        }
+        return 0;
     }
 
     return adv_commit_trigger(store, username, lo, hi);

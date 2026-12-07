@@ -19,22 +19,34 @@ const INV_CELL_SIZE: f64 = 0.5;
 const HASH_P1:       u64 = 73856093;
 const HASH_P2:       u64 = 19349663;
 
-// Player-to-player push tuning (1:1 with LivingWorld internal/shared/constants/gameplay/physics.go).
-const PUSH_TICK_HZ:      i32 = 10;
-const PUSH_RADIUS:       f64 = 0.6;
-const PUSH_VERTICAL:     f64 = 1.0;
-const PUSH_STRENGTH:     f64 = 0.08;
-const PUSH_MAX_PER_TICK: f64 = 0.4;
+// Player-to-player push tuning & Vanilla Java 26.3 hitbox/cramming constants.
+const PUSH_TICK_HZ:                i32 = 10;
+const PUSH_RADIUS:                 f64 = 0.6;
+const PUSH_VERTICAL:               f64 = 1.8; // Vanilla standing player height (was 1.0)
+const PUSH_STRENGTH:               f64 = 0.08;
+const PUSH_MAX_PER_TICK:           f64 = 0.4;
+const PLAYER_HITBOX_WIDTH:         f64 = 0.6;
+const PLAYER_HEIGHT_STANDING:      f64 = 1.8;
+const PLAYER_HEIGHT_SNEAKING:      f64 = 1.5;
+const PLAYER_HEIGHT_SWIMMING:      f64 = 0.6; // swimming, crawling, fall-flying, spin-attack
+const PLAYER_HEIGHT_SLEEPING:      f64 = 0.2;
+const DEFAULT_MAX_ENTITY_CRAMMING: i32 = 24;  // GameRules.RULE_MAX_ENTITY_CRAMMING default
+const CRAMMING_DAMAGE:             f64 = 6.0; // 3 hearts per trigger (armor-bypassing)
+const CRAMMING_CHANCE_DENOM:       i32 = 4;   // 1-in-4 chance per tick (nextInt(4) == 0)
+const CRAMMING_CELL_SIZE:          f64 = 4.0; // 3x3 covers radius <= 3.7 (all living mobs incl. Ghasts + players)
+const CRAMMING_INV_CELL_SIZE:      f64 = 0.25;
 
 struct Body {
-    id:     i32,
-    x:      f64,
-    y:      f64,
-    z:      f64,
-    radius: f64 = 0.3,
-    push_x: f64 = 0.0,
-    push_z: f64 = 0.0,
-    dim:    i32 = 0,
+    id:       i32,
+    x:        f64,
+    y:        f64,
+    z:        f64,
+    radius:   f64 = 0.3,
+    height:   f64 = 1.8,
+    push_x:   f64 = 0.0,
+    push_z:   f64 = 0.0,
+    overlaps: i32 = 0, // count of other same-dim bodies overlapping this AABB (for maxEntityCramming)
+    dim:      i32 = 0,
 }
 
 struct PlayerPush {
@@ -61,6 +73,7 @@ struct PushPlayerCompact {
     x:         f64,
     y:         f64,
     z:         f64,
+    height:    f64 = 1.8,
     dim:       i32 = 0,
 }
 
@@ -83,6 +96,17 @@ root struct SpatialGrid {
     ends:          i32[GRID_BUCKETS] = [0; GRID_BUCKETS],
     occ:           u64[OCC_WORDS]    = [0; OCC_WORDS],
     entries:       GridEntry[>..<]   = [],
+}
+
+// Reusable zero-allocation CSR scratch for O(P + M) player cramming overlap queries (VP-PF06).
+root struct CrammingScratch {
+    bodies:  Body[>..]         = [],
+    sorted:  i32[>..]          = [],
+    buckets: u8[>..]           = [],
+    counts:  i32[GRID_BUCKETS] = [0; GRID_BUCKETS],
+    starts:  i32[GRID_BUCKETS] = [0; GRID_BUCKETS],
+    ends:    i32[GRID_BUCKETS] = [0; GRID_BUCKETS],
+    occ:     u64[OCC_WORDS]    = [0; OCC_WORDS],
 }
 
 // Linear prime bitmask hash: always in [0, GRID_BUCKETS - 1] for any positive or negative cell coordinates.
@@ -136,10 +160,11 @@ checkfree fn resolve_pushes_csr(bodies: Body[:], sorted: i32[:]) {
     var cursor: i32[GRID_BUCKETS] = [0; GRID_BUCKETS];
     var occ:    u64[OCC_WORDS]    = [0; OCC_WORDS];
 
-    // Pass 1: reset push outputs, count bodies per bucket, and populate occupancy bitmask.
+    // Pass 1: reset push/overlap outputs, count bodies per bucket, and populate occupancy bitmask.
     for i in n {
         bodies[i].push_x = 0.0;
         bodies[i].push_z = 0.0;
+        bodies[i].overlaps = 0;
         let b = cell_hash(cell_coord(bodies[i].x), cell_coord(bodies[i].z));
         counts[b] += 1;
         occ_set(occ, b);
@@ -170,9 +195,11 @@ checkfree fn resolve_pushes_csr(bodies: Body[:], sorted: i32[:]) {
         let bz = bodies[i].z;
         let bdim = bodies[i].dim;
         let br = bodies[i].radius;
+        let bh = bodies[i].height;
         let bid = bodies[i].id;
         var px = bodies[i].push_x;
         var pz = bodies[i].push_z;
+        var ov = bodies[i].overlaps;
 
         let cx = cell_coord(bx);
         let cz = cell_coord(bz);
@@ -191,29 +218,41 @@ checkfree fn resolve_pushes_csr(bodies: Body[:], sorted: i32[:]) {
                     for k in lo..hi {
                         let j = sorted[k] as i64;
                         if j > i && j < n {
-                            if bodies[j].dim == bdim && abs(by - bodies[j].y) < 1.8 {
+                            if bodies[j].dim == bdim
+                                && by < bodies[j].y + bodies[j].height
+                                && bodies[j].y < by + bh
+                            {
                                 let ox = bx - bodies[j].x;
                                 let oz = bz - bodies[j].z;
                                 let min_d = br + bodies[j].radius;
-                                let d2 = ox * ox + oz * oz;
-                                if d2 < min_d * min_d {
-                                    if d2 <= 0.0001 {
-                                        // Deterministic separation when two bodies overlap at the same XZ point.
-                                        let bjd = bodies[j].id;
-                                        let ox_i = if bid < bjd { -0.01 } else { 0.01 };
-                                        let ox_j = if bjd < bid { -0.01 } else { 0.01 };
-                                        let strength = (min_d - 0.01) * 0.25 / 0.01;
-                                        px += ox_i * strength;
-                                        bodies[j].push_x += ox_j * strength;
-                                    } else {
-                                        let d = sqrt(d2);
-                                        let strength = (min_d - d) * 0.25 / d;
-                                        let fx = ox * strength;
-                                        let fz = oz * strength;
-                                        px += fx;
-                                        pz += fz;
-                                        bodies[j].push_x -= fx;
-                                        bodies[j].push_z -= fz;
+                                if abs(ox) < min_d && abs(oz) < min_d {
+                                    if ov < 2147483647 { ov += 1; }
+                                    if bodies[j].overlaps < 2147483647 { bodies[j].overlaps += 1; }
+                                    let d2 = ox * ox + oz * oz;
+                                    if d2 < min_d * min_d {
+                                        if d2 <= 0.0001 {
+                                            // Deterministic separation when two bodies overlap at the same XZ point.
+                                            if min_d > 0.01 {
+                                                let bjd = bodies[j].id;
+                                                let push_mag = (min_d - 0.01) * 0.25;
+                                                if bid <= bjd {
+                                                    px -= push_mag;
+                                                    bodies[j].push_x += push_mag;
+                                                } else {
+                                                    px += push_mag;
+                                                    bodies[j].push_x -= push_mag;
+                                                }
+                                            }
+                                        } else {
+                                            let d = sqrt(d2);
+                                            let strength = (min_d - d) * 0.25 / d;
+                                            let fx = ox * strength;
+                                            let fz = oz * strength;
+                                            px += fx;
+                                            pz += fz;
+                                            bodies[j].push_x -= fx;
+                                            bodies[j].push_z -= fz;
+                                        }
                                     }
                                 }
                             }
@@ -226,6 +265,7 @@ checkfree fn resolve_pushes_csr(bodies: Body[:], sorted: i32[:]) {
 
         bodies[i].push_x = px;
         bodies[i].push_z = pz;
+        bodies[i].overlaps = ov;
     }
 }
 
@@ -235,8 +275,34 @@ fn resolve_pushes_with_scratch(bodies: Body[:], next: i32[>..<]&) {
     next.clear();
     if n == 0 { return; }
     for _ in n { next.push(0); }
-    if n < 2 { return; }
+    if n < 2 {
+        bodies[0].push_x = 0.0;
+        bodies[0].push_z = 0.0;
+        bodies[0].overlaps = 0;
+        return;
+    }
     resolve_pushes_csr(bodies, next);
+}
+
+// Returns Vanilla Java 26.3 player hitbox height for pose flags.
+fn player_pose_height(sneaking: bool, swimming: bool, elytra_flying: bool, sleeping: bool) -> f64 {
+    if sleeping { return PLAYER_HEIGHT_SLEEPING; }
+    if swimming || elytra_flying { return PLAYER_HEIGHT_SWIMMING; }
+    if sneaking { return PLAYER_HEIGHT_SNEAKING; }
+    return PLAYER_HEIGHT_STANDING;
+}
+
+// Vanilla Java 26.3 LivingEntity.pushEntities entity cramming predicate:
+// returns true when max_cramming > 0, at least max_cramming other non-passenger pushable entities
+// overlap this entity's AABB (overlap_count > max_cramming - 1, i.e. 25 total at default 24),
+// and the 1-in-4 per-tick RNG roll hits (rand_mod4 == 0).
+fn should_apply_cramming(overlap_count: i32, max_cramming: i32, rand_mod4: i32) -> bool {
+    return max_cramming > 0 && overlap_count >= max_cramming && rand_mod4 == 0;
+}
+
+// Returns Vanilla entity cramming damage (6.0 HP / 3 hearts, armor-bypassing) when triggered, else 0.0.
+fn cramming_damage(overlap_count: i32, max_cramming: i32, rand_mod4: i32) -> f64 {
+    return if should_apply_cramming(overlap_count, max_cramming, rand_mod4) { CRAMMING_DAMAGE } else { 0.0 };
 }
 
 // Resolves soft collision pushes across all bodies in O(N) average time using a flat spatial hash.
@@ -288,6 +354,7 @@ checkfree fn resolve_player_pushes_csr(
         let ax = compact[i].x;
         let ay = compact[i].y;
         let az = compact[i].z;
+        let a_height = compact[i].height;
         let a_ground = compact[i].on_ground;
         let a_dim = compact[i].dim;
         let a_eid = compact[i].entity_id;
@@ -312,12 +379,15 @@ checkfree fn resolve_player_pushes_csr(
                     for k in lo..hi {
                         let j = sorted[k] as i64;
                         if j > i && j < m {
-                            if compact[j].dim == a_dim && abs(compact[j].y - ay) < PUSH_VERTICAL {
+                            if compact[j].dim == a_dim
+                                && ay < compact[j].y + compact[j].height
+                                && compact[j].y < ay + a_height
+                            {
                                 let pdx = compact[j].x - ax;
                                 let pdz = compact[j].z - az;
                                 let dist_sq = pdx * pdx + pdz * pdz;
                                 if dist_sq < 0.000001 {
-                                    let dir = if a_eid < compact[j].entity_id { 1.0 } else { -1.0 };
+                                    let dir = if a_eid <= compact[j].entity_id { 1.0 } else { -1.0 };
                                     let vx = clamp_f64(dir * PUSH_STRENGTH, -PUSH_MAX_PER_TICK, PUSH_MAX_PER_TICK);
                                     if a_ground {
                                         lx -= vx;
@@ -373,7 +443,7 @@ fn resolve_player_pushes_with_scratch(
     for i in n {
         let p .= pmgr.players[i];
         if !p.online || !p.alive || p.entity_id == 0 || p.health <= 0.0 || p.gamemode == 3
-            || p.sleeping || p.riding_entity_id > 0 || p.pending_kb || p.hurt_time > 0 || p.kb_grace_ticks > 0 {
+            || p.sleeping || p.climbing || p.riding_entity_id > 0 || p.pending_kb || p.hurt_time > 0 || p.kb_grace_ticks > 0 {
             continue;
         }
         scratch.compact.push(PushPlayerCompact {
@@ -383,6 +453,7 @@ fn resolve_player_pushes_with_scratch(
             x:         p.x,
             y:         p.y,
             z:         p.z,
+            height:    player_pose_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping),
             dim:       p.dim,
         });
     }
@@ -483,6 +554,111 @@ checkfree fn grid_build_bodies_csr(
         }
         ends[b] = (dst + 1) as i32;
     }
+}
+
+// Resets a CrammingScratch for zero-allocation reuse across ticks.
+fn cramming_scratch_clear(sc: CrammingScratch&) {
+    sc.bodies.clear();
+    sc.sorted.clear();
+    sc.buckets.clear();
+}
+
+// Builds a single-hash CSR spatial index over `sc.bodies` at CRAMMING_CELL_SIZE (4.0b).
+fn cramming_build_csr(sc: CrammingScratch&) {
+    let n = sc.bodies.len;
+    sc.sorted.clear();
+    sc.buckets.clear();
+    for b in GRID_BUCKETS {
+        sc.counts[b] = 0;
+        sc.starts[b] = 0;
+        sc.ends[b] = 0;
+    }
+    for w in OCC_WORDS {
+        sc.occ[w] = 0;
+    }
+    if n == 0 { return; }
+
+    for i in n {
+        let b = cell_hash(
+            cell_coord_scaled(sc.bodies[i].x, CRAMMING_INV_CELL_SIZE),
+            cell_coord_scaled(sc.bodies[i].z, CRAMMING_INV_CELL_SIZE),
+        );
+        sc.buckets.push(b as u8);
+        sc.counts[b] += 1;
+        occ_set(sc.occ, b);
+        sc.sorted.push(0);
+    }
+
+    var acc: i32 = 0;
+    for b in GRID_BUCKETS {
+        sc.starts[b] = acc;
+        sc.ends[b] = acc;
+        acc += sc.counts[b];
+    }
+
+    for i in n {
+        let b = sc.buckets[i] as i64;
+        let dst = sc.ends[b] as i64;
+        if dst >= 0 && dst < n {
+            sc.sorted[dst] = i as i32;
+        }
+        sc.ends[b] = (dst + 1) as i32;
+    }
+}
+
+// Counts exact Vanilla AABB overlaps for a player at (dim, px, py, pz, pr, ph) using the 4-block CSR grid.
+// Early-exits once `overlaps >= max_needed` (exact Vanilla maxEntityCramming semantics).
+fn cramming_count_overlaps(
+    sc:         const CrammingScratch&,
+    self_idx:   i32,
+    dim:        i32,
+    px:         f64,
+    py:         f64,
+    pz:         f64,
+    pr:         f64,
+    ph:         f64,
+    max_needed: i32,
+) -> i32 {
+    let n = sc.bodies.len;
+    if n == 0 || max_needed <= 0 { return 0; }
+
+    let cx = cell_coord_scaled(px, CRAMMING_INV_CELL_SIZE);
+    let cz = cell_coord_scaled(pz, CRAMMING_INV_CELL_SIZE);
+    let rx0 = ((cx - 1) as! u32) * HASH_P1;
+    var rz = ((cz - 1) as! u32) * HASH_P2;
+    var overlaps: i32 = 0;
+
+    for _ in 3 {
+        var h = rx0 + rz;
+        for _ in 3 {
+            let b = (h & GRID_MASK) as i64;
+            h += HASH_P1;
+            if !occ_has(sc.occ, b) { continue; }
+            let lo = sc.starts[b] as i64;
+            let hi = sc.ends[b] as i64;
+            if lo >= 0 && hi <= n {
+                for k in lo..hi {
+                    let j_i32 = sc.sorted[k];
+                    if j_i32 == self_idx { continue; }
+                    let j = j_i32 as i64;
+                    if j >= 0 && j < n {
+                        let eb = sc.bodies[j];
+                        if eb.dim == dim
+                            && px - pr < eb.x + eb.radius && eb.x - eb.radius < px + pr
+                            && pz - pr < eb.z + eb.radius && eb.z - eb.radius < pz + pr
+                            && py < eb.y + eb.height && eb.y < py + ph {
+                            overlaps++;
+                            if overlaps >= max_needed {
+                                return overlaps;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        rz += HASH_P2;
+    }
+    return overlaps;
 }
 
 // Resets a SpatialGrid for zero-allocation reuse across ticks.

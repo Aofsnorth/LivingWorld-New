@@ -137,21 +137,37 @@ fn simplex_sample_2d(sn: SimplexNoise2D&, x_in: f64, y_in: f64) -> f32 {
     return (70.0 * (n0 + n1 + n2)) as f32;
 }
 
+// Vanilla Java 26.3 Nether dimension & noise_settings/nether.json constants:
+// - dimension_type: min_y=0, height=256, logical_height=128
+// - noise_settings: min_y=0, height=128, sea_level=32 (lava occupies y < 32, surface at Y=31)
+// - bedrock_floor: verticalGradient(bottom [0], aboveBottom(5) [5]) -> solid at y=0, gradient y=1..4
+// - bedrock_roof:  not(verticalGradient(belowTop(5) [122], top [127])) -> gradient y=123..126, solid at y=127
+const NETHER_MIN_Y:             i32 = 0;
+const NETHER_GEN_HEIGHT:        i32 = 128;
+const NETHER_DIM_HEIGHT:        i32 = 256;
+const NETHER_SEA_LEVEL:         i32 = 32;
+const NETHER_LAVA_SURFACE_Y:    i32 = 31;
+const NETHER_BEDROCK_FLOOR_MAX: i32 = 4;
+const NETHER_BEDROCK_ROOF_MIN:  i32 = 123;
+const NETHER_BEDROCK_ROOF_Y:    i32 = 127;
+
 // Nether bedrock roof (y=123..127) and floor (y=0..4) vertical gradient probability.
+// Out-of-bounds y (< 0 or >= 128, including open air above the Nether roof) returns 0.0.
 fn nether_bedrock_probability(y: i32) -> f64 {
-    if y <= 0 || y >= 127 { return 1.0; }
-    if y < 5 {
+    if y < NETHER_MIN_Y || y >= NETHER_GEN_HEIGHT { return 0.0; }
+    if y == NETHER_MIN_Y || y == NETHER_BEDROCK_ROOF_Y { return 1.0; }
+    if y <= NETHER_BEDROCK_FLOOR_MAX {
         return (5.0 - y) / 5.0;
     }
-    if y > 122 {
+    if y >= NETHER_BEDROCK_ROOF_MIN {
         return (y - 122.0) / 5.0;
     }
     return 0.0;
 }
 
 fn nether_default_block_for_y(y: i32) -> u16 {
-    if y >= 128 { return blocks::AIR; }
-    if y <= 0 || y == 127 { return blocks::BEDROCK; }
-    if y <= 31 { return blocks::LAVA; }
+    if y < NETHER_MIN_Y || y >= NETHER_GEN_HEIGHT { return blocks::AIR; }
+    if y == NETHER_MIN_Y || y == NETHER_BEDROCK_ROOF_Y { return blocks::BEDROCK; }
+    if y < NETHER_SEA_LEVEL { return blocks::LAVA; }
     return blocks::AIR;
 }

@@ -98,6 +98,7 @@ class RunCiTests(unittest.TestCase):
                     "goose_check_main",
                     "goose_check_tests",
                     "dag_check",
+                    "governance_check",
                     "goose_test_suite",
                     "goose_build",
                     "gen_indexes_check",
@@ -120,6 +121,20 @@ class RunCiTests(unittest.TestCase):
             (root / "tools" / "codegen" / "generated_module_index.json").unlink()
             steps_no_idx = run_ci.assemble_ci_steps(root, out_bin, python_exe="python3", skip_py_tests=True)
             self.assertNotIn("gen_indexes_check", [s.name for s in steps_no_idx])
+
+    def test_governance_check_fails_closed_when_script_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            out_bin = root / ".scratch" / "livingworld.exe"
+            write_tree(root, {"tools/cli/check_deps.py": ""})
+            self.assertFalse((root / "tools" / "cli" / "check_governance.py").exists())
+
+            steps = run_ci.assemble_ci_steps(root, out_bin, python_exe=sys.executable, skip_py_tests=True)
+            gov_steps = [s for s in steps if s.name == "governance_check"]
+            self.assertEqual(len(gov_steps), 1)
+            res = run_ci.run_step(gov_steps[0].name, gov_steps[0].cmd, root, {})
+            self.assertFalse(res["ok"])
+            self.assertNotEqual(res["returncode"], 0)
 
     def test_check_old_versions_posix_paths_and_detection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -42,15 +42,22 @@ struct WaypointLink {
     azimuth:  f32 = 0.0,
 }
 
-var g_waypoint_pkt:       u8[>..]           = [];
-var g_waypoint_body:      u8[>..]           = [];
-var g_waypoint_framed:    u8[>..]           = [];
-var g_waypoint_item_name: u8[>..]           = [];
-var g_waypoint_dims:      i32[>..]          = [];
-var g_waypoint_links:     WaypointLink[>..] = [];
+struct WaypointSlotMeta {
+    eid:  i32    = -1,
+    uuid: u8[16] = [0; 16],
+}
+
+var g_waypoint_pkt:       u8[>..]               = [];
+var g_waypoint_body:      u8[>..]               = [];
+var g_waypoint_framed:    u8[>..]               = [];
+var g_waypoint_item_name: u8[>..]               = [];
+var g_waypoint_dims:      i32[>..]              = [];
+var g_waypoint_slots:     WaypointSlotMeta[>..] = [];
+var g_waypoint_links:     WaypointLink[>..]     = [];
 
 fn reset_waypoint_state() {
     g_waypoint_dims.clear();
+    g_waypoint_slots.clear();
     g_waypoint_links.clear();
 }
 
@@ -164,7 +171,9 @@ fn remove_waypoint_link_at(idx: i64) {
     g_waypoint_links.pop();
 }
 
-// The player manager keeps append-only slots, so each entry keeps the same target.
+// Keeps `s.waypoints`, `g_waypoint_dims`, and `g_waypoint_slots` bounded to `pmgr.players.len`
+// and detects recycled player slots (VP-PF07 P0-1) via `entity_id` mismatch, untracking the
+// prior occupant's UUID and pruning any stale receiver/target links before reuse.
 fn ensure_waypoint_slots(s: Server&, pmgr: player::Manager&) {
     if s.waypoints.len == 0 {
         reset_waypoint_state();
@@ -172,11 +181,53 @@ fn ensure_waypoint_slots(s: Server&, pmgr: player::Manager&) {
     while s.waypoints.len < pmgr.players.len {
         s.waypoints.push(PlayerWaypoint {});
     }
+    while s.waypoints.len > pmgr.players.len {
+        s.waypoints.pop();
+    }
     while g_waypoint_dims.len < s.waypoints.len {
         g_waypoint_dims.push(0);
     }
     while g_waypoint_dims.len > s.waypoints.len {
         g_waypoint_dims.pop();
+    }
+    while g_waypoint_slots.len < s.waypoints.len {
+        g_waypoint_slots.push(WaypointSlotMeta {});
+    }
+    while g_waypoint_slots.len > s.waypoints.len {
+        g_waypoint_slots.pop();
+    }
+    for i in s.waypoints.len {
+        let cur_eid = pmgr.players[i].entity_id;
+        let prev_eid = g_waypoint_slots[i].eid;
+        if prev_eid >= 0 && prev_eid != cur_eid {
+            // Slot `i` was recycled for a new player: untrack the previous occupant's UUID
+            // from active receivers and clear all stale waypoint state/links for this index.
+            g_waypoint_pkt.clear();
+            java_packets::encode_waypoint_untrack(g_waypoint_pkt, g_waypoint_slots[i].uuid);
+            for &c in s.conns {
+                if c.fd < 0 || c.state != ConnState.Play || !c.receives_waypoints || c.player_idx == i {
+                    continue;
+                }
+                let li = find_waypoint_link(c.player_idx, i);
+                if li >= 0 {
+                    send_waypoint_frame(c, g_waypoint_pkt);
+                    remove_waypoint_link_at(li);
+                }
+            }
+            var li: i64 = 0;
+            while li < g_waypoint_links.len {
+                if g_waypoint_links[li].recv_idx == i || g_waypoint_links[li].tgt_idx == i {
+                    remove_waypoint_link_at(li);
+                    continue;
+                }
+                li++;
+            }
+            s.waypoints[i] = PlayerWaypoint {};
+            g_waypoint_dims[i] = pmgr.players[i].dim;
+            g_waypoint_slots[i] = WaypointSlotMeta { eid: cur_eid, uuid: pmgr.players[i].uuid };
+        } else if prev_eid < 0 {
+            g_waypoint_slots[i] = WaypointSlotMeta { eid: cur_eid, uuid: pmgr.players[i].uuid };
+        }
     }
 }
 
@@ -348,6 +399,15 @@ fn remove_player_waypoints(s: Server&, pmgr: player::Manager&, victim_idx: i64) 
             i++;
         }
         if g_waypoint_pkt.len > 0 { send_waypoint_frame(c, g_waypoint_pkt); }
+    }
+    // Prune any orphaned receiver links if the connection was already closed before cleanup.
+    var ri: i64 = 0;
+    while ri < g_waypoint_links.len {
+        if g_waypoint_links[ri].recv_idx == victim_idx {
+            remove_waypoint_link_at(ri);
+            continue;
+        }
+        ri++;
     }
     untrack_player_waypoint(s, pmgr, victim_idx);
 }

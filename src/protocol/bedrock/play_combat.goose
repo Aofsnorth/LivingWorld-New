@@ -292,6 +292,90 @@ fn handle_bedrock_tx_actions(
                     }
                 }
             }
+            var out_stacks: item::ItemStack[16] = [item::ItemStack {}; 16];
+            var orig_rem:   i32[16]             = [0; 16];
+            if valid && seen_len > 0 {
+                for i in seen_len {
+                    if !item::is_empty(orig_stacks[i]) {
+                        orig_rem[i] = orig_stacks[i].count as i32;
+                    }
+                }
+                // Pass 1: preserve in-place metadata first so unchanged/shrunk slots keep their exact stack.
+                for i in seen_len {
+                    let req_st = final_stacks[i];
+                    if !item::is_empty(req_st) && !item::is_empty(orig_stacks[i]) && orig_stacks[i].item_id == req_st.item_id {
+                        let req_cnt = req_st.count as i32;
+                        if req_cnt <= orig_rem[i] {
+                            out_stacks[i] = orig_stacks[i];
+                            out_stacks[i].count = req_st.count;
+                            orig_rem[i] = orig_rem[i] - req_cnt;
+                        }
+                    }
+                }
+                // Pass 2: assign remaining grown/moved slots strictly conserving (item_id, durability, potion_id).
+                for i in seen_len {
+                    let req_st = final_stacks[i];
+                    if item::is_empty(req_st) || !item::is_empty(out_stacks[i]) { continue; }
+                    var need: i32 = req_st.count as i32;
+                    var tmpl = item::empty_stack();
+                    if !item::is_empty(orig_stacks[i]) && orig_stacks[i].item_id == req_st.item_id && orig_rem[i] > 0 {
+                        tmpl = orig_stacks[i];
+                        let take = if orig_rem[i] < need { orig_rem[i] } else { need };
+                        orig_rem[i] = orig_rem[i] - take;
+                        need = need - take;
+                    } else {
+                        var picked:     i64 = -1;
+                        var best_avail: i32 = 0;
+                        for j in seen_len {
+                            if orig_rem[j] <= 0 || orig_stacks[j].item_id != req_st.item_id { continue; }
+                            let cand = orig_stacks[j];
+                            var avail: i32 = 0;
+                            for m in seen_len {
+                                if orig_rem[m] > 0 && orig_stacks[m].item_id == cand.item_id
+                                    && orig_stacks[m].durability == cand.durability
+                                    && orig_stacks[m].potion_id == cand.potion_id {
+                                    avail = avail + orig_rem[m];
+                                }
+                            }
+                            if avail >= need && (picked < 0 || avail < best_avail) {
+                                picked = j;
+                                best_avail = avail;
+                            }
+                        }
+                        if picked < 0 {
+                            valid = false;
+                            break;
+                        }
+                        tmpl = orig_stacks[picked];
+                    }
+                    if need > 0 {
+                        for j in seen_len {
+                            if need <= 0 { break; }
+                            if orig_rem[j] > 0 && orig_stacks[j].item_id == tmpl.item_id
+                                && orig_stacks[j].durability == tmpl.durability
+                                && orig_stacks[j].potion_id == tmpl.potion_id {
+                                let take = if orig_rem[j] < need { orig_rem[j] } else { need };
+                                orig_rem[j] = orig_rem[j] - take;
+                                need = need - take;
+                            }
+                        }
+                    }
+                    if need > 0 {
+                        valid = false;
+                        break;
+                    }
+                    out_stacks[i] = tmpl;
+                    out_stacks[i].count = req_st.count;
+                }
+                if valid {
+                    for i in seen_len {
+                        if orig_rem[i] != 0 {
+                            valid = false;
+                            break;
+                        }
+                    }
+                }
+            }
             if !valid {
                 sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
                 broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
@@ -299,23 +383,7 @@ fn handle_bedrock_tx_actions(
             }
             for i in seen_len {
                 let tslot = seen_slots[i];
-                let req_st = final_stacks[i];
-                var out_st = req_st;
-                if !item::is_empty(req_st) {
-                    if !item::is_empty(orig_stacks[i]) && orig_stacks[i].item_id == req_st.item_id {
-                        out_st = orig_stacks[i];
-                        out_st.count = req_st.count;
-                    } else {
-                        for j in seen_len {
-                            if !item::is_empty(orig_stacks[j]) && orig_stacks[j].item_id == req_st.item_id
-                                && (item::is_empty(final_stacks[j]) || final_stacks[j].item_id != req_st.item_id || final_stacks[j].count < orig_stacks[j].count) {
-                                out_st = orig_stacks[j];
-                                out_st.count = req_st.count;
-                                break;
-                            }
-                        }
-                    }
-                }
+                let out_st = out_stacks[i];
                 set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, tslot, out_st, containers);
                 if tslot == BEDROCK_SLOT_FURNACE_OUTPUT && !item::is_empty(orig_stacks[i]) && out_st.count < orig_stacks[i].count {
                     took_furnace_output = true;

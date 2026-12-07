@@ -423,6 +423,9 @@ fn is_vanilla_entity_summonable(vanilla_id: i32) -> bool {
     return vanilla_id >= 0 && vanilla_id < VANILLA_ENTITY_COUNT && vanilla_id != VANILLA_ENTITY_PLAYER && vanilla_id != VANILLA_ENTITY_FISHING_BOBBER;
 }
 
+// Returns true iff Vanilla Java 26.3 EntityType.isAllowedInPeaceful() == false
+// (exact 38 EntityTypes.<clinit> .notInPeaceful() entries; Piglin (102) & Shulker (115)
+// are allowed in Peaceful).
 fn is_vanilla_entity_hostile(vanilla_id: i32) -> bool {
     return match vanilla_id {
         14 => true,
@@ -445,11 +448,9 @@ fn is_vanilla_entity_hostile(vanilla_id: i32) -> bool {
         81 => true,
         98 => true,
         100 => true,
-        102 => true,
         103 => true,
         104 => true,
         112 => true,
-        115 => true,
         117 => true,
         118 => true,
         120 => true,
@@ -467,6 +468,10 @@ fn is_vanilla_entity_hostile(vanilla_id: i32) -> bool {
         158 => true,
         _ => false,
     };
+}
+
+fn is_vanilla_entity_allowed_in_peaceful(vanilla_id: i32) -> bool {
+    return !is_vanilla_entity_hostile(vanilla_id);
 }
 
 fn is_vanilla_entity_living(vanilla_id: i32) -> bool {
@@ -549,46 +554,81 @@ fn vanilla_entity_max_health(vanilla_id: i32) -> f32 {
         2 => 20.0,    // allay
         4 => 12.0,    // armadillo
         7 => 14.0,    // axolotl
+        10 => 6.0,    // bat
         11 => 10.0,   // bee
         16 => 16.0,   // bogged
         17 => 30.0,   // breeze
         19 => 32.0,   // camel
+        20 => 32.0,   // camel_husk
         21 => 10.0,   // cat
+        22 => 12.0,   // cave_spider
+        26 => 4.0,    // chicken
+        27 => 3.0,    // cod
+        28 => 12.0,   // copper_golem
+        30 => 10.0,   // cow
         31 => 1.0,    // creaking
         36 => 10.0,   // dolphin
         37 => 53.0,   // donkey
         39 => 20.0,   // drowned
+        41 => 80.0,   // elder_guardian
+        42 => 40.0,   // enderman
         43 => 8.0,    // endermite
         44 => 200.0,  // ender_dragon
         47 => 24.0,   // evoker
         55 => 10.0,   // fox
         56 => 10.0,   // frog
+        58 => 10.0,   // ghast
         59 => 20.0,   // happy_ghast
+        60 => 100.0,  // giant
         62 => 10.0,   // glow_squid
         63 => 10.0,   // goat
+        64 => 30.0,   // guardian
         65 => 40.0,   // hoglin
         67 => 53.0,   // horse
+        69 => 32.0,   // illusioner
+        71 => 100.0,  // iron_golem
         79 => 30.0,   // llama
+        87 => 10.0,   // mooshroom
         88 => 53.0,   // mule
+        89 => 15.0,   // nautilus
         92 => 10.0,   // ocelot
         97 => 20.0,   // panda
+        98 => 16.0,   // parched
         99 => 6.0,    // parrot
         100 => 20.0,  // phantom
+        101 => 10.0,  // pig
         102 => 16.0,  // piglin
         103 => 50.0,  // piglin_brute
         104 => 24.0,  // pillager
         105 => 30.0,  // polar_bear
+        110 => 3.0,   // pufferfish
+        111 => 3.0,   // rabbit
         112 => 100.0, // ravager
+        113 => 3.0,   // salmon
+        114 => 8.0,   // sheep
         115 => 30.0,  // shulker
+        117 => 8.0,   // silverfish
+        119 => 15.0,  // skeleton_horse
         122 => 14.0,  // sniffer
+        124 => 4.0,   // snow_golem
+        127 => 16.0,  // spider
+        130 => 10.0,  // squid
         132 => 20.0,  // strider
+        133 => 4.0,   // sulfur_cube (size 1: 4 * size)
+        134 => 6.0,   // tadpole
+        138 => 30.0,  // trader_llama
+        140 => 3.0,   // tropical_fish
         141 => 30.0,  // turtle
         142 => 14.0,  // vex
         144 => 24.0,  // vindicator
         145 => 20.0,  // wandering_trader
         146 => 500.0, // warden
+        148 => 26.0,  // witch
         149 => 300.0, // wither
+        152 => 8.0,   // wolf (wild)
         153 => 40.0,  // zoglin
+        155 => 25.0,  // zombie_horse
+        156 => 15.0,  // zombie_nautilus
         _ => 20.0,
     };
 }
@@ -599,26 +639,40 @@ fn vanilla_entity_move_speed(vanilla_id: i32) -> f64 {
         4 => 0.14,    // armadillo
         7 => 1.0,     // axolotl
         11 => 0.3,    // bee
+        14 => 0.23,   // blaze
         16 => 0.25,   // bogged
         17 => 0.6,    // breeze
         19 => 0.09,   // camel
+        20 => 0.09,   // camel_husk
         21 => 0.3,    // cat
+        22 => 0.3,    // cave_spider
+        28 => 0.2,    // copper_golem
+        30 => 0.2,    // cow
         31 => 0.4,    // creaking
         36 => 1.2,    // dolphin
         37 => 0.175,  // donkey
         39 => 0.23,   // drowned
+        41 => 0.3,    // elder_guardian
+        42 => 0.3,    // enderman
         43 => 0.25,   // endermite
         44 => 0.7,    // ender_dragon
         47 => 0.5,    // evoker
         55 => 0.3,    // fox
         56 => 0.25,   // frog
         59 => 0.05,   // happy_ghast
+        60 => 0.5,    // giant
         62 => 0.7,    // glow_squid
         63 => 0.4,    // goat
+        64 => 0.5,    // guardian
         65 => 0.3,    // hoglin
         67 => 0.225,  // horse
+        68 => 0.23,   // husk
+        69 => 0.5,    // illusioner
         79 => 0.175,  // llama
+        81 => 0.2,    // magma_cube
+        87 => 0.2,    // mooshroom
         88 => 0.175,  // mule
+        89 => 1.0,    // nautilus
         92 => 0.3,    // ocelot
         97 => 0.15,   // panda
         99 => 0.4,    // parrot
@@ -627,17 +681,160 @@ fn vanilla_entity_move_speed(vanilla_id: i32) -> f64 {
         103 => 0.35,  // piglin_brute
         104 => 0.35,  // pillager
         105 => 0.25,  // polar_bear
+        111 => 0.3,   // rabbit
         112 => 0.3,   // ravager
+        114 => 0.23,  // sheep
         115 => 0.0,   // shulker
+        119 => 0.2,   // skeleton_horse
         122 => 0.09,  // sniffer
+        124 => 0.2,   // snow_golem
+        127 => 0.3,   // spider
+        130 => 0.7,   // squid
         132 => 0.175, // strider
+        134 => 1.0,   // tadpole
+        138 => 0.175, // trader_llama
         141 => 0.25,  // turtle
         142 => 1.0,   // vex
+        143 => 0.5,   // villager
         144 => 0.35,  // vindicator
         145 => 0.5,   // wandering_trader
         146 => 0.3,   // warden
         149 => 0.6,   // wither
+        152 => 0.3,   // wolf
         153 => 0.3,   // zoglin
+        154 => 0.23,  // zombie
+        155 => 0.2,   // zombie_horse
+        156 => 1.1,   // zombie_nautilus
+        157 => 0.23,  // zombie_villager
+        158 => 0.23,  // zombified_piglin
+        159 => 0.1,   // player
         _ => 0.25,
+    };
+}
+
+// Vanilla Java 26.3 EntityTypes.<clinit> hitbox (width, height, eye_height) for all 93 living entities.
+fn vanilla_entity_dimensions(vanilla_id: i32) -> f64, f64, f64 {
+    if vanilla_id == 2 { return 0.35, 0.6, 0.36; } // allay
+    if vanilla_id == 4 { return 0.7, 0.65, 0.26; } // armadillo
+    if vanilla_id == 5 { return 0.5, 1.975, 1.7775; } // armor_stand
+    if vanilla_id == 7 { return 0.75, 0.42, 0.2751; } // axolotl
+    if vanilla_id == 10 { return 0.5, 0.9, 0.45; } // bat
+    if vanilla_id == 11 { return 0.55, 0.5, 0.3; } // bee
+    if vanilla_id == 14 { return 0.6, 1.8, 1.53; } // blaze
+    if vanilla_id == 16 { return 0.6, 1.99, 1.74; } // bogged
+    if vanilla_id == 17 { return 0.6, 1.77, 1.3452; } // breeze
+    if vanilla_id == 19 { return 1.7, 2.375, 2.275; } // camel
+    if vanilla_id == 20 { return 1.7, 2.375, 2.275; } // camel_husk
+    if vanilla_id == 21 { return 0.6, 0.7, 0.35; } // cat
+    if vanilla_id == 22 { return 0.7, 0.5, 0.45; } // cave_spider
+    if vanilla_id == 26 { return 0.4, 0.7, 0.644; } // chicken
+    if vanilla_id == 27 { return 0.5, 0.3, 0.195; } // cod
+    if vanilla_id == 28 { return 0.49, 0.98, 0.8125; } // copper_golem
+    if vanilla_id == 30 { return 0.9, 1.4, 1.3; } // cow
+    if vanilla_id == 31 { return 0.9, 2.7, 2.3; } // creaking
+    if vanilla_id == 32 { return 0.6, 1.7, 1.445; } // creeper
+    if vanilla_id == 36 { return 0.9, 0.6, 0.3; } // dolphin
+    if vanilla_id == 37 { return 1.3964844, 1.5, 1.425; } // donkey
+    if vanilla_id == 39 { return 0.6, 1.95, 1.74; } // drowned
+    if vanilla_id == 41 { return 1.9975, 1.9975, 0.99875; } // elder_guardian
+    if vanilla_id == 42 { return 0.6, 2.9, 2.55; } // enderman
+    if vanilla_id == 43 { return 0.4, 0.3, 0.13; } // endermite
+    if vanilla_id == 44 { return 16.0, 8.0, 6.8; } // ender_dragon
+    if vanilla_id == 47 { return 0.6, 1.95, 1.6575; } // evoker
+    if vanilla_id == 55 { return 0.6, 0.7, 0.4; } // fox
+    if vanilla_id == 56 { return 0.5, 0.5, 0.425; } // frog
+    if vanilla_id == 58 { return 4.0, 4.0, 2.6; } // ghast
+    if vanilla_id == 59 { return 4.0, 4.0, 2.6; } // happy_ghast
+    if vanilla_id == 60 { return 3.6, 12.0, 10.44; } // giant
+    if vanilla_id == 62 { return 0.8, 0.8, 0.4; } // glow_squid
+    if vanilla_id == 63 { return 0.9, 1.3, 1.105; } // goat
+    if vanilla_id == 64 { return 0.85, 0.85, 0.425; } // guardian
+    if vanilla_id == 65 { return 1.3964844, 1.4, 1.19; } // hoglin
+    if vanilla_id == 67 { return 1.3964844, 1.6, 1.52; } // horse
+    if vanilla_id == 68 { return 0.6, 1.95, 1.74; } // husk
+    if vanilla_id == 69 { return 0.6, 1.95, 1.6575; } // illusioner
+    if vanilla_id == 71 { return 1.4, 2.7, 2.295; } // iron_golem
+    if vanilla_id == 79 { return 0.9, 1.87, 1.7765; } // llama
+    if vanilla_id == 81 { return 0.52, 0.52, 0.325; } // magma_cube (size 1)
+    if vanilla_id == 84 { return 0.6, 1.8, 1.62; } // mannequin
+    if vanilla_id == 87 { return 0.9, 1.4, 1.3; } // mooshroom
+    if vanilla_id == 88 { return 1.3964844, 1.6, 1.52; } // mule
+    if vanilla_id == 89 { return 0.875, 0.95, 0.2751; } // nautilus
+    if vanilla_id == 92 { return 0.6, 0.7, 0.595; } // ocelot
+    if vanilla_id == 97 { return 1.3, 1.25, 1.0625; } // panda
+    if vanilla_id == 98 { return 0.6, 1.99, 1.74; } // parched
+    if vanilla_id == 99 { return 0.5, 0.9, 0.54; } // parrot
+    if vanilla_id == 100 { return 0.9, 0.5, 0.175; } // phantom
+    if vanilla_id == 101 { return 0.9, 0.9, 0.765; } // pig
+    if vanilla_id == 102 { return 0.6, 1.95, 1.79; } // piglin
+    if vanilla_id == 103 { return 0.6, 1.95, 1.79; } // piglin_brute
+    if vanilla_id == 104 { return 0.6, 1.95, 1.6575; } // pillager
+    if vanilla_id == 105 { return 1.4, 1.4, 1.19; } // polar_bear
+    if vanilla_id == 110 { return 0.7, 0.7, 0.455; } // pufferfish
+    if vanilla_id == 111 { return 0.49, 0.6, 0.59; } // rabbit
+    if vanilla_id == 112 { return 1.95, 2.2, 1.87; } // ravager
+    if vanilla_id == 113 { return 0.7, 0.4, 0.26; } // salmon
+    if vanilla_id == 114 { return 0.9, 1.3, 1.235; } // sheep
+    if vanilla_id == 115 { return 1.0, 1.0, 0.5; } // shulker
+    if vanilla_id == 117 { return 0.4, 0.3, 0.13; } // silverfish
+    if vanilla_id == 118 { return 0.6, 1.99, 1.74; } // skeleton
+    if vanilla_id == 119 { return 1.3964844, 1.6, 1.52; } // skeleton_horse
+    if vanilla_id == 120 { return 0.52, 0.52, 0.325; } // slime (size 1)
+    if vanilla_id == 122 { return 1.9, 1.75, 1.05; } // sniffer
+    if vanilla_id == 124 { return 0.7, 1.9, 1.7; } // snow_golem
+    if vanilla_id == 127 { return 1.4, 0.9, 0.65; } // spider
+    if vanilla_id == 130 { return 0.8, 0.8, 0.4; } // squid
+    if vanilla_id == 131 { return 0.6, 1.99, 1.74; } // stray
+    if vanilla_id == 132 { return 0.9, 1.7, 1.445; } // strider
+    if vanilla_id == 133 { return 0.49, 0.49, 0.175; } // sulfur_cube (size 1)
+    if vanilla_id == 134 { return 0.4, 0.3, 0.195; } // tadpole
+    if vanilla_id == 138 { return 0.9, 1.87, 1.7765; } // trader_llama
+    if vanilla_id == 140 { return 0.5, 0.4, 0.26; } // tropical_fish
+    if vanilla_id == 141 { return 1.2, 0.4, 0.34; } // turtle
+    if vanilla_id == 142 { return 0.4, 0.8, 0.51875; } // vex
+    if vanilla_id == 143 { return 0.6, 1.95, 1.62; } // villager
+    if vanilla_id == 144 { return 0.6, 1.95, 1.6575; } // vindicator
+    if vanilla_id == 145 { return 0.6, 1.95, 1.62; } // wandering_trader
+    if vanilla_id == 146 { return 0.9, 2.9, 2.465; } // warden
+    if vanilla_id == 148 { return 0.6, 1.95, 1.62; } // witch
+    if vanilla_id == 149 { return 0.9, 3.5, 2.975; } // wither
+    if vanilla_id == 150 { return 0.7, 2.4, 2.1; } // wither_skeleton
+    if vanilla_id == 152 { return 0.6, 0.85, 0.68; } // wolf
+    if vanilla_id == 153 { return 1.3964844, 1.4, 1.19; } // zoglin
+    if vanilla_id == 154 { return 0.6, 1.95, 1.74; } // zombie
+    if vanilla_id == 155 { return 1.3964844, 1.6, 1.52; } // zombie_horse
+    if vanilla_id == 156 { return 0.875, 0.95, 0.2751; } // zombie_nautilus
+    if vanilla_id == 157 { return 0.6, 1.95, 1.74; } // zombie_villager
+    if vanilla_id == 158 { return 0.6, 1.95, 1.79; } // zombified_piglin
+    if vanilla_id == 159 { return 0.6, 1.8, 1.62; } // player
+    return 0.6, 1.8, 1.53;
+}
+
+// Base XP drop for generic Vanilla Java 26.3 entities not mapped to the 30-species table.
+fn vanilla_entity_xp_drop(vanilla_id: i32) -> i32 {
+    if !is_vanilla_entity_living(vanilla_id) { return 0; }
+    return match vanilla_id {
+        5 => 0,     // armor_stand
+        10 => 0,    // bat
+        28 => 0,    // copper_golem
+        31 => 0,    // creaking
+        41 => 10,   // elder_guardian
+        43 => 3,    // endermite
+        44 => 500,  // ender_dragon (re-summon base; first kill 12000)
+        47 => 10,   // evoker
+        64 => 10,   // guardian
+        71 => 0,    // iron_golem
+        84 => 0,    // mannequin
+        103 => 20,  // piglin_brute
+        112 => 20,  // ravager
+        124 => 0,   // snow_golem
+        133 => 1,   // sulfur_cube (1 + nextInt(2))
+        134 => 0,   // tadpole
+        142 => 3,   // vex
+        143 => 0,   // villager
+        145 => 0,   // wandering_trader
+        146 => 5,   // warden
+        149 => 50,  // wither
+        _ => if is_vanilla_entity_hostile(vanilla_id) { 5 } else { 2 },
     };
 }

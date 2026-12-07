@@ -11,6 +11,7 @@ Examples (run an instrumented binary on an otherwise idle host):
   python tools/bench/bench_mspt.py --binary ./livingworld.exe --scenario world_io
   python tools/bench/bench_mspt.py --binary ./livingworld.exe --workload lava --lava-trials 3
   python tools/bench/bench_mspt.py --compare-reports baseline.json candidate.json
+  python tools/bench/bench_mspt.py --abba --baseline-binary ./livingworld_base.exe --candidate-binary ./livingworld.exe --scenario idle
   python tools/bench/bench_mspt.py --binary ./livingworld.exe --scenario idle --run-oracle
   python tools/bench/bench_mspt.py --lw-report lw_idle.json --run-oracle --oracle-out java263_idle.json
   python tools/bench/bench_mspt.py --self-test
@@ -415,6 +416,25 @@ def percentile(sorted_vals: list[float], p: float) -> float:
     return sorted_vals[f] + (sorted_vals[c] - sorted_vals[f]) * (k - f)
 
 
+def compute_dispersion(sorted_vals: list[float], digits: int = 6) -> dict:
+    """Compute dispersion statistics (stdev, p25, p75, IQR, CV) on a non-empty sorted sequence."""
+    if not sorted_vals:
+        raise ValueError("Cannot compute dispersion of empty sequence")
+    mean_v = statistics.fmean(sorted_vals)
+    stdev_v = statistics.stdev(sorted_vals) if len(sorted_vals) >= 2 else 0.0
+    p25_v = percentile(sorted_vals, 25)
+    p75_v = percentile(sorted_vals, 75)
+    iqr_v = p75_v - p25_v
+    cv_v = (stdev_v / mean_v) if mean_v > 0 else 0.0
+    return {
+        "stdev": round(stdev_v, digits),
+        "p25": round(p25_v, digits),
+        "p75": round(p75_v, digits),
+        "iqr": round(iqr_v, digits),
+        "cv": round(cv_v, digits),
+    }
+
+
 def summarize_mspt(samples: list[TickSample], preceding: TickSample, ticks: int,
                    expected_online: int) -> dict:
     if len(samples) != ticks:
@@ -430,6 +450,7 @@ def summarize_mspt(samples: list[TickSample], preceding: TickSample, ticks: int,
                              f"observed {sample.online} (preceding: {prev.online})")
         prev = sample
     s = sorted(sample.work_ns / 1_000_000 for sample in samples)
+    disp = compute_dispersion(s, digits=6)
     elapsed_sec = (samples[-1].end_ns - preceding.end_ns) / 1_000_000_000
     return {
         "ticks": ticks,
@@ -439,7 +460,12 @@ def summarize_mspt(samples: list[TickSample], preceding: TickSample, ticks: int,
         "total_wall_sec": round(elapsed_sec, 6),
         "effective_tps": round(ticks / elapsed_sec, 4),
         "mspt_mean": round(statistics.fmean(s), 6),
+        "mspt_stdev": disp["stdev"],
+        "mspt_p25": disp["p25"],
         "mspt_p50": round(percentile(s, 50), 6),
+        "mspt_p75": disp["p75"],
+        "mspt_iqr": disp["iqr"],
+        "mspt_cv": disp["cv"],
         "mspt_p95": round(percentile(s, 95), 6),
         "mspt_p99": round(percentile(s, 99), 6),
         "mspt_min": round(s[0], 6),
@@ -470,7 +496,9 @@ def summarize_rss(rss_samples: list[int], peak_bytes: int | None = None,
             "sample_count": 0,
             "rss_bytes_min": None,
             "rss_bytes_mean": None,
+            "rss_bytes_stdev": None,
             "rss_bytes_p50": None,
+            "rss_bytes_iqr": None,
             "rss_bytes_p95": None,
             "rss_bytes_max": None,
             "rss_peak_bytes": peak,
@@ -481,13 +509,16 @@ def summarize_rss(rss_samples: list[int], peak_bytes: int | None = None,
             "bytes_per_entity": round(peak / entity_count, 2) if peak and entity_count else None,
         }
     vals = sorted(float(x) for x in rss_samples)
+    disp = compute_dispersion(vals, digits=2)
     rss_max = int(vals[-1])
     peak = max(rss_max, peak_bytes or 0)
     return {
         "sample_count": len(vals),
         "rss_bytes_min": int(vals[0]),
         "rss_bytes_mean": round(statistics.fmean(vals), 2),
+        "rss_bytes_stdev": disp["stdev"],
         "rss_bytes_p50": round(percentile(vals, 50), 2),
+        "rss_bytes_iqr": disp["iqr"],
         "rss_bytes_p95": round(percentile(vals, 95), 2),
         "rss_bytes_max": rss_max,
         "rss_peak_bytes": peak,
@@ -505,7 +536,9 @@ def summarize_join_times(join_records: list[dict]) -> dict:
             "count": 0,
             "join_ms_min": None,
             "join_ms_mean": None,
+            "join_ms_stdev": None,
             "join_ms_p50": None,
+            "join_ms_iqr": None,
             "join_ms_p95": None,
             "join_ms_p99": None,
             "join_ms_max": None,
@@ -516,11 +549,14 @@ def summarize_join_times(join_records: list[dict]) -> dict:
     login_vals = sorted(float(r["login_ms"]) for r in join_records)
     if any(not math.isfinite(v) or v < 0 for v in (*join_vals, *login_vals)):
         raise ValueError("Join/login durations must be finite and non-negative")
+    disp = compute_dispersion(join_vals, digits=3)
     return {
         "count": len(join_vals),
         "join_ms_min": round(join_vals[0], 3),
         "join_ms_mean": round(statistics.fmean(join_vals), 3),
+        "join_ms_stdev": disp["stdev"],
         "join_ms_p50": round(percentile(join_vals, 50), 3),
+        "join_ms_iqr": disp["iqr"],
         "join_ms_p95": round(percentile(join_vals, 95), 3),
         "join_ms_p99": round(percentile(join_vals, 99), 3),
         "join_ms_max": round(join_vals[-1], 3),
@@ -638,6 +674,25 @@ def oracle_level_type_for_world(world_type: str) -> str:
     return "minecraft:normal" if world_type == "overworld" else "minecraft:flat"
 
 
+def validate_zero_bot_oracle_workload(workload_spec: dict) -> None:
+    """Fail closed if a 0-bot Java oracle capture is asked to impersonate a bot/lava/chunkgen workload."""
+    if not isinstance(workload_spec, dict):
+        raise ValueError("Oracle workload_spec must be a JSON object")
+    for key in ("bots", "java_bots", "client_count"):
+        val = workload_spec.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+            raise ValueError(
+                f"0-bot --run-oracle only supports 0-bot idle/world_io workloads (got {key}={int(val)}); "
+                "refusing to stamp a multi-bot workload_fingerprint onto a 0-bot Java oracle report"
+            )
+    version = workload_spec.get("version")
+    workload = workload_spec.get("workload")
+    if version in ("lava_contact_v1", "chunkgen_v1") or workload in ("lava", "chunkgen"):
+        raise ValueError(
+            f"0-bot --run-oracle cannot replicate workload={workload or version!r} without equivalent bot traffic"
+        )
+
+
 def build_java_oracle_report_from_telemetry(
     tick_query_output: str,
     workload_spec: dict,
@@ -666,6 +721,8 @@ def build_java_oracle_report_from_telemetry(
         "sample_count": parsed["sample_count"],
         "effective_tps": effective_tps,
         "tick_query_measurement_mode": parsed["measurement_mode"],
+        "oracle_bots": 0,
+        "oracle_equivalence_verified": True,
     }
     if boot_sec is not None:
         startup_ms = round(boot_sec * 1000.0, 3)
@@ -710,6 +767,7 @@ def capture_java_oracle_report(
     """Launch official Java 26.3 server.jar via run_java_oracle.py and capture /tick query telemetry."""
     if not math.isfinite(settle_sec) or settle_sec < 0:
         raise ValueError("--oracle-settle-sec must be finite and non-negative")
+    validate_zero_bot_oracle_workload(workload_spec)
     oracle_dir = str(Path(__file__).resolve().parents[1] / "oracle")
     if oracle_dir not in sys.path:
         sys.path.insert(0, oracle_dir)
@@ -777,6 +835,7 @@ def run_oracle_comparison_pipeline(
     spec = lw_report.get("workload_spec")
     if not isinstance(spec, dict) or workload_fingerprint(spec) != lw_report.get("workload_fingerprint"):
         raise ValueError("LivingWorld report lacks a valid workload_spec/workload_fingerprint for oracle capture")
+    validate_zero_bot_oracle_workload(spec)
     oracle_report = oracle_capture_fn(spec)
     comparison = compare_reports(
         oracle_report,
@@ -904,8 +963,8 @@ def compare_reports(baseline: dict, candidate: dict,
             }
 
     if not timing_gate_valid:
-        gate_status = "pending_exclusive_slot"
-        ok = True
+        gate_status = "pending_exclusive_slot" if not regressions else "pending_exclusive_slot_regression"
+        ok = not regressions
     elif mode == "livingworld_vs_livingworld":
         gate_status = "pass" if not regressions else "fail_regression_budget"
         ok = not regressions
@@ -926,6 +985,183 @@ def compare_reports(baseline: dict, candidate: dict,
         "regressions": regressions,
         "oracle_misses": oracle_misses,
         "deterministic_proxy_comparison": proxy_comparison,
+    }
+
+
+def _pool_arm_tick_mspt(arm_reports: list[dict]) -> dict | None:
+    """Pool raw tick_samples across arm trials if available, computing full percentiles and dispersion."""
+    pooled_ms: list[float] = []
+    for rep in arm_reports:
+        raw = rep.get("tick_samples")
+        if not isinstance(raw, list) or not raw:
+            return None
+        for sample in raw:
+            if not isinstance(sample, dict) or "work_ns" not in sample:
+                return None
+            pooled_ms.append(float(sample["work_ns"]) / 1_000_000.0)
+    if not pooled_ms:
+        return None
+    s = sorted(pooled_ms)
+    disp = compute_dispersion(s, digits=6)
+    return {
+        "sample_count": len(s),
+        "mspt_mean": round(statistics.fmean(s), 6),
+        "mspt_stdev": disp["stdev"],
+        "mspt_p25": disp["p25"],
+        "mspt_p50": round(percentile(s, 50), 6),
+        "mspt_p75": disp["p75"],
+        "mspt_iqr": disp["iqr"],
+        "mspt_cv": disp["cv"],
+        "mspt_p95": round(percentile(s, 95), 6),
+        "mspt_p99": round(percentile(s, 99), 6),
+        "mspt_min": round(s[0], 6),
+        "mspt_max": round(s[-1], 6),
+        "ticks_over_50ms": sum(x > TARGET_TICK_MS for x in s),
+    }
+
+
+def summarize_abba(
+    runs: list[dict],
+    regression_threshold: float = DEFAULT_REGRESSION_THRESHOLD,
+    allow_shared_load: bool = False,
+) -> dict:
+    """Analyze balanced A->B->B->A interleaved benchmark runs with paired deltas and dispersion."""
+    if not isinstance(runs, list) or len(runs) < 4 or len(runs) % 4 != 0:
+        raise ValueError("A/B/B/A requires a non-empty multiple of 4 runs (A1, B1, B2, A2 per round)")
+    if not math.isfinite(regression_threshold) or regression_threshold < 0:
+        raise ValueError("regression_threshold must be finite and non-negative")
+
+    expected_pattern = ("A", "B", "B", "A")
+    schedule: list[str] = []
+    arm_a_reports: list[dict] = []
+    arm_b_reports: list[dict] = []
+    pairs: list[tuple[dict, dict]] = []
+    ref_report: dict | None = None
+    slots: list[str] = []
+
+    for blk in range(0, len(runs), 4):
+        block = runs[blk:blk + 4]
+        for idx, item in enumerate(block):
+            if not isinstance(item, dict) or item.get("arm") != expected_pattern[idx]:
+                raise ValueError(
+                    f"A/B/B/A order violation at index {blk + idx}: "
+                    f"expected arm {expected_pattern[idx]!r}, got {item.get('arm') if isinstance(item, dict) else None!r}"
+                )
+            rep = item.get("report")
+            if not isinstance(rep, dict) or not rep.get("ok"):
+                err = rep.get("error") if isinstance(rep, dict) else "invalid report"
+                raise ValueError(f"A/B/B/A run {item.get('slot', blk + idx)} failed: {err}")
+            if ref_report is None:
+                verify_workload_match(rep, rep)
+                ref_report = rep
+            else:
+                verify_workload_match(rep, ref_report)
+            prov = rep.get("provenance") if isinstance(rep.get("provenance"), dict) else {}
+            slots.append(prov.get("execution_slot", "exclusive"))
+            schedule.append(str(item.get("slot") or f"{item['arm']}{blk // 2 + (1 if idx < 2 else 2)}"))
+        a1, b1, b2, a2 = (b["report"] for b in block)
+        arm_a_reports.extend((a1, a2))
+        arm_b_reports.extend((b1, b2))
+        pairs.append((a1, b1))
+        pairs.append((a2, b2))
+
+    timing_gate_valid = all(s == "exclusive" for s in slots) or allow_shared_load
+    a_metrics_list = [_extract_comparable_metrics(r) for r in arm_a_reports]
+    b_metrics_list = [_extract_comparable_metrics(r) for r in arm_b_reports]
+    shared_keys = sorted(
+        set.intersection(*(set(m) for m in (*a_metrics_list, *b_metrics_list)))
+    )
+    if not shared_keys:
+        raise ValueError("No overlapping numeric metrics found across A/B/B/A runs")
+
+    metrics_out: dict[str, dict] = {}
+    regressions: list[str] = []
+    for key in shared_keys:
+        lower_better = METRIC_LOWER_IS_BETTER[key]
+        a_vals = [m[key] for m in a_metrics_list]
+        b_vals = [m[key] for m in b_metrics_list]
+        a_sorted = sorted(a_vals)
+        b_sorted = sorted(b_vals)
+        a_disp = compute_dispersion(a_sorted, digits=6)
+        b_disp = compute_dispersion(b_sorted, digits=6)
+        a_mean = statistics.fmean(a_vals)
+        b_mean = statistics.fmean(b_vals)
+        delta_mean = b_mean - a_mean
+        pct_mean = ((delta_mean / a_mean) * 100.0) if a_mean != 0 else (0.0 if b_mean == 0 else math.inf)
+
+        paired_deltas: list[float] = []
+        paired_pcts: list[float] = []
+        pair_regressed_flags: list[bool] = []
+        for rep_a, rep_b in pairs:
+            va = _extract_comparable_metrics(rep_a)[key]
+            vb = _extract_comparable_metrics(rep_b)[key]
+            pd = vb - va
+            paired_deltas.append(pd)
+            pp = ((pd / va) * 100.0) if va != 0 else (0.0 if vb == 0 else math.inf)
+            if math.isfinite(pp):
+                paired_pcts.append(pp)
+            if lower_better:
+                pair_regressed_flags.append((va > 0 and (vb - va) / va > regression_threshold) or (va == 0 and vb > 0))
+            else:
+                pair_regressed_flags.append(va > 0 and (va - vb) / va > regression_threshold)
+
+        if lower_better:
+            pooled_regressed = (a_mean > 0 and (b_mean - a_mean) / a_mean > regression_threshold) or (a_mean == 0 and b_mean > 0)
+            beats_or_matches = b_mean <= a_mean
+        else:
+            pooled_regressed = a_mean > 0 and (a_mean - b_mean) / a_mean > regression_threshold
+            beats_or_matches = b_mean >= a_mean
+
+        consistent_regression = pooled_regressed and all(pair_regressed_flags)
+        metrics_out[key] = {
+            "direction": "lower_is_better" if lower_better else "higher_is_better",
+            "baseline_mean": round(a_mean, 6),
+            "baseline_stdev": a_disp["stdev"],
+            "baseline_iqr": a_disp["iqr"],
+            "baseline_min": round(a_sorted[0], 6),
+            "baseline_max": round(a_sorted[-1], 6),
+            "baseline_values": [round(v, 6) for v in a_vals],
+            "candidate_mean": round(b_mean, 6),
+            "candidate_stdev": b_disp["stdev"],
+            "candidate_iqr": b_disp["iqr"],
+            "candidate_min": round(b_sorted[0], 6),
+            "candidate_max": round(b_sorted[-1], 6),
+            "candidate_values": [round(v, 6) for v in b_vals],
+            "delta_mean": round(delta_mean, 6),
+            "pct_change_mean": round(pct_mean, 3) if math.isfinite(pct_mean) else None,
+            "paired_deltas": [round(d, 6) for d in paired_deltas],
+            "paired_pct_changes": [round(p, 3) for p in paired_pcts],
+            "paired_delta_stdev": round(statistics.stdev(paired_deltas), 6) if len(paired_deltas) >= 2 else 0.0,
+            "within_regression_budget": not consistent_regression,
+            "beats_or_matches_baseline": beats_or_matches,
+        }
+        if consistent_regression:
+            regressions.append(key)
+
+    if not timing_gate_valid:
+        gate_status = "pending_exclusive_slot" if not regressions else "pending_exclusive_slot_regression"
+        ok = not regressions
+    else:
+        gate_status = "pass" if not regressions else "fail_regression_budget"
+        ok = not regressions
+
+    return {
+        "ok": ok,
+        "mode": "abba_interleaved",
+        "comparison_mode": "livingworld_vs_livingworld_abba",
+        "rounds": len(runs) // 4,
+        "schedule": schedule,
+        "gate_status": gate_status,
+        "timing_gate_valid": timing_gate_valid,
+        "regression_threshold_pct": round(regression_threshold * 100.0, 2),
+        "workload_fingerprint": ref_report.get("workload_fingerprint") if ref_report else None,
+        "baseline_provenance": arm_a_reports[0].get("provenance"),
+        "candidate_provenance": arm_b_reports[0].get("provenance"),
+        "arm_a_pooled_mspt": _pool_arm_tick_mspt(arm_a_reports),
+        "arm_b_pooled_mspt": _pool_arm_tick_mspt(arm_b_reports),
+        "metrics": metrics_out,
+        "regressions": regressions,
+        "runs": runs,
     }
 
 
@@ -2482,6 +2718,7 @@ def benchmark_lava(binary: str, ticks: int, trials: int, world_type: str,
             except ValueError as exc:
                 return {"ok": False, "error": f"Lava trial {index}: {exc}", "trials": results}
     work = sorted(sample["work_ns"] / 1e6 for trial in results for sample in trial["tick_samples"])
+    disp = compute_dispersion(work, digits=6)
     spec = dict(results[0]["workload_spec"], trials=trials)
     elapsed = sum(trial["total_wall_sec"] for trial in results)
     return {
@@ -2491,13 +2728,17 @@ def benchmark_lava(binary: str, ticks: int, trials: int, world_type: str,
         "ticks_per_trial": ticks, "trial_count": trials, "sample_count": len(work),
         "total_wall_sec": round(elapsed, 6), "effective_tps": round(len(work) / elapsed, 4),
         "mspt_mean": round(statistics.fmean(work), 6),
-        "mspt_p50": round(percentile(work, 50), 6), "mspt_p95": round(percentile(work, 95), 6),
-        "mspt_p99": round(percentile(work, 99), 6), "mspt_min": work[0], "mspt_max": work[-1],
+        "mspt_stdev": disp["stdev"], "mspt_p25": disp["p25"],
+        "mspt_p50": round(percentile(work, 50), 6), "mspt_p75": disp["p75"],
+        "mspt_iqr": disp["iqr"], "mspt_cv": disp["cv"],
+        "mspt_p95": round(percentile(work, 95), 6),
+        "mspt_p99": round(percentile(work, 99), 6), "mspt_min": round(work[0], 6), "mspt_max": round(work[-1], 6),
         "ticks_over_50ms": sum(x > TARGET_TICK_MS for x in work),
         "measurement_mode": "server_tick_work_ns", "measurement_scope": results[0]["measurement_scope"],
         "damage_scope": "actual observed nonlethal health loss and feedback, not matched damage counts; "
                         "command processing ticks are not acknowledged",
         "trial_summaries": [{"trial": t["trial"], "mspt_mean": t["mspt_mean"],
+                             "mspt_stdev": t.get("mspt_stdev"), "mspt_iqr": t.get("mspt_iqr"),
                              "mspt_p95": t["mspt_p95"], "mspt_p99": t["mspt_p99"],
                              "final_hp": t["lava_observation"]["final_hp"],
                              "hp_loss_count": t["lava_observation"]["hp_loss_count"],
@@ -2505,6 +2746,79 @@ def benchmark_lava(binary: str, ticks: int, trials: int, world_type: str,
                              "roles": t["lava_observation"]["roles"]} for t in results],
         "trials": results,
     }
+
+
+def benchmark_abba(
+    baseline_binary: str,
+    candidate_binary: str,
+    workload: str,
+    ticks: int,
+    world_type: str,
+    java_port: int,
+    bedrock_port: int,
+    bots: int,
+    warmup_ticks: int,
+    rounds: int = 1,
+    lava_ticks: int = 32,
+    lava_trials: int = 3,
+    seed: int = 12345,
+    view_distance: int = 4,
+    simulation_distance: int = 4,
+    persistence: bool = False,
+    execution_slot: str = "exclusive",
+    regression_threshold: float = DEFAULT_REGRESSION_THRESHOLD,
+    allow_shared_load: bool = False,
+) -> dict:
+    """Execute balanced A->B->B->A interleaved runs across baseline (A) and candidate (B) binaries."""
+    if not 1 <= rounds <= 5:
+        raise ValueError("--abba-rounds must be between 1 and 5")
+    runs: list[dict] = []
+    port_stride = max(1, lava_trials) if workload == "lava" else 1
+    step_idx = 0
+    for r in range(rounds):
+        block_spec = (
+            ("A", f"A{r * 2 + 1}", baseline_binary),
+            ("B", f"B{r * 2 + 1}", candidate_binary),
+            ("B", f"B{r * 2 + 2}", candidate_binary),
+            ("A", f"A{r * 2 + 2}", baseline_binary),
+        )
+        for arm, slot, binary in block_spec:
+            jp = java_port + step_idx * port_stride
+            bp = bedrock_port + step_idx * port_stride
+            step_idx += 1
+            if jp > 65535 or bp > 65535:
+                raise ValueError("A/B/B/A port range exceeded 65535")
+            if workload == "lava":
+                rep = benchmark_lava(
+                    binary, lava_ticks, lava_trials, world_type, jp, bp, warmup_ticks,
+                    execution_slot=execution_slot,
+                )
+            elif workload == "world_io":
+                rep = benchmark_world_io(
+                    binary, ticks=ticks, world_type=world_type, java_port=jp, bedrock_port=bp,
+                    warmup_ticks=warmup_ticks, seed=seed, view_distance=view_distance,
+                    simulation_distance=simulation_distance, execution_slot=execution_slot,
+                )
+            else:
+                rep = benchmark_binary(
+                    binary, ticks, world_type, jp, bp, bots, warmup_ticks,
+                    profile=False, chunkgen_mode=(workload == "chunkgen"), persistence=persistence,
+                    seed=seed, view_distance=view_distance, simulation_distance=simulation_distance,
+                    execution_slot=execution_slot,
+                )
+            runs.append({"arm": arm, "slot": slot, "binary": binary, "java_port": jp, "bedrock_port": bp, "report": rep})
+            if not rep.get("ok"):
+                return {
+                    "ok": False,
+                    "mode": "abba_interleaved",
+                    "error": f"A/B/B/A run {slot} ({binary}) failed: {rep.get('error')}",
+                    "runs": runs,
+                }
+    return summarize_abba(
+        runs,
+        regression_threshold=regression_threshold,
+        allow_shared_load=allow_shared_load,
+    )
 
 
 def run_self_test() -> dict:
@@ -2519,7 +2833,8 @@ def run_self_test() -> dict:
     stats = summarize_mspt(samples, preceding, 250, 2)
     assert stats["sample_count"] == 250 and stats["effective_tps"] == 20.0
     assert stats["mspt_min"] == 0.45 and stats["mspt_max"] == 1.73
-    assert stats["mspt_min"] <= stats["mspt_p50"] <= stats["mspt_p95"] <= stats["mspt_p99"] <= stats["mspt_max"]
+    assert stats["mspt_min"] <= stats["mspt_p25"] <= stats["mspt_p50"] <= stats["mspt_p75"] <= stats["mspt_p95"] <= stats["mspt_p99"] <= stats["mspt_max"]
+    assert stats["mspt_stdev"] > 0 and stats["mspt_iqr"] >= 0 and stats["mspt_cv"] > 0
     assert parse_tick("legacy mspt=50") is None
     assert movement_position((0.0, 4.0, 0.0), 0) == (0.15, 4.0, 0.0)
     assert movement_position((0.0, 4.0, 0.0), 1) == (0.30, 4.0, 0.0)
@@ -2682,6 +2997,43 @@ def run_self_test() -> dict:
     assert oracle_pipeline_miss["gate_status"] == "below_oracle_target"
     assert "mspt_p95" in oracle_pipeline_miss["comparison"]["oracle_misses"]
 
+    # Validate 0-bot --run-oracle guard rejects multi-bot / chunkgen / lava workloads.
+    validate_zero_bot_oracle_workload({"version": "tick_boundary_v1", "bots": 0})
+    validate_zero_bot_oracle_workload({"version": "world_io_v1", "bots": 0})
+    for bad_oracle_spec in (
+        {"version": "tick_boundary_v1", "bots": 20},
+        {"version": "tick_boundary_v1", "java_bots": 1},
+        {"version": "chunkgen_v1", "bots": 0},
+        {"version": "lava_contact_v1", "bots": 0},
+    ):
+        try:
+            validate_zero_bot_oracle_workload(bad_oracle_spec)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"0-bot oracle guard accepted invalid workload: {bad_oracle_spec}")
+
+    # Validate A/B/B/A statistical summary (pass, consistent regression, and order check).
+    abba_pass = summarize_abba([
+        {"arm": "A", "slot": "A1", "report": dict(lw_rep, mspt_mean=0.40, mspt_p95=0.60)},
+        {"arm": "B", "slot": "B1", "report": dict(lw_rep, mspt_mean=0.38, mspt_p95=0.58)},
+        {"arm": "B", "slot": "B2", "report": dict(lw_rep, mspt_mean=0.39, mspt_p95=0.59)},
+        {"arm": "A", "slot": "A2", "report": dict(lw_rep, mspt_mean=0.41, mspt_p95=0.61)},
+    ])
+    assert abba_pass["ok"] and abba_pass["gate_status"] == "pass" and abba_pass["rounds"] == 1
+    assert abba_pass["schedule"] == ["A1", "B1", "B2", "A2"]
+    assert abba_pass["metrics"]["mspt_mean"]["baseline_stdev"] >= 0
+    assert abba_pass["metrics"]["mspt_mean"]["paired_delta_stdev"] >= 0
+
+    abba_reg = summarize_abba([
+        {"arm": "A", "slot": "A1", "report": dict(lw_rep, mspt_mean=0.40, mspt_p95=0.60)},
+        {"arm": "B", "slot": "B1", "report": dict(lw_rep, mspt_mean=0.50, mspt_p95=0.75)},
+        {"arm": "B", "slot": "B2", "report": dict(lw_rep, mspt_mean=0.52, mspt_p95=0.78)},
+        {"arm": "A", "slot": "A2", "report": dict(lw_rep, mspt_mean=0.41, mspt_p95=0.61)},
+    ], regression_threshold=0.05)
+    assert not abba_reg["ok"] and abba_reg["gate_status"] == "fail_regression_budget"
+    assert "mspt_mean" in abba_reg["regressions"] and "mspt_p95" in abba_reg["regressions"]
+
     schedule = lava_schedule(200, 32)
     assert schedule[200][1] == "gamemode survival BenchBot0"
     assert schedule[232][1] == "gamemode creative BenchBot0"
@@ -2826,6 +3178,18 @@ def _strip_raw_samples(report: dict) -> dict:
         concise["livingworld_report"] = {
             k: v for k, v in concise["livingworld_report"].items() if k not in raw_keys
         }
+    if isinstance(concise.get("runs"), list):
+        concise["runs"] = [
+            {
+                **r,
+                "report": {k: v for k, v in r["report"].items() if k not in raw_keys}
+                if isinstance(r.get("report"), dict)
+                else r.get("report"),
+            }
+            if isinstance(r, dict)
+            else r
+            for r in concise["runs"]
+        ]
     return concise
 
 
@@ -2857,8 +3221,16 @@ def main():
                     help="Require the same offered movement workload as this scheduled benchmark JSON")
     ap.add_argument("--compare-reports", nargs=2, metavar=("BASELINE", "CANDIDATE"), type=Path,
                     help="Compare two benchmark JSON reports (main baseline, Java 26.3 oracle, or BDS oracle)")
+    ap.add_argument("--abba", action="store_true",
+                    help="Run balanced A->B->B->A interleaved trials comparing --baseline-binary (A) vs --candidate-binary (B)")
+    ap.add_argument("--baseline-binary", default="",
+                    help="Baseline binary (Arm A) for --abba interleaved mode")
+    ap.add_argument("--candidate-binary", default="",
+                    help="Candidate binary (Arm B) for --abba interleaved mode (defaults to --binary)")
+    ap.add_argument("--abba-rounds", type=int, default=1,
+                    help="Number of 4-run A-B-B-A blocks for --abba mode (default: 1, range: 1..5)")
     ap.add_argument("--run-oracle", action="store_true",
-                    help="Run side-by-side Java 26.3 server.jar oracle capture (/tick query -> build_oracle_report -> compare_reports)")
+                    help="Run side-by-side 0-bot Java 26.3 server.jar oracle capture (/tick query -> build_oracle_report -> compare_reports)")
     ap.add_argument("--oracle-jar", default=None,
                     help="Optional path to official Java 26.3 server.jar (default: .cache/mc-26.3/server.jar)")
     ap.add_argument("--oracle-port", type=int, default=None,
@@ -2895,9 +3267,39 @@ def main():
             raise ValueError("--budget-p95 must be finite and non-negative")
         if args.lw_report and not args.run_oracle:
             raise ValueError("--lw-report requires --run-oracle")
+        if args.baseline_binary and not args.abba:
+            raise ValueError("--baseline-binary requires --abba")
+        if args.abba and (args.compare_reports or args.run_oracle or args.self_test or args.profile_tick):
+            raise ValueError("--abba cannot be combined with --compare-reports, --run-oracle, --self-test, or --profile-tick")
         if args.run_oracle and (args.compare_reports or args.self_test):
             raise ValueError("--run-oracle cannot be combined with --compare-reports or --self-test")
-        if args.compare_reports:
+        if args.abba:
+            if not args.baseline_binary:
+                raise ValueError("--abba requires --baseline-binary")
+            cand_bin = args.candidate_binary or args.binary
+            lava_ticks = args.ticks if args.ticks is not None else args.lava_ticks
+            report = benchmark_abba(
+                baseline_binary=args.baseline_binary,
+                candidate_binary=cand_bin,
+                workload=workload,
+                ticks=ticks,
+                world_type=world_type,
+                java_port=args.java_port,
+                bedrock_port=args.bedrock_port,
+                bots=bots,
+                warmup_ticks=warmup_ticks,
+                rounds=args.abba_rounds,
+                lava_ticks=lava_ticks,
+                lava_trials=args.lava_trials,
+                seed=args.seed,
+                view_distance=args.view_distance,
+                simulation_distance=args.simulation_distance,
+                persistence=persistence,
+                execution_slot=execution_slot,
+                regression_threshold=args.regression_threshold,
+                allow_shared_load=args.allow_shared_load,
+            )
+        elif args.compare_reports:
             base_doc = json.loads(args.compare_reports[0].read_text(encoding="utf-8"))
             cand_doc = json.loads(args.compare_reports[1].read_text(encoding="utf-8"))
             report = compare_reports(

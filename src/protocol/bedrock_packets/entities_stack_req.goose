@@ -132,16 +132,17 @@ fn skip_stack_request_item(payload: const u8[:], pos: i64) -> i64, bool {
 // Decode Protocol 2225 ItemStackRequest (0x93, v1.26.66 ItemStackRequestPacketPayload):
 //   Requests(Slice[ItemStackRequest]), each: RequestID(Varint32), Actions(Slice[variant+legacyID+body]),
 //   FilterStrings(Slice[string]), FilterCause(i32le).
-fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackRequest, i64, bool {
-    var req = StackRequest {};
-    if at < 0 || at >= payload.len { return req, at, false; }
+fn decode_single_item_stack_request_into(payload: const u8[:], at: i64, out_req: StackRequest&) -> i64, bool {
+    out_req.request_id = 0;
+    out_req.actions.clear();
+    if at < 0 || at >= payload.len { return at, false; }
     var p = at;
     let rid, n1, ok1 = codec::read_zigzag32(payload, p);
-    if !ok1 { return req, p, false; }
-    req.request_id = rid;
+    if !ok1 { return p, false; }
+    out_req.request_id = rid;
     p += n1;
     let act_cnt, n2, ok2 = codec::read_i32(payload, p);
-    if !ok2 || act_cnt < 0 || act_cnt > STACK_REQ_MAX_ACTIONS { return req, p, false; }
+    if !ok2 || act_cnt < 0 || act_cnt > STACK_REQ_MAX_ACTIONS { return p, false; }
     p += n2;
     var parsed_all = true;
     for _ in act_cnt {
@@ -175,8 +176,8 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
                 break;
             }
             p = pd;
-            if req.actions.len < 24 {
-                req.actions.push(StackAction { kind: aid, count: cnt, src: src, dst: dst });
+            if out_req.actions.len < 24 {
+                out_req.actions.push(StackAction { kind: aid, count: cnt, src: src, dst: dst });
             }
         } else if aid == STACK_ACT_SWAP {
             let src, ps, oks = read_stack_slot_ref(payload, p);
@@ -190,8 +191,8 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
                 break;
             }
             p = pd;
-            if req.actions.len < 24 {
-                req.actions.push(StackAction { kind: aid, count: 0, src: src, dst: dst });
+            if out_req.actions.len < 24 {
+                out_req.actions.push(StackAction { kind: aid, count: 0, src: src, dst: dst });
             }
         } else if aid == STACK_ACT_DROP {
             if p >= payload.len {
@@ -206,8 +207,8 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
                 break;
             }
             p = ps + 1; // Randomly bool
-            if req.actions.len < 24 {
-                req.actions.push(StackAction { kind: aid, count: cnt, src: src });
+            if out_req.actions.len < 24 {
+                out_req.actions.push(StackAction { kind: aid, count: cnt, src: src });
             }
         } else if aid == STACK_ACT_DESTROY || aid == STACK_ACT_CONSUME {
             if p >= payload.len {
@@ -222,8 +223,8 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
                 break;
             }
             p = ps;
-            if req.actions.len < 24 {
-                req.actions.push(StackAction { kind: aid, count: cnt, src: src });
+            if out_req.actions.len < 24 {
+                out_req.actions.push(StackAction { kind: aid, count: cnt, src: src });
             }
         } else if aid == STACK_ACT_CREATE {
             if p >= payload.len {
@@ -232,8 +233,8 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
             }
             let rslot = payload[p];
             p++;
-            if req.actions.len < 24 {
-                req.actions.push(StackAction { kind: aid, results_slot: rslot });
+            if out_req.actions.len < 24 {
+                out_req.actions.push(StackAction { kind: aid, results_slot: rslot });
             }
         } else if aid == STACK_ACT_LAB_TABLE_COMBINE {
             // Empty action body in Protocol 2225.
@@ -250,8 +251,8 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
                 break;
             }
             p += n2b;
-            if req.actions.len < 24 {
-                req.actions.push(StackAction {
+            if out_req.actions.len < 24 {
+                out_req.actions.push(StackAction {
                     kind:             STACK_ACT_BEACON_PAYMENT,
                     primary_effect:   primary_effect,
                     secondary_effect: secondary_effect,
@@ -278,9 +279,9 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
                 break;
             }
             p += 4;
-            if req.actions.len < 24 {
+            if out_req.actions.len < 24 {
                 let s_u8: u8 = if hslot >= 0 && hslot <= 255 { hslot as u8 } else { 255 };
-                req.actions.push(StackAction {
+                out_req.actions.push(StackAction {
                     kind:                 aid,
                     src:                  StackSlotRef { container_id: CONTAINER_HOTBAR, slot: s_u8, stack_net_id: snid },
                     hotbar_slot:          hslot,
@@ -296,8 +297,8 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
             p += nr;
             let times = payload[p];
             p++;
-            if req.actions.len < 24 {
-                req.actions.push(StackAction { kind: aid, recipe_net_id: rnid as! u32, times_crafted: times });
+            if out_req.actions.len < 24 {
+                out_req.actions.push(StackAction { kind: aid, recipe_net_id: rnid as! u32, times_crafted: times });
             }
         } else if aid == STACK_ACT_CRAFT_RECIPE_AUTO {
             let rnid, nr, okr = codec::read_i32(payload, p);
@@ -324,8 +325,8 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
                 parsed_all = false;
                 break;
             }
-            if req.actions.len < 24 {
-                req.actions.push(StackAction { kind: aid, recipe_net_id: rnid as! u32, times_crafted: times });
+            if out_req.actions.len < 24 {
+                out_req.actions.push(StackAction { kind: aid, recipe_net_id: rnid as! u32, times_crafted: times });
             }
         } else if aid == STACK_ACT_CRAFT_CREATIVE {
             let cnid, nr, okr = codec::read_i32(payload, p);
@@ -336,8 +337,8 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
             p += nr;
             let times = payload[p];
             p++;
-            if req.actions.len < 24 {
-                req.actions.push(StackAction { kind: aid, recipe_net_id: cnid as! u32, times_crafted: times });
+            if out_req.actions.len < 24 {
+                out_req.actions.push(StackAction { kind: aid, recipe_net_id: cnid as! u32, times_crafted: times });
             }
         } else if aid == STACK_ACT_CRAFT_RECIPE_OPTIONAL {
             let _, nr, okr = codec::read_i32(payload, p);
@@ -365,8 +366,8 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
                 break;
             }
             p += nc;
-            if req.actions.len < 24 {
-                req.actions.push(StackAction {
+            if out_req.actions.len < 24 {
+                out_req.actions.push(StackAction {
                     kind:          STACK_ACT_CRAFT_GRINDSTONE,
                     recipe_net_id: rnid as! u32,
                     times_crafted: times,
@@ -382,11 +383,11 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
             p += ns;
             let times = payload[p];
             p++;
-            if aid == STACK_ACT_CRAFT_LOOM && req.actions.len < 24 {
+            if aid == STACK_ACT_CRAFT_LOOM && out_req.actions.len < 24 {
                 var pattern_id: u8[..64] = "";
                 let copy_len = if pat_raw.len < 64 { pat_raw.len } else { 64 };
                 for k in copy_len { pattern_id.push(pat_raw[k]); }
-                req.actions.push(StackAction {
+                out_req.actions.push(StackAction {
                     kind:          STACK_ACT_CRAFT_LOOM,
                     pattern_id:    pattern_id,
                     times_crafted: times,
@@ -417,33 +418,45 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
             break;
         }
     }
-    if !parsed_all { return req, p, false; }
+    if !parsed_all { return p, false; }
     // Skip FilterStrings slice + FilterCause(i32le)
-    if p < 0 || p >= payload.len { return req, p, false; }
+    if p < 0 || p >= payload.len { return p, false; }
     let fcnt, nf, okf = codec::read_i32(payload, p);
-    if !okf || fcnt < 0 || fcnt > STACK_REQ_MAX_FILTERS { return req, p, false; }
+    if !okf || fcnt < 0 || fcnt > STACK_REQ_MAX_FILTERS { return p, false; }
     p += nf;
     for _ in fcnt {
         let _, ns, oks = codec::read_string(payload, p, 256);
-        if !oks { return req, p, false; }
+        if !oks { return p, false; }
         p += ns;
     }
-    if p + 4 > payload.len { return req, p, false; }
+    if p + 4 > payload.len { return p, false; }
     p += 4;
-    return req, p, true;
+    return p, true;
+}
+
+fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackRequest, i64, bool {
+    var req = StackRequest {};
+    let next_p, ok = decode_single_item_stack_request_into(payload, at, req);
+    return req, next_p, ok;
 }
 
 fn decode_item_stack_requests(payload: const u8[:], out: StackRequest[>..]&) -> bool {
+    out.clear();
     if payload.len == 0 { return false; }
     let req_cnt, n0, ok0 = codec::read_i32(payload, 0);
     if !ok0 || req_cnt <= 0 || req_cnt > STACK_REQ_MAX_REQUESTS { return false; }
     var p = n0;
     for _ in req_cnt {
-        if p < 0 || p >= payload.len { break; }
-        let req, next_p, ok_r = decode_single_item_stack_request(payload, p);
-        if !ok_r || next_p <= p { break; }
-        if out.len < STACK_REQ_MAX_REQUESTS {
-            out.push(req);
+        if p < 0 || p >= payload.len {
+            out.clear();
+            return false;
+        }
+        let slot_idx = out.len;
+        out.push(StackRequest {});
+        let next_p, ok_r = decode_single_item_stack_request_into(payload, p, out[slot_idx]);
+        if !ok_r || next_p <= p {
+            out.clear();
+            return false;
         }
         p = next_p;
     }

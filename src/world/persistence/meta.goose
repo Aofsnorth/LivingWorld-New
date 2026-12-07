@@ -10,6 +10,7 @@ namespace persistence;
 import std;
 import os;
 import binary;
+import core.logging;
 import core.net;
 
 const REGION_MAGIC:                      const u8[:] = "LWR2";
@@ -99,17 +100,39 @@ fn meta_is_plausible_json_object(raw: const u8[:]) -> bool {
 }
 
 fn meta_find_json_key_pos(text: const u8[:], key: const u8[:]) -> i64 {
-    var needle: u8[>..] = [];
-    format(needle, "\"", key, "\":");
-    if text.len < needle.len { return -1; }
+    if key.len == 0 || text.len < key.len + 3 { return -1; }
     var i: i64 = 0;
-    while i + needle.len <= text.len {
-        if text[i..i + needle.len] == needle {
-            var pos = i + needle.len;
-            while pos < text.len && meta_is_json_ws(text[pos]) { pos++; }
-            return pos;
+    while i < text.len {
+        if text[i] != '"' {
+            i++;
+            continue;
         }
+        let str_start = i + 1;
         i++;
+        var escaped = false;
+        while i < text.len {
+            let b = text[i];
+            if escaped {
+                escaped = false;
+            } else if b == '\\' {
+                escaped = true;
+            } else if b == '"' {
+                break;
+            }
+            i++;
+        }
+        if i >= text.len { return -1; }
+        let str_end = i;
+        i++;
+        var pos = i;
+        while pos < text.len && meta_is_json_ws(text[pos]) { pos++; }
+        if pos < text.len && text[pos] == ':' {
+            if (str_end - str_start) == key.len && text[str_start..str_end] == key {
+                pos++;
+                while pos < text.len && meta_is_json_ws(text[pos]) { pos++; }
+                return pos;
+            }
+        }
     }
     return -1;
 }
@@ -194,10 +217,40 @@ fn extract_json_array(text: const u8[:], key: const u8[:], out: u8[>..]&) -> boo
     var pos = meta_find_json_key_pos(text, key);
     if pos < 0 || pos >= text.len || text[pos] != '[' { return false; }
     let start = pos;
-    while pos < text.len && text[pos] != ']' { pos++; }
-    if pos >= text.len { return false; }
-    out.append(text[start..pos + 1]);
-    return true;
+    pos++;
+    var in_str = false;
+    var escaped = false;
+    while pos < text.len {
+        let b = text[pos];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == '\\' {
+                escaped = true;
+            } else if b == '"' {
+                in_str = false;
+            }
+        } else if b == '"' {
+            in_str = true;
+        } else if b == ']' {
+            out.append(text[start..pos + 1]);
+            return true;
+        }
+        pos++;
+    }
+    return false;
+}
+
+fn persist_legacy_level_meta_upgrade(save_path: const u8[:], m: LevelMeta&) -> bool {
+    if save_level_meta(save_path, m) {
+        return true;
+    }
+    m.upgraded_from_legacy = false;
+    var wmsg: u8[>..] = [];
+    format(wmsg, "failed to persist upgraded level.json metadata: ", save_path);
+    copy_to_128(m.error_msg, wmsg);
+    logging::err("persistence", wmsg);
+    return false;
 }
 
 fn load_level_meta(path: const u8[:]) -> LevelMeta, bool {
@@ -282,7 +335,15 @@ fn load_level_meta(path: const u8[:]) -> LevelMeta, bool {
             format(new_hist, "[\"dv-", dv, "\",\"26.3\"]");
         }
         copy_to_128(m.version_history, new_hist);
-        let _ = save_level_meta(path, m);
+        if !persist_legacy_level_meta_upgrade(path, m) {
+            if has_hist {
+                copy_to_128(m.version_history, hist);
+            } else {
+                m.version_history.clear();
+            }
+            m.data_version = if dv_status == META_JSON_OK { dv } else { 0 };
+            return m, false;
+        }
     } else if has_hist {
         copy_to_128(m.version_history, hist);
     } else {

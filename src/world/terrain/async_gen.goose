@@ -32,6 +32,21 @@ const ASYNC_ENQUEUE_OK:        u8 = 1;
 const ASYNC_ENQUEUE_DUPLICATE: u8 = 2;
 const ASYNC_ENQUEUE_FULL:      u8 = 3;
 
+// Reusable module-level scratch buffers for non-blocking background SteelMC chunk polling
+// (VP-PF03/04: eliminates 193.5 KiB call-stack allocation and per-tick memset overhead).
+var g_async_poll_blocks: u16[98304] = [0; 98304];
+var g_async_poll_biomes: u8[1536]   = [0; 1536];
+var g_async_det_cached:  i8         = -1;
+
+fn async_gen_deterministic_mode() -> bool {
+    if g_async_det_cached < 0 {
+        var det_buf: u8[>..] = [];
+        let det = env("LW_WORLDGEN_DETERMINISTIC", det_buf) && (det_buf == "1" || det_buf == "true");
+        g_async_det_cached = if det { 1 } else { 0 };
+    }
+    return g_async_det_cached == 1;
+}
+
 // Flat request record (no references/slices; compatible with Goose typed queues).
 struct ChunkGenRequest {
     seq:      u64 = 0,
@@ -412,15 +427,13 @@ fn async_gen_step_nonblocking(q: AsyncChunkGenQueue&, max_chunks: i32, budget_ns
 
     // 1. Poll any already-completed background SteelMC chunks (non-blocking).
     if q.inflight.len > 0 && q.completed.len < comp_cap {
-        var coords:     i32[2]     = [0; 2];
-        var tmp_blocks: u16[98304] = [0; 98304];
-        var tmp_biomes: u8[1536]   = [0; 1536];
+        var coords: i32[2] = [0; 2];
         while done < max_chunks && q.inflight.len > 0 && q.completed.len < comp_cap {
             if done > 0 && budget_ns > 0 && (clock_ns() - start_ns) >= budget_ns {
                 break;
             }
             let t0 = clock_ns();
-            let st = blocks::steel_async_poll(coords, tmp_blocks, tmp_biomes);
+            let st = blocks::steel_async_poll(coords, g_async_poll_blocks, g_async_poll_biomes);
             if st == 0 { break; }
             let expected_seed = q.inflight[0].seed;
             let req, found = async_gen_take_inflight_coords_dim(q, expected_seed, 0, coords[0], coords[1]);
@@ -438,9 +451,9 @@ fn async_gen_step_nonblocking(q: AsyncChunkGenQueue&, max_chunks: i32, budget_ns
                 },
                 chunk_data: chunk::Chunk { dim: req.dim, cx: req.cx, cz: req.cz },
             };
-            if st > 0 && steel_validate_decoded_chunk(tmp_blocks, tmp_biomes) {
-                chunk::load_from_flat_blocks(entry.chunk_data, tmp_blocks);
-                chunk::load_from_flat_biomes(entry.chunk_data, tmp_biomes);
+            if st > 0 && steel_validate_decoded_chunk(g_async_poll_blocks, g_async_poll_biomes) {
+                chunk::load_from_flat_blocks(entry.chunk_data, g_async_poll_blocks);
+                chunk::load_from_flat_biomes(entry.chunk_data, g_async_poll_biomes);
                 chunk::recompute_heightmap(entry.chunk_data);
                 entry.chunk_data.generated = true;
                 entry.chunk_data.dirty = false;
@@ -460,8 +473,7 @@ fn async_gen_step_nonblocking(q: AsyncChunkGenQueue&, max_chunks: i32, budget_ns
     }
 
     // 2. Submit highest-priority pending requests to the C background worker (non-blocking).
-    var det_buf: u8[>..] = [];
-    let det = env("LW_WORLDGEN_DETERMINISTIC", det_buf) && (det_buf == "1" || det_buf == "true");
+    let det = async_gen_deterministic_mode();
     while q.pending.len > 0 && q.inflight.len < 16 {
         let req, ok = async_gen_pop_next_pending(q);
         if !ok { break; }

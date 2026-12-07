@@ -122,6 +122,66 @@ fn damage_type_is_fire(dtype: const u8[:]) -> bool {
         || dtype == "fireball";
 }
 
+// Vanilla Java 26.3 damage_type/*.json "scaling": "always" (4 types; all other 47 use "when_caused_by_living_non_player").
+fn damage_type_scales_always(dtype: const u8[:]) -> bool {
+    return dtype == "bad_respawn_point"
+        || dtype == "explosion"
+        || dtype == "player_explosion"
+        || dtype == "sonic_boom";
+}
+
+// Vanilla Java 26.3 DamageSource.scalesWithDifficulty() semantics.
+fn damage_type_scales_with_difficulty(dtype: const u8[:], caused_by_living_non_player: bool) -> bool {
+    return damage_type_scales_always(dtype) || caused_by_living_non_player;
+}
+
+// Vanilla Java 26.3 Player.hurtServer difficulty scaling:
+// Peaceful (0) = 0, Easy (1) = min(amount / 2 + 1, amount), Normal (2) = amount, Hard (3) = amount * 1.5.
+fn scale_damage_for_difficulty(amount: f64, difficulty: i32) -> f64 {
+    if !dmg_is_finite(amount) || !(amount > 0.0) { return 0.0; }
+    if difficulty <= 0 { return 0.0; }
+    if difficulty == 1 {
+        let half_plus = amount * 0.5 + 1.0;
+        return if half_plus < amount { half_plus } else { amount };
+    }
+    if difficulty >= 3 { return amount * 1.5; }
+    return amount;
+}
+
+// Vanilla Java 26.3 #minecraft:no_knockback tag (30 damage types).
+fn damage_type_no_knockback(dtype: const u8[:]) -> bool {
+    return dtype == "explosion"
+        || dtype == "player_explosion"
+        || dtype == "bad_respawn_point"
+        || dtype == "in_fire"
+        || dtype == "lightning_bolt"
+        || dtype == "on_fire"
+        || dtype == "lava"
+        || dtype == "hot_floor"
+        || dtype == "sulfur_cube_hot"
+        || dtype == "in_wall"
+        || dtype == "cramming"
+        || dtype == "drown"
+        || dtype == "starve"
+        || dtype == "cactus"
+        || dtype == "fall"
+        || dtype == "ender_pearl"
+        || dtype == "fly_into_wall"
+        || dtype == "out_of_world"
+        || dtype == "generic"
+        || dtype == "magic"
+        || dtype == "wither"
+        || dtype == "dragon_breath"
+        || dtype == "dry_out"
+        || dtype == "sweet_berry_bush"
+        || dtype == "freeze"
+        || dtype == "stalagmite"
+        || dtype == "outside_border"
+        || dtype == "generic_kill"
+        || dtype == "campfire"
+        || dtype == "spear";
+}
+
 fn mob_matches_filter(m: mob::MobEntity&, f: SelectorFilter&, ox: f64, oy: f64, oz: f64) -> bool {
     if !m.alive { return false; }
     if f.has_gamemode || f.has_level_min || f.has_level_max { return false; }

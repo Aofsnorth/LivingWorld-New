@@ -43,7 +43,7 @@ fn try_place_bedrock_boat(
         }
         return true;
     }
-    let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    let eye_off = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
     var sx:  f64 = 0.0;
     var sy:  f64 = 0.0;
     var sz:  f64 = 0.0;
@@ -104,8 +104,18 @@ fn try_place_bedrock_boat(
         return true;
     }
 
-    let reach_ok = anticheat::check_player_block_reach_dim(
-        p.dim, p.x, p.y, p.z, p.dim, rbx, rby, rbz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
+    let reach_ok = anticheat::check_player_block_reach_dim_eye(
+        p.dim,
+        p.x,
+        p.y,
+        p.z,
+        eye_off,
+        p.dim,
+        rbx,
+        rby,
+        rbz,
+        p.gamemode == 1,
+        pmgr.players[pidx].ac_profile,
     );
     if !reach_ok {
         resync_block_to_peer_dim(s, peer_idx, w, p.dim, rbx, rby, rbz);
@@ -177,8 +187,18 @@ fn try_place_bedrock_minecart(
         return true;
     }
 
-    let reach_ok = anticheat::check_player_block_reach_dim(
-        p.dim, p.x, p.y, p.z, p.dim, bx, by, bz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
+    let reach_ok = anticheat::check_player_block_reach_dim_eye(
+        p.dim,
+        p.x,
+        p.y,
+        p.z,
+        anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping),
+        p.dim,
+        bx,
+        by,
+        bz,
+        p.gamemode == 1,
+        pmgr.players[pidx].ac_profile,
     );
     if !reach_ok {
         resync_block_to_peer_dim(s, peer_idx, w, p.dim, bx, by, bz);
@@ -265,8 +285,18 @@ fn try_use_bedrock_spawn_egg(
         pz = oz;
     }
 
-    let reach_ok = anticheat::check_player_block_reach_dim(
-        p.dim, p.x, p.y, p.z, p.dim, px, py, pz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
+    let reach_ok = anticheat::check_player_block_reach_dim_eye(
+        p.dim,
+        p.x,
+        p.y,
+        p.z,
+        anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping),
+        p.dim,
+        px,
+        py,
+        pz,
+        p.gamemode == 1,
+        pmgr.players[pidx].ac_profile,
     );
     if !reach_ok {
         resync_block_to_peer_dim(s, peer_idx, w, p.dim, px, py, pz);
@@ -363,11 +393,17 @@ fn try_use_bedrock_bucket(
             return true;
         }
         let place_blk = if is_lava_b { blocks::LAVA } else { blocks::WATER };
-        let reach_ok = anticheat::check_player_block_reach_dim(
+        let reach_ok = anticheat::check_player_block_reach_dim_eye(
             pdim,
             pmgr.players[pidx].x,
             pmgr.players[pidx].y,
             pmgr.players[pidx].z,
+            anticheat::player_eye_height(
+                pmgr.players[pidx].sneaking,
+                pmgr.players[pidx].swimming,
+                pmgr.players[pidx].elytra_flying,
+                pmgr.players[pidx].sleeping,
+            ),
             pdim,
             px,
             py,
@@ -414,7 +450,7 @@ fn try_use_bedrock_bucket(
     }
 
     // Empty bucket: scoop water or lava source via eye raycast or clicked cell.
-    let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    let eye_off = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
     var fx, fy, fz, fblk, found = fluid::raycast_source_dim(w, pdim, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
     if !found && has_block && bedrock_y_in_bounds(pdim, by) {
         let cb = world::get_block_dim(w, pdim, bx, by, bz);
@@ -435,8 +471,18 @@ fn try_use_bedrock_bucket(
         resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
         return true;
     }
-    let reach_ok = anticheat::check_player_block_reach_dim(
-        pdim, p.x, p.y, p.z, pdim, fx, fy, fz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
+    let reach_ok = anticheat::check_player_block_reach_dim_eye(
+        pdim,
+        p.x,
+        p.y,
+        p.z,
+        eye_off,
+        pdim,
+        fx,
+        fy,
+        fz,
+        p.gamemode == 1,
+        pmgr.players[pidx].ac_profile,
     );
     if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, p.username, fx, fy, fz, fblk) {
         resync_block_to_peer_dim(s, peer_idx, w, pdim, fx, fy, fz);

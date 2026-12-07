@@ -25,9 +25,18 @@
     "name": "lava_and_water_cobblestone",
     "area": "4_block_physics",
     "seed": 12345,
+    "bounds": {"min": [19, 62, 3], "max": [27, 66, 9]},
+    "teardown": [
+      "fill 20 63 4 26 64 8 minecraft:air"
+    ],
     "steps": [
-      {"action": "command", "cmd": "setblock 8 64 4 minecraft:water"},
-      {"action": "command", "cmd": "setblock 10 64 4 minecraft:lava"},
+      {"action": "command", "cmd": "fill 20 63 4 26 63 8 minecraft:stone"},
+      {"action": "command", "cmd": "fill 20 64 4 26 64 4 minecraft:stone"},
+      {"action": "command", "cmd": "fill 20 64 8 26 64 8 minecraft:stone"},
+      {"action": "command", "cmd": "fill 20 64 5 20 64 7 minecraft:stone"},
+      {"action": "command", "cmd": "fill 26 64 5 26 64 7 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 22 64 6 minecraft:water"},
+      {"action": "command", "cmd": "setblock 24 64 6 minecraft:lava"},
       {"action": "wait", "seconds": 1.2}
     ],
     "expect": {"logged_in": true}
@@ -36,25 +45,35 @@
     "name": "furnace_open_and_smelt",
     "area": "6_containers",
     "seed": 12345,
+    "bounds": {"min": [0, -61, 10], "max": [4, -58, 14]},
+    "teardown": [
+      "fill 1 -60 11 3 -59 13 minecraft:air"
+    ],
     "steps": [
-      {"action": "command", "cmd": "setblock 2 64 2 minecraft:furnace"},
+      {"action": "command", "cmd": "tp @s 0.5 -60.0 12.5"},
+      {"action": "command", "cmd": "setblock 2 -60 12 minecraft:furnace"},
       {"action": "command", "cmd": "give @s raw_iron 2"},
       {"action": "command", "cmd": "give @s coal 2"},
-      {"action": "interact", "x": 2, "y": 64, "z": 2, "face": 1},
+      {"action": "interact", "x": 2, "y": -60, "z": 12, "face": 1},
       {"action": "wait", "seconds": 0.5}
     ],
-    "expect": {"logged_in": true}
+    "expect": {"logged_in": true, "min_open_windows": 1}
   },
   {
     "name": "chest_open_and_sync",
     "area": "6_containers",
     "seed": 12345,
+    "bounds": {"min": [6, -61, 10], "max": [10, -58, 14]},
+    "teardown": [
+      "fill 7 -60 11 9 -59 13 minecraft:air"
+    ],
     "steps": [
-      {"action": "command", "cmd": "setblock 3 64 2 minecraft:chest"},
-      {"action": "interact", "x": 3, "y": 64, "z": 2, "face": 1},
+      {"action": "command", "cmd": "tp @s 6.5 -60.0 12.5"},
+      {"action": "command", "cmd": "setblock 8 -60 12 minecraft:chest"},
+      {"action": "interact", "x": 8, "y": -60, "z": 12, "face": 1},
       {"action": "wait", "seconds": 0.4}
     ],
-    "expect": {"logged_in": true}
+    "expect": {"logged_in": true, "min_open_windows": 1}
   },
   {
     "name": "piston_chain_and_redstone",
@@ -73,31 +92,41 @@
     "name": "enchant_at_15_bookshelves",
     "area": "7_items_enchants_xp",
     "seed": 12345,
+    "bounds": {"min": [12, -61, 11], "max": [18, -58, 17]},
+    "teardown": [
+      "fill 13 -60 12 17 -59 16 minecraft:air"
+    ],
     "steps": [
-      {"action": "command", "cmd": "setblock 6 64 6 minecraft:enchanting_table"},
-      {"action": "command", "cmd": "fill 4 64 4 8 64 4 minecraft:bookshelf"},
-      {"action": "command", "cmd": "fill 4 64 8 8 64 8 minecraft:bookshelf"},
-      {"action": "command", "cmd": "fill 4 64 5 4 64 7 minecraft:bookshelf"},
-      {"action": "command", "cmd": "fill 8 64 5 8 64 6 minecraft:bookshelf"},
+      {"action": "command", "cmd": "tp @s 17.5 -60.0 15.5"},
+      {"action": "command", "cmd": "setblock 15 -60 14 minecraft:enchanting_table"},
+      {"action": "command", "cmd": "fill 13 -60 12 17 -60 12 minecraft:bookshelf"},
+      {"action": "command", "cmd": "fill 13 -60 16 17 -60 16 minecraft:bookshelf"},
+      {"action": "command", "cmd": "fill 13 -60 13 13 -60 15 minecraft:bookshelf"},
+      {"action": "command", "cmd": "fill 17 -60 13 17 -60 14 minecraft:bookshelf"},
       {"action": "command", "cmd": "xp add @s 1395"},
       {"action": "command", "cmd": "give @s diamond_sword 1"},
-      {"action": "interact", "x": 6, "y": 64, "z": 6, "face": 1},
+      {"action": "interact", "x": 15, "y": -60, "z": 14, "face": 1},
       {"action": "wait", "seconds": 0.4}
     ],
-    "expect": {"logged_in": true}
+    "expect": {"logged_in": true, "min_open_windows": 1}
   },
   {
     "name": "anvil_combine",
     "area": "6_containers",
     "seed": 12345,
+    "bounds": {"min": [-6, -61, 10], "max": [-1, -58, 14]},
+    "teardown": [
+      "fill -5 -60 11 -3 -59 13 minecraft:air"
+    ],
     "steps": [
-      {"action": "command", "cmd": "setblock 7 64 2 minecraft:anvil"},
+      {"action": "command", "cmd": "tp @s -1.5 -60.0 12.5"},
+      {"action": "command", "cmd": "setblock -4 -60 12 minecraft:anvil"},
       {"action": "command", "cmd": "give @s iron_sword 2"},
       {"action": "command", "cmd": "xp add @s 200"},
-      {"action": "interact", "x": 7, "y": 64, "z": 2, "face": 1},
+      {"action": "interact", "x": -4, "y": -60, "z": 12, "face": 1},
       {"action": "wait", "seconds": 0.4}
     ],
-    "expect": {"logged_in": true}
+    "expect": {"logged_in": true, "min_open_windows": 1}
   },
   {
     "name": "zombie_vs_player",

@@ -150,63 +150,6 @@ fn tick_pending_leaves(w: world::World&, r: rng&, budget: i32, out_drops: LeafDr
     }
 }
 
-// Vanilla WeatheringCopper oxidation:
-// 64/1125 initial roll, 9x9x9 Manhattan-distance <= 4 neighbor weighting, younger-neighbor abort,
-// 0.75 modifier at stage 0, waxed_* immunity.
-fn try_oxidize_copper_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z: i32, id: u16, name: const u8[:]) -> bool {
-    let stage = copper_oxidation_stage(name);
-    if stage < 0 || stage >= 3 { return false; }
-    if r.rand_int(COPPER_OXIDIZE_DEN) >= COPPER_OXIDIZE_NUM { return false; }
-
-    var same_age:  i32 = 0;
-    var older_age: i32 = 0;
-    var dy:        i32 = -4;
-    while dy <= 4 {
-        let ady = if dy < 0 { -dy } else { dy };
-        var dz: i32 = -4;
-        while dz <= 4 {
-            let adz = if dz < 0 { -dz } else { dz };
-            if ady + adz <= 4 {
-                var dx: i32 = -4;
-                while dx <= 4 {
-                    let adx = if dx < 0 { -dx } else { dx };
-                    let manh = adx + ady + adz;
-                    if manh > 0 && manh <= 4 {
-                        let nb, ok = world::get_block_if_loaded_dim(w, dim, x + dx, y + dy, z + dz);
-                        if ok && !blocks::is_air_like(nb) {
-                            g_rt_name_buf.clear();
-                            blocks::append_name(nb, g_rt_name_buf);
-                            let nb_stage = copper_oxidation_stage(g_rt_name_buf);
-                            if nb_stage >= 0 {
-                                if nb_stage < stage { return false; }
-                                if nb_stage > stage {
-                                    older_age++;
-                                } else {
-                                    same_age++;
-                                }
-                            }
-                        }
-                    }
-                    dx++;
-                }
-            }
-            dz++;
-        }
-        dy++;
-    }
-
-    let f:        f64 = ((older_age + 1) as f64) / (older_age + same_age + 1);
-    let modifier: f64 = if stage == 0 { 0.75 } else { 1.0 };
-    let chance:   f64 = f * f * modifier;
-    let roll:     f64 = r.rand_int(1000000) / 1000000.0;
-    if roll >= chance { return false; }
-
-    let next_id, ok_next = next_copper_state(id, name);
-    if !ok_next || next_id == id { return false; }
-    world::set_block_dim(w, dim, x, y, z, next_id);
-    return true;
-}
-
 // Vanilla GrowingPlantHeadBlock (weeping_vines, twisting_vines, cave_vines):
 // age < 25, 10% chance per random tick, grows into air (down for weeping/cave, up for twisting).
 fn try_grow_vine_head_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z: i32, id: u16, name: const u8[:]) -> bool {

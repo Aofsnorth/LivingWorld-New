@@ -15,26 +15,30 @@ import command.state.advancement;
 import command.data.recipe_book_a;
 import command.data.recipe_book_b;
 
-const RECIPE_BOOK_COUNT:      i64 = 2042;
-const RECIPE_BOOK_WORDS:      i64 = 32;
-const RECIPE_BOOK_ORIG_COUNT: i64 = 43;
-const RECIPE_BOOK_SPLIT:      i64 = 1024;
+const RECIPE_BOOK_COUNT:          i64 = 2042;
+const RECIPE_BOOK_WORDS:          i64 = 32;
+const RECIPE_BOOK_ORIG_COUNT:     i64 = 43;
+const RECIPE_BOOK_SPLIT:          i64 = 1024;
+const RECIPE_MAX_TRACKED_PLAYERS: i64 = 4096;
 
 struct PlayerRecipeBook {
     username:            u8[..32] = "",
     unlocked_bits:       u64[32]  = [0; 32],
     gui_open:            bool     = false,
     filtering_craftable: bool     = false,
+    last_access_seq:     u64      = 0,
 }
 
 root struct RecipeBookStore {
-    players: PlayerRecipeBook[>..] = [],
+    players:    PlayerRecipeBook[>..] = [],
+    access_seq: u64                   = 0,
 }
 
 var g_recipe_book = RecipeBookStore {};
 
 fn reset_recipe_book() {
     g_recipe_book.players.clear();
+    g_recipe_book.access_seq = 0;
 }
 
 fn recipe_id_at(idx: i64) -> const u8[:] {
@@ -88,7 +92,11 @@ fn find_recipe_index(raw_id: const u8[:]) -> i64 {
 
 fn find_recipe_player_index(store: RecipeBookStore&, username: const u8[:]) -> i64 {
     for i in store.players.len {
-        if eq_ci(store.players[i].username, username) { return i; }
+        if eq_ci(store.players[i].username, username) {
+            store.access_seq++;
+            store.players[i].last_access_seq = store.access_seq;
+            return i;
+        }
     }
     return -1;
 }
@@ -96,8 +104,25 @@ fn find_recipe_player_index(store: RecipeBookStore&, username: const u8[:]) -> i
 fn ensure_recipe_player(store: RecipeBookStore&, username: const u8[:]) -> i64 {
     let idx = find_recipe_player_index(store, username);
     if idx >= 0 { return idx; }
+    store.access_seq++;
     var rec = PlayerRecipeBook {};
     rec.username = lower_copy32(username);
+    rec.last_access_seq = store.access_seq;
+    if store.players.len >= RECIPE_MAX_TRACKED_PLAYERS {
+        // LRU eviction (VP-PF07 P1): overwrite least-recently-accessed player slot.
+        var victim: i64 = 0;
+        var victim_seq = store.players[0].last_access_seq;
+        var i: i64 = 1;
+        while i < store.players.len {
+            if store.players[i].last_access_seq < victim_seq {
+                victim = i;
+                victim_seq = store.players[i].last_access_seq;
+            }
+            i++;
+        }
+        store.players[victim] = rec;
+        return victim;
+    }
     store.players.push(rec);
     return store.players.len - 1;
 }

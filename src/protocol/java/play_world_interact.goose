@@ -29,11 +29,10 @@ import protocol.java.play_world_move;
 const EFFECT_RELAY_DOOR_TOGGLE: u8 = 5;
 
 // Reusable scratch buffers for handle_play_use_item_on_inner (non-reentrant packet handler).
-var g_pwi_tname:     u8[>..]  = [];
-var g_pwi_name:      u8[>..]  = [];
-var g_pwi_canon:     u8[>..]  = [];
-var g_pwi_pkt:       u8[>..]  = [];
-var g_pwi_near_blks: u16[>..] = [];
+var g_pwi_tname: u8[>..] = [];
+var g_pwi_name:  u8[>..] = [];
+var g_pwi_canon: u8[>..] = [];
+var g_pwi_pkt:   u8[>..] = [];
 
 // Lazily cached item IDs and advancement index for hotpath interaction checks.
 var g_pwi_ids_init:          bool = false;
@@ -74,6 +73,95 @@ fn pwi_is_seed_item(id: u16) -> bool {
         || id == g_pwi_nether_wart;
 }
 
+// Vanilla Java 26.3 #minecraft:enchantment_power_transmitter (= #minecraft:replaceable block tag).
+// Block tags match by block type across all states (including snow[layers=2..8]), excluding the
+// 4 LUT-flagged blocks outside #minecraft:replaceable and including the 5 tag members lacking FLAG_REPLACEABLE.
+fn is_enchantment_power_transmitter(blk: u16) -> bool {
+    if blocks::is_air_like(blk) { return true; }
+    g_pwi_name.clear();
+    blocks::append_name(blk, g_pwi_name);
+    if blocks::is_replaceable(blk) {
+        return g_pwi_name != "minecraft:firefly_bush"
+            && g_pwi_name != "minecraft:pink_petals"
+            && g_pwi_name != "minecraft:sculk_vein"
+            && g_pwi_name != "minecraft:wildflowers";
+    }
+    return g_pwi_name == "minecraft:snow"
+        || g_pwi_name == "minecraft:crimson_roots"
+        || g_pwi_name == "minecraft:hanging_roots"
+        || g_pwi_name == "minecraft:nether_sprouts"
+        || g_pwi_name == "minecraft:resin_clump"
+        || g_pwi_name == "minecraft:warped_roots";
+}
+
+// Count valid minecraft:bookshelf blocks in the vanilla 5x5x2 ring (|dx|==2 || |dz|==2, dy 0..1)
+// around (bx, by, bz), requiring the intermediate block at (bx + dx/2, by + dy, bz + dz/2) to
+// satisfy #minecraft:enchantment_power_transmitter, capped at 15.
+fn count_enchanting_bookshelves_dim(w: world::World&, dim: i32, bx: i32, by: i32, bz: i32) -> i32 {
+    var shelves: i32 = 0;
+    var dz:      i32 = -2;
+    while dz <= 2 {
+        var dx: i32 = -2;
+        while dx <= 2 {
+            if dx == -2 || dx == 2 || dz == -2 || dz == 2 {
+                let mid_x = bx + dx / 2;
+                let mid_z = bz + dz / 2;
+                var dy: i32 = 0;
+                while dy < 2 {
+                    let sy = by + dy;
+                    g_pwi_name.clear();
+                    blocks::append_name(world::get_block_dim(w, dim, bx + dx, sy, bz + dz), g_pwi_name);
+                    if g_pwi_name == "minecraft:bookshelf"
+                        && is_enchantment_power_transmitter(world::get_block_dim(w, dim, mid_x, sy, mid_z))
+                    {
+                        shelves++;
+                        if shelves >= 15 { return 15; }
+                    }
+                    dy++;
+                }
+            }
+            dx++;
+        }
+        dz++;
+    }
+    return shelves;
+}
+
+// Close any previously open container (and refund transient cursor/craft/enchant items to inventory
+// or world drops) before opening a new screen so reopening never silently deletes held items.
+fn pwi_close_prior_container(
+    s:                Server&,
+    c:                JavaConn&,
+    w:                world::World&,
+    pmgr:             player::Manager&,
+    drop_store:       drops::Store&,
+    keep_same_barrel: bool,
+) {
+    if !keep_same_barrel {
+        close_open_barrel_for_conn(s, c, w, pmgr);
+    }
+    var has_transient = c.open_window_id > 0 || c.drag_active || !item::is_empty(c.cursor);
+    if !has_transient {
+        for i in 9 {
+            if !item::is_empty(c.craft_grid[i]) {
+                has_transient = true;
+                break;
+            }
+        }
+    }
+    if !has_transient {
+        for ei in 2 {
+            if !item::is_empty(c.enchant_slots[ei]) {
+                has_transient = true;
+                break;
+            }
+        }
+    }
+    if has_transient {
+        handle_container_close(c, pmgr, drop_store);
+    }
+}
+
 // Dimension-aware UseItemOn resync helper reusing g_pwi_pkt so Nether/End functional
 // interactions do not overwrite client blocks with Overworld state at the same coordinates.
 fn send_use_item_on_resync_dim(c: JavaConn&, w: world::World&, dim: i32, bx: i32, by: i32, bz: i32, face: i32) {
@@ -101,6 +189,9 @@ fn handle_play_use_item_on_inner(
     mobs:       mob::Store&,
     containers: container::Store&,
 ) {
+    if !pmgr.players[c.player_idx].alive || pmgr.players[c.player_idx].health <= 0.0 {
+        return;
+    }
     let pdim = pmgr.players[c.player_idx].dim;
     if hand != 0 {
         // Offhand UseItemOn often fires right after main-hand placement/interact;
@@ -124,14 +215,24 @@ fn handle_play_use_item_on_inner(
         g_pwi_tname.clear();
         blocks::append_name(target_blk, g_pwi_tname);
         if target_blk == blocks::CRAFTING_TABLE || g_pwi_tname == "minecraft:crafting_table" {
-            close_open_barrel_for_conn(s, c, w, pmgr);
+            if pmgr.players[c.player_idx].gamemode == GM_SPECTATOR {
+                send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
+                return;
+            }
+            pwi_close_prior_container(s, c, w, pmgr, drop_store, false);
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = MENU_TYPE_CRAFTING;
             c.open_is_ender_chest = false;
+            c.open_bx = bx;
+            c.open_by = by;
+            c.open_bz = bz;
+            c.open_dim = pdim;
+            c.state_id++;
             for i in 9 { c.craft_grid[i] = item::empty_stack(); }
             g_pwi_pkt.clear();
             java_packets::encode_open_screen(g_pwi_pkt, wid, MENU_TYPE_CRAFTING, "Crafting");
+            encode_empty_top_container_content(g_pwi_pkt, wid, c.state_id, CRAFTING_TOP_SLOT_COUNT, pmgr.players[c.player_idx], c.cursor);
             send_conn(c, g_pwi_pkt);
             send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
             return;
@@ -139,19 +240,27 @@ fn handle_play_use_item_on_inner(
         let is_shulker = g_pwi_tname.len >= 11 && g_pwi_tname[g_pwi_tname.len - 11..] == "shulker_box";
         if target_blk == blocks::CHEST || g_pwi_tname == "minecraft:chest" || g_pwi_tname == "minecraft:trapped_chest" || g_pwi_tname == "minecraft:barrel" || g_pwi_tname == "minecraft:ender_chest" || is_shulker {
             let is_barrel = g_pwi_tname == "minecraft:barrel";
+            let is_ender = g_pwi_tname == "minecraft:ender_chest";
             let is_lid_chest = !is_barrel && !is_shulker;
-            if is_lid_chest && by < chunk::MAX_Y && blocks::is_redstone_solid(world::get_block_dim(w, pdim, bx, by + 1, bz)) {
+            var chest_blocked = is_lid_chest && by < chunk::MAX_Y && blocks::is_redstone_solid(world::get_block_dim(w, pdim, bx, by + 1, bz));
+            if !chest_blocked && is_lid_chest && !is_ender && by < chunk::MAX_Y {
+                let adj = container::find_adjacent_chest_dim(containers, pdim, bx, by, bz);
+                if adj >= 0 && adj < containers.chests.len {
+                    let partner = containers.chests[adj];
+                    if blocks::is_redstone_solid(world::get_block_dim(w, pdim, partner.x, partner.y + 1, partner.z)) {
+                        chest_blocked = true;
+                    }
+                }
+            }
+            if chest_blocked {
                 // Vanilla Java 26.3 ChestBlock.isChestBlockedAt / EnderChestBlock.useWithoutItem:
-                // A redstone-conducting solid block directly above blocks opening the chest,
+                // A redstone-conducting solid block directly above either half blocks opening,
                 // while still consuming the interaction (no OpenScreen, no held-block placement).
                 send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
                 return;
             }
             let same_open_barrel = is_barrel && c.open_window_id > 0 && c.open_dim == pdim && c.open_bx == bx && c.open_by == by && c.open_bz == bz;
-            if !same_open_barrel {
-                close_open_barrel_for_conn(s, c, w, pmgr);
-            }
-            let is_ender = g_pwi_tname == "minecraft:ender_chest";
+            pwi_close_prior_container(s, c, w, pmgr, drop_store, same_open_barrel);
             let wtype: i32 = if is_shulker { MENU_TYPE_SHULKER_BOX } else { MENU_TYPE_GENERIC_9X3 };
             let title: const u8[:] = if is_barrel {
                 "Barrel"
@@ -179,29 +288,9 @@ fn handle_play_use_item_on_inner(
                 send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
                 return;
             }
-            let existed = container::find_chest_dim(containers, pdim, bx, by, bz) >= 0;
+            // Do not synthesize structure loot from nearby blocks on open (BH-R1-207):
+            // unopened chests keep only persisted contents / immutable generation-time loot.
             let cidx = container::ensure_chest_dim(containers, pdim, bx, by, bz);
-            if !existed && !is_shulker {
-                g_pwi_near_blks.clear();
-                var dy: i32 = -2;
-                while dy <= 1 {
-                    var dz: i32 = -2;
-                    while dz <= 2 {
-                        var dx: i32 = -2;
-                        while dx <= 2 {
-                            if dx != 0 || dy != 0 || dz != 0 {
-                                g_pwi_near_blks.push(world::get_block_dim(w, pdim, bx + dx, by + dy, bz + dz));
-                            }
-                            dx++;
-                        }
-                        dz++;
-                    }
-                    dy++;
-                }
-                let skind = container::classify_structure_chest_kind(g_pwi_near_blks, by);
-                container::populate_structure_chest_loot(containers.chests[cidx], skind, w.seed as! u64);
-                containers.dirty = true;
-            }
             if is_barrel {
                 let _ = set_barrel_open_state_dim(s, w, pmgr, pdim, bx, by, bz, true);
             }
@@ -213,7 +302,7 @@ fn handle_play_use_item_on_inner(
             return;
         }
         if target_blk == blocks::FURNACE || target_blk == blocks::FURNACE_LIT || g_pwi_tname == "minecraft:furnace" || g_pwi_tname == "minecraft:blast_furnace" || g_pwi_tname == "minecraft:smoker" {
-            close_open_barrel_for_conn(s, c, w, pmgr);
+            pwi_close_prior_container(s, c, w, pmgr, drop_store, false);
             let wtype: i32 = if g_pwi_tname == "minecraft:blast_furnace" {
                 MENU_TYPE_BLAST_FURNACE
             } else if g_pwi_tname == "minecraft:smoker" {
@@ -258,7 +347,11 @@ fn handle_play_use_item_on_inner(
             return;
         }
         if g_pwi_tname == "minecraft:enchanting_table" {
-            close_open_barrel_for_conn(s, c, w, pmgr);
+            if pmgr.players[c.player_idx].gamemode == GM_SPECTATOR {
+                send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
+                return;
+            }
+            pwi_close_prior_container(s, c, w, pmgr, drop_store, false);
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = MENU_TYPE_ENCHANTMENT;
@@ -267,28 +360,13 @@ fn handle_play_use_item_on_inner(
             c.open_by = by;
             c.open_bz = bz;
             c.open_dim = pdim;
+            c.state_id++;
             c.enchant_slots[0] = item::empty_stack();
             c.enchant_slots[1] = item::empty_stack();
-            // Count bookshelves in vanilla 5x5x2 ring (distance 2 horizontally, dy 0..1)
-            var shelves: i32 = 0;
-            var dz:      i32 = -2;
-            while dz <= 2 {
-                var dx: i32 = -2;
-                while dx <= 2 {
-                    if dx == -2 || dx == 2 || dz == -2 || dz == 2 {
-                        for dy in 2 {
-                            g_pwi_name.clear();
-                            blocks::append_name(world::get_block_dim(w, pdim, bx + dx, by + dy as i32, bz + dz), g_pwi_name);
-                            if g_pwi_name == "minecraft:bookshelf" { shelves++; }
-                        }
-                    }
-                    dx++;
-                }
-                dz++;
-            }
-            c.enchant_bookshelves = if shelves > 15 { 15 } else { shelves };
+            c.enchant_bookshelves = count_enchanting_bookshelves_dim(w, pdim, bx, by, bz);
             g_pwi_pkt.clear();
             java_packets::encode_open_screen(g_pwi_pkt, wid, MENU_TYPE_ENCHANTMENT, "Enchant");
+            encode_enchant_content(g_pwi_pkt, wid, c.state_id, c, pmgr.players[c.player_idx], c.cursor);
             encode_refresh_enchant_offers(c, w, g_pwi_pkt);
             send_conn(c, g_pwi_pkt);
             send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
@@ -302,9 +380,11 @@ fn handle_play_use_item_on_inner(
             let is_night = world::can_sleep(w);
             let _ = player::start_sleep(pmgr.players[c.player_idx], bx, by, bz, target_blk, is_night);
             let _ = command::trigger_sleep_in_bed(command::g_advancements, pmgr.players[c.player_idx].username);
-            g_pwi_pkt.clear();
-            java_packets::encode_system_chat(g_pwi_pkt, "Respawn point set", false);
-            send_conn(c, g_pwi_pkt);
+            if g_pwi_tname != "minecraft:straw_bed" {
+                g_pwi_pkt.clear();
+                java_packets::encode_system_chat(g_pwi_pkt, "Respawn point set", false);
+                send_conn(c, g_pwi_pkt);
+            }
             send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
             return;
         }
@@ -334,7 +414,7 @@ fn handle_play_use_item_on_inner(
             return;
         }
         if g_pwi_tname == "minecraft:brewing_stand" {
-            close_open_barrel_for_conn(s, c, w, pmgr);
+            pwi_close_prior_container(s, c, w, pmgr, drop_store, false);
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = MENU_TYPE_BREWING_STAND;
@@ -356,7 +436,7 @@ fn handle_play_use_item_on_inner(
         }
         let ws_jtype, _, ws_title, is_ws = interact::workstation_menu_info(g_pwi_tname);
         if is_ws {
-            close_open_barrel_for_conn(s, c, w, pmgr);
+            pwi_close_prior_container(s, c, w, pmgr, drop_store, false);
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = ws_jtype;
@@ -365,9 +445,15 @@ fn handle_play_use_item_on_inner(
             c.open_by = by;
             c.open_bz = bz;
             c.open_dim = pdim;
+            c.state_id++;
             g_pwi_pkt.clear();
             java_packets::encode_open_screen(g_pwi_pkt, wid, ws_jtype, ws_title);
+            encode_workstation_container_content(g_pwi_pkt, wid, c.state_id, ws_jtype, pmgr.players[c.player_idx], c.cursor);
             send_conn(c, g_pwi_pkt);
+            send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
+            return;
+        }
+        if is_java_spawn_protected(s, w, pdim, pmgr.players[c.player_idx].username, bx, bz) {
             send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
             return;
         }
@@ -617,7 +703,9 @@ fn handle_play_use_item_on_inner(
             return;
         }
     }
-    if pmgr.players[c.player_idx].gamemode == GM_SPECTATOR {
+    if pmgr.players[c.player_idx].gamemode == GM_SPECTATOR
+        || is_java_spawn_protected(s, w, pdim, pmgr.players[c.player_idx].username, bx, bz)
+    {
         send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
         return;
     }

@@ -107,11 +107,17 @@ fn bbrk_y_in_bounds(dim: i32, y: i32) -> bool {
 fn bbrk_player_reach_ok(pmgr: player::Manager&, pidx: i64, bx: i32, by: i32, bz: i32) -> bool {
     let pdim = pmgr.players[pidx].dim;
     if !bbrk_y_in_bounds(pdim, by) { return false; }
-    return anticheat::check_player_block_reach_dim(
+    return anticheat::check_player_block_reach_dim_eye(
         pdim,
         pmgr.players[pidx].x,
         pmgr.players[pidx].y,
         pmgr.players[pidx].z,
+        anticheat::player_eye_height(
+            pmgr.players[pidx].sneaking,
+            pmgr.players[pidx].swimming,
+            pmgr.players[pidx].elytra_flying,
+            pmgr.players[pidx].sleeping,
+        ),
         pdim,
         bx,
         by,
@@ -850,21 +856,47 @@ fn handle_bedrock_break_action_with_sync(
             clear_peer_crack(s, peer_idx, pmgr, pidx);
             return;
         }
+        if pmgr.players[pidx].gamemode == 2 || pmgr.players[pidx].gamemode == 3 {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            if bbrk_player_reach_ok(pmgr, pidx, bx, by, bz) {
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
+            }
+            return;
+        }
         if !bbrk_player_reach_ok(pmgr, pidx, bx, by, bz) {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            if bbrk_y_in_bounds(pdim, by) {
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
+            }
+            return;
+        }
+        let pred_blk = world::get_block_dim(w, pdim, bx, by, bz);
+        if pred_blk == blocks::AIR {
             clear_peer_crack(s, peer_idx, pmgr, pidx);
             return;
         }
-        // tests/test_crossplay.goose:1532-1564 (Continue+Predict in 1 packet, elapsed=0) and :1566-1611
-        // (standalone PredictDestroy, breaking=false) assert immediate OAK_LOG break; keep compatible
-        // while still rejecting cross-block/cross-dim mismatch when already breaking a non-instant block.
-        let pred_blk = world::get_block_dim(w, pdim, bx, by, bz);
-        let pred_instant = pmgr.players[pidx].gamemode == 1 || (pred_blk != blocks::AIR && blocks::hardness(pred_blk) == 0.0);
-        if !pred_instant && s.peers[peer_idx].breaking {
+        let pred_bt = bedrock_break_ticks(w, pmgr.players[pidx], pred_blk);
+        let pred_instant = pmgr.players[pidx].gamemode == 1
+            || pmgr.players[pidx].ac_profile.exempt
+            || blocks::hardness(pred_blk) == 0.0
+            || pred_bt == 1;
+        if !pred_instant {
             let same_dim = peer_break_dim(s, peer_idx, pdim) == pdim;
             let same_pos = s.peers[peer_idx].break_x == bx
                 && s.peers[peer_idx].break_y == by
                 && s.peers[peer_idx].break_z == bz;
-            if !same_dim || !same_pos {
+            let req_ticks = if pred_bt > s.peers[peer_idx].break_ticks {
+                pred_bt
+            } else {
+                s.peers[peer_idx].break_ticks
+            };
+            let ready_to_break = s.peers[peer_idx].breaking
+                && same_dim
+                && same_pos
+                && pred_bt > 0
+                && s.peers[peer_idx].break_ticks > 0
+                && ((s.peers[peer_idx].break_elapsed as i64) + 1) >= (req_ticks as i64);
+            if !ready_to_break {
                 clear_peer_crack(s, peer_idx, pmgr, pidx);
                 resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
                 return;

@@ -291,10 +291,14 @@ fn storage_block_for_9(mat: u16) -> u16 {
     if is_named(mat, "minecraft:raw_copper") { return named("minecraft:raw_copper_block"); }
     if is_named(mat, "minecraft:netherite_ingot") { return named("minecraft:netherite_block"); }
     if is_named(mat, "minecraft:bone_meal") { return named("minecraft:bone_block"); }
+    if is_named(mat, "minecraft:slime_ball") { return named("minecraft:slime_block"); }
+    if is_named(mat, "minecraft:dried_kelp") { return named("minecraft:dried_kelp_block"); }
+    if is_named(mat, "minecraft:melon_slice") { return named("minecraft:melon"); }
     return item::ITEM_AIR;
 }
 
-// Vanilla container remainder item left behind in a crafting slot (e.g., milk_bucket -> bucket, honey_bottle -> glass_bottle).
+// Vanilla container remainder item left behind in a crafting slot (e.g., milk_bucket -> bucket,
+// honey_bottle -> glass_bottle, stew/soup -> bowl).
 fn crafting_remaining_item(item_id: u16) -> u16 {
     if item_id == item::ITEM_AIR { return item::ITEM_AIR; }
     var name: u8[>..] = [];
@@ -305,6 +309,10 @@ fn crafting_remaining_item(item_id: u16) -> u16 {
     }
     if name == "minecraft:honey_bottle" || name == "minecraft:dragon_breath" {
         return item::id_by_name("minecraft:glass_bottle");
+    }
+    if name == "minecraft:mushroom_stew" || name == "minecraft:rabbit_stew"
+        || name == "minecraft:beetroot_soup" || name == "minecraft:suspicious_stew" {
+        return item::id_by_name("minecraft:bowl");
     }
     return item::ITEM_AIR;
 }
@@ -327,5 +335,7 @@ fn unpack_storage_block(blk: u16) -> u16 {
     if is_named(blk, "minecraft:raw_copper_block") { return named("minecraft:raw_copper"); }
     if is_named(blk, "minecraft:netherite_block") { return named("minecraft:netherite_ingot"); }
     if is_named(blk, "minecraft:bone_block") { return named("minecraft:bone_meal"); }
+    if is_named(blk, "minecraft:slime_block") { return named("minecraft:slime_ball"); }
+    if is_named(blk, "minecraft:dried_kelp_block") { return named("minecraft:dried_kelp"); }
     return item::ITEM_AIR;
 }

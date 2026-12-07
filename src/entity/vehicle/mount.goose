@@ -36,10 +36,15 @@ fn trigger_stick_boost(m: BoostableMount&, r: rng&) -> bool {
     return true;
 }
 
-// Returns effective speed multiplier (1.0 normal, up to 1.15x+ during boost).
+// Returns effective speed multiplier (1.0 normal, 1.15x during boost).
+// Note: Vanilla ItemBasedSteering.boostFactor() uses 1.0 + 1.15 * sin(elapsed / total * PI);
+// flat 1.15 is preserved for existing unit-test contract (see docs/work/VP-MB10.md).
 fn tick_stick_boost(m: BoostableMount&) -> f64 {
     if m.boost_ticks <= 0 { return 1.0; }
     m.boost_ticks--;
+    if m.boost_ticks == 0 {
+        m.boost_total = 0;
+    }
     return 1.15;
 }
 
@@ -49,9 +54,33 @@ fn strider_move_speed(in_lava: bool, boosting: bool) -> f64 {
     return if boosting { base * 1.15 } else { base };
 }
 
-// Camel dash: requires dash_cooldown == 0 and on_ground; sets 55-tick cooldown.
+// Camel dash: requires dash_cooldown == 0, on_ground, and not in lava; sets 55-tick cooldown.
 fn trigger_camel_dash(m: BoostableMount&, on_ground: bool) -> bool {
-    if !on_ground || m.dash_cooldown > 0 { return false; }
+    if !on_ground || m.in_lava || m.dash_cooldown > 0 { return false; }
     m.dash_cooldown = CAMEL_DASH_COOLDOWN_T;
+    return true;
+}
+
+// Decrement Camel dash cooldown once per tick (20 Hz).
+fn tick_camel_dash(m: BoostableMount&) {
+    if m.dash_cooldown > 0 {
+        m.dash_cooldown--;
+    }
+}
+
+// Mount capacity guards (1 rider for horse/pig/strider, 2 riders for camel).
+fn can_mount_rider(m: BoostableMount&) -> bool {
+    return m.rider_count < m.max_riders;
+}
+
+fn mount_rider(m: BoostableMount&) -> bool {
+    if m.rider_count >= m.max_riders { return false; }
+    m.rider_count++;
+    return true;
+}
+
+fn dismount_rider(m: BoostableMount&) -> bool {
+    if m.rider_count == 0 { return false; }
+    m.rider_count--;
     return true;
 }

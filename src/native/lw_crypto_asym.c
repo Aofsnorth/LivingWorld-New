@@ -142,10 +142,45 @@ static uint32_t bn_mont_inv32(uint32_t m0) {
     return 0u - x;
 }
 
+/* Constant-time single conditional subtraction: r[n] = (r >= m) ? (r - m) : r. */
+static void bn_csub(uint32_t *r, const uint32_t *m, int n) {
+    uint32_t tmp[BN_MAX_LIMBS];
+    uint32_t borrow = bn_sub(tmp, r, m, n);
+    uint32_t do_sub = ~lw_ct_is_nonzero_u32(borrow);
+    lw_ct_cond_copy_u32(do_sub, r, tmp, n);
+    lw_secure_zero(tmp, sizeof(tmp));
+}
+
+/* Constant-time shift-and-subtract reduction: r[n] = a[a_limbs] mod m[n] (m > 0, n <= BN_MAX_LIMBS). */
+static void bn_mod_limbs(uint32_t *r, const uint32_t *a, int a_limbs, const uint32_t *m, int n) {
+    if (n <= 0 || n > BN_MAX_LIMBS || a_limbs < 0) return;
+    uint32_t rem[BN_MAX_LIMBS], tmp[BN_MAX_LIMBS];
+    bn_zero(rem, n);
+    for (int i = a_limbs - 1; i >= 0; i--) {
+        uint32_t word = a[i];
+        for (int b = 31; b >= 0; b--) {
+            /* (top, rem) = (rem << 1) | bit_b(word) */
+            uint32_t top = (rem[n - 1] >> 31) & 1u;
+            for (int k = n - 1; k > 0; k--) {
+                rem[k] = (rem[k] << 1) | (rem[k - 1] >> 31);
+            }
+            rem[0] = (rem[0] << 1) | ((word >> b) & 1u);
+            /* Unconditional subtraction; select tmp iff top != 0 or rem >= m (borrow == 0). */
+            uint32_t borrow = bn_sub(tmp, rem, m, n);
+            uint32_t do_sub = lw_ct_is_nonzero_u32(top) | ~lw_ct_is_nonzero_u32(borrow);
+            lw_ct_cond_copy_u32(do_sub, rem, tmp, n);
+        }
+    }
+    bn_copy(r, rem, n);
+    lw_secure_zero(rem, sizeof(rem));
+    lw_secure_zero(tmp, sizeof(tmp));
+}
+
 /* Compute R^2 mod m where R = 2^(32*n). */
 static void bn_mont_r2(uint32_t *r2, const uint32_t *m, int n) {
     bn_zero(r2, n);
     r2[0] = 1;
+    bn_csub(r2, m, n); /* Branchless 1 mod m (yields 0 when m == 1). */
     for (int i = 0; i < n * 64; i++) {
         bn_mod_add(r2, r2, r2, m, n);
     }
@@ -191,35 +226,32 @@ static void bn_mont_mul(uint32_t *r, const uint32_t *a, const uint32_t *b,
     lw_secure_zero(sub, sizeof(sub));
 }
 
-/* r = base^exp mod m (odd m). base, exp, m, r all n limbs. */
-static void bn_mod_exp(uint32_t *r, const uint32_t *base, const uint32_t *exp, int exp_limbs,
-                       const uint32_t *m, int n) {
+/* Fixed-bit-width constant-time r = base^exp mod m (odd m >= 1) via square-and-multiply-always (PF08-03).
+ * base, m, r are n limbs; exp is exp_limbs (public bit-width 32 * exp_limbs). */
+static void bn_mod_exp_ct(uint32_t *r, const uint32_t *base, const uint32_t *exp, int exp_limbs,
+                          const uint32_t *m, int n) {
+    if (n <= 0 || n > BN_MAX_LIMBS || exp_limbs < 0) return;
     uint32_t m_inv = bn_mont_inv32(m[0]);
     uint32_t r2[BN_MAX_LIMBS], one[BN_MAX_LIMBS];
-    uint32_t acc[BN_MAX_LIMBS], bmont[BN_MAX_LIMBS], b_red[BN_MAX_LIMBS];
+    uint32_t acc[BN_MAX_LIMBS], bmont[BN_MAX_LIMBS], b_red[BN_MAX_LIMBS], prod[BN_MAX_LIMBS];
     bn_mont_r2(r2, m, n);
     bn_zero(one, n);
-    one[0] = 1;
+    one[0] = 1u;
 
-    /* Reduce base modulo m if base >= m (single subtraction suffices for base < 2m; loop for general). */
-    bn_copy(b_red, base, n);
-    while (bn_cmp(b_red, m, n) >= 0) bn_sub(b_red, b_red, m, n);
+    /* Constant-time reduction of base modulo m (handles arbitrary base >= m and m == 1). */
+    bn_mod_limbs(b_red, base, n, m, n);
 
+    /* acc = 1 mod m in Montgomery domain (0 when m == 1); bmont = (base mod m) * R mod m. */
     bn_mont_mul(acc, one, r2, m, m_inv, n);
     bn_mont_mul(bmont, b_red, r2, m, m_inv, n);
 
-    int top_limb = exp_limbs - 1;
-    while (top_limb > 0 && exp[top_limb] == 0) top_limb--;
-    int top_bit = 31;
-    while (top_bit > 0 && ((exp[top_limb] >> top_bit) & 1u) == 0) top_bit--;
-
-    for (int i = top_limb; i >= 0; i--) {
-        int start_b = (i == top_limb) ? top_bit : 31;
-        for (int b = start_b; b >= 0; b--) {
+    for (int i = exp_limbs - 1; i >= 0; i--) {
+        uint32_t w = exp[i];
+        for (int b = 31; b >= 0; b--) {
+            uint32_t mask = lw_ct_mask_from_bit((w >> b) & 1u);
             bn_mont_mul(acc, acc, acc, m, m_inv, n);
-            if ((exp[i] >> b) & 1u) {
-                bn_mont_mul(acc, acc, bmont, m, m_inv, n);
-            }
+            bn_mont_mul(prod, acc, bmont, m, m_inv, n);
+            lw_ct_cond_copy_u32(mask, acc, prod, n);
         }
     }
     bn_mont_mul(r, acc, one, m, m_inv, n);
@@ -228,6 +260,13 @@ static void bn_mod_exp(uint32_t *r, const uint32_t *base, const uint32_t *exp, i
     lw_secure_zero(acc, sizeof(acc));
     lw_secure_zero(bmont, sizeof(bmont));
     lw_secure_zero(b_red, sizeof(b_red));
+    lw_secure_zero(prod, sizeof(prod));
+}
+
+/* Public-exponent wrapper (also delegates to fixed-width constant-time exponentiation). */
+static void bn_mod_exp(uint32_t *r, const uint32_t *base, const uint32_t *exp, int exp_limbs,
+                       const uint32_t *m, int n) {
+    bn_mod_exp_ct(r, base, exp, exp_limbs, m, n);
 }
 
 /* ==================== NIST P-384 (secp384r1) ECDH & ECDSA ES384 ==================== */
@@ -713,7 +752,7 @@ int lw_p384_sign_es384_raw(const uint8_t priv48[48], const uint8_t *msg, int64_t
 
     lw_sha384_bytes(msg, msg_len, hash);
     bn_from_be(z, 12, hash, 48);
-    while (bn_cmp(z, k_p384_n, 12) >= 0) bn_sub(z, z, k_p384_n, 12);
+    bn_csub(z, k_p384_n, 12);
 
     for (int attempt = 0; attempt < 16; attempt++) {
         uint32_t k[12], rx[12], ry[12], r[12], s[12], kinv[12], rd[12], sum[12];
@@ -727,7 +766,7 @@ int lw_p384_sign_es384_raw(const uint8_t priv48[48], const uint8_t *msg, int64_t
         bool gen_ok = p384_random_scalar(k);
         if (gen_ok && p384_scalar_mul(rx, ry, k, k_p384_gx, k_p384_gy)) {
             bn_copy(r, rx, 12);
-            while (bn_cmp(r, k_p384_n, 12) >= 0) bn_sub(r, r, k_p384_n, 12);
+            bn_csub(r, k_p384_n, 12);
             if (!bn_is_zero(r, 12)) {
                 sc_mul(rd, r, d);
                 bn_mod_add(sum, z, rd, k_p384_n, 12);
@@ -791,7 +830,7 @@ bool lw_p384_verify_es384(lw_csl_u8 pub, lw_csl_u8 msg, lw_csl_u8 sig96) {
     lw_sha384_bytes(msg.data, msg.len, hash);
     uint32_t z[12], w[12], u1[12], u2[12];
     bn_from_be(z, 12, hash, 48);
-    while (bn_cmp(z, k_p384_n, 12) >= 0) bn_sub(z, z, k_p384_n, 12);
+    bn_csub(z, k_p384_n, 12);
 
     sc_inv(w, s);
     sc_mul(u1, z, w);
@@ -812,7 +851,7 @@ bool lw_p384_verify_es384(lw_csl_u8 pub, lw_csl_u8 msg, lw_csl_u8 sig96) {
 
     uint32_t rx[12], ry[12];
     if (!p384_jac_to_affine(rx, ry, &jsum)) return false;
-    while (bn_cmp(rx, k_p384_n, 12) >= 0) bn_sub(rx, rx, k_p384_n, 12);
+    bn_csub(rx, k_p384_n, 12);
     return lw_ct_memeq((const uint8_t *)rx, (const uint8_t *)r, sizeof(rx));
 }
 
@@ -848,7 +887,7 @@ static uint32_t bn_mod_u32(const uint32_t *a, int n, uint32_t d) {
 
 static void bn_add_u32(uint32_t *a, int n, uint32_t v) {
     uint64_t carry = v;
-    for (int i = 0; i < n && carry > 0; i++) {
+    for (int i = 0; i < n; i++) {
         uint64_t s = (uint64_t)a[i] + carry;
         a[i] = (uint32_t)s;
         carry = s >> 32;
@@ -879,22 +918,9 @@ static void bn_mul_full(uint32_t *c, const uint32_t *a, const uint32_t *b, int n
     }
 }
 
-/* Reduce a[2*n] modulo m[n] -> r[n] using shift-and-subtract (only used for CRT setup/decrypt). */
+/* Constant-time reduction of a[2*n] modulo m[n] -> r[n] via branchless shift-and-subtract (PF08-03). */
 static void bn_mod_2n(uint32_t *r, const uint32_t *a, const uint32_t *m, int n) {
-    bn_zero(r, n);
-    for (int i = 2 * n - 1; i >= 0; i--) {
-        for (int b = 31; b >= 0; b--) {
-            /* r = (r << 1) | bit */
-            uint32_t top = (r[n - 1] >> 31) & 1u;
-            for (int k = n - 1; k > 0; k--) {
-                r[k] = (r[k] << 1) | (r[k - 1] >> 31);
-            }
-            r[0] = (r[0] << 1) | ((a[i] >> b) & 1u);
-            if (top || bn_cmp(r, m, n) >= 0) {
-                bn_sub(r, r, m, n);
-            }
-        }
-    }
+    bn_mod_limbs(r, a, 2 * n, m, n);
 }
 
 /* Compute e^(-1) mod phi for e = 65537 using extended binary GCD (phi is even, e is odd). */
@@ -938,7 +964,10 @@ static bool bn_inv_e65537(uint32_t *d_out, const uint32_t *phi, int n) {
 static bool bn_is_probable_prime(const uint32_t *cand, int n) {
     static const uint32_t bases[8] = { 2, 3, 5, 7, 11, 13, 17, 19 };
     uint32_t one[BN_MAX_LIMBS], n_minus1[BN_MAX_LIMBS], d[BN_MAX_LIMBS];
-    bn_zero(one, n); one[0] = 1;
+    uint32_t r2[BN_MAX_LIMBS], one_m[BN_MAX_LIMBS], nm1_m[BN_MAX_LIMBS];
+    uint32_t a[BN_MAX_LIMBS], am[BN_MAX_LIMBS], x[BN_MAX_LIMBS], prod[BN_MAX_LIMBS];
+    bool is_prime = true;
+    bn_zero(one, n); one[0] = 1u;
     bn_sub(n_minus1, cand, one, n);
     bn_copy(d, n_minus1, n);
     int s = 0;
@@ -948,29 +977,26 @@ static bool bn_is_probable_prime(const uint32_t *cand, int n) {
     }
 
     uint32_t m_inv = bn_mont_inv32(cand[0]);
-    uint32_t r2[BN_MAX_LIMBS], one_m[BN_MAX_LIMBS], nm1_m[BN_MAX_LIMBS];
     bn_mont_r2(r2, cand, n);
     bn_mont_mul(one_m, one, r2, cand, m_inv, n);
     bn_mont_mul(nm1_m, n_minus1, r2, cand, m_inv, n);
-
-    int top_limb = n - 1;
-    while (top_limb > 0 && d[top_limb] == 0) top_limb--;
-    int top_bit = 31;
-    while (top_bit > 0 && ((d[top_limb] >> top_bit) & 1u) == 0) top_bit--;
+    bn_zero(a, n);
+    bn_zero(am, n);
+    bn_zero(x, n);
+    bn_zero(prod, n);
 
     for (int bi = 0; bi < 8; bi++) {
-        uint32_t a[BN_MAX_LIMBS], am[BN_MAX_LIMBS], x[BN_MAX_LIMBS];
         bn_zero(a, n);
         a[0] = bases[bi];
         bn_mont_mul(am, a, r2, cand, m_inv, n);
         bn_copy(x, one_m, n);
-        for (int i = top_limb; i >= 0; i--) {
-            int sb = (i == top_limb) ? top_bit : 31;
-            for (int b = sb; b >= 0; b--) {
+        for (int i = n - 1; i >= 0; i--) {
+            uint32_t w = d[i];
+            for (int b = 31; b >= 0; b--) {
+                uint32_t mask = lw_ct_mask_from_bit((w >> b) & 1u);
                 bn_mont_mul(x, x, x, cand, m_inv, n);
-                if ((d[i] >> b) & 1u) {
-                    bn_mont_mul(x, x, am, cand, m_inv, n);
-                }
+                bn_mont_mul(prod, x, am, cand, m_inv, n);
+                lw_ct_cond_copy_u32(mask, x, prod, n);
             }
         }
         if (bn_cmp(x, one_m, n) == 0 || bn_cmp(x, nm1_m, n) == 0) continue;
@@ -979,9 +1005,22 @@ static bool bn_is_probable_prime(const uint32_t *cand, int n) {
             bn_mont_mul(x, x, x, cand, m_inv, n);
             if (bn_cmp(x, nm1_m, n) == 0) { composite = false; break; }
         }
-        if (composite) return false;
+        if (composite) {
+            is_prime = false;
+            break;
+        }
     }
-    return true;
+    lw_secure_zero(one, sizeof(one));
+    lw_secure_zero(n_minus1, sizeof(n_minus1));
+    lw_secure_zero(d, sizeof(d));
+    lw_secure_zero(r2, sizeof(r2));
+    lw_secure_zero(one_m, sizeof(one_m));
+    lw_secure_zero(nm1_m, sizeof(nm1_m));
+    lw_secure_zero(a, sizeof(a));
+    lw_secure_zero(am, sizeof(am));
+    lw_secure_zero(x, sizeof(x));
+    lw_secure_zero(prod, sizeof(prod));
+    return is_prime;
 }
 
 static bool rsa_gen_prime512(uint32_t p[RSA_HALF_LIMBS]) {
@@ -1058,12 +1097,11 @@ bool lw_rsa1024_keygen(gs_rref priv_out, gs_rref pub_der_out) {
         if (!rsa_gen_prime512(p)) goto cleanup;
         if (!rsa_gen_prime512(q)) goto cleanup;
         if (bn_cmp(p, q, RSA_HALF_LIMBS) == 0) continue;
-        if (bn_cmp(p, q, RSA_HALF_LIMBS) < 0) {
-            uint32_t tmp[RSA_HALF_LIMBS];
-            bn_copy(tmp, p, RSA_HALF_LIMBS);
-            bn_copy(p, q, RSA_HALF_LIMBS);
-            bn_copy(q, tmp, RSA_HALF_LIMBS);
-            lw_secure_zero(tmp, sizeof(tmp));
+        {
+            uint32_t pq_diff[RSA_HALF_LIMBS];
+            uint32_t p_lt_q = lw_ct_mask_from_bit(bn_sub(pq_diff, p, q, RSA_HALF_LIMBS));
+            lw_ct_cond_swap_u32(p_lt_q, p, q, RSA_HALF_LIMBS);
+            lw_secure_zero(pq_diff, sizeof(pq_diff));
         }
         bn_mul_full(n, p, q, RSA_HALF_LIMBS);
         if ((n[RSA_FULL_LIMBS - 1] & 0x80000000u) == 0) continue;
@@ -1075,7 +1113,7 @@ bool lw_rsa1024_keygen(gs_rref priv_out, gs_rref pub_der_out) {
 
         /* qinv = q^(-1) mod p = q^(p - 2) mod p (Fermat's Little Theorem since p is prime!) */
         bn_sub(pm2, p, two, RSA_HALF_LIMBS);
-        bn_mod_exp(qinv, q, pm2, RSA_HALF_LIMBS, p, RSA_HALF_LIMBS);
+        bn_mod_exp_ct(qinv, q, pm2, RSA_HALF_LIMBS, p, RSA_HALF_LIMBS);
 
         bn_to_be(priv + 0,   128, n,    RSA_FULL_LIMBS);
         bn_to_be(priv + 128, 64,  p,    RSA_HALF_LIMBS);
@@ -1256,12 +1294,11 @@ bool lw_rsa1024_pkcs1_decrypt(lw_csl_u8 priv448, lw_csl_u8 cipher128, gs_rref pl
         /* CRT on blinded ciphertext: m' = (c')^d mod n = (m * r) mod n. */
         bn_mod_2n(cp, c_blind, p, RSA_HALF_LIMBS);
         bn_mod_2n(cq, c_blind, q, RSA_HALF_LIMBS);
-        bn_mod_exp(m1, cp, dp, RSA_HALF_LIMBS, p, RSA_HALF_LIMBS);
-        bn_mod_exp(m2, cq, dq, RSA_HALF_LIMBS, q, RSA_HALF_LIMBS);
+        bn_mod_exp_ct(m1, cp, dp, RSA_HALF_LIMBS, p, RSA_HALF_LIMBS);
+        bn_mod_exp_ct(m2, cq, dq, RSA_HALF_LIMBS, q, RSA_HALF_LIMBS);
 
         /* h = qinv * (m1 - m2 mod p) mod p */
-        bn_copy(m2_mod_p, m2, RSA_HALF_LIMBS);
-        while (bn_cmp(m2_mod_p, p, RSA_HALF_LIMBS) >= 0) bn_sub(m2_mod_p, m2_mod_p, p, RSA_HALF_LIMBS);
+        bn_mod_limbs(m2_mod_p, m2, RSA_HALF_LIMBS, p, RSA_HALF_LIMBS);
         bn_mod_sub(diff, m1, m2_mod_p, p, RSA_HALF_LIMBS);
 
         bn_mul_full(prod_hq, qinv, diff, RSA_HALF_LIMBS);
@@ -1277,11 +1314,10 @@ bool lw_rsa1024_pkcs1_decrypt(lw_csl_u8 priv448, lw_csl_u8 cipher128, gs_rref pl
         two[0] = 2u;
         bn_sub(pm2, p, two, RSA_HALF_LIMBS);
         bn_sub(qm2, q, two, RSA_HALF_LIMBS);
-        bn_mod_exp(rp_inv, rp, pm2, RSA_HALF_LIMBS, p, RSA_HALF_LIMBS);
-        bn_mod_exp(rq_inv, rq, qm2, RSA_HALF_LIMBS, q, RSA_HALF_LIMBS);
+        bn_mod_exp_ct(rp_inv, rp, pm2, RSA_HALF_LIMBS, p, RSA_HALF_LIMBS);
+        bn_mod_exp_ct(rq_inv, rq, qm2, RSA_HALF_LIMBS, q, RSA_HALF_LIMBS);
 
-        bn_copy(rq_inv_mod_p, rq_inv, RSA_HALF_LIMBS);
-        while (bn_cmp(rq_inv_mod_p, p, RSA_HALF_LIMBS) >= 0) bn_sub(rq_inv_mod_p, rq_inv_mod_p, p, RSA_HALF_LIMBS);
+        bn_mod_limbs(rq_inv_mod_p, rq_inv, RSA_HALF_LIMBS, p, RSA_HALF_LIMBS);
         bn_mod_sub(r_diff, rp_inv, rq_inv_mod_p, p, RSA_HALF_LIMBS);
         bn_mul_full(r_prod_hq, qinv, r_diff, RSA_HALF_LIMBS);
         bn_mod_2n(r_h, r_prod_hq, p, RSA_HALF_LIMBS);

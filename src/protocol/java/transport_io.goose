@@ -10,15 +10,17 @@ namespace java_proto;
 
 import std;
 import core.net;
+import core.auth;
 import entity.player;
 import protocol.codec;
 import protocol.java.types;
 import protocol.java.damage_trace;
 
-const TX_FLUSH_MAX_RETRIES: i32 = 16;
-const TX_COMPACT_THRESHOLD: i64 = 65536;
-const TX_BUF_MAX_BYTES:     i64 = 131072;
-const SOUND_RADIUS_SQ:      f64 = 16.0 * 16.0;
+const TX_FLUSH_MAX_RETRIES:   i32 = 16;
+const TX_COMPACT_THRESHOLD:   i64 = 65536;
+const TX_BUF_MAX_BYTES:       i64 = 131072;
+const JAVA_TX_COMPRESS_LEVEL: i32 = 3;
+const SOUND_RADIUS_SQ:        f64 = 16.0 * 16.0;
 
 // Module-level reusable scratch buffers to keep Java packet framing/broadcasting allocation-free.
 var g_tx_zbuf:           u8[>..]  = [];
@@ -33,6 +35,99 @@ var g_move_batch_wire:   u8[>..]  = [];
 var g_move_batch_fds:    i64[>..] = [];
 var g_move_batch_starts: i64[>..] = [];
 var g_move_batch_ends:   i64[>..] = [];
+
+// Per-connection online-mode AES-128-CFB8 outbound TX cipher state (keyed by socket fd).
+// Zero overhead in offline mode (`g_tx_ciphers.len == 0` fast path in `tx_append`).
+struct JavaTxCipher {
+    fd:  i64    = -1,
+    key: u8[16] = [0; 16],
+    iv:  u8[16] = [0; 16],
+}
+
+var g_tx_ciphers: JavaTxCipher[>..] = [];
+var g_tx_enc_buf: u8[>..]           = [];
+
+fn tx_find_cipher(fd: i64) -> i64 {
+    if fd < 0 { return -1; }
+    for i in g_tx_ciphers.len {
+        if g_tx_ciphers[i].fd == fd { return i; }
+    }
+    return -1;
+}
+
+// Activates outbound AES-128-CFB8 TX encryption for `fd` using 16-byte shared secret (key == initial IV).
+fn tx_enable_encryption(fd: i64, key: const u8[:]) -> bool {
+    if fd < 0 || key.len != 16 { return false; }
+    let idx = tx_find_cipher(fd);
+    if idx >= 0 {
+        for i in 16 {
+            g_tx_ciphers[idx].key[i] = key[i];
+            g_tx_ciphers[idx].iv[i] = key[i];
+        }
+        return true;
+    }
+    var entry = JavaTxCipher { fd: fd };
+    for i in 16 {
+        entry.key[i] = key[i];
+        entry.iv[i] = key[i];
+    }
+    g_tx_ciphers.push(entry);
+    return true;
+}
+
+// Wipes and removes outbound AES-128-CFB8 TX cipher state for `fd` on disconnect.
+fn tx_clear_encryption(fd: i64) {
+    if fd < 0 || g_tx_ciphers.len == 0 { return; }
+    var i: i64 = 0;
+    while i < g_tx_ciphers.len {
+        if g_tx_ciphers[i].fd == fd {
+            for k in 16 {
+                g_tx_ciphers[i].key[k] = 0;
+                g_tx_ciphers[i].iv[k] = 0;
+            }
+            let last = g_tx_ciphers.len - 1;
+            if i != last {
+                g_tx_ciphers[i] = g_tx_ciphers[last];
+            }
+            let _ = g_tx_ciphers.pop();
+        } else {
+            i++;
+        }
+    }
+}
+
+// Encrypts `buf` in place with rolling AES-128-CFB8 TX IV; O(1) no-op when no encrypted sessions exist.
+fn tx_encrypt_in_place(fd: i64, buf: u8[>..]&) -> bool {
+    if g_tx_ciphers.len == 0 || buf.len == 0 { return true; }
+    let cidx = tx_find_cipher(fd);
+    if cidx < 0 { return true; }
+    g_tx_enc_buf.clear();
+    if !auth::aes128_cfb8_encrypt(g_tx_ciphers[cidx].key, g_tx_ciphers[cidx].iv, buf, g_tx_enc_buf)
+        || g_tx_enc_buf.len != buf.len {
+        g_tx_enc_buf.clear();
+        return false;
+    }
+    let clen = g_tx_enc_buf.len;
+    if clen >= 16 {
+        let base = clen - 16;
+        for i in 16 {
+            g_tx_ciphers[cidx].iv[i] = g_tx_enc_buf[base + i];
+        }
+    } else {
+        let keep = 16 - clen;
+        for i in keep {
+            g_tx_ciphers[cidx].iv[i] = g_tx_ciphers[cidx].iv[i + clen];
+        }
+        for i in clen {
+            g_tx_ciphers[cidx].iv[keep + i] = g_tx_enc_buf[i];
+        }
+    }
+    for i in clen {
+        buf[i] = g_tx_enc_buf[i];
+    }
+    g_tx_enc_buf.clear();
+    return true;
+}
 
 fn begin_move_batch(s: Server&) {
     g_move_batch_active = false;
@@ -135,7 +230,7 @@ fn frame_compressed_into(out: u8[>..]&, raw_frames: const u8[:], threshold: i32)
     while pos < raw_frames.len {
         let b0 = raw_frames[pos];
         if b0 < 0x80 {
-            let plen = b0 as i32;
+            let plen: i32 = b0;
             let start = pos + 1;
             let end = start + plen;
             if plen <= 0 || end > raw_frames.len { break; }
@@ -155,7 +250,7 @@ fn frame_compressed_into(out: u8[>..]&, raw_frames: const u8[:], threshold: i32)
         let body = raw_frames[start..end];
         if plen >= threshold {
             g_tx_zbuf.clear();
-            if net::zlib_compress(body, g_tx_zbuf) && g_tx_zbuf.len > 0 {
+            if net::zlib_compress_level(body, JAVA_TX_COMPRESS_LEVEL, g_tx_zbuf) && g_tx_zbuf.len > 0 {
                 let dlen = codec::varint_len_u32(plen as! u32);
                 codec::write_i32(out, (dlen + g_tx_zbuf.len) as i32);
                 codec::write_i32(out, plen);
@@ -206,8 +301,9 @@ fn flush_tx(c: JavaConn&) {
     }
 }
 
-fn tx_append(c: JavaConn&, data: const u8[:]) {
-    if data.len > 0 { g_any_tx_pending = true; }
+fn tx_append_raw(c: JavaConn&, data: const u8[:]) {
+    if c.tx_error || data.len <= 0 { return; }
+    g_any_tx_pending = true;
     if c.tx_buf.len + data.len <= TX_BUF_MAX_BYTES {
         c.tx_buf.append(data);
         return;
@@ -220,24 +316,37 @@ fn tx_append(c: JavaConn&, data: const u8[:]) {
             }
             if c.tx_buf.len >= TX_BUF_MAX_BYTES {
                 flush_tx(c);
+                if c.tx_error { return; }
                 if c.tx_head > 0 && c.tx_buf.len >= TX_BUF_MAX_BYTES {
                     compact_tx_buf(c);
                 }
                 if c.tx_buf.len >= TX_BUF_MAX_BYTES {
-                    if c.tx_head < 0 { c.tx_head = 0; }
-                    if c.tx_head >= c.tx_buf.len { return; }
-                    let n = net::tcp_send(c.fd, c.tx_buf[c.tx_head..]);
-                    if n > 0 {
-                        c.tx_head += n;
-                        compact_tx_buf(c);
-                    } else {
+                    if c.fd < 0 {
+                        c.tx_error = true;
                         return;
+                    }
+                    if c.tx_head < 0 { c.tx_head = 0; }
+                    if c.tx_head >= c.tx_buf.len {
+                        c.tx_buf.clear();
+                        c.tx_head = 0;
+                    } else {
+                        let n = net::tcp_send(c.fd, c.tx_buf[c.tx_head..]);
+                        if n > 0 {
+                            c.tx_head += n;
+                            compact_tx_buf(c);
+                        } else {
+                            c.tx_error = true;
+                            return;
+                        }
                     }
                 }
             }
         }
         let avail = TX_BUF_MAX_BYTES - c.tx_buf.len;
-        if avail <= 0 { return; }
+        if avail <= 0 {
+            c.tx_error = true;
+            return;
+        }
         let rem_len = data.len - pos;
         let take = if rem_len < avail { rem_len } else { avail };
         let end = pos + take;
@@ -247,8 +356,42 @@ fn tx_append(c: JavaConn&, data: const u8[:]) {
     }
 }
 
+fn tx_append(c: JavaConn&, data: const u8[:]) {
+    if c.tx_error || data.len <= 0 { return; }
+    if g_tx_ciphers.len > 0 {
+        let cidx = tx_find_cipher(c.fd);
+        if cidx >= 0 {
+            g_tx_enc_buf.clear();
+            if !auth::aes128_cfb8_encrypt(g_tx_ciphers[cidx].key, g_tx_ciphers[cidx].iv, data, g_tx_enc_buf)
+                || g_tx_enc_buf.len != data.len {
+                g_tx_enc_buf.clear();
+                c.tx_error = true;
+                return;
+            }
+            let clen = g_tx_enc_buf.len;
+            if clen >= 16 {
+                let base = clen - 16;
+                for i in 16 {
+                    g_tx_ciphers[cidx].iv[i] = g_tx_enc_buf[base + i];
+                }
+            } else {
+                let keep = 16 - clen;
+                for i in keep {
+                    g_tx_ciphers[cidx].iv[i] = g_tx_ciphers[cidx].iv[i + clen];
+                }
+                for i in clen {
+                    g_tx_ciphers[cidx].iv[keep + i] = g_tx_enc_buf[i];
+                }
+            }
+            tx_append_raw(c, g_tx_enc_buf);
+            return;
+        }
+    }
+    tx_append_raw(c, data);
+}
+
 fn send_conn(c: JavaConn&, raw_frames: const u8[:]) {
-    if c.fd < 0 || raw_frames.len == 0 { return; }
+    if c.fd < 0 || c.tx_error || raw_frames.len == 0 { return; }
     if g_damage_trace_enabled { damage_trace_frames(c, raw_frames); }
     if c.compression_threshold < 0 {
         tx_append(c, raw_frames);
@@ -258,7 +401,23 @@ fn send_conn(c: JavaConn&, raw_frames: const u8[:]) {
     // Re-frame each uncompressed [VarInt(len)][body] packet directly into tx_buf without g_tx_inner double-copy:
     // [VarInt(pkt_len)][VarInt(data_len)][payload]
     var pos: i64 = 0;
-    while pos < raw_frames.len {
+    while pos < raw_frames.len && !c.tx_error {
+        let b0 = raw_frames[pos];
+        if b0 < 0x80 {
+            let plen: i32 = b0;
+            let start = pos + 1;
+            let end = start + plen;
+            if plen <= 0 || end > raw_frames.len { break; }
+            if plen < c.compression_threshold && plen < 127 {
+                g_tx_hdr.clear();
+                g_tx_hdr.push((1 + plen) as u8);
+                g_tx_hdr.push(0);
+                tx_append(c, g_tx_hdr);
+                tx_append(c, raw_frames[start..end]);
+                pos = end;
+                continue;
+            }
+        }
         let plen, vn, ok = codec::read_i32(raw_frames, pos);
         if !ok || plen <= 0 || vn <= 0 { break; }
         let start = pos + vn;
@@ -268,7 +427,7 @@ fn send_conn(c: JavaConn&, raw_frames: const u8[:]) {
         g_tx_hdr.clear();
         if plen >= c.compression_threshold {
             g_tx_zbuf.clear();
-            if net::zlib_compress(body, g_tx_zbuf) && g_tx_zbuf.len > 0 {
+            if net::zlib_compress_level(body, JAVA_TX_COMPRESS_LEVEL, g_tx_zbuf) && g_tx_zbuf.len > 0 {
                 let dlen = codec::varint_len_u32(plen as! u32);
                 codec::write_i32(g_tx_hdr, (dlen + g_tx_zbuf.len) as i32);
                 codec::write_i32(g_tx_hdr, plen);
@@ -288,7 +447,7 @@ fn send_conn(c: JavaConn&, raw_frames: const u8[:]) {
         }
         pos = end;
     }
-    flush_tx(c);
+    if !c.tx_error { flush_tx(c); }
 }
 
 fn broadcast_play_except(s: Server&, exclude_fd: i64, pkt: const u8[:]) {

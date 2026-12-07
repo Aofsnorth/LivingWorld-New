@@ -15,6 +15,19 @@ const AIR_SUPPLY_MAX_TICKS:            i16 = 300;
 const HANDSHAKE_INTERNAL_GM_SPECTATOR: i32 = 3;
 const HANDSHAKE_BEDROCK_GM_SPECTATOR:  i32 = 6;
 
+// Bedrock 26.66 (Protocol 2225) GeneratorType enum (GeneratorType.json, int32 ZigZag).
+const BEDROCK_GEN_LEGACY:    i32 = 0;
+const BEDROCK_GEN_OVERWORLD: i32 = 1;
+const BEDROCK_GEN_FLAT:      i32 = 2;
+const BEDROCK_GEN_NETHER:    i32 = 3;
+const BEDROCK_GEN_END:       i32 = 4;
+const BEDROCK_GEN_VOID:      i32 = 5;
+
+// Bedrock 26.66 (Protocol 2225) Difficulty enum bounds (Difficulty.json, int32 ZigZag).
+const BEDROCK_DIFFICULTY_MIN:    i32 = 0;
+const BEDROCK_DIFFICULTY_NORMAL: i32 = 2;
+const BEDROCK_DIFFICULTY_MAX:    i32 = 3;
+
 // Maps internal Spectator (3) to Bedrock Protocol 2225 GameType Spectator (6).
 // Idempotent when callers already pass wire value 6 (e.g. bedrock_proto::bedrock_wire_gamemode).
 fn handshake_wire_gamemode(gm: i32) -> i32 {
@@ -86,8 +99,35 @@ fn encode_network_chunk_publisher_update(out: u8[>..]&, x: i32, y: i32, z: i32, 
     wrap_game_batch(out, PK_NET_CHUNK_PUBLISHER_UPDATE, body);
 }
 
-// Exact Protocol 2225 (v1.26.66) StartGame packet wire layout.
-fn encode_start_game_with_weather_dim(
+// Convert floating-point spawn coordinate to block coordinate via floor with NaN/Inf guard.
+fn handshake_spawn_block_coord(v: f32) -> i32 {
+    if !is_finite(v) { return 0; }
+    let d: f64 = v;
+    let fv = floor(d);
+    if !is_finite(fv) { return 0; }
+    if fv >= 2147483647.0 { return 2147483647; }
+    if fv <= -2147483648.0 { return -2147483647 - 1; }
+    return fv as i32;
+}
+
+// Clamp world difficulty to Bedrock 26.66 wire Difficulty range [0..3] (Peaceful..Hard).
+fn clamp_bedrock_difficulty(difficulty: i32) -> i32 {
+    if difficulty < BEDROCK_DIFFICULTY_MIN { return BEDROCK_DIFFICULTY_MIN; }
+    if difficulty > BEDROCK_DIFFICULTY_MAX { return BEDROCK_DIFFICULTY_MAX; }
+    return difficulty;
+}
+
+// Validate Bedrock 26.66 GeneratorType wire value [0..5]; fallback to Overworld (1).
+fn sanitize_bedrock_generator(generator: i32) -> i32 {
+    if generator >= BEDROCK_GEN_LEGACY && generator <= BEDROCK_GEN_VOID {
+        return generator;
+    }
+    return BEDROCK_GEN_OVERWORLD;
+}
+
+// Exact Protocol 2225 (v1.26.66) StartGame packet wire layout with explicit permission level,
+// world difficulty (clamped to 0..3), and generator type (0=Legacy..5=Void; 1=Overworld, 2=Flat).
+fn encode_start_game_full(
     out:             u8[>..]&,
     entity_id:       i64,
     gamemode:        i32,
@@ -99,29 +139,32 @@ fn encode_start_game_with_weather_dim(
     rain_level:      f32,
     lightning_level: f32,
     bedrock_dim:     i32,
+    is_op:           bool,
+    difficulty:      i32,
+    generator:       i32,
 ) {
     var body: u8[>..] = [];
     let wire_gm = handshake_wire_gamemode(gamemode);
-    codec::write_zigzag64(body, entity_id);       // EntityUniqueID (Varint64)
-    codec::write_i64(body, entity_id);            // EntityRuntimeID (Varuint64)
-    codec::write_zigzag32(body, wire_gm);         // PlayerGameMode
-    binary::write_f32le(body, x);                 // PlayerPosition.X
-    binary::write_f32le(body, y);                 // PlayerPosition.Y
-    binary::write_f32le(body, z);                 // PlayerPosition.Z
-    binary::write_f32le(body, 0.0);               // Pitch
-    binary::write_f32le(body, 0.0);               // Yaw
-    binary::write_i64le(body, seed);              // WorldSeed (int64 LE)
-    binary::write_i16le(body, 0);                 // SpawnBiomeType
-    codec::write_string(body, "plains");          // UserDefinedBiomeName
-    codec::write_zigzag32(body, bedrock_dim);     // Dimension (0=Overworld, 1=Nether, 2=End)
-    codec::write_zigzag32(body, 1);               // Generator = Overworld
-    codec::write_zigzag32(body, wire_gm);         // WorldGameMode
-    body.push(0);                                 // Hardcore = false
-    codec::write_zigzag32(body, 2);               // Difficulty = normal
+    codec::write_zigzag64(body, entity_id);                             // EntityUniqueID (Varint64)
+    codec::write_i64(body, entity_id);                                  // EntityRuntimeID (Varuint64)
+    codec::write_zigzag32(body, wire_gm);                               // PlayerGameMode
+    binary::write_f32le(body, x);                                       // PlayerPosition.X
+    binary::write_f32le(body, y);                                       // PlayerPosition.Y
+    binary::write_f32le(body, z);                                       // PlayerPosition.Z
+    binary::write_f32le(body, 0.0);                                     // Pitch
+    binary::write_f32le(body, 0.0);                                     // Yaw
+    binary::write_i64le(body, seed);                                    // WorldSeed (int64 LE)
+    binary::write_i16le(body, 0);                                       // SpawnBiomeType
+    codec::write_string(body, "plains");                                // UserDefinedBiomeName
+    codec::write_zigzag32(body, bedrock_dim);                           // Dimension (0=Overworld, 1=Nether, 2=End)
+    codec::write_zigzag32(body, sanitize_bedrock_generator(generator)); // Generator (0=Legacy, 1=Overworld, 2=Flat, 3=Nether, 4=End, 5=Void)
+    codec::write_zigzag32(body, wire_gm);                               // WorldGameMode
+    body.push(0);                                                       // Hardcore = false
+    codec::write_zigzag32(body, clamp_bedrock_difficulty(difficulty));  // Difficulty (0=Peaceful, 1=Easy, 2=Normal, 3=Hard)
     // WorldSpawn BlockPos (3x Varint32)
-    codec::write_zigzag32(body, x as i32);
-    codec::write_zigzag32(body, y as i32);
-    codec::write_zigzag32(body, z as i32);
+    codec::write_zigzag32(body, handshake_spawn_block_coord(x));
+    codec::write_zigzag32(body, handshake_spawn_block_coord(y));
+    codec::write_zigzag32(body, handshake_spawn_block_coord(z));
     body.push(1);                                 // AchievementsDisabled = true
     codec::write_zigzag32(body, 0);               // EditorWorldType = 0
     body.push(0);                                 // CreatedInEditor = false
@@ -146,7 +189,12 @@ fn encode_start_game_with_weather_dim(
     body.push(0);                                 // ExperimentsPreviouslyToggled
     body.push(0);                                 // BonusChestEnabled
     body.push(0);                                 // StartWithMapEnabled
-    codec::write_zigzag32(body, PLAYER_PERM_OPERATOR); // PlayerPermissions = Operator (2 -> ZigZag32 0x04, int8 Compression per LevelSettings.json)
+    // PlayerPermissions (int8 Compression per LevelSettings.json: 1=Member -> 0x02, 2=Operator -> 0x04)
+    if is_op {
+        codec::write_zigzag32(body, PLAYER_PERM_OPERATOR);
+    } else {
+        codec::write_zigzag32(body, PLAYER_PERM_MEMBER);
+    }
     binary::write_i32le(body, 4);                 // ServerChunkTickRadius
     body.push(0);                                 // HasLockedBehaviourPack
     body.push(0);                                 // HasLockedTexturePack
@@ -197,6 +245,37 @@ fn encode_start_game_with_weather_dim(
     codec::write_string(body, "");                // WorldID
     codec::write_string(body, "");                // OwnerID
     wrap_game_batch(out, PK_START_GAME, body);
+}
+
+fn encode_start_game_with_weather_dim(
+    out:             u8[>..]&,
+    entity_id:       i64,
+    gamemode:        i32,
+    x:               f32,
+    y:               f32,
+    z:               f32,
+    seed:            i64,
+    level_name:      const u8[:],
+    rain_level:      f32,
+    lightning_level: f32,
+    bedrock_dim:     i32,
+) {
+    encode_start_game_full(
+        out,
+        entity_id,
+        gamemode,
+        x,
+        y,
+        z,
+        seed,
+        level_name,
+        rain_level,
+        lightning_level,
+        bedrock_dim,
+        true,
+        BEDROCK_DIFFICULTY_NORMAL,
+        BEDROCK_GEN_OVERWORLD,
+    );
 }
 
 fn encode_start_game_with_weather(

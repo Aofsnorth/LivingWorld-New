@@ -151,7 +151,9 @@ fn sf_parse_deps_array(s: const u8[:], pos: i64&, meta: SpongePluginMeta&) {
                 }
             }
         } else {
+            let before = pos;
             sf_skip_json_value(s, pos);
+            if pos == before { pos++; }
         }
         sf_skip_ws(s, pos);
         if pos < s.len && s[pos] == ',' { pos++; }

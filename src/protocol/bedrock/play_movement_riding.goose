@@ -107,6 +107,7 @@ fn handle_bedrock_riding_input(
         pmgr.players[pidx].z = nz;
         pmgr.players[pidx].yaw = safe_yaw;
         pmgr.players[pidx].pitch = safe_pitch;
+        pmgr.players[pidx].fall_distance = 0.0;
         return true;
     }
 

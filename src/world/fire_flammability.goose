@@ -161,12 +161,15 @@ fn flammability_by_name(name: const u8[:]) -> Flammability {
         return Flammability { encouragement: 30, flammability: 60 };
     }
 
-    // Moss carpet & pale moss: (60, 100) (minecraft:moss_block is non-flammable in vanilla FireBlock); wool carpets: (60, 20).
-    if name == "minecraft:moss_carpet"
-        || name == "minecraft:pale_moss_carpet"
+    // Moss carpet: (60, 100); pale moss family: (5, 100); wool carpets: (60, 20).
+    // (minecraft:moss_block is non-flammable in vanilla FireBlock.bootStrap()).
+    if name == "minecraft:moss_carpet" {
+        return Flammability { encouragement: 60, flammability: 100 };
+    }
+    if name == "minecraft:pale_moss_carpet"
         || name == "minecraft:pale_moss_block"
         || name == "minecraft:pale_hanging_moss" {
-        return Flammability { encouragement: 60, flammability: 100 };
+        return Flammability { encouragement: 5, flammability: 100 };
     }
     if str_ends_with(name, "_carpet") {
         return Flammability { encouragement: 60, flammability: 20 };
@@ -175,6 +178,9 @@ fn flammability_by_name(name: const u8[:]) -> Flammability {
     // Exact individual vanilla FireBlock.bootStrap() registrations.
     if name == "minecraft:tnt" || name == "minecraft:vine" || name == "minecraft:glow_lichen" {
         return Flammability { encouragement: 15, flammability: 100 };
+    }
+    if name == "minecraft:cave_vines" || name == "minecraft:cave_vines_plant" {
+        return Flammability { encouragement: 15, flammability: 60 };
     }
     if name == "minecraft:bookshelf"
         || name == "minecraft:lectern"
@@ -186,13 +192,17 @@ fn flammability_by_name(name: const u8[:]) -> Flammability {
         || name == "minecraft:mangrove_roots" {
         return Flammability { encouragement: 5, flammability: 20 };
     }
-    if name == "minecraft:hay_block" || name == "minecraft:straw_bed" {
+    if name == "minecraft:hay_block" {
         return Flammability { encouragement: 60, flammability: 20 };
     }
     if name == "minecraft:coal_block" {
         return Flammability { encouragement: 5, flammability: 5 };
     }
-    if name == "minecraft:dried_kelp_block" {
+    if name == "minecraft:dried_kelp_block"
+        || name == "minecraft:straw_bed"
+        || name == "minecraft:azalea"
+        || name == "minecraft:flowering_azalea"
+        || name == "minecraft:hanging_roots" {
         return Flammability { encouragement: 30, flammability: 60 };
     }
     if name == "minecraft:target" {
@@ -217,9 +227,6 @@ fn flammability_by_name(name: const u8[:]) -> Flammability {
         || name == "minecraft:leaf_litter"
         || name == "minecraft:red_shrub"
         || name == "minecraft:sweet_berry_bush"
-        || name == "minecraft:azalea"
-        || name == "minecraft:flowering_azalea"
-        || name == "minecraft:hanging_roots"
         || name == "minecraft:spore_blossom"
         || name == "minecraft:big_dripleaf"
         || name == "minecraft:big_dripleaf_stem"
@@ -228,6 +235,7 @@ fn flammability_by_name(name: const u8[:]) -> Flammability {
         || name == "minecraft:wildflowers"
         || name == "minecraft:cactus_flower"
         || name == "minecraft:dandelion"
+        || name == "minecraft:golden_dandelion"
         || name == "minecraft:poppy"
         || name == "minecraft:blue_orchid"
         || name == "minecraft:allium"

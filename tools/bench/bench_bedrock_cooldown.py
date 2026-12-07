@@ -14,10 +14,25 @@ from bedrock_cooldown_fixture import (
     PACK_NAME, PACK_UUID, PK_BOSS_EVENT, PK_TEXT, SET_TITLE,
 )
 from bedrock_bot import decode_boss_event, decode_string, decode_zigzag32, encode_varuint32
-from bench_mspt import parse_tick, summarize_mspt
+from bench_mspt import EXECUTION_SLOTS, build_provenance, parse_tick, summarize_mspt
 
 
-def run(binary, archive_path, version, out, port, ticks, boss=False):
+def format_markdown_summary(result: dict) -> str:
+    lines = [
+        "### Bedrock Cooldown Benchmark Summary",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Ticks (warmup excluded) | {result['ticks']} (warmup={result['warmup_ticks']}) |",
+        f"| MSPT mean / stdev / IQR (ms) | {result['mspt_mean']} / {result['mspt_stdev']} / {result['mspt_iqr']} (CV={result['mspt_cv']}) |",
+        f"| MSPT min / p50 / p95 / p99 / max (ms) | {result['mspt_min']} / {result['mspt_p50']} / {result['mspt_p95']} / {result['mspt_p99']} / {result['mspt_max']} |",
+        f"| Attacks (starts / clears / markers) | {result['starts']} / {result['clears']} / {result['marker_packets']} |",
+    ]
+    return "\n".join(lines)
+
+
+def run(binary, archive_path, version, out, port, ticks, boss=False,
+        warmup_ticks=40, execution_slot='exclusive'):
     out.mkdir(parents=True, exist_ok=True)
     archive = archive_path.read_bytes() if archive_path is not None else b''
     log_path = out / 'server.log'
@@ -33,7 +48,7 @@ def run(binary, archive_path, version, out, port, ticks, boss=False):
             f'java:\n  bind: 127.0.0.1\n  port: {port+1}\n  skinSource: none\n  onlineMode: false\n'
             f'bedrock:\n  bind: 127.0.0.1\n  port: {port}\n  authDisabled: true\n', encoding='utf-8')
         with log_path.open('wb') as log:
-            proc = subprocess.Popen([str(binary.resolve()), '--no-tui', '--bench-metrics', '--ticks', str(ticks+400)],
+            proc = subprocess.Popen([str(binary.resolve()), '--no-tui', '--bench-metrics', '--ticks', str(ticks + warmup_ticks + 400)],
                                     cwd=work, stdout=log, stderr=subprocess.STDOUT)
             bot = CaptureBot(port, 'HUDBench')
             try:
@@ -42,10 +57,16 @@ def run(binary, archive_path, version, out, port, ticks, boss=False):
                 offer(bot, archive, version, expected_uuid=expected_uuid)
                 spawn(bot, bool(archive), version, expected_uuid=expected_uuid)
                 bot.pump(2)
-                bot.capture.clear()
                 def samples():
                     return [s for line in log_path.read_text(encoding='utf-8', errors='replace').splitlines()
                             if (s := parse_tick(line)) is not None]
+                spawn_tick = samples()[-1].tick
+                warmup_target = spawn_tick + max(0, warmup_ticks)
+                warmup_deadline = time.monotonic() + max(5.0, warmup_ticks * 0.1 + 2.0)
+                while samples()[-1].tick < warmup_target and time.monotonic() < warmup_deadline:
+                    assert proc.poll() is None
+                    bot.pump(0.01)
+                bot.capture.clear()
                 initial = samples()[-1]
                 assert initial.online == 1
                 sent = []
@@ -91,6 +112,8 @@ def run(binary, archive_path, version, out, port, ticks, boss=False):
                     clears = markers.count('LWCD:off')
                     assert starts == clears == len(sent), (starts, clears, len(sent))
                 result = dict(summarize_mspt(measured, initial, ticks, 1),
+                              provenance=build_provenance('livingworld', binary=str(binary), execution_slot=execution_slot),
+                              warmup_ticks=warmup_ticks,
                               offered_attack_offsets=sent, starts=starts, clears=clears,
                               marker_packets=len(markers), samples=[asdict(s) for s in measured])
             finally:
@@ -110,10 +133,13 @@ def main():
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--port', type=int, default=39680)
     p.add_argument('--ticks', type=int, default=200)
+    p.add_argument('--warmup-ticks', type=int, default=40)
+    p.add_argument('--execution-slot', choices=EXECUTION_SLOTS, default='exclusive')
+    p.add_argument('--markdown', action='store_true')
     p.add_argument('--boss', action='store_true')
     p.add_argument('--no-pack', action='store_true')
     a = p.parse_args()
-    assert a.ticks >= 200 and a.ticks % 10 == 0
+    assert a.ticks >= 200 and a.ticks % 10 == 0 and a.warmup_ticks >= 0
     if a.no_pack:
         pack_path = None
     elif a.pack is not None:
@@ -122,7 +148,12 @@ def main():
         pack_path = Path('.cache/bedrock-cooldown-boss') / BOSS_PACK_NAME
     else:
         raise SystemExit('--pack or --boss or --no-pack is required')
-    print(json.dumps(run(a.binary, pack_path, a.version, a.out, a.port, a.ticks, boss=a.boss), indent=2))
+    res = run(a.binary, pack_path, a.version, a.out, a.port, a.ticks, boss=a.boss,
+              warmup_ticks=a.warmup_ticks, execution_slot=a.execution_slot)
+    if a.markdown:
+        print(format_markdown_summary(res))
+    else:
+        print(json.dumps(res, indent=2))
 
 
 if __name__ == '__main__':

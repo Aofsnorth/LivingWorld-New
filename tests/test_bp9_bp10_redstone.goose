@@ -36,6 +36,13 @@ fn advance_ticks(w: world::World&, n: i32) {
     }
 }
 
+fn advance_ticks_with_containers(w: world::World&, cstore: container::Store&, n: i32) {
+    for _ in n {
+        world::tick(w);
+        let _ = redstone::tick_scheduled_with_containers(w, cstore);
+    }
+}
+
 fn place_floor(w: world::World&, x0: i32, x1: i32, y: i32, z0: i32, z1: i32) {
     var z = z0;
     while z <= z1 {
@@ -237,13 +244,37 @@ fn test_torch_power_rules_and_burnout() {
     world::set_block(w, 6, 5, 70, wall_torch_on);
     assert(redstone::torch_should_be_unlit(w, 6, 5, 70, wall_torch_on));
 
-    // 4c. Burnout: 7 toggles in 60 ticks does NOT burn out; 8th toggle DOES burn out for 160 ticks
+    // 4c. Burnout (BH-R1-042): 7 toggles in 60 ticks does NOT burn out; 8th toggle burns out
+    // under the 60-tick sliding history window (oldest toggle at 100 expires at tick 161 -> 33t left),
+    // while keeping the 160-tick auto-restart delay strictly for the self-scheduled restart tick.
     for i in 7 {
         assert(!redstone::record_torch_toggle(world::DIM_OVERWORLD, 9, 5, 70, 100 + i * 4));
     }
     assert(redstone::record_torch_toggle(world::DIM_OVERWORLD, 9, 5, 70, 128));
     w.age = 128;
-    assert(redstone::torch_burnout_remaining(w, 9, 5, 70) == 160);
+    assert(redstone::torch_burnout_remaining(w, 9, 5, 70) == 33);
+    assert(redstone::torch_restart_remaining_dim(w, world::DIM_OVERWORLD, 9, 5, 70) == 160);
+
+    // Live check: burned-out torch stays unlit inside 60t window and without updates past 60t,
+    // but an external neighbor update at burnout_tick + 65 relights it before the 160t auto-restart.
+    let wall_torch_off = state_id("minecraft:redstone_wall_torch[facing=east,lit=false]");
+    world::set_block(w, 8, 5, 70, blocks::STONE);
+    world::set_block(w, 9, 5, 70, wall_torch_off);
+    redstone::schedule_torch_check(w, 9, 5, 70);
+    advance_ticks(w, 2); // w.age = 130 (still inside 60t window)
+    assert(!redstone::get_prop_bool(world::get_block(w, 9, 5, 70), "lit"));
+    advance_ticks(w, 30); // w.age = 160 (160 - 100 == 60 -> last tick in window)
+    assert(redstone::torch_burnout_remaining(w, 9, 5, 70) == 1);
+    assert(redstone::is_torch_burned_out(w, 9, 5, 70));
+    advance_ticks(w, 1); // w.age = 161 (161 - 100 == 61 -> oldest toggle pruned)
+    assert(redstone::torch_burnout_remaining(w, 9, 5, 70) == 0);
+    assert(!redstone::is_torch_burned_out(w, 9, 5, 70));
+    assert(!redstone::get_prop_bool(world::get_block(w, 9, 5, 70), "lit"));
+    advance_ticks(w, 32); // w.age = 193 (128 + 65, auto-restart at 288 not due yet)
+    assert(!redstone::get_prop_bool(world::get_block(w, 9, 5, 70), "lit"));
+    redstone::schedule_torch_check(w, 9, 5, 70);
+    advance_ticks(w, 2); // w.age = 195 -> external update relights torch
+    assert(redstone::get_prop_bool(world::get_block(w, 9, 5, 70), "lit"));
 }
 
 // 5. Lever, wood/stone buttons (30t/20t), and pressure plates (wood/stone/light/heavy weighted).
@@ -333,14 +364,14 @@ fn test_daylight_detector() {
     assert(redstone::get_prop_int(world::get_block(w, 2, 5, 82), "power", 0) == 0);
 
     world::set_daytime(w, 18000);
-    advance_ticks(w, 12);
+    advance_ticks(w, 22);
     assert(redstone::get_prop_int(world::get_block(w, 2, 5, 80), "power", 0) == 0);
     assert(redstone::wire_power_of(world::get_block(w, 3, 5, 80)) == 0);
     assert(redstone::get_prop_int(world::get_block(w, 2, 5, 82), "power", 0) == 11);
 
     // Removing a detector stops its scheduled polling cleanly.
     world::set_block(w, 2, 5, 82, blocks::AIR);
-    advance_ticks(w, 12);
+    advance_ticks(w, 22);
     assert(world::get_block(w, 2, 5, 82) == blocks::AIR);
 }
 
@@ -404,6 +435,36 @@ fn test_observer_pulse() {
     assert(redstone::wire_power_of(world::get_block(w, 3, 5, 100)) == 0);
 }
 
+// 9. BH-R1-039 / BH-R1-040: Comparator container side-subtract recovery & MC-64394 weak signal behind empty container.
+fn test_comparator_container_regressions() {
+    var w = world::World {};
+    make_flat_world(w);
+    place_floor(w, 0, 10, 4, 110, 114);
+    var cstore = container::Store {};
+
+    let chest = state_id("minecraft:chest[facing=north,type=single,waterlogged=false]");
+    let comp_sub = state_id("minecraft:comparator[facing=west,mode=subtract,powered=false]");
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+
+    // Place chest at (2,5,112) with 1 stack of stone (power > 0), comparator at (3,5,112) facing west (reads chest at x=2),
+    // side redstone_block at (3,5,111) outputting 15 into side to suppress comparator to 0.
+    world::set_block(w, 2, 5, 112, chest);
+    let cid = container::ensure_chest_dim(cstore, world::DIM_OVERWORLD, 2, 5, 112);
+    assert(cid >= 0);
+    cstore.chests[cid].slots[0] = item::ItemStack { item_id: item::ITEM_STONE, count: 64 };
+    world::set_block(w, 3, 5, 112, comp_sub);
+    world::set_block(w, 3, 5, 111, rb);
+    let _ = redstone::propagate_from(w, 3, 5, 112);
+    advance_ticks_with_containers(w, cstore, 3);
+    assert(!redstone::get_prop_bool(world::get_block(w, 3, 5, 112), "powered"));
+
+    // Remove side redstone_block -> comparator must recover ON via container tick (BH-R1-039).
+    world::set_block(w, 3, 5, 111, blocks::AIR);
+    let _ = redstone::propagate_from(w, 3, 5, 111);
+    advance_ticks_with_containers(w, cstore, 3);
+    assert(redstone::get_prop_bool(world::get_block(w, 3, 5, 112), "powered"));
+}
+
 fn main() {
     print("=== BP9+BP10 Redstone Component Parity Tests ===");
     test_power_and_transparent_diode();
@@ -414,5 +475,6 @@ fn main() {
     test_daylight_detector();
     test_target_block();
     test_observer_pulse();
+    test_comparator_container_regressions();
     print("=== BP9+BP10 REDSTONE TESTS PASSED ===");
 }

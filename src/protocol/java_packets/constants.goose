@@ -13,6 +13,7 @@ import std;
 const META_INDEX_FLAGS:               u8 = 0;
 const META_INDEX_AIR_SUPPLY:          u8 = 1;
 const META_INDEX_POSE:                u8 = 6;
+const META_INDEX_TICKS_FROZEN:        u8 = 7;
 const META_INDEX_ITEM_ENTITY:         u8 = 8;
 const META_INDEX_TNT_FUSE:            u8 = 8;
 const META_INDEX_HEALTH:              u8 = 9;
@@ -23,9 +24,10 @@ const META_INDEX_AGEABLE_BABY:        u8 = 16;
 const META_INDEX_SLIME_SIZE:          u8 = 16;
 const META_INDEX_CREEPER_SWELL_DIR:   u8 = 16;
 const META_INDEX_ABSORPTION:          u8 = 17;
-const META_INDEX_HORSE_FLAGS:         u8 = 17;
-const META_INDEX_SHEEP_WOOL:          u8 = 17;
-const META_INDEX_TAMEABLE_FLAGS:      u8 = 17;
+const META_INDEX_AGE_LOCKED:          u8 = 17; // Java 26.3 AgeableMob.AGE_LOCKED
+const META_INDEX_HORSE_FLAGS:         u8 = 18;
+const META_INDEX_SHEEP_WOOL:          u8 = 18;
+const META_INDEX_TAMEABLE_FLAGS:      u8 = 18;
 const META_INDEX_CREEPER_IGNITED:     u8 = 18;
 const META_INDEX_WOLF_ANGER_END_TIME: u8 = 22;
 const META_TERMINATOR:                u8 = 0xFF;
@@ -40,20 +42,25 @@ const META_TYPE_PARTICLE_LIST: i32 = 17;
 const META_TYPE_POSE:          i32 = 20;
 const META_TYPE_HUMANOID_ARM:  i32 = 42;
 
-const ENTITY_FLAG_ON_FIRE:   u8 = 0x01;
-const ENTITY_FLAG_SNEAKING:  u8 = 0x02;
-const ENTITY_FLAG_SPRINTING: u8 = 0x08;
-const ENTITY_FLAG_SWIMMING:  u8 = 0x10;
+const ENTITY_FLAG_ON_FIRE:     u8 = 0x01;
+const ENTITY_FLAG_SNEAKING:    u8 = 0x02;
+const ENTITY_FLAG_SPRINTING:   u8 = 0x08;
+const ENTITY_FLAG_SWIMMING:    u8 = 0x10;
+const ENTITY_FLAG_INVISIBLE:   u8 = 0x20;
+const ENTITY_FLAG_GLOWING:     u8 = 0x40;
+const ENTITY_FLAG_FALL_FLYING: u8 = 0x80;
 
 const HORSE_FLAG_TAMED:      u8 = 0x02;
-const HORSE_FLAG_SADDLED:    u8 = 0x04;
 const SHEEP_FLAG_SHEARED:    u8 = 0x10;
 const TAMEABLE_FLAG_SITTING: u8 = 0x01;
 const TAMEABLE_FLAG_TAMED:   u8 = 0x04;
 
-const POSE_STANDING:  i32 = 0;
-const POSE_SWIMMING:  i32 = 3;
-const POSE_CROUCHING: i32 = 5;
+const POSE_STANDING:    i32 = 0;
+const POSE_FALL_FLYING: i32 = 1;
+const POSE_SLEEPING:    i32 = 2;
+const POSE_SWIMMING:    i32 = 3;
+const POSE_CROUCHING:   i32 = 5;
+const POSE_DYING:       i32 = 7;
 
 // Observed Java 26.3 entity event statuses for death and drowning feedback.
 const ENTITY_EVENT_DEATH:            u8 = 3;
@@ -118,10 +125,11 @@ const ABILITY_FLAGS_SPECTATOR: u8  = 0x07; // invulnerable | flying | allowFlyin
 const DEFAULT_FLYING_SPEED:    f32 = 0.05;
 const DEFAULT_WALKING_SPEED:   f32 = 0.1;
 
-const GAME_EVENT_BEGIN_RAIN:    u8 = 1;
-const GAME_EVENT_END_RAIN:      u8 = 2;
-const GAME_EVENT_RAIN_LEVEL:    u8 = 7;
-const GAME_EVENT_THUNDER_LEVEL: u8 = 8;
+const GAME_EVENT_BEGIN_RAIN:        u8 = 1;
+const GAME_EVENT_END_RAIN:          u8 = 2;
+const GAME_EVENT_RAIN_LEVEL:        u8 = 7;
+const GAME_EVENT_THUNDER_LEVEL:     u8 = 8;
+const GAME_EVENT_IMMEDIATE_RESPAWN: u8 = 11;
 
 // Containers, data components, recipe book, and advancement flags
 const DATA_COMP_DAMAGE_ID:          i32 = 3;

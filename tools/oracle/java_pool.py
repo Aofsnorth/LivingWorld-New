@@ -157,6 +157,22 @@ class PortAllocator:
                 self._leased.discard(int(p))
 
 
+def normalize_level_type(level_type: str) -> str:
+    """Normalize common level-type aliases to Vanilla Java 26.3 preset IDs.
+
+    - 'flat' / 'superflat' / 'minecraft:flat' -> 'minecraft:flat' (Classic Flat: surface Y=-61, spawn Y=-60)
+    - 'default' / 'normal' / 'overworld' / 'minecraft:normal' -> 'minecraft:normal' (Overworld: spawn Y>=64)
+    - Other explicit Vanilla presets are preserved verbatim.
+    """
+    raw = str(level_type).strip()
+    low = raw.lower()
+    if low in ("flat", "superflat", "minecraft:flat"):
+        return "minecraft:flat"
+    if low in ("default", "normal", "overworld", "minecraft:normal"):
+        return "minecraft:normal"
+    return raw
+
+
 @dataclass(frozen=True)
 class PoolConfigKey:
     seed: str
@@ -164,6 +180,7 @@ class PoolConfigKey:
     gamemode: str
     difficulty: str
     enable_rcon: bool
+    rcon_password: str
     memory: str
     jvm_args: tuple[str, ...]
 
@@ -198,6 +215,8 @@ class JavaOraclePool:
         *,
         jar_path: str | None = None,
         port_range: tuple[int, int] = (20400, 20499),
+        port_min: int | None = None,
+        port_max: int | None = None,
         max_instances: int = 4,
         java_bin: str = "java",
         boot_timeout: float = 90.0,
@@ -210,8 +229,14 @@ class JavaOraclePool:
     ) -> None:
         if max_instances <= 0:
             raise ValueError(f"max_instances must be positive, got {max_instances}")
+        if (port_min is None) != (port_max is None):
+            raise ValueError("port_min and port_max must be provided together")
+        if port_min is not None and port_max is not None:
+            resolved_range = (int(port_min), int(port_max))
+        else:
+            resolved_range = (int(port_range[0]), int(port_range[1]))
         self.jar_path = os.path.abspath(jar_path) if jar_path else resolve_default_jar()
-        self.port_allocator = PortAllocator(port_range[0], port_range[1], probe_fn=probe_fn)
+        self.port_allocator = PortAllocator(resolved_range[0], resolved_range[1], probe_fn=probe_fn)
         self.max_instances = int(max_instances)
         self.java_bin = java_bin
         self.boot_timeout = float(boot_timeout)
@@ -224,10 +249,12 @@ class JavaOraclePool:
         self._jar_info: JarVersionInfo | None = None
         self._lock = threading.Lock()
         self._closed = False
+        self._booting = 0
         self._idle: list[tuple[PoolConfigKey, Any]] = []
         self._in_use: dict[int, tuple[PoolConfigKey, Any]] = {}  # id(server) -> (key, server)
 
         with _ACTIVE_POOLS_LOCK:
+            _ACTIVE_POOLS[:] = [ref for ref in _ACTIVE_POOLS if ref() is not None]
             _ACTIVE_POOLS.append(weakref.ref(self))
 
     @property
@@ -298,12 +325,14 @@ class JavaOraclePool:
         Acquire a ready Java 26.3 oracle server instance from the pool (or boot a new one).
         Caller must call `release(server)` or use `with pool.lease(...) as server:`.
         """
+        norm_level_type = normalize_level_type(level_type)
         cfg_key = PoolConfigKey(
             seed=str(seed),
-            level_type=level_type,
+            level_type=norm_level_type,
             gamemode=gamemode,
             difficulty=difficulty,
             enable_rcon=bool(enable_rcon),
+            rcon_password=rcon_password if enable_rcon else "",
             memory=memory,
             jvm_args=tuple(jvm_args or ()),
         )
@@ -323,8 +352,8 @@ class JavaOraclePool:
                             return srv
                         evicted.append(srv)
 
-            # Enforce max_instances by evicting oldest idle instance if needed
-            while len(self._in_use) + len(self._idle) >= self.max_instances:
+            # Enforce max_instances (including concurrently booting instances) by evicting oldest idle instance
+            while len(self._in_use) + len(self._idle) + self._booting >= self.max_instances:
                 if self._idle:
                     _, old_srv = self._idle.pop(0)
                     evicted.append(old_srv)
@@ -332,51 +361,60 @@ class JavaOraclePool:
                     raise RuntimeError(
                         f"JavaOraclePool exhausted: all {self.max_instances} slot(s) are currently in use"
                     )
+            self._booting += 1
 
-        for srv in evicted:
-            self._stop_and_release_ports(srv)
-
-        if self.verify_version and self._server_factory is None:
-            self.verify_jar()
-
-        ports = self.port_allocator.allocate(2 if enable_rcon else 1)
-        server_port = ports[0]
-        rcon_port = ports[1] if enable_rcon else 0
-
-        factory = self._default_factory()
-        server = factory(
-            jar_path=self.jar_path,
-            seed=seed,
-            port=server_port,
-            level_type=level_type,
-            gamemode=gamemode,
-            difficulty=difficulty,
-            rcon_port=rcon_port,
-            rcon_password=rcon_password,
-            memory=memory,
-            java_bin=self.java_bin,
-            boot_timeout=self.boot_timeout,
-            echo_logs=self.echo_logs,
-            jvm_args=list(jvm_args or ()),
-            verify_version=self.verify_version,
-            verify_status_ping=self.verify_status_ping,
-        )
+        ports: list[int] = []
+        server: Any = None
+        booting_reserved = True
         try:
+            for srv in evicted:
+                self._stop_and_release_ports(srv)
+
+            if self.verify_version and self._server_factory is None:
+                self.verify_jar()
+
+            ports = self.port_allocator.allocate(2 if enable_rcon else 1)
+            server_port = ports[0]
+            rcon_port = ports[1] if enable_rcon else 0
+
+            factory = self._default_factory()
+            server = factory(
+                jar_path=self.jar_path,
+                seed=seed,
+                port=server_port,
+                level_type=norm_level_type,
+                gamemode=gamemode,
+                difficulty=difficulty,
+                rcon_port=rcon_port,
+                rcon_password=rcon_password,
+                memory=memory,
+                java_bin=self.java_bin,
+                boot_timeout=self.boot_timeout,
+                echo_logs=self.echo_logs,
+                jvm_args=list(jvm_args or ()),
+                verify_version=self.verify_version,
+                verify_status_ping=self.verify_status_ping,
+            )
             server.start()
-        except Exception:
+
+            with self._lock:
+                self._booting -= 1
+                booting_reserved = False
+                if not self._closed:
+                    self._in_use[id(server)] = (cfg_key, server)
+                    return server
+
             self._stop_and_release_ports(server)
+            raise RuntimeError("JavaOraclePool was shut down while booting an instance")
+        except Exception:
+            if booting_reserved:
+                with self._lock:
+                    self._booting -= 1
+            if server is not None:
+                self._stop_and_release_ports(server)
+            elif ports:
+                self.port_allocator.release(*ports)
             raise
-
-        with self._lock:
-            if self._closed:
-                # Pool closed while we were booting; clean up immediately
-                pass
-            else:
-                self._in_use[id(server)] = (cfg_key, server)
-                return server
-
-        self._stop_and_release_ports(server)
-        raise RuntimeError("JavaOraclePool was shut down while booting an instance")
 
     def release(self, server: Any, *, reuse: bool = True) -> None:
         """Return a leased oracle server to the pool (or stop and dispose it if reuse=False)."""
@@ -425,6 +463,7 @@ class JavaOraclePool:
                 "max_instances": self.max_instances,
                 "in_use": len(self._in_use),
                 "idle": len(self._idle),
+                "booting": self._booting,
                 "leased_ports": sorted(self.port_allocator.leased_ports),
                 "port_range": [self.port_allocator.port_min, self.port_allocator.port_max],
             }

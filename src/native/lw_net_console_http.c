@@ -52,6 +52,7 @@ typedef struct {
 
 typedef LW_HINTERNET (WINAPI *pfn_WinHttpOpen)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD);
 typedef BOOL (WINAPI *pfn_WinHttpSetTimeouts)(LW_HINTERNET, int, int, int, int);
+typedef BOOL (WINAPI *pfn_WinHttpSetOption)(LW_HINTERNET, DWORD, LPVOID, DWORD);
 typedef BOOL (WINAPI *pfn_WinHttpCrackUrl)(LPCWSTR, DWORD, DWORD, LW_URL_COMPONENTSW *);
 typedef LW_HINTERNET (WINAPI *pfn_WinHttpConnect)(LW_HINTERNET, LPCWSTR, LW_INTERNET_PORT, DWORD);
 typedef LW_HINTERNET (WINAPI *pfn_WinHttpOpenRequest)(LW_HINTERNET, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR *, DWORD);
@@ -64,8 +65,8 @@ typedef BOOL (WINAPI *pfn_WinHttpReadData)(LW_HINTERNET, LPVOID, DWORD, LPDWORD)
 typedef BOOL (WINAPI *pfn_WinHttpCloseHandle)(LW_HINTERNET);
 
 static int lw_utf8_to_wide(const uint8_t *src, int64_t len, WCHAR *dst, int dst_cap) {
-    if (len <= 0) {
-        if (dst_cap > 0) dst[0] = 0;
+    if (!src || len <= 0) {
+        if (dst && dst_cap > 0) dst[0] = 0;
         return 0;
     }
     int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)src, (int)len, dst, dst_cap - 1);
@@ -88,12 +89,15 @@ static int32_t lw_http_request_buf(const uint8_t *method_data, int64_t method_le
                                    uint8_t **out_buf, int64_t *out_len) {
     if (out_buf) *out_buf = NULL;
     if (out_len) *out_len = 0;
-    if (method_len <= 0 || method_len > 16 || url_len <= 0 || url_len > 4096) return -1;
-    if (body_len < 0 || body_len > (4 * 1024 * 1024)) return -1;
+    if (method_len <= 0 || method_len > 16 || !method_data) return -1;
+    if (url_len <= 0 || url_len > 4096 || !url_data) return -1;
+    if (headers_len < 0 || headers_len > 8192 || (headers_len > 0 && !headers_data)) return -1;
+    if (body_len < 0 || body_len > (4 * 1024 * 1024) || (body_len > 0 && !body_data)) return -1;
 
     static HMODULE hMod = NULL;
     static pfn_WinHttpOpen fnOpen = NULL;
     static pfn_WinHttpSetTimeouts fnTimeouts = NULL;
+    static pfn_WinHttpSetOption fnSetOption = NULL;
     static pfn_WinHttpCrackUrl fnCrack = NULL;
     static pfn_WinHttpConnect fnConnect = NULL;
     static pfn_WinHttpOpenRequest fnOpenReq = NULL;
@@ -111,6 +115,7 @@ static int32_t lw_http_request_buf(const uint8_t *method_data, int64_t method_le
         if (hMod) {
             fnOpen = (pfn_WinHttpOpen)GetProcAddress(hMod, "WinHttpOpen");
             fnTimeouts = (pfn_WinHttpSetTimeouts)GetProcAddress(hMod, "WinHttpSetTimeouts");
+            fnSetOption = (pfn_WinHttpSetOption)GetProcAddress(hMod, "WinHttpSetOption");
             fnCrack = (pfn_WinHttpCrackUrl)GetProcAddress(hMod, "WinHttpCrackUrl");
             fnConnect = (pfn_WinHttpConnect)GetProcAddress(hMod, "WinHttpConnect");
             fnOpenReq = (pfn_WinHttpOpenRequest)GetProcAddress(hMod, "WinHttpOpenRequest");
@@ -128,7 +133,7 @@ static int32_t lw_http_request_buf(const uint8_t *method_data, int64_t method_le
             Sleep(0);
         }
     }
-    if (!fnOpen || !fnCrack || !fnConnect || !fnOpenReq || !fnSend ||
+    if (!fnOpen || !fnSetOption || !fnCrack || !fnConnect || !fnOpenReq || !fnSend ||
         !fnRecv || !fnQueryHdrs || !fnQueryAvail || !fnRead || !fnClose) {
         return -1;
     }
@@ -170,6 +175,14 @@ static int32_t lw_http_request_buf(const uint8_t *method_data, int64_t method_le
         hReq = fnOpenReq(hConn, wmethod, wpath[0] ? wpath : L"/", NULL, NULL, NULL, req_flags);
     }
     if (hReq) {
+        /* Disable automatic redirects to prevent SSRF pivots and HTTPS->HTTP downgrades. */
+        DWORD redir_policy = 0u; /* WINHTTP_OPTION_REDIRECT_POLICY_NEVER */
+        if (!fnSetOption(hReq, 88u /* WINHTTP_OPTION_REDIRECT_POLICY */, &redir_policy, sizeof(redir_policy))) {
+            fnClose(hReq);
+            hReq = NULL;
+        }
+    }
+    if (hReq) {
         if (headers_len > 0 && headers_len <= 8192 && fnAddHdrs) {
             WCHAR *whdrs = (WCHAR *)malloc((size_t)(headers_len + 2) * sizeof(WCHAR));
             if (whdrs) {
@@ -203,7 +216,13 @@ static int32_t lw_http_request_buf(const uint8_t *method_data, int64_t method_le
                         while (ncap < acc_len + (int64_t)got) ncap *= 2;
                         if (ncap > max_body) ncap = max_body;
                         uint8_t *nb = (uint8_t *)realloc(acc, (size_t)ncap);
-                        if (!nb) break;
+                        if (!nb) {
+                            free(acc);
+                            acc = NULL;
+                            acc_len = 0;
+                            status = -1;
+                            break;
+                        }
                         acc = nb;
                         acc_cap = ncap;
                     }
@@ -228,7 +247,7 @@ static int32_t lw_http_request_buf(const uint8_t *method_data, int64_t method_le
 #define LW_ASYNC_HTTP_MAX_JOBS 8
 
 typedef struct {
-    volatile LONG state; /* 0 = free, 1 = running, 2 = done */
+    volatile LONG state; /* 0 = free, 1 = running, 2 = done, 3 = initializing */
     int64_t job_id;
     uint8_t *method;
     int64_t method_len;
@@ -245,7 +264,7 @@ typedef struct {
 } lw_async_http_job_t;
 
 static lw_async_http_job_t g_lw_async_http[LW_ASYNC_HTTP_MAX_JOBS];
-static int64_t g_lw_async_http_next_id = 1;
+static volatile LONG64 g_lw_async_http_next_id = 0;
 
 static void lw_async_http_free_req(lw_async_http_job_t *j) {
     if (j->method) { free(j->method); j->method = NULL; }
@@ -308,13 +327,14 @@ int32_t lw_http_request(lw_sl_u8 method, lw_sl_u8 url, lw_sl_u8 headers,
 int64_t lw_http_async_start(lw_sl_u8 method, lw_sl_u8 url, lw_sl_u8 headers,
                             lw_sl_u8 body, int32_t timeout_ms) {
 #ifdef _WIN32
-    if (method.len <= 0 || method.len > 16 || url.len <= 0 || url.len > 4096) return -1;
-    if (headers.len < 0 || headers.len > 8192) return -1;
-    if (body.len < 0 || body.len > (4 * 1024 * 1024)) return -1;
+    if (method.len <= 0 || method.len > 16 || !method.data) return -1;
+    if (url.len <= 0 || url.len > 4096 || !url.data) return -1;
+    if (headers.len < 0 || headers.len > 8192 || (headers.len > 0 && !headers.data)) return -1;
+    if (body.len < 0 || body.len > (4 * 1024 * 1024) || (body.len > 0 && !body.data)) return -1;
 
     int slot = -1;
     for (int i = 0; i < LW_ASYNC_HTTP_MAX_JOBS; i++) {
-        if (InterlockedCompareExchange(&g_lw_async_http[i].state, 1, 0) == 0) {
+        if (InterlockedCompareExchange(&g_lw_async_http[i].state, 3, 0) == 0) {
             slot = i;
             break;
         }
@@ -343,9 +363,13 @@ int64_t lw_http_async_start(lw_sl_u8 method, lw_sl_u8 url, lw_sl_u8 headers,
     j->status = -1;
     j->resp_buf = NULL;
     j->resp_len = 0;
-    int64_t jid = g_lw_async_http_next_id++;
-    if (g_lw_async_http_next_id <= 0) g_lw_async_http_next_id = 1;
+    int64_t jid = (int64_t)InterlockedIncrement64(&g_lw_async_http_next_id);
+    if (jid <= 0) {
+        InterlockedCompareExchange64(&g_lw_async_http_next_id, 1, jid);
+        jid = (int64_t)InterlockedIncrement64(&g_lw_async_http_next_id);
+    }
     j->job_id = jid;
+    InterlockedExchange(&j->state, 1);
 
     HANDLE th = CreateThread(NULL, 0, lw_async_http_worker, j, 0, NULL);
     if (!th) {
@@ -373,7 +397,7 @@ int32_t lw_http_async_poll(int64_t job_id, gs_rref resp_out) {
     for (int i = 0; i < LW_ASYNC_HTTP_MAX_JOBS; i++) {
         lw_async_http_job_t *j = &g_lw_async_http[i];
         LONG st = InterlockedCompareExchange(&j->state, 0, 0);
-        if (st == 0 || j->job_id != job_id) continue;
+        if (st == 0 || st == 3 || j->job_id != job_id) continue;
         if (st == 1) return -2;
         int32_t status = j->status;
         if (j->resp_buf) {

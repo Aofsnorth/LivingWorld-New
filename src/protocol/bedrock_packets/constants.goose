@@ -94,6 +94,8 @@ const PK_PLAY_SOUND:                  i32 = 0x56;
 const PK_STOP_SOUND:                  i32 = 0x57;
 const PK_SET_TITLE:                   i32 = 0x58;
 const PK_PLAYER_SKIN:                 i32 = 0x5D;
+const PK_MODAL_FORM_REQUEST:          i32 = 0x64; // 100 (ModalFormRequestPacket)
+const PK_MODAL_FORM_RESPONSE:         i32 = 0x65; // 101 (ModalFormResponsePacket)
 const PK_SET_DEFAULT_GAME_TYPE:       i32 = 0x69;
 const PK_REMOVE_OBJECTIVE:            i32 = 0x6A;
 const PK_SET_DISPLAY_OBJECTIVE:       i32 = 0x6B;
@@ -111,6 +113,8 @@ const PK_CREATIVE_CONTENT:            i32 = 0x91;
 const PK_ITEM_STACK_REQUEST:          i32 = 0x93;
 const PK_ITEM_STACK_RESPONSE:         i32 = 0x94;
 const PK_PACKET_VIOLATION_WARNING:    i32 = 0x9C;
+const PK_CAMERA_SHAKE:                i32 = 0x9F; // 159 (CameraShakePacket)
+const PK_PLAYER_FOG:                  i32 = 0xA0; // 160 (PlayerFogPacket)
 const PK_ITEM_REGISTRY:               i32 = 0xA2;
 const PK_SYNC_ACTOR_PROPERTY:         i32 = 0xA5;
 const PK_SUB_CHUNK:                   i32 = 0xAE;
@@ -122,6 +126,8 @@ const PK_UPDATE_ABILITIES:            i32 = 0xBB;
 const PK_UPDATE_ADVENTURE_SETTINGS:   i32 = 0xBC;
 const PK_DEATH_INFO:                  i32 = 0xBD;
 const PK_REQUEST_NETWORK_SETTINGS:    i32 = 0xC1;
+const PK_CAMERA_INSTRUCTION:          i32 = 300; // 0x12C (CameraInstructionPacket)
+const PK_SET_HUD:                     i32 = 308; // 0x134 (SetHudPacket)
 const PK_SERVERBOUND_LOADING_SCREEN:  i32 = 312;
 const PK_JIGSAW_STRUCTURE_DATA:       i32 = 313;
 const PK_VOXEL_SHAPES:                i32 = 337;
@@ -323,3 +329,30 @@ const CMD_PERM_NORMAL:      u8  = 0;
 const CMD_PERM_OPERATOR:    u8  = 1;
 const ABILITY_LAYER_BASE:   u16 = 1;
 const ABILITY_ALL_MASK:     u32 = 0xFFFFF;
+
+// ModalFormResponse (0x65 / 101) cancel reasons (Protocol 2225 ModalFormCancelReason)
+const MODAL_FORM_CANCEL_USER_CLOSED: u8 = 0;
+const MODAL_FORM_CANCEL_USER_BUSY:   u8 = 1;
+
+// CameraShake (0x9F / 159) type and action enums (Protocol 2225 CameraShakeType / CameraShakeAction)
+const CAMERA_SHAKE_TYPE_POSITIONAL: u8 = 0;
+const CAMERA_SHAKE_TYPE_ROTATIONAL: u8 = 1;
+const CAMERA_SHAKE_ACTION_ADD:      u8 = 0;
+const CAMERA_SHAKE_ACTION_STOP:     u8 = 1;
+
+// SetHud (308 / 0x134) element and visibility enums (Protocol 2225 HudElement / HudVisibility)
+const HUD_ELEM_PAPER_DOLL:     i32 = 0;
+const HUD_ELEM_ARMOR:          i32 = 1;
+const HUD_ELEM_TOOL_TIPS:      i32 = 2;
+const HUD_ELEM_TOUCH_CONTROLS: i32 = 3;
+const HUD_ELEM_CROSSHAIR:      i32 = 4;
+const HUD_ELEM_HOT_BAR:        i32 = 5;
+const HUD_ELEM_HEALTH:         i32 = 6;
+const HUD_ELEM_PROGRESS_BAR:   i32 = 7;
+const HUD_ELEM_HUNGER:         i32 = 8;
+const HUD_ELEM_AIR_BUBBLES:    i32 = 9;
+const HUD_ELEM_HORSE_HEALTH:   i32 = 10;
+const HUD_ELEM_STATUS_EFFECTS: i32 = 11;
+const HUD_ELEM_ITEM_TEXT:      i32 = 12;
+const HUD_VISIBILITY_HIDE:     i32 = 0;
+const HUD_VISIBILITY_RESET:    i32 = 1;

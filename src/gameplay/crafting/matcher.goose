@@ -11,6 +11,22 @@ import gameplay.crafting.helpers;
 
 import gameplay.crafting.matcher_shapeless;
 
+fn tool_spear_id(mat: u16) -> u16 {
+    if is_any_plank(mat) { return named("minecraft:wooden_spear"); }
+    if is_stone_tool_mat(mat) { return named("minecraft:stone_spear"); }
+    if is_named(mat, "minecraft:copper_ingot") { return named("minecraft:copper_spear"); }
+    if mat == item::ITEM_IRON_INGOT { return named("minecraft:iron_spear"); }
+    if mat == item::ITEM_GOLD_INGOT { return named("minecraft:golden_spear"); }
+    if mat == item::ITEM_DIAMOND { return named("minecraft:diamond_spear"); }
+    return item::ITEM_AIR;
+}
+
+fn is_any_egg(id: u16) -> bool {
+    return is_named(id, "minecraft:egg")
+        || is_named(id, "minecraft:blue_egg")
+        || is_named(id, "minecraft:brown_egg");
+}
+
 fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
     let n = normalize(grid, width, height);
     if n.w == 0 || n.h == 0 { return item::empty_stack(); }
@@ -21,16 +37,22 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
 
     // --- 1x1 recipes ---------------------------------------------------------------
     if n.w == 1 && n.h == 1 {
+        if is_named(c[0], "minecraft:bamboo_block") || is_named(c[0], "minecraft:stripped_bamboo_block") {
+            return stack_named("minecraft:bamboo_planks", 2);
+        }
         let pl = planks_for_log(c[0]);
         if pl != air { return item::ItemStack { item_id: pl, count: 4 }; }
         let unpacked = unpack_storage_block(c[0]);
         if unpacked != air { return item::ItemStack { item_id: unpacked, count: 9 }; }
         if is_any_plank(c[0]) { return wood_variant_stack(c[0], true, "_button", 1); }
         if c[0] == item::ITEM_STONE { return stack_named("minecraft:stone_button", 1); }
+        if is_named(c[0], "minecraft:polished_blackstone") { return stack_named("minecraft:polished_blackstone_button", 1); }
         if is_named(c[0], "minecraft:sugar_cane") { return stack_named("minecraft:sugar", 1); }
         if is_named(c[0], "minecraft:honey_bottle") { return stack_named("minecraft:sugar", 3); }
         if is_named(c[0], "minecraft:bone") { return stack_named("minecraft:bone_meal", 3); }
         if is_named(c[0], "minecraft:blaze_rod") { return stack_named("minecraft:blaze_powder", 2); }
+        if is_named(c[0], "minecraft:melon_slice") { return stack_named("minecraft:melon_seeds", 1); }
+        if is_named(c[0], "minecraft:pumpkin") { return stack_named("minecraft:pumpkin_seeds", 4); }
     }
 
     // --- 2x1 recipes (pressure plates, carpets) ------------------------------------
@@ -41,16 +63,28 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
         if c[0] == item::ITEM_STONE && c[1] == item::ITEM_STONE {
             return stack_named("minecraft:stone_pressure_plate", 1);
         }
+        if is_named(c[0], "minecraft:polished_blackstone") && c[1] == c[0] {
+            return stack_named("minecraft:polished_blackstone_pressure_plate", 1);
+        }
+        if c[0] == item::ITEM_IRON_INGOT && c[1] == item::ITEM_IRON_INGOT {
+            return stack_named("minecraft:heavy_weighted_pressure_plate", 1);
+        }
+        if c[0] == item::ITEM_GOLD_INGOT && c[1] == item::ITEM_GOLD_INGOT {
+            return stack_named("minecraft:light_weighted_pressure_plate", 1);
+        }
         if c[0] == c[1] {
             let carpet = replace_suffix_item(c[0], "_wool", "_carpet");
             if carpet != air { return item::ItemStack { item_id: carpet, count: 3 }; }
         }
     }
 
-    // --- 1x2 recipes (sticks, torches, redstone torch, lever) ----------------------
+    // --- 1x2 recipes (sticks, torches, redstone torch, lever, sticky_piston) -------
     if n.w == 1 && n.h == 2 {
         if is_any_plank(c[0]) && is_any_plank(c[1]) {
             return item::ItemStack { item_id: s, count: 4 };
+        }
+        if is_named(c[0], "minecraft:bamboo") && c[1] == c[0] {
+            return item::ItemStack { item_id: s, count: 1 };
         }
         if is_coal_or_charcoal(c[0]) && c[1] == s {
             return item::ItemStack { item_id: item::ITEM_TORCH, count: 4 };
@@ -60,6 +94,9 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
         }
         if c[0] == s && c[1] == item::ITEM_COBBLESTONE {
             return stack_named("minecraft:lever", 1);
+        }
+        if is_named(c[0], "minecraft:slime_ball") && is_named(c[1], "minecraft:piston") {
+            return stack_named("minecraft:sticky_piston", 1);
         }
     }
 
@@ -79,11 +116,26 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
         if c[0] == item::ITEM_SAND && c[1] == item::ITEM_SAND && c[2] == item::ITEM_SAND && c[3] == item::ITEM_SAND {
             return stack_named("minecraft:sandstone", 1);
         }
+        if is_named(c[0], "minecraft:red_sand") && c[1] == c[0] && c[2] == c[0] && c[3] == c[0] {
+            return stack_named("minecraft:red_sandstone", 1);
+        }
         if c[0] == item::ITEM_STONE && c[1] == item::ITEM_STONE && c[2] == item::ITEM_STONE && c[3] == item::ITEM_STONE {
             return stack_named("minecraft:stone_bricks", 4);
         }
         if is_named(c[0], "minecraft:brick") && c[1] == c[0] && c[2] == c[0] && c[3] == c[0] {
             return stack_named("minecraft:bricks", 1);
+        }
+        if is_named(c[0], "minecraft:nether_brick") && c[1] == c[0] && c[2] == c[0] && c[3] == c[0] {
+            return stack_named("minecraft:nether_bricks", 1);
+        }
+        if is_named(c[0], "minecraft:quartz") && c[1] == c[0] && c[2] == c[0] && c[3] == c[0] {
+            return stack_named("minecraft:quartz_block", 1);
+        }
+        if is_named(c[0], "minecraft:amethyst_shard") && c[1] == c[0] && c[2] == c[0] && c[3] == c[0] {
+            return stack_named("minecraft:amethyst_block", 1);
+        }
+        if is_named(c[0], "minecraft:pointed_dripstone") && c[1] == c[0] && c[2] == c[0] && c[3] == c[0] {
+            return stack_named("minecraft:dripstone_block", 1);
         }
         if is_named(c[0], "minecraft:glowstone_dust") && c[1] == c[0] && c[2] == c[0] && c[3] == c[0] {
             return stack_named("minecraft:glowstone", 1);
@@ -156,6 +208,9 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
         if is_named(c[0], "minecraft:flint") && c[1] == s && is_named(c[2], "minecraft:feather") {
             return stack_named("minecraft:arrow", 4);
         }
+        if is_named(c[0], "minecraft:copper_ingot") && c[1] == c[0] && c[2] == c[0] {
+            return stack_named("minecraft:lightning_rod", 1);
+        }
     }
 
     // --- 2x3 recipes (axes, hoes, doors, smithing_table) ---------------------------
@@ -211,6 +266,10 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
         if is_any_plank(c[0]) && c[1] == air && is_any_plank(c[2]) && c[3] == air && is_any_plank(c[4]) && c[5] == air {
             return stack_named("minecraft:bowl", 4);
         }
+        // Glass Bottle: [Glass, 0, Glass, 0, Glass, 0] -> 3
+        if c[0] == item::ITEM_GLASS && c[1] == air && c[2] == item::ITEM_GLASS && c[3] == air && c[4] == item::ITEM_GLASS && c[5] == air {
+            return stack_named("minecraft:glass_bottle", 3);
+        }
         // Wood boat: [P, 0, P, P, P, P]
         if is_any_plank(c[0]) && c[1] == air && is_any_plank(c[2]) && is_any_plank(c[3]) && is_any_plank(c[4]) && is_any_plank(c[5]) {
             let same = c[0] == c[2] && c[2] == c[3] && c[3] == c[4] && c[4] == c[5];
@@ -246,6 +305,15 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
         if c[0] == s && is_named(c[1], "minecraft:stone_slab") && c[2] == s
             && is_any_plank(c[3]) && c[4] == air && is_any_plank(c[5]) {
             return stack_named("minecraft:grindstone", 1);
+        }
+        // Glass Pane: 6 glass -> 16 glass_pane
+        if c[0] == item::ITEM_GLASS && c[1] == item::ITEM_GLASS && c[2] == item::ITEM_GLASS
+            && c[3] == item::ITEM_GLASS && c[4] == item::ITEM_GLASS && c[5] == item::ITEM_GLASS {
+            return stack_named("minecraft:glass_pane", 16);
+        }
+        // Iron Bars: 6 iron_ingot -> 16 iron_bars
+        if c[0] == fe && c[1] == fe && c[2] == fe && c[3] == fe && c[4] == fe && c[5] == fe {
+            return stack_named("minecraft:iron_bars", 16);
         }
     }
 
@@ -302,6 +370,14 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
         if same_tool_mat(m, c[1]) && same_tool_mat(m, c[2]) && c[3] == air && c[4] == s && c[5] == air && c[6] == air && c[7] == s && c[8] == air {
             let pk = tool_pickaxe_id(m);
             if pk != air { return item::ItemStack { item_id: pk, count: 1 }; }
+        }
+
+        // Spears (Java 26.3, left or right diagonal): [0, 0, M, 0, S, 0, S, 0, 0]
+        let spear_r = c[0] == air && c[1] == air && c[2] != air && c[3] == air && c[4] == s && c[5] == air && c[6] == s && c[7] == air && c[8] == air;
+        let spear_l = c[0] != air && c[1] == air && c[2] == air && c[3] == air && c[4] == s && c[5] == air && c[6] == air && c[7] == air && c[8] == s;
+        if spear_r || spear_l {
+            let sp = tool_spear_id(if spear_r { c[2] } else { c[0] });
+            if sp != air { return item::ItemStack { item_id: sp, count: 1 }; }
         }
 
         // Chestplate: [M, 0, M, M, M, M, M, M, M]
@@ -379,12 +455,41 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
             return stack_named("minecraft:shield", 1);
         }
 
-        // Bow (left or right facing): 3 sticks + 3 string
+        // Piston: [P, P, P, Cobble, Fe, Cobble, Cobble, Redstone, Cobble]
+        let cob = item::ITEM_COBBLESTONE;
+        let red = item::ITEM_REDSTONE;
+        if is_any_plank(c[0]) && is_any_plank(c[1]) && is_any_plank(c[2])
+            && c[3] == cob && c[4] == fe && c[5] == cob
+            && c[6] == cob && c[7] == red && c[8] == cob {
+            return stack_named("minecraft:piston", 1);
+        }
+
+        // Dropper / Dispenser: [Cobble, Cobble, Cobble, Cobble, 0|Bow, Cobble, Cobble, Redstone, Cobble]
+        if c[0] == cob && c[1] == cob && c[2] == cob
+            && c[3] == cob && c[5] == cob
+            && c[6] == cob && c[7] == red && c[8] == cob {
+            if c[4] == air { return stack_named("minecraft:dropper", 1); }
+            if is_named(c[4], "minecraft:bow") { return stack_named("minecraft:dispenser", 1); }
+        }
+
+        // Observer (left or right facing): [Cobble x3, Redstone, Redstone, Quartz, Cobble x3]
+        if c[0] == cob && c[1] == cob && c[2] == cob
+            && c[6] == cob && c[7] == cob && c[8] == cob {
+            let qtz = named("minecraft:quartz");
+            if qtz != air && ((c[3] == red && c[4] == red && c[5] == qtz) || (c[3] == qtz && c[4] == red && c[5] == red)) {
+                return stack_named("minecraft:observer", 1);
+            }
+        }
+
+        // Bow / Fishing Rod (left or right facing)
         let str_id = named("minecraft:string");
         if str_id != air {
             let bow_r = c[0] == air && c[1] == s && c[2] == str_id && c[3] == s && c[4] == air && c[5] == str_id && c[6] == air && c[7] == s && c[8] == str_id;
             let bow_l = c[0] == str_id && c[1] == s && c[2] == air && c[3] == str_id && c[4] == air && c[5] == s && c[6] == str_id && c[7] == s && c[8] == air;
             if bow_r || bow_l { return stack_named("minecraft:bow", 1); }
+            let rod_r = c[0] == air && c[1] == air && c[2] == s && c[3] == air && c[4] == s && c[5] == str_id && c[6] == s && c[7] == air && c[8] == str_id;
+            let rod_l = c[0] == s && c[1] == air && c[2] == air && c[3] == str_id && c[4] == s && c[5] == air && c[6] == str_id && c[7] == air && c[8] == s;
+            if rod_r || rod_l { return stack_named("minecraft:fishing_rod", 1); }
         }
 
         // Stairs (left or right): wood planks (incl. poplar_stairs), cobblestone, *_concrete_stairs, *_wool_stairs
@@ -423,9 +528,9 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
             return stack_named("minecraft:golden_apple", 1);
         }
 
-        // Cake: 3 milk_bucket, sugar + egg + sugar, 3 wheat
+        // Cake: 3 milk_bucket, sugar + #minecraft:eggs + sugar, 3 wheat
         if is_named(c[0], "minecraft:milk_bucket") && c[1] == c[0] && c[2] == c[0]
-            && is_named(c[3], "minecraft:sugar") && is_named(c[4], "minecraft:egg") && c[5] == c[3]
+            && is_named(c[3], "minecraft:sugar") && is_any_egg(c[4]) && c[5] == c[3]
             && c[6] == item::ITEM_WHEAT && c[7] == item::ITEM_WHEAT && c[8] == item::ITEM_WHEAT {
             return stack_named("minecraft:cake", 1);
         }
@@ -434,6 +539,7 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
         if m != air && c[1] == m && c[2] == m && c[3] == m && c[4] == m && c[5] == m && c[6] == m && c[7] == m && c[8] == m {
             let blk = storage_block_for_9(m);
             if blk != air { return item::ItemStack { item_id: blk, count: 1 }; }
+            if is_named(m, "minecraft:bamboo") { return stack_named("minecraft:bamboo_block", 1); }
         }
     }
 
@@ -449,17 +555,23 @@ fn preview_stacks(grid: const item::ItemStack[:], width: i32, height: i32) -> it
     let total = (width as i64) * height;
     if total <= 0 || total > 9 || grid.len < total { return item::empty_stack(); }
     var non_empty: i32 = 0;
+    var ne0:       i64 = -1;
+    var ne1:       i64 = -1;
     for i in total {
         if item::is_empty(grid[i]) {
             ids[i] = item::ITEM_AIR;
         } else {
             ids[i] = grid[i].item_id;
+            if non_empty == 0 { ne0 = i; } else if non_empty == 1 { ne1 = i; }
             non_empty++;
         }
     }
     if non_empty == 2 {
         let repaired = match_shapeless_repair_stacks(grid, total);
         if !item::is_empty(repaired) { return repaired; }
+        if grid[ne0].item_id == grid[ne1].item_id && is_repairable_gear(grid[ne0].item_id) {
+            return item::empty_stack();
+        }
     }
     return match_grid(ids[..total], width, height);
 }

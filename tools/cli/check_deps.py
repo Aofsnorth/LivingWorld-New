@@ -93,6 +93,7 @@ def strip_comments_preserve_lines(text: str) -> str:
     i = 0
     n = len(text)
     in_string = False
+    in_char = False
     while i < n:
         ch = text[i]
         if in_string:
@@ -105,8 +106,23 @@ def strip_comments_preserve_lines(text: str) -> str:
                 in_string = False
             i += 1
             continue
+        if in_char:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == "'" or ch == "\n":
+                in_char = False
+            i += 1
+            continue
         if ch == '"':
             in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "'":
+            in_char = True
             out.append(ch)
             i += 1
             continue
@@ -220,7 +236,8 @@ def check_lw_build(src_dir: Path) -> list[Violation]:
             raw = match.group(1)
             normalized = raw.replace("\\", "/")
             parts = normalized.split("/")
-            if ".." in parts or "../" in normalized or "..\\" in raw:
+            is_abs = normalized.startswith("/") or bool(re.match(r"^[A-Za-z]:/", normalized))
+            if ".." in parts or "../" in normalized or "..\\" in raw or is_abs:
                 violations.append(
                     Violation(
                         kind="lw_build_escape",
@@ -231,11 +248,13 @@ def check_lw_build(src_dir: Path) -> list[Violation]:
                         target_layer="native",
                         message=(
                             f"src/lw.build:{lineno}: path escape {raw!r} is forbidden "
-                            "(native C sources must be package-relative with no '../')"
+                            "(native C sources must be package-relative with no '../' or absolute paths)"
                         ),
                     )
                 )
             elif normalized.endswith(".c"):
+                while normalized.startswith("./"):
+                    normalized = normalized[2:]
                 declared_c_sources[normalized] = lineno
 
     native_dir = src_dir / "native"
@@ -317,6 +336,21 @@ def check_repository(root: Path) -> CheckReport:
     graph: dict[str, list[str]] = {mod: [] for _, _, mod, _ in file_entries}
 
     for path, rel_posix, mod_name, src_layer in file_entries:
+        if src_layer is not None and src_layer not in ALLOWED_CROSS_LAYER_DEPS:
+            report.violations.append(
+                Violation(
+                    kind="unknown_layer",
+                    file=f"src/{rel_posix}",
+                    line=1,
+                    source_layer=src_layer,
+                    target_module="",
+                    target_layer="",
+                    message=(
+                        f"src/{rel_posix}: top-level directory '{src_layer}' is not a "
+                        f"registered Goose layer (allowed: {', '.join(sorted(ALLOWED_CROSS_LAYER_DEPS))})"
+                    ),
+                )
+            )
         imports = parse_imports(path.read_text(encoding="utf-8"))
         for imp in imports:
             target_layer = layer_of_module(imp.module)

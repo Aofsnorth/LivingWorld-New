@@ -2,15 +2,181 @@
 namespace command;
 
 import std;
+import math;
 import gameplay.item;
+import gameplay.enchant;
 import gameplay.container;
 import gameplay.permission;
 import gameplay.experience;
 import world.world;
 import entity.player;
+import entity.drops;
 import command.parser.parser;
 import command.selector.selector;
+import command.state.advancement;
 import command.handlers.player_meta;
+
+// Vanilla Java 26.3 GiveCommand.giveItem + Player.createItemStackToDrop(stack, false):
+// drop Y = getEyeY() - 0.30 (standing 1.62, sneaking 1.27, swimming 0.40).
+const GIVE_DROP_Y_STANDING:   f64 = 1.32;
+const GIVE_DROP_Y_SNEAKING:   f64 = 0.97;
+const GIVE_DROP_Y_SWIMMING:   f64 = 0.10;
+const GIVE_FAKE_PICKUP_DELAY: i32 = 32767; // ItemEntity.INFINITE_PICKUP_DELAY (makeFakeItem)
+const MAX_PENDING_GIVE_DROPS: i64 = 256;
+
+struct PendingGiveDrop {
+    dim:     i32             = 0,
+    x:       f64             = 0.0,
+    y:       f64             = 0.0,
+    z:       f64             = 0.0,
+    yaw:     f32             = 0.0,
+    pitch:   f32             = 0.0,
+    stack:   item::ItemStack = item::ItemStack {},
+    is_fake: bool            = false,
+}
+
+var g_pending_give_drops: PendingGiveDrop[>..] = [];
+
+const MAX_SLOT_ENCHANT_ENTRIES: i64 = 1024;
+
+struct SlotEnchantEntry {
+    entity_id: i32                 = 0,
+    slot:      i64                 = 0,
+    item_id:   u16                 = 0,
+    enchants:  enchant::EnchantSet = enchant::EnchantSet {},
+}
+
+var g_slot_enchants: SlotEnchantEntry[>..] = [];
+
+fn clear_slot_enchants(entity_id: i32, slot: i64) {
+    var i: i64 = 0;
+    while i < g_slot_enchants.len {
+        if g_slot_enchants[i].entity_id == entity_id && g_slot_enchants[i].slot == slot {
+            let last = g_slot_enchants.len - 1;
+            if i != last {
+                g_slot_enchants[i] = g_slot_enchants[last];
+            }
+            let _ = g_slot_enchants.pop();
+            return;
+        }
+        i++;
+    }
+}
+
+fn clear_all_slot_enchants() {
+    g_slot_enchants.clear();
+}
+
+fn get_slot_enchants(entity_id: i32, slot: i64, item_id: u16) -> enchant::EnchantSet {
+    if item_id == item::ITEM_AIR { return enchant::EnchantSet {}; }
+    for i in g_slot_enchants.len {
+        if g_slot_enchants[i].entity_id == entity_id && g_slot_enchants[i].slot == slot {
+            if g_slot_enchants[i].item_id == item_id {
+                return g_slot_enchants[i].enchants;
+            }
+            return enchant::EnchantSet {};
+        }
+    }
+    return enchant::EnchantSet {};
+}
+
+fn apply_slot_enchant(entity_id: i32, slot: i64, item_id: u16, ench_id: u8, lvl: u8) -> bool {
+    if item_id == item::ITEM_AIR || ench_id == enchant::ENCH_NONE || lvl == 0 {
+        return false;
+    }
+    for i in g_slot_enchants.len {
+        if g_slot_enchants[i].entity_id == entity_id && g_slot_enchants[i].slot == slot {
+            if g_slot_enchants[i].item_id != item_id {
+                g_slot_enchants[i].item_id = item_id;
+                enchant::clear_enchants(g_slot_enchants[i].enchants);
+            }
+            return enchant::set_enchant(g_slot_enchants[i].enchants, ench_id, lvl);
+        }
+    }
+    var es = enchant::EnchantSet {};
+    if !enchant::set_enchant(es, ench_id, lvl) {
+        return false;
+    }
+    if g_slot_enchants.len >= MAX_SLOT_ENCHANT_ENTRIES {
+        var j: i64 = 0;
+        while j + 1 < g_slot_enchants.len {
+            g_slot_enchants[j] = g_slot_enchants[j + 1];
+            j++;
+        }
+        let _ = g_slot_enchants.pop();
+    }
+    g_slot_enchants.push(SlotEnchantEntry {
+        entity_id: entity_id,
+        slot:      slot,
+        item_id:   item_id,
+        enchants:  es,
+    });
+    return true;
+}
+
+fn enqueue_pending_drop(
+    dim:     i32,
+    x:       f64,
+    y:       f64,
+    z:       f64,
+    yaw:     f32,
+    pitch:   f32,
+    stack:   item::ItemStack,
+    is_fake: bool,
+) {
+    if g_pending_give_drops.len >= MAX_PENDING_GIVE_DROPS { return; }
+    if !is_finite(x) || !is_finite(y) || !is_finite(z) { return; }
+    g_pending_give_drops.push(PendingGiveDrop {
+        dim:     dim,
+        x:       x,
+        y:       y,
+        z:       z,
+        yaw:     yaw,
+        pitch:   pitch,
+        stack:   stack,
+        is_fake: is_fake,
+    });
+}
+
+fn give_drop_y(p: player::Player&) -> f64 {
+    if p.swimming { return p.y + GIVE_DROP_Y_SWIMMING; }
+    if p.sneaking { return p.y + GIVE_DROP_Y_SNEAKING; }
+    return p.y + GIVE_DROP_Y_STANDING;
+}
+
+fn has_pending_give_drops() -> bool {
+    return g_pending_give_drops.len > 0;
+}
+
+fn clear_pending_give_drops() {
+    g_pending_give_drops.clear();
+}
+
+// Drain queued /give item entities into `drop_store` (fake 1-tick ItemEntity on full fit,
+// real zero-pickup-delay ItemEntity on partial/full inventory overflow).
+fn flush_pending_give_drops(drop_store: drops::Store&) {
+    if g_pending_give_drops.len == 0 { return; }
+    for &d in g_pending_give_drops {
+        if d.is_fake {
+            let id = drops::spawn_with_vel_dim(drop_store, d.dim, d.x, d.y, d.z, 0.0, 0.0, 0.0, d.stack, GIVE_FAKE_PICKUP_DELAY);
+            if id != 0 {
+                let idx = drops::find_drop(drop_store, id);
+                if idx >= 0 {
+                    drop_store.items[idx].age_ticks = drops::DESPAWN_TICKS - 1;
+                }
+            }
+        } else {
+            let id = drops::spawn_from_player_dim(drop_store, d.dim, d.x, d.y, d.z, d.pitch, d.yaw, d.stack);
+            if id != 0 {
+                let idx = drops::find_drop(drop_store, id);
+                if idx >= 0 {
+                    drop_store.items[idx].pickup_delay = 0;
+                }
+            }
+        }
+    }
+    g_pending_give_drops.clear();
+}
 
 fn strip_item_components(tok: const u8[:]) -> const u8[:] {
     for i in tok.len {
@@ -216,13 +382,33 @@ fn dispatch_player_inv(
             var rem = cnt;
             while rem > 0 {
                 let stack_cnt = if rem > max_st { max_st } else { rem };
-                let _ = player::give_item(pmgr.players[pidx], item::ItemStack {
+                let leftover = player::give_item_remainder(pmgr.players[pidx], item::ItemStack {
                     item_id:   iid,
                     count:     stack_cnt as u8,
                     potion_id: pot_proto,
                 });
+                if g_pending_give_drops.len < MAX_PENDING_GIVE_DROPS {
+                    let drop_y = give_drop_y(pmgr.players[pidx]);
+                    let px = pmgr.players[pidx].x;
+                    let pz = pmgr.players[pidx].z;
+                    if is_finite(px) && is_finite(drop_y) && is_finite(pz) {
+                        let is_fake = leftover == 0;
+                        let drop_cnt: u8 = if is_fake { 1 } else { leftover };
+                        g_pending_give_drops.push(PendingGiveDrop {
+                            dim:     pmgr.players[pidx].dim,
+                            x:       px,
+                            y:       drop_y,
+                            z:       pz,
+                            yaw:     pmgr.players[pidx].yaw,
+                            pitch:   pmgr.players[pidx].pitch,
+                            stack:   item::ItemStack { item_id: iid, count: drop_cnt, potion_id: pot_proto },
+                            is_fake: is_fake,
+                        });
+                    }
+                }
                 rem -= stack_cnt;
             }
+            let _ = trigger_inventory_changed(g_advancements, pmgr.players[pidx].username, item_tok);
         }
         let first_p = targets.indices[0];
         res.action = CommandActionKind.GiveItem;
@@ -394,6 +580,7 @@ fn dispatch_player_inv(
                     total_removed += have;
                 } else if remaining < 0 || remaining >= have {
                     pmgr.players[pidx].inventory[si] = item::ItemStack {};
+                    clear_slot_enchants(pmgr.players[pidx].entity_id, si);
                     total_removed += have;
                     if remaining > 0 { remaining -= have; }
                 } else if remaining > 0 {
@@ -455,6 +642,7 @@ fn dispatch_player_inv(
                 }
             }
             pmgr.players[pidx].inventory[idx_slot] = item::ItemStack { item_id: iid, count: cnt as u8 };
+            clear_slot_enchants(pmgr.players[pidx].entity_id, idx_slot);
             modified++;
         }
         res.action = CommandActionKind.GiveItem;
@@ -480,8 +668,9 @@ fn dispatch_player_inv(
         }
         let ench_lc = lower_copy96(args.tokens[2]);
         let ench = strip_minecraft_prefix(ench_lc);
-        let max_lvl = enchant_max_level(ench);
-        if max_lvl <= 0 {
+        let ench_id = enchant::id_by_name(ench);
+        let max_lvl = enchant::max_level(ench_id) as i64;
+        if ench_id == enchant::ENCH_NONE || max_lvl <= 0 {
             return fail_cmd(res, "Unknown enchantment");
         }
         var lvl: i64 = 1;
@@ -492,30 +681,38 @@ fn dispatch_player_inv(
             }
             lvl = parsed;
         }
-        var applied: i32 = 0;
+        var applied:      i32 = 0;
+        var not_holding:  i32 = 0;
+        var incompatible: i32 = 0;
+        var conflict:     i32 = 0;
         for pidx in targets.indices {
             let hslot = pmgr.players[pidx].selected_slot as i64;
-            if hslot < 0 || hslot >= player::INVENTORY_SIZE { continue; }
-            if pmgr.players[pidx].inventory[hslot].item_id == item::ITEM_AIR { continue; }
-            // Cap accumulated EPF at Vanilla maximum (20 => 80% max reduction) to prevent uncapped immunity.
-            if ench == "protection" {
-                let cur: i64 = if pmgr.players[pidx].protection_epf < 0 { 0 } else { pmgr.players[pidx].protection_epf };
-                let sum = cur + lvl;
-                pmgr.players[pidx].protection_epf = if sum > 20 { 20 } else { sum as i32 };
-            } else if ench == "blast_protection" {
-                let cur: i64 = if pmgr.players[pidx].blast_protection_epf < 0 { 0 } else { pmgr.players[pidx].blast_protection_epf };
-                let sum = cur + lvl * 2;
-                pmgr.players[pidx].blast_protection_epf = if sum > 20 { 20 } else { sum as i32 };
-            } else if ench == "projectile_protection" {
-                let cur: i64 = if pmgr.players[pidx].projectile_protection_epf < 0 { 0 } else { pmgr.players[pidx].projectile_protection_epf };
-                let sum = cur + lvl * 2;
-                pmgr.players[pidx].projectile_protection_epf = if sum > 20 { 20 } else { sum as i32 };
-            } else if ench == "feather_falling" {
-                pmgr.players[pidx].feather_falling_level = if lvl > 4 { 4 } else { lvl as i32 };
+            if hslot < 0 || hslot >= player::INVENTORY_SIZE {
+                not_holding++;
+                continue;
+            }
+            let held = pmgr.players[pidx].inventory[hslot];
+            if held.item_id == item::ITEM_AIR || held.count == 0 {
+                not_holding++;
+                continue;
+            }
+            if !enchant::is_applicable_to_item(ench_id, held.item_id) {
+                incompatible++;
+                continue;
+            }
+            if !apply_slot_enchant(pmgr.players[pidx].entity_id, hslot, held.item_id, ench_id, lvl as u8) {
+                conflict++;
+                continue;
             }
             applied++;
         }
         if applied == 0 {
+            if conflict > 0 {
+                return fail_cmd(res, "Enchantment is incompatible with existing enchantments on target item");
+            }
+            if incompatible > 0 {
+                return fail_cmd(res, "Target item cannot support that enchantment");
+            }
             return fail_cmd(res, "Target is not holding an item");
         }
         res.arg_i32 = applied;
@@ -528,22 +725,34 @@ fn dispatch_player_inv(
     // --- /spawnpoint [targets] [x y z] [angle] --------------------------------------
     if cmd == "spawnpoint" {
         if !check_perm_level(sender, is_console, perms, "spawnpoint", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "spawnpoint"); return true; }
+        if nargs == 2 || nargs == 3 {
+            return fail_cmd(res, "Usage: /spawnpoint [targets] [x y z] [angle]");
+        }
         let target_tok: const u8[:] = if nargs >= 1 { args.tokens[1] } else { sender };
         let targets, ok_sel = resolve_targets(pmgr, sender, target_tok);
         if !ok_sel || targets.indices.len == 0 {
             return fail_cmd(res, "Player not found");
         }
         var sx, sy, sz = sender_pos(pmgr, sender);
+        var angle: f32 = 0.0;
         if nargs >= 4 {
             let nx, ox = parse_coord_f64(args.tokens[2], sx);
             let ny, oy = parse_coord_f64(args.tokens[3], sy);
             let nz, oz = parse_coord_f64(args.tokens[4], sz);
-            if !ox || !oy || !oz {
+            if !ox || !oy || !oz || !is_finite(nx) || !is_finite(ny) || !is_finite(nz) {
                 return fail_cmd(res, "Invalid coordinates for /spawnpoint");
             }
             sx = nx;
             sy = ny;
             sz = nz;
+        }
+        if nargs >= 5 {
+            let syaw, _ = sender_rot(pmgr, sender);
+            let parsed_angle, ok_ang = parse_spawn_angle(args.tokens[5], syaw);
+            if !ok_ang {
+                return fail_cmd(res, "Invalid angle for /spawnpoint");
+            }
+            angle = parsed_angle;
         }
         let sdim = sender_dim(pmgr, sender);
         for pidx in targets.indices {
@@ -552,6 +761,8 @@ fn dispatch_player_inv(
             pmgr.players[pidx].respawn_y = sy;
             pmgr.players[pidx].respawn_z = sz;
             pmgr.players[pidx].respawn_dim = sdim;
+            pmgr.players[pidx].respawn_angle = angle;
+            pmgr.players[pidx].respawn_forced = true;
         }
         res.arg_i32 = targets.indices.len as i32;
         res.fx = sx;
@@ -559,7 +770,7 @@ fn dispatch_player_inv(
         res.fz = sz;
         res.dim = sdim;
         var buf: u8[>..] = [];
-        format(buf, "Set spawn point to ", sx, " ", sy, " ", sz, " for ", targets.indices.len, " player(s)");
+        format(buf, "Set spawn point to ", sx, " ", sy, " ", sz, " [", angle, "] for ", targets.indices.len, " player(s)");
         set_out(res, buf);
         return true;
     }
@@ -632,6 +843,28 @@ fn dispatch_player_inv(
     return dispatch_player_meta(cmd, args, nargs, sender, is_console, w, pmgr, perms, res);
 }
 
+fn parse_spawn_angle(tok: const u8[:], base_yaw: f32) -> f32, bool {
+    if tok.len == 0 { return 0.0, false; }
+    var deg: f64 = 0.0;
+    if tok[0] == '~' {
+        let base64: f64 = base_yaw;
+        if !is_finite(base64) { return 0.0, false; }
+        if tok.len == 1 {
+            deg = base64;
+        } else {
+            let d, ok = parse_f64(tok[1..]);
+            if !ok || !is_finite(d) { return 0.0, false; }
+            deg = base64 + d;
+        }
+    } else {
+        let v, ok = parse_f64(tok);
+        if !ok || !is_finite(v) { return 0.0, false; }
+        deg = v;
+    }
+    if !is_finite(deg) { return 0.0, false; }
+    return wrap_degrees_180(deg) as f32, true;
+}
+
 fn resolve_item_slot_name(raw: const u8[:]) -> i64, bool {
     let s = lower_copy32(raw);
     if s == "weapon.mainhand" || s == "weapon" { return -1, true; }
@@ -656,20 +889,5 @@ fn resolve_item_slot_name(raw: const u8[:]) -> i64, bool {
 }
 
 fn enchant_max_level(ench: const u8[:]) -> i64 {
-    if ench == "sharpness" || ench == "smite" || ench == "bane_of_arthropods" || ench == "efficiency" || ench == "power" || ench == "impaling" || ench == "density" {
-        return 5;
-    }
-    if ench == "protection" || ench == "fire_protection" || ench == "blast_protection" || ench == "projectile_protection" || ench == "feather_falling" || ench == "piercing" || ench == "breach" {
-        return 4;
-    }
-    if ench == "unbreaking" || ench == "fortune" || ench == "looting" || ench == "respiration" || ench == "depth_strider" || ench == "thorns" || ench == "sweeping_edge" || ench == "quick_charge" || ench == "loyalty" || ench == "riptide" || ench == "luck_of_the_sea" || ench == "lure" || ench == "soul_speed" || ench == "swift_sneak" || ench == "wind_burst" || ench == "lunge" {
-        return 3;
-    }
-    if ench == "knockback" || ench == "fire_aspect" || ench == "punch" || ench == "frost_walker" {
-        return 2;
-    }
-    if ench == "silk_touch" || ench == "mending" || ench == "infinity" || ench == "flame" || ench == "aqua_affinity" || ench == "channeling" || ench == "multishot" || ench == "binding_curse" || ench == "vanishing_curse" {
-        return 1;
-    }
-    return 0;
+    return enchant::max_level(enchant::id_by_name(ench)) as i64;
 }

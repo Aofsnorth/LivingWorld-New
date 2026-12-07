@@ -4,6 +4,7 @@
     "area": "P0_player_damage",
     "seed": 12345,
     "driver": "java_damage_feedback",
+    "wall_clock": true,
     "username": "DiffBot",
     "packets": [
       "play/clientbound/minecraft:damage_event",
@@ -63,6 +64,53 @@
       "block": ["minecraft:lava", "minecraft:stone"],
       "damage_type": ["minecraft:lava"],
       "sound": ["minecraft:entity.player.hurt_on_fire", "minecraft:entity.generic.burn"]
+    },
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "java_fire_contact_victim_and_observer",
+    "area": "P0_player_damage",
+    "seed": 12345,
+    "driver": "java_damage_feedback",
+    "hazard": "fire",
+    "samples": 45,
+    "wall_clock": true,
+    "username": "DiffBotFire",
+    "observer_username": "SteveFire",
+    "packets": [
+      "play/clientbound/minecraft:damage_event",
+      "play/clientbound/minecraft:set_health",
+      "play/clientbound/minecraft:set_entity_data",
+      "play/clientbound/minecraft:sound"
+    ],
+    "coverage_references": {
+      "block": ["minecraft:fire", "minecraft:stone"],
+      "damage_type": ["minecraft:in_fire"],
+      "sound": ["minecraft:entity.player.hurt_on_fire"]
+    },
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "java_water_contact_victim_and_observer",
+    "area": "P0_player_damage",
+    "seed": 12345,
+    "driver": "java_damage_feedback",
+    "hazard": "water",
+    "samples": 360,
+    "stop_health": 16.0,
+    "wall_clock": true,
+    "username": "DiffBotWater",
+    "observer_username": "SteveWater",
+    "packets": [
+      "play/clientbound/minecraft:damage_event",
+      "play/clientbound/minecraft:set_health",
+      "play/clientbound/minecraft:set_entity_data",
+      "play/clientbound/minecraft:sound"
+    ],
+    "coverage_references": {
+      "block": ["minecraft:water", "minecraft:stone"],
+      "damage_type": ["minecraft:drown"],
+      "sound": ["minecraft:entity.player.hurt_drown"]
     },
     "expect": {"logged_in": true}
   }

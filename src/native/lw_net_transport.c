@@ -72,6 +72,9 @@ int64_t lw_net_init(void) {
 #ifdef SIGTERM
     signal(SIGTERM, lw_signal_handler);
 #endif
+#ifdef SIGPIPE
+    signal(SIGPIPE, SIG_IGN);
+#endif
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
@@ -122,7 +125,7 @@ void lw_local_time_hms(gs_rref out) {
 #define LW_SEND_FLAGS 0
 #endif
 
-#define LW_MAX_HOST_LEN           80
+#define LW_MAX_HOST_LEN           64
 #define LW_MAX_TCP_IO_BYTES       (16 * 1024 * 1024)
 #define LW_MAX_UDP_DATAGRAM_BYTES 65507
 #define LW_MAX_BATCH_BYTES        (4 * 1024 * 1024)
@@ -279,8 +282,10 @@ static lw_udp_peer_entry g_lw_udp_peer_cache[LW_UDP_PEER_CACHE_CAP];
 static uint32_t g_lw_udp_peer_next = 0;
 
 static int lw_parse_ipv4(lw_sl_u8 host, struct in_addr *out) {
-    char buf[64];
-    if (host.len <= 0 || host.len >= (int64_t)sizeof(buf)) {
+    if (out == NULL) return 0;
+    if (host.len < 0 || host.len >= LW_MAX_HOST_LEN || (host.len > 0 && !host.data)) return 0;
+    char buf[LW_MAX_HOST_LEN];
+    if (host.len == 0) {
         out->s_addr = htonl(INADDR_ANY);
         return 1;
     }
@@ -305,6 +310,7 @@ static bool lw_resolve_udp_peer(
     struct sockaddr_storage *out_ss,
     socklen_t *out_len
 ) {
+    if (out_ss == NULL || out_len == NULL) return false;
     if (host == NULL || host_len <= 0 || host_len >= LW_MAX_HOST_LEN) return false;
     if (port <= 0 || port > 65535) return false;
 
@@ -368,6 +374,7 @@ static bool lw_resolve_udp_peer(
 }
 
 static int lw_format_peer(const struct sockaddr_storage *from, char peer[128]) {
+    if (from == NULL || peer == NULL) return 0;
     if (from->ss_family == AF_INET) {
         const struct sockaddr_in *sin4 = (const struct sockaddr_in *)from;
         char ip[INET_ADDRSTRLEN];
@@ -395,12 +402,13 @@ static int lw_format_peer(const struct sockaddr_storage *from, char peer[128]) {
 }
 
 int64_t lw_tcp_listen(lw_sl_u8 host, int32_t port) {
+    if (host.len < 0 || host.len >= LW_MAX_HOST_LEN || (host.len > 0 && !host.data)) return -1;
     if (port < 0 || port > 65535) return -1;
     if (lw_net_init() != 0) return -1;
 
-    char hbuf[64];
+    char hbuf[LW_MAX_HOST_LEN];
     bool want_dual = false;
-    if (host.len <= 0 || host.len >= (int64_t)sizeof(hbuf)) {
+    if (host.len == 0) {
         want_dual = true;
     } else {
         memcpy(hbuf, host.data, (size_t)host.len);
@@ -472,7 +480,43 @@ int64_t lw_tcp_accept(int64_t listen_fd) {
     return (int64_t)cfd;
 }
 
+/* Appends canonical remote peer IP (no port) for a connected TCP socket.
+ * Strips IPv4-mapped IPv6 prefix (::ffff:a.b.c.d -> a.b.c.d). */
+bool lw_tcp_peer_ip(int64_t fd, gs_rref out) {
+    if (fd < 0) return false;
+    struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof(ss));
+    socklen_t len = sizeof(ss);
+    if (getpeername((lw_sock_t)fd, (struct sockaddr *)&ss, &len) != 0) return false;
+    if (ss.ss_family == AF_INET) {
+        if (len < (socklen_t)sizeof(struct sockaddr_in)) return false;
+        const struct sockaddr_in *sin4 = (const struct sockaddr_in *)&ss;
+        char ip[INET_ADDRSTRLEN];
+        if (inet_ntop(AF_INET, &sin4->sin_addr, ip, sizeof(ip)) == NULL) return false;
+        gs_bld_append(out, ip, strlen(ip));
+        return true;
+    }
+    if (ss.ss_family == AF_INET6) {
+        if (len < (socklen_t)sizeof(struct sockaddr_in6)) return false;
+        const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)&ss;
+        if (IN6_IS_ADDR_V4MAPPED(&sin6->sin6_addr)) {
+            struct in_addr v4;
+            memcpy(&v4, &sin6->sin6_addr.s6_addr[12], 4);
+            char ip[INET_ADDRSTRLEN];
+            if (inet_ntop(AF_INET, &v4, ip, sizeof(ip)) == NULL) return false;
+            gs_bld_append(out, ip, strlen(ip));
+            return true;
+        }
+        char ip6[INET6_ADDRSTRLEN];
+        if (inet_ntop(AF_INET6, &sin6->sin6_addr, ip6, sizeof(ip6)) == NULL) return false;
+        gs_bld_append(out, ip6, strlen(ip6));
+        return true;
+    }
+    return false;
+}
+
 int64_t lw_tcp_connect(lw_sl_u8 host, int32_t port) {
+    if (host.len <= 0 || host.len >= LW_MAX_HOST_LEN || !host.data) return -1;
     if (port <= 0 || port > 65535) return -1;
     if (lw_net_init() != 0) return -1;
     lw_sock_t fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -536,8 +580,9 @@ int64_t lw_tcp_recv(int64_t fd, gs_rref out, int64_t max_bytes) {
 
 int64_t lw_tcp_send(int64_t fd, lw_sl_u8 data) {
     if (fd < 0) return -1;
-    if (data.len <= 0) return 0;
-    if (data.data == NULL || data.len > LW_MAX_TCP_IO_BYTES) return -1;
+    if (data.len < 0 || (data.len > 0 && !data.data)) return -1;
+    if (data.len == 0) return 0;
+    if (data.len > LW_MAX_TCP_IO_BYTES) return -1;
     int n = (int)send((lw_sock_t)fd, (const char *)data.data, (int)data.len, LW_SEND_FLAGS);
     if (n >= 0) return (int64_t)n;
     if (lw_is_wouldblock_tcp()) return 0;
@@ -547,12 +592,14 @@ int64_t lw_tcp_send(int64_t fd, lw_sl_u8 data) {
 /* Single-syscall vectored TCP write (WSASend on Windows, sendmsg+MSG_NOSIGNAL on POSIX). */
 static int64_t lw_tcp_send_iov(lw_sock_t fd, const uint8_t *const *ptrs, const int64_t *lens, int count) {
     if (count <= 0) return 0;
+    if (ptrs == NULL || lens == NULL) return -1;
     if (count > LW_TCP_BATCH_IOV_MAX) count = LW_TCP_BATCH_IOV_MAX;
 #ifdef _WIN32
     WSABUF bufs[LW_TCP_BATCH_IOV_MAX];
     DWORD nbufs = 0;
     for (int i = 0; i < count; i++) {
-        if (lens[i] <= 0) continue;
+        if (lens[i] < 0 || (lens[i] > 0 && !ptrs[i])) return -1;
+        if (lens[i] == 0) continue;
         bufs[nbufs].buf = (CHAR *)(uintptr_t)ptrs[i];
         bufs[nbufs].len = (ULONG)lens[i];
         nbufs++;
@@ -567,7 +614,8 @@ static int64_t lw_tcp_send_iov(lw_sock_t fd, const uint8_t *const *ptrs, const i
     struct iovec iov[LW_TCP_BATCH_IOV_MAX];
     size_t nvecs = 0;
     for (int i = 0; i < count; i++) {
-        if (lens[i] <= 0) continue;
+        if (lens[i] < 0 || (lens[i] > 0 && !ptrs[i])) return -1;
+        if (lens[i] == 0) continue;
         iov[nvecs].iov_base = (void *)(uintptr_t)ptrs[i];
         iov[nvecs].iov_len = (size_t)lens[i];
         nvecs++;
@@ -683,12 +731,13 @@ void lw_sock_close(int64_t fd) {
 }
 
 int64_t lw_udp_bind(lw_sl_u8 host, int32_t port) {
+    if (host.len < 0 || host.len >= LW_MAX_HOST_LEN || (host.len > 0 && !host.data)) return -1;
     if (port < 0 || port > 65535) return -1;
     if (lw_net_init() != 0) return -1;
 
-    char hbuf[64];
+    char hbuf[LW_MAX_HOST_LEN];
     bool want_dual = false;
-    if (host.len <= 0 || host.len >= (int64_t)sizeof(hbuf)) {
+    if (host.len == 0) {
         want_dual = true;
     } else {
         memcpy(hbuf, host.data, (size_t)host.len);
@@ -875,7 +924,8 @@ int64_t lw_udp_recv_batch(int64_t fd, gs_rref out, int32_t max_pkts) {
 }
 
 int64_t lw_udp_sendto(int64_t fd, lw_sl_u8 host, int32_t port, lw_sl_u8 data) {
-    if (fd < 0 || data.len <= 0 || data.len > LW_MAX_UDP_DATAGRAM_BYTES || data.data == NULL) return -1;
+    if (fd < 0 || host.len <= 0 || !host.data) return -1;
+    if (data.len <= 0 || data.len > LW_MAX_UDP_DATAGRAM_BYTES || !data.data) return -1;
     bool is_v6_sock = lw_udp_fd_is_v6(fd);
     struct sockaddr_storage to_ss;
     socklen_t to_len = 0;
@@ -1011,6 +1061,7 @@ bool lw_local_ipv4(gs_rref out) {
 
 /* IEEE CRC-32 for LWR2 region integrity checks. */
 uint32_t lw_crc32(lw_sl_u8 data) {
+    if (data.len < 0 || (data.len > 0 && !data.data)) return 0u;
     uint32_t crc = 0xFFFFFFFFu;
     for (int64_t i = 0; i < data.len; i++) {
         crc ^= data.data[i];
@@ -1065,12 +1116,13 @@ static void lw_sha256_block(uint32_t state[8], const uint8_t blk[64]) {
 }
 
 void lw_sha256_hex(lw_sl_u8 data, gs_rref out) {
+    if (data.len < 0 || (data.len > 0 && !data.data)) return;
     uint32_t state[8] = {
         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
     };
     int64_t pos = 0;
-    while (pos + 64 <= data.len) {
+    while (data.len - pos >= 64) {
         lw_sha256_block(state, data.data + pos);
         pos += 64;
     }

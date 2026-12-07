@@ -23,7 +23,7 @@ fn ensure_mc_prefix(name: const u8[:], out: u8[>..]&) {
     }
 }
 
-// Map Java 26.3 0-based mob_effect registry ID to Bedrock 26.66 1-based MobEffect ID, or 0 if unsupported.
+// Map Java 26.3 0-based mob_effect registry ID (0..39) to Bedrock 26.66 1-based MobEffect ID, or 0 if unsupported.
 fn java_effect_to_bedrock(java_id: i32) -> i32 {
     if java_id < 0 { return 0; }
     if java_id <= 22 { return java_id + 1; } // speed(0)->1 .. saturation(22)->23
@@ -33,6 +33,13 @@ fn java_effect_to_bedrock(java_id: i32) -> i32 {
     if java_id == 30 { return 28; }          // bad_omen
     if java_id == 31 { return 29; }          // hero_of_the_village
     if java_id == 32 { return 30; }          // darkness
+    if java_id == 33 { return 31; }          // trial_omen
+    if java_id == 34 { return 36; }          // raid_omen
+    if java_id == 35 { return 32; }          // wind_charged
+    if java_id == 36 { return 33; }          // weaving
+    if java_id == 37 { return 34; }          // oozing
+    if java_id == 38 { return 35; }          // infested
+    if java_id == 39 { return 37; }          // breath_of_the_nautilus
     return 0;                                // glowing(23), luck(25), unluck(26), dolphins_grace(29), etc.
 }
 

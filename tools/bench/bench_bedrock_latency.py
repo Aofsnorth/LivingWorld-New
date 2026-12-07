@@ -28,12 +28,16 @@ import json
 import math
 from pathlib import Path
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
 import time
 from typing import Any
 import zlib
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bench_mspt import EXECUTION_SLOTS, build_provenance, compute_dispersion  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -96,21 +100,32 @@ def summarize_latencies_ms(samples_ms: list[float]) -> dict[str, Any]:
         return {
             "count": 0,
             "min_ms": 0.0,
+            "p25_ms": 0.0,
             "p50_ms": 0.0,
+            "p75_ms": 0.0,
             "p95_ms": 0.0,
             "p99_ms": 0.0,
             "max_ms": 0.0,
             "mean_ms": 0.0,
+            "stdev_ms": 0.0,
+            "iqr_ms": 0.0,
+            "cv": 0.0,
         }
     ordered = sorted(float(v) for v in samples_ms)
+    disp = compute_dispersion(ordered, digits=3)
     return {
         "count": len(ordered),
         "min_ms": round(ordered[0], 3),
+        "p25_ms": disp["p25"],
         "p50_ms": round(percentile(ordered, 50.0), 3),
+        "p75_ms": disp["p75"],
         "p95_ms": round(percentile(ordered, 95.0), 3),
         "p99_ms": round(percentile(ordered, 99.0), 3),
         "max_ms": round(ordered[-1], 3),
-        "mean_ms": round(sum(ordered) / len(ordered), 3),
+        "mean_ms": round(statistics.fmean(ordered), 3),
+        "stdev_ms": disp["stdev"],
+        "iqr_ms": disp["iqr"],
+        "cv": disp["cv"],
     }
 
 
@@ -612,10 +627,25 @@ def run_self_test(root: Path, port: int, view_distance: int) -> dict[str, Any]:
     alignment = audit_protocol_alignment(root)
     assertions["repo_protocol_2225_alignment"] = alignment["passed"]
 
+    # 5. Warmup tick exclusion & dispersion checks
+    sample_log = (
+        "LW_BENCH tick=1 work_ns=5000000 online=1 end_ns=1000\n"
+        "LW_BENCH tick=2 work_ns=4000000 online=1 end_ns=2000\n"
+        "LW_BENCH tick=3 work_ns=500000 online=1 end_ns=3000\n"
+        "LW_BENCH tick=4 work_ns=700000 online=1 end_ns=4000\n"
+    )
+    post_ticks, excl = parse_tick_work_ms(sample_log, warmup_ticks=2)
+    assertions["warmup_tick_exclusion"] = (post_ticks == [0.5, 0.7] and excl == 2)
+    tw_sim = sim["latency_ms"]["tick_work"]
+    assertions["dispersion_fields_present"] = (
+        "stdev_ms" in tw_sim and "iqr_ms" in tw_sim and "cv" in tw_sim
+    )
+
     passed = all(assertions.values())
     return {
         "mode": "self-test",
         "passed": passed,
+        "provenance": build_provenance("livingworld", execution_slot="shared_load_proxy", cwd=root),
         "port": port,
         "protocol": BEDROCK_PROTOCOL,
         "wire_game_version": BEDROCK_WIRE_GAME_VERSION,
@@ -630,16 +660,26 @@ def run_self_test(root: Path, port: int, view_distance: int) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Live Server Benchmark Mode
 # ---------------------------------------------------------------------------
-def parse_tick_work_ms(log_text: str) -> list[float]:
-    samples: list[float] = []
+def parse_tick_work_ms(log_text: str, warmup_ticks: int = 0) -> tuple[list[float], int]:
+    all_samples: list[float] = []
+    post_samples: list[float] = []
+    excluded = 0
     for line in log_text.splitlines():
         m = TICK_METRIC_RE.search(line)
         if not m:
             continue
+        tick_num = int(m.group(1))
         unit = m.group(2)
         val = int(m.group(3))
-        samples.append(val / 1_000_000.0 if unit == "ns" else val / 1_000.0)
-    return samples
+        ms = val / 1_000_000.0 if unit == "ns" else val / 1_000.0
+        all_samples.append(ms)
+        if tick_num <= warmup_ticks:
+            excluded += 1
+        else:
+            post_samples.append(ms)
+    if post_samples:
+        return post_samples, excluded
+    return all_samples, 0
 
 
 def run_live_benchmark(
@@ -648,6 +688,8 @@ def run_live_benchmark(
     ticks: int,
     view_distance: int,
     root: Path,
+    warmup_ticks: int = 100,
+    execution_slot: str = "exclusive",
 ) -> dict[str, Any]:
     """Run live Bedrock latency & chunk streaming benchmark against a compiled binary."""
     difftest_dir = root / "tools" / "difftest"
@@ -669,7 +711,7 @@ def run_live_benchmark(
         log_path = work / "server.log"
         with log_path.open("wb") as log_fh:
             proc = subprocess.Popen(
-                [str(binary.resolve()), "--no-tui", "--bench-metrics", "--ticks", str(ticks + 200)],
+                [str(binary.resolve()), "--no-tui", "--bench-metrics", "--ticks", str(ticks + max(0, warmup_ticks) + 200)],
                 cwd=work,
                 stdout=log_fh,
                 stderr=subprocess.STDOUT,
@@ -685,7 +727,7 @@ def run_live_benchmark(
                 chunk_intervals_ms: list[float] = []
                 last_t = time.perf_counter()
                 t_stream0 = last_t
-                deadline = t_stream0 + max(3.0, ticks * 0.05)
+                deadline = t_stream0 + max(3.0, (ticks + max(0, warmup_ticks)) * 0.05)
                 chunks_seen = 0
                 while time.perf_counter() < deadline and proc.poll() is None:
                     prev_chunks = getattr(bot, "chunks_received", chunks_seen)
@@ -707,15 +749,18 @@ def run_live_benchmark(
                 proc.wait(timeout=10)
 
         log_text = log_path.read_text(encoding="utf-8", errors="replace")
-        tick_ms = parse_tick_work_ms(log_text)
+        tick_ms, warmup_excluded = parse_tick_work_ms(log_text, warmup_ticks=max(0, warmup_ticks))
 
     return {
         "mode": "live",
         "passed": chunks_seen > 0 and len(tick_ms) > 0,
+        "provenance": build_provenance("livingworld", binary=str(binary), execution_slot=execution_slot, cwd=root),
         "port": port,
         "java_port": java_port,
         "protocol": BEDROCK_PROTOCOL,
         "wire_game_version": BEDROCK_WIRE_GAME_VERSION,
+        "warmup_ticks": max(0, warmup_ticks),
+        "warmup_ticks_excluded": warmup_excluded,
         "join_latency_ms": round(join_ms, 3),
         "chunks_received": chunks_seen,
         "chunks_per_sec": round(chunks_seen / stream_sec, 2),
@@ -723,6 +768,22 @@ def run_live_benchmark(
         "server_tick_work_ms": summarize_latencies_ms(tick_ms),
         "protocol_alignment": audit_protocol_alignment(root),
     }
+
+
+def _format_markdown_summary(report: dict[str, Any]) -> str:
+    mode = report["mode"]
+    status = "PASS" if report["passed"] else "FAIL"
+    tw = report["simulation"]["latency_ms"]["tick_work"] if mode == "self-test" else report["server_tick_work_ms"]
+    cd = report["simulation"]["latency_ms"]["chunk_delivery"] if mode == "self-test" else report["chunk_inter_arrival_ms"]
+    lines = [
+        f"### Bedrock 26.66 Latency Summary ({mode}: {status})",
+        "",
+        "| Series | Count | Min | Mean | Stdev | IQR | p50 | p95 | p99 | Max |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        f"| Tick Work (ms) | {tw['count']} | {tw['min_ms']} | {tw['mean_ms']} | {tw['stdev_ms']} | {tw['iqr_ms']} | {tw['p50_ms']} | {tw['p95_ms']} | {tw['p99_ms']} | {tw['max_ms']} |",
+        f"| Chunk Delta (ms) | {cd['count']} | {cd['min_ms']} | {cd['mean_ms']} | {cd['stdev_ms']} | {cd['iqr_ms']} | {cd['p50_ms']} | {cd['p95_ms']} | {cd['p99_ms']} | {cd['max_ms']} |",
+    ]
+    return "\n".join(lines)
 
 
 def _print_human_summary(report: dict[str, Any]) -> None:
@@ -755,30 +816,31 @@ def _print_human_summary(report: dict[str, Any]) -> None:
         sr = lat["subchunk_rtt"]
         print(
             f"  Tick Work  : p50={tw['p50_ms']}ms p95={tw['p95_ms']}ms "
-            f"p99={tw['p99_ms']}ms max={tw['max_ms']}ms"
+            f"p99={tw['p99_ms']}ms max={tw['max_ms']}ms stdev={tw['stdev_ms']}ms iqr={tw['iqr_ms']}ms"
         )
         print(
             f"  Chunk Deliv: p50={cd['p50_ms']}ms p95={cd['p95_ms']}ms "
-            f"p99={cd['p99_ms']}ms max={cd['max_ms']}ms"
+            f"p99={cd['p99_ms']}ms max={cd['max_ms']}ms stdev={cd['stdev_ms']}ms iqr={cd['iqr_ms']}ms"
         )
         print(
             f"  SubChunkRTT: p50={sr['p50_ms']}ms p95={sr['p95_ms']}ms "
-            f"p99={sr['p99_ms']}ms max={sr['max_ms']}ms"
+            f"p99={sr['p99_ms']}ms max={sr['max_ms']}ms stdev={sr['stdev_ms']}ms iqr={sr['iqr_ms']}ms"
         )
     else:
         tw = report["server_tick_work_ms"]
         ci = report["chunk_inter_arrival_ms"]
         print(
             f"  Live Bench : port={report['port']}, join={report['join_latency_ms']}ms, "
-            f"chunks={report['chunks_received']} ({report['chunks_per_sec']}/s)"
+            f"chunks={report['chunks_received']} ({report['chunks_per_sec']}/s), "
+            f"warmup_excluded={report.get('warmup_ticks_excluded', 0)}"
         )
         print(
             f"  Tick Work  : p50={tw['p50_ms']}ms p95={tw['p95_ms']}ms "
-            f"p99={tw['p99_ms']}ms max={tw['max_ms']}ms"
+            f"p99={tw['p99_ms']}ms max={tw['max_ms']}ms stdev={tw['stdev_ms']}ms iqr={tw['iqr_ms']}ms"
         )
         print(
             f"  Chunk Delta: p50={ci['p50_ms']}ms p95={ci['p95_ms']}ms "
-            f"p99={ci['p99_ms']}ms max={ci['max_ms']}ms"
+            f"p99={ci['p99_ms']}ms max={ci['max_ms']}ms stdev={ci['stdev_ms']}ms iqr={ci['iqr_ms']}ms"
         )
 
 
@@ -790,9 +852,12 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Bedrock UDP port (default: 23000)")
     parser.add_argument("--view-distance", type=int, default=8, help="Bedrock chunk view distance")
     parser.add_argument("--ticks", type=int, default=200, help="Measured ticks in live mode")
+    parser.add_argument("--warmup-ticks", type=int, default=100, help="Warmup ticks excluded in live mode (default: 100)")
+    parser.add_argument("--execution-slot", choices=EXECUTION_SLOTS, default="exclusive", help="Provenance execution slot tag")
     parser.add_argument("--binary", type=Path, default=None, help="Compiled LivingWorld binary for live mode")
     parser.add_argument("--self-test", action="store_true", help="Run offline deterministic self-test")
     parser.add_argument("--json", action="store_true", help="Emit JSON report to stdout")
+    parser.add_argument("--markdown", action="store_true", help="Emit Markdown table summary to stdout")
     parser.add_argument("--out", type=Path, default=None, help="Optional path to write JSON report")
     args = parser.parse_args()
 
@@ -800,7 +865,13 @@ def main() -> int:
         report = run_self_test(args.root.resolve(), args.port, args.view_distance)
     elif args.binary is not None:
         report = run_live_benchmark(
-            args.binary, args.port, args.ticks, args.view_distance, args.root.resolve()
+            args.binary,
+            args.port,
+            args.ticks,
+            args.view_distance,
+            args.root.resolve(),
+            warmup_ticks=args.warmup_ticks,
+            execution_slot=args.execution_slot,
         )
     else:
         parser.error("Either --self-test or --binary <path> is required")
@@ -812,6 +883,8 @@ def main() -> int:
 
     if args.json:
         print(json.dumps(report, indent=2))
+    elif args.markdown:
+        print(_format_markdown_summary(report))
     else:
         _print_human_summary(report)
 

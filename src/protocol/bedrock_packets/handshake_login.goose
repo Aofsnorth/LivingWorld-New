@@ -140,6 +140,7 @@ fn encode_resource_pack_data_info(
 }
 
 // Protocol 2225 ResourcePackChunkData (0x53): ResourceName + ChunkID(u32le) + ByteOffset(u64le) + ChunkData(bytes).
+// Uses 0xFF (compression=none) per-batch header because .mcpack chunks are already ZIP-compressed.
 fn encode_resource_pack_chunk_data(
     out:        u8[>..]&,
     pack_id:    const u8[:],
@@ -153,7 +154,7 @@ fn encode_resource_pack_chunk_data(
     binary::write_u64le(body, byte_off);
     codec::write_u32(body, chunk_data.len as u32);
     body.append(chunk_data);
-    wrap_game_batch(out, PK_RESOURCE_PACK_CHUNK_DATA, body);
+    wrap_game_batch_uncompressed(out, PK_RESOURCE_PACK_CHUNK_DATA, body);
 }
 
 // Decode Protocol 2225 ResourcePackChunkRequest (0x54): ResourceName(string) + Chunk(i32le).
@@ -170,7 +171,8 @@ fn decode_resource_pack_chunk_request(body: const u8[:], pack_id_out: u8[>..]&) 
 // with VarUInt32 count + strings only for Downloading.
 // Mojang v1.26.66 ResourcePackClientResponsePacketPayload and gophertunnel
 // v1.63.0 (8c30047d86617a56e1f1871e3a1d47ec4f670d99), resource_pack_client_response.go.
-// Existing local limits: 1..32 nonempty pack IDs, each at most 64 bytes.
+// Existing local limits: 0..32 nonempty pack IDs (0 allowed when all missing packs are
+// fetched via HTTP CDN URLs per Mojang v1.26.66 schema), each at most 64 bytes.
 // All permitted selectors/counts/string lengths have a one-byte canonical
 // VarUInt32 representation; reject overlong/overflowing values at this boundary.
 fn decode_resource_pack_response(body: const u8[:], ids_out: u8[..64][>..]&, store_ids: bool) -> i32, bool {
@@ -188,7 +190,7 @@ fn decode_resource_pack_response(body: const u8[:], ids_out: u8[..64][>..]&, sto
     if off >= body.len { return 0, false; }
     let cnt = body[off] as i64;
     off++;
-    if cnt == 0 || cnt > 32 { return 0, false; }
+    if cnt > 32 { return 0, false; }
     var tmp: u8[..64][>..] = [];
     for _ in cnt {
         if off >= body.len { return 0, false; }

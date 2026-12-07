@@ -7,13 +7,18 @@ import core.config;
 import gameplay.blocks;
 import gameplay.item;
 import gameplay.container;
+import gameplay.anticheat;
 import world.world;
 import world.redstone;
 import entity.player;
+import entity.boat;
+import entity.vehicle.minecart;
 import entity.combat_sim;
+import plugin.plugin;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
+import protocol.bedrock.nethernet;
 import protocol.bedrock.chunk_queue;
 
 const BEDROCK_CHUNK_PUMP_BUDGET_NS:       i64 = 8000000;  // 8ms max per batch so 20 Hz tick never starves
@@ -189,6 +194,50 @@ fn sess_batch_flush_broadcast_dim(s: Server&, dim: i32) {
     g_sess_batch_dim = 0;
 }
 
+// Push pre-framed raw Bedrock sub-packet bytes ([VarInt len][VarInt id][body]) directly into the coalesced
+// batch buffer without wrap_game_batch / decompress_game_batch double-compression (VP-PF05, 0 allocs).
+fn sess_batch_push_raw_peer(s: Server&, peer_idx: i64, framed_subpkt: const u8[:]) {
+    if framed_subpkt.len == 0 { return; }
+    g_sess_stat_tx_pkts_in++;
+    g_sess_stat_tx_bytes_raw += framed_subpkt.len as! u64;
+    if g_sess_batch_pkts > 0 && (g_sess_batch_pkts >= BEDROCK_TX_COALESCE_MAX_PKTS || g_sess_batch_framed.len + framed_subpkt.len > BEDROCK_TX_COALESCE_MAX_BYTES) {
+        sess_batch_flush_peer(s, peer_idx);
+    }
+    g_sess_batch_framed.append(framed_subpkt);
+    g_sess_batch_pkts++;
+}
+
+fn sess_batch_push_raw_broadcast(s: Server&, framed_subpkt: const u8[:]) {
+    if framed_subpkt.len == 0 { return; }
+    g_sess_stat_tx_pkts_in++;
+    g_sess_stat_tx_bytes_raw += framed_subpkt.len as! u64;
+    if g_sess_batch_pkts > 0 && (g_sess_batch_pkts >= BEDROCK_TX_COALESCE_MAX_PKTS || g_sess_batch_framed.len + framed_subpkt.len > BEDROCK_TX_COALESCE_MAX_BYTES) {
+        sess_batch_flush_broadcast(s);
+    }
+    g_sess_batch_framed.append(framed_subpkt);
+    g_sess_batch_pkts++;
+}
+
+fn sess_batch_push_raw_broadcast_dim(s: Server&, dim: i32, framed_subpkt: const u8[:]) {
+    if framed_subpkt.len == 0 { return; }
+    g_sess_stat_tx_pkts_in++;
+    g_sess_stat_tx_bytes_raw += framed_subpkt.len as! u64;
+    if g_sess_batch_pkts > 0 {
+        if !g_sess_batch_has_dim {
+            sess_batch_flush_broadcast(s);
+        } else if g_sess_batch_dim != dim {
+            sess_batch_flush_broadcast_dim(s, g_sess_batch_dim);
+        }
+    }
+    if g_sess_batch_pkts > 0 && (g_sess_batch_pkts >= BEDROCK_TX_COALESCE_MAX_PKTS || g_sess_batch_framed.len + framed_subpkt.len > BEDROCK_TX_COALESCE_MAX_BYTES) {
+        sess_batch_flush_broadcast_dim(s, dim);
+    }
+    g_sess_batch_framed.append(framed_subpkt);
+    g_sess_batch_has_dim = true;
+    g_sess_batch_dim = dim;
+    g_sess_batch_pkts++;
+}
+
 // Extract inner framed Bedrock packet bytes from a post-NetworkSettings 0xFE batch into `g_sess_batch_framed`,
 // flushing first whenever the coalesced batch cap would be exceeded (0 allocs; exact packet order preserved).
 fn sess_batch_push_peer(s: Server&, peer_idx: i64, wrapped_pkt: const u8[:]) {
@@ -205,6 +254,16 @@ fn sess_batch_push_peer(s: Server&, peer_idx: i64, wrapped_pkt: const u8[:]) {
         return;
     }
     if wrapped_pkt.len >= 2 && wrapped_pkt[0] == bedrock_packets::RAK_GAME_BATCH {
+        // Already-compressed packet that alone meets or exceeds the coalesce cap: passthrough without decompress+recompress.
+        if wrapped_pkt[1] == 0x00 && wrapped_pkt.len >= BEDROCK_TX_COALESCE_MAX_BYTES {
+            sess_batch_flush_peer(s, peer_idx);
+            g_sess_batch_wire.clear();
+            g_sess_batch_wire.append(wrapped_pkt);
+            g_sess_stat_tx_flushes++;
+            g_sess_stat_tx_bytes_wire += wrapped_pkt.len as! u64;
+            send_reliable(s, peer_idx, g_sess_batch_wire);
+            return;
+        }
         g_sess_batch_tmp.clear();
         if bedrock_packets::decompress_game_batch(wrapped_pkt, g_sess_batch_tmp) && g_sess_batch_tmp.len > 0 {
             if g_sess_batch_pkts > 0 && (g_sess_batch_pkts >= BEDROCK_TX_COALESCE_MAX_PKTS || g_sess_batch_framed.len + g_sess_batch_tmp.len > BEDROCK_TX_COALESCE_MAX_BYTES) {
@@ -236,6 +295,15 @@ fn sess_batch_push_broadcast(s: Server&, wrapped_pkt: const u8[:]) {
         return;
     }
     if wrapped_pkt.len >= 2 && wrapped_pkt[0] == bedrock_packets::RAK_GAME_BATCH {
+        if wrapped_pkt[1] == 0x00 && wrapped_pkt.len >= BEDROCK_TX_COALESCE_MAX_BYTES {
+            sess_batch_flush_broadcast(s);
+            g_sess_batch_wire.clear();
+            g_sess_batch_wire.append(wrapped_pkt);
+            g_sess_stat_tx_flushes++;
+            g_sess_stat_tx_bytes_wire += wrapped_pkt.len as! u64;
+            broadcast_game_packet(s, g_sess_batch_wire);
+            return;
+        }
         g_sess_batch_tmp.clear();
         if bedrock_packets::decompress_game_batch(wrapped_pkt, g_sess_batch_tmp) && g_sess_batch_tmp.len > 0 {
             if g_sess_batch_pkts > 0 && (g_sess_batch_pkts >= BEDROCK_TX_COALESCE_MAX_PKTS || g_sess_batch_framed.len + g_sess_batch_tmp.len > BEDROCK_TX_COALESCE_MAX_BYTES) {
@@ -275,6 +343,15 @@ fn sess_batch_push_broadcast_dim(s: Server&, dim: i32, wrapped_pkt: const u8[:])
         return;
     }
     if wrapped_pkt.len >= 2 && wrapped_pkt[0] == bedrock_packets::RAK_GAME_BATCH {
+        if wrapped_pkt[1] == 0x00 && wrapped_pkt.len >= BEDROCK_TX_COALESCE_MAX_BYTES {
+            sess_batch_flush_broadcast_dim(s, dim);
+            g_sess_batch_wire.clear();
+            g_sess_batch_wire.append(wrapped_pkt);
+            g_sess_stat_tx_flushes++;
+            g_sess_stat_tx_bytes_wire += wrapped_pkt.len as! u64;
+            broadcast_game_packet_dim(s, dim, g_sess_batch_wire);
+            return;
+        }
         g_sess_batch_tmp.clear();
         if bedrock_packets::decompress_game_batch(wrapped_pkt, g_sess_batch_tmp) && g_sess_batch_tmp.len > 0 {
             if g_sess_batch_pkts > 0 && (g_sess_batch_pkts >= BEDROCK_TX_COALESCE_MAX_PKTS || g_sess_batch_framed.len + g_sess_batch_tmp.len > BEDROCK_TX_COALESCE_MAX_BYTES) {
@@ -843,19 +920,132 @@ fn send_boss_event_dim(
 
 fn kick_player(s: Server&, pmgr: player::Manager&, username: const u8[:], reason: const u8[:]) -> bool {
     for i in s.peers.len {
-        if !s.peers[i].active { continue; }
+        if !s.peers[i].active || s.peers[i].pending_disconnect { continue; }
         let pidx = s.peers[i].player_idx;
         if pidx >= 0 && pidx < pmgr.players.len && config::eq_ignore_case(pmgr.players[pidx].username, username) {
             g_sess_pkt.clear();
-            bedrock_packets::encode_disconnect(g_sess_pkt, reason);
+            if s.peers[i].compression_enabled {
+                bedrock_packets::encode_disconnect(g_sess_pkt, reason);
+            } else {
+                bedrock_packets::encode_disconnect_raw(g_sess_pkt, reason);
+            }
             send_reliable(s, i, g_sess_pkt);
-            pmgr.players[pidx].online = false;
-            player::release_skin_slot(pmgr, pidx);
-            s.peers[i].active = false;
             if i < 32 {
                 g_sess_last_pump_ns[i] = 0;
                 g_sess_last_pump_eid[i] = 0;
             }
+            // Live transport path: route through poll()'s pending_disconnect -> disconnect_bedrock_peer_with_world()
+            // so the Disconnect packet flushes cleanly and full NetherNet/RakNet/persistence/vehicle/anticheat teardown runs.
+            if s.peers[i].is_nethernet || (s.udp_fd >= 0 && s.peers[i].port > 0) {
+                s.peers[i].pending_disconnect = true;
+                return true;
+            }
+            // Socketless / offline fixture fallback: perform full inline teardown without leaking slots or state.
+            let was_nn = s.peers[i].is_nethernet;
+            let nn_slot = s.peers[i].nn_slot;
+            let has_cuuid = s.peers[i].has_client_uuid;
+            let cuuid = s.peers[i].client_uuid;
+            if !item::is_empty(s.peers[i].cursor_item) {
+                let cur = s.peers[i].cursor_item;
+                let _ = player::give_item_remainder(pmgr.players[pidx], cur);
+            }
+            for gi in 9 {
+                if !item::is_empty(s.peers[i].craft_grid[gi]) {
+                    let gst = s.peers[i].craft_grid[gi];
+                    let _ = player::give_item_remainder(pmgr.players[pidx], gst);
+                }
+            }
+            s.peers[i].active = false;
+            s.peers[i].connected = false;
+            s.peers[i].logged_in = false;
+            s.peers[i].spawned = false;
+            s.peers[i].initial_radius_sent = false;
+            s.peers[i].rp_stack_sent = false;
+            s.peers[i].start_game_sent = false;
+            s.peers[i].pack_downloads.clear();
+            s.peers[i].inv_opened = false;
+            s.peers[i].open_window_id = 0;
+            s.peers[i].open_container_type = 0;
+            s.peers[i].open_is_ender_chest = false;
+            s.peers[i].open_partner_checked = false;
+            s.peers[i].open_has_partner = false;
+            s.peers[i].open_partner_bx = 0;
+            s.peers[i].open_partner_by = 0;
+            s.peers[i].open_partner_bz = 0;
+            s.peers[i].open_bx = 0;
+            s.peers[i].open_by = 0;
+            s.peers[i].open_bz = 0;
+            s.peers[i].cursor_item = item::empty_stack();
+            for gi in 9 { s.peers[i].craft_grid[gi] = item::empty_stack(); }
+            s.peers[i].created_output = item::empty_stack();
+            s.peers[i].breaking = false;
+            s.peers[i].break_ticks = 0;
+            s.peers[i].break_elapsed = 0;
+            s.peers[i].break_stage = -1;
+            s.peers[i].chunk_q_cx.clear();
+            s.peers[i].chunk_q_cz.clear();
+            s.peers[i].chunk_q_head = 0;
+            s.peers[i].has_auth_tick = false;
+            s.peers[i].last_auth_tick = 0;
+            s.peers[i].compression_enabled = false;
+            s.peers[i].is_nethernet = false;
+            s.peers[i].nn_slot = -1;
+            s.peers[i].cooldown_hud_enabled = false;
+            s.peers[i].cooldown_hud_active = false;
+            s.peers[i].cooldown_hud_step = -1;
+            s.peers[i].pending_disconnect = false;
+            s.peers[i].death_sent = false;
+            s.peers[i].current_dim = world::DIM_OVERWORLD;
+            s.peers[i].dim_change = ChangeDimensionState {};
+            s.peers[i].portal_ticks = 0;
+            s.peers[i].portal_cooldown = 0;
+            s.peers[i].player_idx = -1;
+            clear_peer_open_dim(i);
+            reset_peer_reasm(i);
+            reset_peer_retx(i);
+            reset_retx_window(i);
+            if was_nn && nn_slot >= 0 {
+                nethernet_release_slot(nn_slot);
+            }
+            pmgr.players[pidx].online = false;
+            player::release_skin_slot(pmgr, pidx);
+            let dc_boat = boat::dismount_player(pmgr.players[pidx].entity_id, boat::ORIGIN_BEDROCK);
+            if dc_boat > 0 {
+                pmgr.players[pidx].riding_entity_id = -1;
+                if has_spawned_peers(s) {
+                    g_sess_pkt.clear();
+                    bedrock_packets::encode_set_actor_link(g_sess_pkt, dc_boat, pmgr.players[pidx].entity_id, 0);
+                    broadcast_game_packet_dim(s, pmgr.players[pidx].dim, g_sess_pkt);
+                }
+            } else {
+                let dc_mc = minecart::dismount_player(minecart::g_minecarts, pmgr.players[pidx]);
+                if dc_mc > 0 {
+                    pmgr.players[pidx].riding_entity_id = -1;
+                    if has_spawned_peers(s) {
+                        g_sess_pkt.clear();
+                        bedrock_packets::encode_set_actor_link(g_sess_pkt, dc_mc, pmgr.players[pidx].entity_id, 0);
+                        broadcast_game_packet_dim(s, pmgr.players[pidx].dim, g_sess_pkt);
+                    }
+                } else if pmgr.players[pidx].riding_entity_id > 0 {
+                    let dc_mob = pmgr.players[pidx].riding_entity_id;
+                    pmgr.players[pidx].riding_entity_id = -1;
+                    if has_spawned_peers(s) {
+                        g_sess_pkt.clear();
+                        bedrock_packets::encode_set_actor_link(g_sess_pkt, dc_mob, pmgr.players[pidx].entity_id, 0);
+                        broadcast_game_packet_dim(s, pmgr.players[pidx].dim, g_sess_pkt);
+                    }
+                }
+            }
+            if has_spawned_peers(s) {
+                g_sess_pkt.clear();
+                bedrock_packets::encode_remove_actor(g_sess_pkt, pmgr.players[pidx].entity_id);
+                broadcast_game_packet_dim(s, pmgr.players[pidx].dim, g_sess_pkt);
+                g_sess_pkt.clear();
+                bedrock_packets::encode_player_list_remove(g_sess_pkt, if has_cuuid { cuuid } else { pmgr.players[pidx].uuid });
+                broadcast_game_packet(s, g_sess_pkt);
+            }
+            let _ = plugin::emit_actor(plugin::EventKind.PlayerLeave, pmgr.players[pidx].username);
+            anticheat::forget(anticheat::g_engine, pmgr.players[pidx].username);
             return true;
         }
     }

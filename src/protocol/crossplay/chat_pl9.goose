@@ -38,6 +38,7 @@ struct Pl9TrackedBossbar {
 
 var g_pl9_last_obj_len:       i64                     = 0;
 var g_pl9_last_score_len:     i64                     = 0;
+var g_pl9_last_score_rev:     u64                     = 0;
 var g_pl9_last_boss_len:      i64                     = 0;
 var g_pl9_last_boss_rev:      i64                     = 0;
 var g_pl9_last_sidebar:       u8[>..]                 = [];
@@ -60,6 +61,7 @@ fn reset_pl9_protocol_sync() {
     reset_scoreboard_sync_cache();
     g_pl9_last_obj_len = 0;
     g_pl9_last_score_len = 0;
+    g_pl9_last_score_rev = 0;
     g_pl9_last_boss_len = 0;
     g_pl9_last_boss_rev = 0;
     g_pl9_last_sidebar.clear();
@@ -320,6 +322,7 @@ fn pl9_encode_sound_packets(
 
 fn pl9_encode_java_particle(
     particle_id: i32,
+    force:       bool,
     x:           f64,
     y:           f64,
     z:           f64,
@@ -331,18 +334,21 @@ fn pl9_encode_java_particle(
 ) {
     let pid = if particle_id >= 0 { particle_id } else { java_packets::PARTICLE_TYPE_DAMAGE_INDICATOR };
     g_pl9_java_pkt.clear();
-    java_packets::encode_level_particles_simple(
+    let sp = speed as f32;
+    java_packets::encode_level_particles_with_override(
         g_pl9_java_pkt,
         pid,
+        force,
+        force,
         x,
         y,
         z,
         dx as f32,
         dy as f32,
         dz as f32,
-        speed as f32,
-        0.0,
-        0.0,
+        sp,
+        sp,
+        sp,
         count,
     );
 }
@@ -371,148 +377,159 @@ fn pl9_sync_global_state(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
     var emitted: i32 = 0;
 
     // 4. /scoreboard objectives, display slots & scores (Vanilla emits set_objective only for displayed objectives)
+    let cur_obj_len = command::g_pl9_store.objectives.len;
+    let cur_score_len = command::g_pl9_store.scores.len;
+    let cur_score_rev = command::g_pl9_store.score_rev;
     let sidebar_changed = !pl9_bytes_eq(command::g_pl9_store.display_sidebar, g_pl9_last_sidebar);
     let list_changed = !pl9_bytes_eq(command::g_pl9_store.display_list, g_pl9_last_list);
     let below_changed = !pl9_bytes_eq(command::g_pl9_store.display_belowname, g_pl9_last_belowname);
-
-    var removed_sidebar = false;
-    var removed_list = false;
-    var removed_below = false;
-    var oi: i64 = 0;
-    while oi < g_pl9_synced_objs.len {
-        if pl9_find_store_obj(g_pl9_synced_objs[oi].name) < 0 {
-            if g_pl9_last_sidebar.len > 0 && pl9_bytes_eq(g_pl9_synced_objs[oi].name, g_pl9_last_sidebar) {
-                removed_sidebar = true;
-            }
-            if g_pl9_last_list.len > 0 && pl9_bytes_eq(g_pl9_synced_objs[oi].name, g_pl9_last_list) {
-                removed_list = true;
-            }
-            if g_pl9_last_belowname.len > 0 && pl9_bytes_eq(g_pl9_synced_objs[oi].name, g_pl9_last_belowname) {
-                removed_below = true;
-            }
-            broadcast_scoreboard_remove(jsrv, bsrv, g_pl9_synced_objs[oi].name);
-            emitted++;
-            let last = g_pl9_synced_objs.len - 1;
-            if oi != last { g_pl9_synced_objs[oi] = g_pl9_synced_objs[last]; }
-            let _ = g_pl9_synced_objs.pop();
-            continue;
-        }
-        oi++;
-    }
-
-    if sidebar_changed && command::g_pl9_store.display_sidebar.len == 0 && !removed_sidebar {
-        broadcast_scoreboard_display_slot(jsrv, bsrv, "", "", JAVA_SCORE_SLOT_SIDEBAR, 1);
-        emitted++;
-    }
-    if list_changed && command::g_pl9_store.display_list.len == 0 && !removed_list {
-        broadcast_scoreboard_display_slot(jsrv, bsrv, "", "", JAVA_SCORE_SLOT_LIST, 1);
-        emitted++;
-    }
-    if below_changed && command::g_pl9_store.display_belowname.len == 0 && !removed_below {
-        broadcast_scoreboard_display_slot(jsrv, bsrv, "", "", JAVA_SCORE_SLOT_BELOWNAME, 1);
-        emitted++;
-    }
-
-    for obj in command::g_pl9_store.objectives {
-        let in_sidebar = pl9_bytes_eq(command::g_pl9_store.display_sidebar, obj.name);
-        let in_list = pl9_bytes_eq(command::g_pl9_store.display_list, obj.name);
-        let in_below = pl9_bytes_eq(command::g_pl9_store.display_belowname, obj.name);
-        if !in_sidebar && !in_list && !in_below { continue; }
-
-        let sidx = pl9_find_synced_obj(obj.name);
-        let is_new = sidx < 0;
-        let title_changed = !is_new && !pl9_bytes_eq(g_pl9_synced_objs[sidx].display_name, obj.display_name);
-        var sent_obj = false;
-
-        if in_sidebar {
-            if (is_new || title_changed) && !sent_obj {
-                broadcast_scoreboard_objective(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_SIDEBAR, 1);
-                sent_obj = true;
+    if cur_score_rev != g_pl9_last_score_rev
+        || cur_obj_len != g_pl9_last_obj_len
+        || cur_score_len != g_pl9_last_score_len
+        || sidebar_changed
+        || list_changed
+        || below_changed
+    {
+        var removed_sidebar = false;
+        var removed_list = false;
+        var removed_below = false;
+        var oi: i64 = 0;
+        while oi < g_pl9_synced_objs.len {
+            if pl9_find_store_obj(g_pl9_synced_objs[oi].name) < 0 {
+                if g_pl9_last_sidebar.len > 0 && pl9_bytes_eq(g_pl9_synced_objs[oi].name, g_pl9_last_sidebar) {
+                    removed_sidebar = true;
+                }
+                if g_pl9_last_list.len > 0 && pl9_bytes_eq(g_pl9_synced_objs[oi].name, g_pl9_last_list) {
+                    removed_list = true;
+                }
+                if g_pl9_last_belowname.len > 0 && pl9_bytes_eq(g_pl9_synced_objs[oi].name, g_pl9_last_belowname) {
+                    removed_below = true;
+                }
+                broadcast_scoreboard_remove(jsrv, bsrv, g_pl9_synced_objs[oi].name);
                 emitted++;
-            } else if is_new || title_changed || sidebar_changed {
-                broadcast_scoreboard_display_slot(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_SIDEBAR, 1);
-                emitted++;
+                let last = g_pl9_synced_objs.len - 1;
+                if oi != last { g_pl9_synced_objs[oi] = g_pl9_synced_objs[last]; }
+                let _ = g_pl9_synced_objs.pop();
+                continue;
             }
-        }
-        if in_list {
-            if (is_new || title_changed) && !sent_obj {
-                broadcast_scoreboard_objective(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_LIST, 1);
-                sent_obj = true;
-                emitted++;
-            } else if is_new || title_changed || list_changed {
-                broadcast_scoreboard_display_slot(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_LIST, 1);
-                emitted++;
-            }
-        }
-        if in_below {
-            if (is_new || title_changed) && !sent_obj {
-                broadcast_scoreboard_objective(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_BELOWNAME, 1);
-                sent_obj = true;
-                emitted++;
-            } else if is_new || title_changed || below_changed {
-                broadcast_scoreboard_display_slot(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_BELOWNAME, 1);
-                emitted++;
-            }
+            oi++;
         }
 
-        if is_new {
-            var rec = Pl9SyncedObjective {};
-            pl9_copy_128(rec.name, obj.name);
-            pl9_copy_128(rec.display_name, obj.display_name);
-            g_pl9_synced_objs.push(rec);
-        } else if title_changed {
-            pl9_copy_128(g_pl9_synced_objs[sidx].display_name, obj.display_name);
-        }
-    }
-    g_pl9_last_obj_len = command::g_pl9_store.objectives.len;
-    if sidebar_changed { pl9_copy_dyn(g_pl9_last_sidebar, command::g_pl9_store.display_sidebar); }
-    if list_changed { pl9_copy_dyn(g_pl9_last_list, command::g_pl9_store.display_list); }
-    if below_changed { pl9_copy_dyn(g_pl9_last_belowname, command::g_pl9_store.display_belowname); }
-
-    var ri: i64 = 0;
-    while ri < g_pl9_synced_scores.len {
-        if pl9_find_store_score(g_pl9_synced_scores[ri].holder, g_pl9_synced_scores[ri].objective) < 0 {
-            broadcast_scoreboard_reset_score(
-                jsrv,
-                bsrv,
-                g_pl9_synced_scores[ri].scoreboard_id,
-                g_pl9_synced_scores[ri].objective,
-                g_pl9_synced_scores[ri].holder,
-            );
-            emitted++;
-            let last = g_pl9_synced_scores.len - 1;
-            if ri != last { g_pl9_synced_scores[ri] = g_pl9_synced_scores[last]; }
-            let _ = g_pl9_synced_scores.pop();
-            continue;
-        }
-        ri++;
-    }
-    for si in command::g_pl9_store.scores.len {
-        let sc = command::g_pl9_store.scores[si];
-        let idx = pl9_find_synced_score(sc.holder, sc.objective);
-        if idx < 0 {
-            let sid = g_pl9_next_score_id;
-            g_pl9_next_score_id++;
-            broadcast_scoreboard_score(jsrv, bsrv, sid, sc.objective, sc.holder, sc.value);
-            var rec = Pl9SyncedScore { scoreboard_id: sid, value: sc.value };
-            pl9_copy_64(rec.holder, sc.holder);
-            pl9_copy_64(rec.objective, sc.objective);
-            g_pl9_synced_scores.push(rec);
-            emitted++;
-        } else if g_pl9_synced_scores[idx].value != sc.value {
-            broadcast_scoreboard_score(
-                jsrv,
-                bsrv,
-                g_pl9_synced_scores[idx].scoreboard_id,
-                sc.objective,
-                sc.holder,
-                sc.value,
-            );
-            g_pl9_synced_scores[idx].value = sc.value;
+        if sidebar_changed && command::g_pl9_store.display_sidebar.len == 0 && !removed_sidebar {
+            broadcast_scoreboard_display_slot(jsrv, bsrv, "", "", JAVA_SCORE_SLOT_SIDEBAR, 1);
             emitted++;
         }
+        if list_changed && command::g_pl9_store.display_list.len == 0 && !removed_list {
+            broadcast_scoreboard_display_slot(jsrv, bsrv, "", "", JAVA_SCORE_SLOT_LIST, 1);
+            emitted++;
+        }
+        if below_changed && command::g_pl9_store.display_belowname.len == 0 && !removed_below {
+            broadcast_scoreboard_display_slot(jsrv, bsrv, "", "", JAVA_SCORE_SLOT_BELOWNAME, 1);
+            emitted++;
+        }
+
+        for obj in command::g_pl9_store.objectives {
+            let in_sidebar = pl9_bytes_eq(command::g_pl9_store.display_sidebar, obj.name);
+            let in_list = pl9_bytes_eq(command::g_pl9_store.display_list, obj.name);
+            let in_below = pl9_bytes_eq(command::g_pl9_store.display_belowname, obj.name);
+            if !in_sidebar && !in_list && !in_below { continue; }
+
+            let sidx = pl9_find_synced_obj(obj.name);
+            let is_new = sidx < 0;
+            let title_changed = !is_new && !pl9_bytes_eq(g_pl9_synced_objs[sidx].display_name, obj.display_name);
+            var sent_obj = false;
+
+            if in_sidebar {
+                if (is_new || title_changed) && !sent_obj {
+                    broadcast_scoreboard_objective(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_SIDEBAR, 1);
+                    sent_obj = true;
+                    emitted++;
+                } else if is_new || title_changed || sidebar_changed {
+                    broadcast_scoreboard_display_slot(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_SIDEBAR, 1);
+                    emitted++;
+                }
+            }
+            if in_list {
+                if (is_new || title_changed) && !sent_obj {
+                    broadcast_scoreboard_objective(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_LIST, 1);
+                    sent_obj = true;
+                    emitted++;
+                } else if is_new || title_changed || list_changed {
+                    broadcast_scoreboard_display_slot(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_LIST, 1);
+                    emitted++;
+                }
+            }
+            if in_below {
+                if (is_new || title_changed) && !sent_obj {
+                    broadcast_scoreboard_objective(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_BELOWNAME, 1);
+                    sent_obj = true;
+                    emitted++;
+                } else if is_new || title_changed || below_changed {
+                    broadcast_scoreboard_display_slot(jsrv, bsrv, obj.name, obj.display_name, JAVA_SCORE_SLOT_BELOWNAME, 1);
+                    emitted++;
+                }
+            }
+
+            if is_new {
+                var rec = Pl9SyncedObjective {};
+                pl9_copy_128(rec.name, obj.name);
+                pl9_copy_128(rec.display_name, obj.display_name);
+                g_pl9_synced_objs.push(rec);
+            } else if title_changed {
+                pl9_copy_128(g_pl9_synced_objs[sidx].display_name, obj.display_name);
+            }
+        }
+        g_pl9_last_obj_len = cur_obj_len;
+        if sidebar_changed { pl9_copy_dyn(g_pl9_last_sidebar, command::g_pl9_store.display_sidebar); }
+        if list_changed { pl9_copy_dyn(g_pl9_last_list, command::g_pl9_store.display_list); }
+        if below_changed { pl9_copy_dyn(g_pl9_last_belowname, command::g_pl9_store.display_belowname); }
+
+        var ri: i64 = 0;
+        while ri < g_pl9_synced_scores.len {
+            if pl9_find_store_score(g_pl9_synced_scores[ri].holder, g_pl9_synced_scores[ri].objective) < 0 {
+                broadcast_scoreboard_reset_score(
+                    jsrv,
+                    bsrv,
+                    g_pl9_synced_scores[ri].scoreboard_id,
+                    g_pl9_synced_scores[ri].objective,
+                    g_pl9_synced_scores[ri].holder,
+                );
+                emitted++;
+                let last = g_pl9_synced_scores.len - 1;
+                if ri != last { g_pl9_synced_scores[ri] = g_pl9_synced_scores[last]; }
+                let _ = g_pl9_synced_scores.pop();
+                continue;
+            }
+            ri++;
+        }
+        for si in command::g_pl9_store.scores.len {
+            let sc = command::g_pl9_store.scores[si];
+            let idx = pl9_find_synced_score(sc.holder, sc.objective);
+            if idx < 0 {
+                let sid = g_pl9_next_score_id;
+                g_pl9_next_score_id++;
+                broadcast_scoreboard_score(jsrv, bsrv, sid, sc.objective, sc.holder, sc.value);
+                var rec = Pl9SyncedScore { scoreboard_id: sid, value: sc.value };
+                pl9_copy_64(rec.holder, sc.holder);
+                pl9_copy_64(rec.objective, sc.objective);
+                g_pl9_synced_scores.push(rec);
+                emitted++;
+            } else if g_pl9_synced_scores[idx].value != sc.value {
+                broadcast_scoreboard_score(
+                    jsrv,
+                    bsrv,
+                    g_pl9_synced_scores[idx].scoreboard_id,
+                    sc.objective,
+                    sc.holder,
+                    sc.value,
+                );
+                g_pl9_synced_scores[idx].value = sc.value;
+                emitted++;
+            }
+        }
+        g_pl9_last_score_len = cur_score_len;
+        g_pl9_last_score_rev = cur_score_rev;
     }
-    g_pl9_last_score_len = command::g_pl9_store.scores.len;
 
     // 5. /bossbar records (Vanilla emits boss_event only when visible AND players are subscribed)
     let cur_boss_len = command::g_pl9_store.bossbars.len;
@@ -718,7 +735,7 @@ fn sync_pl9_domain_store_dim(
     // 3. /particle events (filtered by ev.dim; respects Vanilla 32.0 normal / 512.0 force culling)
     if command::g_pl9_store.particle_events.len > 0 {
         for ev in command::g_pl9_store.particle_events {
-            pl9_encode_java_particle(ev.particle_id, ev.x, ev.y, ev.z, ev.dx, ev.dy, ev.dz, ev.speed, ev.count);
+            pl9_encode_java_particle(ev.particle_id, ev.force, ev.x, ev.y, ev.z, ev.dx, ev.dy, ev.dz, ev.speed, ev.count);
             if ev.range_filtered {
                 var sent_any = false;
                 for ci in jsrv.conns.len {
@@ -796,7 +813,7 @@ fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
     // 3. /particle events (respects Vanilla 32.0 normal / 512.0 force distance culling)
     if command::g_pl9_store.particle_events.len > 0 {
         for ev in command::g_pl9_store.particle_events {
-            pl9_encode_java_particle(ev.particle_id, ev.x, ev.y, ev.z, ev.dx, ev.dy, ev.dz, ev.speed, ev.count);
+            pl9_encode_java_particle(ev.particle_id, ev.force, ev.x, ev.y, ev.z, ev.dx, ev.dy, ev.dz, ev.speed, ev.count);
             if ev.range_filtered {
                 var sent_any = false;
                 for ci in jsrv.conns.len {

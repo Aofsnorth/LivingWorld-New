@@ -267,6 +267,9 @@ fn double_chest_get_slot(s: Store&, primary_idx: i64, partner_idx: i64, slot: i3
     if partner_idx < 0 || partner_idx >= s.chests.len || !s.chests[partner_idx].active {
         return item::empty_stack();
     }
+    if primary_idx == partner_idx {
+        return item::empty_stack();
+    }
     if primary_idx >= 0 && primary_idx < s.chests.len
         && s.chests[primary_idx].dim != s.chests[partner_idx].dim {
         return item::empty_stack();
@@ -294,6 +297,9 @@ fn double_chest_set_slot(
     if partner_idx < 0 || partner_idx >= s.chests.len || !s.chests[partner_idx].active {
         return false;
     }
+    if primary_idx == partner_idx {
+        return false;
+    }
     if primary_idx >= 0 && primary_idx < s.chests.len
         && s.chests[primary_idx].dim != s.chests[partner_idx].dim {
         return false;
@@ -307,9 +313,11 @@ fn double_chest_set_slot(
 fn chest_insert_stack(s: Store&, chest_idx: i64, stack: item::ItemStack) -> u8 {
     if chest_idx < 0 || chest_idx >= s.chests.len || !s.chests[chest_idx].active || item::is_empty(stack) { return stack.count; }
     let max_st = item::props(stack.item_id).max_stack as i32;
+    if max_st <= 0 { return stack.count; }
     var rem = stack.count as i32;
     for i in 27 {
-        if s.chests[chest_idx].slots[i].item_id == stack.item_id
+        if !item::is_empty(s.chests[chest_idx].slots[i])
+            && s.chests[chest_idx].slots[i].item_id == stack.item_id
             && s.chests[chest_idx].slots[i].durability == stack.durability
             && s.chests[chest_idx].slots[i].potion_id == stack.potion_id
             && s.chests[chest_idx].slots[i].count < max_st {
@@ -382,9 +390,11 @@ fn hopper_insert_stack(s: Store&, hopper_idx: i64, stack: item::ItemStack) -> u8
         return stack.count;
     }
     let max_st = item::props(stack.item_id).max_stack as i32;
+    if max_st <= 0 { return stack.count; }
     var rem = stack.count as i32;
     for i in HOPPER_SLOTS {
-        if s.hoppers[hopper_idx].slots[i].item_id == stack.item_id
+        if !item::is_empty(s.hoppers[hopper_idx].slots[i])
+            && s.hoppers[hopper_idx].slots[i].item_id == stack.item_id
             && s.hoppers[hopper_idx].slots[i].durability == stack.durability
             && s.hoppers[hopper_idx].slots[i].potion_id == stack.potion_id
             && s.hoppers[hopper_idx].slots[i].count < max_st {
@@ -446,9 +456,11 @@ fn dispenser_insert_stack(s: Store&, dispenser_idx: i64, stack: item::ItemStack)
         return stack.count;
     }
     let max_st = item::props(stack.item_id).max_stack as i32;
+    if max_st <= 0 { return stack.count; }
     var rem = stack.count as i32;
     for i in DISPENSER_SLOTS {
-        if s.dispensers[dispenser_idx].slots[i].item_id == stack.item_id
+        if !item::is_empty(s.dispensers[dispenser_idx].slots[i])
+            && s.dispensers[dispenser_idx].slots[i].item_id == stack.item_id
             && s.dispensers[dispenser_idx].slots[i].durability == stack.durability
             && s.dispensers[dispenser_idx].slots[i].potion_id == stack.potion_id
             && s.dispensers[dispenser_idx].slots[i].count < max_st {

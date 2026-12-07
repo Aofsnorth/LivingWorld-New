@@ -40,6 +40,8 @@ const SUBCHUNK_RESULT_OUT_OF_BOUNDS:   u8  = 5;
 const SUBCHUNK_RESULT_ALL_AIR:         u8  = 6;
 const MIN_CHUNK_RADIUS:                i32 = 2;
 const DEFAULT_CHUNK_RADIUS:            i32 = 4;
+const PLAY_STATUS_LOGIN_FAILED_CLIENT: i32 = 1;
+const PLAY_STATUS_LOGIN_FAILED_SERVER: i32 = 2;
 // Official Mojang / Xbox Live Bedrock Edition root P-384 X.509 SPKI public key (Base64).
 const MOJANG_ROOT_SPKI_B64 = "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE8ELkixyLcwlZryUQcu1TvPOmI2B7vX83ndnWRUaXm74wFfa5f/lwQNTfrLVHa2PmenpGI6JhIMUJaWZrjmMj90NoKNFSNBuKdm8rYiXsfaz3K36x/1U26HpG0ZxK/V1V";
 
@@ -65,6 +67,7 @@ var g_bhs_sc_body:   u8[>..] = [];
 var g_bhs_sc_pkt:    u8[>..] = [];
 
 fn disconnect_bedrock_login(s: Server&, peer_idx: i64, reason: const u8[:]) {
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect { return; }
     g_bhs_pkt.clear();
     if s.peers[peer_idx].compression_enabled {
         bedrock_packets::encode_disconnect(g_bhs_pkt, reason);
@@ -72,7 +75,22 @@ fn disconnect_bedrock_login(s: Server&, peer_idx: i64, reason: const u8[:]) {
         bedrock_packets::encode_disconnect_raw(g_bhs_pkt, reason);
     }
     send_reliable(s, peer_idx, g_bhs_pkt);
-    s.peers[peer_idx].active = false;
+    s.peers[peer_idx].logged_in = false;
+    s.peers[peer_idx].spawned = false;
+    s.peers[peer_idx].rp_stack_sent = false;
+    s.peers[peer_idx].start_game_sent = false;
+    s.peers[peer_idx].initial_radius_sent = false;
+    s.peers[peer_idx].pack_downloads.clear();
+    if s.peers[peer_idx].is_nethernet || (s.udp_fd >= 0 && s.peers[peer_idx].port > 0) {
+        // Retain slot in pending_disconnect so RakNet/NetherNet can flush/retransmit
+        // the reliable Disconnect packet and run full slot teardown in poll().
+        s.peers[peer_idx].pending_disconnect = true;
+    } else {
+        // Offline/socketless unit-test fixtures (udp_fd < 0): send_reliable is a no-op,
+        // so deactivate immediately to preserve deterministic test assertions.
+        s.peers[peer_idx].pending_disconnect = false;
+        s.peers[peer_idx].active = false;
+    }
 }
 
 // Fail-closed ES384 cryptographic verification of a Bedrock Login ConnectionRequest:
@@ -84,7 +102,7 @@ fn verify_bedrock_login_auth_es384_with_root(conn_req: const u8[:], trusted_root
     let chain_len_i, ok1 = binary::read_i32le(conn_req, 0);
     if !ok1 || chain_len_i <= 0 { return false; }
     let chain_len = chain_len_i as i64;
-    if 4 + chain_len > conn_req.len { return false; }
+    if chain_len > auth::MAX_LOGIN_CHAIN_BYTES || 4 + chain_len > conn_req.len { return false; }
 
     g_bhs_chain_buf.clear();
     g_bhs_json_dec.clear();
@@ -96,8 +114,15 @@ fn verify_bedrock_login_auth_es384_with_root(conn_req: const u8[:], trusted_root
     let root, _ = json::parse(g_bhs_chain_buf, doc, g_bhs_json_dec);
     guard root else { return false; }
 
-    let atype, ok_at = json::as_i64(json::member(root, "AuthenticationType"));
-    if ok_at && atype == 1 { return false; } // Reject Guest auth
+    let atype_node = json::member(root, "AuthenticationType");
+    if atype_node {
+        let atype, ok_at = json::as_i64(json::member(root, "AuthenticationType"));
+        if !ok_at || (atype != 0 && atype != 2) { return false; } // Reject Guest (1) or unknown AuthenticationType
+    }
+    // Fail closed if an unverified OIDC Token is present (no RS256 signature verification yet),
+    // preventing Token claims from overriding the ES384-verified Certificate chain identity.
+    let tok_s, ok_tok = json::as_string(json::member(root, "Token"));
+    if ok_tok && tok_s.len > 0 { return false; }
 
     var chain_ok = false;
     let cert_str, ok_cert_str = json::as_string(json::member(root, "Certificate"));
@@ -121,21 +146,18 @@ fn verify_bedrock_login_auth_es384_with_root(conn_req: const u8[:], trusted_root
     let raw_len_i, ok2 = binary::read_i32le(conn_req, raw_off);
     if !ok2 || raw_len_i <= 0 { return false; }
     let raw_len = raw_len_i as i64;
-    if raw_off + 4 + raw_len > conn_req.len { return false; }
+    if raw_len > auth::MAX_LOGIN_RAW_TOKEN_BYTES || raw_off + 4 + raw_len != conn_req.len { return false; }
     return auth::verify_bedrock_client_data_es384(conn_req[raw_off + 4..raw_off + 4 + raw_len], g_bhs_leaf_pub);
 }
 
 fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:]) {
-    if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect || s.peers[peer_idx].logged_in || s.peers[peer_idx].compression_enabled { return; }
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect || s.peers[peer_idx].logged_in || s.peers[peer_idx].compression_enabled { return; }
     let cli_proto, ok_p = binary::read_i32be(body, 0);
     if !ok_p || body.len != 4 || cli_proto != bedrock_packets::BEDROCK_PROTOCOL_VERSION {
         g_bhs_log.clear();
         format(g_bhs_log, "Rejecting Bedrock client from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, " (proto=", cli_proto, ", expected=", bedrock_packets::BEDROCK_PROTOCOL_VERSION, ")");
         logging::warn("bedrock", g_bhs_log);
-        g_bhs_pkt.clear();
-        bedrock_packets::encode_disconnect_raw(g_bhs_pkt, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
-        send_reliable(s, peer_idx, g_bhs_pkt);
-        s.peers[peer_idx].active = false;
+        disconnect_bedrock_login(s, peer_idx, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
         return;
     }
     g_bhs_log.clear();
@@ -148,13 +170,23 @@ fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:])
 }
 
 fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&) {
-    if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect || s.peers[peer_idx].logged_in { return; }
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect || s.peers[peer_idx].logged_in { return; }
     if command::is_ip_banned(s.peers[peer_idx].host) {
         disconnect_bedrock_login(s, peer_idx, "Your IP address is banned from this server");
         return;
     }
     let cli_proto, ok_p = binary::read_i32be(body, 0);
     if !ok_p || cli_proto != bedrock_packets::BEDROCK_PROTOCOL_VERSION {
+        if ok_p && s.peers[peer_idx].compression_enabled {
+            let ps_code = if cli_proto < bedrock_packets::BEDROCK_PROTOCOL_VERSION {
+                PLAY_STATUS_LOGIN_FAILED_CLIENT
+            } else {
+                PLAY_STATUS_LOGIN_FAILED_SERVER
+            };
+            g_bhs_pkt.clear();
+            bedrock_packets::encode_play_status(g_bhs_pkt, ps_code);
+            send_reliable(s, peer_idx, g_bhs_pkt);
+        }
         disconnect_bedrock_login(s, peer_idx, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
         return;
     }
@@ -183,7 +215,7 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
     var has_cap_uuid:     bool     = false;
     if body.len > 8 {
         let req_len, n1, ok1 = codec::read_i32(body, 4);
-        if ok1 && req_len > 8 && 4 + n1 + req_len <= body.len {
+        if ok1 && req_len > 8 && 4 + n1 + req_len <= body.len && (s.auth_disabled || 4 + n1 + req_len == body.len) {
             let conn_req = body[4 + n1..4 + n1 + req_len];
             if !s.auth_disabled && !verify_bedrock_login_auth_es384_with_root(conn_req, MOJANG_ROOT_SPKI_B64) {
                 logging::warn("bedrock", "Rejecting Bedrock login: ES384 certificate chain or ClientData verification failed");
@@ -193,6 +225,11 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
             var bid = auth::BedrockIdentityData {};
             var bcd = auth::BedrockClientData {};
             if auth::parse_bedrock_login_payload_with_cape(conn_req, bid, bcd, g_bhs_skin_rgba, g_bhs_cape_rgba) && bid.display_name.len > 0 {
+                if !s.auth_disabled && bid.is_oidc {
+                    logging::warn("bedrock", "Rejecting Bedrock login: unverified OIDC identity token");
+                    disconnect_bedrock_login(s, peer_idx, "Bedrock authentication failed: OIDC token verification unsupported");
+                    return;
+                }
                 uname.clear();
                 for i in bid.display_name.len {
                     if i < 32 { uname.push(bid.display_name[i]); }
@@ -379,7 +416,7 @@ fn subchunk_section_bounds(world_dim: i32) -> i64, i64 {
 }
 
 fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&) {
-    if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect || !s.peers[peer_idx].spawned { return; }
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect || !s.peers[peer_idx].spawned { return; }
     g_bhs_sc_dxs.clear();
     g_bhs_sc_dys.clear();
     g_bhs_sc_dzs.clear();
@@ -524,7 +561,7 @@ fn encode_sub_chunk_response(w: world::World&, request: const u8[:], out: u8[>..
 }
 
 fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&, perms: permission::Engine&, drop_store: drops::Store&, mobs: mob::Store&) {
-    if !s.peers[peer_idx].start_game_sent { return; }
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect || !s.peers[peer_idx].start_game_sent { return; }
     let req_r, n_r, ok_r = codec::read_zigzag32(body, 0);
     if !ok_r { return; }
     // Protocol 2225 RequestChunkRadius: #0 ChunkRadius (ZigZag32) + #1 MaxChunkRadius (u8) + exact EOF.

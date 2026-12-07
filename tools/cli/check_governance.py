@@ -6,14 +6,14 @@ Checks:
      - AGENTS.md
      - docs/standards/01-governance-and-agent-contract.md .. 08-docs-review-dod-and-references.md
      - docs/standards/MIGRATION_MAP.md
-  2. Zero broken relative markdown links across AGENTS.md, docs/standards/*.md,
-     docs/adr/*.md, and src/**/AGENTS.md.
+  2. Zero broken relative markdown links (including #heading anchors) across
+     AGENTS.md, docs/standards/*.md, docs/adr/*.md, and src/**/AGENTS.md.
   3. Zero stale ``AGENTS.md Section <N>`` references across AGENTS.md,
      docs/standards/*.md, docs/adr/*.md, tools/cli/check_deps.py, and
      src/**/AGENTS.md (exempting historical migration table/quoted entries in
      docs/standards/MIGRATION_MAP.md).
-  4. Scoped src/**/AGENTS.md anti-bloat: every nested AGENTS.md under src/ must
-     be <= 150 lines and link back to root AGENTS.md.
+  4. Root AGENTS.md anti-bloat (<= 180 lines) and scoped src/**/AGENTS.md
+     anti-bloat (<= 150 lines and link back to root AGENTS.md).
   5. tools/cli/check_deps.py docstring consistency: documents ``plugin`` under
      ``src/command/*`` and documents ``src/plugin/*`` as a leaf layer, matching
      ``ALLOWED_CROSS_LAYER_DEPS``.
@@ -42,13 +42,16 @@ REQUIRED_FILES: tuple[str, ...] = (
     "docs/standards/MIGRATION_MAP.md",
 )
 
+ROOT_AGENTS_MAX_LINES: int = 180
 SCOPED_AGENTS_MAX_LINES: int = 150
 STALE_SECTION_RE = re.compile(r"AGENTS\.md\s+Section\s+\d+")
 QUOTED_STALE_RE = re.compile(r"([`\"'])[^`\"'\n]*AGENTS\.md\s+Section\s+\d+[^`\"'\n]*\1")
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\n]+)\)")
+MD_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
-FENCE_RE = re.compile(r"^\s*(```|~~~)")
+FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 EXTERNAL_SCHEME_PREFIXES: tuple[str, ...] = ("http://", "https://", "mailto:")
+RESERVED_HTML_ANCHORS: frozenset[str] = frozenset({"top"})
 
 
 @dataclass(frozen=True)
@@ -111,11 +114,59 @@ def _collect_markdown_files(root: Path) -> list[Path]:
     return found
 
 
-def _parse_link_target(raw_target: str) -> str:
-    """Normalize a markdown link target, returning empty string for ignored links."""
+def _slugify_heading(heading_text: str) -> str:
+    """Compute a GitHub-style markdown heading anchor slug."""
+    cleaned = re.sub(r"`([^`]*)`", r"\1", heading_text)
+    cleaned = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", cleaned)
+    cleaned = cleaned.strip().lower()
+    cleaned = re.sub(r"[^\w\s-]", "", cleaned, flags=re.UNICODE)
+    cleaned = re.sub(r"\s+", "-", cleaned)
+    return cleaned
+
+
+def _extract_markdown_anchors(text: str) -> set[str]:
+    """Extract GitHub-style heading anchors (with duplicate -1/-2 suffixes) outside fences."""
+    anchors: set[str] = set()
+    counts: dict[str, int] = {}
+    in_fence = False
+    fence_marker = ""
+    for line in text.splitlines():
+        fence_match = FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)
+            trailing = line[fence_match.end() :]
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker
+                continue
+            if (
+                marker[0] == fence_marker[0]
+                and len(marker) >= len(fence_marker)
+                and not trailing.strip()
+            ):
+                in_fence = False
+                fence_marker = ""
+                continue
+        if in_fence:
+            continue
+
+        hm = MD_HEADING_RE.match(line)
+        if not hm:
+            continue
+        base = _slugify_heading(hm.group(1))
+        if not base:
+            continue
+        idx = counts.get(base, 0)
+        counts[base] = idx + 1
+        anchors.add(base if idx == 0 else f"{base}-{idx}")
+    return anchors
+
+
+def _parse_link_target_and_anchor(raw_target: str) -> tuple[str, str]:
+    """Normalize a markdown link into (relative_path, anchor_fragment)."""
     target = raw_target.strip()
     if not target:
-        return ""
+        return "", ""
     if target.startswith("<") and ">" in target:
         target = target[1 : target.index(">")].strip()
     else:
@@ -123,41 +174,60 @@ def _parse_link_target(raw_target: str) -> str:
         target = target.split()[0].strip()
 
     lower = target.lower()
-    if target.startswith("#") or lower.startswith(EXTERNAL_SCHEME_PREFIXES):
-        return ""
+    if lower.startswith(EXTERNAL_SCHEME_PREFIXES):
+        return "", ""
 
-    # Strip anchor fragment before filesystem resolution.
-    target = target.split("#", 1)[0].strip()
-    if not target:
-        return ""
-    return unquote(target)
+    anchor = ""
+    if "#" in target:
+        path_part, anchor = target.split("#", 1)
+        anchor = unquote(anchor.strip()).lower()
+    else:
+        path_part = target
+
+    path_part = path_part.split("?", 1)[0].strip()
+    return unquote(path_part), anchor
 
 
-def _iter_markdown_links(text: str) -> list[tuple[int, str]]:
-    """Yield (1-based line_no, normalized_relative_target) outside fenced/inline code."""
-    results: list[tuple[int, str]] = []
+def _iter_markdown_links_with_anchors(text: str) -> list[tuple[int, str, str]]:
+    """Yield (1-based line_no, relative_path, anchor) outside fenced/inline code."""
+    results: list[tuple[int, str, str]] = []
     in_fence = False
     fence_marker = ""
     for line_no, line in enumerate(text.splitlines(), start=1):
         fence_match = FENCE_RE.match(line)
         if fence_match:
             marker = fence_match.group(1)
+            trailing = line[fence_match.end() :]
             if not in_fence:
                 in_fence = True
                 fence_marker = marker
-            elif marker == fence_marker:
+                continue
+            if (
+                marker[0] == fence_marker[0]
+                and len(marker) >= len(fence_marker)
+                and not trailing.strip()
+            ):
                 in_fence = False
                 fence_marker = ""
-            continue
+                continue
         if in_fence:
             continue
 
         stripped = INLINE_CODE_RE.sub("", line)
         for match in MD_LINK_RE.finditer(stripped):
-            target = _parse_link_target(match.group(1))
-            if target:
-                results.append((line_no, target))
+            rel_path, anchor = _parse_link_target_and_anchor(match.group(1))
+            if rel_path or anchor:
+                results.append((line_no, rel_path, anchor))
     return results
+
+
+def _iter_markdown_links(text: str) -> list[tuple[int, str]]:
+    """Yield (1-based line_no, normalized_relative_target) outside fenced/inline code."""
+    return [
+        (line_no, rel_path)
+        for line_no, rel_path, _ in _iter_markdown_links_with_anchors(text)
+        if rel_path
+    ]
 
 
 def _check_required_files(root: Path, report: GovernanceReport) -> None:
@@ -177,21 +247,49 @@ def _check_required_files(root: Path, report: GovernanceReport) -> None:
 def _check_markdown_links(
     root: Path, md_files: list[Path], report: GovernanceReport
 ) -> None:
+    anchor_cache: dict[Path, set[str]] = {}
+
+    def _get_anchors(target_path: Path) -> set[str]:
+        rp = target_path.resolve()
+        if rp not in anchor_cache:
+            anchor_cache[rp] = _extract_markdown_anchors(
+                rp.read_text(encoding="utf-8")
+            )
+        return anchor_cache[rp]
+
     for md_path in md_files:
         text = md_path.read_text(encoding="utf-8")
+        anchor_cache[md_path.resolve()] = _extract_markdown_anchors(text)
         rel_file = _rel_posix(md_path, root)
-        for line_no, target in _iter_markdown_links(text):
+        for line_no, target, anchor in _iter_markdown_links_with_anchors(text):
             report.links_checked += 1
-            resolved = (md_path.parent / target).resolve()
-            if not resolved.exists():
-                report.violations.append(
-                    Violation(
-                        kind="broken_link",
-                        file=rel_file,
-                        line=line_no,
-                        message=f"Broken relative markdown link: '{target}'",
+            if target:
+                resolved = (md_path.parent / target).resolve()
+                if not resolved.exists():
+                    report.violations.append(
+                        Violation(
+                            kind="broken_link",
+                            file=rel_file,
+                            line=line_no,
+                            message=f"Broken relative markdown link: '{target}'",
+                        )
                     )
-                )
+                    continue
+            else:
+                resolved = md_path.resolve()
+
+            if anchor and anchor not in RESERVED_HTML_ANCHORS and resolved.is_file() and resolved.suffix.lower() == ".md":
+                anchors = _get_anchors(resolved)
+                if anchor not in anchors:
+                    ref_display = f"{target}#{anchor}" if target else f"#{anchor}"
+                    report.violations.append(
+                        Violation(
+                            kind="broken_anchor",
+                            file=rel_file,
+                            line=line_no,
+                            message=f"Broken markdown heading anchor: '{ref_display}'",
+                        )
+                    )
 
 
 def _is_exempt_migration_line(line: str) -> bool:
@@ -232,6 +330,25 @@ def _check_stale_section_refs(
                     ),
                 )
             )
+
+
+def _check_root_agents(root: Path, report: GovernanceReport) -> None:
+    root_agents = root / "AGENTS.md"
+    if not root_agents.is_file():
+        return
+    line_count = len(root_agents.read_text(encoding="utf-8").splitlines())
+    if line_count > ROOT_AGENTS_MAX_LINES:
+        report.violations.append(
+            Violation(
+                kind="root_agents_bloat",
+                file="AGENTS.md",
+                line=line_count,
+                message=(
+                    f"Root AGENTS.md has {line_count} lines "
+                    f"(exceeds max {ROOT_AGENTS_MAX_LINES})."
+                ),
+            )
+        )
 
 
 def _check_scoped_agents(root: Path, report: GovernanceReport) -> None:
@@ -426,6 +543,54 @@ def _check_deps_docstring(root: Path, report: GovernanceReport) -> None:
             )
         )
 
+    # Also verify docstring consistency for every other layer present in both
+    # ALLOWED_CROSS_LAYER_DEPS and the check_deps.py module docstring.
+    for layer_name, deps in sorted(allowed.items()):
+        if layer_name in {"plugin", "command"}:
+            continue
+        layer_doc_line = next(
+            (
+                line
+                for line in doc_lines
+                if re.search(rf"src/{re.escape(layer_name)}/\*", line)
+            ),
+            "",
+        )
+        if not layer_doc_line:
+            continue
+        rhs = layer_doc_line.split("->", 1)[1] if "->" in layer_doc_line else ""
+        if not deps:
+            if not any(tok in rhs.lower() for tok in ("no cross-layer", "leaf", "none")):
+                report.violations.append(
+                    Violation(
+                        kind="check_deps_docstring_mismatch",
+                        file=rel_file,
+                        line=1,
+                        message=(
+                            f"check_deps.py docstring for src/{layer_name}/* must document "
+                            "zero cross-layer dependencies matching ALLOWED_CROSS_LAYER_DEPS."
+                        ),
+                    )
+                )
+        elif layer_name == "server" and "all layers above" in rhs.lower():
+            continue
+        else:
+            missing_deps = [
+                dep for dep in sorted(deps) if not re.search(rf"\b{re.escape(dep)}\b", rhs)
+            ]
+            if missing_deps:
+                report.violations.append(
+                    Violation(
+                        kind="check_deps_docstring_mismatch",
+                        file=rel_file,
+                        line=1,
+                        message=(
+                            f"check_deps.py docstring for src/{layer_name}/* is missing "
+                            f"allowed dependencies {missing_deps} from ALLOWED_CROSS_LAYER_DEPS."
+                        ),
+                    )
+                )
+
 
 def check_governance(root: Path) -> GovernanceReport:
     root = root.resolve()
@@ -439,6 +604,7 @@ def check_governance(root: Path) -> GovernanceReport:
 
     _check_markdown_links(root, md_files, report)
     _check_stale_section_refs(root, md_files, report)
+    _check_root_agents(root, report)
     _check_scoped_agents(root, report)
     _check_deps_docstring(root, report)
     return report

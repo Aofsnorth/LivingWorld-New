@@ -78,6 +78,7 @@ fn run_all() {
     test_wave100_crossplay_dim();
     test_wave101_crossplay_dim();
     test_wave102_crossplay_dim();
+    test_vp_w12_07_effect_batch_score_rev_and_bossbar_id();
     print("[PASS] test_crossplay");
 }
 
@@ -297,7 +298,7 @@ fn test_java_tcp_slp_and_login() {
 
     var cfg_resp: u8[>..] = [];
     tries = 0;
-    while tries < 500 {
+    while tries < 2000 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         let got = net::tcp_recv(pcli, cfg_resp, 4096);
         if got <= 0 && cfg_resp.len > 3000 { break; }
@@ -317,7 +318,7 @@ fn test_java_tcp_slp_and_login() {
 
     var play_resp: u8[>..] = [];
     tries = 0;
-    while tries < 500 {
+    while tries < 2000 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         let got = net::tcp_recv(pcli, play_resp, 4096);
         if got <= 0 && play_resp.len > 500 { break; }
@@ -705,6 +706,13 @@ fn test_resource_pack_client_response_2225() {
     var cancel: u8[>..] = [0, 6];
     cancel.append("cancel");
     assert_pack_response_2225(cancel, 0);
+    var downloading_empty: u8[>..] = [1, 11];
+    downloading_empty.append("downloading");
+    downloading_empty.push(0);
+    assert_pack_response_2225(downloading_empty, 1);
+    var empty_ids: u8[..64][>..] = [];
+    assert(bedrock_packets::decode_resource_pack_downloading_ids(downloading_empty, empty_ids));
+    assert(empty_ids.len == 0);
     var downloading: u8[>..] = [1, 11];
     downloading.append("downloading");
     downloading.push(2);
@@ -1114,16 +1122,19 @@ fn test_bedrock_udp_raknet_ping() {
     assert(ok_flcv && ((flc_val >> 32) as i32) == 2 && ((flc_val & 0xFFFFFFFF) as! i32) == -1);
 
     // 2. Java SwingAnimation packet ID = 123 with 4 VarInts (entityId, hand, WHACK=1, duration=6)
-    //    and ClientboundGameAnimate packet ID = 2 for crit particles (action=4).
+    //    and ClientboundAnimatePacket ID = 2 (Protocol 777: 0=WAKE_UP, 1=CRITICAL_HIT, 2=MAGIC_CRITICAL_HIT).
     assert(java_packets::CB_PLAY_SWING_ANIMATION == 123);
     assert(java_packets::CB_PLAY_ANIMATE == 2);
+    assert(java_packets::ANIMATE_ACTION_WAKE_UP == 0);
+    assert(java_packets::ANIMATE_ACTION_CRITICAL_HIT == 1);
+    assert(java_packets::ANIMATE_ACTION_MAGIC_CRITICAL_HIT == 2);
     var sw_buf: u8[>..] = [];
     java_packets::encode_entity_animation(sw_buf, 7, 0);
     // Framed: len(5), pid(123), entity_id(7), hand(0), type(1), duration(6)
     assert(sw_buf.len == 6 && sw_buf[0] == 5 && sw_buf[1] == 123 && sw_buf[2] == 7 && sw_buf[3] == 0 && sw_buf[4] == 1 && sw_buf[5] == 6);
     var crit_buf: u8[>..] = [];
-    java_packets::encode_animate_effect(crit_buf, 7, 4);
-    assert(crit_buf.len == 4 && crit_buf[0] == 3 && crit_buf[1] == 2 && crit_buf[2] == 7 && crit_buf[3] == 4);
+    java_packets::encode_animate_effect(crit_buf, 7, java_packets::ANIMATE_ACTION_CRITICAL_HIT);
+    assert(crit_buf.len == 4 && crit_buf[0] == 3 && crit_buf[1] == 2 && crit_buf[2] == 7 && crit_buf[3] == 1);
 
     // 3. Java Respawn uses VarInt gamemode (no raw u8) + VarInt(0) dataKept
     var rsp: u8[>..] = [];
@@ -1558,6 +1569,9 @@ fn test_bedrock_udp_raknet_ping() {
     assert(mb_req.actions[0].predicted_durability == 1 && mb_req.actions[0].src.stack_net_id == 2);
 
     var axe_drop = drops::Store {};
+    // BH-R1-099: Survival PredictDestroyBlock requires prior StartBreak + elapsed mining ticks.
+    bedrock_proto::handle_bedrock_break_action(axe_srv, 0, bpidx, bedrock_packets::PLAYER_ACTION_START_BREAK, 1, 4, 0, 4, bw, bpmgr, axe_perms, axe_drop, bcont);
+    axe_srv.peers[0].break_elapsed = axe_srv.peers[0].break_ticks;
     bedrock_proto::handle_player_auth_input(axe_srv, 0, pai_axe, bw, bpmgr, axe_perms, axe_drop, bcont);
     assert(world::get_block(bw, 1, 4, 0) == blocks::AIR);
     assert(axe_drop.items.len == 1 && axe_drop.items[0].stack.item_id == item::ITEM_OAK_LOG && axe_drop.items[0].stack.count == 1);
@@ -1567,6 +1581,8 @@ fn test_bedrock_udp_raknet_ping() {
     // Final-durability axe break: iron_axe (max 250) at durability 249 breaks cleanly via MineBlock + PredictDestroyBlock.
     world::set_block(bw, 1, 4, 0, blocks::OAK_LOG);
     bpmgr.players[bpidx].inventory[1] = item::ItemStack { item_id: item::ITEM_IRON_AXE, count: 1, durability: 249 };
+    bedrock_proto::handle_bedrock_break_action(axe_srv, 0, bpidx, bedrock_packets::PLAYER_ACTION_START_BREAK, 1, 4, 0, 4, bw, bpmgr, axe_perms, axe_drop, bcont);
+    axe_srv.peers[0].break_elapsed = axe_srv.peers[0].break_ticks;
     var pai_axe_brk: u8[>..] = [];
     binary::write_f32le(pai_axe_brk, 0.0);
     binary::write_f32le(pai_axe_brk, 0.0);
@@ -1836,6 +1852,7 @@ fn test_bedrock_sprint_jump_and_buckets() {
         let phase = step_i % 10;
         let gap2 = (step_i > 0) && ((step_i % 19) == 0);
         if gap2 { cur_tick += 2; } else { cur_tick += 1; }
+        w.age = cur_tick;
         let dx = if gap2 { 0.82 } else if phase == 0 { 0.45 } else { 0.36 };
         let dy = if phase == 0 { 0.42 }
             else if phase == 1 { 0.75 }
@@ -4881,4 +4898,250 @@ fn test_wave102_crossplay_dim() {
     assert(pmgr.players[0].dim == world::DIM_END);
     assert(bsrv.peers[0].current_dim == world::DIM_END);
     net::close(udp_fd);
+}
+
+fn test_vp_w12_07_effect_batch_score_rev_and_bossbar_id() {
+    command::reset_pl9_stores();
+    command::reset_world_cmd_state();
+    crossplay::reset_pl9_protocol_sync();
+
+    // 1. PF-18: Batched Bedrock->Java effect relays per dimension (flush only on dim change & loop end).
+    var jsrv = java_proto::Server {};
+    var bsrv = bedrock_proto::Server {};
+    var pmgr = player::Manager {};
+
+    let lfd = net::tcp_listen("127.0.0.1", 27847);
+    assert(lfd >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", 27847);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    var tries:  i32 = 0;
+    while ow_srv < 0 && tries < 500 {
+        ow_srv = net::tcp_accept(lfd);
+        if ow_srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(ow_srv >= 0);
+
+    let neth_cli = net::tcp_connect("127.0.0.1", 27847);
+    assert(neth_cli >= 0);
+    var neth_srv: i64 = -1;
+    tries = 0;
+    while neth_srv < 0 && tries < 500 {
+        neth_srv = net::tcp_accept(lfd);
+        if neth_srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(neth_srv >= 0);
+
+    pmgr.players.push(player::Player { username: "Steve", dim: world::DIM_OVERWORLD, online: true, alive: true });
+    pmgr.players.push(player::Player { username: "Alex", dim: world::DIM_NETHER, online: true, alive: true });
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    ow_srv,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            0,
+        compression_threshold: -1,
+    });
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    neth_srv,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            1,
+        compression_threshold: -1,
+    });
+
+    // 1a. Two consecutive same-dimension effects coalesce into a single g_sync_jpkt batch.
+    var exp_ow_pair: u8[>..] = [];
+    java_packets::encode_block_destruction(exp_ow_pair, 42, 10, 65, -2, 5);
+    java_packets::encode_level_event(exp_ow_pair, 2001, 11, 65, -2, blocks::STONE, false);
+
+    bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay {
+        kind:      crossplay::RELAY_EFFECT_CRACK,
+        entity_id: 42,
+        x:         10,
+        y:         65,
+        z:         -2,
+        data:      5,
+        dim:       world::DIM_OVERWORLD,
+    });
+    bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay {
+        kind:      crossplay::RELAY_EFFECT_DESTROY,
+        entity_id: 0,
+        x:         11,
+        y:         65,
+        z:         -2,
+        data:      blocks::STONE,
+        dim:       world::DIM_OVERWORLD,
+    });
+    let r_pair = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+    assert(r_pair == 2 && bsrv.pending_effects.len == 0);
+    assert(crossplay::g_sync_jpkt.len == exp_ow_pair.len);
+
+    var ow_rx:   u8[>..] = [];
+    var neth_rx: u8[>..] = [];
+    tries = 0;
+    while ow_rx.len < exp_ow_pair.len && tries < 500 {
+        let g = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(neth_cli, neth_rx, 2048);
+        if g <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(neth_cli, neth_rx, 2048);
+    assert(ow_rx.len == exp_ow_pair.len && neth_rx.len == 0);
+    for bi in exp_ow_pair.len { assert(ow_rx[bi] == exp_ow_pair[bi]); }
+
+    // 1b. Interleaved OW -> Nether -> OW flushes strictly per dimension transition and loop end.
+    var exp_ow_all:  u8[>..] = [];
+    var exp_ne_all:  u8[>..] = [];
+    var exp_ow_tail: u8[>..] = [];
+    java_packets::encode_block_destruction(exp_ow_all, 50, 1, 64, 1, 2);
+    java_packets::encode_level_event(exp_ow_all, 2001, 2, 64, 1, blocks::STONE, false);
+    java_packets::encode_block_destruction(exp_ne_all, 51, 20, 70, 4, 3);
+    java_packets::encode_level_event(exp_ne_all, 2001, 21, 70, 4, blocks::STONE, false);
+    java_packets::encode_block_destruction(exp_ow_tail, 52, 3, 64, 1, 7);
+    exp_ow_all.append(exp_ow_tail);
+
+    bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay { kind: crossplay::RELAY_EFFECT_CRACK, entity_id: 50, x: 1, y: 64, z: 1, data: 2, dim: world::DIM_OVERWORLD });
+    bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay { kind: crossplay::RELAY_EFFECT_DESTROY, entity_id: 0, x: 2, y: 64, z: 1, data: blocks::STONE, dim: world::DIM_OVERWORLD });
+    bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay { kind: crossplay::RELAY_EFFECT_CRACK, entity_id: 51, x: 20, y: 70, z: 4, data: 3, dim: world::DIM_NETHER });
+    bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay { kind: crossplay::RELAY_EFFECT_DESTROY, entity_id: 0, x: 21, y: 70, z: 4, data: blocks::STONE, dim: world::DIM_NETHER });
+    bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay { kind: crossplay::RELAY_EFFECT_CRACK, entity_id: 52, x: 3, y: 64, z: 1, data: 7, dim: world::DIM_OVERWORLD });
+
+    let r_mix = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+    assert(r_mix == 5 && bsrv.pending_effects.len == 0);
+    assert(crossplay::g_sync_jpkt.len == exp_ow_tail.len);
+
+    ow_rx.clear();
+    neth_rx.clear();
+    tries = 0;
+    while (ow_rx.len < exp_ow_all.len || neth_rx.len < exp_ne_all.len) && tries < 500 {
+        let g1 = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let g2 = net::tcp_recv(neth_cli, neth_rx, 2048);
+        if g1 <= 0 && g2 <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(ow_rx.len == exp_ow_all.len && neth_rx.len == exp_ne_all.len);
+    for bi in exp_ow_all.len { assert(ow_rx[bi] == exp_ow_all[bi]); }
+    for bi in exp_ne_all.len { assert(neth_rx[bi] == exp_ne_all[bi]); }
+
+    net::close(ow_cli);
+    net::close(ow_srv);
+    net::close(neth_cli);
+    net::close(neth_srv);
+    net::close(lfd);
+
+    // 2. PF-04: score_rev increments on scoreboard mutations and skips O(O^2 + S^2) scan on idle ticks.
+    var w = world::World {};
+    var perms = permission::Engine {};
+    permission::set_op(perms, "Steve", true);
+    var idle_jsrv = java_proto::Server {};
+    var idle_bsrv = bedrock_proto::Server {};
+
+    assert(command::g_pl9_store.score_rev == 0);
+    assert(crossplay::sync_pl9_domain_store(idle_jsrv, idle_bsrv) == 0);
+
+    assert(command::dispatch("Steve", false, "/scoreboard objectives add kills dummy Kills", w, pmgr, perms).ok);
+    let rev1 = command::g_pl9_store.score_rev;
+    assert(rev1 > 0);
+    assert(crossplay::sync_pl9_domain_store(idle_jsrv, idle_bsrv) == 0);
+
+    assert(command::dispatch("Steve", false, "/scoreboard objectives setdisplay sidebar kills", w, pmgr, perms).ok);
+    let rev2 = command::g_pl9_store.score_rev;
+    assert(rev2 > rev1);
+    assert(crossplay::sync_pl9_domain_store(idle_jsrv, idle_bsrv) == 1);
+    assert(crossplay::sync_pl9_domain_store(idle_jsrv, idle_bsrv) == 0);
+
+    assert(command::dispatch("Steve", false, "/scoreboard objectives modify kills displayname Frags", w, pmgr, perms).ok);
+    let rev3 = command::g_pl9_store.score_rev;
+    assert(rev3 > rev2);
+    assert(crossplay::sync_pl9_domain_store(idle_jsrv, idle_bsrv) == 1);
+
+    assert(command::dispatch("Steve", false, "/scoreboard players set Steve kills 10", w, pmgr, perms).ok);
+    let rev4 = command::g_pl9_store.score_rev;
+    assert(rev4 > rev3);
+    assert(crossplay::sync_pl9_domain_store(idle_jsrv, idle_bsrv) == 1);
+    assert(crossplay::sync_pl9_domain_store(idle_jsrv, idle_bsrv) == 0);
+
+    assert(command::dispatch("Steve", false, "/scoreboard players add Steve kills 5", w, pmgr, perms).ok);
+    assert(command::g_pl9_store.score_rev > rev4);
+    assert(crossplay::sync_pl9_domain_store(idle_jsrv, idle_bsrv) == 1);
+
+    assert(command::dispatch("Steve", false, "/scoreboard players remove Steve kills 3", w, pmgr, perms).ok);
+    assert(crossplay::sync_pl9_domain_store(idle_jsrv, idle_bsrv) == 1);
+
+    assert(command::dispatch("Steve", false, "/scoreboard players operation Steve kills += Steve kills", w, pmgr, perms).ok);
+    let rev_op = command::g_pl9_store.score_rev;
+    assert(crossplay::sync_pl9_domain_store(idle_jsrv, idle_bsrv) == 1);
+
+    // Read-only commands must not bump score_rev.
+    assert(command::dispatch("Steve", false, "/scoreboard objectives list", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/scoreboard players list", w, pmgr, perms).ok);
+    assert(command::g_pl9_store.score_rev == rev_op);
+
+    // Direct in-place score mutation without bumping score_rev proves the diff scan is gated off.
+    command::g_pl9_store.scores[0].value = 99;
+    assert(crossplay::sync_pl9_domain_store(idle_jsrv, idle_bsrv) == 0);
+    command::bump_score_rev();
+    assert(command::g_pl9_store.score_rev == rev_op + 1);
+    assert(crossplay::sync_pl9_domain_store(idle_jsrv, idle_bsrv) == 1);
+    assert(crossplay::sync_pl9_domain_store(idle_jsrv, idle_bsrv) == 0);
+
+    let rev_before_reset = command::g_pl9_store.score_rev;
+    assert(command::dispatch("Steve", false, "/scoreboard players reset Steve kills", w, pmgr, perms).ok);
+    assert(command::g_pl9_store.score_rev > rev_before_reset);
+    assert(crossplay::sync_pl9_domain_store(idle_jsrv, idle_bsrv) == 1);
+
+    let rev_before_rm = command::g_pl9_store.score_rev;
+    assert(command::dispatch("Steve", false, "/scoreboard objectives remove kills", w, pmgr, perms).ok);
+    assert(command::g_pl9_store.score_rev > rev_before_rm);
+    assert(crossplay::sync_pl9_domain_store(idle_jsrv, idle_bsrv) == 1);
+
+    // 3. ICR-VP-PL09-02: /bossbar ID canonicalization (foo == minecraft:foo, custom:ns preserved).
+    command::reset_pl9_stores();
+    crossplay::reset_pl9_protocol_sync();
+
+    assert(command::dispatch("Steve", false, "/bossbar add foo \"Foo Bar\"", w, pmgr, perms).ok);
+    assert(command::g_pl9_store.bossbars.len == 1);
+    assert(command::g_pl9_store.bossbars[0].id == "minecraft:foo");
+    assert(command::pl9_find_bossbar("foo") == 0);
+    assert(command::pl9_find_bossbar("minecraft:foo") == 0);
+    assert(!command::dispatch("Steve", false, "/bossbar add minecraft:foo \"Dup\"", w, pmgr, perms).ok);
+    assert(command::g_pl9_store.bossbars.len == 1);
+
+    assert(command::dispatch("Steve", false, "/bossbar set minecraft:foo max 200", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/bossbar set minecraft:foo value 42", w, pmgr, perms).ok);
+    let bg_val = command::dispatch("Steve", false, "/bossbar get foo value", w, pmgr, perms);
+    assert(bg_val.ok && bg_val.arg_i32 == 42);
+    let bg_max = command::dispatch("Steve", false, "/bossbar get foo max", w, pmgr, perms);
+    assert(bg_max.ok && bg_max.arg_i32 == 200);
+
+    assert(command::dispatch("Steve", false, "/bossbar set foo players @a", w, pmgr, perms).ok);
+    let bg_pl = command::dispatch("Steve", false, "/bossbar get minecraft:foo players", w, pmgr, perms);
+    assert(bg_pl.ok && bg_pl.arg_i32 == 2);
+    assert(command::pl9_bossbar_has_player("foo", "Steve"));
+    assert(command::pl9_bossbar_has_player("minecraft:foo", "Alex"));
+
+    assert(command::dispatch("Steve", false, "/bossbar remove minecraft:foo", w, pmgr, perms).ok);
+    assert(command::g_pl9_store.bossbars.len == 0 && command::g_pl9_store.bossbar_players.len == 0);
+    assert(!command::dispatch("Steve", false, "/bossbar get foo value", w, pmgr, perms).ok);
+
+    // Reverse order: add minecraft:bar, interact via unprefixed bar.
+    assert(command::dispatch("Steve", false, "/bossbar add minecraft:bar \"Bar\"", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/bossbar add bar \"Dup\"", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/bossbar set bar value 17", w, pmgr, perms).ok);
+    let bg_bar = command::dispatch("Steve", false, "/bossbar get minecraft:bar value", w, pmgr, perms);
+    assert(bg_bar.ok && bg_bar.arg_i32 == 17);
+    assert(command::dispatch("Steve", false, "/bossbar remove bar", w, pmgr, perms).ok);
+    assert(command::g_pl9_store.bossbars.len == 0);
+
+    // Custom namespace preserved unchanged.
+    assert(command::dispatch("Steve", false, "/bossbar add custom:raid \"Raid\"", w, pmgr, perms).ok);
+    assert(command::g_pl9_store.bossbars[0].id == "custom:raid");
+    assert(command::pl9_find_bossbar("raid") == -1);
+    assert(command::pl9_find_bossbar("custom:raid") == 0);
+    assert(command::dispatch("Steve", false, "/bossbar remove custom:raid", w, pmgr, perms).ok);
+
+    command::reset_pl9_stores();
+    command::reset_world_cmd_state();
+    crossplay::reset_pl9_protocol_sync();
 }

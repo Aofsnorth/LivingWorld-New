@@ -10,6 +10,46 @@ import world.world;
 
 var g_blk_name_scratch: u8[>..] = [];
 
+// Module-level zero-allocation spatial hash grid for O(N) drop & XP orb merging (VP-PF06 §2.5).
+const DROP_GRID_BUCKETS:         i64 = 256;
+const DROP_GRID_MASK:            u32 = 255;
+const DROP_MERGE_GRID_THRESHOLD: i64 = 16;
+const DROP_MERGE_RADIUS:         f64 = 0.5;
+
+var g_drop_grid_head:  i64[256] = [-1; 256];
+var g_drop_grid_gen:   u32[256] = [0; 256];
+var g_drop_grid_epoch: u32      = 0;
+var g_drop_grid_next:  i64[>..] = [];
+
+fn drop_grid_bucket(dim: i32, cx: i32, cy: i32, cz: i32) -> i64 {
+    let h: u32 = ((cx as! u32) * 73856093) ^ ((cy as! u32) * 19349663) ^ ((cz as! u32) * 83492791) ^ ((dim as! u32) * 2654435761);
+    let b: i64 = h & DROP_GRID_MASK;
+    return b;
+}
+
+fn drop_grid_begin(n: i64) {
+    g_drop_grid_epoch++;
+    if g_drop_grid_epoch == 0 {
+        for b in DROP_GRID_BUCKETS {
+            g_drop_grid_gen[b] = 0;
+        }
+        g_drop_grid_epoch = 1;
+    }
+    while g_drop_grid_next.len < n {
+        g_drop_grid_next.push(-1);
+    }
+}
+
+fn drop_grid_insert(idx: i64, dim: i32, x: f64, y: f64, z: f64) {
+    let b = drop_grid_bucket(dim, floor(x) as i32, floor(y) as i32, floor(z) as i32);
+    if g_drop_grid_gen[b] != g_drop_grid_epoch {
+        g_drop_grid_gen[b] = g_drop_grid_epoch;
+        g_drop_grid_head[b] = -1;
+    }
+    g_drop_grid_next[idx] = g_drop_grid_head[b];
+    g_drop_grid_head[b] = idx;
+}
+
 fn is_cactus_block(blk: u16) -> bool {
     return blk >= blocks::CACTUS && blk < blocks::CACTUS + 16;
 }
@@ -65,45 +105,133 @@ fn apply_fire_damage(s: Store&, id: i64) -> bool {
     return true;
 }
 
+fn try_merge_drop_pair(
+    s:      Store&,
+    i:      i64,
+    j:      i64,
+    iid:    u16,
+    dur:    i16,
+    pid:    i16,
+    max_st: i32,
+    ix:     f64,
+    iy:     f64,
+    iz:     f64,
+    idim:   i32,
+) -> bool {
+    if !s.items[j].alive || s.items[j].dim != idim
+        || s.items[j].stack.item_id != iid
+        || s.items[j].stack.durability != dur
+        || s.items[j].stack.potion_id != pid {
+        return false;
+    }
+    let dx = ix - s.items[j].x;
+    if abs(dx) > DROP_MERGE_RADIUS { return false; }
+    let dy = iy - s.items[j].y;
+    if abs(dy) > DROP_MERGE_RADIUS { return false; }
+    let dz = iz - s.items[j].z;
+    if abs(dz) > DROP_MERGE_RADIUS { return false; }
+    if dx * dx + dy * dy + dz * dz > MERGE_RADIUS_SQ { return false; }
+    let space = max_st - s.items[i].stack.count;
+    if space <= 0 { return true; }
+    let avail: i32 = s.items[j].stack.count;
+    let moved = if avail < space { avail } else { space };
+    s.items[i].stack.count = (s.items[i].stack.count + moved) as u8;
+    if s.items[j].age_ticks < s.items[i].age_ticks {
+        s.items[i].age_ticks = s.items[j].age_ticks;
+    }
+    if s.items[j].pickup_delay > s.items[i].pickup_delay {
+        s.items[i].pickup_delay = s.items[j].pickup_delay;
+    }
+    if moved >= avail {
+        s.items[j].alive = false;
+        s.items[j].despawn_notified = false;
+    } else {
+        s.items[j].stack.count = (avail - moved) as u8;
+    }
+    return s.items[i].stack.count >= max_st;
+}
+
 fn merge_nearby_drops(s: Store&) {
     let n = s.items.len;
     if n < 2 { return; }
+    if n <= DROP_MERGE_GRID_THRESHOLD {
+        for i in n {
+            if !s.items[i].alive || s.items[i].stack.count >= 64 { continue; }
+            let iid = s.items[i].stack.item_id;
+            let dur = s.items[i].stack.durability;
+            let pid = s.items[i].stack.potion_id;
+            let max_st: i32 = item::props(iid).max_stack;
+            if s.items[i].stack.count >= max_st { continue; }
+            let ix = s.items[i].x;
+            let iy = s.items[i].y;
+            let iz = s.items[i].z;
+            let idim = s.items[i].dim;
+            var j = i + 1;
+            while j < n {
+                if try_merge_drop_pair(s, i, j, iid, dur, pid, max_st, ix, iy, iz, idim) {
+                    break;
+                }
+                j++;
+            }
+        }
+        return;
+    }
+
+    // Build spatial hash chains in reverse order so bucket traversal visits indices ascending.
+    drop_grid_begin(n);
+    var ri = n - 1;
+    while ri >= 0 {
+        if s.items[ri].alive {
+            drop_grid_insert(ri, s.items[ri].dim, s.items[ri].x, s.items[ri].y, s.items[ri].z);
+        }
+        ri--;
+    }
+
     for i in n {
-        if !s.items[i].alive { continue; }
+        if !s.items[i].alive || s.items[i].stack.count >= 64 { continue; }
         let iid = s.items[i].stack.item_id;
         let dur = s.items[i].stack.durability;
         let pid = s.items[i].stack.potion_id;
-        let max_st = item::props(iid).max_stack as i32;
+        let max_st: i32 = item::props(iid).max_stack;
         if s.items[i].stack.count >= max_st { continue; }
-        var j = i + 1;
-        while j < n {
-            if s.items[j].alive && s.items[j].dim == s.items[i].dim && s.items[j].stack.item_id == iid && s.items[j].stack.durability == dur && s.items[j].stack.potion_id == pid {
-                let dx = s.items[i].x - s.items[j].x;
-                let dy = s.items[i].y - s.items[j].y;
-                let dz = s.items[i].z - s.items[j].z;
-                if dx * dx + dy * dy + dz * dz <= MERGE_RADIUS_SQ {
-                    let space = max_st - s.items[i].stack.count;
-                    if space > 0 {
-                        let avail = s.items[j].stack.count as i32;
-                        let moved = if avail < space { avail } else { space };
-                        s.items[i].stack.count = (s.items[i].stack.count + moved) as u8;
-                        if s.items[j].age_ticks < s.items[i].age_ticks {
-                            s.items[i].age_ticks = s.items[j].age_ticks;
+        let ix = s.items[i].x;
+        let iy = s.items[i].y;
+        let iz = s.items[i].z;
+        let idim = s.items[i].dim;
+        let cx = floor(ix) as i32;
+        let cy = floor(iy) as i32;
+        let cz = floor(iz) as i32;
+        var seen_b: u64[4] = [0; 4];
+        var full = false;
+        var ox: i32 = -1;
+        while ox <= 1 && !full {
+            var oy: i32 = -1;
+            while oy <= 1 && !full {
+                var oz: i32 = -1;
+                while oz <= 1 && !full {
+                    let b = drop_grid_bucket(idim, cx + ox, cy + oy, cz + oz);
+                    if g_drop_grid_gen[b] == g_drop_grid_epoch {
+                        let word = b >> 6;
+                        let bit: u64 = (1 as u64) << (b & 63);
+                        if (seen_b[word] & bit) == 0 {
+                            seen_b[word] = seen_b[word] | bit;
+                            var j = g_drop_grid_head[b];
+                            while j >= 0 {
+                                if j > i {
+                                    if try_merge_drop_pair(s, i, j, iid, dur, pid, max_st, ix, iy, iz, idim) {
+                                        full = true;
+                                        break;
+                                    }
+                                }
+                                j = g_drop_grid_next[j];
+                            }
                         }
-                        if s.items[j].pickup_delay > s.items[i].pickup_delay {
-                            s.items[i].pickup_delay = s.items[j].pickup_delay;
-                        }
-                        if moved >= avail {
-                            s.items[j].alive = false;
-                            s.items[j].despawn_notified = false;
-                        } else {
-                            s.items[j].stack.count = (avail - moved) as u8;
-                        }
-                        if s.items[i].stack.count >= max_st { break; }
                     }
+                    oz++;
                 }
+                oy++;
             }
-            j++;
+            ox++;
         }
     }
 }
@@ -414,34 +542,101 @@ fn tick_world(s: Store&, w: world::World&) {
     compact_dead(s);
 }
 
+fn try_merge_orb_pair(s: Store&, i: i64, j: i64, ix: f64, iy: f64, iz: f64, idim: i32) {
+    if !s.orbs[j].alive || s.orbs[j].dim != idim { return; }
+    let dx = ix - s.orbs[j].x;
+    if abs(dx) > DROP_MERGE_RADIUS { return; }
+    let dy = iy - s.orbs[j].y;
+    if abs(dy) > DROP_MERGE_RADIUS { return; }
+    let dz = iz - s.orbs[j].z;
+    if abs(dz) > DROP_MERGE_RADIUS { return; }
+    if dx * dx + dy * dy + dz * dz > MERGE_RADIUS_SQ { return; }
+    let exp_i: i64 = s.orbs[i].experience;
+    let sum = exp_i + s.orbs[j].experience;
+    if sum <= MAX_XP_ORB_VALUE {
+        s.orbs[i].experience = sum as i32;
+        if s.orbs[j].age_ticks < s.orbs[i].age_ticks {
+            s.orbs[i].age_ticks = s.orbs[j].age_ticks;
+        }
+        if s.orbs[j].pickup_delay > s.orbs[i].pickup_delay {
+            s.orbs[i].pickup_delay = s.orbs[j].pickup_delay;
+        }
+        s.orbs[j].alive = false;
+        s.orbs[j].despawn_notified = false;
+    }
+}
+
 // Vanilla Java 26.3 XP orb merging: orbs within 0.5 blocks combine XP (up to 32767) and keep younger age.
 fn merge_nearby_orbs(s: Store&) {
     let n = s.orbs.len;
     if n < 2 { return; }
-    for i in n {
-        if !s.orbs[i].alive { continue; }
-        var j = i + 1;
-        while j < n {
-            if s.orbs[j].alive && s.orbs[j].dim == s.orbs[i].dim {
-                let dx = s.orbs[i].x - s.orbs[j].x;
-                let dy = s.orbs[i].y - s.orbs[j].y;
-                let dz = s.orbs[i].z - s.orbs[j].z;
-                if dx * dx + dy * dy + dz * dz <= 0.25 {
-                    let sum = (s.orbs[i].experience as i64) + s.orbs[j].experience;
-                    if sum <= MAX_XP_ORB_VALUE {
-                        s.orbs[i].experience = sum as i32;
-                        if s.orbs[j].age_ticks < s.orbs[i].age_ticks {
-                            s.orbs[i].age_ticks = s.orbs[j].age_ticks;
-                        }
-                        if s.orbs[j].pickup_delay > s.orbs[i].pickup_delay {
-                            s.orbs[i].pickup_delay = s.orbs[j].pickup_delay;
-                        }
-                        s.orbs[j].alive = false;
-                        s.orbs[j].despawn_notified = false;
-                    }
-                }
+    if n <= DROP_MERGE_GRID_THRESHOLD {
+        for i in n {
+            if !s.orbs[i].alive || s.orbs[i].experience >= MAX_XP_ORB_VALUE { continue; }
+            let ix = s.orbs[i].x;
+            let iy = s.orbs[i].y;
+            let iz = s.orbs[i].z;
+            let idim = s.orbs[i].dim;
+            var j = i + 1;
+            while j < n {
+                try_merge_orb_pair(s, i, j, ix, iy, iz, idim);
+                if s.orbs[i].experience >= MAX_XP_ORB_VALUE { break; }
+                j++;
             }
-            j++;
+        }
+        return;
+    }
+
+    drop_grid_begin(n);
+    var ri = n - 1;
+    while ri >= 0 {
+        if s.orbs[ri].alive {
+            drop_grid_insert(ri, s.orbs[ri].dim, s.orbs[ri].x, s.orbs[ri].y, s.orbs[ri].z);
+        }
+        ri--;
+    }
+
+    for i in n {
+        if !s.orbs[i].alive || s.orbs[i].experience >= MAX_XP_ORB_VALUE { continue; }
+        let ix = s.orbs[i].x;
+        let iy = s.orbs[i].y;
+        let iz = s.orbs[i].z;
+        let idim = s.orbs[i].dim;
+        let cx = floor(ix) as i32;
+        let cy = floor(iy) as i32;
+        let cz = floor(iz) as i32;
+        var seen_b: u64[4] = [0; 4];
+        var full = false;
+        var ox: i32 = -1;
+        while ox <= 1 && !full {
+            var oy: i32 = -1;
+            while oy <= 1 && !full {
+                var oz: i32 = -1;
+                while oz <= 1 && !full {
+                    let b = drop_grid_bucket(idim, cx + ox, cy + oy, cz + oz);
+                    if g_drop_grid_gen[b] == g_drop_grid_epoch {
+                        let word = b >> 6;
+                        let bit: u64 = (1 as u64) << (b & 63);
+                        if (seen_b[word] & bit) == 0 {
+                            seen_b[word] = seen_b[word] | bit;
+                            var j = g_drop_grid_head[b];
+                            while j >= 0 {
+                                if j > i {
+                                    try_merge_orb_pair(s, i, j, ix, iy, iz, idim);
+                                    if s.orbs[i].experience >= MAX_XP_ORB_VALUE {
+                                        full = true;
+                                        break;
+                                    }
+                                }
+                                j = g_drop_grid_next[j];
+                            }
+                        }
+                    }
+                    oz++;
+                }
+                oy++;
+            }
+            ox++;
         }
     }
 }

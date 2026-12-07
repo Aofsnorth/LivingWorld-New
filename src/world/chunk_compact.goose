@@ -12,7 +12,10 @@ fn compact_block_sections(c: Chunk&) {
 
     for s in SECTIONS {
         let tag = c.block_secs[s];
-        if tag < 0 { continue; }
+        if tag < 0 {
+            set_section_counters_uniform(c, s, decode_uniform_block(tag));
+            continue;
+        }
 
         for h in 512 { ht_idx[h] = -1; }
         var pal_len:  i32  = 0;
@@ -156,7 +159,10 @@ checkfree fn is_section_uniform_block(c: Chunk&, sec: i32) -> bool, u16 {
 }
 
 checkfree fn is_section_uniform_sky(c: Chunk&, sec: i32) -> bool, u8 {
-    if sec < 0 || sec >= SECTIONS { return true, 15; }
+    if sec < 0 || sec >= SECTIONS {
+        if c.dim != 0 || sec < 0 { return true, 0; }
+        return true, 15;
+    }
     let tag = c.sky_secs[sec];
     if tag < 0 { return true, decode_uniform_sky(tag); }
     return false, 15;
@@ -170,7 +176,10 @@ checkfree fn is_section_uniform_blk(c: Chunk&, sec: i32) -> bool, u8 {
 }
 
 checkfree fn is_section_uniform_light(c: Chunk&, sec: i32) -> bool, u8 {
-    if sec < 0 || sec >= SECTIONS { return true, 0xF0; }
+    if sec < 0 || sec >= SECTIONS {
+        if c.dim != 0 || sec < 0 { return true, 0; }
+        return true, 0xF0;
+    }
     let stag = c.sky_secs[sec];
     let btag = c.blk_secs[sec];
     if stag < 0 && btag < 0 {
@@ -217,8 +226,8 @@ checkfree fn section_block_tier(c: Chunk&, sec: i32) -> i32 {
 
 // Loads a flat 98,304-entry block array directly into optimal uniform/4-bit/8-bit/16-bit pooled sections.
 fn load_from_flat_blocks(c: Chunk&, flat: const u16[:]) {
-    clear_blocks(c);
     if flat.len < CHUNK_VOLUME { return; }
+    clear_blocks(c);
 
     var pal:    u16[256] = [0; 256];
     var ht_idx: i16[512] = [-1; 512];

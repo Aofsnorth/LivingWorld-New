@@ -11,9 +11,11 @@
 namespace server;
 
 import std;
+import os;
 import core.config;
 import core.logging;
 import plugin.types;
+import plugin.discovery;
 import plugin.lifecycle;
 import plugin.scheduler;
 import plugin.registry;
@@ -21,9 +23,33 @@ import plugin.security;
 import plugin.coexistence;
 import plugin.telemetry;
 import plugin.persistence;
+import plugin.bridge;
 
-const EXT_DEFAULT_TICK_BUDGET_NS: i64 = 2000000; // 2 ms max per-tick extension budget
-const EXT_BREAKER_COOLDOWN_TICKS: u64 = 200;     // 10 s recovery cooldown at 20 TPS
+const EXT_DEFAULT_TICK_BUDGET_NS:  i64 = 2000000; // 2 ms max per-tick extension budget
+const EXT_BREAKER_COOLDOWN_TICKS:  u64 = 200;     // 10 s recovery cooldown at 20 TPS
+const EXT_MAX_SIDECARS:            i64 = 16;      // Fixed-capacity discovered sidecar table
+const EXT_SIDECAR_POLL_MAX_FRAMES: u32 = 8;       // Bounded per-tick IPC frames per sidecar
+const EXT_SIDECAR_STAGED:          u8  = 0;       // Discovered, not yet spawned
+const EXT_SIDECAR_RUNNING:         u8  = 1;       // Active stdio subprocess attached
+const EXT_SIDECAR_FAILED:          u8  = 2;       // Spawn or IPC failed (host_handle == -1)
+const EXT_SIDECAR_STOPPED:         u8  = 3;       // Cleanly stopped via teardown
+
+struct SidecarDescriptor {
+    id:              u8[..64]  = "",
+    root_path:       u8[..128] = "",
+    entry_path:      u8[..128] = "",
+    data_file:       u8[..128] = "",
+    runtime:         u8[..32]  = "",
+    protocol:        u8[..64]  = "",
+    owner_idx:       u16       = 0,
+    provider:        u8        = plugin::PROVIDER_NATIVE,
+    host_handle:     i32       = -1,
+    spawned:         bool      = false,
+    active:          bool      = false,
+    status:          u8        = EXT_SIDECAR_STAGED,
+    last_error_code: i32       = plugin::BRIDGE_OK,
+    last_error:      u8[..128] = "",
+}
 
 struct CircuitBreakerSlot {
     tripped:             bool = false,
@@ -35,32 +61,38 @@ struct CircuitBreakerSlot {
 }
 
 struct ExtensionRuntime {
-    enabled:            bool                            = false,
-    initialized:        bool                            = false,
-    tick_budget_ns:     i64                             = EXT_DEFAULT_TICK_BUDGET_NS,
-    manager:            plugin::ExtensionManager        = plugin::ExtensionManager {},
-    scheduler:          plugin::ExtScheduler            = plugin::ExtScheduler {},
-    registry:           plugin::ContentRegistry         = plugin::ContentRegistry {},
-    policy:             plugin::SecurityPolicy          = plugin::SecurityPolicy {},
-    audit:              plugin::SecurityAudit           = plugin::SecurityAudit {},
-    coexistence:        plugin::CoexistenceArbiter      = plugin::CoexistenceArbiter {},
-    telemetry:          plugin::ExtensionTelemetryStore = plugin::ExtensionTelemetryStore {},
-    kv:                 plugin::ExtKvStore              = plugin::ExtKvStore {},
-    breakers:           CircuitBreakerSlot[..64]        = [],
-    due_tags:           u32[..32]                       = [],
-    due_owners:         u16[..32]                       = [],
-    last_tick_tasks:    u16                             = 0,
-    tick_actions:       u32                             = 0,
-    total_ticks:        u64                             = 0,
-    total_tasks_polled: u64                             = 0,
-    budget_skips:       u64                             = 0,
-    circuit_trips:      u64                             = 0,
-    circuit_recoveries: u64                             = 0,
-    conflict_blocks:    u64                             = 0,
+    enabled:             bool                            = false,
+    initialized:         bool                            = false,
+    tick_budget_ns:      i64                             = EXT_DEFAULT_TICK_BUDGET_NS,
+    manager:             plugin::ExtensionManager        = plugin::ExtensionManager {},
+    scheduler:           plugin::ExtScheduler            = plugin::ExtScheduler {},
+    registry:            plugin::ContentRegistry         = plugin::ContentRegistry {},
+    policy:              plugin::SecurityPolicy          = plugin::SecurityPolicy {},
+    audit:               plugin::SecurityAudit           = plugin::SecurityAudit {},
+    coexistence:         plugin::CoexistenceArbiter      = plugin::CoexistenceArbiter {},
+    telemetry:           plugin::ExtensionTelemetryStore = plugin::ExtensionTelemetryStore {},
+    kv:                  plugin::ExtKvStore              = plugin::ExtKvStore {},
+    breakers:            CircuitBreakerSlot[..64]        = [],
+    due_tags:            u32[..32]                       = [],
+    due_owners:          u16[..32]                       = [],
+    last_tick_tasks:     u16                             = 0,
+    tick_actions:        u32                             = 0,
+    total_ticks:         u64                             = 0,
+    total_tasks_polled:  u64                             = 0,
+    budget_skips:        u64                             = 0,
+    circuit_trips:       u64                             = 0,
+    circuit_recoveries:  u64                             = 0,
+    conflict_blocks:     u64                             = 0,
+    sidecars:            SidecarDescriptor[..16]         = [],
+    discovered_count:    u32                             = 0,
+    enabled_count:       u32                             = 0,
+    auto_spawn_sidecars: bool                            = false,
+    sidecars_running:    u32                             = 0,
 }
 
 // Global dormant-by-default extension runtime host.
 var g_ext_runtime = ExtensionRuntime {};
+var g_ext_scan_scratch = plugin::DiskScanResult {};
 
 fn ext_append_provider(out: u8[>..]&, count: u32&, enabled: bool, name: const u8[:]) {
     if !enabled { return; }
@@ -108,6 +140,480 @@ fn ext_log_enabled_providers(cfg: config::ExtensionsConfig) {
         format(msg, "Extension runtime initialized (dir=", cfg.directory, ", active providers=[", list, "])");
     }
     logging::info("extensions", msg);
+}
+
+fn ext_is_provider_enabled(p: config::ExtensionsProvidersConfig, provider: u8) -> bool {
+    if provider == plugin::PROVIDER_NATIVE { return p.native_enabled; }
+    if provider == plugin::PROVIDER_BUKKIT { return p.bukkit_enabled; }
+    if provider == plugin::PROVIDER_FABRIC { return p.fabric_enabled; }
+    if provider == plugin::PROVIDER_FORGE { return p.forge_enabled; }
+    if provider == plugin::PROVIDER_NUKKIT { return p.nukkit_enabled; }
+    if provider == plugin::PROVIDER_POCKETMINE { return p.pocketmine_enabled; }
+    if provider == plugin::PROVIDER_DRAGONFLY { return p.dragonfly_enabled; }
+    if provider == plugin::PROVIDER_ENDSTONE { return p.endstone_enabled; }
+    if provider == plugin::PROVIDER_LEVILAMINA { return p.levilamina_enabled; }
+    if provider == plugin::PROVIDER_BEDROCK_ADDON { return p.bedrock_addons_enabled; }
+    if provider == plugin::PROVIDER_JAVA_DATAPACK { return p.java_data_packs_enabled; }
+    return false;
+}
+
+fn ext_enabled_provider_mask(p: config::ExtensionsProvidersConfig) -> u32 {
+    var mask: u32 = 0;
+    if p.native_enabled { mask |= plugin::disc_provider_bit(plugin::PROVIDER_NATIVE); }
+    if p.bukkit_enabled { mask |= plugin::disc_provider_bit(plugin::PROVIDER_BUKKIT); }
+    if p.fabric_enabled { mask |= plugin::disc_provider_bit(plugin::PROVIDER_FABRIC); }
+    if p.forge_enabled { mask |= plugin::disc_provider_bit(plugin::PROVIDER_FORGE); }
+    if p.nukkit_enabled { mask |= plugin::disc_provider_bit(plugin::PROVIDER_NUKKIT); }
+    if p.pocketmine_enabled { mask |= plugin::disc_provider_bit(plugin::PROVIDER_POCKETMINE); }
+    if p.dragonfly_enabled { mask |= plugin::disc_provider_bit(plugin::PROVIDER_DRAGONFLY); }
+    if p.endstone_enabled { mask |= plugin::disc_provider_bit(plugin::PROVIDER_ENDSTONE); }
+    if p.levilamina_enabled { mask |= plugin::disc_provider_bit(plugin::PROVIDER_LEVILAMINA); }
+    if p.bedrock_addons_enabled { mask |= plugin::disc_provider_bit(plugin::PROVIDER_BEDROCK_ADDON); }
+    if p.java_data_packs_enabled { mask |= plugin::disc_provider_bit(plugin::PROVIDER_JAVA_DATAPACK); }
+    return mask;
+}
+
+fn ext_display_kind(item: const plugin::DiskExtensionMeta&) -> const u8[:] {
+    if item.is_sidecar { return "sidecar"; }
+    if item.provider == plugin::PROVIDER_NATIVE { return "native"; }
+    if item.provider == plugin::PROVIDER_JAVA_DATAPACK { return "javaDataPacks"; }
+    if item.provider == plugin::PROVIDER_BEDROCK_ADDON { return "bedrockAddons"; }
+    return plugin::provider_name(item.provider);
+}
+
+fn ext_is_foreign_bytecode_archive(item: const plugin::DiskExtensionMeta&) -> bool {
+    if !item.is_archive { return false; }
+    return item.provider == plugin::PROVIDER_BUKKIT
+        || item.provider == plugin::PROVIDER_FABRIC
+        || item.provider == plugin::PROVIDER_FORGE
+        || item.provider == plugin::PROVIDER_NUKKIT
+        || item.provider == plugin::PROVIDER_POCKETMINE;
+}
+
+fn ext_join_rel_128(base: const u8[:], rel: const u8[:], out: u8[..128]&) {
+    out.clear();
+    if rel.len == 0 { return; }
+    var tmp: u8[>..] = [];
+    plugin::disc_join_path(base, rel, tmp);
+    plugin::copy_ext_128(out, tmp);
+}
+
+fn ext_trim_trailing_sep(path: const u8[:]) -> const u8[:] {
+    var end = path.len;
+    while end > 1 && (path[end - 1] == 47 || path[end - 1] == 92) {
+        if end == 3 && path[1] == 58 { break; }
+        end--;
+    }
+    return path[..end];
+}
+
+fn ext_parent_dir(path: const u8[:], out: u8[..128]&) {
+    out.clear();
+    let clean = ext_trim_trailing_sep(path);
+    var sep_idx: i64 = -1;
+    for i in clean.len { if clean[i] == 47 || clean[i] == 92 { sep_idx = i; } }
+    if sep_idx > 0 { plugin::copy_ext_128(out, clean[..sep_idx]); }
+}
+
+fn ext_paths_equal_norm(a: const u8[:], b: const u8[:]) -> bool {
+    let na = ext_trim_trailing_sep(a);
+    let nb = ext_trim_trailing_sep(b);
+    if na.len != nb.len { return false; }
+    for i in na.len {
+        let ca = if na[i] == 92 { 47 } else { na[i] };
+        let cb = if nb[i] == 92 { 47 } else { nb[i] };
+        if ca != cb { return false; }
+    }
+    return true;
+}
+
+fn ext_build_sibling_dir(parent: const u8[:], leaf: const u8[:], out: u8[..128]&) {
+    out.clear();
+    if parent.len == 0 {
+        plugin::copy_ext_128(out, leaf);
+        return;
+    }
+    var tmp: u8[>..] = [];
+    plugin::disc_join_path(parent, leaf, tmp);
+    plugin::copy_ext_128(out, tmp);
+}
+
+fn ext_record_sidecar(rt: ExtensionRuntime&, owner_idx: u16, item: const plugin::DiskExtensionMeta&) -> bool {
+    if rt.sidecars.len >= EXT_MAX_SIDECARS { return false; }
+    var desc = SidecarDescriptor {};
+    plugin::copy_ext_64(desc.id, item.id);
+    plugin::copy_ext_128(desc.root_path, item.root_path);
+    ext_join_rel_128(item.root_path, item.entry, desc.entry_path);
+    ext_join_rel_128(item.root_path, item.data_file, desc.data_file);
+    plugin::copy_ext_32(desc.runtime, item.ipc_runtime);
+    plugin::copy_ext_64(desc.protocol, item.ipc_protocol);
+    desc.owner_idx = owner_idx;
+    desc.provider = item.provider;
+    desc.active = true;
+    rt.sidecars.push(desc);
+    return true;
+}
+
+fn ext_host_sidecar_count(rt: const ExtensionRuntime&) -> i32 {
+    var n: i32 = 0;
+    for i in rt.sidecars.len { if rt.sidecars[i].active { n++; } }
+    return n;
+}
+
+fn ext_host_find_sidecar(rt: const ExtensionRuntime&, ext_id: const u8[:]) -> i32 {
+    if ext_id.len == 0 { return -1; }
+    for i in rt.sidecars.len {
+        if rt.sidecars[i].active && plugin::disc_lex_cmp(rt.sidecars[i].id, ext_id) == 0 { return i as i32; }
+    }
+    return -1;
+}
+
+// Opt-in guard via LIVINGWORLD_EXT_AUTO_SPAWN / LW_EXT_AUTO_SPAWN (default false).
+fn ext_sidecar_auto_spawn_env() -> bool {
+    var val: u8[>..] = [];
+    if !env("LIVINGWORLD_EXT_AUTO_SPAWN", val) || val.len == 0 {
+        val.clear();
+        if !env("LW_EXT_AUTO_SPAWN", val) || val.len == 0 { return false; }
+    }
+    return plugin::disc_eq_ci(val, "1") || plugin::disc_eq_ci(val, "true") || plugin::disc_eq_ci(val, "yes") || plugin::disc_eq_ci(val, "on");
+}
+
+fn ext_sidecar_safe_arg(s: const u8[:]) -> bool {
+    for i in s.len { if s[i] < 32 || s[i] == 127 || s[i] == 34 || s[i] == 39 { return false; } }
+    return true;
+}
+
+fn ext_sidecar_safe_runtime(s: const u8[:]) -> bool {
+    if !ext_sidecar_safe_arg(s) { return false; }
+    for i in s.len { if s[i] == 92 || s[i] == 47 || s[i] == 32 || s[i] == 9 { return false; } }
+    return true;
+}
+
+fn ext_sidecar_append_arg(out: u8[>..]&, arg: const u8[:]) {
+    var has_space = false;
+    for i in arg.len { if arg[i] == 32 || arg[i] == 9 { has_space = true; break; } }
+    if has_space { out.push(34); }
+    out.append(arg);
+    if has_space { out.push(34); }
+}
+
+fn ext_sidecar_rel_entry(root: const u8[:], entry: const u8[:]) -> const u8[:] {
+    let nr = ext_trim_trailing_sep(root);
+    if nr.len == 0 || entry.len <= nr.len + 1 { return entry; }
+    for i in nr.len {
+        let ca = if nr[i] == 92 { 47 } else { nr[i] };
+        let cb = if entry[i] == 92 { 47 } else { entry[i] };
+        if ca != cb { return entry; }
+    }
+    if entry[nr.len] == 47 || entry[nr.len] == 92 { return entry[nr.len + 1..]; }
+    return entry;
+}
+
+fn ext_sidecar_close_handle(h: i32) {
+    if h > 0 { let _ = plugin::lw_ext_host_stop_process(h); let _ = plugin::lw_ext_host_destroy(h); }
+}
+
+fn ext_sidecar_err(err_out: u8[..128]&, msg: const u8[:], code: i32) -> i32 {
+    plugin::copy_ext_128(err_out, msg);
+    return code;
+}
+
+fn ext_sidecar_fail(rt: ExtensionRuntime&, idx: i64, code: i32, reason: const u8[:]) {
+    rt.sidecars[idx].host_handle = -1;
+    rt.sidecars[idx].spawned = false;
+    rt.sidecars[idx].status = EXT_SIDECAR_FAILED;
+    rt.sidecars[idx].last_error_code = code;
+    plugin::copy_ext_128(rt.sidecars[idx].last_error, reason);
+    let owner = rt.sidecars[idx].owner_idx as i64;
+    if plugin::valid_ext_idx(rt.manager, owner) { plugin::copy_ext_128(rt.manager.records[owner].last_error, reason); }
+    var wmsg: u8[>..] = [];
+    format(wmsg, "Sidecar failed: ", rt.sidecars[idx].id, " (runtime=", rt.sidecars[idx].runtime, ", code=", code, "): ", reason);
+    logging::warn("extensions", wmsg);
+}
+
+fn ext_sidecar_build_cmd(desc: const SidecarDescriptor&, out_cmd: u8[>..]&, err_out: u8[..128]&) -> i32 {
+    out_cmd.clear();
+    err_out.clear();
+    if desc.runtime.len == 0 && desc.entry_path.len == 0 { return ext_sidecar_err(err_out, "sidecar missing runtime and entry path", plugin::BRIDGE_ERR_INVALID_ARG); }
+    if !ext_sidecar_safe_runtime(desc.runtime) || !ext_sidecar_safe_arg(desc.entry_path) || !ext_sidecar_safe_arg(desc.root_path) {
+        return ext_sidecar_err(err_out, "sidecar command contains disallowed characters", plugin::BRIDGE_ERR_INVALID_ARG);
+    }
+    if desc.root_path.len > 0 && !is_dir(desc.root_path) { return ext_sidecar_err(err_out, "sidecar root directory not found", plugin::BRIDGE_ERR_SPAWN_FAILED); }
+    if desc.entry_path.len > 0 && !file_exists(desc.entry_path) { return ext_sidecar_err(err_out, "sidecar entry file not found", plugin::BRIDGE_ERR_SPAWN_FAILED); }
+    let entry_arg = ext_sidecar_rel_entry(desc.root_path, desc.entry_path);
+    if desc.runtime.len == 0 || plugin::disc_eq_ci(desc.runtime, "native") || plugin::disc_eq_ci(desc.runtime, "exec") || plugin::disc_eq_ci(desc.runtime, "binary") {
+        if entry_arg.len == 0 { return ext_sidecar_err(err_out, "sidecar direct runtime requires entry path", plugin::BRIDGE_ERR_INVALID_ARG); }
+        ext_sidecar_append_arg(out_cmd, entry_arg);
+        return plugin::BRIDGE_OK;
+    }
+    let is_java = plugin::disc_eq_ci(desc.runtime, "java") || plugin::disc_eq_ci(desc.runtime, "jvm");
+    let is_node = plugin::disc_eq_ci(desc.runtime, "node") || plugin::disc_eq_ci(desc.runtime, "nodejs");
+    let is_php = plugin::disc_eq_ci(desc.runtime, "php") || plugin::disc_eq_ci(desc.runtime, "pocketmine-php");
+    let is_py = plugin::disc_eq_ci(desc.runtime, "python") || plugin::disc_eq_ci(desc.runtime, "python3") || plugin::disc_eq_ci(desc.runtime, "py") || plugin::disc_eq_ci(desc.runtime, "endstone-python");
+    if !is_java && !is_node && !is_php && !is_py {
+        return ext_sidecar_err(err_out, "sidecar runtime not in allowlist", plugin::BRIDGE_ERR_INVALID_ARG);
+    }
+    if entry_arg.len == 0 { return ext_sidecar_err(err_out, "sidecar interpreter requires entry path", plugin::BRIDGE_ERR_INVALID_ARG); }
+    if is_java {
+        out_cmd.append("java");
+        if entry_arg.len >= 4 && plugin::disc_eq_ci(entry_arg[entry_arg.len - 4..], ".jar") { out_cmd.append(" -jar"); }
+    } else if is_node { out_cmd.append("node"); }
+    else if is_php { out_cmd.append("php"); }
+    else { out_cmd.append("python3"); }
+    if entry_arg.len > 0 { out_cmd.push(32); ext_sidecar_append_arg(out_cmd, entry_arg); }
+    return plugin::BRIDGE_OK;
+}
+
+// Fail-safe stdio spawn for a staged sidecar; guarded against double-spawn (`host_handle >= 0`).
+fn ext_host_spawn_sidecar(rt: ExtensionRuntime&, sidecar_idx: i64) -> bool {
+    if sidecar_idx < 0 || sidecar_idx >= rt.sidecars.len || !rt.sidecars[sidecar_idx].active || rt.sidecars[sidecar_idx].host_handle >= 0 { return false; }
+    var cmdline: u8[>..]   = [];
+    var err_buf: u8[..128] = "";
+    let brc = ext_sidecar_build_cmd(rt.sidecars[sidecar_idx], cmdline, err_buf);
+    if brc != plugin::BRIDGE_OK { ext_sidecar_fail(rt, sidecar_idx, brc, err_buf); return false; }
+    let handle = plugin::lw_ext_host_create(rt.sidecars[sidecar_idx].provider);
+    if handle <= 0 { ext_sidecar_fail(rt, sidecar_idx, handle, "failed to allocate bridge host slot"); return false; }
+    let rc = plugin::lw_ext_host_spawn_stdio(handle, cmdline, rt.sidecars[sidecar_idx].root_path);
+    if rc != plugin::BRIDGE_OK { ext_sidecar_close_handle(handle); ext_sidecar_fail(rt, sidecar_idx, rc, "failed to spawn sidecar stdio process"); return false; }
+    if plugin::lw_ext_host_is_alive(handle) <= 0 { ext_sidecar_close_handle(handle); ext_sidecar_fail(rt, sidecar_idx, plugin::BRIDGE_ERR_EOF, "sidecar exited immediately on startup"); return false; }
+    rt.sidecars[sidecar_idx].host_handle = handle;
+    rt.sidecars[sidecar_idx].spawned = true;
+    rt.sidecars[sidecar_idx].status = EXT_SIDECAR_RUNNING;
+    rt.sidecars[sidecar_idx].last_error_code = plugin::BRIDGE_OK;
+    rt.sidecars[sidecar_idx].last_error.clear();
+    rt.sidecars_running++;
+    var imsg: u8[>..] = [];
+    format(imsg, "Sidecar spawned: ", rt.sidecars[sidecar_idx].id, " (handle=", handle, ", runtime=", rt.sidecars[sidecar_idx].runtime, ")");
+    logging::info("extensions", imsg);
+    return true;
+}
+
+fn ext_host_spawn_all_sidecars(rt: ExtensionRuntime&) -> u32 {
+    var spawned: u32 = 0;
+    for i in rt.sidecars.len { if rt.sidecars[i].active && rt.sidecars[i].host_handle < 0 && ext_host_spawn_sidecar(rt, i) { spawned++; } }
+    return spawned;
+}
+
+// Stops and destroys a single sidecar handle idempotently (zero zombie processes).
+fn ext_host_stop_sidecar(rt: ExtensionRuntime&, sidecar_idx: i64) -> bool {
+    if sidecar_idx < 0 || sidecar_idx >= rt.sidecars.len { return false; }
+    let h = rt.sidecars[sidecar_idx].host_handle;
+    if h < 0 {
+        rt.sidecars[sidecar_idx].spawned = false;
+        if rt.sidecars[sidecar_idx].status == EXT_SIDECAR_RUNNING { rt.sidecars[sidecar_idx].status = EXT_SIDECAR_STOPPED; }
+        return false;
+    }
+    ext_sidecar_close_handle(h);
+    rt.sidecars[sidecar_idx].host_handle = -1;
+    rt.sidecars[sidecar_idx].spawned = false;
+    rt.sidecars[sidecar_idx].status = EXT_SIDECAR_STOPPED;
+    if rt.sidecars_running > 0 { rt.sidecars_running--; }
+    return true;
+}
+
+fn ext_host_stop_all_sidecars(rt: ExtensionRuntime&) -> u32 {
+    var stopped: u32 = 0;
+    for i in rt.sidecars.len { if ext_host_stop_sidecar(rt, i) { stopped++; } }
+    rt.sidecars_running = 0;
+    return stopped;
+}
+
+// Non-blocking bounded stdio I/O poll across running sidecars; reaps exited/EOF children cleanly.
+fn ext_host_poll_sidecars(rt: ExtensionRuntime&, max_frames_per_host: u32) -> i32 {
+    var total_frames: i32 = 0;
+    for i in rt.sidecars.len {
+        let h = rt.sidecars[i].host_handle;
+        if !rt.sidecars[i].active || h <= 0 { continue; }
+        let rc = plugin::lw_ext_host_poll_io(h, max_frames_per_host);
+        if rc < 0 || (rc == 0 && plugin::lw_ext_host_is_alive(h) == 0) {
+            ext_sidecar_close_handle(h);
+            if rt.sidecars_running > 0 { rt.sidecars_running--; }
+            rt.telemetry.total_ipc_drops++;
+            let code = if rc < 0 { rc } else { plugin::BRIDGE_ERR_EOF };
+            let msg: const u8[:] = if code == plugin::BRIDGE_ERR_EOF { "sidecar exited or closed stdio" } else { "sidecar stdio poll error" };
+            ext_sidecar_fail(rt, i, code, msg);
+            continue;
+        }
+        total_frames += rc;
+    }
+    return total_frames;
+}
+
+fn ext_host_sidecar_write(rt: const ExtensionRuntime&, sidecar_idx: i64, payload: const u8[:]) -> i32 {
+    if sidecar_idx < 0 || sidecar_idx >= rt.sidecars.len || payload.len == 0 || payload[payload.len - 1] == 10 { return plugin::BRIDGE_ERR_INVALID_ARG; }
+    let h = rt.sidecars[sidecar_idx].host_handle;
+    if !rt.sidecars[sidecar_idx].active || h <= 0 { return plugin::BRIDGE_ERR_NOT_RUNNING; }
+    return plugin::lw_ext_host_push_outbound(h, payload);
+}
+
+fn ext_host_sidecar_read(rt: const ExtensionRuntime&, sidecar_idx: i64, out: u8[>..]&) -> i32 {
+    out.clear();
+    if sidecar_idx < 0 || sidecar_idx >= rt.sidecars.len { return plugin::BRIDGE_ERR_INVALID_ARG; }
+    let h = rt.sidecars[sidecar_idx].host_handle;
+    if !rt.sidecars[sidecar_idx].active || h <= 0 { return plugin::BRIDGE_ERR_NOT_RUNNING; }
+    return plugin::lw_ext_host_pop_inbound(h, out);
+}
+
+fn ext_log_dir_discovery(dir_path: const u8[:], res: const plugin::DiskScanResult&, start_idx: i64, end_idx: i64, log_empty: bool) {
+    let count = end_idx - start_idx;
+    if count <= 0 {
+        if log_empty {
+            var empty_msg: u8[>..] = [];
+            format(empty_msg, "Discovered 0 extension(s) in ", dir_path);
+            logging::info("extensions", empty_msg);
+        }
+        return;
+    }
+    var msg: u8[>..] = [];
+    format(msg, "Discovered ", count, " extension(s) in ", dir_path, ": ");
+    var i = start_idx;
+    while i < end_idx {
+        if i > start_idx { msg.append(", "); }
+        format(msg, res.items[i].id, "@", res.items[i].version, " (", ext_display_kind(res.items[i]), ")");
+        i++;
+    }
+    logging::info("extensions", msg);
+}
+
+fn ext_scan_and_log_dir(dir_path: const u8[:], dir_kind: u8, mode_str: const u8[:], prov_mask: u32, res: plugin::DiskScanResult&, log_empty: bool) -> u32 {
+    if dir_path.len == 0 || !is_dir(dir_path) { return 0; }
+    let start = res.items.len;
+    let added = plugin::discovery_scan_dir(dir_path, dir_kind, mode_str, prov_mask, res);
+    let end = res.items.len;
+    plugin::disk_scan_sort_range(res, start, end);
+    ext_log_dir_discovery(dir_path, res, start, end, log_empty);
+    return added;
+}
+
+// Scans `cfg.extensions.directory` plus optional sibling standard directories
+// (`plugins/`, `mods/`, `addons/`, `datapacks/`), registers provider-enabled
+// entries into `rt.manager`, transitions eligible entries to `EXT_STATE_ENABLED`,
+// and records discovered IPC sidecars into `rt.sidecars`.
+fn ext_host_discover_and_load(rt: ExtensionRuntime&, cfg: config::Config) -> u32 {
+    if !cfg.extensions.enabled || !cfg.extensions.auto_discover || !rt.initialized { return 0; }
+    plugin::disk_scan_reset(g_ext_scan_scratch);
+    let _ = ext_host_stop_all_sidecars(rt);
+    rt.sidecars.clear();
+    rt.discovered_count = 0;
+    rt.enabled_count = 0;
+
+    let mode_str = config::server_mode_name(cfg.server_mode);
+    let prov_mask = ext_enabled_provider_mask(cfg.extensions.providers);
+
+    var primary_dir: u8[..128] = "";
+    if cfg.extensions.directory.len > 0 { plugin::copy_ext_128(primary_dir, cfg.extensions.directory); }
+    else { plugin::copy_ext_128(primary_dir, "extensions"); }
+
+    let _ = ext_scan_and_log_dir(primary_dir, plugin::DISC_DIR_EXTENSIONS, mode_str, prov_mask, g_ext_scan_scratch, true);
+
+    var parent: u8[..128] = "";
+    ext_parent_dir(primary_dir, parent);
+
+    var plugins_dir:   u8[..128] = "";
+    var mods_dir:      u8[..128] = "";
+    var addons_dir:    u8[..128] = "";
+    var datapacks_dir: u8[..128] = "";
+    ext_build_sibling_dir(parent, "plugins", plugins_dir);
+    ext_build_sibling_dir(parent, "mods", mods_dir);
+    ext_build_sibling_dir(parent, "addons", addons_dir);
+    ext_build_sibling_dir(parent, "datapacks", datapacks_dir);
+
+    if !ext_paths_equal_norm(plugins_dir, primary_dir) {
+        let _ = ext_scan_and_log_dir(plugins_dir, plugin::DISC_DIR_PLUGINS, mode_str, prov_mask, g_ext_scan_scratch, false);
+    }
+    if cfg.plugins_dir.len > 0
+        && !ext_paths_equal_norm(cfg.plugins_dir, primary_dir)
+        && !ext_paths_equal_norm(cfg.plugins_dir, plugins_dir) {
+        let _ = ext_scan_and_log_dir(cfg.plugins_dir, plugin::DISC_DIR_PLUGINS, mode_str, prov_mask, g_ext_scan_scratch, false);
+    }
+    if !ext_paths_equal_norm(mods_dir, primary_dir) {
+        let _ = ext_scan_and_log_dir(mods_dir, plugin::DISC_DIR_MODS, mode_str, prov_mask, g_ext_scan_scratch, false);
+    }
+    if !ext_paths_equal_norm(addons_dir, primary_dir) {
+        let _ = ext_scan_and_log_dir(addons_dir, plugin::DISC_DIR_ADDONS, mode_str, prov_mask, g_ext_scan_scratch, false);
+    }
+    if !ext_paths_equal_norm(datapacks_dir, primary_dir) {
+        let _ = ext_scan_and_log_dir(datapacks_dir, plugin::DISC_DIR_DATAPACKS, mode_str, prov_mask, g_ext_scan_scratch, false);
+    }
+
+    rt.discovered_count = g_ext_scan_scratch.items.len as u32;
+    if g_ext_scan_scratch.items.len == 0 { return 0; }
+
+    var reg_item_idxs:    i64[..64] = [];
+    var reg_rec_idxs:     i64[..64] = [];
+    var skipped_disabled: u32       = 0;
+
+    for i in g_ext_scan_scratch.items.len {
+        let item .= g_ext_scan_scratch.items[i];
+        if !item.active { continue; }
+        if !ext_is_provider_enabled(cfg.extensions.providers, item.provider) {
+            skipped_disabled++;
+            continue;
+        }
+        var m = plugin::ExtensionManifest {};
+        plugin::copy_ext_64(m.id, item.id);
+        if item.name.len > 0 { plugin::copy_ext_64(m.name, item.name); }
+        else { plugin::copy_ext_64(m.name, item.id); }
+        if item.version.len > 0 { plugin::copy_ext_32(m.version, item.version); }
+        else { plugin::copy_ext_32(m.version, "1.0.0"); }
+        plugin::copy_ext_32(m.api_version, item.api_version);
+        m.provider = item.provider;
+        m.capabilities = if item.has_cap_mask { item.capability_mask & rt.policy.default_caps } else { rt.policy.default_caps };
+
+        let rec_idx = plugin::register_discovered(rt.manager, m);
+        if rec_idx >= 0 && reg_rec_idxs.len < 64 {
+            reg_item_idxs.push(i);
+            reg_rec_idxs.push(rec_idx);
+        }
+    }
+
+    if reg_rec_idxs.len > 0 {
+        let _ = plugin::validate_all(rt.manager);
+        let resolved_ok = plugin::resolve_all(rt.manager);
+        if !resolved_ok {
+            logging::warn("extensions", "Dependency resolution failed for one or more extensions; enabling independent validated entries");
+        }
+
+        for k in reg_rec_idxs.len {
+            let rec_idx = reg_rec_idxs[k];
+            let item .= g_ext_scan_scratch.items[reg_item_idxs[k]];
+            let st = rt.manager.records[rec_idx].state;
+            if st == plugin::EXT_STATE_FAILED {
+                var wmsg: u8[>..] = [];
+                format(wmsg, "Extension failed validation: ", item.id, " (", rt.manager.records[rec_idx].last_error, ")");
+                logging::warn("extensions", wmsg);
+                continue;
+            }
+            if !resolved_ok && st == plugin::EXT_STATE_VALIDATED && rt.manager.records[rec_idx].manifest.deps.len == 0 {
+                rt.manager.records[rec_idx].state = plugin::EXT_STATE_RESOLVED;
+            }
+            if ext_is_foreign_bytecode_archive(item) {
+                plugin::copy_ext_128(rt.manager.records[rec_idx].last_error, "archive discovered; requires external runtime sidecar");
+                var amsg: u8[>..] = [];
+                format(amsg, "Staged archive ", item.id, " (", plugin::provider_name(item.provider), ") awaiting external sidecar host");
+                logging::info("extensions", amsg);
+                continue;
+            }
+            if plugin::load_extension(rt.manager, rec_idx) && plugin::enable_extension(rt.manager, rec_idx) {
+                let grant_mask = rt.manager.records[rec_idx].manifest.capabilities & rt.policy.default_caps & plugin::CAP_ALL_MASK;
+                let _ = plugin::grant_capabilities(rt.manager, rec_idx, grant_mask);
+                if item.is_sidecar && ext_record_sidecar(rt, rec_idx as u16, item) {
+                    let sidx = rt.sidecars.len - 1;
+                    var smsg: u8[>..] = [];
+                    format(smsg, "Sidecar registered: ", rt.sidecars[sidx].id, "@", item.version, " (runtime=", rt.sidecars[sidx].runtime, ", protocol=", rt.sidecars[sidx].protocol, ", entry=", rt.sidecars[sidx].entry_path, ")");
+                    logging::info("extensions", smsg);
+                }
+            }
+        }
+    }
+
+    var spawned_sidecars: u32 = 0;
+    if rt.auto_spawn_sidecars && rt.sidecars.len > 0 { spawned_sidecars = ext_host_spawn_all_sidecars(rt); }
+    rt.enabled_count = plugin::count_by_state(rt.manager, plugin::EXT_STATE_ENABLED);
+    var summary: u8[>..] = [];
+    format(summary, "Extensions ready: ", rt.enabled_count, " enabled, ", reg_rec_idxs.len, " registered, ", skipped_disabled, " provider-disabled, ", rt.sidecars.len, " sidecar(s) staged, ", spawned_sidecars, " spawned");
+    logging::info("extensions", summary);
+    return rt.enabled_count;
 }
 
 fn ext_ensure_breaker_slot(rt: ExtensionRuntime&, owner_idx: i64) -> bool {
@@ -219,6 +725,9 @@ fn ext_host_unload_owner(rt: ExtensionRuntime&, owner_idx: u16) -> u32 {
     if !rt.enabled || !rt.initialized { return 0; }
     let removed_subs = plugin::unsubscribe_owner(rt.coexistence, owner_idx);
     let removed_cmds = plugin::unregister_cmd_routes_for_owner(rt.coexistence, owner_idx);
+    for i in rt.sidecars.len {
+        if rt.sidecars[i].active && rt.sidecars[i].owner_idx == owner_idx { let _ = ext_host_stop_sidecar(rt, i); }
+    }
     let idx = owner_idx as i64;
     if plugin::valid_ext_idx(rt.manager, idx) {
         rt.manager.records[idx].state = plugin::EXT_STATE_DISABLED;
@@ -261,10 +770,13 @@ fn ext_host_step_event_cancel(
 // When disabled, leaves the runtime completely dormant with zero allocations or I/O.
 fn ext_runtime_init(rt: ExtensionRuntime&, cfg: config::Config) -> bool {
     if !cfg.extensions.enabled {
+        if rt.sidecars.len > 0 { let _ = ext_host_stop_all_sidecars(rt); }
         rt.enabled = false;
         rt.initialized = false;
         return false;
     }
+    let want_auto_spawn = rt.auto_spawn_sidecars || ext_sidecar_auto_spawn_env();
+    if rt.sidecars.len > 0 { let _ = ext_host_stop_all_sidecars(rt); }
 
     plugin::manager_init(rt.manager, plugin::DEFAULT_FAULT_THRESHOLD);
     rt.scheduler.tasks.clear();
@@ -304,15 +816,25 @@ fn ext_runtime_init(rt: ExtensionRuntime&, cfg: config::Config) -> bool {
     rt.circuit_trips = 0;
     rt.circuit_recoveries = 0;
     rt.conflict_blocks = 0;
+    rt.sidecars.clear();
+    rt.discovered_count = 0;
+    rt.enabled_count = 0;
+    rt.auto_spawn_sidecars = want_auto_spawn;
+    rt.sidecars_running = 0;
     rt.enabled = true;
     rt.initialized = true;
 
     ext_log_enabled_providers(cfg.extensions);
+    if cfg.extensions.auto_discover { let _ = ext_host_discover_and_load(rt, cfg); }
     return true;
 }
 
 // Cleanly unloads extensions in reverse topological order and clears owned resources.
 fn ext_runtime_shutdown(rt: ExtensionRuntime&) {
+    if rt.sidecars.len > 0 { let _ = ext_host_stop_all_sidecars(rt); }
+    rt.sidecars.clear();
+    rt.auto_spawn_sidecars = false;
+    rt.sidecars_running = 0;
     if !rt.enabled && !rt.initialized { return; }
     let _ = plugin::unload_all_reverse(rt.manager);
     rt.scheduler.tasks.clear();
@@ -323,6 +845,8 @@ fn ext_runtime_shutdown(rt: ExtensionRuntime&) {
     rt.coexistence.routes.clear();
     rt.coexistence.route_count = 0;
     rt.breakers.clear();
+    rt.discovered_count = 0;
+    rt.enabled_count = 0;
     if rt.kv.dirty { let _ = plugin::kv_mark_flushed(rt.kv); }
     plugin::kv_store_init(rt.kv, plugin::PERSIST_SCHEMA_VERSION);
     rt.telemetry.entries.clear();
@@ -347,6 +871,9 @@ fn ext_runtime_tick(rt: ExtensionRuntime&, current_tick: u64) -> u16 {
 
     if rt.circuit_trips > rt.circuit_recoveries {
         let _ = ext_host_try_recover_breakers(rt, current_tick);
+    }
+    if rt.sidecars_running > 0 {
+        let _ = ext_host_poll_sidecars(rt, EXT_SIDECAR_POLL_MAX_FRAMES);
     }
     if rt.scheduler.tasks.len == 0 { return 0; }
 

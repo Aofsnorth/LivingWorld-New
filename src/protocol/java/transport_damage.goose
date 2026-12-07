@@ -3,7 +3,11 @@ namespace java_proto;
 
 import std;
 import gameplay.blocks;
+import gameplay.item;
+import gameplay.experience;
+import command.command;
 import entity.player;
+import entity.drops;
 import entity.sound;
 import protocol.java_packets;
 import protocol.java_packets.damage_feedback;
@@ -32,8 +36,134 @@ const EFFECT_HURT_FLAG_SMALL_FALL:       i32 = 4;
 const EFFECT_HURT_FLAG_CRIT:             i32 = 8;
 const EFFECT_HURT_FLAG_SYNC_BEDROCK_OWN: i32 = 16;
 
-var g_contact_near: u8[>..] = [];
-var g_contact_burn: u8[>..] = [];
+struct PendingDeathItemDrop {
+    dim:   i32             = 0,
+    x:     f64             = 0.0,
+    y:     f64             = 0.0,
+    z:     f64             = 0.0,
+    stack: item::ItemStack = item::ItemStack {},
+}
+
+struct PendingDeathXpDrop {
+    dim:    i32 = 0,
+    x:      f64 = 0.0,
+    y:      f64 = 0.0,
+    z:      f64 = 0.0,
+    amount: i32 = 0,
+}
+
+var g_contact_near:        u8[>..]                   = [];
+var g_contact_burn:        u8[>..]                   = [];
+var g_pending_death_items: PendingDeathItemDrop[>..] = [];
+var g_pending_death_xp:    PendingDeathXpDrop[>..]   = [];
+
+// Centralized vanishing_curse predicate. ItemStack does not yet carry an EnchantSet field
+// (see gameplay/item/registry.goose); once it does, check ENCH_VANISHING_CURSE here.
+fn item_has_vanishing_curse(stack: item::ItemStack) -> bool {
+    if item::is_empty(stack) { return false; }
+    return false;
+}
+
+// Vanilla keepInventory death drop & XP handling (ICR-VP-PL06-01).
+// Idempotent: clears dropped slots and resets xp_state immediately so calling from both
+// emit_fatal_player_death and tick_players_phase cannot double-drop on the same death.
+fn apply_player_death_drops(p: player::Player&) {
+    if command::g_gamerules.keep_inventory { return; }
+    let drop_y = p.y + 0.5;
+    for i in player::INVENTORY_SIZE {
+        let st = p.inventory[i];
+        if !item::is_empty(st) {
+            if !item_has_vanishing_curse(st) {
+                g_pending_death_items.push(PendingDeathItemDrop {
+                    dim:   p.dim,
+                    x:     p.x,
+                    y:     drop_y,
+                    z:     p.z,
+                    stack: st,
+                });
+            }
+            p.inventory[i] = item::empty_stack();
+        }
+    }
+    if p.gamemode != 3 {
+        let xp_drop = experience::death_xp_drop(p.xp_state.level);
+        if xp_drop > 0 {
+            g_pending_death_xp.push(PendingDeathXpDrop {
+                dim:    p.dim,
+                x:      p.x,
+                y:      drop_y,
+                z:      p.z,
+                amount: xp_drop,
+            });
+        }
+    }
+    p.xp_state = experience::State {};
+}
+
+fn drop_conn_transient_items(c: JavaConn&, p: player::Player&) {
+    let drop_y = p.y + 0.5;
+    if !item::is_empty(c.cursor) {
+        if !item_has_vanishing_curse(c.cursor) {
+            g_pending_death_items.push(PendingDeathItemDrop {
+                dim:   p.dim,
+                x:     p.x,
+                y:     drop_y,
+                z:     p.z,
+                stack: c.cursor,
+            });
+        }
+        c.cursor = item::empty_stack();
+    }
+    for i in c.craft_grid.len {
+        let st = c.craft_grid[i];
+        if !item::is_empty(st) {
+            if !item_has_vanishing_curse(st) {
+                g_pending_death_items.push(PendingDeathItemDrop {
+                    dim:   p.dim,
+                    x:     p.x,
+                    y:     drop_y,
+                    z:     p.z,
+                    stack: st,
+                });
+            }
+            c.craft_grid[i] = item::empty_stack();
+        }
+    }
+    for i in c.enchant_slots.len {
+        let st = c.enchant_slots[i];
+        if !item::is_empty(st) {
+            if !item_has_vanishing_curse(st) {
+                g_pending_death_items.push(PendingDeathItemDrop {
+                    dim:   p.dim,
+                    x:     p.x,
+                    y:     drop_y,
+                    z:     p.z,
+                    stack: st,
+                });
+            }
+            c.enchant_slots[i] = item::empty_stack();
+        }
+    }
+}
+
+fn has_pending_death_drops() -> bool {
+    return g_pending_death_items.len > 0 || g_pending_death_xp.len > 0;
+}
+
+fn flush_pending_death_drops(drop_store: drops::Store&) {
+    if g_pending_death_items.len > 0 {
+        for &d in g_pending_death_items {
+            let _ = drops::spawn_dim(drop_store, d.dim, d.x, d.y, d.z, d.stack);
+        }
+        g_pending_death_items.clear();
+    }
+    if g_pending_death_xp.len > 0 {
+        for &xpd in g_pending_death_xp {
+            let _ = drops::spawn_xp_split_dim(drop_store, xpd.dim, xpd.amount, xpd.x, xpd.y, xpd.z);
+        }
+        g_pending_death_xp.clear();
+    }
+}
 
 // Queue a cross-edition hurt/death visual relay for Bedrock observers without altering Java wire output.
 fn queue_java_hurt_relay(s: Server&, p: player::Player&, extra_flags: i32) {
@@ -251,14 +381,27 @@ fn sync_player_command_damage(
 }
 
 // Verified Java 26.3 fatal death tail sequence:
+// [when immediate_respawn=true: owner GameEvent(11, 1.0) so client suppresses DeathScreen before kill] ->
 // owner player_combat_kill (translate NBT) -> observer+owner system_chat (translate NBT) ->
 // observer+owner entity_event(3) -> mark death_sent & pending_death_health (single T+1 SetHealth(0.0)) ->
 // queue T+1 health metadata (0.0) and T+1 set_entity_motion.
 fn emit_fatal_player_death(s: Server&, pmgr: player::Manager&, idx: i64, cause: const u8[:]) {
     if idx < 0 || idx >= pmgr.players.len { return; }
-    let key = death_translate_key_for_cause(cause);
     let peid = pmgr.players[idx].entity_id;
+    for &c in s.conns {
+        if c.fd >= 0 && c.state == ConnState.Play && c.entity_id == peid {
+            if c.death_sent { return; }
+            break;
+        }
+    }
+    let key = death_translate_key_for_cause(cause);
     let pdim = pmgr.players[idx].dim;
+    apply_player_death_drops(pmgr.players[idx]);
+    if command::g_gamerules.immediate_respawn {
+        g_transport_pkt.clear();
+        java_packets::encode_immediate_respawn_event(g_transport_pkt, true);
+        send_owner(s, peid, g_transport_pkt);
+    }
     g_transport_pkt.clear();
     java_packets::encode_player_combat_kill_translate(
         g_transport_pkt, peid, key, pmgr.players[idx].username);
@@ -280,6 +423,9 @@ fn emit_fatal_player_death(s: Server&, pmgr: player::Manager&, idx: i64, cause: 
         if c.fd >= 0 && c.state == ConnState.Play && c.entity_id == peid {
             c.death_sent = true;
             c.pending_death_health = true;
+            if !command::g_gamerules.keep_inventory {
+                drop_conn_transient_items(c, pmgr.players[idx]);
+            }
             break;
         }
     }

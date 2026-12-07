@@ -1,10 +1,11 @@
-// Vanilla weather state machine: Clear -> Rain -> Thunder with smooth transitions,
-// exact Java 26.3 dual-timer cycle, multiplicative thunder levels, and lightning conditions.
+// Vanilla weather state machine with smooth transitions, exact Java 26.3 independent
+// dual-timer cycle, multiplicative thunder levels, and lightning conditions.
 //
 // Public invariants:
 // - `rain_level` and `thunder_level` transition smoothly in `[0.0, 1.0]` by `WEATHER_LEVEL_STEP (0.01)` per 20 Hz tick,
-//   snapping at `0.0001`/`0.9999`; active thresholds are `rain >= 0.2` and `thunder >= 0.9`.
+//   snapping at `0.0001`/`0.9999`; active thresholds are `rain_level > 0.2` and `thunder_level * rain_level > 0.9`.
 // - Dual-timer RNG bounds match Java 26.3 `ServerLevel` UniformInt constants; sky darkening caps at `SKY_DARKENING_MAX = 11`.
+// - `WeatherState::phase` reflects `(raining, thundering)`: `Thunder` when both true, `Rain` when raining only, `Clear` otherwise.
 namespace weather;
 
 import std;
@@ -15,7 +16,6 @@ import world.weather_sleep;
 const TICKS_PER_SECOND:         i32 = 20;
 const DEFAULT_CLEAR_TICKS:      i32 = 12000;
 const DEFAULT_PHASE_TICKS:      i32 = 6000;
-const MIN_FALLBACK_SEC:         i32 = 120;
 const WEATHER_LEVEL_STEP:       f32 = 0.01;
 const WEATHER_LEVEL_SNAP_HI:    f32 = 0.9999;
 const WEATHER_LEVEL_SNAP_LO:    f32 = 0.0001;
@@ -58,6 +58,12 @@ struct WeatherState {
     durations:             config::WeatherDurations = config::WeatherDurations {},
     lightning_cooldown:    i32                      = 0,
     lightning_pending:     bool                     = false,
+    clear_weather_time:    i32                      = 0,
+    rain_time:             i32                      = 0,
+    thunder_time:          i32                      = 0,
+    raining:               bool                     = false,
+    thundering:            bool                     = false,
+    cycle_synced:          bool                     = false,
 }
 
 // Vanilla Java 26.3 ServerLevel / WeatherData independent dual-timer weather cycle.
@@ -114,21 +120,138 @@ fn roll_uniform_ticks(lo: i32, hi: i32, r: rng&) -> i32 {
     return lo + (r.rand_int(span) as i32);
 }
 
-fn roll_ticks(min_sec: i32, max_sec: i32, r: rng&) -> i32 {
-    let lo = if min_sec > 0 { min_sec } else { MIN_FALLBACK_SEC };
-    let hi = if max_sec >= lo { max_sec } else { lo };
-    if lo == hi { return lo * TICKS_PER_SECOND; }
-    let span = hi - lo + 1;
-    let sec = lo + (r.rand_int(span) as i32);
-    return sec * TICKS_PER_SECOND;
+fn resolve_duration_bounds(min_sec: i32, max_sec: i32, default_lo: i32, default_hi: i32) -> i32, i32 {
+    let lo = if min_sec > 0 { min_sec * TICKS_PER_SECOND } else { default_lo };
+    let raw_hi = if max_sec > 0 { max_sec * TICKS_PER_SECOND } else { default_hi };
+    let hi = if raw_hi >= lo { raw_hi } else { lo };
+    return lo, hi;
+}
+
+fn phase_from_flags(raining: bool, thundering: bool) -> Phase {
+    if !raining { return Phase.Clear; }
+    if thundering { return Phase.Thunder; }
+    return Phase.Rain;
+}
+
+fn effective_ticks_left(w: WeatherState&) -> i32 {
+    if w.clear_weather_time > 0 { return w.clear_weather_time; }
+    if w.raining && w.thundering {
+        if w.rain_time > 0 && w.thunder_time > 0 {
+            return if w.rain_time <= w.thunder_time { w.rain_time } else { w.thunder_time };
+        }
+        return if w.rain_time > 0 { w.rain_time } else { w.thunder_time };
+    }
+    return w.rain_time;
+}
+
+fn advance_timer(
+    t:              i32,
+    active:         bool,
+    active_lo:      i32,
+    active_hi:      i32,
+    idle_lo:        i32,
+    idle_hi:        i32,
+    roll_on_toggle: bool,
+    r:              rng&,
+) -> i32, bool {
+    if t > 0 {
+        let next = t - 1;
+        if next == 0 {
+            let flipped = !active;
+            if roll_on_toggle {
+                let rolled = if flipped {
+                    roll_uniform_ticks(active_lo, active_hi, r)
+                } else {
+                    roll_uniform_ticks(idle_lo, idle_hi, r)
+                };
+                return rolled, flipped;
+            }
+            return 0, flipped;
+        }
+        return next, active;
+    }
+    let rolled = if active {
+        roll_uniform_ticks(active_lo, active_hi, r)
+    } else {
+        roll_uniform_ticks(idle_lo, idle_hi, r)
+    };
+    return rolled, active;
+}
+
+fn ensure_cycle_synced(w: WeatherState&) {
+    if w.cycle_synced { return; }
+    w.cycle_synced = true;
+    let has_cycle_fields = w.clear_weather_time > 0 || w.rain_time > 0 || w.thunder_time > 0 || w.raining || w.thundering;
+    if has_cycle_fields { return; }
+    let t = if w.ticks_left > 0 { w.ticks_left } else { 0 };
+    match w.phase {
+        Clear => {
+            w.raining = false;
+            w.thundering = false;
+            w.rain_time = t;
+            w.thunder_time = 0;
+        },
+        Rain => {
+            w.raining = true;
+            w.thundering = false;
+            w.rain_time = t;
+            w.thunder_time = t;
+        },
+        Thunder => {
+            w.raining = true;
+            w.thundering = true;
+            w.rain_time = t;
+            w.thunder_time = t;
+        },
+    }
+}
+
+fn set_clear(w: WeatherState&, duration_ticks: i32) {
+    let dur = if duration_ticks > 0 { duration_ticks } else { 0 };
+    w.clear_weather_time = dur;
+    w.rain_time = 0;
+    w.thunder_time = 0;
+    w.raining = false;
+    w.thundering = false;
+    w.phase = Phase.Clear;
+    w.ticks_left = dur;
+    w.lightning_cooldown = 0;
+    w.lightning_pending = false;
+    w.cycle_synced = true;
+}
+
+fn set_rain(w: WeatherState&, duration_ticks: i32) {
+    let dur = if duration_ticks > 0 { duration_ticks } else { DEFAULT_CLEAR_TICKS };
+    w.clear_weather_time = 0;
+    w.rain_time = dur;
+    w.thunder_time = dur;
+    w.raining = true;
+    w.thundering = false;
+    w.phase = Phase.Rain;
+    w.ticks_left = dur;
+    w.lightning_cooldown = 0;
+    w.lightning_pending = false;
+    w.cycle_synced = true;
+}
+
+fn set_thunder(w: WeatherState&, duration_ticks: i32) {
+    let dur = if duration_ticks > 0 { duration_ticks } else { DEFAULT_CLEAR_TICKS };
+    w.clear_weather_time = 0;
+    w.rain_time = dur;
+    w.thunder_time = dur;
+    w.raining = true;
+    w.thundering = true;
+    w.phase = Phase.Thunder;
+    w.ticks_left = dur;
+    w.cycle_synced = true;
 }
 
 fn set_phase(w: WeatherState&, p: Phase, duration_ticks: i32) {
-    w.phase = p;
-    w.ticks_left = if duration_ticks > 0 { duration_ticks } else { DEFAULT_PHASE_TICKS };
-    if p != Phase.Thunder {
-        w.lightning_cooldown = 0;
-        w.lightning_pending = false;
+    let dur = if duration_ticks > 0 { duration_ticks } else { DEFAULT_PHASE_TICKS };
+    match p {
+        Clear => set_clear(w, dur),
+        Rain => set_rain(w, dur),
+        Thunder => set_thunder(w, dur),
     }
 }
 
@@ -153,12 +276,26 @@ fn is_thundering(w: WeatherState&) -> bool {
     return (w.thunder_level * w.rain_level) > THUNDER_ACTIVE_THRESHOLD;
 }
 
-// Vanilla ServerLevel.resetWeatherCycle(): clears rain/thunder when players sleep through the night.
+// Vanilla ServerLevel.resetWeatherCycle(): clears rain/thunder on wake only when
+// doWeatherCycle is enabled and Level.isRaining() (rain_level > 0.2) or isThundering().
 fn reset_on_sleep(w: WeatherState&, r: rng&) -> bool {
     if !w.cycle_enabled { return false; }
-    if w.phase == Phase.Clear && w.rain_level <= 0.0 && w.thunder_level <= 0.0 { return false; }
+    if !is_raining(w) && !is_thundering(w) { return false; }
+    let clr_lo, clr_hi = resolve_duration_bounds(
+        w.durations.clear_min_sec,
+        w.durations.clear_max_sec,
+        VANILLA_RAIN_DELAY_MIN,
+        VANILLA_RAIN_DELAY_MAX,
+    );
+    let clear_ticks = roll_uniform_ticks(clr_lo, clr_hi, r);
     w.phase = Phase.Clear;
-    w.ticks_left = roll_ticks(w.durations.clear_min_sec, w.durations.clear_max_sec, r);
+    w.ticks_left = clear_ticks;
+    w.clear_weather_time = 0;
+    w.rain_time = clear_ticks;
+    w.thunder_time = 0;
+    w.raining = false;
+    w.thundering = false;
+    w.cycle_synced = true;
     w.o_rain_level = w.rain_level;
     w.o_thunder_level = w.thunder_level;
     w.rain_level = 0.0;
@@ -170,7 +307,8 @@ fn reset_on_sleep(w: WeatherState&, r: rng&) -> bool {
     return true;
 }
 
-// Full sleep night-skip execution: checks eligibility, advances dayTime to next morning when
+// Full sleep night-skip execution: checks eligibility using Vanilla Level.isRaining() (rain_level > 0.2)
+// and Level.isThundering() (thunder_level * rain_level > 0.9), advances dayTime to next morning when
 // doDaylightCycle is enabled, and clears weather when doWeatherCycle is enabled.
 fn perform_sleep_skip(
     day_time:          i64,
@@ -178,8 +316,8 @@ fn perform_sleep_skip(
     w:                 WeatherState&,
     r:                 rng&,
 ) -> i64, bool, bool {
-    let raining = is_raining(w) || w.phase != Phase.Clear;
-    let thundering = is_thundering(w) || w.phase == Phase.Thunder;
+    let raining = is_raining(w);
+    let thundering = is_thundering(w);
     if !can_sleep_at(day_time, raining, thundering) {
         return day_time, false, false;
     }
@@ -244,43 +382,84 @@ fn roll_skeleton_horse_trap(
     return roll < threshold;
 }
 
+// Vanilla Java 26.3 ServerLevel.advanceWeatherCycle() semantics on WeatherState.
+// Rerolls timers immediately on decrement-to-zero transitions to keep legacy `ticks_left`
+// populated for callers inspecting duration on the transition tick.
 fn tick(w: WeatherState&, r: rng&) -> bool {
-    var changed = false;
+    let prev_phase = w.phase;
+    ensure_cycle_synced(w);
+
     if w.cycle_enabled {
-        w.ticks_left--;
-        if w.ticks_left <= 0 {
-            changed = true;
-            match w.phase {
-                Clear => {
-                    w.phase = Phase.Rain;
-                    w.ticks_left = roll_ticks(w.durations.rain_min_sec, w.durations.rain_max_sec, r);
-                },
-                Rain => {
-                    if r.rand_int(3) == 0 {
-                        w.phase = Phase.Thunder;
-                        w.ticks_left = roll_ticks(w.durations.thunder_min_sec, w.durations.thunder_max_sec, r);
-                    } else {
-                        w.phase = Phase.Clear;
-                        w.ticks_left = roll_ticks(w.durations.clear_min_sec, w.durations.clear_max_sec, r);
-                    }
-                },
-                Thunder => {
-                    w.phase = Phase.Clear;
-                    w.ticks_left = roll_ticks(w.durations.clear_min_sec, w.durations.clear_max_sec, r);
-                },
-            }
+        if w.clear_weather_time > 0 {
+            w.clear_weather_time--;
+            w.thunder_time = if w.thundering { 0 } else { 1 };
+            w.rain_time = if w.raining { 0 } else { 1 };
+            w.thundering = false;
+            w.raining = false;
+        } else {
+            let th_dur_lo, th_dur_hi = resolve_duration_bounds(
+                w.durations.thunder_min_sec,
+                w.durations.thunder_max_sec,
+                VANILLA_THUNDER_DURATION_MIN,
+                VANILLA_THUNDER_DURATION_MAX,
+            );
+            let th_del_lo, th_del_hi = resolve_duration_bounds(
+                w.durations.clear_min_sec,
+                w.durations.clear_max_sec,
+                VANILLA_THUNDER_DELAY_MIN,
+                VANILLA_THUNDER_DELAY_MAX,
+            );
+            let next_th_t, next_th = advance_timer(
+                w.thunder_time,
+                w.thundering,
+                th_dur_lo,
+                th_dur_hi,
+                th_del_lo,
+                th_del_hi,
+                true,
+                r,
+            );
+            w.thunder_time = next_th_t;
+            w.thundering = next_th;
+
+            let rn_dur_lo, rn_dur_hi = resolve_duration_bounds(
+                w.durations.rain_min_sec,
+                w.durations.rain_max_sec,
+                VANILLA_RAIN_DURATION_MIN,
+                VANILLA_RAIN_DURATION_MAX,
+            );
+            let rn_del_lo, rn_del_hi = resolve_duration_bounds(
+                w.durations.clear_min_sec,
+                w.durations.clear_max_sec,
+                VANILLA_RAIN_DELAY_MIN,
+                VANILLA_RAIN_DELAY_MAX,
+            );
+            let next_rn_t, next_rn = advance_timer(
+                w.rain_time,
+                w.raining,
+                rn_dur_lo,
+                rn_dur_hi,
+                rn_del_lo,
+                rn_del_hi,
+                true,
+                r,
+            );
+            w.rain_time = next_rn_t;
+            w.raining = next_rn;
         }
+        w.ticks_left = effective_ticks_left(w);
     }
 
-    let target_rain:    f32 = match w.phase { Clear => 0.0, _ => 1.0 };
-    let target_thunder: f32 = match w.phase { Thunder => 1.0, _ => 0.0 };
-    let prev_rain:      f32 = w.rain_level;
-    let prev_thunder:   f32 = w.thunder_level;
+    w.phase = phase_from_flags(w.raining, w.thundering);
+    let changed = w.phase != prev_phase;
+
+    let prev_rain:    f32 = w.rain_level;
+    let prev_thunder: f32 = w.thunder_level;
 
     w.o_rain_level = prev_rain;
     w.o_thunder_level = prev_thunder;
-    w.rain_level = step_weather_level(w.rain_level, target_rain);
-    w.thunder_level = step_weather_level(w.thunder_level, target_thunder);
+    w.thunder_level = step_weather_level(w.thunder_level, if w.thundering { 1.0 } else { 0.0 });
+    w.rain_level = step_weather_level(w.rain_level, if w.raining { 1.0 } else { 0.0 });
 
     w.rain_level_changed = w.rain_level != prev_rain;
     w.thunder_level_changed = w.thunder_level != prev_thunder;
@@ -356,47 +535,39 @@ fn vanilla_is_thundering(vc: VanillaWeatherCycle&) -> bool {
 
 fn vanilla_tick(vc: VanillaWeatherCycle&, r: rng&) {
     if vc.cycle_enabled {
-        var clear_t = vc.clear_weather_time;
-        var thunder_t = vc.thunder_time;
-        var rain_t = vc.rain_time;
-        var is_th = vc.thundering;
-        var is_rn = vc.raining;
-
-        if clear_t > 0 {
-            clear_t--;
-            thunder_t = if is_th { 0 } else { 1 };
-            rain_t = if is_rn { 0 } else { 1 };
-            is_th = false;
-            is_rn = false;
+        if vc.clear_weather_time > 0 {
+            vc.clear_weather_time--;
+            vc.thunder_time = if vc.thundering { 0 } else { 1 };
+            vc.rain_time = if vc.raining { 0 } else { 1 };
+            vc.thundering = false;
+            vc.raining = false;
         } else {
-            if thunder_t > 0 {
-                thunder_t--;
-                if thunder_t == 0 {
-                    is_th = !is_th;
-                }
-            } else if is_th {
-                thunder_t = roll_uniform_ticks(VANILLA_THUNDER_DURATION_MIN, VANILLA_THUNDER_DURATION_MAX, r);
-            } else {
-                thunder_t = roll_uniform_ticks(VANILLA_THUNDER_DELAY_MIN, VANILLA_THUNDER_DELAY_MAX, r);
-            }
+            let next_th_t, next_th = advance_timer(
+                vc.thunder_time,
+                vc.thundering,
+                VANILLA_THUNDER_DURATION_MIN,
+                VANILLA_THUNDER_DURATION_MAX,
+                VANILLA_THUNDER_DELAY_MIN,
+                VANILLA_THUNDER_DELAY_MAX,
+                false,
+                r,
+            );
+            vc.thunder_time = next_th_t;
+            vc.thundering = next_th;
 
-            if rain_t > 0 {
-                rain_t--;
-                if rain_t == 0 {
-                    is_rn = !is_rn;
-                }
-            } else if is_rn {
-                rain_t = roll_uniform_ticks(VANILLA_RAIN_DURATION_MIN, VANILLA_RAIN_DURATION_MAX, r);
-            } else {
-                rain_t = roll_uniform_ticks(VANILLA_RAIN_DELAY_MIN, VANILLA_RAIN_DELAY_MAX, r);
-            }
+            let next_rn_t, next_rn = advance_timer(
+                vc.rain_time,
+                vc.raining,
+                VANILLA_RAIN_DURATION_MIN,
+                VANILLA_RAIN_DURATION_MAX,
+                VANILLA_RAIN_DELAY_MIN,
+                VANILLA_RAIN_DELAY_MAX,
+                false,
+                r,
+            );
+            vc.rain_time = next_rn_t;
+            vc.raining = next_rn;
         }
-
-        vc.clear_weather_time = clear_t;
-        vc.thunder_time = thunder_t;
-        vc.rain_time = rain_t;
-        vc.thundering = is_th;
-        vc.raining = is_rn;
     }
 
     let prev_rain = vc.rain_level;

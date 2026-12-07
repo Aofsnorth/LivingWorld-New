@@ -11,6 +11,7 @@ import gameplay.permission;
 import gameplay.container;
 import command.command;
 import world.world;
+import world.persistence;
 import world.weather;
 import world.terrain;
 import entity.falling;
@@ -26,8 +27,16 @@ import server.tick_state;
 import server.tick_boss_raid;
 import server.extension_host;
 
-var g_be_cmd_xp_pkt:          u8[>..]  = [];
-var g_pending_be_cmd_hp_eids: i32[>..] = [];
+const EVICT_MAX_SCAN_PER_TICK: i64 = 128;
+
+var g_be_cmd_xp_pkt:           u8[>..]                                  = [];
+var g_pending_be_cmd_hp_eids:  i32[>..]                                 = [];
+var g_pending_java_falling:    java_proto::PendingFallingSummon[>..]    = [];
+var g_pending_bedrock_falling: bedrock_proto::PendingFallingSummon[>..] = [];
+var g_pending_boss_summons:    boss::PendingBossSummon[>..]             = [];
+var g_evict_pdim:              i32[>..]                                 = [];
+var g_evict_pcx:               i32[>..]                                 = [];
+var g_evict_pcz:               i32[>..]                                 = [];
 
 fn queue_pending_be_cmd_hp(eid: i32) {
     for cur in g_pending_be_cmd_hp_eids {
@@ -62,6 +71,10 @@ fn apply_console_command_result(
             },
             KickPlayer => {
                 let _ = crossplay::kick_player(java_srv, rt.bedrock_srv, players, res.target_name, res.extra_text);
+            },
+            BanPlayer => {
+                let _ = java_proto::kick_banned_players(java_srv, players, res.target_name, res.extra_text, res.arg_i32);
+                let _ = bedrock_proto::kick_banned_players(rt.bedrock_srv, players, res.target_name, res.extra_text, res.arg_i32);
             },
             SetGamemode => {
                 crossplay::sync_player_gamemode(java_srv, rt.bedrock_srv, players, res.target_name, permission::is_op(perms, res.target_name));
@@ -170,23 +183,23 @@ fn apply_console_command_result(
 // snapshots. The Java adapter only publishes the accepted domain transitions.
 fn tick_command_instant_health(java_srv: java_proto::Server&, players: player::Manager&, simulate: bool) {
     if java_proto::has_pending_falling_summons() {
-        var pending: java_proto::PendingFallingSummon[>..] = [];
-        java_proto::drain_pending_falling_summons(pending);
-        for pf in pending {
+        g_pending_java_falling.clear();
+        java_proto::drain_pending_falling_summons(g_pending_java_falling);
+        for pf in g_pending_java_falling {
             let _ = falling::spawn_dim(g_falling, pf.dim, pf.x, pf.y, pf.z, pf.block_state);
         }
     }
     if bedrock_proto::has_pending_falling_summons() {
-        var pending_be: bedrock_proto::PendingFallingSummon[>..] = [];
-        bedrock_proto::drain_pending_falling_summons(pending_be);
-        for pf in pending_be {
+        g_pending_bedrock_falling.clear();
+        bedrock_proto::drain_pending_falling_summons(g_pending_bedrock_falling);
+        for pf in g_pending_bedrock_falling {
             let _ = falling::spawn_dim(g_falling, pf.dim, pf.x, pf.y, pf.z, pf.block_state);
         }
     }
     if boss::has_pending_boss_summons() {
-        var pending_boss: boss::PendingBossSummon[>..] = [];
-        boss::drain_pending_boss_summons(pending_boss);
-        for pb in pending_boss {
+        g_pending_boss_summons.clear();
+        boss::drain_pending_boss_summons(g_pending_boss_summons);
+        for pb in g_pending_boss_summons {
             if pb.kind == boss::BOSS_SUMMON_WITHER {
                 start_wither_summoned_dim(g_boss_raid, pb.x, pb.y, pb.z, pb.dim);
             } else if pb.kind == boss::BOSS_SUMMON_ENDER_DRAGON {
@@ -275,8 +288,12 @@ fn tick_players_phase(
                 } else {
                     crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64, tick_cause);
                 }
+                java_proto::apply_player_death_drops(p);
                 p.pending_hurt = false;
             } else if p.death_ticks < DEATH_POOF_TICKS {
+                if p.death_ticks == 0 {
+                    java_proto::apply_player_death_drops(p);
+                }
                 p.death_ticks++;
                 if p.death_ticks == DEATH_POOF_TICKS && p.edition == version::Edition.Java {
                     let pdim = p.dim;
@@ -336,6 +353,7 @@ fn tick_players_phase(
                     bedrock_proto::sync_player_vitals(rt.bedrock_srv, p, w.age as! u64, true, false);
                 }
             }
+            java_proto::apply_player_death_drops(p);
             p.pending_hurt = false;
             continue;
         }
@@ -482,6 +500,16 @@ fn tick_overworld_sleep_skip(
     return true;
 }
 
+fn chunk_near_cached_players(dim: i32, cx: i32, cz: i32, keep_r: i32) -> bool {
+    for i in g_evict_pdim.len {
+        if g_evict_pdim[i] != dim { continue; }
+        if world::abs_i32(cx - g_evict_pcx[i]) <= keep_r && world::abs_i32(cz - g_evict_pcz[i]) <= keep_r {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn evict_far_chunks_multiplayer_budgeted(
     w:          world::World&,
     players:    player::Manager&,
@@ -490,14 +518,28 @@ fn evict_far_chunks_multiplayer_budgeted(
     budget_ns:  i64,
 ) -> i64, bool {
     let start_ns = clock_ns();
+    g_evict_pdim.clear();
+    g_evict_pcx.clear();
+    g_evict_pcz.clear();
+    for &p in players.players {
+        if !p.online { continue; }
+        g_evict_pdim.push(p.dim);
+        g_evict_pcx.push(world::floor_div16(floor(p.x) as i32));
+        g_evict_pcz.push(world::floor_div16(floor(p.z) as i32));
+    }
     var evicted:   i64 = 0;
     var attempted: i64 = 0;
+    var scanned:   i64 = 0;
     while w.eviction_chunk_cursor < w.chunks.len {
+        if scanned >= EVICT_MAX_SCAN_PER_TICK || (scanned > 0 && (scanned & 31) == 0 && (clock_ns() - start_ns) >= budget_ns) {
+            return evicted, true;
+        }
+        scanned++;
         let i = w.eviction_chunk_cursor;
         let cdim = w.chunks[i].dim;
         let ccx = w.chunks[i].cx;
         let ccz = w.chunks[i].cz;
-        if chunk_near_any_online_player(players, cdim, ccx, ccz, keep_r) {
+        if chunk_near_cached_players(cdim, ccx, ccz, keep_r) {
             w.eviction_chunk_cursor++;
             continue;
         }
@@ -585,9 +627,12 @@ fn tick_maintenance_phase(
             did_evict = true;
         }
     }
-    if !logging::tui_active {
-        g_cmd_line.clear();
-        if net::stdin_readline(g_cmd_line) {
+    // Poll headless console stdin at 5 Hz (every 4 ticks, draining up to 8 queued lines)
+    // to cut idle non-blocking stdin syscalls 4x without delaying interactive commands (VP-PF02 PF-22).
+    if !logging::tui_active && (rt.ticks_executed % 4) == 0 {
+        for _ in 8 {
+            g_cmd_line.clear();
+            if !net::stdin_readline(g_cmd_line) { break; }
             let res = command::dispatch("console", true, g_cmd_line, w, players, perms);
             if res.output.len > 0 {
                 logging::info("console", res.output);
@@ -596,29 +641,56 @@ fn tick_maintenance_phase(
         }
     }
     let autosave_ticks = rt.cfg.world.autosave_seconds * TICKS_PER_SECOND;
-    if rt.cfg.world.persistence && autosave_ticks > 0 {
+    if rt.cfg.world.persistence && command::g_autosave_enabled && autosave_ticks > 0 {
         if (rt.ticks_executed % autosave_ticks) == 0 {
             rt.autosave_pending = true;
         }
         if rt.autosave_pending && !did_evict && (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {
-            let saved, more = world::save_dirty_chunks_budgeted(w, AUTOSAVE_MAX_CHUNKS_TICK, AUTOSAVE_BUDGET_NS);
-            rt.autosave_saved_acc += saved;
-            if !more {
+            let autosave_start_ns = clock_ns();
+            var chunks_more = false;
+            var chunks_saved: i64 = 0;
+            if rt.autosave_player_cursor == 0 {
+                let saved, more = world::save_dirty_chunks_budgeted(w, AUTOSAVE_MAX_CHUNKS_TICK, AUTOSAVE_BUDGET_NS);
+                chunks_saved = saved;
+                chunks_more = more;
+                rt.autosave_saved_acc += saved;
+            }
+            if !chunks_more {
+                var players_more = false;
                 if has_online {
-                    save_all_players(rt, players);
+                    let elapsed_ns = clock_ns() - autosave_start_ns;
+                    if chunks_saved > 0 && elapsed_ns >= AUTOSAVE_BUDGET_NS {
+                        players_more = true;
+                    } else {
+                        let rem_budget = AUTOSAVE_BUDGET_NS - elapsed_ns;
+                        let _, p_more = save_players_budgeted(rt, players, AUTOSAVE_MAX_PLAYERS_TICK, rem_budget);
+                        players_more = p_more;
+                    }
+                } else {
+                    rt.autosave_player_cursor = 0;
                 }
-                if containers.dirty {
-                    g_save_dir.clear();
-                    format(g_save_dir, rt.cfg.world.directory, "/dimensions");
-                    let _ = container::save_file(g_save_dir, containers);
+                if !players_more {
+                    if containers.dirty {
+                        g_save_dir.clear();
+                        format(g_save_dir, rt.cfg.world.directory, "/dimensions");
+                        let _ = container::save_file(g_save_dir, containers);
+                    }
+                    var lvl_meta = persistence::LevelMeta {
+                        seed:       w.seed,
+                        daytime:    w.daytime,
+                        raining:    w.weather_state.raining,
+                        thundering: w.weather_state.thundering,
+                    };
+                    let _ = persistence::save_level_meta(rt.cfg.world.directory, lvl_meta);
+                    if rt.autosave_saved_acc > 0 {
+                        g_save_msg.clear();
+                        format(g_save_msg, "Autosaved ", rt.autosave_saved_acc, " dirty chunks");
+                        logging::info("Server", g_save_msg);
+                        rt.autosave_saved_acc = 0;
+                    }
+                    rt.autosave_player_cursor = 0;
+                    rt.autosave_pending = false;
                 }
-                if rt.autosave_saved_acc > 0 {
-                    g_save_msg.clear();
-                    format(g_save_msg, "Autosaved ", rt.autosave_saved_acc, " dirty chunks");
-                    logging::info("Server", g_save_msg);
-                    rt.autosave_saved_acc = 0;
-                }
-                rt.autosave_pending = false;
             }
         }
     }

@@ -16,6 +16,7 @@ import entity.player;
 import entity.mob;
 import command.parser.parser;
 import command.selector.selector;
+import command.state.registry;
 import command.handlers.admin;
 import command.handlers.world;
 import command.handlers.player;
@@ -69,6 +70,7 @@ fn set_score(holder: const u8[:], objective: const u8[:], value: i32) {
         prec.value = value;
         g_pl9_store.scores.push(prec);
     }
+    bump_score_rev();
     for &e in g_scores.entries {
         if eq_ci(e.holder, norm_h) && eq_ci(e.objective, norm_o) {
             e.value = value;
@@ -115,18 +117,85 @@ const EXEC_STORE_RESULT:  u8 = 1;
 const EXEC_STORE_SUCCESS: u8 = 2;
 
 struct ExecuteContext {
-    sender:      u8[..32] = "",
-    is_console:  bool     = false,
-    x:           f64      = 0.0,
-    y:           f64      = 64.0,
-    z:           f64      = 0.0,
-    yaw:         f32      = 0.0,
-    pitch:       f32      = 0.0,
-    dim:         i32      = world::DIM_OVERWORLD,
-    anchor_eyes: bool     = false,
-    store_mode:  u8       = EXEC_STORE_NONE,
-    store_tgt:   u8[..32] = "",
-    store_obj:   u8[..32] = "",
+    sender:           u8[..32] = "",
+    is_console:       bool     = false,
+    x:                f64      = 0.0,
+    y:                f64      = 64.0,
+    z:                f64      = 0.0,
+    yaw:              f32      = 0.0,
+    pitch:            f32      = 0.0,
+    dim:              i32      = world::DIM_OVERWORLD,
+    anchor_eyes:      bool     = false,
+    store_mode:       u8       = EXEC_STORE_NONE,
+    store_is_bossbar: bool     = false,
+    store_boss_max:   bool     = false,
+    store_boss_id:    u8[..64] = "",
+    store_tgt:        u8[..32] = "",
+    store_obj:        u8[..32] = "",
+}
+
+fn apply_execute_store(ctx: ExecuteContext&, val: i32) {
+    if ctx.store_mode == EXEC_STORE_NONE { return; }
+    if ctx.store_is_bossbar {
+        let bidx = pl9_find_bossbar(ctx.store_boss_id);
+        if bidx >= 0 {
+            if ctx.store_boss_max {
+                let m = if val < 1 { 1 } else { val };
+                g_pl9_store.bossbars[bidx].max_val = m;
+            } else {
+                let v = if val < 0 { 0 } else { val };
+                g_pl9_store.bossbars[bidx].value = v;
+            }
+            g_pl9_store.boss_rev++;
+        }
+        return;
+    }
+    set_score(ctx.store_tgt, ctx.store_obj, val);
+}
+
+fn is_execute_subcommand_kw(tok: const u8[:]) -> bool {
+    let lc = lower_copy32(tok);
+    return lc == "run"
+        || lc == "as"
+        || lc == "at"
+        || lc == "positioned"
+        || lc == "rotated"
+        || lc == "facing"
+        || lc == "align"
+        || lc == "anchored"
+        || lc == "in"
+        || lc == "if"
+        || lc == "unless"
+        || lc == "store"
+        || lc == "on"
+        || lc == "summon";
+}
+
+fn eval_heightmap_y(w: world::World&, dim: i32, bx: i32, bz: i32, hm: const u8[:]) -> i32, bool {
+    let h = lower_copy32(hm);
+    let is_ws = h == "world_surface";
+    let is_mb = h == "motion_blocking";
+    let is_mbnl = h == "motion_blocking_no_leaves";
+    let is_of = h == "ocean_floor";
+    if !is_ws && !is_mb && !is_mbnl && !is_of { return 0, false; }
+    let top_y: i32 = if dim == world::DIM_OVERWORLD { 319 } else if dim == world::DIM_NETHER { 127 } else { 255 };
+    let min_y: i32 = if dim == world::DIM_OVERWORLD { -64 } else { 0 };
+    var y = top_y;
+    while y >= min_y {
+        let b = world::get_block_dim(w, dim, bx, y, bz);
+        let hit = if is_ws {
+            !blocks::is_air(b)
+        } else if is_mb {
+            blocks::is_solid(b) || blocks::is_fluid(b)
+        } else if is_mbnl {
+            (blocks::is_solid(b) || blocks::is_fluid(b)) && !blocks::is_leaves(b)
+        } else {
+            blocks::is_solid(b) && !blocks::is_fluid(b)
+        };
+        if hit { return y + 1, true; }
+        y--;
+    }
+    return min_y, true;
 }
 
 fn parse_dimension_id(raw: const u8[:]) -> i32, bool {
@@ -260,7 +329,14 @@ fn clear_command_coexistence() {
     g_cmd_coexistence = plugin::CoexistenceArbiter {};
 }
 
-fn dispatch_coexistence_route(cmd: const u8[:], args: ArgList&, res: CommandResult&) -> bool {
+fn dispatch_coexistence_route(
+    cmd:        const u8[:],
+    args:       ArgList&,
+    sender:     const u8[:],
+    is_console: bool,
+    perms:      permission::Engine&,
+    res:        CommandResult&,
+) -> bool {
     if g_cmd_coexistence.route_count == 0 { return false; }
     var owner_idx: u16 = 0;
     var provider:  u8  = plugin::PROVIDER_NATIVE;
@@ -281,6 +357,69 @@ fn dispatch_coexistence_route(cmd: const u8[:], args: ArgList&, res: CommandResu
         }
     }
     if !matched { return false; }
+
+    // Enforce permission checks before routing execution: built-in shadowed commands
+    // inherit their registry OP level/perm node; unspecified plugin routes default-deny
+    // non-OP callers unless explicitly granted via RBAC.
+    var start: i64 = 0;
+    while start < matched_cmd.len && matched_cmd[start] == '/' {
+        start++;
+    }
+    var colon_idx: i64      = -1;
+    var full_cmd:  u8[..96] = "";
+    for i in start..matched_cmd.len {
+        let c = matched_cmd[i];
+        let lc: u8 = if c >= 'A' && c <= 'Z' { c + 32 } else { c };
+        if lc == ':' && colon_idx < 0 {
+            colon_idx = i;
+        }
+        full_cmd.push(lc);
+    }
+    var base_cmd: u8[..96] = "";
+    let base_start = if colon_idx >= 0 { colon_idx + 1 } else { start };
+    for i in base_start..matched_cmd.len {
+        let c = matched_cmd[i];
+        let lc: u8 = if c >= 'A' && c <= 'Z' { c + 32 } else { c };
+        base_cmd.push(lc);
+    }
+
+    var sp = CommandSpec {};
+    var has_spec = false;
+    if base_cmd.len > 0 {
+        let s0, ok0 = find_spec(base_cmd);
+        if ok0 {
+            sp = s0;
+            has_spec = true;
+        }
+    }
+    if !has_spec && cmd.len > 0 {
+        let s1, ok1 = find_spec(cmd);
+        if ok1 {
+            sp = s1;
+            has_spec = true;
+        }
+    }
+    if has_spec {
+        if !check_perm_level(sender, is_console, perms, sp.perm_node, sp.op_level, sp.default_allowed) {
+            res = deny(res, sp.perm_node);
+            return true;
+        }
+    } else {
+        let allowed_base = base_cmd.len > 0
+            && check_perm_level(sender, is_console, perms, base_cmd, permission::OP_LEVEL_GAMEMASTER, false);
+        let allowed_full = !allowed_base
+            && colon_idx >= 0
+            && full_cmd.len > 0
+            && check_perm_level(sender, is_console, perms, full_cmd, permission::OP_LEVEL_GAMEMASTER, false);
+        if !allowed_base && !allowed_full {
+            if full_cmd.len > 0 {
+                res = deny(res, full_cmd);
+            } else {
+                res = deny(res, cmd);
+            }
+            return true;
+        }
+    }
 
     res.ok = true;
     res.arg_i32 = owner_idx;
@@ -305,7 +444,7 @@ fn dispatch_inner(
     perms:      permission::Engine&,
     res:        CommandResult&,
 ) -> bool {
-    if dispatch_coexistence_route(cmd, args, res) { return true; }
+    if dispatch_coexistence_route(cmd, args, sender, is_console, perms, res) { return true; }
     if dispatch_admin(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
     if dispatch_world(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
     if dispatch_player(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
@@ -476,16 +615,18 @@ fn eval_player_slots_cond(p: player::Player&, slot_tok: const u8[:], item_tok: c
 }
 
 fn eval_execute_if_unless(
-    args:     ArgList&,
-    idx:      i64&,
-    ctxs:     ExecuteContext[..64]&,
-    w:        world::World&,
-    pmgr:     player::Manager&,
-    has_mobs: bool,
-    mobs:     mob::Store&,
-    negate:   bool,
-    res:      CommandResult&,
+    args:           ArgList&,
+    idx:            i64&,
+    ctxs:           ExecuteContext[..64]&,
+    w:              world::World&,
+    pmgr:           player::Manager&,
+    has_mobs:       bool,
+    mobs:           mob::Store&,
+    negate:         bool,
+    terminal_count: i32&,
+    res:            CommandResult&,
 ) -> bool {
+    terminal_count = 0;
     if idx + 1 >= args.tokens.len { let _ = fail_cmd(res, "Expected condition after if/unless"); return false; }
     let cond = lower_copy32(args.tokens[idx + 1]);
 
@@ -502,8 +643,8 @@ fn eval_execute_if_unless(
             let pass = if negate { !matched } else { matched };
             if pass {
                 next.push(c);
-            } else if c.store_mode != EXEC_STORE_NONE {
-                set_score(c.store_tgt, c.store_obj, 0);
+            } else {
+                apply_execute_store(c, 0);
             }
         }
         ctxs = next;
@@ -526,17 +667,15 @@ fn eval_execute_if_unless(
             }
             let matched, ok_vol = eval_blocks_match_checked(w, c.dim, x1, y1, z1, x2, y2, z2, dx, dy, dz, is_masked);
             if !ok_vol {
-                if c.store_mode != EXEC_STORE_NONE {
-                    set_score(c.store_tgt, c.store_obj, 0);
-                }
+                apply_execute_store(c, 0);
                 let _ = fail_cmd(res, "Too many blocks in the specified area");
                 return false;
             }
             let pass = if negate { !matched } else { matched };
             if pass {
                 next.push(c);
-            } else if c.store_mode != EXEC_STORE_NONE {
-                set_score(c.store_tgt, c.store_obj, 0);
+            } else {
+                apply_execute_store(c, 0);
             }
         }
         ctxs = next;
@@ -547,24 +686,28 @@ fn eval_execute_if_unless(
     if cond == "entity" {
         if idx + 2 >= args.tokens.len { let _ = fail_cmd(res, "Usage: if|unless entity <targets>"); return false; }
         let tok = args.tokens[idx + 2];
-        var next: ExecuteContext[..64] = [];
+        var next:          ExecuteContext[..64] = [];
+        var total_matched: i32                  = 0;
         for c in ctxs {
             let tgts, ok = resolve_targets_at_dim(pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
             if !ok { let _ = fail_cmd(res, "Invalid entity selector in /execute if entity"); return false; }
-            var found_any = tgts.indices.len > 0;
-            if !found_any && has_mobs {
+            var cnt: i32 = tgts.indices.len as i32;
+            if has_mobs {
                 let m_tgts, ok_m = resolve_mob_targets_at_dim(mobs, pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
                 if !ok_m { let _ = fail_cmd(res, "Invalid entity selector in /execute if entity"); return false; }
-                if m_tgts.indices.len > 0 { found_any = true; }
+                cnt += m_tgts.indices.len as i32;
             }
+            let found_any = cnt > 0;
             let pass = if negate { !found_any } else { found_any };
             if pass {
                 next.push(c);
-            } else if c.store_mode != EXEC_STORE_NONE {
-                set_score(c.store_tgt, c.store_obj, 0);
+                total_matched += if negate { 1 } else { cnt };
+            } else {
+                apply_execute_store(c, 0);
             }
         }
         ctxs = next;
+        if !negate { terminal_count = total_matched; }
         idx += 3;
         return true;
     }
@@ -579,8 +722,8 @@ fn eval_execute_if_unless(
             let pass = if negate { !matched } else { matched };
             if pass {
                 next.push(c);
-            } else if c.store_mode != EXEC_STORE_NONE {
-                set_score(c.store_tgt, c.store_obj, 0);
+            } else {
+                apply_execute_store(c, 0);
             }
         }
         ctxs = next;
@@ -598,8 +741,8 @@ fn eval_execute_if_unless(
             let pass = if negate { !matched } else { matched };
             if pass {
                 next.push(c);
-            } else if c.store_mode != EXEC_STORE_NONE {
-                set_score(c.store_tgt, c.store_obj, 0);
+            } else {
+                apply_execute_store(c, 0);
             }
         }
         ctxs = next;
@@ -628,8 +771,8 @@ fn eval_execute_if_unless(
             let pass = if negate { !matched } else { matched };
             if pass {
                 next.push(c);
-            } else if c.store_mode != EXEC_STORE_NONE {
-                set_score(c.store_tgt, c.store_obj, 0);
+            } else {
+                apply_execute_store(c, 0);
             }
         }
         ctxs = next;
@@ -659,8 +802,8 @@ fn eval_execute_if_unless(
                 let pass = if negate { !matched } else { matched };
                 if pass {
                     next.push(c);
-                } else if c.store_mode != EXEC_STORE_NONE {
-                    set_score(c.store_tgt, c.store_obj, 0);
+                } else {
+                    apply_execute_store(c, 0);
                 }
             }
             ctxs = next;
@@ -694,8 +837,8 @@ fn eval_execute_if_unless(
             let pass = if negate { !matched } else { matched };
             if pass {
                 next.push(c);
-            } else if c.store_mode != EXEC_STORE_NONE {
-                set_score(c.store_tgt, c.store_obj, 0);
+            } else {
+                apply_execute_store(c, 0);
             }
         }
         ctxs = next;
@@ -703,9 +846,43 @@ fn eval_execute_if_unless(
         return true;
     }
 
-    if cond == "slots" {
+    if cond == "items" {
         if idx + 5 >= args.tokens.len {
-            let _ = fail_cmd(res, "Usage: if|unless slots entity <targets> <slots> <item_predicate>");
+            let _ = fail_cmd(res, "Usage: if|unless items entity <targets> <slots> <item_predicate>");
+            return false;
+        }
+        if lower_copy32(args.tokens[idx + 2]) != "entity" {
+            let _ = fail_cmd(res, "Expected 'entity' in /execute if|unless items");
+            return false;
+        }
+        let tgt_tok = args.tokens[idx + 3];
+        let slot_tok = args.tokens[idx + 4];
+        let item_tok = args.tokens[idx + 5];
+        var next: ExecuteContext[..64] = [];
+        for c in ctxs {
+            let tgts, ok_t = resolve_targets_at_dim(pmgr, c.sender, tgt_tok, c.x, c.y, c.z, c.dim);
+            if !ok_t { let _ = fail_cmd(res, "Invalid entity selector in /execute if|unless items"); return false; }
+            var matched = false;
+            for ti in tgts.indices {
+                let hit, valid = eval_player_slots_cond(pmgr.players[ti], slot_tok, item_tok);
+                if !valid { let _ = fail_cmd(res, "Invalid slot or item predicate in /execute if|unless items"); return false; }
+                if hit { matched = true; break; }
+            }
+            let pass = if negate { !matched } else { matched };
+            if pass {
+                next.push(c);
+            } else {
+                apply_execute_store(c, 0);
+            }
+        }
+        ctxs = next;
+        idx += 6;
+        return true;
+    }
+
+    if cond == "slots" {
+        if idx + 4 >= args.tokens.len {
+            let _ = fail_cmd(res, "Usage: if|unless slots entity <targets> <slots> [<item_predicate>]");
             return false;
         }
         if lower_copy32(args.tokens[idx + 2]) != "entity" {
@@ -714,7 +891,8 @@ fn eval_execute_if_unless(
         }
         let tgt_tok = args.tokens[idx + 3];
         let slot_tok = args.tokens[idx + 4];
-        let item_tok = args.tokens[idx + 5];
+        let has_item_pred = idx + 5 < args.tokens.len && !is_execute_subcommand_kw(args.tokens[idx + 5]);
+        let item_tok: const u8[:] = if has_item_pred { args.tokens[idx + 5] } else { "*" };
         var next: ExecuteContext[..64] = [];
         for c in ctxs {
             let tgts, ok_t = resolve_targets_at_dim(pmgr, c.sender, tgt_tok, c.x, c.y, c.z, c.dim);
@@ -728,12 +906,12 @@ fn eval_execute_if_unless(
             let pass = if negate { !matched } else { matched };
             if pass {
                 next.push(c);
-            } else if c.store_mode != EXEC_STORE_NONE {
-                set_score(c.store_tgt, c.store_obj, 0);
+            } else {
+                apply_execute_store(c, 0);
             }
         }
         ctxs = next;
-        idx += 6;
+        idx += if has_item_pred { 6 } else { 5 };
         return true;
     }
 

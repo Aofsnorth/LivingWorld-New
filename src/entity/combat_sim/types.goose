@@ -1,4 +1,4 @@
-// Authoritative Projectiles (all 7 vanilla kinds with 4-substep slab AABB swept collision,
+// Authoritative Projectiles (all 9 vanilla kinds with 4-substep slab AABB swept collision,
 // per-kind gravity/drag curves, shooter attribution, and hit results) and Ray-Exposure Explosions
 // (vanilla 3D AABB ray exposure, blast resistance block rays, and knockback).
 // Mirrors LivingWorld internal/mobs/projectile.go and internal/mobs/explosion.go.
@@ -19,7 +19,7 @@ import math;
 import gameplay.blocks;
 import entity.player;
 
-// All 7 canonical projectile kinds.
+// All 9 canonical projectile kinds.
 const PROJ_ARROW:          u8 = 0;
 const PROJ_SPECTRAL_ARROW: u8 = 1;
 const PROJ_SNOWBALL:       u8 = 2;
@@ -27,8 +27,10 @@ const PROJ_EGG:            u8 = 3;
 const PROJ_TRIDENT:        u8 = 4;
 const PROJ_FIREBALL:       u8 = 5;
 const PROJ_SPLASH_POTION:  u8 = 6;
+const PROJ_ENDER_PEARL:    u8 = 7;
+const PROJ_WIND_CHARGE:    u8 = 8;
 
-const PROJ_KIND_COUNT:     i32 = 7;
+const PROJ_KIND_COUNT:     i32 = 9;
 const PROJ_SUBSTEPS:       i32 = 4;
 const PROJ_MAX_AGE:        i32 = 200;
 const PROJ_MAX_ACTIVE:     i32 = 512;
@@ -47,21 +49,32 @@ const DEG_TO_RAD:          f64 = 0.017453292519943295;
 const ARROW_MAX_INT_DMG:   f64 = 1000000000.0;
 
 // Vanilla Java 26.3 projectile launch speed & damage constants.
-const ARROW_BASE_DAMAGE:    f64 = 2.0;   // AbstractArrow.BASE_ARROW_DAMAGE
-const BOW_MAX_SPEED:        f64 = 3.0;   // BowItem full charge (20 ticks)
-const BOW_MIN_POWER:        f64 = 0.1;   // Minimum bow power to release an arrow
-const CROSSBOW_ARROW_SPEED: f64 = 3.15;  // CrossbowItem arrow velocity
-const TRIDENT_THROW_SPEED:  f64 = 2.5;   // TridentItem player throw velocity
-const ARROW_WATER_DRAG:     f64 = 0.6;   // AbstractArrow.getWaterInertia()
-const TRIDENT_WATER_DRAG:   f64 = 0.99;  // ThrownTrident.getWaterInertia()
-const THROWABLE_WATER_DRAG: f64 = 0.8;   // ThrowableProjectile / Fireball water drag
-const PROJ_AIR_DRAG:        f64 = 0.99;  // Vanilla air drag for arrows & throwables
-const PUNCH_KB_PER_LEVEL:   f64 = 0.6;   // AbstractArrow.doKnockback Punch horizontal bonus
-const PUNCH_KB_UPWARD:      f64 = 0.1;   // AbstractArrow.doKnockback Punch vertical push
-const BASE_PROJ_KB_HORIZ:   f64 = 0.4;   // LivingEntity.knockback base strength
-const FLAME_BURN_TICKS:     i32 = 100;   // 5.0s vanilla Flame / Fireball ignition
-const PLAYER_EYE_HEIGHT:    f64 = 1.62;
-const PLAYER_SNEAK_EYE_Y:   f64 = 1.27;
+const ARROW_BASE_DAMAGE:           f64 = 2.0;  // AbstractArrow.BASE_ARROW_DAMAGE
+const BOW_MAX_SPEED:               f64 = 3.0;  // BowItem full charge (20 ticks)
+const BOW_MIN_POWER:               f64 = 0.1;  // Minimum bow power to release an arrow
+const CROSSBOW_ARROW_SPEED:        f64 = 3.15; // CrossbowItem arrow velocity
+const TRIDENT_THROW_SPEED:         f64 = 2.5;  // TridentItem player throw velocity
+const ARROW_WATER_DRAG:            f64 = 0.6;  // AbstractArrow.getWaterInertia()
+const TRIDENT_WATER_DRAG:          f64 = 0.99; // ThrownTrident.getWaterInertia()
+const THROWABLE_WATER_DRAG:        f64 = 0.8;  // ThrowableProjectile / Fireball water drag
+const PROJ_AIR_DRAG:               f64 = 0.99; // Vanilla air drag for arrows & throwables
+const PUNCH_KB_PER_LEVEL:          f64 = 0.6;  // AbstractArrow.doKnockback Punch horizontal bonus
+const PUNCH_KB_UPWARD:             f64 = 0.1;  // AbstractArrow.doKnockback Punch vertical push
+const BASE_PROJ_KB_HORIZ:          f64 = 0.4;  // LivingEntity.knockback base strength
+const FLAME_BURN_TICKS:            i32 = 100;  // 5.0s vanilla Flame / Fireball ignition
+const PLAYER_EYE_HEIGHT:           f64 = 1.62;
+const PLAYER_SNEAK_EYE_Y:          f64 = 1.27;
+const ENDER_PEARL_THROW_SPEED:     f64 = 1.5;  // EnderpearlItem.PROJECTILE_SHOOT_POWER
+const ENDER_PEARL_GRAVITY:         f64 = 0.03; // ThrownEnderpearl.getDefaultGravity()
+const ENDER_PEARL_TELEPORT_DAMAGE: f64 = 5.0;  // ThrownEnderpearl.onHit() self fall damage
+const WIND_CHARGE_THROW_SPEED:     f64 = 1.5;  // WindChargeItem.PROJECTILE_SHOOT_POWER
+const BREEZE_WIND_CHARGE_SPEED:    f64 = 0.7;  // BreezeShoot speed
+const WIND_CHARGE_GRAVITY:         f64 = 0.0;  // AbstractWindCharge zero gravity
+const WIND_CHARGE_AIR_DRAG:        f64 = 1.0;  // AbstractWindCharge.getInertia()
+const WIND_CHARGE_WATER_DRAG:      f64 = 1.0;  // AbstractWindCharge.getLiquidInertia()
+const WIND_CHARGE_DIRECT_DAMAGE:   f64 = 1.0;  // AbstractWindCharge.onHitEntity() direct damage
+const WIND_CHARGE_BURST_RADIUS:    f64 = 1.2;  // WindCharge.RADIUS
+const WIND_CHARGE_KB_SCALE:        f64 = 1.22; // WindCharge EXPLOSION_DAMAGE_CALCULATOR knockback multiplier
 
 // Vanilla Primed TNT physics & fuse constants (20Hz tick rate).
 const TNT_DEFAULT_FUSE:         i32 = 80;      // 4.0s default fuse
@@ -127,16 +140,24 @@ struct Projectile {
 }
 
 struct ProjectileHit {
-    proj_id:     i32,
-    proj_kind:   u8,
-    shooter_id:  i32,
-    target_kind: HitTargetKind = HitTargetKind.None,
-    target_id:   i32           = -1,
-    x:           f64           = 0.0,
-    y:           f64           = 0.0,
-    z:           f64           = 0.0,
-    damage:      f64           = 0.0,
-    dim:         i32           = 0,
+    proj_id:              i32,
+    proj_kind:            u8,
+    shooter_id:           i32,
+    target_kind:          HitTargetKind = HitTargetKind.None,
+    target_id:            i32           = -1,
+    x:                    f64           = 0.0,
+    y:                    f64           = 0.0,
+    z:                    f64           = 0.0,
+    damage:               f64           = 0.0,
+    dim:                  i32           = 0,
+    teleport_shooter:     bool          = false,
+    teleport_x:           f64           = 0.0,
+    teleport_y:           f64           = 0.0,
+    teleport_z:           f64           = 0.0,
+    shooter_self_damage:  f64           = 0.0,
+    wind_burst:           bool          = false,
+    burst_radius:         f64           = 0.0,
+    burst_affected_count: i32           = 0,
 }
 
 root struct ProjectileStore {

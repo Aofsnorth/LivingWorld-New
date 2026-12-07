@@ -15,6 +15,7 @@ import lw.world.world;
 import lw.world.weather;
 import lw.entity.player;
 import lw.entity.mob;
+import lw.entity.drops;
 import lw.protocol.codec;
 import lw.protocol.java_packets;
 import lw.command.command;
@@ -1171,9 +1172,11 @@ fn test_pl9_remaining_26_3_commands() {
     // /item replace + /enchant + /clear
     let r_item = command::dispatch("Steve", false, "/item replace entity Steve weapon.mainhand with diamond_sword 1", w, pmgr, perms);
     assert(r_item.ok && pmgr.players[s_idx].inventory[0].item_id == item::id_by_name("diamond_sword"));
-    let r_enc = command::dispatch("Steve", false, "/enchant Steve protection 4", w, pmgr, perms);
-    assert(r_enc.ok && pmgr.players[s_idx].protection_epf == 4);
-    assert(!command::dispatch("Steve", false, "/enchant Steve protection 5", w, pmgr, perms).ok);
+    // BH-R1-211: armor-only protection cannot enchant a sword; sharpness 5 succeeds and sharpness 6 fails.
+    assert(!command::dispatch("Steve", false, "/enchant Steve protection 4", w, pmgr, perms).ok);
+    let r_enc = command::dispatch("Steve", false, "/enchant Steve sharpness 5", w, pmgr, perms);
+    assert(r_enc.ok);
+    assert(!command::dispatch("Steve", false, "/enchant Steve sharpness 6", w, pmgr, perms).ok);
     let r_clr_q = command::dispatch("Steve", false, "/clear Steve diamond_sword 0", w, pmgr, perms);
     assert(r_clr_q.ok && r_clr_q.arg_i32 == 1 && pmgr.players[s_idx].inventory[0].count == 1);
     let r_clr = command::dispatch("Steve", false, "/clear Steve diamond_sword", w, pmgr, perms);
@@ -1866,6 +1869,427 @@ fn test_w19_s06_java_26_3_commands_parity() {
     assert(!r_sw_bad.ok);
 }
 
+fn count_alive_mobs(mobs: mob::Store&) -> i32 {
+    var n: i32 = 0;
+    for m in mobs.mobs {
+        if m.alive { n++; }
+    }
+    return n;
+}
+
+fn count_alive_drops(ds: drops::Store&) -> i32 {
+    var n: i32 = 0;
+    for d in ds.items {
+        if d.alive { n++; }
+    }
+    return n;
+}
+
+fn count_alive_orbs(ds: drops::Store&) -> i32 {
+    var n: i32 = 0;
+    for o in ds.orbs {
+        if o.alive { n++; }
+    }
+    return n;
+}
+
+fn test_w13_10_kill_selector_parity() {
+    command::clear_pending_kill_requests();
+    var w = world::World { seed: 77 };
+    world::init(w, config::WorldConfig { world_type: "superflat" }, 77);
+    var pmgr = player::Manager {};
+    let s_idx = player::spawn_player(pmgr, "Steve", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let a_idx = player::spawn_player(pmgr, "Alex", version::Edition.Bedrock, 8.0, 64.0, 0.0, 0);
+    var perms = permission::Engine {};
+    permission::set_op_level(perms, "Steve", permission::OP_LEVEL_OWNER);
+
+    // 1. No-arg /kill kills sender; console no-arg /kill fails cleanly
+    let r_con = command::dispatch("Console", true, "/kill", w, pmgr, perms);
+    assert(!r_con.ok && r_con.action == command::CommandActionKind.None);
+    assert(!command::has_pending_kill_requests());
+
+    let r_noarg = command::dispatch("Steve", false, "/kill", w, pmgr, perms);
+    assert(r_noarg.ok && r_noarg.action == command::CommandActionKind.KillTarget && r_noarg.arg_i32 == 1);
+    assert(r_noarg.i18n_key == "commands.kill.success.single");
+    assert(!pmgr.players[s_idx].alive && pmgr.players[a_idx].alive);
+    assert(!command::has_pending_kill_requests());
+
+    // 2. /kill @s, /kill <player>, /kill @p, /kill @a
+    pmgr.players[s_idx].alive = true;
+    pmgr.players[s_idx].health = 20.0;
+    let r_self = command::dispatch("Steve", false, "/kill @s", w, pmgr, perms);
+    assert(r_self.ok && r_self.arg_i32 == 1 && !pmgr.players[s_idx].alive && pmgr.players[a_idx].alive);
+
+    pmgr.players[s_idx].alive = true;
+    pmgr.players[s_idx].health = 20.0;
+    let r_name = command::dispatch("Steve", false, "/kill Alex", w, pmgr, perms);
+    assert(r_name.ok && r_name.arg_i32 == 1 && pmgr.players[s_idx].alive && !pmgr.players[a_idx].alive);
+
+    pmgr.players[a_idx].alive = true;
+    pmgr.players[a_idx].health = 20.0;
+    let r_p = command::dispatch("Steve", false, "/kill @p", w, pmgr, perms);
+    assert(r_p.ok && r_p.arg_i32 == 1 && !pmgr.players[s_idx].alive && pmgr.players[a_idx].alive);
+
+    pmgr.players[s_idx].alive = true;
+    pmgr.players[s_idx].health = 20.0;
+    let r_a = command::dispatch("Steve", false, "/kill @a", w, pmgr, perms);
+    assert(r_a.ok && r_a.arg_i32 == 2 && r_a.i18n_key == "commands.kill.success.multiple");
+    assert(!pmgr.players[s_idx].alive && !pmgr.players[a_idx].alive);
+
+    // 3. /kill @e[type=minecraft:player] fails when zero living players match
+    let r_no_pl = command::dispatch("Steve", false, "/kill @e[type=minecraft:player]", w, pmgr, perms);
+    assert(!r_no_pl.ok && r_no_pl.action == command::CommandActionKind.None);
+    assert(!command::has_pending_kill_requests());
+
+    // Revive players for non-player entity selector tests
+    pmgr.players[s_idx].alive = true;
+    pmgr.players[s_idx].health = 20.0;
+    pmgr.players[a_idx].alive = true;
+    pmgr.players[a_idx].health = 20.0;
+
+    // 4. /kill @e[type=!minecraft:player] keeps ALL players alive & queues non-player kill flush
+    var mobs = mob::Store {};
+    var ds = drops::Store {};
+    let _ = mob::spawn_by_name_dim(mobs, "minecraft:zombie", 3.0, 64.0, 0.0, 0);
+    let _ = mob::spawn_by_name_dim(mobs, "minecraft:cow", 6.0, 64.0, 0.0, 0);
+    let _ = mob::spawn_by_name_dim(mobs, "minecraft:armor_stand", 4.0, 64.0, 2.0, 0);
+    let _ = drops::spawn_dim(ds, 0, 2.0, 64.0, 0.0, item::ItemStack { item_id: item::ITEM_DIAMOND, count: 1 });
+    let _ = drops::spawn_xp_dim(ds, 0, 7, 5.0, 64.0, 0.0);
+
+    let r_not_pl = command::dispatch("Steve", false, "/kill @e[type=!minecraft:player]", w, pmgr, perms);
+    assert(r_not_pl.ok && r_not_pl.action == command::CommandActionKind.KillTarget);
+    assert(r_not_pl.arg_i32 == 0 && r_not_pl.extra_text == "@e[type=!minecraft:player]");
+    assert(pmgr.players[s_idx].alive && pmgr.players[a_idx].alive);
+    assert(command::has_pending_kill_requests());
+    let flushed1 = command::flush_pending_kill_requests(mobs, ds);
+    assert(flushed1 == 5 && !command::has_pending_kill_requests());
+    assert(count_alive_mobs(mobs) == 0 && count_alive_drops(ds) == 0 && count_alive_orbs(ds) == 0);
+    assert(pmgr.players[s_idx].alive && pmgr.players[a_idx].alive);
+
+    // 5. /kill @e[type=!player] short form (no minecraft: prefix) behaves identically
+    let _ = mob::spawn_by_name_dim(mobs, "minecraft:zombie", 2.0, 64.0, 0.0, 0);
+    let _ = drops::spawn_dim(ds, 0, 10.0, 64.0, 0.0, item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 2 });
+    let _ = drops::spawn_xp_dim(ds, 0, 5, 12.0, 64.0, 0.0);
+    let r_not_pl2 = command::dispatch("Steve", false, "/kill @e[type=!player]", w, pmgr, perms);
+    assert(r_not_pl2.ok && r_not_pl2.action == command::CommandActionKind.KillTarget);
+    assert(pmgr.players[s_idx].alive && pmgr.players[a_idx].alive);
+    assert(command::flush_pending_kill_requests(mobs, ds) == 3);
+    assert(count_alive_mobs(mobs) == 0 && count_alive_drops(ds) == 0 && count_alive_orbs(ds) == 0);
+
+    // 6. /kill @e[type=minecraft:item,limit=1] and /kill @e[type=item] kill items only
+    let _ = mob::spawn_by_name_dim(mobs, "minecraft:cow", 3.0, 64.0, 0.0, 0);
+    let _ = drops::spawn_dim(ds, 0, 2.0, 64.0, 0.0, item::ItemStack { item_id: item::ITEM_DIAMOND, count: 1 });
+    let _ = drops::spawn_dim(ds, 0, 15.0, 64.0, 0.0, item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 3 });
+    let _ = drops::spawn_xp_dim(ds, 0, 9, 4.0, 64.0, 0.0);
+    let r_item1 = command::dispatch("Steve", false, "/kill @e[type=minecraft:item,limit=1]", w, pmgr, perms);
+    assert(r_item1.ok && r_item1.action == command::CommandActionKind.KillTarget);
+    assert(command::flush_pending_kill_requests(mobs, ds) == 1);
+    assert(count_alive_drops(ds) == 1 && count_alive_mobs(mobs) == 1 && count_alive_orbs(ds) == 1);
+    let r_item_all = command::dispatch("Steve", false, "/kill @e[type=item]", w, pmgr, perms);
+    assert(r_item_all.ok && r_item_all.action == command::CommandActionKind.KillTarget);
+    assert(command::flush_pending_kill_requests(mobs, ds) == 1);
+    assert(count_alive_drops(ds) == 0 && count_alive_mobs(mobs) == 1 && count_alive_orbs(ds) == 1);
+    assert(pmgr.players[s_idx].alive && pmgr.players[a_idx].alive);
+
+    // 7. /kill @e[type=zombie,distance=..10] honors type, distance, and dimension filtering
+    let _ = mob::spawn_by_name_dim(mobs, "minecraft:zombie", 5.0, 64.0, 0.0, 0);  // inside range, dim 0 -> killed
+    let _ = mob::spawn_by_name_dim(mobs, "minecraft:zombie", 25.0, 64.0, 0.0, 0); // outside range -> kept
+    let _ = mob::spawn_by_name_dim(mobs, "minecraft:zombie", 2.0, 64.0, 0.0, 1);  // different dim -> kept
+    let r_z = command::dispatch("Steve", false, "/kill @e[type=zombie,distance=..10]", w, pmgr, perms);
+    assert(r_z.ok && r_z.action == command::CommandActionKind.KillTarget);
+    assert(command::flush_pending_kill_requests(mobs, ds) == 1);
+    assert(count_alive_mobs(mobs) == 3 && count_alive_orbs(ds) == 1); // cow + far zombie + dim1 zombie
+
+    // 8. /kill @e kills living players AND queues cross-dimensional non-player cleanup
+    let r_all_e = command::dispatch("Steve", false, "/kill @e", w, pmgr, perms);
+    assert(r_all_e.ok && r_all_e.action == command::CommandActionKind.KillTarget);
+    assert(r_all_e.arg_i32 == 2 && r_all_e.extra_text == "@e");
+    assert(!pmgr.players[s_idx].alive && !pmgr.players[a_idx].alive);
+    assert(command::flush_pending_kill_requests(mobs, ds) == 4); // 3 mobs (incl. dim1) + 1 xp orb
+    assert(count_alive_mobs(mobs) == 0 && count_alive_orbs(ds) == 0);
+
+    // 9. Malformed selector, extra args, and player-only selectors with type=!player fail cleanly
+    pmgr.players[s_idx].alive = true;
+    pmgr.players[s_idx].health = 20.0;
+    pmgr.players[a_idx].alive = true;
+    pmgr.players[a_idx].health = 20.0;
+    let r_s_not = command::dispatch("Steve", false, "/kill @s[type=!minecraft:player]", w, pmgr, perms);
+    assert(!r_s_not.ok && r_s_not.action == command::CommandActionKind.None);
+    let r_a_not = command::dispatch("Steve", false, "/kill @a[type=!minecraft:player]", w, pmgr, perms);
+    assert(!r_a_not.ok && r_a_not.action == command::CommandActionKind.None);
+    let r_bad = command::dispatch("Steve", false, "/kill @e[badkey=1]", w, pmgr, perms);
+    assert(!r_bad.ok && contains_substr(r_bad.output, "Invalid entity selector"));
+    let r_extra = command::dispatch("Steve", false, "/kill Steve extra", w, pmgr, perms);
+    assert(!r_extra.ok);
+    assert(!command::has_pending_kill_requests());
+
+    // 10. Synchronous dispatch_kill_with_entities: @n cross-pool nearest tie-breaking & zero-match
+    let _ = mob::spawn_by_name_dim(mobs, "minecraft:zombie", 3.0, 64.0, 0.0, 0);
+    let _ = mob::spawn_by_name_dim(mobs, "minecraft:cow", 12.0, 64.0, 0.0, 0);
+    var res_n1 = command::CommandResult {};
+    let _ = command::dispatch_kill_with_entities("Steve", false, "@n[x=4,y=64,z=0]", pmgr, mobs, ds, perms, res_n1);
+    assert(res_n1.ok && res_n1.arg_i32 == 1 && res_n1.target_name == "zombie");
+    assert(res_n1.i18n_key == "commands.kill.success.single");
+    assert(pmgr.players[s_idx].alive && pmgr.players[a_idx].alive && count_alive_mobs(mobs) == 1);
+
+    var res_n2 = command::CommandResult {};
+    let _ = command::dispatch_kill_with_entities("Steve", false, "@n[x=7.5,y=64,z=0]", pmgr, mobs, ds, perms, res_n2);
+    assert(res_n2.ok && res_n2.arg_i32 == 1 && res_n2.target_name == "Alex");
+    assert(!pmgr.players[a_idx].alive && pmgr.players[s_idx].alive && count_alive_mobs(mobs) == 1);
+
+    var res_none = command::CommandResult {};
+    let _ = command::dispatch_kill_with_entities("Steve", false, "@e[type=creeper]", pmgr, mobs, ds, perms, res_none);
+    assert(!res_none.ok && res_none.action == command::CommandActionKind.None);
+
+    command::clear_pending_kill_requests();
+}
+
+fn test_w14_07_data_command_parity() {
+    command::reset_world_cmd_state();
+    var w = world::World { seed: 1407 };
+    world::init(w, config::WorldConfig { world_type: "superflat" }, 1407);
+    var pmgr = player::Manager {};
+    let s_idx = player::spawn_player(pmgr, "Steve", version::Edition.Java, 10.5, 64.0, -3.25, 0);
+    let a_idx = player::spawn_player(pmgr, "Alex", version::Edition.Bedrock, 20.0, 70.0, 5.0, 0);
+    let _ = player::spawn_player(pmgr, "Guest", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    pmgr.players[a_idx].dim = world::DIM_NETHER;
+    var perms = permission::Engine {};
+    permission::set_op_level(perms, "Steve", permission::OP_LEVEL_GAMEMASTER);
+    permission::set_op_level(perms, "Alex", permission::OP_LEVEL_GAMEMASTER);
+
+    // 1. Permission gate (op level 2 required)
+    let r_deny = command::dispatch("Guest", false, "/data get storage lw:s", w, pmgr, perms);
+    assert(!r_deny.ok);
+
+    // 2. Storage legacy key/value behavior + empty storage compound
+    let r_empty = command::dispatch("Steve", false, "/data get storage lw:empty", w, pmgr, perms);
+    assert(r_empty.ok && r_empty.extra_text == "{}" && r_empty.arg_i32 == 0);
+    assert(command::dispatch("Steve", false, "/data merge storage lw:s counter 42", w, pmgr, perms).ok);
+    let r_leg = command::dispatch("Steve", false, "/data get storage lw:s counter", w, pmgr, perms);
+    assert(r_leg.ok && r_leg.extra_text == "42" && r_leg.arg_i32 == 42);
+    assert(contains_substr(r_leg.output, "Storage lw:s counter = 42"));
+    let r_rem = command::dispatch("Steve", false, "/data remove storage lw:s counter", w, pmgr, perms);
+    assert(r_rem.ok && r_rem.output == "Removed storage data");
+    assert(!command::dispatch("Steve", false, "/data get storage lw:s counter", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/data remove storage lw:s counter", w, pmgr, perms).ok);
+
+    // 3. Storage single-token SNBT compound merge, full get, scaled get, and invalid SNBT
+    assert(command::dispatch("Steve", false, "/data merge storage lw:s {a:10,b:\"hi\",c:2.5d}", w, pmgr, perms).ok);
+    let r_all_s = command::dispatch("Steve", false, "/data get storage lw:s", w, pmgr, perms);
+    assert(r_all_s.ok && r_all_s.arg_i32 == 3);
+    assert(contains_substr(r_all_s.extra_text, "a:10") && contains_substr(r_all_s.extra_text, "b:\"hi\"") && contains_substr(r_all_s.extra_text, "c:2.5d"));
+    let r_sc1 = command::dispatch("Steve", false, "/data get storage lw:s a 2", w, pmgr, perms);
+    assert(r_sc1.ok && r_sc1.extra_text == "20" && r_sc1.arg_i32 == 20 && abs(r_sc1.fx - 20.0) < 0.001);
+    let r_sc2 = command::dispatch("Steve", false, "/data get storage lw:s a 0.25", w, pmgr, perms);
+    assert(r_sc2.ok && r_sc2.arg_i32 == 2 && abs(r_sc2.fx - 2.5) < 0.001);
+    let r_sc_d = command::dispatch("Steve", false, "/data get storage lw:s c 4", w, pmgr, perms);
+    assert(r_sc_d.ok && r_sc_d.extra_text == "10" && r_sc_d.arg_i32 == 10);
+    assert(!command::dispatch("Steve", false, "/data get storage lw:s b 2", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/data get storage lw:s a abc", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/data merge storage lw:s {bad", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/data merge storage lw:s {}", w, pmgr, perms).ok);
+
+    // 4. Storage modify: set, append, prepend, merge, from storage/block/entity, overflow guard
+    assert(command::dispatch("Steve", false, "/data modify storage lw:s dst set value keep", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/data modify storage lw:s dst set from storage lw:s missing", w, pmgr, perms).ok);
+    let r_keep = command::dispatch("Steve", false, "/data get storage lw:s dst", w, pmgr, perms);
+    assert(r_keep.ok && r_keep.extra_text == "keep");
+
+    assert(command::dispatch("Steve", false, "/data modify storage lw:s lst append value 1", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/data modify storage lw:s lst append value 2", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/data modify storage lw:s lst prepend value 0", w, pmgr, perms).ok);
+    let r_lst = command::dispatch("Steve", false, "/data get storage lw:s lst", w, pmgr, perms);
+    assert(r_lst.ok && r_lst.extra_text == "[0,1,2]");
+    assert(!command::dispatch("Steve", false, "/data modify storage lw:s a append value 9", w, pmgr, perms).ok);
+
+    assert(command::dispatch("Steve", false, "/data modify storage lw:s obj merge value {x:1}", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/data modify storage lw:s obj merge value {x:9,y:2}", w, pmgr, perms).ok);
+    let r_obj = command::dispatch("Steve", false, "/data get storage lw:s obj", w, pmgr, perms);
+    assert(r_obj.ok && r_obj.extra_text == "{x:9,y:2}");
+    assert(!command::dispatch("Steve", false, "/data modify storage lw:s a merge value {x:1}", w, pmgr, perms).ok);
+
+    assert(command::dispatch("Steve", false, "/data modify storage lw:s iarr set value [I;1,2]", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/data modify storage lw:s iarr append value 3", w, pmgr, perms).ok);
+    let r_iarr = command::dispatch("Steve", false, "/data get storage lw:s iarr", w, pmgr, perms);
+    assert(r_iarr.ok && r_iarr.extra_text == "[I;1,2,3]");
+
+    assert(command::dispatch("Steve", false, "/data modify storage lw:dst copied set from storage lw:s a", w, pmgr, perms).ok);
+    let r_cp = command::dispatch("Steve", false, "/data get storage lw:dst copied", w, pmgr, perms);
+    assert(r_cp.ok && r_cp.extra_text == "10");
+
+    let r_big0 = command::dispatch("Steve", false, "/data modify storage lw:s big set value [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]", w, pmgr, perms);
+    assert(r_big0.ok);
+    let r_big_ov = command::dispatch("Steve", false, "/data modify storage lw:s big append value bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", w, pmgr, perms);
+    assert(!r_big_ov.ok && contains_substr(r_big_ov.output, "128"));
+    let r_big_chk = command::dispatch("Steve", false, "/data get storage lw:s big", w, pmgr, perms);
+    assert(r_big_chk.ok && r_big_chk.extra_text == "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]");
+
+    // 5. Block data: live id/coords, relative ~ ~ ~, merge SNBT & key/val, read-only guards, modify, remove, OOB
+    let r_sb = command::dispatch("Steve", false, "/setblock 10 64 -4 minecraft:chest", w, pmgr, perms);
+    assert(r_sb.ok);
+    let r_bg_rel = command::dispatch("Steve", false, "/data get block ~ ~ ~", w, pmgr, perms);
+    assert(r_bg_rel.ok && r_bg_rel.arg_i32 == 4 && r_bg_rel.x1 == 10 && r_bg_rel.y1 == 64 && r_bg_rel.z1 == -4);
+    assert(contains_substr(r_bg_rel.extra_text, "id:\"minecraft:chest\""));
+    assert(contains_substr(r_bg_rel.extra_text, "x:10,y:64,z:-4"));
+    let r_bid = command::dispatch("Steve", false, "/data get block 10 64 -4 id", w, pmgr, perms);
+    assert(r_bid.ok && r_bid.extra_text == "\"minecraft:chest\"");
+    let r_by = command::dispatch("Steve", false, "/data get block 10 64 -4 y 2", w, pmgr, perms);
+    assert(r_by.ok && r_by.extra_text == "128" && r_by.arg_i32 == 128);
+
+    assert(command::dispatch("Steve", false, "/data merge block 10 64 -4 {Lock:\"secret\",power:7}", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/data merge block 10 64 -4 note hi", w, pmgr, perms).ok);
+    let r_ball = command::dispatch("Steve", false, "/data get block 10 64 -4", w, pmgr, perms);
+    assert(r_ball.ok && r_ball.arg_i32 == 7);
+    assert(contains_substr(r_ball.output, "Lock:\"secret\"") && contains_substr(r_ball.output, "power:7") && contains_substr(r_ball.output, "note:hi"));
+
+    // Read-only block metadata fields (id/x/y/z) rejected on direct write, skipped when mixed in compound merge
+    assert(!command::dispatch("Steve", false, "/data merge block 10 64 -4 id minecraft:stone", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/data merge block 10 64 -4 {id:\"minecraft:stone\",x:0}", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/data modify block 10 64 -4 y set value 1", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/data merge block 10 64 -4 {id:\"minecraft:stone\",tag:5}", w, pmgr, perms).ok);
+    let r_bid2 = command::dispatch("Steve", false, "/data get block 10 64 -4 id", w, pmgr, perms);
+    assert(r_bid2.ok && r_bid2.extra_text == "\"minecraft:chest\"");
+    let r_btag = command::dispatch("Steve", false, "/data get block 10 64 -4 tag", w, pmgr, perms);
+    assert(r_btag.ok && r_btag.extra_text == "5");
+
+    assert(command::dispatch("Steve", false, "/data modify block 10 64 -4 items append value 1", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/data modify block 10 64 -4 items prepend value 0", w, pmgr, perms).ok);
+    let r_bitems = command::dispatch("Steve", false, "/data get block 10 64 -4 items", w, pmgr, perms);
+    assert(r_bitems.ok && r_bitems.extra_text == "[0,1]");
+    assert(command::dispatch("Steve", false, "/data modify block 10 64 -4 from_s set from storage lw:s a", w, pmgr, perms).ok);
+    let r_bfroms = command::dispatch("Steve", false, "/data get block 10 64 -4 from_s", w, pmgr, perms);
+    assert(r_bfroms.ok && r_bfroms.extra_text == "10");
+    assert(command::dispatch("Steve", false, "/data modify block 10 64 -4 meta merge value {k:1}", w, pmgr, perms).ok);
+    let r_bmeta = command::dispatch("Steve", false, "/data get block 10 64 -4 meta", w, pmgr, perms);
+    assert(r_bmeta.ok && r_bmeta.extra_text == "{k:1}");
+    assert(command::dispatch("Steve", false, "/data modify storage lw:s blk_pow set from block 10 64 -4 power", w, pmgr, perms).ok);
+    let r_bpow = command::dispatch("Steve", false, "/data get storage lw:s blk_pow", w, pmgr, perms);
+    assert(r_bpow.ok && r_bpow.extra_text == "7");
+
+    assert(command::dispatch("Steve", false, "/data remove block 10 64 -4 note", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/data remove block 10 64 -4 note", w, pmgr, perms).ok);
+
+    // World bounds checks (Overworld -64..319, Nether 0..127, horizontal limit)
+    let r_ow_lo = command::dispatch("Steve", false, "/data get block 0 -65 0", w, pmgr, perms);
+    assert(!r_ow_lo.ok && contains_substr(r_ow_lo.output, "out of this world"));
+    let r_ow_hi = command::dispatch("Steve", false, "/data get block 0 320 0", w, pmgr, perms);
+    assert(!r_ow_hi.ok && contains_substr(r_ow_hi.output, "out of this world"));
+    let r_ne_lo = command::dispatch("Alex", false, "/data get block 0 -1 0", w, pmgr, perms);
+    assert(!r_ne_lo.ok && contains_substr(r_ne_lo.output, "out of this world"));
+    let r_ne_hi = command::dispatch("Alex", false, "/data get block 0 128 0", w, pmgr, perms);
+    assert(!r_ne_hi.ok && contains_substr(r_ne_hi.output, "out of this world"));
+    assert(!command::dispatch("Steve", false, "/data get block 30000000 64 0", w, pmgr, perms).ok);
+
+    // 6. Entity data: read-only live Vanilla player fields + mutation rejection
+    pmgr.players[s_idx].health = 15.5;
+    pmgr.players[s_idx].hunger_state.food = 14;
+    pmgr.players[s_idx].gamemode = 2;
+    pmgr.players[s_idx].selected_slot = 4;
+    pmgr.players[s_idx].xp_state.level = 19;
+    pmgr.players[s_idx].air_supply = 180;
+    pmgr.players[s_idx].fire_ticks = 40;
+    pmgr.players[s_idx].on_ground = false;
+
+    let r_ent_all = command::dispatch("Steve", false, "/data get entity @s", w, pmgr, perms);
+    assert(r_ent_all.ok && r_ent_all.arg_i32 == 10 && r_ent_all.target_name == "Steve");
+    assert(contains_substr(r_ent_all.output, "Pos:[") && contains_substr(r_ent_all.output, "Health:"));
+    assert(contains_substr(r_ent_all.output, "foodLevel:14") && contains_substr(r_ent_all.output, "playerGameType:2"));
+    assert(contains_substr(r_ent_all.output, "SelectedItemSlot:4") && contains_substr(r_ent_all.output, "XpLevel:19"));
+    assert(contains_substr(r_ent_all.output, "Air:180s") && contains_substr(r_ent_all.output, "Fire:40s"));
+    assert(contains_substr(r_ent_all.output, "OnGround:0b") && contains_substr(r_ent_all.output, "Dimension:\"minecraft:overworld\""));
+
+    let r_eh = command::dispatch("Steve", false, "/data get entity @p Health 2", w, pmgr, perms);
+    assert(r_eh.ok && r_eh.extra_text == "31" && r_eh.arg_i32 == 31 && abs(r_eh.fx - 31.0) < 0.001);
+    let r_ep1 = command::dispatch("Steve", false, "/data get entity Steve Pos[1] 0.5", w, pmgr, perms);
+    assert(r_ep1.ok && r_ep1.arg_i32 == 32 && abs(r_ep1.fx - 32.0) < 0.001);
+    let r_epos = command::dispatch("Steve", false, "/data get entity @s Pos", w, pmgr, perms);
+    assert(r_epos.ok && contains_substr(r_epos.extra_text, "[") && contains_substr(r_epos.extra_text, "d]"));
+    let r_efood = command::dispatch("Steve", false, "/data get entity @s foodLevel", w, pmgr, perms);
+    assert(r_efood.ok && r_efood.extra_text == "14");
+    let r_egm = command::dispatch("Steve", false, "/data get entity @s playerGameType", w, pmgr, perms);
+    assert(r_egm.ok && r_egm.extra_text == "2");
+    let r_eslot = command::dispatch("Steve", false, "/data get entity @s SelectedItemSlot", w, pmgr, perms);
+    assert(r_eslot.ok && r_eslot.extra_text == "4");
+    let r_exp = command::dispatch("Steve", false, "/data get entity @s XpLevel", w, pmgr, perms);
+    assert(r_exp.ok && r_exp.extra_text == "19");
+    let r_eair = command::dispatch("Steve", false, "/data get entity @s Air", w, pmgr, perms);
+    assert(r_eair.ok && r_eair.extra_text == "180s");
+    let r_efire = command::dispatch("Steve", false, "/data get entity @s Fire", w, pmgr, perms);
+    assert(r_efire.ok && r_efire.extra_text == "40s");
+    let r_eog = command::dispatch("Steve", false, "/data get entity @s OnGround", w, pmgr, perms);
+    assert(r_eog.ok && r_eog.extra_text == "0b");
+    let r_edim = command::dispatch("Steve", false, "/data get entity @s Dimension", w, pmgr, perms);
+    assert(r_edim.ok && r_edim.extra_text == "\"minecraft:overworld\"");
+    let r_adim = command::dispatch("Steve", false, "/data get entity Alex Dimension", w, pmgr, perms);
+    assert(r_adim.ok && r_adim.extra_text == "\"minecraft:the_nether\"");
+    assert(!command::dispatch("Steve", false, "/data get entity @s Dimension 2", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/data get entity @s UnknownTag", w, pmgr, perms).ok);
+
+    assert(command::dispatch("Steve", false, "/data modify storage lw:s xp_copy set from entity @s XpLevel", w, pmgr, perms).ok);
+    let r_xpc = command::dispatch("Steve", false, "/data get storage lw:s xp_copy", w, pmgr, perms);
+    assert(r_xpc.ok && r_xpc.extra_text == "19");
+
+    let r_ghost = command::dispatch("Steve", false, "/data get entity Ghost", w, pmgr, perms);
+    assert(!r_ghost.ok && contains_substr(r_ghost.output, "No entity was found"));
+    assert(!command::dispatch("Steve", false, "/data get entity @a", w, pmgr, perms).ok);
+
+    let r_em = command::dispatch("Steve", false, "/data merge entity @s {Health:20f}", w, pmgr, perms);
+    assert(!r_em.ok && contains_substr(r_em.output, "Cannot modify player data"));
+    let r_er = command::dispatch("Steve", false, "/data remove entity @s Health", w, pmgr, perms);
+    assert(!r_er.ok && contains_substr(r_er.output, "Cannot modify player data"));
+    let r_emod = command::dispatch("Steve", false, "/data modify entity @s Health set value 20f", w, pmgr, perms);
+    assert(!r_emod.ok && contains_substr(r_emod.output, "Cannot modify player data"));
+    let r_em_ghost = command::dispatch("Steve", false, "/data merge entity Ghost {Health:20f}", w, pmgr, perms);
+    assert(!r_em_ghost.ok && contains_substr(r_em_ghost.output, "No entity was found"));
+
+    // 7. Bounded 256-entry cap & atomic compound overflow rejection (storage & block)
+    command::reset_world_cmd_state();
+    var cmd_buf: u8[>..] = [];
+    for i in 255 {
+        cmd_buf.clear();
+        format(cmd_buf, "/data merge storage lw:cap k", i, " 1");
+        assert(command::dispatch("Steve", false, cmd_buf, w, pmgr, perms).ok);
+    }
+    assert(!command::dispatch("Steve", false, "/data merge storage lw:cap {k255:1,k256:2}", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/data get storage lw:cap k255", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/data merge storage lw:cap k255 1", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/data merge storage lw:cap k256 1", w, pmgr, perms).ok);
+
+    for i in 255 {
+        cmd_buf.clear();
+        format(cmd_buf, "/data merge block 10 64 -4 b", i, " 1");
+        assert(command::dispatch("Steve", false, cmd_buf, w, pmgr, perms).ok);
+    }
+    assert(!command::dispatch("Steve", false, "/data merge block 10 64 -4 {b255:1,b256:2}", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/data get block 10 64 -4 b255", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/data merge block 10 64 -4 b255 1", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/data merge block 10 64 -4 b256 1", w, pmgr, perms).ok);
+
+    command::reset_world_cmd_state();
+}
+
+fn test_w15_08_data_registry_usage() {
+    let sp, ok_sp = command::find_spec("data");
+    assert(ok_sp);
+    assert(sp.name == "data" && sp.perm_node == "data" && sp.op_level == 2 && !sp.default_allowed);
+    assert(contains_substr(sp.usage, "get"));
+    assert(contains_substr(sp.usage, "merge"));
+    assert(contains_substr(sp.usage, "modify"));
+    assert(contains_substr(sp.usage, "remove"));
+    assert(contains_substr(sp.usage, "block"));
+    assert(contains_substr(sp.usage, "entity"));
+    assert(contains_substr(sp.usage, "storage"));
+    assert(contains_substr(sp.description, "block"));
+    assert(contains_substr(sp.description, "entity"));
+    assert(contains_substr(sp.description, "storage"));
+
+    var help_out: u8[>..] = [];
+    assert(command::format_help_detail("data", help_out));
+    assert(contains_substr(help_out, "get") && contains_substr(help_out, "merge"));
+    assert(contains_substr(help_out, "modify") && contains_substr(help_out, "remove"));
+    assert(contains_substr(help_out, "block") && contains_substr(help_out, "entity") && contains_substr(help_out, "storage"));
+}
+
 fn run_all() {
     test_parser_coords_and_target_selectors();
     test_gamerules_vanilla_26_3();
@@ -1886,6 +2310,9 @@ fn run_all() {
     test_w13_p10_entity_cmd_parity();
     test_w18_t01_long_token_args();
     test_w19_s06_java_26_3_commands_parity();
+    test_w13_10_kill_selector_parity();
+    test_w14_07_data_command_parity();
+    test_w15_08_data_registry_usage();
     print("[PASS] test_area11_commands");
 }
 

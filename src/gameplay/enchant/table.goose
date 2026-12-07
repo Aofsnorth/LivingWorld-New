@@ -138,7 +138,6 @@ fn is_anvil_enchantable(item_id: u16) -> bool {
     if item_enchantability(item_id) > 0 { return true; }
     return name == "minecraft:enchanted_book"
         || name == "minecraft:compass"
-        || name == "minecraft:recovery_compass"
         || is_anvil_only_durability_item(name)
         || is_head_or_skull_item(name);
 }
@@ -159,7 +158,7 @@ fn is_enchant_eligible(ench_id: u8, item_id: u16, via_anvil: bool) -> bool {
     if name == "minecraft:enchanted_book" {
         return via_anvil;
     }
-    if name == "minecraft:compass" || name == "minecraft:recovery_compass" {
+    if name == "minecraft:compass" {
         return via_anvil && ench_id == ENCH_VANISHING_CURSE;
     }
     if is_head_or_skull_item(name) {
@@ -186,15 +185,18 @@ fn is_enchant_eligible(ench_id: u8, item_id: u16, via_anvil: bool) -> bool {
                 || ench_id == ENCH_VANISHING_CURSE);
     }
     if name == "minecraft:mace" {
-        return ench_id == ENCH_DENSITY
+        if ench_id == ENCH_DENSITY
             || ench_id == ENCH_BREACH
             || ench_id == ENCH_WIND_BURST
-            || ench_id == ENCH_SMITE
-            || ench_id == ENCH_BANE_OF_ARTHROPODS
-            || ench_id == ENCH_FIRE_ASPECT
             || ench_id == ENCH_UNBREAKING
             || ench_id == ENCH_MENDING
-            || ench_id == ENCH_VANISHING_CURSE;
+            || ench_id == ENCH_VANISHING_CURSE {
+            return true;
+        }
+        return via_anvil
+            && (ench_id == ENCH_SMITE
+                || ench_id == ENCH_BANE_OF_ARTHROPODS
+                || ench_id == ENCH_FIRE_ASPECT);
     }
     if name == "minecraft:bow" {
         return ench_id == ENCH_POWER
@@ -326,9 +328,11 @@ fn enchant_table_costs_java(enchantment_seed: i64, bookshelves: i32, item_id: u1
             let v = base / 3;
             costs[0] = if v > 1 { v } else { 1 };
         } else if slot == 1 {
-            costs[1] = (base * 2) / 3 + 1;
+            let v = (base * 2) / 3 + 1;
+            costs[1] = if v < 2 { 0 } else { v };
         } else {
-            costs[2] = if base > bs * 2 { base } else { bs * 2 };
+            let v = if base > bs * 2 { base } else { bs * 2 };
+            costs[2] = if v < 3 { 0 } else { v };
         }
     }
     return costs;
@@ -339,33 +343,312 @@ fn enchant_table_costs(bookshelves: i32, r: rng&) -> i32[3] {
     var bs = bookshelves;
     if bs < 0 { bs = 0; }
     if bs > MAX_ENCHANT_BOOKSHELVES { bs = MAX_ENCHANT_BOOKSHELVES; }
-    let base = (r.rand_int(8) as i32) + 1 + (bs / 2) + (r.rand_int(bs + 1) as i32);
-    let top_raw = base / 3;
-    let top = if top_raw > 1 { top_raw } else { 1 };
-    let mid = (base * 2) / 3 + 1;
-    let bot = if base > bs * 2 { base } else { bs * 2 };
-    return [top, mid, bot];
+    var costs: i32[3] = [0; 3];
+    for slot in ENCHANT_TABLE_SLOTS {
+        let base = (r.rand_int(8) as i32) + 1 + (bs / 2) + (r.rand_int(bs + 1) as i32);
+        if slot == 0 {
+            let v = base / 3;
+            costs[0] = if v > 1 { v } else { 1 };
+        } else if slot == 1 {
+            let v = (base * 2) / 3 + 1;
+            costs[1] = if v < 2 { 0 } else { v };
+        } else {
+            let v = if base > bs * 2 { base } else { bs * 2 };
+            costs[2] = if v < 3 { 0 } else { v };
+        }
+    }
+    return costs;
+}
+
+// Official Java 26.3 enchantment weights for weighted table & loot rolling.
+fn enchant_weight(ench_id: u8) -> i32 {
+    return match ench_id {
+        ENCH_PROTECTION => 10,
+        ENCH_SHARPNESS => 10,
+        ENCH_EFFICIENCY => 10,
+        ENCH_POWER => 10,
+        ENCH_PIERCING => 10,
+        ENCH_FIRE_PROTECTION => 5,
+        ENCH_FEATHER_FALLING => 5,
+        ENCH_PROJECTILE_PROTECTION => 5,
+        ENCH_SMITE => 5,
+        ENCH_BANE_OF_ARTHROPODS => 5,
+        ENCH_KNOCKBACK => 5,
+        ENCH_UNBREAKING => 5,
+        ENCH_LOYALTY => 5,
+        ENCH_QUICK_CHARGE => 5,
+        ENCH_DENSITY => 5,
+        ENCH_LUNGE => 5,
+        ENCH_BLAST_PROTECTION => 2,
+        ENCH_FIRE_ASPECT => 2,
+        ENCH_LOOTING => 2,
+        ENCH_SWEEPING_EDGE => 2,
+        ENCH_FORTUNE => 2,
+        ENCH_RESPIRATION => 2,
+        ENCH_AQUA_AFFINITY => 2,
+        ENCH_DEPTH_STRIDER => 2,
+        ENCH_PUNCH => 2,
+        ENCH_FLAME => 2,
+        ENCH_IMPALING => 2,
+        ENCH_RIPTIDE => 2,
+        ENCH_LUCK_OF_THE_SEA => 2,
+        ENCH_LURE => 2,
+        ENCH_BREACH => 2,
+        ENCH_FROST_WALKER => 2,
+        ENCH_MENDING => 2,
+        ENCH_WIND_BURST => 2,
+        ENCH_THORNS => 1,
+        ENCH_SILK_TOUCH => 1,
+        ENCH_INFINITY => 1,
+        ENCH_CHANNELING => 1,
+        ENCH_MULTISHOT => 2,
+        ENCH_SOUL_SPEED => 1,
+        ENCH_SWIFT_SNEAK => 1,
+        ENCH_BINDING_CURSE => 1,
+        ENCH_VANISHING_CURSE => 1,
+        _ => 0,
+    };
+}
+
+// Official Java 26.3 enchantment min_cost(level) = base + per_level * (level - 1).
+fn enchant_min_cost(ench_id: u8, lvl: i32) -> i32 {
+    if lvl <= 0 { return 0; }
+    let d = lvl - 1;
+    return match ench_id {
+        ENCH_PROTECTION => 1 + 11 * d,
+        ENCH_FIRE_PROTECTION => 10 + 8 * d,
+        ENCH_FEATHER_FALLING => 5 + 6 * d,
+        ENCH_BLAST_PROTECTION => 5 + 8 * d,
+        ENCH_PROJECTILE_PROTECTION => 3 + 6 * d,
+        ENCH_RESPIRATION => 10 + 10 * d,
+        ENCH_AQUA_AFFINITY => 1,
+        ENCH_THORNS => 10 + 20 * d,
+        ENCH_DEPTH_STRIDER => 10 + 10 * d,
+        ENCH_FROST_WALKER => 10 + 10 * d,
+        ENCH_SOUL_SPEED => 10 + 10 * d,
+        ENCH_SWIFT_SNEAK => 25 + 25 * d,
+        ENCH_BINDING_CURSE => 25,
+        ENCH_VANISHING_CURSE => 25,
+        ENCH_SHARPNESS => 1 + 11 * d,
+        ENCH_SMITE => 5 + 8 * d,
+        ENCH_BANE_OF_ARTHROPODS => 5 + 8 * d,
+        ENCH_KNOCKBACK => 5 + 20 * d,
+        ENCH_FIRE_ASPECT => 10 + 20 * d,
+        ENCH_LOOTING => 15 + 9 * d,
+        ENCH_SWEEPING_EDGE => 5 + 9 * d,
+        ENCH_EFFICIENCY => 1 + 10 * d,
+        ENCH_SILK_TOUCH => 15,
+        ENCH_UNBREAKING => 5 + 8 * d,
+        ENCH_FORTUNE => 15 + 9 * d,
+        ENCH_POWER => 1 + 10 * d,
+        ENCH_PUNCH => 12 + 20 * d,
+        ENCH_FLAME => 20,
+        ENCH_INFINITY => 20,
+        ENCH_LUCK_OF_THE_SEA => 15 + 9 * d,
+        ENCH_LURE => 15 + 9 * d,
+        ENCH_LOYALTY => 12 + 7 * d,
+        ENCH_IMPALING => 1 + 8 * d,
+        ENCH_RIPTIDE => 17 + 7 * d,
+        ENCH_CHANNELING => 25,
+        ENCH_MULTISHOT => 20,
+        ENCH_QUICK_CHARGE => 12 + 20 * d,
+        ENCH_PIERCING => 1 + 10 * d,
+        ENCH_MENDING => 25,
+        ENCH_DENSITY => 5 + 8 * d,
+        ENCH_BREACH => 15 + 9 * d,
+        ENCH_WIND_BURST => 15 + 9 * d,
+        ENCH_LUNGE => 5 + 8 * d,
+        _ => 0,
+    };
+}
+
+// Official Java 26.3 enchantment max_cost(level).
+fn enchant_max_cost(ench_id: u8, lvl: i32) -> i32 {
+    if lvl <= 0 { return 0; }
+    let min_c = enchant_min_cost(ench_id, lvl);
+    return match ench_id {
+        ENCH_PROTECTION => min_c + 11,
+        ENCH_FIRE_PROTECTION => min_c + 8,
+        ENCH_FEATHER_FALLING => min_c + 6,
+        ENCH_BLAST_PROTECTION => min_c + 8,
+        ENCH_PROJECTILE_PROTECTION => min_c + 6,
+        ENCH_RESPIRATION => min_c + 30,
+        ENCH_AQUA_AFFINITY => 41,
+        ENCH_THORNS => 40 + 20 * lvl,
+        ENCH_DEPTH_STRIDER => min_c + 15,
+        ENCH_FROST_WALKER => min_c + 15,
+        ENCH_SOUL_SPEED => min_c + 15,
+        ENCH_SWIFT_SNEAK => min_c + 50,
+        ENCH_BINDING_CURSE => 50,
+        ENCH_VANISHING_CURSE => 50,
+        ENCH_SHARPNESS => min_c + 20,
+        ENCH_SMITE => min_c + 20,
+        ENCH_BANE_OF_ARTHROPODS => min_c + 20,
+        ENCH_KNOCKBACK => min_c + 50,
+        ENCH_FIRE_ASPECT => min_c + 50,
+        ENCH_LOOTING => 50 + min_c,
+        ENCH_SWEEPING_EDGE => min_c + 15,
+        ENCH_EFFICIENCY => min_c + 50,
+        ENCH_SILK_TOUCH => 65,
+        ENCH_UNBREAKING => min_c + 50,
+        ENCH_FORTUNE => 50 + min_c,
+        ENCH_POWER => min_c + 15,
+        ENCH_PUNCH => min_c + 25,
+        ENCH_FLAME => 50,
+        ENCH_INFINITY => 50,
+        ENCH_LUCK_OF_THE_SEA => 50 + min_c,
+        ENCH_LURE => 50 + min_c,
+        ENCH_LOYALTY => 50,
+        ENCH_IMPALING => min_c + 20,
+        ENCH_RIPTIDE => 50,
+        ENCH_CHANNELING => 50,
+        ENCH_MULTISHOT => 50,
+        ENCH_QUICK_CHARGE => 50,
+        ENCH_PIERCING => 50,
+        ENCH_MENDING => 75,
+        ENCH_DENSITY => min_c + 20,
+        ENCH_BREACH => 50 + min_c,
+        ENCH_WIND_BURST => 50 + min_c,
+        ENCH_LUNGE => min_c + 20,
+        _ => 0,
+    };
+}
+
+// Exact Java 26.3 EnchantmentHelper.selectEnchantment using JavaRandom(enchantment_seed + slot).
+fn select_enchantments_java(enchantment_seed: i64, slot: i32, cost: i32, item_id: u16) -> EnchantSet {
+    var out = EnchantSet {};
+    let ench = item_enchantability(item_id);
+    if ench <= 0 || cost <= 0 { return out; }
+
+    var jr = java_random_from_seed(enchantment_seed + slot);
+    var level = cost + 1 + java_random_next_int(jr, ench / 4 + 1) + java_random_next_int(jr, ench / 4 + 1);
+    let f = (java_random_next_float(jr) + java_random_next_float(jr) - 1.0) * 0.15;
+    let scaled = (level * (1.0 + f) + 0.5) as i32;
+    level = if scaled < 1 { 1 } else { scaled };
+
+    var cand_ids:     u8[43]  = [0; 43];
+    var cand_lvls:    u8[43]  = [0; 43];
+    var cand_weights: i32[43] = [0; 43];
+    var cand_len:     i64     = 0;
+
+    var eid: i32 = 1;
+    while eid <= ENCH_COUNT {
+        let id = eid as u8;
+        if is_enchant_eligible(id, item_id, false) {
+            let w = enchant_weight(id);
+            if w > 0 {
+                var l: i32 = max_level(id);
+                while l >= 1 {
+                    if level >= enchant_min_cost(id, l) && level <= enchant_max_cost(id, l) {
+                        cand_ids[cand_len] = id;
+                        cand_lvls[cand_len] = l as u8;
+                        cand_weights[cand_len] = w;
+                        cand_len++;
+                        break;
+                    }
+                    l--;
+                }
+            }
+        }
+        eid++;
+    }
+    if cand_len == 0 { return out; }
+
+    var total_w: i32 = 0;
+    for i in cand_len { total_w += cand_weights[i]; }
+    if total_w <= 0 { return out; }
+
+    var roll_w = java_random_next_int(jr, total_w);
+    for i in cand_len {
+        roll_w -= cand_weights[i];
+        if roll_w < 0 {
+            out.entries.push(EnchantEntry { id: cand_ids[i], level: cand_lvls[i] });
+            break;
+        }
+    }
+
+    while java_random_next_int(jr, 50) <= level {
+        var rem_w: i32 = 0;
+        for i in cand_len {
+            var ok = true;
+            for e in out.entries {
+                if e.id == cand_ids[i] || !are_compatible(e.id, cand_ids[i]) {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok { rem_w += cand_weights[i]; }
+        }
+        if rem_w <= 0 { break; }
+        var r2 = java_random_next_int(jr, rem_w);
+        for i in cand_len {
+            var ok = true;
+            for e in out.entries {
+                if e.id == cand_ids[i] || !are_compatible(e.id, cand_ids[i]) {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                r2 -= cand_weights[i];
+                if r2 < 0 {
+                    if out.entries.len < MAX_ITEM_ENCHANTS {
+                        out.entries.push(EnchantEntry { id: cand_ids[i], level: cand_lvls[i] });
+                    }
+                    break;
+                }
+            }
+        }
+        level = level / 2;
+    }
+
+    var name: u8[>..] = [];
+    item::append_name(item_id, name);
+    if name == "minecraft:book" && out.entries.len > 1 {
+        let drop_idx: i64 = java_random_next_int(jr, out.entries.len as i32);
+        var j = drop_idx;
+        while j + 1 < out.entries.len {
+            out.entries[j] = out.entries[j + 1];
+            j++;
+        }
+        out.entries.pop();
+    }
+    return out;
 }
 
 // Rolls an appropriate (enchantment_id, level) for any table-enchantable item and tier (0..2).
 fn roll_enchant(item_id: u16, tier: i32, r: rng&) -> u8, u8 {
     if item_enchantability(item_id) <= 0 { return ENCH_NONE, 0; }
-    var pool:     u8[43] = [0; 43];
-    var pool_len: i64    = 0;
-    var eid:      i32    = 1;
+    var pool:     u8[43]  = [0; 43];
+    var weights:  i32[43] = [0; 43];
+    var pool_len: i64     = 0;
+    var total_w:  i32     = 0;
+    var eid:      i32     = 1;
     while eid <= ENCH_COUNT {
         let id = eid as u8;
         if is_enchant_eligible(id, item_id, false) {
-            pool[pool_len] = id;
-            pool_len++;
+            let w = enchant_weight(id);
+            if w > 0 {
+                pool[pool_len] = id;
+                weights[pool_len] = w;
+                total_w += w;
+                pool_len++;
+            }
         }
         eid++;
     }
-    if pool_len == 0 { return ENCH_NONE, 0; }
-    let pick = r.rand_int(pool_len);
-    let ench = pool[pick];
+    if pool_len == 0 || total_w <= 0 { return ENCH_NONE, 0; }
+    var roll_w = r.rand_int(total_w) as i32;
+    var ench: u8 = pool[0];
+    for i in pool_len {
+        roll_w -= weights[i];
+        if roll_w < 0 {
+            ench = pool[i];
+            break;
+        }
+    }
 
-    let cap = max_level(ench) as i32;
+    let cap: i32 = max_level(ench);
     if cap <= 1 { return ench, 1; }
     var t = tier;
     if t < 0 { t = 0; }

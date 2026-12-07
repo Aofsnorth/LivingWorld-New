@@ -23,9 +23,17 @@ const LDB_TAG_BLOCK_ENTITY:    u8 = 49; // 0x31
 const LDB_TAG_ENTITY:          u8 = 50; // 0x32 (legacy)
 const LDB_TAG_FINALIZED_STATE: u8 = 54; // 0x36
 
+// Maps Java canonical dimension IDs (0=Overworld, -1=Nether, 1=End) to Bedrock LevelDB IDs (0=Overworld, 1=Nether, 2=End).
+fn java_dim_to_bedrock_dim(dim_id: i32) -> i32, bool {
+    if dim_id == 0 { return 0, true; }
+    if dim_id == -1 { return 1, true; }
+    if dim_id == 1 { return 2, true; }
+    return 0, false;
+}
+
 // Encodes a canonical Bedrock LevelDB key:
 // Overworld (dim == 0): [cx:i32le][cz:i32le][tag:u8] (+ [subchunk_y:i8] if has_subchunk) -> 9 or 10 bytes
-// Nether/End (dim != 0): [cx:i32le][cz:i32le][dim:i32le][tag:u8] (+ [subchunk_y:i8] if has_subchunk) -> 13 or 14 bytes
+// Nether/End (dim != 0): [cx:i32le][cz:i32le][bdim:i32le][tag:u8] (+ [subchunk_y:i8] if has_subchunk) -> 13 or 14 bytes
 fn encode_leveldb_chunk_key(
     cx:           i32,
     cz:           i32,
@@ -35,10 +43,12 @@ fn encode_leveldb_chunk_key(
     subchunk_y:   i8,
     out:          u8[>..]&,
 ) {
+    let bdim, ok = java_dim_to_bedrock_dim(dim_id);
+    if !ok { return; }
     binary::write_i32le(out, cx);
     binary::write_i32le(out, cz);
-    if dim_id != 0 {
-        binary::write_i32le(out, dim_id);
+    if bdim != 0 {
+        binary::write_i32le(out, bdim);
     }
     out.push(tag);
     if has_subchunk {
@@ -93,7 +103,7 @@ fn bedrock_meta_to_java(b: BedrockWorldMeta) -> persistence::LevelMeta {
     m.daytime = b.time;
     m.raining = b.rain_level > 0.2;
     m.thundering = b.lightning_level > 0.2;
-    m.data_version = persistence::JAVA_26_3_DATA_VERSION;
+    m.data_version = if b.java_data_ver > 0 { b.java_data_ver } else { persistence::JAVA_26_3_DATA_VERSION };
     m.minecraft_version = "26.3";
     return m;
 }

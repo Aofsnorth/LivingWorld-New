@@ -18,10 +18,11 @@ import lw.world.worldgen.carver;
 import lw.world.worldgen.features;
 import lw.world.worldgen.structures;
 import lw.world.worldgen.nether_end;
+import lw.world.worldgen.end;
 import lw.world.worldgen.mc263_content;
 import lw.world.worldgen.pipeline;
 
-fn main() {
+fn run_all() {
     test_java263_worldgen_rng_oracle();
     test_java263_worldgen_noise_oracle();
     test_java263_worldgen_spline_oracle();
@@ -41,7 +42,12 @@ fn main() {
     test_end_invariants_pillars_and_outer_islands();
     test_portal_scaling_and_dimension_specs();
     test_w19_s02_worldgen_parity_regressions();
+    test_vp_w9_density_and_carver_invariants();
     print("[PASS] test_area03_worldgen (all Area 03 worldgen/biome/dimension checks passed)");
+}
+
+fn main() {
+    run_all();
 }
 
 fn test_overworld_biomes_and_determinism() {
@@ -385,19 +391,96 @@ fn test_nether_invariants_and_biomes() {
 }
 
 fn test_end_invariants_pillars_and_outer_islands() {
-    // Main island at (0,0): END_STONE at (0,56,0), exit portal fountain at (0,65..68,0), wall_torch ring, BIOME_THE_END
+    // Main island at (0,0): END_STONE at (0,56,0), inactive heightmap-anchored EndPodiumFeature
+    // across chunks (0,0), (-1,0), (0,-1), (-1,-1), wall_torch ring, BIOME_THE_END.
+    let blk_end_portal = blocks::id_by_name("minecraft:end_portal");
+    let portal_y = terrain::end_exit_podium_y(42);
+    assert(portal_y == terrain::end_main_island_surface_y(42, 0, 0, 0.0));
+    assert(portal_y >= 64 && portal_y <= 68);
+
     var e0 = chunk::Chunk {};
     var e0_dup = chunk::Chunk {};
+    var e_nx = chunk::Chunk {};
+    var e_nz = chunk::Chunk {};
+    var e_nxz = chunk::Chunk {};
+    // Generate adjacent chunks in non-origin-first order to confirm identical anchor Y.
+    dimension::generate_end(e_nxz, 42, -1, -1);
+    dimension::generate_end(e_nz, 42, 0, -1);
+    dimension::generate_end(e_nx, 42, -1, 0);
     dimension::generate_end(e0, 42, 0, 0);
     dimension::generate_end(e0_dup, 42, 0, 0);
     assert(e0.dim == 1 && e0.generated);
     assert(chunk::get_biome_3d(e0, 4, 64, 4) == dimension::BIOME_THE_END);
     assert(chunk::get_block(e0, 0, 56, 0) == blocks::END_STONE);
-    assert(chunk::get_block(e0, 0, 65, 0) == blocks::BEDROCK);
-    assert(chunk::get_block(e0, 0, 68, 0) == blocks::BEDROCK);
-    assert(chunk::get_block(e0, 1, 67, 0) != blocks::AIR);
-    assert(chunk::get_block(e0, 0, 67, 1) != blocks::AIR);
+
+    // Central bedrock pillar dy=0..3, base dy=-1, cleared air above dy=4..32.
+    assert(chunk::get_block(e0, 0, portal_y - 1, 0) == blocks::BEDROCK);
+    for dy in 4 {
+        assert(chunk::get_block(e0, 0, portal_y + (dy as i32), 0) == blocks::BEDROCK);
+    }
+    assert(chunk::get_block(e0, 0, portal_y + 4, 0) == blocks::AIR);
+
+    // 4 cardinal wall_torches at portal_y + 2 across chunks (0,0), (-1,0), (0,-1).
+    assert(chunk::get_block(e0, 1, portal_y + 2, 0) != blocks::AIR);
+    assert(chunk::get_block(e0, 0, portal_y + 2, 1) != blocks::AIR);
+    assert(chunk::get_block(e_nx, 15, portal_y + 2, 0) != blocks::AIR);
+    assert(chunk::get_block(e_nz, 0, portal_y + 2, 15) != blocks::AIR);
+
+    // Exact Vanilla inactive podium layout across all 4 chunks: zero lit end_portal blocks,
+    // bedrock rim at r2 > 6 && r2 <= 12 (including r2=10 at (+-3, +-1)), AIR basin at 0 < r2 <= 6.
+    var rim_count:   i32 = 0;
+    var basin_count: i32 = 0;
+    var wz:          i32 = -4;
+    while wz <= 4 {
+        var wx: i32 = -4;
+        while wx <= 4 {
+            let lx = if wx >= 0 { wx } else { wx + 16 };
+            let lz = if wz >= 0 { wz } else { wz + 16 };
+            let r2 = wx * wx + wz * wz;
+            var dy: i32 = -1;
+            while dy <= 32 {
+                let got = if wx >= 0 && wz >= 0 {
+                    chunk::get_block(e0, lx, portal_y + dy, lz)
+                } else if wx < 0 && wz >= 0 {
+                    chunk::get_block(e_nx, lx, portal_y + dy, lz)
+                } else if wx >= 0 && wz < 0 {
+                    chunk::get_block(e_nz, lx, portal_y + dy, lz)
+                } else {
+                    chunk::get_block(e_nxz, lx, portal_y + dy, lz)
+                };
+                if blk_end_portal != blocks::AIR {
+                    assert(got != blk_end_portal);
+                }
+                let is_torch_pos = dy == 2 && ((wx == 0 && (wz == -1 || wz == 1)) || (wz == 0 && (wx == -1 || wx == 1)));
+                let exp = worldgen::end_podium_block_at(wx, dy, wz, false, blk_end_portal);
+                if exp >= 0 && !is_torch_pos {
+                    assert(got == (exp as u16));
+                }
+                dy++;
+            }
+            if r2 > 6 && r2 <= 12 { rim_count++; }
+            if r2 > 0 && r2 <= 6 { basin_count++; }
+            wx++;
+        }
+        wz++;
+    }
+    assert(rim_count == 16 && basin_count == 20);
     for i in 256 { assert(e0.heightmap[i] == e0_dup.heightmap[i]); }
+    chunk::release_sections(e_nx);
+    chunk::release_sections(e_nz);
+    chunk::release_sections(e_nxz);
+
+    // Heightmap anchor follows seed surface height (not hardcoded to y=65).
+    let py_alt = terrain::end_exit_podium_y(12345);
+    assert(py_alt != portal_y && py_alt == terrain::end_main_island_surface_y(12345, 0, 0, 0.0));
+    var e_alt = chunk::Chunk {};
+    dimension::generate_end(e_alt, 12345, 0, 0);
+    assert(chunk::get_block(e_alt, 0, py_alt, 0) == blocks::BEDROCK);
+    assert(chunk::get_block(e_alt, 0, py_alt + 3, 0) == blocks::BEDROCK);
+    assert(chunk::get_block(e_alt, 0, py_alt + 4, 0) == blocks::AIR);
+    assert(chunk::get_block(e_alt, 3, py_alt, 1) == blocks::BEDROCK);
+    assert(chunk::get_block(e_alt, 1, py_alt, 0) == blocks::AIR);
+    chunk::release_sections(e_alt);
 
     // Verify all 10 Java 26.3 EndSpikeFeature obsidian pillars + 2 guarded iron_bars cages for seed 42
     let blk_iron_bars = blocks::id_by_name("minecraft:iron_bars");
@@ -412,10 +495,10 @@ fn test_end_invariants_pillars_and_outer_islands() {
         var ep = chunk::Chunk {};
         dimension::generate_end(ep, 42, pcx, pcz);
         assert(chunk::get_block(ep, plx, 70, plz) == blocks::OBSIDIAN);
-        assert(chunk::get_block(ep, plx, sp.height, plz) == blocks::OBSIDIAN);
-        assert(chunk::get_block(ep, plx, sp.height + 1, plz) == blocks::BEDROCK);
+        assert(chunk::get_block(ep, plx, sp.height - 1, plz) == blocks::OBSIDIAN);
+        assert(chunk::get_block(ep, plx, sp.height, plz) == blocks::BEDROCK);
         if sp.guarded {
-            assert(chunk::get_block(ep, plx, sp.height + 4, plz) == blk_iron_bars);
+            assert(chunk::get_block(ep, plx, sp.height + 3, plz) == blk_iron_bars);
             guarded_verified++;
         }
     }
@@ -1381,4 +1464,57 @@ fn test_w19_s02_worldgen_parity_regressions() {
     assert(worldgen::bbox_intersects_chunk(bb_a, -1, -1));
     assert(worldgen::bbox_intersects_chunk(bb_a, 1, 0));
     assert(!worldgen::bbox_intersects_chunk(bb_a, 2, 0));
+}
+
+fn test_vp_w9_density_and_carver_invariants() {
+    // 1. DensityGraph algebraic, negative-scaling, and y-clamped gradient invariants
+    var g = worldgen::DensityGraph {};
+    let grad = worldgen::df_y_clamped_gradient(g, 0, 64, 1.0, -1.0);
+    assert(worldgen::df_sample(g, grad, 0, -10, 0) == 1.0);
+    assert(worldgen::df_sample(g, grad, 0, 0, 0) == 1.0);
+    assert(worldgen::df_sample(g, grad, 0, 32, 0) == 0.0);
+    assert(worldgen::df_sample(g, grad, 0, 64, 0) == -1.0);
+    assert(worldgen::df_sample(g, grad, 0, 128, 0) == -1.0);
+
+    let c_neg4 = worldgen::df_constant(g, -4.0);
+    let c_pos4 = worldgen::df_constant(g, 4.0);
+    assert(worldgen::df_sample(g, worldgen::df_half_negative(g, c_neg4), 0, 0, 0) == -2.0);
+    assert(worldgen::df_sample(g, worldgen::df_half_negative(g, c_pos4), 0, 0, 0) == 4.0);
+    assert(worldgen::df_sample(g, worldgen::df_quarter_negative(g, c_neg4), 0, 0, 0) == -1.0);
+    assert(worldgen::df_sample(g, worldgen::df_quarter_negative(g, c_pos4), 0, 0, 0) == 4.0);
+    assert(worldgen::df_sample(g, worldgen::df_clamp(g, c_pos4, -2.0, 2.0), 0, 0, 0) == 2.0);
+    assert(worldgen::df_sample(g, worldgen::df_clamp(g, c_neg4, -2.0, 2.0), 0, 0, 0) == -2.0);
+    assert(worldgen::df_sample(g, worldgen::df_abs(g, c_neg4), 0, 0, 0) == 4.0);
+    assert(worldgen::df_sample(g, worldgen::df_square(g, c_neg4), 0, 0, 0) == 16.0);
+    assert(worldgen::df_sample(g, worldgen::df_cube(g, c_neg4), 0, 0, 0) == -64.0);
+    assert(worldgen::df_sample(g, worldgen::df_negate(g, c_neg4), 0, 0, 0) == 4.0);
+    assert(worldgen::df_sample(g, worldgen::df_min(g, c_neg4, c_pos4), 0, 0, 0) == -4.0);
+    assert(worldgen::df_sample(g, worldgen::df_max(g, c_neg4, c_pos4), 0, 0, 0) == 4.0);
+
+    // 2. Carver replaceability, replacement states, bedrock protection & determinism
+    assert(worldgen::carver_is_replaceable(blocks::STONE));
+    assert(worldgen::carver_is_replaceable(blocks::DEEPSLATE));
+    assert(worldgen::carver_is_replaceable(blocks::DIRT));
+    assert(worldgen::carver_is_replaceable(blocks::GRASS_BLOCK));
+    assert(!worldgen::carver_is_replaceable(blocks::BEDROCK));
+    assert(!worldgen::carver_is_replaceable(blocks::WATER));
+
+    assert(worldgen::carver_replacement_state(-58, false) == blocks::LAVA);
+    assert(worldgen::carver_replacement_state(20, false) == blocks::CAVE_AIR);
+    assert(worldgen::carver_replacement_state(70, true) == blocks::AIR);
+
+    assert(worldgen::carver_apply_at(12345, 8, -64, 8, blocks::BEDROCK, false) == blocks::BEDROCK);
+    let carved_a = worldgen::carver_is_carved_at(12345, 16, 20, 16);
+    let carved_b = worldgen::carver_is_carved_at(12345, 16, 20, 16);
+    assert(carved_a == carved_b);
+
+    // 3. Aquifer solid-block & fluid-level invariants
+    assert(worldgen::aquifer_solid_block(-8) == blocks::DEEPSLATE);
+    assert(worldgen::aquifer_solid_block(0) == blocks::STONE);
+    assert(worldgen::aquifer_solid_block(20) == blocks::STONE);
+    assert(worldgen::aquifer_select_block(-8, 0.5, 63, 0.0, 63, false) == blocks::DEEPSLATE);
+    assert(worldgen::aquifer_select_block(20, 0.5, 63, 0.0, 63, false) == blocks::STONE);
+    assert(worldgen::aquifer_select_block(-58, -0.5, 63, 0.0, 63, false) == blocks::LAVA);
+    assert(worldgen::aquifer_select_block(20, -0.5, 63, 0.0, 63, false) == blocks::WATER);
+    assert(worldgen::aquifer_select_block(70, -0.5, 63, 0.0, 63, false) == blocks::AIR);
 }

@@ -29,6 +29,7 @@ import lw.world.redstone;
 import lw.entity.player;
 import lw.entity.player.persistence;
 import lw.entity.drops;
+import lw.entity.falling;
 import lw.entity.mob;
 import lw.entity.mob.vanilla_registry;
 import lw.entity.mobspawn;
@@ -64,6 +65,7 @@ import lw.core.config;
 import lw.core.net;
 import lw.protocol.blockconv;
 import lw.protocol.java;
+import lw.protocol.java.respawn;
 import lw.protocol.java_packets;
 import lw.protocol.bedrock;
 import lw.protocol.bedrock_packets;
@@ -118,6 +120,7 @@ fn run_all() {
     test_wave104f_parity();
     test_wave104g_parity();
     test_wave104i_parity();
+    test_vp_w12_06_immediate_respawn_and_falling_sync();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -3372,7 +3375,8 @@ fn test_wave100_parity() {
     bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39942, spawned: true, entity_id: 10112, active: true, current_dim: world::DIM_NETHER });
 
     crossplay::broadcast_block_change_dim(jsrv, bsrv, pmgr, r_set.dim, r_set.x1, r_set.y1, r_set.z1, r_set.block_id);
-    assert(bsrv.peers[0].send_seq == 0 && bsrv.peers[1].send_seq == 1);
+    // Layer-0 block update + Layer-1 waterlog sync packet sent only to Nether peer (2 packets; Overworld peer gets 0).
+    assert(bsrv.peers[0].send_seq == 0 && bsrv.peers[1].send_seq == 2);
     java_proto::flush_tx(jsrv.conns[0]);
     java_proto::flush_tx(jsrv.conns[1]);
     var ow_rx: u8[>..] = [];
@@ -3597,9 +3601,10 @@ fn test_wave101_parity() {
     assert(player_persistence::apply_player_json(pjson, p_load));
     assert(p_load.respawn_dim == world::DIM_NETHER && p_load.has_respawn_point);
 
-    assert(player::void_damage_y_for_dim(world::DIM_OVERWORLD) == player::VOID_DAMAGE_Y);
-    assert(player::void_damage_y_for_dim(world::DIM_NETHER) == player::VOID_DAMAGE_Y_NON_OVERWORLD);
-    assert(player::void_damage_y_for_dim(world::DIM_END) == player::VOID_DAMAGE_Y_NON_OVERWORLD);
+    // BH-R1-170: Vanilla void damage begins at min_y - 64 (-128.0 Overworld, -64.0 Nether/End).
+    assert(player::void_damage_y_for_dim(world::DIM_OVERWORLD) == player::VOID_DAMAGE_Y - 64.0);
+    assert(player::void_damage_y_for_dim(world::DIM_NETHER) == player::VOID_DAMAGE_Y_NON_OVERWORLD - 64.0);
+    assert(player::void_damage_y_for_dim(world::DIM_END) == player::VOID_DAMAGE_Y_NON_OVERWORLD - 64.0);
 
     let red_bed = blocks::id_by_name("minecraft:red_bed");
     var p_bed_ne = player::Player { username: "BedNe", dim: world::DIM_NETHER, alive: true, online: true };
@@ -4232,8 +4237,8 @@ fn test_wave104b_parity() {
     assert(!redstone::is_destroyable_by_piston(blocks::id_by_name("minecraft:red_mushroom_block")));
     assert(redstone::is_immovable_by_piston(blocks::id_by_name("minecraft:oak_sign")));
     assert(redstone::is_immovable_by_piston(blocks::id_by_name("minecraft:white_banner")));
-    assert(redstone::piston_y_in_bounds(world::DIM_NETHER, 127));
-    assert(!redstone::piston_y_in_bounds(world::DIM_NETHER, 128));
+    assert(redstone::piston_y_in_bounds(world::DIM_NETHER, 255));
+    assert(!redstone::piston_y_in_bounds(world::DIM_NETHER, 256));
     assert(redstone::piston_y_in_bounds(world::DIM_END, 255));
     assert(!redstone::piston_y_in_bounds(world::DIM_END, 256));
     let hpp = blocks::id_by_name("minecraft:heavy_weighted_pressure_plate");
@@ -4517,13 +4522,13 @@ fn test_wave104d_parity() {
     java_packets::adv_write_nbt_string(adv_small, "ok");
     assert(adv_small.len == 5 && adv_small[0] == nbt::TAG_STRING && adv_small[1] == 0 && adv_small[2] == 2);
 
-    // FD-3: Vanilla moss_block is non-flammable while moss_carpet and pale_moss_block remain (60, 100).
+    // FD-3: Vanilla 26.3 FireBlock.bootStrap(): moss_block non-flammable, moss_carpet (60, 100), pale_moss_block (5, 100).
     let f_moss_block = fire::flammability_of(blocks::id_by_name("minecraft:moss_block"));
     assert(f_moss_block.encouragement == 0 && f_moss_block.flammability == 0);
     let f_moss_carpet = fire::flammability_of(blocks::id_by_name("minecraft:moss_carpet"));
     assert(f_moss_carpet.encouragement == 60 && f_moss_carpet.flammability == 100);
     let f_pale_moss = fire::flammability_of(blocks::id_by_name("minecraft:pale_moss_block"));
-    assert(f_pale_moss.encouragement == 60 && f_pale_moss.flammability == 100);
+    assert(f_pale_moss.encouragement == 5 && f_pale_moss.flammability == 100);
 }
 
 fn test_wave104e_parity() {
@@ -5031,4 +5036,330 @@ fn test_wave104i_parity() {
     assert(persistence::load_region_chunk(lwr_dir, 3, 3, rd) && chunk::get_block(rd, 2, 64, 2) == 88);
     assert(!persistence::load_region_chunk(lwr_dir, 2, 2, rd));
     let _ = delete_file(".cache/tmp/w104i_lwr2_test/region/r.0.0.lwr");
+}
+
+fn vp_w12_06_drain_tcp(fd: i64, out: u8[>..]&, expect_bytes: bool) {
+    out.clear();
+    var tries: i32 = 0;
+    var idle:  i32 = 0;
+    let max_tries = if expect_bytes { 400 } else { 4 };
+    while tries < max_tries && idle < 15 {
+        let got = net::tcp_recv(fd, out, 16384);
+        if got > 0 {
+            idle = 0;
+        } else {
+            if out.len > 0 || !expect_bytes { idle++; }
+            sleep_ms(1);
+        }
+        tries++;
+    }
+}
+
+fn vp_w12_06_scan_game_event_11(
+    wire: const u8[:],
+) -> i32, f32, i32, i32, i32, i32 {
+    var pos:         i64 = 0;
+    var ge11_count:  i32 = 0;
+    var last_ge11:   f32 = -1.0;
+    var first_ge11:  i32 = -1;
+    var first_kill:  i32 = -1;
+    var respawn_cnt: i32 = 0;
+    var chat_cnt:    i32 = 0;
+    var pkt_idx:     i32 = 0;
+    while pos < wire.len {
+        let plen, n1, ok1 = codec::read_i32(wire, pos);
+        if !ok1 || plen <= 0 || pos + n1 + plen > wire.len { break; }
+        let bstart = pos + n1;
+        let bend = bstart + plen;
+        let pid, n2, ok2 = codec::read_i32(wire, bstart);
+        if !ok2 || bstart + n2 > bend { break; }
+        let pay = bstart + n2;
+        if pid == java_packets::CB_PLAY_GAME_EVENT && pay + 5 <= bend {
+            if wire[pay] == java_packets::GAME_EVENT_IMMEDIATE_RESPAWN {
+                let v, vok = binary::read_f32be(wire, pay + 1);
+                assert(vok);
+                if first_ge11 < 0 { first_ge11 = pkt_idx; }
+                last_ge11 = v;
+                ge11_count++;
+            }
+        } else if pid == java_packets::CB_PLAY_PLAYER_COMBAT_KILL {
+            if first_kill < 0 { first_kill = pkt_idx; }
+        } else if pid == java_packets::CB_PLAY_RESPAWN {
+            respawn_cnt++;
+        } else if pid == java_packets::CB_PLAY_SYSTEM_CHAT {
+            chat_cnt++;
+        }
+        pos = bend;
+        pkt_idx++;
+    }
+    return ge11_count, last_ge11, first_ge11, first_kill, respawn_cnt, chat_cnt;
+}
+
+fn test_vp_w12_06_immediate_respawn_and_falling_sync() {
+    let saved_ir = command::g_gamerules.immediate_respawn;
+    let saved_ki = command::g_gamerules.keep_inventory;
+
+    // 1. Direct wire encoding: GameEvent(11, 0.0) vs GameEvent(11, 1.0).
+    var ge_off: u8[>..] = [];
+    java_packets::encode_immediate_respawn_event(ge_off, false);
+    assert(ge_off.len == 7);
+    let c_off, v_off, _, _, _, _ = vp_w12_06_scan_game_event_11(ge_off);
+    assert(c_off == 1 && v_off == 0.0);
+
+    var ge_on: u8[>..] = [];
+    java_packets::encode_immediate_respawn_event(ge_on, true);
+    assert(ge_on.len == 7);
+    let c_on, v_on, _, _, _, _ = vp_w12_06_scan_game_event_11(ge_on);
+    assert(c_on == 1 && v_on == 1.0);
+
+    // 2. Per-tick gamerule flip broadcast in poll.goose (silent init, Play-only fan-out, flip both ways).
+    let lfd = net::tcp_listen("127.0.0.1", 27896);
+    assert(lfd >= 0);
+    let cli_a = net::tcp_connect("127.0.0.1", 27896);
+    assert(cli_a >= 0);
+    var srv_a: i64 = -1;
+    var tries: i32 = 0;
+    while srv_a < 0 && tries < 500 { srv_a = net::tcp_accept(lfd); if srv_a < 0 { sleep_ms(1); } tries++; }
+    assert(srv_a >= 0);
+    let cli_b = net::tcp_connect("127.0.0.1", 27896);
+    assert(cli_b >= 0);
+    var srv_b: i64 = -1;
+    tries = 0;
+    while srv_b < 0 && tries < 500 { srv_b = net::tcp_accept(lfd); if srv_b < 0 { sleep_ms(1); } tries++; }
+    assert(srv_b >= 0);
+    let cli_cfg = net::tcp_connect("127.0.0.1", 27896);
+    assert(cli_cfg >= 0);
+    var srv_cfg: i64 = -1;
+    tries = 0;
+    while srv_cfg < 0 && tries < 500 { srv_cfg = net::tcp_accept(lfd); if srv_cfg < 0 { sleep_ms(1); } tries++; }
+    assert(srv_cfg >= 0);
+
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 4242);
+    var pmgr = player::Manager {};
+    var mobs = mob::Store {};
+    var drop_store = drops::Store {};
+    var containers = container::Store {};
+    var perms = permission::Engine {};
+
+    pmgr.players.push(player::Player {
+        username:  "IrVictim",
+        entity_id: 9801,
+        dim:       world::DIM_OVERWORLD,
+        x:         0.5,
+        y:         4.0,
+        z:         0.5,
+        alive:     true,
+        health:    20.0,
+        online:    true,
+    });
+    pmgr.players.push(player::Player {
+        username:  "IrWatcher",
+        entity_id: 9802,
+        dim:       world::DIM_OVERWORLD,
+        x:         2.5,
+        y:         4.0,
+        z:         0.5,
+        alive:     true,
+        health:    20.0,
+        online:    true,
+    });
+
+    var jsrv = java_proto::Server { listen_fd: lfd, view_dist: 1, sim_dist: 2 };
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    srv_a,
+        state:                 java_proto::ConnState.Play,
+        username:              "IrVictim",
+        player_idx:            0,
+        entity_id:             9801,
+        compression_threshold: -1,
+    });
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    srv_b,
+        state:                 java_proto::ConnState.Play,
+        username:              "IrWatcher",
+        player_idx:            1,
+        entity_id:             9802,
+        compression_threshold: -1,
+    });
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    srv_cfg,
+        state:                 java_proto::ConnState.Configuration,
+        username:              "IrConfig",
+        player_idx:            -1,
+        entity_id:             0,
+        compression_threshold: -1,
+        cfg_registries_sent:   true,
+    });
+
+    var rx_a:   u8[>..] = [];
+    var rx_b:   u8[>..] = [];
+    var rx_cfg: u8[>..] = [];
+
+    command::g_gamerules.immediate_respawn = false;
+    command::g_gamerules.keep_inventory = false;
+    java_proto::reset_immediate_respawn_sync();
+
+    // First tick: silent init + clears stale death flags on alive player.
+    jsrv.conns[0].death_sent = true;
+    jsrv.conns[0].pending_death_health = true;
+    java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+    assert(!jsrv.conns[0].death_sent && !jsrv.conns[0].pending_death_health);
+    vp_w12_06_drain_tcp(cli_a, rx_a, false);
+    vp_w12_06_drain_tcp(cli_b, rx_b, false);
+    vp_w12_06_drain_tcp(cli_cfg, rx_cfg, false);
+    assert(rx_a.len == 0 && rx_b.len == 0 && rx_cfg.len == 0);
+
+    // Steady tick with unchanged immediate_respawn = false emits nothing.
+    assert(!java_proto::sync_immediate_respawn_gamerule(jsrv));
+
+    // Flip false -> true broadcasts GameEvent(11, 1.0) to Play clients only.
+    command::g_gamerules.immediate_respawn = true;
+    java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+    vp_w12_06_drain_tcp(cli_a, rx_a, true);
+    vp_w12_06_drain_tcp(cli_b, rx_b, true);
+    vp_w12_06_drain_tcp(cli_cfg, rx_cfg, false);
+    let fa_cnt, fa_val, _, _, _, _ = vp_w12_06_scan_game_event_11(rx_a);
+    let fb_cnt, fb_val, _, _, _, _ = vp_w12_06_scan_game_event_11(rx_b);
+    assert(fa_cnt == 1 && fa_val == 1.0);
+    assert(fb_cnt == 1 && fb_val == 1.0);
+    assert(rx_cfg.len == 0);
+
+    // Flip true -> false broadcasts GameEvent(11, 0.0) to Play clients only.
+    command::g_gamerules.immediate_respawn = false;
+    java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+    vp_w12_06_drain_tcp(cli_a, rx_a, true);
+    vp_w12_06_drain_tcp(cli_b, rx_b, true);
+    vp_w12_06_drain_tcp(cli_cfg, rx_cfg, false);
+    let ta_cnt, ta_val, _, _, _, _ = vp_w12_06_scan_game_event_11(rx_a);
+    let tb_cnt, tb_val, _, _, _, _ = vp_w12_06_scan_game_event_11(rx_b);
+    assert(ta_cnt == 1 && ta_val == 0.0);
+    assert(tb_cnt == 1 && tb_val == 0.0);
+    assert(rx_cfg.len == 0);
+
+    // 3. Fatal death sequence with immediate_respawn = false: NO GameEvent(11), preserves chat & keepInventory=true.
+    command::g_gamerules.keep_inventory = true;
+    pmgr.players[0].inventory[0] = item::ItemStack { item_id: item::ITEM_STONE, count: 3 };
+    pmgr.players[0].alive = false;
+    pmgr.players[0].health = 0.0;
+    java_proto::emit_fatal_player_death(jsrv, pmgr, 0, "cactus");
+    vp_w12_06_drain_tcp(cli_a, rx_a, true);
+    vp_w12_06_drain_tcp(cli_b, rx_b, true);
+    let d0_ge, _, _, d0_kill, _, d0_chat = vp_w12_06_scan_game_event_11(rx_a);
+    assert(d0_ge == 0 && d0_kill >= 0 && d0_chat == 1);
+    assert(jsrv.conns[0].death_sent && jsrv.conns[0].pending_death_health);
+    assert(pmgr.players[0].inventory[0].count == 3);
+
+    // Respawn with immediate_respawn = false: omits GameEvent(11) (preserves default Vanilla 26.3 timeline).
+    java_proto::begin_player_respawn(jsrv, jsrv.conns[0], w, pmgr, perms);
+    vp_w12_06_drain_tcp(cli_a, rx_a, true);
+    vp_w12_06_drain_tcp(cli_b, rx_b, false);
+    let r0_ge, _, _, _, r0_rsp, _ = vp_w12_06_scan_game_event_11(rx_a);
+    assert(r0_rsp == 1 && r0_ge == 0);
+    assert(pmgr.players[0].alive && !jsrv.conns[0].death_sent && !jsrv.conns[0].pending_death_health);
+    jsrv.conns[0].tx_buf.clear();
+    jsrv.conns[0].tx_head = 0;
+    jsrv.conns[0].tx_error = false;
+    jsrv.conns[0].chunk_queue.clear();
+    jsrv.conns[0].chunk_q_head = 0;
+    vp_w12_06_drain_tcp(cli_a, rx_a, false);
+
+    // 4. Fatal death with immediate_respawn = true & keepInventory = false:
+    //    emits GameEvent(11, 1.0) BEFORE player_combat_kill, preserves chat & queues drops, blocks duplicate kill.
+    command::g_gamerules.immediate_respawn = true;
+    command::g_gamerules.keep_inventory = false;
+    pmgr.players[0].alive = false;
+    pmgr.players[0].health = 0.0;
+    java_proto::emit_fatal_player_death(jsrv, pmgr, 0, "fall");
+    vp_w12_06_drain_tcp(cli_a, rx_a, true);
+    vp_w12_06_drain_tcp(cli_b, rx_b, true);
+    let d1_ge, d1_val, d1_ge_idx, d1_kill_idx, _, d1_chat = vp_w12_06_scan_game_event_11(rx_a);
+    assert(d1_ge == 1 && d1_val == 1.0);
+    assert(d1_ge_idx >= 0 && d1_kill_idx > d1_ge_idx);
+    assert(d1_chat == 1);
+    assert(item::is_empty(pmgr.players[0].inventory[0]));
+    assert(java_proto::has_pending_death_drops());
+    java_proto::flush_pending_death_drops(drop_store);
+
+    // Duplicate fatal emit while death_sent == true is suppressed (no second kill/chat).
+    java_proto::emit_fatal_player_death(jsrv, pmgr, 0, "fall");
+    vp_w12_06_drain_tcp(cli_a, rx_a, false);
+    assert(rx_a.len == 0);
+
+    // Respawn with immediate_respawn = true emits GameEvent(11, 1.0); second call while alive is a no-op.
+    java_proto::begin_player_respawn(jsrv, jsrv.conns[0], w, pmgr, perms);
+    vp_w12_06_drain_tcp(cli_a, rx_a, true);
+    vp_w12_06_drain_tcp(cli_b, rx_b, false);
+    let r1_ge, r1_val, _, _, r1_rsp, _ = vp_w12_06_scan_game_event_11(rx_a);
+    assert(r1_rsp == 1 && r1_ge == 1 && r1_val == 1.0);
+    assert(pmgr.players[0].alive && !jsrv.conns[0].death_sent && !jsrv.conns[0].pending_death_health);
+    jsrv.conns[0].tx_buf.clear();
+    jsrv.conns[0].tx_head = 0;
+    jsrv.conns[0].tx_error = false;
+    jsrv.conns[0].chunk_queue.clear();
+    jsrv.conns[0].chunk_q_head = 0;
+    vp_w12_06_drain_tcp(cli_a, rx_a, false);
+    java_proto::begin_player_respawn(jsrv, jsrv.conns[0], w, pmgr, perms);
+    vp_w12_06_drain_tcp(cli_a, rx_a, false);
+    assert(rx_a.len == 0);
+
+    // 5. ICR-W11-03-A: respawn falling-block re-sync filters by dim, alive, and spawned_net.
+    var fstore = falling::Store {};
+    let ow_live = falling::spawn_dim(fstore, world::DIM_OVERWORLD, 3, 20, 4, blocks::SAND);
+    let _ = falling::spawn_dim(fstore, world::DIM_OVERWORLD, 5, 20, 6, blocks::SAND); // spawned_net=false
+    let _ = falling::spawn_dim(fstore, world::DIM_NETHER, 1, 50, 2, blocks::SAND);
+    let _ = falling::spawn_dim(fstore, world::DIM_OVERWORLD, 7, 20, 8, blocks::SAND);
+    fstore.blocks[0].spawned_net = true;
+    fstore.blocks[2].spawned_net = true;
+    fstore.blocks[3].spawned_net = true;
+    fstore.blocks[3].alive = false;
+    var fbuf: u8[>..] = [];
+    let fcnt = java_proto::encode_respawn_falling_blocks_dim(fbuf, fstore, world::DIM_OVERWORLD);
+    assert(fcnt == 1 && fbuf.len > 0);
+    let fplen, fn1, fok1 = codec::read_i32(fbuf, 0);
+    assert(fok1 && fn1 + fplen == fbuf.len);
+    let fpid, fn2, fok2 = codec::read_i32(fbuf, fn1);
+    assert(fok2 && fpid == java_packets::CB_PLAY_SPAWN_ENTITY);
+    let feid, fn3, fok3 = codec::read_i32(fbuf, fn1 + fn2);
+    assert(fok3 && feid == (ow_live as i32));
+    let ftype, _, fok4 = codec::read_i32(fbuf, fn1 + fn2 + fn3 + 16);
+    assert(fok4 && ftype == java_packets::ENTITY_TYPE_FALLING_BLOCK);
+
+    // sync_player_respawn_with_falling sends Overworld live falling block at ticks_seen >= 4.
+    jsrv.tick_count = 20;
+    jsrv.conns[0].respawn_tick = 16;
+    java_proto::sync_player_respawn_with_falling(jsrv, jsrv.conns[0], pmgr, mobs, drop_store, fstore);
+    assert(jsrv.conns[0].respawn_tick == -1);
+    vp_w12_06_drain_tcp(cli_a, rx_a, true);
+    var saw_falling: i32 = 0;
+    var rpos:        i64 = 0;
+    while rpos < rx_a.len {
+        let rlen, rn1, rok1 = codec::read_i32(rx_a, rpos);
+        if !rok1 || rlen <= 0 || rpos + rn1 + rlen > rx_a.len { break; }
+        let rb = rpos + rn1;
+        let rpid, rn2, rok2 = codec::read_i32(rx_a, rb);
+        if !rok2 || rb + rn2 > rb + rlen { break; }
+        if rpid == java_packets::CB_PLAY_SPAWN_ENTITY {
+            let reid, rn3, rok3 = codec::read_i32(rx_a, rb + rn2);
+            let rtype, _, rok4 = codec::read_i32(rx_a, rb + rn2 + rn3 + 16);
+            if rok3 && rok4 && rtype == java_packets::ENTITY_TYPE_FALLING_BLOCK {
+                assert(reid == (ow_live as i32));
+                saw_falling++;
+            }
+        }
+        rpos = rb + rlen;
+    }
+    assert(saw_falling == 1);
+
+    // Cleanup global state and loopback sockets.
+    command::g_gamerules.immediate_respawn = saved_ir;
+    command::g_gamerules.keep_inventory = saved_ki;
+    java_proto::reset_immediate_respawn_sync();
+    net::close(cli_a);
+    net::close(srv_a);
+    net::close(cli_b);
+    net::close(srv_b);
+    net::close(cli_cfg);
+    net::close(srv_cfg);
+    net::close(lfd);
 }

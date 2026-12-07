@@ -127,11 +127,17 @@ fn handle_bedrock_click_block(
                     resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
                     return;
                 }
-                let tnt_reach_ok = anticheat::check_player_block_reach_dim(
+                let tnt_reach_ok = anticheat::check_player_block_reach_dim_eye(
                     pdim,
                     pmgr.players[pidx].x,
                     pmgr.players[pidx].y,
                     pmgr.players[pidx].z,
+                    anticheat::player_eye_height(
+                        pmgr.players[pidx].sneaking,
+                        pmgr.players[pidx].swimming,
+                        pmgr.players[pidx].elytra_flying,
+                        pmgr.players[pidx].sleeping,
+                    ),
                     pdim,
                     bx,
                     by,
@@ -213,11 +219,17 @@ fn handle_bedrock_click_block(
         let merged = if clicked_in_y { blocks::try_merge_double_slab(target_blk, g_bblk_bname, face, 0.5) } else { -1 };
         if merged >= 0 {
             let merged_u16 = merged as u16;
-            let slab_reach_ok = anticheat::check_player_block_reach_dim(
+            let slab_reach_ok = anticheat::check_player_block_reach_dim_eye(
                 pdim,
                 pmgr.players[pidx].x,
                 pmgr.players[pidx].y,
                 pmgr.players[pidx].z,
+                anticheat::player_eye_height(
+                    pmgr.players[pidx].sneaking,
+                    pmgr.players[pidx].swimming,
+                    pmgr.players[pidx].elytra_flying,
+                    pmgr.players[pidx].sleeping,
+                ),
                 pdim,
                 bx,
                 by,
@@ -303,11 +315,17 @@ fn handle_bedrock_click_block(
                     return;
                 }
             }
-            let place_reach_ok = anticheat::check_player_block_reach_dim(
+            let place_reach_ok = anticheat::check_player_block_reach_dim_eye(
                 pdim,
                 pmgr.players[pidx].x,
                 pmgr.players[pidx].y,
                 pmgr.players[pidx].z,
+                anticheat::player_eye_height(
+                    pmgr.players[pidx].sneaking,
+                    pmgr.players[pidx].swimming,
+                    pmgr.players[pidx].elytra_flying,
+                    pmgr.players[pidx].sleeping,
+                ),
                 pdim,
                 px,
                 py,

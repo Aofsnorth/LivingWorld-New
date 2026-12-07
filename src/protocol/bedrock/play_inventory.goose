@@ -6,6 +6,7 @@ import gameplay.item;
 import gameplay.container;
 import gameplay.experience;
 import gameplay.permission;
+import gameplay.anticheat;
 import entity.drops;
 import entity.combat_sim;
 import world.world;
@@ -241,7 +242,7 @@ fn award_bedrock_furnace_xp(
 // Creative BLOCK_INTERACTION_RANGE (5.0) + pad; Survival/Adventure (4.5) + pad.
 // Strict `<` also rejects NaN and +/-Inf player coordinates.
 fn bedrock_block_in_reach(p: player::Player&, bx: i32, by: i32, bz: i32, reach_pad: f64) -> bool {
-    let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    let eye_off = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
     let ex = p.x;
     let ey = p.y + eye_off;
     let ez = p.z;
@@ -592,6 +593,57 @@ fn move_bedrock_stacks_ext(
     return false;
 }
 
+fn try_throw_bedrock_projectile(
+    s:          Server&,
+    peer_idx:   i64,
+    pmgr:       player::Manager&,
+    pidx:       i64,
+    hslot:      i64,
+    proj_kind:  u8,
+    now_tick:   i64,
+    sound_name: const u8[:],
+) -> bool {
+    if pidx < 0 || pidx >= pmgr.players.len { return false; }
+    let p = pmgr.players[pidx];
+    if !p.alive || p.health <= 0.0 || p.gamemode == 3 { return false; }
+    let cd_ticks = combat_sim::item_cooldown_ticks_for_kind(proj_kind);
+    if cd_ticks > 0 && combat_sim::is_projectile_on_cooldown(combat_sim::g_proj_cooldowns, p.entity_id, proj_kind, now_tick) {
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        return true;
+    }
+    let eye_h = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
+    let sy = p.y + eye_h;
+    let pid = if proj_kind == combat_sim::PROJ_ENDER_PEARL {
+        combat_sim::spawn_ender_pearl_dim(combat_sim::g_projectiles, p.entity_id, p.x, sy, p.z, p.yaw, p.pitch, p.dim)
+    } else {
+        combat_sim::spawn_wind_charge_dim(combat_sim::g_projectiles, p.entity_id, false, p.x, sy, p.z, p.yaw, p.pitch, p.dim)
+    };
+    if pid < 0 {
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        return true;
+    }
+    if cd_ticks > 0 {
+        combat_sim::start_projectile_cooldown(combat_sim::g_proj_cooldowns, p.entity_id, proj_kind, now_tick, cd_ticks);
+    }
+    if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
+        pmgr.players[pidx].inventory[hslot].count--;
+        if pmgr.players[pidx].inventory[hslot].count == 0 {
+            pmgr.players[pidx].inventory[hslot] = item::empty_stack();
+            if hslot == pmgr.players[pidx].selected_slot {
+                pmgr.players[pidx].attack_ticks = 0;
+            }
+        }
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
+    }
+    if s.peers.len > 0 && sound_name.len > 0 {
+        g_play_inv_anim_pkt.clear();
+        bedrock_packets::encode_play_sound(g_play_inv_anim_pkt, sound_name, p.x as f32, sy as f32, p.z as f32, 0.5, 0.45);
+        broadcast_game_packet_dim(s, p.dim, g_play_inv_anim_pkt);
+    }
+    return true;
+}
+
 fn try_eat_bedrock_food(
     s:        Server&,
     peer_idx: i64,
@@ -623,11 +675,12 @@ fn try_eat_bedrock_food(
     }
     if held.item_id == splash_item || held.item_id == linger_item {
         let p = pmgr.players[pidx];
+        let eye_h = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
         let _ = combat_sim::spawn_thrown_potion_dim(
             combat_sim::g_projectiles,
             p.entity_id,
             p.x,
-            p.y + combat_sim::PLAYER_EYE_HEIGHT,
+            p.y + eye_h,
             p.z,
             p.yaw,
             p.pitch,
@@ -647,6 +700,14 @@ fn try_eat_bedrock_food(
             broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
         }
         return true;
+    }
+    let pearl_item = item::id_by_name("minecraft:ender_pearl");
+    let wind_item = item::id_by_name("minecraft:wind_charge");
+    if pearl_item != item::ITEM_AIR && held.item_id == pearl_item {
+        return try_throw_bedrock_projectile(s, peer_idx, pmgr, pidx, hslot, combat_sim::PROJ_ENDER_PEARL, w.age, "random.bow");
+    }
+    if wind_item != item::ITEM_AIR && held.item_id == wind_item {
+        return try_throw_bedrock_projectile(s, peer_idx, pmgr, pidx, hslot, combat_sim::PROJ_WIND_CHARGE, w.age, "random.bow");
     }
     let pr = item::props(held.item_id);
     if pr.food_points <= 0 { return false; }

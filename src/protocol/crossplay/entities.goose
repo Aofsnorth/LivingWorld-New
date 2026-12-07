@@ -21,14 +21,19 @@ const TNT_FUSE_SYNC_THRESHOLD: i32 = 10;
 const TNT_FUSE_SYNC_INTERVAL:  i32 = 5;
 const JAVA_SOUND_CAT_BLOCKS:   i32 = 4;
 
-var g_sync_jmob_wire:     u8[>..] = [];
-var g_sync_bmob_type:     u8[>..] = [];
-var g_sync_bmob_pkt:      u8[>..] = [];
-var g_sync_jsound:        u8[>..] = [];
-var g_sync_bsound_pkt:    u8[>..] = [];
-var g_sync_jtnt_new_wire: u8[>..] = [];
-var g_sync_jtnt_wire:     u8[>..] = [];
-var g_sync_btnt_pkt:      u8[>..] = [];
+var g_sync_jmob_wire:          u8[>..] = [];
+var g_sync_bmob_type:          u8[>..] = [];
+var g_sync_bmob_pkt:           u8[>..] = [];
+var g_sync_jsound:             u8[>..] = [];
+var g_sync_bsound_pkt:         u8[>..] = [];
+var g_sync_jtnt_new_wire:      u8[>..] = [];
+var g_sync_jtnt_wire:          u8[>..] = [];
+var g_sync_btnt_pkt:           u8[>..] = [];
+var g_exp_jpkt:                u8[>..] = [];
+var g_exp_bpkt:                u8[>..] = [];
+var g_sync_jminecart_new_wire: u8[>..] = [];
+var g_sync_jminecart_wire:     u8[>..] = [];
+var g_sync_bminecart_pkt:      u8[>..] = [];
 
 // Encode a single mob's Java wire updates into g_sync_jmob_wire and send dimension-filtered
 // Bedrock packets directly to peers in m.dim.
@@ -126,16 +131,20 @@ fn sync_mob_entry(
                     } else {
                         java_packets::encode_move_entity_pos(g_sync_jmob_wire, m.entity_id, dxi, dyi, dzi, m.on_ground);
                     }
+                    // Track decoded quantized base like Vanilla VecDeltaCodec so rounding residuals self-correct.
+                    m.last_sync_x += dxi / 4096.0;
+                    m.last_sync_y += dyi / 4096.0;
+                    m.last_sync_z += dzi / 4096.0;
                 } else {
                     java_packets::encode_entity_position_sync(g_sync_jmob_wire, m.entity_id, m.x, m.y, m.z, safe_yaw, safe_pitch, m.on_ground);
                     if rot_finite {
                         m.last_sync_yaw = m.yaw;
                         m.last_sync_pitch = m.head_pitch;
                     }
+                    m.last_sync_x = m.x;
+                    m.last_sync_y = m.y;
+                    m.last_sync_z = m.z;
                 }
-                m.last_sync_x = m.x;
-                m.last_sync_y = m.y;
-                m.last_sync_z = m.z;
                 m.last_sync_ground = m.on_ground;
             } else if rot_changed {
                 java_packets::encode_move_entity_rot(g_sync_jmob_wire, m.entity_id, m.yaw, m.head_pitch, m.on_ground);
@@ -285,7 +294,7 @@ fn publish_mob_sounds(
     var sent: i32 = 0;
     for &ev in mobs.pending_sounds {
         if ev.sound_id.len == 0 { continue; }
-        let radius = if ev.volume > 1.0 { (ev.volume as f64) * 16.0 } else { 16.0 };
+        let radius = if ev.volume > 1.0 { ev.volume * 16.0 } else { 16.0 };
         let radius_sq = radius * radius;
         var mob_cat: i32 = sound::SOUND_CAT_HOSTILE;
         var mob_dim: i32 = ev.dim;
@@ -529,14 +538,14 @@ fn broadcast_tnt_explosion_dim(
     z:      f64,
     radius: f32,
 ) {
-    var jpkt: u8[>..] = [];
-    java_packets::encode_explode(jpkt, x, y, z, radius);
-    java_proto::broadcast_play_dim(jsrv, pmgr, dim, jpkt);
+    g_exp_jpkt.clear();
+    java_packets::encode_explode(g_exp_jpkt, x, y, z, radius);
+    java_proto::broadcast_play_dim(jsrv, pmgr, dim, g_exp_jpkt);
 
     let bdim_i32, _ = bedrock_proto::world_dim_to_bedrock_dim(dim);
-    var bpart: u8[>..] = [];
+    g_exp_bpkt.clear();
     bedrock_packets::encode_spawn_particle_effect(
-        bpart,
+        g_exp_bpkt,
         bdim_i32 as u8,
         -1,
         x as f32,
@@ -544,11 +553,11 @@ fn broadcast_tnt_explosion_dim(
         z as f32,
         "minecraft:huge_explosion_emitter",
     );
-    bedrock_proto::broadcast_game_packet_dim(bsrv, dim, bpart);
+    bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_exp_bpkt);
 
-    var bsnd: u8[>..] = [];
+    g_exp_bpkt.clear();
     bedrock_packets::encode_level_sound_event(
-        bsnd,
+        g_exp_bpkt,
         "explode",
         x as f32,
         y as f32,
@@ -557,11 +566,11 @@ fn broadcast_tnt_explosion_dim(
         "",
         -1,
     );
-    bedrock_proto::broadcast_game_packet_dim(bsrv, dim, bsnd);
+    bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_exp_bpkt);
 
-    var bplay: u8[>..] = [];
-    bedrock_packets::encode_play_sound(bplay, "random.explode", x as f32, y as f32, z as f32, 4.0, 0.7);
-    bedrock_proto::broadcast_game_packet_dim(bsrv, dim, bplay);
+    g_exp_bpkt.clear();
+    bedrock_packets::encode_play_sound(g_exp_bpkt, "random.explode", x as f32, y as f32, z as f32, 4.0, 0.7);
+    bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_exp_bpkt);
 }
 
 // Broadcast full explosion visuals & sound to BOTH editions:
@@ -575,13 +584,13 @@ fn broadcast_tnt_explosion(
     z:      f64,
     radius: f32,
 ) {
-    var jpkt: u8[>..] = [];
-    java_packets::encode_explode(jpkt, x, y, z, radius);
-    java_proto::broadcast_play(jsrv, jpkt);
+    g_exp_jpkt.clear();
+    java_packets::encode_explode(g_exp_jpkt, x, y, z, radius);
+    java_proto::broadcast_play(jsrv, g_exp_jpkt);
 
-    var bpart: u8[>..] = [];
+    g_exp_bpkt.clear();
     bedrock_packets::encode_spawn_particle_effect(
-        bpart,
+        g_exp_bpkt,
         0,
         -1,
         x as f32,
@@ -589,11 +598,11 @@ fn broadcast_tnt_explosion(
         z as f32,
         "minecraft:huge_explosion_emitter",
     );
-    bedrock_proto::broadcast_game_packet(bsrv, bpart);
+    bedrock_proto::broadcast_game_packet(bsrv, g_exp_bpkt);
 
-    var bsnd: u8[>..] = [];
+    g_exp_bpkt.clear();
     bedrock_packets::encode_level_sound_event(
-        bsnd,
+        g_exp_bpkt,
         "explode",
         x as f32,
         y as f32,
@@ -602,11 +611,11 @@ fn broadcast_tnt_explosion(
         "",
         -1,
     );
-    bedrock_proto::broadcast_game_packet(bsrv, bsnd);
+    bedrock_proto::broadcast_game_packet(bsrv, g_exp_bpkt);
 
-    var bplay: u8[>..] = [];
-    bedrock_packets::encode_play_sound(bplay, "random.explode", x as f32, y as f32, z as f32, 4.0, 0.7);
-    bedrock_proto::broadcast_game_packet(bsrv, bplay);
+    g_exp_bpkt.clear();
+    bedrock_packets::encode_play_sound(g_exp_bpkt, "random.explode", x as f32, y as f32, z as f32, 4.0, 0.7);
+    bedrock_proto::broadcast_game_packet(bsrv, g_exp_bpkt);
 }
 
 fn sync_new_minecart_entry(
@@ -615,9 +624,9 @@ fn sync_new_minecart_entry(
     m:     minecart::Minecart&,
 ) {
     java_packets::encode_spawn_minecart(jwire, m);
-    var bsp: u8[>..] = [];
+    g_sync_bminecart_pkt.clear();
     bedrock_packets::encode_add_actor_minecart(
-        bsp,
+        g_sync_bminecart_pkt,
         m.id,
         minecart::kind_to_actor_id(m.kind),
         m.x as f32,
@@ -625,7 +634,7 @@ fn sync_new_minecart_entry(
         m.z as f32,
         m.yaw,
     );
-    bedrock_proto::broadcast_game_packet_dim(bsrv, m.dim, bsp);
+    bedrock_proto::broadcast_game_packet_dim(bsrv, m.dim, g_sync_bminecart_pkt);
     m.spawned_net = true;
 }
 
@@ -636,21 +645,21 @@ fn sync_new_minecarts_dim(
     pmgr:  player::Manager&,
     store: minecart::Store&,
 ) {
-    var jwire:       u8[>..] = [];
-    var has_cur_dim: bool    = false;
-    var cur_dim:     i32     = 0;
+    g_sync_jminecart_new_wire.clear();
+    var has_cur_dim: bool = false;
+    var cur_dim:     i32  = 0;
     for &m in store.items {
         if !m.alive || m.spawned_net { continue; }
-        if has_cur_dim && m.dim != cur_dim && jwire.len > 0 {
-            java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, jwire);
-            jwire.clear();
+        if has_cur_dim && m.dim != cur_dim && g_sync_jminecart_new_wire.len > 0 {
+            java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_sync_jminecart_new_wire);
+            g_sync_jminecart_new_wire.clear();
         }
         cur_dim = m.dim;
         has_cur_dim = true;
-        sync_new_minecart_entry(bsrv, jwire, m);
+        sync_new_minecart_entry(bsrv, g_sync_jminecart_new_wire, m);
     }
-    if has_cur_dim && jwire.len > 0 {
-        java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, jwire);
+    if has_cur_dim && g_sync_jminecart_new_wire.len > 0 {
+        java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_sync_jminecart_new_wire);
     }
 }
 
@@ -660,13 +669,13 @@ fn sync_new_minecarts(
     bsrv:  bedrock_proto::Server&,
     store: minecart::Store&,
 ) {
-    var jwire: u8[>..] = [];
+    g_sync_jminecart_new_wire.clear();
     for &m in store.items {
         if !m.alive || m.spawned_net { continue; }
-        sync_new_minecart_entry(bsrv, jwire, m);
+        sync_new_minecart_entry(bsrv, g_sync_jminecart_new_wire, m);
     }
-    if jwire.len > 0 {
-        java_proto::broadcast_play(jsrv, jwire);
+    if g_sync_jminecart_new_wire.len > 0 {
+        java_proto::broadcast_play(jsrv, g_sync_jminecart_new_wire);
     }
 }
 
@@ -677,14 +686,14 @@ fn sync_minecart_entry(
 ) {
     if m.alive {
         if m.rider_dirty {
-            var blnk: u8[>..] = [];
+            g_sync_bminecart_pkt.clear();
             if m.rider_entity_id > 0 {
-                encode_vehicle_link_crossplay(jwire, blnk, m.id, m.rider_entity_id, true);
+                encode_vehicle_link_crossplay(jwire, g_sync_bminecart_pkt, m.id, m.rider_entity_id, true);
             } else if m.last_rider_entity_id > 0 {
-                encode_vehicle_link_crossplay(jwire, blnk, m.id, m.last_rider_entity_id, false);
+                encode_vehicle_link_crossplay(jwire, g_sync_bminecart_pkt, m.id, m.last_rider_entity_id, false);
             }
-            if blnk.len > 0 {
-                bedrock_proto::broadcast_game_packet_dim(bsrv, m.dim, blnk);
+            if g_sync_bminecart_pkt.len > 0 {
+                bedrock_proto::broadcast_game_packet_dim(bsrv, m.dim, g_sync_bminecart_pkt);
             }
             m.last_rider_entity_id = m.rider_entity_id;
             m.rider_dirty = false;
@@ -692,9 +701,9 @@ fn sync_minecart_entry(
         if m.moved_this_tick {
             java_packets::encode_entity_position_sync(jwire, m.id, m.x, m.y, m.z, m.yaw, m.pitch, m.on_ground);
             java_packets::encode_set_entity_motion(jwire, m.id, m.vx, m.vy, m.vz);
-            var bmv: u8[>..] = [];
+            g_sync_bminecart_pkt.clear();
             bedrock_packets::encode_move_actor_absolute_rot(
-                bmv,
+                g_sync_bminecart_pkt,
                 m.id as! u64,
                 m.x as f32,
                 m.y as f32,
@@ -704,20 +713,20 @@ fn sync_minecart_entry(
                 m.yaw,
                 m.on_ground,
             );
-            bedrock_proto::broadcast_game_packet_dim(bsrv, m.dim, bmv);
+            bedrock_proto::broadcast_game_packet_dim(bsrv, m.dim, g_sync_bminecart_pkt);
         }
     } else if m.spawned_net && !m.despawn_notified {
         if m.last_rider_entity_id > 0 {
             java_packets::encode_set_passengers(jwire, m.id, 0);
-            var blnk: u8[>..] = [];
-            bedrock_packets::encode_set_actor_link(blnk, m.id, m.last_rider_entity_id, BEDROCK_ACTOR_LINK_REMOVE);
-            bedrock_proto::broadcast_game_packet_dim(bsrv, m.dim, blnk);
+            g_sync_bminecart_pkt.clear();
+            bedrock_packets::encode_set_actor_link(g_sync_bminecart_pkt, m.id, m.last_rider_entity_id, BEDROCK_ACTOR_LINK_REMOVE);
+            bedrock_proto::broadcast_game_packet_dim(bsrv, m.dim, g_sync_bminecart_pkt);
             m.last_rider_entity_id = -1;
         }
         java_packets::encode_remove_entity(jwire, m.id);
-        var brem: u8[>..] = [];
-        bedrock_packets::encode_remove_actor(brem, m.id);
-        bedrock_proto::broadcast_game_packet_dim(bsrv, m.dim, brem);
+        g_sync_bminecart_pkt.clear();
+        bedrock_packets::encode_remove_actor(g_sync_bminecart_pkt, m.id);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, m.dim, g_sync_bminecart_pkt);
         m.despawn_notified = true;
     }
 }
@@ -731,21 +740,21 @@ fn sync_minecarts_dim(
     store: minecart::Store&,
 ) {
     sync_new_minecarts_dim(jsrv, bsrv, pmgr, store);
-    var jwire:       u8[>..] = [];
-    var has_cur_dim: bool    = false;
-    var cur_dim:     i32     = 0;
+    g_sync_jminecart_wire.clear();
+    var has_cur_dim: bool = false;
+    var cur_dim:     i32  = 0;
     for &m in store.items {
         if !m.alive && (!m.spawned_net || m.despawn_notified) { continue; }
-        if has_cur_dim && m.dim != cur_dim && jwire.len > 0 {
-            java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, jwire);
-            jwire.clear();
+        if has_cur_dim && m.dim != cur_dim && g_sync_jminecart_wire.len > 0 {
+            java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_sync_jminecart_wire);
+            g_sync_jminecart_wire.clear();
         }
         cur_dim = m.dim;
         has_cur_dim = true;
-        sync_minecart_entry(bsrv, jwire, m);
+        sync_minecart_entry(bsrv, g_sync_jminecart_wire, m);
     }
-    if has_cur_dim && jwire.len > 0 {
-        java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, jwire);
+    if has_cur_dim && g_sync_jminecart_wire.len > 0 {
+        java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_sync_jminecart_wire);
     }
     minecart::compact(store);
 }
@@ -757,12 +766,12 @@ fn sync_minecarts(
     store: minecart::Store&,
 ) {
     sync_new_minecarts(jsrv, bsrv, store);
-    var jwire: u8[>..] = [];
+    g_sync_jminecart_wire.clear();
     for &m in store.items {
-        sync_minecart_entry(bsrv, jwire, m);
+        sync_minecart_entry(bsrv, g_sync_jminecart_wire, m);
     }
-    if jwire.len > 0 {
-        java_proto::broadcast_play(jsrv, jwire);
+    if g_sync_jminecart_wire.len > 0 {
+        java_proto::broadcast_play(jsrv, g_sync_jminecart_wire);
     }
     minecart::compact(store);
 }

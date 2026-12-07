@@ -50,6 +50,12 @@ class NativeCryptoTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.compiler = _find_c_compiler()
         if cls.compiler is None:
+            ci_env = os.environ.get("CI", "").strip().lower()
+            if ci_env and ci_env not in ("0", "false", "no"):
+                raise AssertionError(
+                    "No C99 compiler (gcc or clang) found on PATH in CI environment; "
+                    "refusing to skip native C99 crypto harnesses."
+                )
             raise unittest.SkipTest(
                 "No C99 compiler (gcc or clang) found on PATH; skipping native C99 crypto harnesses."
             )

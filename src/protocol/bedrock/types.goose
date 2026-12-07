@@ -43,11 +43,13 @@ const ID_OPEN_CONN_REQ_2:       u8 = 0x07;
 const ID_OPEN_CONN_REPLY_2:     u8 = 0x08;
 const ID_UNCONNECTED_PONG:      u8 = 0x1C;
 
-const MAX_SPLIT_PARTS: i64 = 128;
-const SPLIT_PART_CAP:  i64 = 1500;
-const RETX_SLOTS:      i64 = 2048;
-const RETX_MASK:       u32 = 2047;
-const REASM_SLOTS:     i64 = 2;
+const MAX_SPLIT_PARTS:    i64 = 128;
+const SPLIT_PART_CAP:     i64 = 1500;
+const RETX_SLOTS:         i64 = 512;
+const RETX_MASK:          u32 = 511;
+const REASM_SLOTS:        i64 = 2;
+const PREAUTH_MAX_PEERS:  i64 = 16;
+const PREAUTH_MAX_PER_IP: i64 = 4;
 
 struct RetxEntry {
     valid:   bool     = false,
@@ -59,7 +61,7 @@ struct RetxEntry {
 }
 
 struct PeerRetx {
-    entries: RetxEntry[2048] = [RetxEntry {}; 2048],
+    entries: RetxEntry[512] = [RetxEntry {}; 512],
 }
 
 struct SplitReassembly {
@@ -209,13 +211,63 @@ struct BedrockEffectRelay {
 var g_reasm: PeerReasm[>..] = [];
 var g_retx:  PeerRetx[>..]  = [];
 
-fn ensure_peer_buffers(idx: i64) {
+// Module-level static zero templates so ensure_peer_buffers() and ensure_peer()
+// never materialize multi-MiB struct literals on the call stack (VP-PF03 P0).
+var g_zero_reasm: PeerReasm   = PeerReasm {};
+var g_zero_retx:  PeerRetx    = PeerRetx {};
+var g_zero_peer:  BedrockPeer = BedrockPeer {};
+
+fn ensure_peer_reasm(idx: i64) {
     if idx < 0 || idx >= 32 { return; }
     while g_reasm.len <= idx {
-        g_reasm.push(PeerReasm {});
+        g_reasm.push(g_zero_reasm);
     }
+}
+
+fn ensure_peer_retx(idx: i64) {
+    if idx < 0 || idx >= 32 { return; }
     while g_retx.len <= idx {
-        g_retx.push(PeerRetx {});
+        g_retx.push(g_zero_retx);
+    }
+}
+
+fn ensure_peer_buffers(idx: i64) {
+    ensure_peer_reasm(idx);
+    ensure_peer_retx(idx);
+}
+
+fn shrink_idle_peer_buffers(s: Server&) {
+    var max_active: i64 = -1;
+    for i in s.peers.len {
+        if s.peers[i].active {
+            max_active = i;
+        }
+    }
+    let keep = max_active + 1;
+    while g_reasm.len > keep {
+        let _ = g_reasm.pop();
+    }
+    while g_retx.len > keep {
+        let _ = g_retx.pop();
+    }
+}
+
+fn shrink_idle_peers(s: Server&) {
+    var max_active: i64 = -1;
+    for i in s.peers.len {
+        if s.peers[i].active {
+            max_active = i;
+        }
+    }
+    let keep = max_active + 1;
+    while s.peers.len > keep {
+        let _ = s.peers.pop();
+    }
+    while g_reasm.len > keep {
+        let _ = g_reasm.pop();
+    }
+    while g_retx.len > keep {
+        let _ = g_retx.pop();
     }
 }
 
@@ -261,45 +313,86 @@ fn start(s: Server&, cfg: config::Config) -> bool {
 
 fn stop(s: Server&) {
     s.peers.clear();
-    for i in g_reasm.len {
-        reset_peer_reasm(i);
-    }
-    for i in g_retx.len {
-        reset_peer_retx(i);
-    }
+    g_reasm.clear();
+    g_retx.clear();
     if s.udp_fd >= 0 {
         net::close(s.udp_fd);
         s.udp_fd = -1;
     }
 }
 
-fn ensure_peer(s: Server&, host: const u8[:], port: i32) -> i64 {
+fn is_preauth_peer(p: BedrockPeer) -> bool {
+    return p.active && !p.connected && !p.logged_in && !p.spawned && p.player_idx < 0 && !p.is_nethernet;
+}
+
+fn alloc_peer_slot(s: Server&, host: const u8[:], port: i32, alloc_buffers: bool) -> i64 {
     let host_key = if host.len <= 64 { host } else { host[..64] };
-    var free_idx: i64 = -1;
+    var free_idx:               i64 = -1;
+    var preauth_count:          i64 = 0;
+    var oldest_preauth_idx:     i64 = -1;
+    var oldest_preauth_ns:      i64 = 0;
+    var host_preauth_count:     i64 = 0;
+    var oldest_host_preauth:    i64 = -1;
+    var oldest_host_preauth_ns: i64 = 0;
     for i in s.peers.len {
         if s.peers[i].active && s.peers[i].port == port && s.peers[i].host == host_key {
+            if alloc_buffers {
+                ensure_peer_buffers(i);
+            }
             return i;
         }
         if !s.peers[i].active && free_idx < 0 {
             free_idx = i;
+        } else if is_preauth_peer(s.peers[i]) {
+            preauth_count++;
+            if oldest_preauth_idx < 0 || s.peers[i].last_recv_ns < oldest_preauth_ns {
+                oldest_preauth_idx = i;
+                oldest_preauth_ns = s.peers[i].last_recv_ns;
+            }
+            if s.peers[i].host == host_key {
+                host_preauth_count++;
+                if oldest_host_preauth < 0 || s.peers[i].last_recv_ns < oldest_host_preauth_ns {
+                    oldest_host_preauth = i;
+                    oldest_host_preauth_ns = s.peers[i].last_recv_ns;
+                }
+            }
         }
     }
-    var peer = BedrockPeer { host: "", port: port, active: true, last_recv_ns: time_ns() };
-    for i in host_key.len { peer.host.push(host_key[i]); }
-    if free_idx >= 0 {
-        s.peers[free_idx] = peer;
-        ensure_peer_buffers(free_idx);
-        reset_peer_reasm(free_idx);
-        reset_peer_retx(free_idx);
-        return free_idx;
+    var idx: i64 = -1;
+    if !alloc_buffers && host_preauth_count >= PREAUTH_MAX_PER_IP && oldest_host_preauth >= 0 {
+        idx = oldest_host_preauth;
+        s.peers[idx] = g_zero_peer;
+    } else if !alloc_buffers && preauth_count >= PREAUTH_MAX_PEERS && oldest_preauth_idx >= 0 {
+        idx = oldest_preauth_idx;
+        s.peers[idx] = g_zero_peer;
+    } else if free_idx >= 0 {
+        idx = free_idx;
+        s.peers[idx] = g_zero_peer;
+    } else if s.peers.len < 32 {
+        idx = s.peers.len;
+        s.peers.push(g_zero_peer);
+    } else if oldest_preauth_idx >= 0 {
+        idx = oldest_preauth_idx;
+        s.peers[idx] = g_zero_peer;
+    } else {
+        return -1;
     }
-    if s.peers.len < 32 {
-        let idx = s.peers.len;
-        s.peers.push(peer);
+    for i in host_key.len { s.peers[idx].host.push(host_key[i]); }
+    s.peers[idx].port = port;
+    s.peers[idx].active = true;
+    s.peers[idx].last_recv_ns = time_ns();
+    if alloc_buffers {
         ensure_peer_buffers(idx);
-        reset_peer_reasm(idx);
-        reset_peer_retx(idx);
-        return idx;
     }
-    return -1;
+    reset_peer_reasm(idx);
+    reset_peer_retx(idx);
+    return idx;
+}
+
+fn ensure_peer_preauth(s: Server&, host: const u8[:], port: i32) -> i64 {
+    return alloc_peer_slot(s, host, port, false);
+}
+
+fn ensure_peer(s: Server&, host: const u8[:], port: i32) -> i64 {
+    return alloc_peer_slot(s, host, port, true);
 }

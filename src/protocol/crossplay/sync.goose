@@ -78,7 +78,7 @@ fn relay_java_hurt_to_bedrock(bsrv: bedrock_proto::Server&, je: java_proto::Java
 
 fn encode_bedrock_hurt_relay_to_java(out: u8[>..]&, be: bedrock_proto::BedrockEffectRelay) {
     let bx = be.x + 0.5;
-    let by = be.y as f64;
+    let by: f64 = be.y;
     let bz = be.z + 0.5;
     let is_fatal = (be.data & RELAY_HURT_FLAG_FATAL) != 0;
     let is_big_fall = (be.data & RELAY_HURT_FLAG_BIG_FALL) != 0;
@@ -194,10 +194,24 @@ fn flush_cross_edition_events_dim(
     bsrv: bedrock_proto::Server&,
     pmgr: player::Manager&,
 ) -> i32 {
+    let has_events = boat::g_sync_events.len > 0
+        || bsrv.pending_blocks.len > 0
+        || bsrv.pending_effects.len > 0
+        || jsrv.pending_blocks.len > 0
+        || jsrv.pending_chats.len > 0
+        || bsrv.pending_chats.len > 0
+        || jsrv.pending_effects.len > 0
+        || java_proto::g_java_pending_chest_slots.len > 0
+        || bsrv.pending_container_slots.len > 0;
+    let j_active = has_active_java(jsrv);
+    let b_active = has_active_bedrock(bsrv);
+    if !has_events {
+        if !j_active && !b_active { return 0; }
+        return sync_pl9_domain_store_dim(jsrv, bsrv, pmgr);
+    }
+
     var relayed: i32 = 0;
     if boat::g_sync_events.len > 0 {
-        let j_active = has_active_java(jsrv);
-        let b_active = has_active_bedrock(bsrv);
         for ev in boat::g_sync_events {
             if ev.origin == boat::ORIGIN_JAVA {
                 if b_active {
@@ -217,14 +231,20 @@ fn flush_cross_edition_events_dim(
         boat::g_sync_events.clear();
     }
     if bsrv.pending_blocks.len > 0 {
-        if has_active_java(jsrv) {
+        if j_active {
+            g_sync_jpkt.clear();
+            var cur_dim: i32 = 0;
             for bb in bsrv.pending_blocks {
-                g_sync_jpkt.clear();
-                java_packets::encode_block_update(g_sync_jpkt, bb.x, bb.y, bb.z, bb.state);
-                if g_sync_jpkt.len > 0 {
-                    java_proto::broadcast_play_dim(jsrv, pmgr, bb.dim, g_sync_jpkt);
+                if g_sync_jpkt.len > 0 && bb.dim != cur_dim {
+                    java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_sync_jpkt);
+                    g_sync_jpkt.clear();
                 }
+                cur_dim = bb.dim;
+                java_packets::encode_block_update(g_sync_jpkt, bb.x, bb.y, bb.z, bb.state);
                 relayed++;
+            }
+            if g_sync_jpkt.len > 0 {
+                java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_sync_jpkt);
             }
         } else {
             relayed += bsrv.pending_blocks.len as i32;
@@ -232,9 +252,15 @@ fn flush_cross_edition_events_dim(
         bsrv.pending_blocks.clear();
     }
     if bsrv.pending_effects.len > 0 {
-        if has_active_java(jsrv) {
+        if j_active {
+            g_sync_jpkt.clear();
+            var cur_dim: i32 = 0;
             for be in bsrv.pending_effects {
-                g_sync_jpkt.clear();
+                if g_sync_jpkt.len > 0 && be.dim != cur_dim {
+                    java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_sync_jpkt);
+                    g_sync_jpkt.clear();
+                }
+                cur_dim = be.dim;
                 if be.kind == RELAY_EFFECT_CRACK {
                     java_packets::encode_block_destruction(g_sync_jpkt, be.entity_id, be.x, be.y, be.z, be.data as u8);
                     relayed++;
@@ -264,9 +290,9 @@ fn flush_cross_edition_events_dim(
                     encode_bedrock_hurt_relay_to_java(g_sync_jpkt, be);
                     relayed++;
                 }
-                if g_sync_jpkt.len > 0 {
-                    java_proto::broadcast_play_dim(jsrv, pmgr, be.dim, g_sync_jpkt);
-                }
+            }
+            if g_sync_jpkt.len > 0 {
+                java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_sync_jpkt);
             }
         } else {
             for be in bsrv.pending_effects {
@@ -277,7 +303,7 @@ fn flush_cross_edition_events_dim(
         }
         bsrv.pending_effects.clear();
     }
-    if jsrv.pending_effects.len > 0 && has_active_bedrock(bsrv) {
+    if jsrv.pending_effects.len > 0 && b_active {
         for je in jsrv.pending_effects {
             if je.kind == RELAY_EFFECT_ENTITY_HURT && (je.data & RELAY_HURT_FLAG_SYNC_BEDROCK) != 0 {
                 for pi in pmgr.players.len {
@@ -295,8 +321,17 @@ fn flush_cross_edition_events_dim(
             }
         }
     }
-    relayed += flush_cross_edition_events_core(jsrv, bsrv);
-    relayed += sync_pl9_domain_store_dim(jsrv, bsrv, pmgr);
+    if jsrv.pending_blocks.len > 0
+        || jsrv.pending_chats.len > 0
+        || bsrv.pending_chats.len > 0
+        || jsrv.pending_effects.len > 0
+        || java_proto::g_java_pending_chest_slots.len > 0
+        || bsrv.pending_container_slots.len > 0 {
+        relayed += flush_cross_edition_events_core(jsrv, bsrv);
+    }
+    if j_active || b_active {
+        relayed += sync_pl9_domain_store_dim(jsrv, bsrv, pmgr);
+    }
     return relayed;
 }
 
@@ -327,6 +362,9 @@ fn flush_cross_edition_events_core(
                 g_sync_bpkt.clear();
                 bedrock_packets::encode_update_block(g_sync_bpkt, b.x, b.y, b.z, b.state);
                 bedrock_proto::broadcast_game_packet_dim(bsrv, b.dim, g_sync_bpkt);
+                g_sync_l1_bpkt.clear();
+                bedrock_packets::encode_update_block_layer1(g_sync_l1_bpkt, b.x, b.y, b.z, b.state);
+                bedrock_proto::broadcast_game_packet_dim(bsrv, b.dim, g_sync_l1_bpkt);
                 relayed++;
             }
         } else {

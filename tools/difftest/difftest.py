@@ -37,6 +37,7 @@ for _p in (_SCRIPT_DIR, _ORACLE_DIR):
         sys.path.insert(0, _p)
 
 from bedrock_bot import BEDROCK_PROTOCOL, BEDROCK_VERSION, run_bedrock_scenario  # noqa: E402
+import difftest_core  # noqa: E402
 from run_java_oracle import DEFAULT_JAR as DEFAULT_ORACLE_JAR, JavaOracleServer  # noqa: E402
 from tick_lockstep import (  # noqa: E402
     CB_PLAY_TICKING_STATE,
@@ -52,6 +53,9 @@ from tick_lockstep import (  # noqa: E402
 JAVA_PROTOCOL = 777
 JAVA_VERSION = "26.3"
 JAVA_ORACLE_SHA1 = "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c"
+CB_PLAY_CONTAINER_CLOSE = 0x11  # 17: minecraft:container_close
+CB_PLAY_REMOVE_ENTITIES = 0x4E  # 78: minecraft:remove_entities
+_JAVA_ENTITY_TYPE_PLAYER = 159  # minecraft:player in Java 26.3 registries.json
 
 DEFAULT_CONNECT_RETRIES = 5
 DEFAULT_CONNECT_BACKOFF_SEC = 0.25
@@ -128,6 +132,86 @@ def decode_varlong_from_buf(buf: bytes, pos: int = 0) -> tuple[int, int]:
 def encode_string(s: str) -> bytes:
     b = s.encode("utf-8")
     return encode_varint(len(b)) + b
+
+
+def _decode_nbt_payload(buf: bytes, pos: int, tag_type: int) -> tuple[object, int]:
+    if tag_type == 1:  # Byte
+        return struct.unpack_from(">b", buf, pos)[0], pos + 1
+    if tag_type == 2:  # Short
+        return struct.unpack_from(">h", buf, pos)[0], pos + 2
+    if tag_type == 3:  # Int
+        return struct.unpack_from(">i", buf, pos)[0], pos + 4
+    if tag_type == 4:  # Long
+        return struct.unpack_from(">q", buf, pos)[0], pos + 8
+    if tag_type == 5:  # Float
+        return struct.unpack_from(">f", buf, pos)[0], pos + 4
+    if tag_type == 6:  # Double
+        return struct.unpack_from(">d", buf, pos)[0], pos + 8
+    if tag_type == 7:  # ByteArray
+        n = struct.unpack_from(">i", buf, pos)[0]
+        return buf[pos + 4 : pos + 4 + n], pos + 4 + n
+    if tag_type == 8:  # String
+        n = struct.unpack_from(">H", buf, pos)[0]
+        return buf[pos + 2 : pos + 2 + n].decode("utf-8", "replace"), pos + 2 + n
+    if tag_type == 9:  # List
+        elem_type = buf[pos]
+        n = struct.unpack_from(">i", buf, pos + 1)[0]
+        pos += 5
+        items = []
+        for _ in range(max(0, n)):
+            v, pos = _decode_nbt_payload(buf, pos, elem_type)
+            items.append(v)
+        return items, pos
+    if tag_type == 10:  # Compound
+        out: dict[str, object] = {}
+        while pos < len(buf):
+            t = buf[pos]
+            pos += 1
+            if t == 0:
+                break
+            nlen = struct.unpack_from(">H", buf, pos)[0]
+            name = buf[pos + 2 : pos + 2 + nlen].decode("utf-8", "replace")
+            pos += 2 + nlen
+            val, pos = _decode_nbt_payload(buf, pos, t)
+            out[name] = val
+        return out, pos
+    if tag_type == 11:  # IntArray
+        n = struct.unpack_from(">i", buf, pos)[0]
+        return [], pos + 4 + max(0, n) * 4
+    if tag_type == 12:  # LongArray
+        n = struct.unpack_from(">i", buf, pos)[0]
+        return [], pos + 4 + max(0, n) * 8
+    raise ValueError(f"Unknown NBT tag type {tag_type}")
+
+
+def _extract_nbt_component_text(obj: object) -> str:
+    if isinstance(obj, str):
+        return obj
+    if isinstance(obj, list):
+        return "".join(_extract_nbt_component_text(x) for x in obj)
+    if isinstance(obj, dict):
+        parts: list[str] = []
+        if isinstance(obj.get("text"), str):
+            parts.append(obj["text"])
+        elif isinstance(obj.get("translate"), str):
+            parts.append(obj["translate"])
+            with_args = obj.get("with")
+            if isinstance(with_args, list) and with_args:
+                arg_txt = ", ".join(_extract_nbt_component_text(a) for a in with_args)
+                if arg_txt:
+                    parts.append(f"({arg_txt})")
+        if "extra" in obj:
+            parts.append(_extract_nbt_component_text(obj["extra"]))
+        return "".join(parts)
+    return ""
+
+
+def _decode_network_nbt_text(data: bytes) -> str:
+    if not data:
+        return ""
+    tag_type = data[0]
+    val, _ = _decode_nbt_payload(data, 1, tag_type)
+    return _extract_nbt_component_text(val)
 
 
 def decode_string(buf: bytes, pos: int) -> tuple[str, int]:
@@ -244,10 +328,14 @@ class Java263Bot:
         self.xp_total = 0
         self.block_updates: dict[str, int] = {}
         self.entities: dict[str, dict] = {}
+        self.live_entity_ids: set[int] = set()
         self.open_windows: list[dict] = []
+        self.active_windows: dict[str, dict] = {}
+        self.closed_windows: list[int] = []
         self.containers: dict[str, int] = {}
         self.packet_counts: dict[str, int] = {}
         self.chat_messages: list[str] = []
+        self.decode_errors: list[dict] = []
         self.chunks_received = 0
         self.disconnected_reason: str | None = None
         self._sent_player_loaded = False
@@ -470,6 +558,28 @@ class Java263Bot:
                 pass
         return drained
 
+    def _record_decode_error(
+        self,
+        packet_id: int,
+        handler: str,
+        exc: BaseException,
+        payload_len: int,
+        phase: str = "play",
+    ) -> None:
+        errors = getattr(self, "decode_errors", None)
+        if errors is None:
+            errors = []
+            self.decode_errors = errors
+        errors.append({
+            "packet_id": int(packet_id),
+            "packet_id_hex": f"0x{int(packet_id):02X}",
+            "phase": phase,
+            "handler": handler,
+            "error_type": type(exc).__name__,
+            "error": str(exc),
+            "payload_len": int(payload_len),
+        })
+
     def _handle_play_packet(self, pid: int, data: bytes):
         self.packet_counts[str(pid)] = self.packet_counts.get(str(pid), 0) + 1
         if self.capture_raw:
@@ -489,54 +599,75 @@ class Java263Bot:
         elif pid == 0x0B:  # ChunkBatchFinished (11) -> respond SB 0x0B (11 = ChunkBatchReceived)
             self.send_packet(0x0B, struct.pack(">f", 64.0))
         elif pid == 0x32:  # Login (50)
-            if len(data) >= 4:
+            try:
+                if len(data) < 4:
+                    raise EOFError(f"Truncated login payload: {len(data)} < 4 bytes")
                 self.player_eid = struct.unpack_from(">i", data, 0)[0]
+            except Exception as exc:
+                self._record_decode_error(pid, "login", exc, len(data))
         elif pid == 0x49:  # PlayerPosition (73)
             try:
                 tid, pos = decode_varint_from_buf(data, 0)
-                if pos + 56 <= len(data):
-                    x, y, z, _vx, _vy, _vz, yrot, xrot = struct.unpack_from(">ddddddff", data, pos)
-                else:
-                    x, y, z = struct.unpack_from(">ddd", data, pos)
-                    yrot, xrot = 0.0, 0.0
+                if pos + 60 > len(data):
+                    raise EOFError(
+                        f"Truncated player_position payload: {len(data) - pos} < 60 bytes after teleport_id"
+                    )
+                x, y, z, _vx, _vy, _vz, yrot, xrot, _rel = struct.unpack_from(">ddddddffi", data, pos)
+            except Exception as exc:
+                self._record_decode_error(pid, "player_position", exc, len(data))
+            else:
                 self.pos = [round(x, 3), round(y, 3), round(z, 3)]
                 # Protocol 777 AcceptTeleportation (SB 0x00): VarInt id + double x,y,z + float yRot,xRot
                 self.send_packet(0x00, encode_varint(tid) + struct.pack(">dddff", x, y, z, yrot, xrot))
                 if not self._sent_player_loaded:
                     self._sent_player_loaded = True
                     self.send_packet(0x2C, b"")  # PlayerLoaded (44)
-            except Exception:
-                pass
         elif pid == 0x08:  # BlockUpdate (8)
-            if len(data) >= 9:
+            try:
+                if len(data) < 9:
+                    raise EOFError(f"Truncated block_update payload: {len(data)} < 9 bytes")
                 packed = struct.unpack_from(">Q", data, 0)[0]
                 x, y, z = unpack_block_pos(packed)
                 sid, _ = decode_varint_from_buf(data, 8)
+                if sid < 0:
+                    raise ValueError(f"Negative block_update state_id: {sid}")
                 self.block_updates[f"{x},{y},{z}"] = sid
+            except Exception as exc:
+                self._record_decode_error(pid, "block_update", exc, len(data))
         elif pid == 0x56:  # SectionBlocksUpdate (86, minecraft:section_blocks_update in 26.3 / 777)
-            if len(data) >= 9:
-                try:
-                    packed_sec = struct.unpack_from(">Q", data, 0)[0]
-                    sx, sy, sz = unpack_section_pos(packed_sec)
-                    count, pos = decode_varint_from_buf(data, 8)
-                    for _ in range(count):
-                        entry, pos = decode_varlong_from_buf(data, pos)
-                        local_pos = entry & 0xFFF
-                        sid = entry >> 12
-                        lx = (local_pos >> 8) & 0xF
-                        lz = (local_pos >> 4) & 0xF
-                        ly = local_pos & 0xF
-                        x = (sx << 4) + lx
-                        y = (sy << 4) + ly
-                        z = (sz << 4) + lz
-                        self.block_updates[f"{x},{y},{z}"] = sid
-                except Exception:
-                    pass
+            try:
+                if len(data) < 9:
+                    raise EOFError(f"Truncated section_blocks_update payload: {len(data)} < 9 bytes")
+                packed_sec = struct.unpack_from(">Q", data, 0)[0]
+                sx, sy, sz = unpack_section_pos(packed_sec)
+                count, pos = decode_varint_from_buf(data, 8)
+                if count < 0:
+                    raise ValueError(f"Negative section_blocks_update count: {count}")
+                decoded_updates: list[tuple[str, int]] = []
+                for _ in range(count):
+                    entry, pos = decode_varlong_from_buf(data, pos)
+                    if entry < 0:
+                        raise ValueError(f"Negative section_blocks_update entry: {entry}")
+                    local_pos = entry & 0xFFF
+                    sid = entry >> 12
+                    lx = (local_pos >> 8) & 0xF
+                    lz = (local_pos >> 4) & 0xF
+                    ly = local_pos & 0xF
+                    x = (sx << 4) + lx
+                    y = (sy << 4) + ly
+                    z = (sz << 4) + lz
+                    decoded_updates.append((f"{x},{y},{z}", sid))
+                for pos_k, sid in decoded_updates:
+                    self.block_updates[pos_k] = sid
+            except Exception as exc:
+                self._record_decode_error(pid, "section_blocks_update", exc, len(data))
         elif pid == 0x2E:  # LevelChunkWithLight (46)
             self.chunks_received += 1
         elif pid == 0x01:  # AddEntity (1)
             try:
                 eid, pos = decode_varint_from_buf(data, 0)
+                if pos + 16 > len(data):
+                    raise EOFError(f"Truncated add_entity UUID: {len(data) - pos} < 16 bytes")
                 pos += 16  # uuid
                 etype, pos = decode_varint_from_buf(data, pos)
                 x, y, z = struct.unpack_from(">ddd", data, pos)
@@ -544,51 +675,114 @@ class Java263Bot:
                     "type": etype,
                     "pos": [round(x, 2), round(y, 2), round(z, 2)],
                 }
-            except Exception:
-                pass
+                if eid != self.player_eid and etype != _JAVA_ENTITY_TYPE_PLAYER:
+                    self.live_entity_ids.add(eid)
+            except Exception as exc:
+                self._record_decode_error(pid, "add_entity", exc, len(data))
+        elif pid == CB_PLAY_REMOVE_ENTITIES:  # RemoveEntities (78)
+            try:
+                count, pos = decode_varint_from_buf(data, 0)
+                if count < 0:
+                    raise ValueError(f"Negative remove_entities count: {count}")
+                eids: list[int] = []
+                for _ in range(count):
+                    eid, pos = decode_varint_from_buf(data, pos)
+                    eids.append(eid)
+                for eid in eids:
+                    self.live_entity_ids.discard(eid)
+            except Exception as exc:
+                self._record_decode_error(pid, "remove_entities", exc, len(data))
         elif pid == 0x6A:  # SetHealth (106)
-            if len(data) >= 5:
+            try:
+                if len(data) < 5:
+                    raise EOFError(f"Truncated set_health payload: {len(data)} < 5 bytes")
                 hp = struct.unpack_from(">f", data, 0)[0]
                 food, pos = decode_varint_from_buf(data, 4)
-                sat = struct.unpack_from(">f", data, pos)[0] if pos + 4 <= len(data) else 0.0
+                if pos + 4 > len(data):
+                    raise EOFError(f"Truncated set_health saturation: {len(data) - pos} < 4 bytes")
+                sat = struct.unpack_from(">f", data, pos)[0]
                 self.health = round(hp, 2)
                 self.food = food
                 self.saturation = round(sat, 2)
+            except Exception as exc:
+                self._record_decode_error(pid, "set_health", exc, len(data))
         elif pid == 0x69:  # SetExperience (105)
-            if len(data) >= 5:
+            try:
+                if len(data) < 6:
+                    raise EOFError(f"Truncated set_experience payload: {len(data)} < 6 bytes")
                 prog = struct.unpack_from(">f", data, 0)[0]
                 lvl, pos = decode_varint_from_buf(data, 4)
                 tot, _ = decode_varint_from_buf(data, pos)
                 self.xp_progress = round(prog, 3)
                 self.xp_level = lvl
                 self.xp_total = tot
+            except Exception as exc:
+                self._record_decode_error(pid, "set_experience", exc, len(data))
         elif pid == 0x3C:  # OpenScreen (60)
             try:
                 wid, pos = decode_varint_from_buf(data, 0)
                 wtype, _ = decode_varint_from_buf(data, pos)
-                self.open_windows.append({"window_id": wid, "type": wtype})
-            except Exception:
-                pass
+                if wid < 0 or wtype < 0:
+                    raise ValueError(f"Invalid open_screen header: window_id={wid}, type={wtype}")
+                entry = {"window_id": wid, "type": wtype}
+                self.open_windows.append(entry)
+                active = getattr(self, "active_windows", None)
+                if isinstance(active, dict):
+                    active[str(wid)] = dict(entry)
+            except Exception as exc:
+                self._record_decode_error(pid, "open_screen", exc, len(data))
+        elif pid == CB_PLAY_CONTAINER_CLOSE:  # ContainerClose (17 / 0x11)
+            try:
+                if not data:
+                    raise EOFError("Truncated container_close payload: 0 bytes")
+                wid, pos = decode_varint_from_buf(data, 0)
+                if wid < 0:
+                    raise ValueError(f"Negative container_close window_id: {wid}")
+                if pos != len(data):
+                    raise ValueError(
+                        f"Unexpected trailing bytes in container_close: {len(data) - pos}"
+                    )
+                closed = getattr(self, "closed_windows", None)
+                if isinstance(closed, list):
+                    closed.append(wid)
+                else:
+                    self.closed_windows = [wid]
+                active = getattr(self, "active_windows", None)
+                if isinstance(active, dict):
+                    active.pop(str(wid), None)
+            except Exception as exc:
+                self._record_decode_error(pid, "container_close", exc, len(data))
         elif pid == 0x12:  # ContainerSetContent (18)
             try:
                 wid, pos = decode_varint_from_buf(data, 0)
                 _state, pos = decode_varint_from_buf(data, pos)
                 count, _ = decode_varint_from_buf(data, pos)
+                if wid < 0 or count < 0:
+                    raise ValueError(
+                        f"Invalid container_set_content header: window_id={wid}, count={count}"
+                    )
                 self.containers[str(wid)] = count
-            except Exception:
-                pass
+            except Exception as exc:
+                self._record_decode_error(pid, "container_set_content", exc, len(data))
+        elif pid == 0x7C:  # SystemChat (124 = 0x7C in Protocol 777)
+            try:
+                text = _decode_network_nbt_text(data)
+                if text:
+                    self.chat_messages.append(text)
+            except Exception as exc:
+                self._record_decode_error(pid, "system_chat", exc, len(data))
         elif pid == CB_PLAY_TICKING_STATE:  # TickingState (130 / 0x82)
             try:
                 self.tick_rate, self.tick_frozen = decode_ticking_state_packet(data)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._record_decode_error(pid, "ticking_state", exc, len(data))
         elif pid == CB_PLAY_TICKING_STEP:  # TickingStep (131 / 0x83)
             try:
                 step_ticks = decode_ticking_step_packet(data)
                 self.tick_step_remaining = step_ticks
                 self.tick_step_events.append(step_ticks)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._record_decode_error(pid, "ticking_step", exc, len(data))
 
     def move_to(self, x: float, y: float, z: float, on_ground: bool = True):
         # SB MovePlayerPos (30 = 0x1E in 777)
@@ -648,13 +842,19 @@ class Java263Bot:
             "pos": self.pos,
             "health": self.health,
             "food": self.food,
+            "saturation": self.saturation,
             "xp_level": self.xp_level,
+            "xp_progress": self.xp_progress,
             "xp_total": self.xp_total,
             "chunks_received_gt0": self.chunks_received > 0,
             "block_updates": self.block_updates,
             "entities": self.entities,
             "open_windows": self.open_windows,
+            "active_windows": dict(getattr(self, "active_windows", {})),
+            "closed_windows": list(getattr(self, "closed_windows", [])),
             "containers": self.containers,
+            "chat_messages": self.chat_messages,
+            "decode_errors": list(getattr(self, "decode_errors", [])),
         }
         if self.capture_raw:
             snap["complete"] = self.state == "play"
@@ -892,6 +1092,12 @@ def compute_scenario_bounds(
     if isinstance(explicit, (list, tuple)) and len(explicit) == 6:
         x0, y0, z0, x1, y1, z1 = (int(v) for v in explicit)
         return (min(x0, x1), min(y0, y1), min(z0, z1), max(x0, x1), max(y0, y1), max(z0, z1))
+    if isinstance(explicit, dict) and isinstance(explicit.get("min"), (list, tuple)) and isinstance(explicit.get("max"), (list, tuple)):
+        mn, mx = explicit["min"], explicit["max"]
+        if len(mn) == 3 and len(mx) == 3:
+            x0, y0, z0 = (int(v) for v in mn)
+            x1, y1, z1 = (int(v) for v in mx)
+            return (min(x0, x1), min(y0, y1), min(z0, z1), max(x0, x1), max(y0, y1), max(z0, z1))
 
     xs: list[int] = []
     ys: list[int] = []
@@ -927,8 +1133,13 @@ def compute_scenario_bounds(
             _add(_parse_abs_coord(parts[1]), _parse_abs_coord(parts[2]), _parse_abs_coord(parts[3]))
             _add(_parse_abs_coord(parts[4]), _parse_abs_coord(parts[5]), _parse_abs_coord(parts[6]))
             _add(_parse_abs_coord(parts[7]), _parse_abs_coord(parts[8]), _parse_abs_coord(parts[9]))
-        elif head in ("summon", "tp", "teleport") and len(parts) >= 5:
+        elif head == "summon" and len(parts) >= 5:
             _add(_parse_abs_coord(parts[2]), _parse_abs_coord(parts[3]), _parse_abs_coord(parts[4]))
+        elif head in ("tp", "teleport"):
+            if len(parts) >= 5 and _parse_abs_coord(parts[1]) is None:
+                _add(_parse_abs_coord(parts[2]), _parse_abs_coord(parts[3]), _parse_abs_coord(parts[4]))
+            elif len(parts) >= 4:
+                _add(_parse_abs_coord(parts[1]), _parse_abs_coord(parts[2]), _parse_abs_coord(parts[3]))
 
     if not xs:
         return None
@@ -948,6 +1159,38 @@ def _pos_in_bounds(pos_k: str, bounds: tuple[int, int, int, int, int, int]) -> b
     return min_x <= x <= max_x and min_y <= y <= max_y and min_z <= z <= max_z
 
 
+def _canonicalize_entities(entities: object) -> list:
+    """Normalize entity maps/lists for deterministic comparison without session EID drift."""
+    if isinstance(entities, dict):
+        items = list(entities.values())
+    elif isinstance(entities, list):
+        items = list(entities)
+    else:
+        return []
+    session_keys = {"eid", "entity_id", "runtime_id", "unique_id", "uuid"}
+    norm: list = []
+    for item in items:
+        if isinstance(item, dict):
+            clean = {k: v for k, v in item.items() if k not in session_keys}
+            pos = clean.get("pos")
+            if isinstance(pos, (list, tuple)) and len(pos) == 3:
+                try:
+                    clean["pos"] = [round(float(c), 2) for c in pos]
+                except (TypeError, ValueError):
+                    pass
+            norm.append(clean)
+        else:
+            norm.append(item)
+    norm.sort(key=lambda x: json.dumps(x, sort_keys=True, default=str))
+    return norm
+
+
+def _values_equal_float_tolerant(a: object, b: object, tol: float = 1e-4) -> bool:
+    if isinstance(a, (int, float)) and not isinstance(a, bool) and isinstance(b, (int, float)) and not isinstance(b, bool):
+        return abs(float(a) - float(b)) <= tol
+    return a == b
+
+
 def diff_snapshots(
     reference: dict,
     candidate: dict,
@@ -955,14 +1198,61 @@ def diff_snapshots(
     scenario_bounds: tuple[int, int, int, int, int, int] | None = None,
 ) -> list[dict]:
     diffs = []
+    if reference.get("ok") is False:
+        diffs.append({
+            "field": "reference.ok",
+            "reference": False,
+            "candidate": candidate.get("ok"),
+            "error": reference.get("error"),
+        })
+    if candidate.get("ok") is False:
+        diffs.append({
+            "field": "candidate.ok",
+            "reference": reference.get("ok"),
+            "candidate": False,
+            "error": candidate.get("error"),
+        })
     vs = reference.get("snapshot", {})
     ls = candidate.get("snapshot", {})
+    if vs.get("logged_in") is False and ls.get("logged_in") is False:
+        diffs.append({
+            "field": "logged_in",
+            "reference": False,
+            "candidate": False,
+            "reason": "mutual_login_failure",
+        })
+    v_disc = vs.get("disconnected_reason")
+    l_disc = ls.get("disconnected_reason")
+    if v_disc != l_disc:
+        diffs.append({"field": "disconnected_reason", "reference": v_disc, "candidate": l_disc})
+    elif v_disc:
+        diffs.append({
+            "field": "disconnected_reason",
+            "reference": v_disc,
+            "candidate": l_disc,
+            "reason": "mutual_disconnect",
+        })
+    v_dec_err = vs.get("decode_errors") or []
+    l_dec_err = ls.get("decode_errors") or []
+    if v_dec_err or l_dec_err:
+        diffs.append({
+            "field": "decode_errors",
+            "reference": v_dec_err,
+            "candidate": l_dec_err,
+            "reason": "mutual_decode_errors" if (v_dec_err and l_dec_err) else "decode_errors",
+        })
     keys = ("logged_in", "health", "food", "chunks_received_gt0") if cross_edition else (
         "logged_in", "health", "food", "xp_level", "chunks_received_gt0"
     )
     for key in keys:
         if vs.get(key) != ls.get(key):
             diffs.append({"field": key, "reference": vs.get(key), "candidate": ls.get(key)})
+    if "saturation" in vs or "saturation" in ls:
+        if not _values_equal_float_tolerant(vs.get("saturation"), ls.get("saturation")):
+            diffs.append({"field": "saturation", "reference": vs.get("saturation"), "candidate": ls.get("saturation")})
+    if not cross_edition and ("xp_total" in vs or "xp_total" in ls):
+        if vs.get("xp_total") != ls.get("xp_total"):
+            diffs.append({"field": "xp_total", "reference": vs.get("xp_total"), "candidate": ls.get("xp_total")})
     # Compare block updates (keys in cross-edition mode since Bedrock uses runtime IDs)
     vb = vs.get("block_updates", {})
     lb = ls.get("block_updates", {})
@@ -975,17 +1265,269 @@ def diff_snapshots(
         else:
             if vb.get(pos_k) != lb.get(pos_k):
                 diffs.append({"field": f"block[{pos_k}]", "reference": vb.get(pos_k), "candidate": lb.get(pos_k)})
-    if len(vs.get("open_windows", [])) != len(ls.get("open_windows", [])):
-        diffs.append({"field": "open_windows", "reference": vs.get("open_windows"), "candidate": ls.get("open_windows")})
+    if "entities" in vs or "entities" in ls:
+        v_ent = _canonicalize_entities(vs.get("entities", {}))
+        l_ent = _canonicalize_entities(ls.get("entities", {}))
+        if cross_edition:
+            if len(v_ent) != len(l_ent):
+                diffs.append({"field": "entities", "reference": len(v_ent), "candidate": len(l_ent)})
+        elif v_ent != l_ent:
+            diffs.append({"field": "entities", "reference": v_ent, "candidate": l_ent})
+    v_win = vs.get("open_windows", [])
+    l_win = ls.get("open_windows", [])
+    if cross_edition:
+        if len(v_win) != len(l_win):
+            diffs.append({"field": "open_windows", "reference": v_win, "candidate": l_win})
+    else:
+        v_types = [w.get("type") if isinstance(w, dict) else w for w in v_win]
+        l_types = [w.get("type") if isinstance(w, dict) else w for w in l_win]
+        if v_types != l_types:
+            diffs.append({"field": "open_windows", "reference": v_win, "candidate": l_win})
+    if not cross_edition and ("active_windows" in vs or "active_windows" in ls):
+        v_active = vs.get("active_windows", {})
+        l_active = ls.get("active_windows", {})
+        if v_active != l_active:
+            diffs.append({"field": "active_windows", "reference": v_active, "candidate": l_active})
+    if not cross_edition and ("closed_windows" in vs or "closed_windows" in ls):
+        v_closed = vs.get("closed_windows", [])
+        l_closed = ls.get("closed_windows", [])
+        if v_closed != l_closed:
+            diffs.append({"field": "closed_windows", "reference": v_closed, "candidate": l_closed})
+    if "containers" in vs or "containers" in ls:
+        v_cont = vs.get("containers", {})
+        l_cont = ls.get("containers", {})
+        if cross_edition:
+            v_vals = sorted(v_cont.values()) if isinstance(v_cont, dict) else v_cont
+            l_vals = sorted(l_cont.values()) if isinstance(l_cont, dict) else l_cont
+            if v_vals != l_vals:
+                diffs.append({"field": "containers", "reference": v_cont, "candidate": l_cont})
+        elif v_cont != l_cont:
+            diffs.append({"field": "containers", "reference": v_cont, "candidate": l_cont})
+    if "chat_messages" in vs or "chat_messages" in ls:
+        v_chat = vs.get("chat_messages", [])
+        l_chat = ls.get("chat_messages", [])
+        if v_chat != l_chat:
+            diffs.append({"field": "chat_messages", "reference": v_chat, "candidate": l_chat})
     return diffs
+
+
+def diff_raw_packets_normalized(reference: dict, candidate: dict) -> list[dict]:
+    """Compare captured raw play packets after `difftest_core` whitelist-only session normalization."""
+    ref_raw = reference.get("snapshot", {}).get("raw_packets")
+    cand_raw = candidate.get("snapshot", {}).get("raw_packets")
+    if not isinstance(ref_raw, list) or not isinstance(cand_raw, list):
+        return []
+    ref_norm = difftest_core.normalize_raw_packets(ref_raw)
+    cand_norm = difftest_core.normalize_raw_packets(cand_raw)
+    return [
+        {"path": d.path, "kind": d.kind, "expected": d.expected, "actual": d.actual}
+        for d in difftest_core.diff_traces(ref_norm, cand_norm, normalize=True)
+    ]
+
+
+_FALLING_BLOCK_IDS = frozenset({
+    "sand",
+    "red_sand",
+    "suspicious_sand",
+    "gravel",
+    "suspicious_gravel",
+    "anvil",
+    "chipped_anvil",
+    "damaged_anvil",
+    "dragon_egg",
+    "pointed_dripstone",
+    "scaffolding",
+})
+
+
+def _extract_block_base_id(token: str) -> str:
+    raw = token.strip().lower()
+    for sep in ("[", "{"):
+        idx = raw.find(sep)
+        if idx != -1:
+            raw = raw[:idx]
+    if raw.startswith("minecraft:"):
+        raw = raw[len("minecraft:"):]
+    return raw
+
+
+def _is_falling_block_token(token: str) -> bool:
+    base = _extract_block_base_id(token)
+    return base in _FALLING_BLOCK_IDS or base.endswith("_concrete_powder")
+
+
+def _extract_prev_scenario_falling_columns(
+    prev_scenario: dict | None,
+) -> list[tuple[int, int, int, int, int]]:
+    """Return `(x0, x1, z0, z1, y_hi)` columns for gravity blocks placed at `y >= -60`."""
+    if not prev_scenario or isinstance(prev_scenario.get("teardown"), list) and prev_scenario.get("teardown"):
+        return []
+    cols: list[tuple[int, int, int, int, int]] = []
+    for step in prev_scenario.get("steps", []):
+        cmd = str(step.get("cmd", "")).strip()
+        if not cmd:
+            continue
+        if cmd.startswith("/"):
+            cmd = cmd[1:].strip()
+        parts = cmd.split()
+        if not parts:
+            continue
+        head = parts[0].lower()
+        if head == "setblock" and len(parts) >= 5 and _is_falling_block_token(parts[4]):
+            x, y, z = _parse_abs_coord(parts[1]), _parse_abs_coord(parts[2]), _parse_abs_coord(parts[3])
+            if x is not None and y is not None and z is not None and y >= -60:
+                cols.append((x, x, z, z, y))
+        elif head == "fill" and len(parts) >= 8 and _is_falling_block_token(parts[7]):
+            x0, y0, z0 = _parse_abs_coord(parts[1]), _parse_abs_coord(parts[2]), _parse_abs_coord(parts[3])
+            x1, y1, z1 = _parse_abs_coord(parts[4]), _parse_abs_coord(parts[5]), _parse_abs_coord(parts[6])
+            if None not in (x0, y0, z0, x1, y1, z1) and max(y0, y1) >= -60:
+                cols.append((min(x0, x1), max(x0, x1), min(z0, z1), max(z0, z1), max(y0, y1)))
+        elif head == "summon" and len(parts) >= 5 and _extract_block_base_id(parts[1]) == "falling_block":
+            x, y, z = _parse_abs_coord(parts[2]), _parse_abs_coord(parts[3]), _parse_abs_coord(parts[4])
+            if x is not None and y is not None and z is not None and y >= -60:
+                cols.append((x, x, z, z, y))
+    return cols
+
+
+def _build_prev_scenario_block_cleanup_commands(
+    prev_scenario: dict | None,
+    *,
+    is_flat: bool = True,
+) -> list[str]:
+    """Build deterministic `/fill ... minecraft:air` cleanup commands for blocks/fluids placed by `prev_scenario`.
+
+    Honors an explicit `prev_scenario["teardown"]` command list when present; otherwise derives
+    padded `/fill ... minecraft:air` commands from `setblock`/`fill`/`clone` steps (plus gravity-block
+    landing columns down to the superflat surface `y=-60` when `is_flat` is True). Executed identically
+    on BOTH Vanilla and LivingWorld between sequential scripted scenarios without masking any behavior
+    inside the scenario itself.
+    """
+    if not prev_scenario:
+        return []
+    explicit_teardown = prev_scenario.get("teardown")
+    if isinstance(explicit_teardown, list):
+        teardown_cmds: list[str] = []
+        for item in explicit_teardown:
+            raw = str(item.get("cmd", "") if isinstance(item, dict) else item).strip()
+            if raw.startswith("/"):
+                raw = raw[1:].strip()
+            if raw:
+                teardown_cmds.append(raw)
+        if teardown_cmds:
+            return teardown_cmds
+    xs: list[int] = []
+    ys: list[int] = []
+    zs: list[int] = []
+    has_fluid = False
+    for step in prev_scenario.get("steps", []):
+        cmd = str(step.get("cmd", "")).strip()
+        if not cmd:
+            continue
+        if cmd.startswith("/"):
+            cmd = cmd[1:].strip()
+        parts = cmd.split()
+        if not parts:
+            continue
+        head = parts[0].lower()
+        lower_cmd = cmd.lower()
+        if "water" in lower_cmd or "lava" in lower_cmd:
+            has_fluid = True
+        if head == "setblock" and len(parts) >= 4:
+            x, y, z = _parse_abs_coord(parts[1]), _parse_abs_coord(parts[2]), _parse_abs_coord(parts[3])
+            if x is not None and y is not None and z is not None:
+                xs.append(x)
+                ys.append(y)
+                zs.append(z)
+        elif head == "fill" and len(parts) >= 7:
+            x0, y0, z0 = _parse_abs_coord(parts[1]), _parse_abs_coord(parts[2]), _parse_abs_coord(parts[3])
+            x1, y1, z1 = _parse_abs_coord(parts[4]), _parse_abs_coord(parts[5]), _parse_abs_coord(parts[6])
+            if None not in (x0, y0, z0, x1, y1, z1):
+                xs.extend([x0, x1])
+                ys.extend([y0, y1])
+                zs.extend([z0, z1])
+        elif head == "clone" and len(parts) >= 10:
+            x0, y0, z0 = _parse_abs_coord(parts[1]), _parse_abs_coord(parts[2]), _parse_abs_coord(parts[3])
+            x1, y1, z1 = _parse_abs_coord(parts[4]), _parse_abs_coord(parts[5]), _parse_abs_coord(parts[6])
+            dx, dy, dz = _parse_abs_coord(parts[7]), _parse_abs_coord(parts[8]), _parse_abs_coord(parts[9])
+            if None not in (x0, y0, z0, x1, y1, z1, dx, dy, dz):
+                sx, sy, sz = abs(x1 - x0), abs(y1 - y0), abs(z1 - z0)
+                xs.extend([dx, dx + sx])
+                ys.extend([dy, dy + sy])
+                zs.extend([dz, dz + sz])
+    falling_cols = _extract_prev_scenario_falling_columns(prev_scenario) if is_flat else []
+    if not xs and not falling_cols:
+        return []
+    cmds: list[str] = []
+    seen_cmds: set[str] = set()
+    main_box: tuple[int, int, int, int, int] | None = None
+    if xs:
+        pad_xz = 8 if has_fluid else 1
+        min_x, max_x = min(xs) - pad_xz, max(xs) + pad_xz
+        min_z, max_z = min(zs) - pad_xz, max(zs) + pad_xz
+        min_y = max(-59, min(ys) - (32 if has_fluid else 1))
+        max_y = min(319, max(ys) + 1)
+        main_box = (min_x, max_x, min_z, max_z, min_y)
+        # Chunk vertically so every /fill stays well under Vanilla's 32,768-block limit.
+        area = max(1, (max_x - min_x + 1) * (max_z - min_z + 1))
+        max_dy = max(1, min(32, 16384 // area))
+        y_cur = max_y
+        while y_cur >= min_y:
+            y_lo = max(min_y, y_cur - max_dy + 1)
+            c = f"fill {min_x} {y_lo} {min_z} {max_x} {y_cur} {max_z} minecraft:air"
+            if c not in seen_cmds:
+                seen_cmds.add(c)
+                cmds.append(c)
+            y_cur = y_lo - 1
+    for fx0, fx1, fz0, fz1, fy_hi in falling_cols:
+        top_y = min(319, fy_hi)
+        if main_box is not None:
+            mx0, mx1, mz0, mz1, m_min_y = main_box
+            if mx0 <= fx0 and fx1 <= mx1 and mz0 <= fz0 and fz1 <= mz1:
+                top_y = min(top_y, m_min_y - 1)
+        if top_y < -60:
+            continue
+        f_area = max(1, (fx1 - fx0 + 1) * (fz1 - fz0 + 1))
+        f_max_dy = max(1, min(128, 16384 // f_area))
+        y_cur = top_y
+        while y_cur >= -60:
+            y_lo = max(-60, y_cur - f_max_dy + 1)
+            c = f"fill {fx0} {y_lo} {fz0} {fx1} {y_cur} {fz1} minecraft:air"
+            if c not in seen_cmds:
+                seen_cmds.add(c)
+                cmds.append(c)
+            y_cur = y_lo - 1
+    return cmds
 
 
 def check_expectations(scenario: dict, result: dict) -> list[dict]:
     failures = []
     expect = scenario.get("expect", {})
     snap = result.get("snapshot", {})
+    if result.get("ok") is False:
+        failures.append({
+            "field": "ok",
+            "expected": True,
+            "actual": False,
+            "error": result.get("error"),
+        })
     if expect.get("logged_in") is True and not snap.get("logged_in"):
         failures.append({"field": "logged_in", "expected": True, "actual": snap.get("logged_in")})
+    elif expect.get("logged_in") is not False and snap.get("logged_in") is False:
+        failures.append({"field": "logged_in", "expected": True, "actual": False})
+    if snap.get("disconnected_reason") and expect.get("allow_disconnect") is not True:
+        failures.append({
+            "field": "disconnected_reason",
+            "expected": None,
+            "actual": snap.get("disconnected_reason"),
+        })
+    dec_errors = snap.get("decode_errors") or []
+    if dec_errors:
+        failures.append({
+            "field": "decode_errors",
+            "expected": [],
+            "actual": dec_errors,
+            "count": len(dec_errors),
+        })
     if "min_open_windows" in expect and len(snap.get("open_windows", [])) < int(expect["min_open_windows"]):
         failures.append({
             "field": "open_windows",
@@ -999,6 +1541,46 @@ def check_expectations(scenario: dict, result: dict) -> list[dict]:
             "actual": len(snap.get("block_updates", {})),
         })
     return failures
+
+
+def compute_cli_exit_code(report: dict) -> int:
+    """Fail-closed CLI exit code computation for difftest reports.
+
+    Returns 0 ONLY when at least one scenario executed, zero suite/contract/expect/diff
+    failures occurred, and no executed server target reported `ok is False`.
+    """
+    results = report.get("results")
+    if not isinstance(results, list) or len(results) == 0:
+        return 1
+    if report.get("suite_errors"):
+        return 1
+    if int(report.get("total_diffs", 0)) != 0:
+        return 1
+    executed = 0
+    for entry in results:
+        if not isinstance(entry, dict):
+            return 1
+        if entry.get("skipped"):
+            continue
+        executed += 1
+        for target_key in ("vanilla", "livingworld", "bds", "java", "bedrock"):
+            target = entry.get(target_key)
+            if isinstance(target, dict):
+                if target.get("ok") is False:
+                    return 1
+                target_snap = target.get("snapshot")
+                if isinstance(target_snap, dict) and target_snap.get("decode_errors"):
+                    return 1
+        for fail_key in (
+            "diffs",
+            "expect_failures",
+            "oracle_expect_failures",
+            "bds_expect_failures",
+            "oracle_contract_failures",
+        ):
+            if entry.get(fail_key):
+                return 1
+    return 0 if executed > 0 else 1
 
 
 def load_scenarios(scenario_path: str, scenarios_dir: str) -> list[dict]:
@@ -1036,6 +1618,8 @@ def _prepare_lw_workdir(
     gamemode: str = "creative",
     extra_ops: list[str] | None = None,
     base_ops: tuple[str, ...] = ("DiffBot", "Steve", "Alex"),
+    spawn_mobs: bool = False,
+    weather_cycle: bool = False,
 ) -> str:
     """Create an isolated temp working directory for LivingWorld with ops.txt and config.yml."""
     work_dir = tempfile.mkdtemp(prefix="lw_difftest_")
@@ -1074,10 +1658,10 @@ def _prepare_lw_workdir(
         "  persistence: true\n"
         "  directory: worlds\n"
         "  difficulty: normal\n"
-        "  spawnMobs: false\n"
+        f"  spawnMobs: {'true' if spawn_mobs else 'false'}\n"
         "  dayNightCycle: true\n"
         "  alwaysDay: false\n"
-        "  weatherCycle: false\n"
+        f"  weatherCycle: {'true' if weather_cycle else 'false'}\n"
         "java:\n"
         f"  bind: {host}\n"
         f"  port: {lw_port}\n"
@@ -1217,6 +1801,195 @@ def _pump_until_vitals_restored(
             return bot.health >= 20.0 and bot.food >= 20
 
 
+def _bot_live_entity_ids(bot: Java263Bot) -> set[int]:
+    live = getattr(bot, "live_entity_ids", None)
+    return set(live) if isinstance(live, set) else set()
+
+
+def _clear_bot_entity_tracker(bot: Java263Bot) -> None:
+    entities = getattr(bot, "entities", None)
+    if isinstance(entities, dict):
+        entities.clear()
+    live = getattr(bot, "live_entity_ids", None)
+    if isinstance(live, set):
+        live.clear()
+
+
+def _pump_until_chunks_loaded(
+    bot: Java263Bot,
+    *,
+    oracle: JavaOracleServer | None = None,
+    min_wait: float = 0.15,
+    max_wait: float = 0.50,
+    step_sec: float = 0.05,
+) -> bool:
+    """Pump socket (and step frozen oracle) so initial chunks and entity sections finish loading."""
+    has_chunk_counter = isinstance(getattr(bot, "chunks_received", None), int)
+    if oracle is not None and getattr(oracle, "frozen", False):
+        oracle.tick_step(2)
+        bot.pump(min_wait)
+        if has_chunk_counter and bot.chunks_received <= 0:
+            oracle.tick_step(2)
+            bot.pump(min_wait)
+        return (not has_chunk_counter) or bot.chunks_received > 0
+
+    deadline = time.monotonic() + max(min_wait, max_wait)
+    min_deadline = time.monotonic() + min_wait
+    while True:
+        if getattr(bot, "state", "play") != "play":
+            return False
+        bot.pump(step_sec)
+        now = time.monotonic()
+        loaded = (not has_chunk_counter) or bot.chunks_received > 0
+        if now >= min_deadline and loaded:
+            return True
+        if now >= deadline:
+            return loaded
+
+
+def _pump_until_entities_cleared(
+    bot: Java263Bot,
+    send_kill,
+    *,
+    oracle: JavaOracleServer | None = None,
+    killed_eids: set[int] | None = None,
+    initial_kill_sent: bool = False,
+    min_wait: float = 0.10,
+    max_wait: float = 1.50,
+    step_sec: float = 0.05,
+    settle_wait: float = 0.06,
+    max_follow_up_kills: int = 4,
+    max_frozen_ticks: int = 30,
+) -> bool:
+    """Issue kill for non-player entities and wait for RemoveEntities (0x4E) before clearing tracker.
+
+    Handles both immediate non-living discards (falling blocks, items) and Vanilla's 20-tick
+    LivingEntity death animation plus any death-drop/split or late-loaded entities arriving during
+    cleanup. Clears the bot's entity tracker only once all tracked non-player entities despawn.
+    """
+    targeted: set[int] = set(killed_eids) if killed_eids is not None else set()
+    follow_ups = 0
+    saw_entities = bool(targeted)
+
+    if not initial_kill_sent:
+        current = _bot_live_entity_ids(bot)
+        if current:
+            saw_entities = True
+            targeted.update(current)
+        send_kill()
+
+    def _kill_new_entities() -> bool:
+        nonlocal follow_ups, saw_entities
+        current = _bot_live_entity_ids(bot)
+        if current:
+            saw_entities = True
+        new_eids = current - targeted
+        if new_eids and follow_ups < max_follow_up_kills:
+            targeted.update(new_eids)
+            follow_ups += 1
+            send_kill()
+            return True
+        return False
+
+    if oracle is not None and getattr(oracle, "frozen", False):
+        _kill_new_entities()
+        stepped = 0
+        oracle.tick_step(1)
+        stepped += 1
+        bot.pump(min_wait)
+        while stepped < max_frozen_ticks:
+            if _kill_new_entities():
+                oracle.tick_step(1)
+                stepped += 1
+                bot.pump(step_sec)
+                continue
+            if not _bot_live_entity_ids(bot):
+                if saw_entities:
+                    oracle.tick_step(1)
+                    stepped += 1
+                    bot.pump(step_sec)
+                    if _bot_live_entity_ids(bot):
+                        continue
+                _clear_bot_entity_tracker(bot)
+                return True
+            chunk_ticks = min(5, max_frozen_ticks - stepped)
+            oracle.tick_step(chunk_ticks)
+            stepped += chunk_ticks
+            bot.pump(step_sec)
+        if not _bot_live_entity_ids(bot):
+            _clear_bot_entity_tracker(bot)
+            return True
+        return False
+
+    start = time.monotonic()
+    min_deadline = start + min_wait
+    deadline = start + max(min_wait, max_wait)
+    hard_deadline = start + max(min_wait, max_wait) * 2.0
+    empty_since: float | None = None
+
+    while True:
+        if getattr(bot, "state", "play") != "play":
+            return False
+        if _kill_new_entities():
+            empty_since = None
+            deadline = min(hard_deadline, max(deadline, time.monotonic() + max_wait))
+        bot.pump(step_sec)
+        now = time.monotonic()
+        current = _bot_live_entity_ids(bot)
+        if current:
+            saw_entities = True
+            empty_since = None
+            if _kill_new_entities():
+                deadline = min(hard_deadline, max(deadline, now + max_wait))
+        else:
+            if empty_since is None:
+                empty_since = now
+            settled = (not saw_entities) or ((now - empty_since) >= settle_wait)
+            if now >= min_deadline and settled:
+                _clear_bot_entity_tracker(bot)
+                return True
+        if now >= deadline:
+            if not _bot_live_entity_ids(bot):
+                _clear_bot_entity_tracker(bot)
+                return True
+            return False
+
+
+def _clear_late_landed_falling_blocks(
+    bot: Java263Bot,
+    falling_cols: list[tuple[int, int, int, int, int]],
+    send_cmd,
+    *,
+    oracle: JavaOracleServer | None = None,
+) -> int:
+    """Clear any non-air block update observed in prior gravity-block columns during cleanup drain."""
+    updates = getattr(bot, "block_updates", None)
+    if not isinstance(updates, dict) or not updates:
+        return 0
+    cleared = 0
+    for pos_k, sid in list(updates.items()):
+        if sid == 0:
+            continue
+        parts = pos_k.split(",")
+        if len(parts) != 3:
+            continue
+        try:
+            bx, by, bz = int(parts[0]), int(parts[1]), int(parts[2])
+        except ValueError:
+            continue
+        if by >= -60 and any(
+            fx0 <= bx <= fx1 and fz0 <= bz <= fz1 and by <= fy_hi
+            for fx0, fx1, fz0, fz1, fy_hi in falling_cols
+        ):
+            send_cmd(f"setblock {bx} {by} {bz} minecraft:air")
+            cleared += 1
+    if cleared > 0:
+        if oracle is not None and getattr(oracle, "frozen", False):
+            oracle.tick_step(1)
+        bot.pump(0.05)
+    return cleared
+
+
 def _cleanup_oracle_player_vitals(
     host: str,
     port: int,
@@ -1225,9 +1998,12 @@ def _cleanup_oracle_player_vitals(
     username: str = "DiffBot",
     connect_retries: int = DEFAULT_CONNECT_RETRIES,
     reset_vitals: bool = True,
+    clear_entities: bool = False,
+    block_cleanup_cmds: list[str] | None = None,
+    falling_cols: list[tuple[int, int, int, int, int]] | None = None,
 ) -> bool:
-    """Connect the player bot to the Vanilla oracle so effect clear/heal/saturation apply to an online player."""
-    if not reset_vitals:
+    """Connect the player bot to the Vanilla oracle so entity kills, block teardown, and vitals resets run with chunks loaded."""
+    if not reset_vitals and not clear_entities and not block_cleanup_cmds:
         return True
     bot = Java263Bot(
         host,
@@ -1238,15 +2014,35 @@ def _cleanup_oracle_player_vitals(
     try:
         if not bot.login():
             return False
-        bot.pump(0.10)
-        oracle.send_command(f"effect clear {username}")
-        oracle.send_command(f"effect give {username} minecraft:instant_health 1 10 true")
-        oracle.send_command(f"effect give {username} minecraft:saturation 1 20 true")
-        _pump_until_vitals_restored(bot, oracle=oracle)
-        oracle.send_command(f"effect clear {username}")
-        if getattr(oracle, "frozen", False):
-            oracle.tick_step(1)
-        bot.pump(0.10)
+        if clear_entities:
+            _pump_until_chunks_loaded(bot, oracle=oracle)
+            killed_eids = _bot_live_entity_ids(bot)
+            oracle.send_command("kill @e[type=!minecraft:player]")
+        else:
+            killed_eids = set()
+            bot.pump(0.10)
+        for bcmd in (block_cleanup_cmds or []):
+            oracle.send_command(bcmd)
+        if reset_vitals:
+            oracle.send_command(f"effect clear {username}")
+            oracle.send_command(f"effect give {username} minecraft:instant_health 1 10 true")
+            oracle.send_command(f"effect give {username} minecraft:saturation 1 20 true")
+            _pump_until_vitals_restored(bot, oracle=oracle)
+            oracle.send_command(f"effect clear {username}")
+        if clear_entities:
+            _pump_until_entities_cleared(
+                bot,
+                lambda: oracle.send_command("kill @e[type=!minecraft:player]"),
+                oracle=oracle,
+                killed_eids=killed_eids,
+                initial_kill_sent=True,
+            )
+            if falling_cols:
+                _clear_late_landed_falling_blocks(bot, falling_cols, oracle.send_command, oracle=oracle)
+        else:
+            if getattr(oracle, "frozen", False):
+                oracle.tick_step(1)
+            bot.pump(0.10)
         return True
     except (EOFError, OSError):
         return False
@@ -1263,14 +2059,19 @@ def _cleanup_lw_non_player_entities(
     reset_vitals: bool = True,
     clear_weather: bool = True,
     disable_weather_cycle: bool = True,
+    block_cleanup_cmds: list[str] | None = None,
+    falling_cols: list[tuple[int, int, int, int, int]] | None = None,
 ) -> bool:
-    """Best-effort inter-scenario cleanup of non-player entities, player vitals, and weather on LivingWorld."""
+    """Best-effort inter-scenario cleanup of non-player entities, player vitals, weather, and prior blocks on LivingWorld."""
     bot = Java263Bot(host, port, username=username, connect_retries=connect_retries)
     try:
         if not bot.login():
             return False
-        bot.pump(0.10)
+        _pump_until_chunks_loaded(bot)
+        killed_eids = _bot_live_entity_ids(bot)
         bot.send_command("kill @e[type=!minecraft:player]")
+        for bcmd in (block_cleanup_cmds or []):
+            bot.send_command(bcmd)
         if reset_vitals:
             bot.send_command("effect clear @s")
             bot.send_command("effect give @s minecraft:instant_health 1 10 true")
@@ -1280,7 +2081,14 @@ def _cleanup_lw_non_player_entities(
         bot.send_command("gamerule advance_weather false" if disable_weather_cycle else "gamerule advance_weather true")
         if clear_weather:
             bot.send_command("weather clear")
-        bot.pump(0.10)
+        _pump_until_entities_cleared(
+            bot,
+            lambda: bot.send_command("kill @e[type=!minecraft:player]"),
+            killed_eids=killed_eids,
+            initial_kill_sent=True,
+        )
+        if falling_cols:
+            _clear_late_landed_falling_blocks(bot, falling_cols, bot.send_command)
         return True
     except (EOFError, OSError):
         return False
@@ -1298,14 +2106,21 @@ def _cleanup_between_scripted_scenarios(
     connect_retries: int = DEFAULT_CONNECT_RETRIES,
     username: str = "DiffBot",
     next_scenario: dict | None = None,
+    prev_scenario: dict | None = None,
+    level_type: str = "minecraft:flat",
 ) -> None:
-    """Reset entities, player health/food/saturation/effects, and weather between sequential scripted Java scenarios."""
+    """Reset blocks/fluids, entities, player health/food/saturation/effects, and weather between sequential scripted Java scenarios."""
     clear_weather = next_scenario is None or not _scenario_uses_weather(next_scenario)
     disable_weather_cycle = next_scenario is None or not _scenario_uses_weather_cycle(next_scenario)
+    effective_level_type = (
+        getattr(oracle, "level_type", level_type) if oracle is not None else level_type
+    )
+    is_flat = "flat" in str(effective_level_type or "minecraft:flat").lower()
+    block_cleanup_cmds = _build_prev_scenario_block_cleanup_commands(prev_scenario, is_flat=is_flat)
+    falling_cols = _extract_prev_scenario_falling_columns(prev_scenario) if is_flat else []
     if mode in ("both", "vanilla-only"):
         if oracle is not None:
             try:
-                oracle.send_command("kill @e[type=!minecraft:player]")
                 oracle.send_command(
                     "gamerule advance_weather false" if disable_weather_cycle else "gamerule advance_weather true"
                 )
@@ -1321,8 +2136,14 @@ def _cleanup_between_scripted_scenarios(
                         username=username,
                         connect_retries=connect_retries,
                         reset_vitals=True,
+                        clear_entities=True,
+                        block_cleanup_cmds=block_cleanup_cmds,
+                        falling_cols=falling_cols,
                     )
                 if not cleaned_online:
+                    for bcmd in block_cleanup_cmds:
+                        oracle.send_command(bcmd)
+                    oracle.send_command("kill @e[type=!minecraft:player]")
                     oracle.send_command(f"effect clear {username}")
                     oracle.send_command(f"effect give {username} minecraft:instant_health 1 10 true")
                     oracle.send_command(f"effect give {username} minecraft:saturation 1 20 true")
@@ -1341,6 +2162,8 @@ def _cleanup_between_scripted_scenarios(
                     reset_vitals=True,
                     clear_weather=clear_weather,
                     disable_weather_cycle=disable_weather_cycle,
+                    block_cleanup_cmds=block_cleanup_cmds,
+                    falling_cols=falling_cols,
                 )
             except Exception:
                 pass
@@ -1354,6 +2177,8 @@ def _cleanup_between_scripted_scenarios(
                 reset_vitals=True,
                 clear_weather=clear_weather,
                 disable_weather_cycle=disable_weather_cycle,
+                block_cleanup_cmds=block_cleanup_cmds,
+                falling_cols=falling_cols,
             )
         except Exception:
             pass
@@ -1552,6 +2377,12 @@ def main():
                 provenance["livingworld_sha256"] = hashlib.file_digest(binary, "sha256").hexdigest()
             scenario_usernames = [str(sc[key]) for sc in scenarios for key in ("username", "observer_username")
                                   if sc.get(key)]
+            allow_mobs = any(_scenario_uses_mob_spawning(sc) for sc in scenarios)
+            allow_weather_cycle = (
+                any(_scenario_uses_weather_cycle(sc) for sc in scenarios)
+                and bool(scenarios)
+                and _scenario_uses_weather_cycle(scenarios[0])
+            )
             lw_work_dir = _prepare_lw_workdir(
                 seed=default_seed,
                 host=args.host,
@@ -1560,11 +2391,13 @@ def main():
                 level_type=args.oracle_level_type,
                 gamemode=args.oracle_gamemode,
                 extra_ops=scenario_usernames,
+                spawn_mobs=allow_mobs,
+                weather_cycle=allow_weather_cycle,
             )
             if trace_dir:
                 lw_trace = open(os.path.join(trace_dir, "livingworld.tsv"), "w", encoding="utf-8")
             lw_proc = subprocess.Popen(
-                [os.path.abspath(args.lw_bin), *(["--no-tui", "--trace-damage"] if trace_dir else [])],
+                [os.path.abspath(args.lw_bin), "--no-tui", *(["--trace-damage"] if trace_dir else [])],
                 cwd=lw_work_dir,
                 stdout=lw_trace or subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -1693,6 +2526,8 @@ def main():
                         connect_retries=args.connect_retries,
                         username=sc.get("username", "DiffBot"),
                         next_scenario=sc,
+                        prev_scenario=scenarios[sc_idx - 1],
+                        level_type=args.oracle_level_type,
                     )
                 if args.mode in ("both", "vanilla-only"):
                     entry["vanilla"] = run_scenario_on_port(
@@ -1709,6 +2544,9 @@ def main():
                         tick_lockstep=bool(args.tick_lockstep > 0),
                         tick_lockstep_ticks=args.tick_lockstep or DEFAULT_LOCKSTEP_ACTION_TICKS,
                     )
+                    if args.mode == "vanilla-only":
+                        entry["oracle_expect_failures"] = check_expectations(sc, entry["vanilla"])
+                        total_diffs += len(entry["oracle_expect_failures"])
                 if args.mode in ("both", "livingworld-only"):
                     entry["livingworld"] = run_scenario_on_port(
                         args.lw_port,
@@ -1734,6 +2572,9 @@ def main():
             elif args.edition == "bedrock":
                 if args.mode in ("both", "vanilla-only"):
                     entry["bds"] = run_bedrock_scenario(args.host, args.bds_port, sc)
+                    if args.mode == "vanilla-only":
+                        entry["bds_expect_failures"] = check_expectations(sc, entry["bds"])
+                        total_diffs += len(entry["bds_expect_failures"])
                 if args.mode in ("both", "livingworld-only"):
                     entry["livingworld"] = run_bedrock_scenario(args.host, args.bedrock_port, sc)
                     entry["expect_failures"] = check_expectations(sc, entry["livingworld"])
@@ -1746,8 +2587,48 @@ def main():
                     )
                     total_diffs += len(entry["diffs"])
             else:  # crossplay: Java 26.3/777 vs Bedrock 26.66/2225 on LivingWorld
-                entry["java"] = run_scenario_on_port(args.lw_port, sc, host=args.host)
+                if sc_idx > 0:
+                    _cleanup_between_scripted_scenarios(
+                        mode="livingworld-only",
+                        host=args.host,
+                        lw_port=args.lw_port,
+                        vanilla_port=args.vanilla_port,
+                        oracle=None,
+                        connect_retries=args.connect_retries,
+                        username=sc.get("username", "DiffBot"),
+                        next_scenario=sc,
+                        prev_scenario=scenarios[sc_idx - 1],
+                        level_type=args.oracle_level_type,
+                    )
+                entry["java"] = run_scenario_on_port(
+                    args.lw_port,
+                    sc,
+                    host=args.host,
+                    capture_raw=args.capture_raw,
+                    command_delay=args.command_delay,
+                    burst_size=args.burst_size,
+                    burst_cooldown=args.burst_cooldown,
+                    connect_retries=args.connect_retries,
+                    tick_lockstep=bool(args.tick_lockstep > 0),
+                    tick_lockstep_ticks=args.tick_lockstep or DEFAULT_LOCKSTEP_ACTION_TICKS,
+                )
+                entry["java_expect_failures"] = check_expectations(sc, entry["java"])
+                total_diffs += len(entry["java_expect_failures"])
+                _cleanup_between_scripted_scenarios(
+                    mode="livingworld-only",
+                    host=args.host,
+                    lw_port=args.lw_port,
+                    vanilla_port=args.vanilla_port,
+                    oracle=None,
+                    connect_retries=args.connect_retries,
+                    username=sc.get("username", "DiffBot"),
+                    next_scenario=sc,
+                    prev_scenario=sc,
+                    level_type=args.oracle_level_type,
+                )
                 entry["bedrock"] = run_bedrock_scenario(args.host, args.bedrock_port, sc)
+                entry["bedrock_expect_failures"] = check_expectations(sc, entry["bedrock"])
+                total_diffs += len(entry["bedrock_expect_failures"])
                 entry["diffs"] = diff_snapshots(
                     entry["java"],
                     entry["bedrock"],
@@ -1839,6 +2720,16 @@ def main():
                                 + len(state["failures"]) + len(state["position_failures"])
                                 + int(state["status"] == "unavailable"))
 
+    skipped_scenarios = sum(1 for r in results if isinstance(r, dict) and r.get("skipped"))
+    executed_scenarios = len(results) - skipped_scenarios
+    suite_errors: list[str] = []
+    if len(results) == 0:
+        suite_errors.append("empty scenario suite: 0 scenarios executed")
+        total_diffs += 1
+    elif executed_scenarios == 0:
+        suite_errors.append(f"all {skipped_scenarios} scenarios were skipped; 0 executed")
+        total_diffs += 1
+
     report = {
         "provenance": provenance,
         "edition": args.edition,
@@ -1852,6 +2743,9 @@ def main():
         },
         "damage_trace_dir": trace_dir,
         "total_scenarios": len(results),
+        "executed_scenarios": executed_scenarios,
+        "skipped_scenarios": skipped_scenarios,
+        "suite_errors": suite_errors,
         "total_diffs": total_diffs,
         "results": results,
     }
@@ -1859,7 +2753,7 @@ def main():
         with open(args.out, "w", encoding="utf-8", newline="\n") as f:
             json.dump(report, f, indent=2)
     print(json.dumps(report, indent=2))
-    sys.exit(0 if total_diffs == 0 else 1)
+    sys.exit(compute_cli_exit_code(report))
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ import world.terrain.noise;
 import world.worldgen.climate;
 import world.worldgen.structures;
 import world.worldgen.nether_end;
+import world.worldgen.end;
 
 // Official Java 26.3 nether_complexes & end_cities structure_set parameters.
 import world.terrain.dimensions_nether;
@@ -189,9 +190,28 @@ fn place_end_city_tower(
     dim_set(c, 8, base_y + 17, 7, 1, 254, blocks::CHEST);
 }
 
+// Deterministic central End island top surface Y at (wx, wz) for dist <= 64.0.
+fn end_main_island_surface_y(seed: i64, wx: i32, wz: i32, dist: f64) -> i32 {
+    let edge = 1.0 - (dist / 64.0);
+    let top = 56 + (edge * 8.0 + value_noise_2d(seed + 71, wx * 0.05, wz * 0.05) * 4.0) as i32;
+    if top < 0 { return 0; }
+    if top > 255 { return 255; }
+    return top;
+}
+
+// Deterministic central End exit podium anchor Y at (0, 0), shared identically across
+// chunks (0, 0), (-1, 0), (0, -1), and (-1, -1) regardless of chunk generation order.
+fn end_exit_podium_y(seed: i64) -> i32 {
+    let top = end_main_island_surface_y(seed, 0, 0, 0.0);
+    if top < 1 { return 1; }
+    if top > 222 { return 222; }
+    return top;
+}
+
 // End generator (Y=0..255): main central End island (radius ~64), 10 vanilla obsidian pillars
-// on the exact 43-block radius circle (heights 76..103, 2 iron-bar cages, bedrock pedestals),
-// central exit portal fountain at (0, 65, 0) with wall_torch ring, void gap (64..1000),
+// on the exact 42-block radius circle (heights 76..103, 2 iron-bar cages, bedrock pedestals),
+// inactive heightmap-anchored exit portal podium at (0, end_exit_podium_y(seed), 0) via
+// worldgen::end_podium_block_at with wall_torch ring, void gap (64..1000),
 // and 3D-noise outer End islands (dist > 1000) with branching chorus trees and End City towers.
 fn generate_end(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
     c.dim = 1;
@@ -215,6 +235,8 @@ fn generate_end(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
 
     // Exact Java 26.3 EndSpikeFeature.getSpikesForLevel(seed): 10 obsidian pillars on 42-block ring
     let spikes = worldgen::end_spikes_for_seed(seed);
+    let portal_y = end_exit_podium_y(seed);
+    let in_main_section = worldgen::end_is_main_island_section(cx, cz);
 
     // Check if this outer-End chunk hosts an End City tower
     let city_rx = floor_div(cx, END_CITY_SPACING);
@@ -237,79 +259,57 @@ fn generate_end(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
             var col_biome = BIOME_THE_END;
             if dist <= 64.0 {
                 let edge = 1.0 - (dist / 64.0);
-                let top = 56 + (edge * 8.0 + value_noise_2d(seed + 71, wx * 0.05, wz * 0.05) * 4.0) as i32;
+                let y_max = end_main_island_surface_y(seed, wx, wz, dist);
                 let bot = 54 - (edge * 22.0) as i32;
                 var y = if bot < 0 { 0 } else { bot };
-                let y_max = if top > 255 { 255 } else { top };
                 while y <= y_max {
                     chunk::set_block_idx(c, chunk::block_index(x, y, z), blocks::END_STONE);
                     y++;
                 }
 
-                // 10 exact Java 26.3 EndSpikeFeature obsidian pillars (heights 76..103, 2 guarded cages)
+                // 10 exact Java 26.3 EndSpikeFeature obsidian pillars (y=0..height-1, r^2+1, bedrock at height, cages height..height+3)
                 for pi in 10 {
                     let sp = spikes[pi];
                     let dx = wx - sp.center_x;
                     let dz = wz - sp.center_z;
-                    let rad = sp.radius;
-                    let py_top = if sp.height > 250 { 250 } else { sp.height };
-                    if dx * dx + dz * dz <= rad * rad {
-                        var py = if bot < 0 { 0 } else { bot };
-                        while py <= py_top {
-                            chunk::set_block_idx(c, chunk::block_index(x, py, z), blocks::OBSIDIAN);
-                            py++;
-                        }
-                        if dx == 0 && dz == 0 {
-                            chunk::set_block_idx(c, chunk::block_index(x, py_top + 1, z), blocks::BEDROCK);
-                        }
-                    }
-                    // Iron bars cages on the 2 guarded pillars (sz == 1 || sz == 2 -> heights 79 and 82)
-                    if sp.guarded && blk_iron_bars != blocks::AIR {
-                        let adx = abs(dx);
-                        let adz = abs(dz);
-                        if adx <= 2 && adz <= 2 {
-                            if adx == 2 || adz == 2 {
-                                var cy = py_top + 1;
-                                while cy <= py_top + 4 {
-                                    dim_set(c, x, cy, z, 1, 254, blk_iron_bars);
-                                    cy++;
-                                }
-                            } else {
-                                dim_set(c, x, py_top + 4, z, 1, 254, blk_iron_bars);
+                    let max_r = if sp.radius > 2 { sp.radius } else { 2 };
+                    if abs(dx) <= max_r && abs(dz) <= max_r {
+                        let py_lim = if sp.guarded { sp.height + 3 } else { sp.height };
+                        let py_max = if py_lim > 255 { 255 } else { py_lim };
+                        var py = worldgen::END_SPIKE_MIN_Y;
+                        while py <= py_max {
+                            let sblk = worldgen::end_spike_block_at(sp, wx, py, wz, blk_iron_bars);
+                            if sblk >= 0 {
+                                dim_set(c, x, py, z, 0, 255, sblk as u16);
                             }
+                            py++;
                         }
                     }
                 }
 
-                // Central exit portal fountain at (0, 65, 0) with bedrock basin, pillar & wall_torch ring
-                if r2_64 <= 9 {
-                    let portal_y: i32 = 65;
-                    if wx == 0 && wz == 0 {
-                        for dy in 4 {
-                            chunk::set_block_idx(c, chunk::block_index(x, portal_y + (dy as i32), z), blocks::BEDROCK);
+                // Inactive heightmap-anchored End exit portal podium (Vanilla Java 26.3 EndPodiumFeature, r2 <= 12)
+                if r2_64 <= 12 {
+                    var dy: i32 = -1;
+                    while dy <= 32 {
+                        let pblk = worldgen::end_podium_block_at(wx, dy, wz, false, blk_end_portal);
+                        if pblk >= 0 {
+                            dim_set(c, x, portal_y + dy, z, 0, 255, pblk as u16);
                         }
-                    } else if r2_64 >= 5 {
-                        chunk::set_block_idx(c, chunk::block_index(x, portal_y - 1, z), blocks::BEDROCK);
-                        chunk::set_block_idx(c, chunk::block_index(x, portal_y, z), blocks::BEDROCK);
-                    } else {
-                        chunk::set_block_idx(c, chunk::block_index(x, portal_y - 1, z), blocks::BEDROCK);
-                        if blk_end_portal != blocks::AIR {
-                            chunk::set_block_idx(c, chunk::block_index(x, portal_y, z), blk_end_portal);
-                        }
+                        dy++;
                     }
-                    // 4 cardinal wall_torches attached to the central bedrock pillar at Y=67
+                    // 4 cardinal wall_torches attached to the central bedrock pillar at portal_y + 2
                     if wx == 0 && wz == -1 {
-                        chunk::set_block_idx(c, chunk::block_index(x, portal_y + 2, z), blk_wt_n);
+                        dim_set(c, x, portal_y + 2, z, 0, 255, blk_wt_n);
                     } else if wx == 0 && wz == 1 {
-                        chunk::set_block_idx(c, chunk::block_index(x, portal_y + 2, z), blk_wt_s);
+                        dim_set(c, x, portal_y + 2, z, 0, 255, blk_wt_s);
                     } else if wx == -1 && wz == 0 {
-                        chunk::set_block_idx(c, chunk::block_index(x, portal_y + 2, z), blk_wt_w);
+                        dim_set(c, x, portal_y + 2, z, 0, 255, blk_wt_w);
                     } else if wx == 1 && wz == 0 {
-                        chunk::set_block_idx(c, chunk::block_index(x, portal_y + 2, z), blk_wt_e);
+                        dim_set(c, x, portal_y + 2, z, 0, 255, blk_wt_e);
                     }
                 }
-            } else if dist > 1000.0 {
-                // Outer End islands (dist > 1000) with 3D noise floating islands
+            } else if !in_main_section {
+                // Outer End islands (section^2 > 4096 -> dist > 1024) with 3D noise floating islands
                 let island_n = value_noise_2d(seed + 31337, wx * 0.015, wz * 0.015);
                 if island_n > 0.76 {
                     col_biome = BIOME_END_HIGHLANDS;
@@ -348,8 +348,6 @@ fn generate_end(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                         }
                     }
                 }
-            } else {
-                col_biome = BIOME_SMALL_END_ISLANDS;
             }
 
             if (x & 3) == 2 && (z & 3) == 2 {

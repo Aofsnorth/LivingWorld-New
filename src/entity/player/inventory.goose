@@ -57,6 +57,16 @@ fn spawn_player(mgr: Manager&, username: const u8[:], ed: version::Edition, x: f
         p.motion_y = java_ground_motion_y();
     }
     copy_name(p.username, username);
+    // VP-PF07 P0-1: Recycle the first offline slot in `mgr.players` instead of growing
+    // unboundedly (~27.86 KiB/join) under connect/reconnect churn, while preserving
+    // monotonic unique `entity_id` and releasing any stale `skin_slot`.
+    for i in mgr.players.len {
+        if !mgr.players[i].online {
+            release_skin_slot(mgr, i);
+            mgr.players[i] = p;
+            return i;
+        }
+    }
     let idx = mgr.players.len;
     mgr.players.push(p);
     return idx;

@@ -12,6 +12,7 @@ import world.chunk;
 import world.weather;
 import world.world;
 import world.randomticks.helpers;
+import world.randomticks.grass;
 
 // Hoisted non-aliasing module-level scratch buffers reused across crop/farmland/sapling ticks.
 var g_crop_name_buf:      u8[>..] = [];
@@ -318,7 +319,7 @@ fn try_grow_sapling_tree_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32
 }
 
 fn tick_sapling_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z: i32, sapling_name: const u8[:], id: u16) -> bool {
-    if effective_light_dim(w, dim, x, y + 1, z) < 9 { return false; }
+    if max_local_raw_brightness_dim(w, dim, x, y + 1, z) < 9 { return false; }
     if r.rand_int(7) != 0 { return false; }
     g_crop_state_buf.clear();
     blocks::append_canonical_state(id, g_crop_state_buf);

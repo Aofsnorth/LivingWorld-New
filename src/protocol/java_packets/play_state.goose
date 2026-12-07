@@ -98,17 +98,18 @@ fn java_dimension_sea_level(dim: i32) -> i32 {
     return 63;
 }
 
-// Exact Protocol 777 (26.3) ClientboundGameLogin wire layout for the target dimension.
-fn encode_login_play_dim(
-    out:         u8[>..]&,
-    entity_id:   i32,
-    max_players: i32,
-    view_dist:   i32,
-    sim_dist:    i32,
-    gamemode:    u8,
-    hashed_seed: i64,
-    online_mode: bool,
-    dim:         i32,
+// Exact Protocol 777 (26.3) ClientboundGameLogin wire layout with explicit `enable_respawn_screen`.
+fn encode_login_play_dim_opts(
+    out:                   u8[>..]&,
+    entity_id:             i32,
+    max_players:           i32,
+    view_dist:             i32,
+    sim_dist:              i32,
+    gamemode:              u8,
+    hashed_seed:           i64,
+    online_mode:           bool,
+    dim:                   i32,
+    enable_respawn_screen: bool,
 ) {
     let dim_type_id = java_dimension_type_id(dim);
     let dim_name = java_dimension_name(dim);
@@ -123,7 +124,7 @@ fn encode_login_play_dim(
     codec::write_i32(g_play_state_body, view_dist);
     codec::write_i32(g_play_state_body, sim_dist);
     g_play_state_body.push(0); // reducedDebugInfo
-    g_play_state_body.push(1); // enableRespawnScreen
+    g_play_state_body.push(if enable_respawn_screen { 1 } else { 0 }); // enableRespawnScreen
     g_play_state_body.push(0); // doLimitedCrafting
     // SpawnInfo
     codec::write_i32(g_play_state_body, dim_type_id); // dimension type ID in registry
@@ -139,6 +140,33 @@ fn encode_login_play_dim(
     g_play_state_body.push(if online_mode { 1 } else { 0 }); // onlineMode (26.3)
     g_play_state_body.push(0); // enforcesSecureChat
     codec::frame_java_packet(out, CB_PLAY_LOGIN, g_play_state_body);
+}
+
+// Exact Protocol 777 (26.3) ClientboundGameLogin wire layout for the target dimension.
+fn encode_login_play_dim(
+    out:         u8[>..]&,
+    entity_id:   i32,
+    max_players: i32,
+    view_dist:   i32,
+    sim_dist:    i32,
+    gamemode:    u8,
+    hashed_seed: i64,
+    online_mode: bool,
+    dim:         i32,
+) {
+    encode_login_play_dim_opts(out, entity_id, max_players, view_dist, sim_dist, gamemode, hashed_seed, online_mode, dim, true);
+}
+
+// Convert worldborder warning time from seconds to Java 26.3 wire ticks (`* 20`), clamped safely.
+fn border_warning_seconds_to_ticks(warning_secs: i32) -> i32 {
+    if warning_secs <= 0 { return 0; }
+    if warning_secs >= 107374182 { return 2147483647; }
+    return warning_secs * 20;
+}
+
+// Emit Java 26.3 GAME_EVENT_IMMEDIATE_RESPAWN (event 11: 1.0 = immediate, 0.0 = show respawn screen).
+fn encode_immediate_respawn_event(out: u8[>..]&, immediate_respawn: bool) {
+    encode_game_event(out, GAME_EVENT_IMMEDIATE_RESPAWN, if immediate_respawn { 1.0 } else { 0.0 });
 }
 
 // Legacy Overworld wrapper for Protocol 777 (26.3) ClientboundGameLogin.

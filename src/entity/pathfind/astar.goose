@@ -107,11 +107,12 @@ fn find_path_into_scratch_dim(
                 found_y = true;
             }
 
-            // 2) Step up up to prof.max_step_up (require headroom above current cell so mob doesn't clip ceilings)
+            // 2) Step up up to prof.max_step_up (require safe, passable headroom above current cell)
             if !found_y {
                 var up: i32 = 1;
                 while up <= prof.max_step_up {
-                    if !prof.can_fly && !is_passable_for_profile(world::get_block_dim(w, dim, cur.x, cur.y + 1 + up, cur.z), prof) {
+                    let head_blk = world::get_block_dim(w, dim, cur.x, cur.y + 1 + up, cur.z);
+                    if !prof.can_fly && (!is_passable_for_profile(head_blk, prof) || block_malus(head_blk, prof) >= MALUS_BLOCKED) {
                         break;
                     }
                     let cy = cur.y + up;
@@ -126,15 +127,20 @@ fn find_path_into_scratch_dim(
                 }
             }
 
-            // 3) Step down up to prof.max_step_down (require passable entry column at cur.y/cur.y+1 so mob never phases through walls)
+            // 3) Step down up to prof.max_step_down (require passable, non-lethal entry column so mob never phases through walls or hazards)
             if !found_y {
-                let entry_ok = is_passable_for_profile(world::get_block_dim(w, dim, nx, cur.y, nz), prof)
-                    && is_passable_for_profile(world::get_block_dim(w, dim, nx, cur.y + 1, nz), prof);
+                let entry_feet = world::get_block_dim(w, dim, nx, cur.y, nz);
+                let entry_head = world::get_block_dim(w, dim, nx, cur.y + 1, nz);
+                let entry_ok = is_passable_for_profile(entry_feet, prof)
+                    && is_passable_for_profile(entry_head, prof)
+                    && block_malus(entry_feet, prof) < MALUS_BLOCKED
+                    && block_malus(entry_head, prof) < MALUS_BLOCKED;
                 if entry_ok {
                     var dn: i32 = 1;
                     while dn <= prof.max_step_down {
                         let cy = cur.y - dn;
-                        if !is_passable_for_profile(world::get_block_dim(w, dim, nx, cy, nz), prof) {
+                        let drop_blk = world::get_block_dim(w, dim, nx, cy, nz);
+                        if !is_passable_for_profile(drop_blk, prof) || block_malus(drop_blk, prof) >= MALUS_BLOCKED {
                             break;
                         }
                         let cd, okd = cell_cost_and_walkable_dim(w, dim, nx, cy, nz, prof, nx == gx && cy == gy && nz == gz);
@@ -251,11 +257,14 @@ fn find_path_into_scratch_dim(
         budget_hit = true;
     }
 
-    var trace: i64 = if goal_idx >= 0 { goal_idx } else { best_idx };
-    while trace >= 0 && trace < sc.nodes.len {
+    var trace:       i64 = if goal_idx >= 0 { goal_idx } else { best_idx };
+    var trace_steps: i64 = 0;
+    let trace_limit = sc.nodes.len;
+    while trace >= 0 && trace < sc.nodes.len && trace_steps < trace_limit {
         let n = sc.nodes[trace];
         sc.rev.push(Waypoint { x: n.x, y: n.y, z: n.z });
         trace = n.parent;
+        trace_steps++;
     }
     var i = sc.rev.len;
     while i > 0 {

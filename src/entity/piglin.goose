@@ -106,6 +106,9 @@ fn is_guarded_container(block_name: const u8[:]) -> bool {
     if block_name == "barrel" || block_name == "minecraft:barrel" { return true; }
     if block_name == "shulker_box" || block_name == "minecraft:shulker_box" { return true; }
     if ends_with(block_name, "_shulker_box") { return true; }
+    // Java 26.3 #minecraft:guarded_by_piglins includes #minecraft:copper_chests (8 variants).
+    if block_name == "copper_chest" || block_name == "minecraft:copper_chest" { return true; }
+    if ends_with(block_name, "_copper_chest") { return true; }
     return false;
 }
 
@@ -266,6 +269,7 @@ fn is_soul_fire_repellent(block_name: const u8[:]) -> bool {
 
 fn is_hoglin_repellent(block_name: const u8[:]) -> bool {
     return block_name == "warped_fungus" || block_name == "minecraft:warped_fungus"
+        || block_name == "potted_warped_fungus" || block_name == "minecraft:potted_warped_fungus"
         || block_name == "nether_portal" || block_name == "minecraft:nether_portal"
         || block_name == "respawn_anchor" || block_name == "minecraft:respawn_anchor";
 }
@@ -277,6 +281,7 @@ fn tick_nether_zombification(zombify_ticks: i32&, in_nether: bool, immune: bool)
         zombify_ticks = 0;
         return false;
     }
+    if zombify_ticks < 0 { zombify_ticks = 0; }
     zombify_ticks++;
     if zombify_ticks >= ZOMBIFY_TICKS {
         zombify_ticks = 0;

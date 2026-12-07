@@ -44,18 +44,96 @@ fn inspect_speed_scaled(ctx: PlayerCtx, ev: MoveEvent, speed_mult: f64) -> Check
     let airborne_or_jump = !ctx.on_ground || dy > 0.05;
     let base_limit = if ctx.sprinting || airborne_or_jump { 13.5 } else { 8.5 };
     let limit = base_limit * mult;
-    if speed <= limit { return CheckResult {}; }
-    let raw_vio = speed - limit;
-    let vio = if is_finite(raw_vio) { raw_vio } else { 100.0 };
-    var res = CheckResult { vio: vio, mitigate: Mitigation.Setback };
-    var buf: u8[>..] = [];
-    format(buf, "hspeed ", clamp_i32_display(speed), ">", clamp_i32_display(limit), " b/s");
-    copy64(res.reason, buf);
-    return res;
+    if speed > limit {
+        let raw_vio = speed - limit;
+        let vio = if is_finite(raw_vio) { raw_vio } else { 100.0 };
+        var res = CheckResult { vio: vio, mitigate: Mitigation.Setback };
+        var buf: u8[>..] = [];
+        format(buf, "hspeed ", clamp_i32_display(speed), ">", clamp_i32_display(limit), " b/s");
+        copy64(res.reason, buf);
+        return res;
+    }
+    // Enforce Vanilla Java 26.3 3D "moved too quickly" cap per tick so pure vertical
+    // teleports (dx == 0, dz == 0, large dy) cannot bypass the horizontal speed check.
+    let ticks = if ev.dt > 0.05 { ev.dt / 0.05 } else { 1.0 };
+    let inv_ticks = 1.0 / ticks;
+    let ptx = dx * inv_ticks;
+    let pty = dy * inv_ticks;
+    let ptz = dz * inv_ticks;
+    let pt_dist_sq = ptx * ptx + pty * pty + ptz * ptz;
+    let max_3d_sq = if ctx.elytra_flying { MOVED_TOO_QUICKLY_ELYTRA_SQ } else { MOVED_TOO_QUICKLY_MAX_SQ };
+    if !is_finite(pt_dist_sq) || pt_dist_sq > max_3d_sq {
+        let raw_vio = if is_finite(pt_dist_sq) { (sqrt(pt_dist_sq) - sqrt(max_3d_sq)) * 20.0 } else { 100.0 };
+        let vio = if is_finite(raw_vio) && raw_vio > 0.0 { raw_vio } else { 100.0 };
+        var vres = CheckResult { vio: vio, mitigate: Mitigation.Setback };
+        copy64(vres.reason, "moved too quickly");
+        return vres;
+    }
+    return CheckResult {};
 }
 
 fn inspect_speed(ctx: PlayerCtx, ev: MoveEvent) -> CheckResult {
     return inspect_speed_scaled(ctx, ev, 1.0);
+}
+
+// Vanilla Java 26.3 ServerGamePacketListenerImpl.handleMovePlayer "moved too quickly!" check:
+// compares (dist_sq - expected_sq) against (elytra ? 300.0 : 100.0) * clamp(packet_count, 1, 5).
+fn inspect_moved_too_quickly(
+    dx:            f64,
+    dy:            f64,
+    dz:            f64,
+    expected_dx:   f64,
+    expected_dy:   f64,
+    expected_dz:   f64,
+    packet_count:  i32,
+    elytra_flying: bool,
+) -> CheckResult {
+    if !is_finite(dx) || !is_finite(dy) || !is_finite(dz)
+        || !is_finite(expected_dx) || !is_finite(expected_dy) || !is_finite(expected_dz) {
+        var nres = CheckResult { vio: 100.0, mitigate: Mitigation.Setback };
+        copy64(nres.reason, "moved too quickly");
+        return nres;
+    }
+    var packets = packet_count;
+    if packets < 1 { packets = 1; }
+    if packets > MOVED_TOO_QUICKLY_MAX_PACKETS { packets = MOVED_TOO_QUICKLY_MAX_PACKETS; }
+    let dist_sq = dx * dx + dy * dy + dz * dz;
+    let exp_sq = expected_dx * expected_dx + expected_dy * expected_dy + expected_dz * expected_dz;
+    let diff_sq = dist_sq - exp_sq;
+    let per_pkt = if elytra_flying { MOVED_TOO_QUICKLY_ELYTRA_SQ } else { MOVED_TOO_QUICKLY_MAX_SQ };
+    let max_sq = per_pkt * packets;
+    if !is_finite(diff_sq) || diff_sq > max_sq {
+        let raw_vio = if is_finite(diff_sq) { diff_sq - max_sq } else { 100.0 };
+        var res = CheckResult {
+            vio:      if is_finite(raw_vio) && raw_vio > 0.0 { raw_vio } else { 100.0 },
+            mitigate: Mitigation.Setback,
+        };
+        copy64(res.reason, "moved too quickly");
+        return res;
+    }
+    return CheckResult {};
+}
+
+// Vanilla Java 26.3 ServerGamePacketListenerImpl "moved wrongly!" post-collision check:
+// rejects residual squared displacement > 0.0625 (0.25^2 blocks^2) between server-moved and client pos.
+// Note: handleMovePlayer zeroes residual_dy in Vanilla; handleMoveVehicle passes full 3D residual_dy.
+fn inspect_moved_wrongly(residual_dx: f64, residual_dy: f64, residual_dz: f64) -> CheckResult {
+    if !is_finite(residual_dx) || !is_finite(residual_dy) || !is_finite(residual_dz) {
+        var nres = CheckResult { vio: 1.0, mitigate: Mitigation.Setback };
+        copy64(nres.reason, "moved wrongly");
+        return nres;
+    }
+    let dist_sq = residual_dx * residual_dx + residual_dy * residual_dy + residual_dz * residual_dz;
+    if !is_finite(dist_sq) || dist_sq > MOVED_WRONGLY_THRESHOLD_SQ {
+        let raw_vio = if is_finite(dist_sq) { dist_sq - MOVED_WRONGLY_THRESHOLD_SQ } else { 1.0 };
+        var res = CheckResult {
+            vio:      if is_finite(raw_vio) && raw_vio > 0.0 { raw_vio } else { 1.0 },
+            mitigate: Mitigation.Setback,
+        };
+        copy64(res.reason, "moved wrongly");
+        return res;
+    }
+    return CheckResult {};
 }
 
 fn inspect_reach(ctx: PlayerCtx, ev: AttackEvent) -> CheckResult {

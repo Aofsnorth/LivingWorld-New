@@ -70,8 +70,8 @@ fn can_start_elytra_glide(p: Player&, w: world::World&) -> bool {
 
 // Vanilla Java 26.3 Elytra fall-flying velocity step (LivingEntity.updateFallFlyingMovement).
 fn tick_elytra_motion(p: Player&) {
-    let pitch_rad = (p.pitch as f64) * 3.141592653589793 / 180.0;
-    let yaw_rad = (p.yaw as f64) * 3.141592653589793 / 180.0;
+    let pitch_rad = p.pitch * 3.141592653589793 / 180.0;
+    let yaw_rad = p.yaw * 3.141592653589793 / 180.0;
     let look_x = -sin(yaw_rad) * cos(pitch_rad);
     let look_y = -sin(pitch_rad);
     let look_z = cos(yaw_rad) * cos(pitch_rad);
@@ -130,9 +130,9 @@ fn tick_player_motion(p: Player&, w: world::World&) {
     let by = floor(p.y) as i32;
     let bz = floor(p.z) as i32;
     let feet_id = world::get_block_or_air_dim(w, p.dim, bx, by, bz);
-    let body_y = floor(p.y + 0.9) as i32;
+    let body_y = floor(p.y + player_pose_height(p) * 0.5) as i32;
     let body_id = if body_y == by { feet_id } else { world::get_block_or_air_dim(w, p.dim, bx, body_y, bz) };
-    let eye_y = floor(p.y + 1.62) as i32;
+    let eye_y = floor(p.y + player_eye_height(p)) as i32;
     let eye_id = if eye_y == body_y {
         body_id
     } else if eye_y == by {
@@ -260,8 +260,15 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
             if p.dim != world::DIM_OVERWORLD {
                 wake_up(p);
             } else {
-                p.sleep_ticks++;
+                if p.sleep_ticks < MAX_SLEEP_TICKS {
+                    p.sleep_ticks++;
+                } else if p.sleep_ticks > MAX_SLEEP_TICKS {
+                    p.sleep_ticks = MAX_SLEEP_TICKS;
+                }
+                p.time_since_rest = 0;
             }
+        } else if p.time_since_rest < 2147483647 {
+            p.time_since_rest++;
         }
 
         let can_hunger = p.gamemode == 0 || p.gamemode == 2;
@@ -271,7 +278,7 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                 any_expired = true;
                 continue;
             }
-            let shift = if eff.amplifier > 5 { 5 } else { eff.amplifier as i32 };
+            let shift: i32 = if eff.amplifier > 5 { 5 } else { eff.amplifier };
             if eff.effect_id == EFFECT_REGEN {
                 var iv = 50 >> shift;
                 if iv < 1 { iv = 1; }
@@ -298,6 +305,7 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                             p.last_damage_absorbed_only = false;
                         }
                         p.meta_dirty = true;
+                        last_hurt_set(p.entity_id, 1.0);
                         p.invuln_ticks = combat::INVULN_TICKS;
                         p.hurt_time = combat::HURT_TIME_TICKS;
                         p.pending_hurt = true;
@@ -319,6 +327,7 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                     if wdmg > 0.0 {
                         let died = apply_env_damage(p, wdmg, "wither", false);
                         if !died {
+                            last_hurt_set(p.entity_id, 1.0);
                             p.invuln_ticks = combat::INVULN_TICKS;
                             p.hurt_time = combat::HURT_TIME_TICKS;
                             p.pending_hurt = true;
@@ -327,12 +336,14 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                 }
             } else if eff.effect_id == EFFECT_HUNGER {
                 if can_hunger {
-                    let lvl = (eff.amplifier as i32) + 1;
+                    var lvl: i32 = eff.amplifier;
+                    lvl += 1;
                     hunger::add_exhaustion(p.hunger_state, 0.005 * lvl);
                 }
             } else if eff.effect_id == EFFECT_SATURATION {
                 if p.gamemode != 3 {
-                    let lvl = (eff.amplifier as i32) + 1;
+                    var lvl: i32 = eff.amplifier;
+                    lvl += 1;
                     hunger::eat(p.hunger_state, lvl, 2.0 * lvl);
                 }
             }
@@ -373,11 +384,13 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                                     last_hurt_clear(p.entity_id);
                                     finalize_player_death(p);
                                 } else {
+                                    last_hurt_set(p.entity_id, -hres.health_delta);
                                     p.invuln_ticks = combat::INVULN_TICKS;
                                     p.hurt_time = combat::HURT_TIME_TICKS;
                                     p.pending_hurt = true;
                                 }
                             } else {
+                                last_hurt_set(p.entity_id, -hres.health_delta);
                                 p.invuln_ticks = combat::INVULN_TICKS;
                                 p.hurt_time = combat::HURT_TIME_TICKS;
                                 p.pending_hurt = true;

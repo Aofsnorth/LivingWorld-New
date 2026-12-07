@@ -36,6 +36,9 @@ const DF_SHIFTED_NOISE:        i32 = 18;
 const DF_SPLINE:               i32 = 19;
 const DF_WEIRD_SCALED_SAMPLER: i32 = 20;
 const DF_RANGE_CHOICE:         i32 = 21;
+const DF_SHIFT:                i32 = 22;
+const DF_NEGATE:               i32 = 23;
+const DF_INVERT:               i32 = 24;
 
 const RARITY_TYPE1: i32 = 1;
 const RARITY_TYPE2: i32 = 2;
@@ -151,12 +154,24 @@ fn df_noise(g: DensityGraph&, noise_id: i32, xz_scale: f64, y_scale: f64) -> i32
     });
 }
 
+fn df_shift(g: DensityGraph&, noise_id: i32) -> i32 {
+    return df_push(g, DensityNode { kind: DF_SHIFT, noise_id: noise_id });
+}
+
 fn df_shift_a(g: DensityGraph&, noise_id: i32) -> i32 {
     return df_push(g, DensityNode { kind: DF_SHIFT_A, noise_id: noise_id });
 }
 
 fn df_shift_b(g: DensityGraph&, noise_id: i32) -> i32 {
     return df_push(g, DensityNode { kind: DF_SHIFT_B, noise_id: noise_id });
+}
+
+fn df_negate(g: DensityGraph&, a: i32) -> i32 {
+    return df_push(g, DensityNode { kind: DF_NEGATE, a: a });
+}
+
+fn df_invert(g: DensityGraph&, a: i32) -> i32 {
+    return df_push(g, DensityNode { kind: DF_INVERT, a: a });
 }
 
 fn df_shifted_noise(
@@ -246,18 +261,19 @@ recursive fn df_sample_ref(
 
     var next_lo = vis_lo;
     var next_hi = vis_hi;
+    let one: u64 = 1;
     if node_id < 64 {
-        let bit: u64 = (1 as u64) << (node_id as u64);
+        let bit: u64 = one << (node_id as u64);
         if (vis_lo & bit) != 0 { return 0.0; }
         next_lo = vis_lo | bit;
     } else if node_id < 128 {
-        let bit: u64 = (1 as u64) << ((node_id - 64) as u64);
+        let bit: u64 = one << ((node_id - 64) as u64);
         if (vis_hi & bit) != 0 { return 0.0; }
         next_hi = vis_hi | bit;
     }
     let next_depth = depth + 1;
 
-    let n = g.nodes[node_id as i64];
+    let n = g.nodes[node_id];
     let k = n.kind;
 
     if k == DF_CONSTANT { return n.f0; }
@@ -325,15 +341,24 @@ recursive fn df_sample_ref(
         return c / 2.0 - c * c * c / 24.0;
     }
     if k == DF_Y_CLAMPED_GRADIENT {
-        if y <= n.i0 { return n.f0; }
-        if y >= n.i1 { return n.f1; }
-        let t = ((y - n.i0) as f32) / (n.i1 - n.i0);
+        if n.i0 == n.i1 {
+            return if y <= n.i0 { n.f0 } else { n.f1 };
+        }
+        if n.i0 < n.i1 {
+            if y <= n.i0 { return n.f0; }
+            if y >= n.i1 { return n.f1; }
+        } else {
+            if y >= n.i0 { return n.f0; }
+            if y <= n.i1 { return n.f1; }
+        }
+        let num: f32 = y - n.i0;
+        let t = num / (n.i1 - n.i0);
         return n.f0 + t * (n.f1 - n.f0);
     }
     if k == DF_NOISE {
         if n.noise_id < 0 || n.noise_id >= g.noises.len { return 0.0; }
         return normal_noise_sample(
-            g.noises[n.noise_id as i64],
+            g.noises[n.noise_id],
             x * n.d0,
             y * n.d1,
             z * n.d0,
@@ -342,7 +367,7 @@ recursive fn df_sample_ref(
     if k == DF_SHIFT_A {
         if n.noise_id < 0 || n.noise_id >= g.noises.len { return 0.0; }
         return normal_noise_sample(
-            g.noises[n.noise_id as i64],
+            g.noises[n.noise_id],
             x * 0.25,
             0.0,
             z * 0.25,
@@ -351,7 +376,7 @@ recursive fn df_sample_ref(
     if k == DF_SHIFT_B {
         if n.noise_id < 0 || n.noise_id >= g.noises.len { return 0.0; }
         return normal_noise_sample(
-            g.noises[n.noise_id as i64],
+            g.noises[n.noise_id],
             z * 0.25,
             x * 0.25,
             0.0,
@@ -362,7 +387,7 @@ recursive fn df_sample_ref(
         let sx = x * n.d0 + df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
         let sy = y * n.d1 + df_sample_ref(g, n.b, x, y, z, next_depth, next_lo, next_hi);
         let sz = z * n.d0 + df_sample_ref(g, n.c, x, y, z, next_depth, next_lo, next_hi);
-        return normal_noise_sample(g.noises[n.noise_id as i64], sx, sy, sz);
+        return normal_noise_sample(g.noises[n.noise_id], sx, sy, sz);
     }
     if k == DF_SPLINE {
         var coords: f32[32] = [0.0; 32];
@@ -377,7 +402,7 @@ recursive fn df_sample_ref(
         let v = df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
         let r = rarity_mapper(n.i0, v);
         let nv = normal_noise_sample(
-            g.noises[n.noise_id as i64],
+            g.noises[n.noise_id],
             x / r,
             y / r,
             z / r,
@@ -391,6 +416,23 @@ recursive fn df_sample_ref(
             return df_sample_ref(g, n.b, x, y, z, next_depth, next_lo, next_hi);
         }
         return df_sample_ref(g, n.c, x, y, z, next_depth, next_lo, next_hi);
+    }
+    if k == DF_SHIFT {
+        if n.noise_id < 0 || n.noise_id >= g.noises.len { return 0.0; }
+        return normal_noise_sample(
+            g.noises[n.noise_id],
+            x * 0.25,
+            y * 0.25,
+            z * 0.25,
+        ) * 4.0;
+    }
+    if k == DF_NEGATE {
+        return -df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
+    }
+    if k == DF_INVERT {
+        let v = df_sample_ref(g, n.a, x, y, z, next_depth, next_lo, next_hi);
+        if v == 0.0 || v != v { return 0.0; }
+        return 1.0 / v;
     }
     return 0.0;
 }

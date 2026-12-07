@@ -1,5 +1,5 @@
 // Edition-agnostic vanilla 26.3 workstation engines:
-// Enchanting Table, Grindstone, Smithing Table, and Beacon
+// Enchanting Table, Grindstone, Smithing Table, Beacon, and Stonecutter
 // (Anvil and Brewing Stand live in sibling workstation_anvil.goose and workstation_brewing.goose).
 //
 // Public invariants:
@@ -121,8 +121,9 @@ fn strip_non_curse_enchants(src: enchant::EnchantSet, dst: enchant::EnchantSet&)
             let _ = enchant::set_enchant(dst, e.id, e.level);
         } else if e.level > 0 {
             stripped_count++;
-            // Vanilla minimum enchantability contribution scales with enchantment level
-            min_xp += (e.level as i32) * 5;
+            // Vanilla Java 26.3 GrindstoneMenu.getExperienceFromItem: sum enchantment getMinCost(level)
+            let cost = enchant::enchant_min_cost(e.id, e.level);
+            if cost > 0 { min_xp += cost; }
         }
     }
     return stripped_count, min_xp;
@@ -387,4 +388,642 @@ fn beacon_configure(
     b.primary_amp = pri_amp;
     b.secondary_amp = sec_amp;
     return true;
+}
+
+// ===================================================================================
+// 5. Stonecutter (official Java 26.3 stonecutting recipes: 81 ingredients, 351 recipes)
+// ===================================================================================
+
+struct StonecutterRecipe {
+    output_id: u16 = 0,
+    count:     u8  = 0,
+}
+
+struct StonecutterResult {
+    ok:             bool            = false,
+    output:         item::ItemStack = item::ItemStack {},
+    input_consumed: i32             = 0,
+}
+
+fn sc_add(out: StonecutterRecipe[>..]&, result_name: const u8[:], count: u8) {
+    let id = item::id_by_name(result_name);
+    if id != item::ITEM_AIR {
+        out.push(StonecutterRecipe { output_id: id, count: count });
+    }
+}
+
+// Populate all official Java 26.3 stonecutting recipes for `input_id` in deterministic order.
+fn stonecutter_recipes_for(input_id: u16, out: StonecutterRecipe[>..]&) {
+    if input_id == item::ITEM_AIR { return; }
+    var name: u8[>..] = [];
+    item::append_name(input_id, name);
+    if name == "minecraft:andesite" {
+        sc_add(out, "minecraft:andesite_slab", 2);
+        sc_add(out, "minecraft:andesite_stairs", 1);
+        sc_add(out, "minecraft:andesite_wall", 1);
+        sc_add(out, "minecraft:polished_andesite", 1);
+        sc_add(out, "minecraft:polished_andesite_slab", 2);
+        sc_add(out, "minecraft:polished_andesite_stairs", 1);
+        return;
+    }
+    if name == "minecraft:basalt" {
+        sc_add(out, "minecraft:polished_basalt", 1);
+        return;
+    }
+    if name == "minecraft:black_concrete" {
+        sc_add(out, "minecraft:black_concrete_slab", 2);
+        sc_add(out, "minecraft:black_concrete_stairs", 1);
+        return;
+    }
+    if name == "minecraft:blackstone" {
+        sc_add(out, "minecraft:blackstone_slab", 2);
+        sc_add(out, "minecraft:blackstone_stairs", 1);
+        sc_add(out, "minecraft:blackstone_wall", 1);
+        sc_add(out, "minecraft:chiseled_polished_blackstone", 1);
+        sc_add(out, "minecraft:polished_blackstone", 1);
+        sc_add(out, "minecraft:polished_blackstone_brick_slab", 2);
+        sc_add(out, "minecraft:polished_blackstone_brick_stairs", 1);
+        sc_add(out, "minecraft:polished_blackstone_brick_wall", 1);
+        sc_add(out, "minecraft:polished_blackstone_bricks", 1);
+        sc_add(out, "minecraft:polished_blackstone_slab", 2);
+        sc_add(out, "minecraft:polished_blackstone_stairs", 1);
+        sc_add(out, "minecraft:polished_blackstone_wall", 1);
+        return;
+    }
+    if name == "minecraft:blue_concrete" {
+        sc_add(out, "minecraft:blue_concrete_slab", 2);
+        sc_add(out, "minecraft:blue_concrete_stairs", 1);
+        return;
+    }
+    if name == "minecraft:bricks" {
+        sc_add(out, "minecraft:brick_slab", 2);
+        sc_add(out, "minecraft:brick_stairs", 1);
+        sc_add(out, "minecraft:brick_wall", 1);
+        return;
+    }
+    if name == "minecraft:brown_concrete" {
+        sc_add(out, "minecraft:brown_concrete_slab", 2);
+        sc_add(out, "minecraft:brown_concrete_stairs", 1);
+        return;
+    }
+    if name == "minecraft:cinnabar" {
+        sc_add(out, "minecraft:chiseled_cinnabar", 1);
+        sc_add(out, "minecraft:cinnabar_brick_slab", 2);
+        sc_add(out, "minecraft:cinnabar_brick_stairs", 1);
+        sc_add(out, "minecraft:cinnabar_brick_wall", 1);
+        sc_add(out, "minecraft:cinnabar_bricks", 1);
+        sc_add(out, "minecraft:cinnabar_slab", 2);
+        sc_add(out, "minecraft:cinnabar_stairs", 1);
+        sc_add(out, "minecraft:cinnabar_wall", 1);
+        sc_add(out, "minecraft:polished_cinnabar", 1);
+        sc_add(out, "minecraft:polished_cinnabar_slab", 2);
+        sc_add(out, "minecraft:polished_cinnabar_stairs", 1);
+        sc_add(out, "minecraft:polished_cinnabar_wall", 1);
+        return;
+    }
+    if name == "minecraft:cinnabar_bricks" {
+        sc_add(out, "minecraft:cinnabar_brick_slab", 2);
+        sc_add(out, "minecraft:cinnabar_brick_stairs", 1);
+        sc_add(out, "minecraft:cinnabar_brick_wall", 1);
+        return;
+    }
+    if name == "minecraft:cobbled_deepslate" {
+        sc_add(out, "minecraft:chiseled_deepslate", 1);
+        sc_add(out, "minecraft:cobbled_deepslate_slab", 2);
+        sc_add(out, "minecraft:cobbled_deepslate_stairs", 1);
+        sc_add(out, "minecraft:cobbled_deepslate_wall", 1);
+        sc_add(out, "minecraft:deepslate_brick_slab", 2);
+        sc_add(out, "minecraft:deepslate_brick_stairs", 1);
+        sc_add(out, "minecraft:deepslate_brick_wall", 1);
+        sc_add(out, "minecraft:deepslate_bricks", 1);
+        sc_add(out, "minecraft:deepslate_tile_slab", 2);
+        sc_add(out, "minecraft:deepslate_tile_stairs", 1);
+        sc_add(out, "minecraft:deepslate_tile_wall", 1);
+        sc_add(out, "minecraft:deepslate_tiles", 1);
+        sc_add(out, "minecraft:polished_deepslate", 1);
+        sc_add(out, "minecraft:polished_deepslate_slab", 2);
+        sc_add(out, "minecraft:polished_deepslate_stairs", 1);
+        sc_add(out, "minecraft:polished_deepslate_wall", 1);
+        return;
+    }
+    if name == "minecraft:cobblestone" {
+        sc_add(out, "minecraft:cobblestone_slab", 2);
+        sc_add(out, "minecraft:cobblestone_stairs", 1);
+        sc_add(out, "minecraft:cobblestone_wall", 1);
+        return;
+    }
+    if name == "minecraft:copper_block" {
+        sc_add(out, "minecraft:chiseled_copper", 4);
+        sc_add(out, "minecraft:copper_grate", 4);
+        sc_add(out, "minecraft:cut_copper", 4);
+        sc_add(out, "minecraft:cut_copper_slab", 8);
+        sc_add(out, "minecraft:cut_copper_stairs", 4);
+        return;
+    }
+    if name == "minecraft:cut_copper" {
+        sc_add(out, "minecraft:chiseled_copper", 1);
+        sc_add(out, "minecraft:cut_copper_slab", 2);
+        sc_add(out, "minecraft:cut_copper_stairs", 1);
+        return;
+    }
+    if name == "minecraft:cut_red_sandstone" {
+        sc_add(out, "minecraft:cut_red_sandstone_slab", 2);
+        return;
+    }
+    if name == "minecraft:cut_sandstone" {
+        sc_add(out, "minecraft:cut_sandstone_slab", 2);
+        return;
+    }
+    if name == "minecraft:cyan_concrete" {
+        sc_add(out, "minecraft:cyan_concrete_slab", 2);
+        sc_add(out, "minecraft:cyan_concrete_stairs", 1);
+        return;
+    }
+    if name == "minecraft:dark_prismarine" {
+        sc_add(out, "minecraft:dark_prismarine_slab", 2);
+        sc_add(out, "minecraft:dark_prismarine_stairs", 1);
+        return;
+    }
+    if name == "minecraft:deepslate" {
+        sc_add(out, "minecraft:chiseled_deepslate", 1);
+        sc_add(out, "minecraft:cobbled_deepslate", 1);
+        sc_add(out, "minecraft:cobbled_deepslate_slab", 2);
+        sc_add(out, "minecraft:cobbled_deepslate_stairs", 1);
+        sc_add(out, "minecraft:cobbled_deepslate_wall", 1);
+        sc_add(out, "minecraft:deepslate_brick_slab", 2);
+        sc_add(out, "minecraft:deepslate_brick_stairs", 1);
+        sc_add(out, "minecraft:deepslate_brick_wall", 1);
+        sc_add(out, "minecraft:deepslate_bricks", 1);
+        sc_add(out, "minecraft:deepslate_tile_slab", 2);
+        sc_add(out, "minecraft:deepslate_tile_stairs", 1);
+        sc_add(out, "minecraft:deepslate_tile_wall", 1);
+        sc_add(out, "minecraft:deepslate_tiles", 1);
+        sc_add(out, "minecraft:polished_deepslate", 1);
+        sc_add(out, "minecraft:polished_deepslate_slab", 2);
+        sc_add(out, "minecraft:polished_deepslate_stairs", 1);
+        sc_add(out, "minecraft:polished_deepslate_wall", 1);
+        return;
+    }
+    if name == "minecraft:deepslate_bricks" {
+        sc_add(out, "minecraft:deepslate_brick_slab", 2);
+        sc_add(out, "minecraft:deepslate_brick_stairs", 1);
+        sc_add(out, "minecraft:deepslate_brick_wall", 1);
+        sc_add(out, "minecraft:deepslate_tile_slab", 2);
+        sc_add(out, "minecraft:deepslate_tile_stairs", 1);
+        sc_add(out, "minecraft:deepslate_tile_wall", 1);
+        sc_add(out, "minecraft:deepslate_tiles", 1);
+        return;
+    }
+    if name == "minecraft:deepslate_tiles" {
+        sc_add(out, "minecraft:deepslate_tile_slab", 2);
+        sc_add(out, "minecraft:deepslate_tile_stairs", 1);
+        sc_add(out, "minecraft:deepslate_tile_wall", 1);
+        return;
+    }
+    if name == "minecraft:diorite" {
+        sc_add(out, "minecraft:diorite_slab", 2);
+        sc_add(out, "minecraft:diorite_stairs", 1);
+        sc_add(out, "minecraft:diorite_wall", 1);
+        sc_add(out, "minecraft:polished_diorite", 1);
+        sc_add(out, "minecraft:polished_diorite_slab", 2);
+        sc_add(out, "minecraft:polished_diorite_stairs", 1);
+        return;
+    }
+    if name == "minecraft:end_stone" {
+        sc_add(out, "minecraft:end_stone_brick_slab", 2);
+        sc_add(out, "minecraft:end_stone_brick_stairs", 1);
+        sc_add(out, "minecraft:end_stone_brick_wall", 1);
+        sc_add(out, "minecraft:end_stone_bricks", 1);
+        return;
+    }
+    if name == "minecraft:end_stone_bricks" {
+        sc_add(out, "minecraft:end_stone_brick_slab", 2);
+        sc_add(out, "minecraft:end_stone_brick_stairs", 1);
+        sc_add(out, "minecraft:end_stone_brick_wall", 1);
+        return;
+    }
+    if name == "minecraft:exposed_copper" {
+        sc_add(out, "minecraft:exposed_chiseled_copper", 4);
+        sc_add(out, "minecraft:exposed_copper_grate", 4);
+        sc_add(out, "minecraft:exposed_cut_copper", 4);
+        sc_add(out, "minecraft:exposed_cut_copper_slab", 8);
+        sc_add(out, "minecraft:exposed_cut_copper_stairs", 4);
+        return;
+    }
+    if name == "minecraft:exposed_cut_copper" {
+        sc_add(out, "minecraft:exposed_chiseled_copper", 1);
+        sc_add(out, "minecraft:exposed_cut_copper_slab", 2);
+        sc_add(out, "minecraft:exposed_cut_copper_stairs", 1);
+        return;
+    }
+    if name == "minecraft:granite" {
+        sc_add(out, "minecraft:granite_slab", 2);
+        sc_add(out, "minecraft:granite_stairs", 1);
+        sc_add(out, "minecraft:granite_wall", 1);
+        sc_add(out, "minecraft:polished_granite", 1);
+        sc_add(out, "minecraft:polished_granite_slab", 2);
+        sc_add(out, "minecraft:polished_granite_stairs", 1);
+        return;
+    }
+    if name == "minecraft:gray_concrete" {
+        sc_add(out, "minecraft:gray_concrete_slab", 2);
+        sc_add(out, "minecraft:gray_concrete_stairs", 1);
+        return;
+    }
+    if name == "minecraft:green_concrete" {
+        sc_add(out, "minecraft:green_concrete_slab", 2);
+        sc_add(out, "minecraft:green_concrete_stairs", 1);
+        return;
+    }
+    if name == "minecraft:light_blue_concrete" {
+        sc_add(out, "minecraft:light_blue_concrete_slab", 2);
+        sc_add(out, "minecraft:light_blue_concrete_stairs", 1);
+        return;
+    }
+    if name == "minecraft:light_gray_concrete" {
+        sc_add(out, "minecraft:light_gray_concrete_slab", 2);
+        sc_add(out, "minecraft:light_gray_concrete_stairs", 1);
+        return;
+    }
+    if name == "minecraft:lime_concrete" {
+        sc_add(out, "minecraft:lime_concrete_slab", 2);
+        sc_add(out, "minecraft:lime_concrete_stairs", 1);
+        return;
+    }
+    if name == "minecraft:magenta_concrete" {
+        sc_add(out, "minecraft:magenta_concrete_slab", 2);
+        sc_add(out, "minecraft:magenta_concrete_stairs", 1);
+        return;
+    }
+    if name == "minecraft:mossy_cobblestone" {
+        sc_add(out, "minecraft:mossy_cobblestone_slab", 2);
+        sc_add(out, "minecraft:mossy_cobblestone_stairs", 1);
+        sc_add(out, "minecraft:mossy_cobblestone_wall", 1);
+        return;
+    }
+    if name == "minecraft:mossy_stone_bricks" {
+        sc_add(out, "minecraft:mossy_stone_brick_slab", 2);
+        sc_add(out, "minecraft:mossy_stone_brick_stairs", 1);
+        sc_add(out, "minecraft:mossy_stone_brick_wall", 1);
+        return;
+    }
+    if name == "minecraft:mud_bricks" {
+        sc_add(out, "minecraft:mud_brick_slab", 2);
+        sc_add(out, "minecraft:mud_brick_stairs", 1);
+        sc_add(out, "minecraft:mud_brick_wall", 1);
+        return;
+    }
+    if name == "minecraft:nether_bricks" {
+        sc_add(out, "minecraft:chiseled_nether_bricks", 1);
+        sc_add(out, "minecraft:nether_brick_slab", 2);
+        sc_add(out, "minecraft:nether_brick_stairs", 1);
+        sc_add(out, "minecraft:nether_brick_wall", 1);
+        return;
+    }
+    if name == "minecraft:orange_concrete" {
+        sc_add(out, "minecraft:orange_concrete_slab", 2);
+        sc_add(out, "minecraft:orange_concrete_stairs", 1);
+        return;
+    }
+    if name == "minecraft:oxidized_copper" {
+        sc_add(out, "minecraft:oxidized_chiseled_copper", 4);
+        sc_add(out, "minecraft:oxidized_copper_grate", 4);
+        sc_add(out, "minecraft:oxidized_cut_copper", 4);
+        sc_add(out, "minecraft:oxidized_cut_copper_slab", 8);
+        sc_add(out, "minecraft:oxidized_cut_copper_stairs", 4);
+        return;
+    }
+    if name == "minecraft:oxidized_cut_copper" {
+        sc_add(out, "minecraft:oxidized_chiseled_copper", 1);
+        sc_add(out, "minecraft:oxidized_cut_copper_slab", 2);
+        sc_add(out, "minecraft:oxidized_cut_copper_stairs", 1);
+        return;
+    }
+    if name == "minecraft:pink_concrete" {
+        sc_add(out, "minecraft:pink_concrete_slab", 2);
+        sc_add(out, "minecraft:pink_concrete_stairs", 1);
+        return;
+    }
+    if name == "minecraft:polished_andesite" {
+        sc_add(out, "minecraft:polished_andesite_slab", 2);
+        sc_add(out, "minecraft:polished_andesite_stairs", 1);
+        return;
+    }
+    if name == "minecraft:polished_blackstone" {
+        sc_add(out, "minecraft:chiseled_polished_blackstone", 1);
+        sc_add(out, "minecraft:polished_blackstone_brick_slab", 2);
+        sc_add(out, "minecraft:polished_blackstone_brick_stairs", 1);
+        sc_add(out, "minecraft:polished_blackstone_brick_wall", 1);
+        sc_add(out, "minecraft:polished_blackstone_bricks", 1);
+        sc_add(out, "minecraft:polished_blackstone_slab", 2);
+        sc_add(out, "minecraft:polished_blackstone_stairs", 1);
+        sc_add(out, "minecraft:polished_blackstone_wall", 1);
+        return;
+    }
+    if name == "minecraft:polished_blackstone_bricks" {
+        sc_add(out, "minecraft:polished_blackstone_brick_slab", 2);
+        sc_add(out, "minecraft:polished_blackstone_brick_stairs", 1);
+        sc_add(out, "minecraft:polished_blackstone_brick_wall", 1);
+        return;
+    }
+    if name == "minecraft:polished_cinnabar" {
+        sc_add(out, "minecraft:cinnabar_brick_slab", 2);
+        sc_add(out, "minecraft:cinnabar_brick_stairs", 1);
+        sc_add(out, "minecraft:cinnabar_brick_wall", 1);
+        sc_add(out, "minecraft:cinnabar_bricks", 1);
+        sc_add(out, "minecraft:polished_cinnabar_slab", 2);
+        sc_add(out, "minecraft:polished_cinnabar_stairs", 1);
+        sc_add(out, "minecraft:polished_cinnabar_wall", 1);
+        return;
+    }
+    if name == "minecraft:polished_deepslate" {
+        sc_add(out, "minecraft:deepslate_brick_slab", 2);
+        sc_add(out, "minecraft:deepslate_brick_stairs", 1);
+        sc_add(out, "minecraft:deepslate_brick_wall", 1);
+        sc_add(out, "minecraft:deepslate_bricks", 1);
+        sc_add(out, "minecraft:deepslate_tile_slab", 2);
+        sc_add(out, "minecraft:deepslate_tile_stairs", 1);
+        sc_add(out, "minecraft:deepslate_tile_wall", 1);
+        sc_add(out, "minecraft:deepslate_tiles", 1);
+        sc_add(out, "minecraft:polished_deepslate_slab", 2);
+        sc_add(out, "minecraft:polished_deepslate_stairs", 1);
+        sc_add(out, "minecraft:polished_deepslate_wall", 1);
+        return;
+    }
+    if name == "minecraft:polished_diorite" {
+        sc_add(out, "minecraft:polished_diorite_slab", 2);
+        sc_add(out, "minecraft:polished_diorite_stairs", 1);
+        return;
+    }
+    if name == "minecraft:polished_granite" {
+        sc_add(out, "minecraft:polished_granite_slab", 2);
+        sc_add(out, "minecraft:polished_granite_stairs", 1);
+        return;
+    }
+    if name == "minecraft:polished_sulfur" {
+        sc_add(out, "minecraft:polished_sulfur_slab", 2);
+        sc_add(out, "minecraft:polished_sulfur_stairs", 1);
+        sc_add(out, "minecraft:polished_sulfur_wall", 1);
+        sc_add(out, "minecraft:sulfur_brick_slab", 2);
+        sc_add(out, "minecraft:sulfur_brick_stairs", 1);
+        sc_add(out, "minecraft:sulfur_brick_wall", 1);
+        sc_add(out, "minecraft:sulfur_bricks", 1);
+        return;
+    }
+    if name == "minecraft:polished_tuff" {
+        sc_add(out, "minecraft:chiseled_tuff_bricks", 1);
+        sc_add(out, "minecraft:polished_tuff_slab", 2);
+        sc_add(out, "minecraft:polished_tuff_stairs", 1);
+        sc_add(out, "minecraft:polished_tuff_wall", 1);
+        sc_add(out, "minecraft:tuff_brick_slab", 2);
+        sc_add(out, "minecraft:tuff_brick_stairs", 1);
+        sc_add(out, "minecraft:tuff_brick_wall", 1);
+        sc_add(out, "minecraft:tuff_bricks", 1);
+        return;
+    }
+    if name == "minecraft:prismarine" {
+        sc_add(out, "minecraft:prismarine_slab", 2);
+        sc_add(out, "minecraft:prismarine_stairs", 1);
+        sc_add(out, "minecraft:prismarine_wall", 1);
+        return;
+    }
+    if name == "minecraft:prismarine_bricks" {
+        sc_add(out, "minecraft:prismarine_brick_slab", 2);
+        sc_add(out, "minecraft:prismarine_brick_stairs", 1);
+        return;
+    }
+    if name == "minecraft:purple_concrete" {
+        sc_add(out, "minecraft:purple_concrete_slab", 2);
+        sc_add(out, "minecraft:purple_concrete_stairs", 1);
+        return;
+    }
+    if name == "minecraft:purpur_block" {
+        sc_add(out, "minecraft:purpur_pillar", 1);
+        sc_add(out, "minecraft:purpur_slab", 2);
+        sc_add(out, "minecraft:purpur_stairs", 1);
+        return;
+    }
+    if name == "minecraft:quartz_block" {
+        sc_add(out, "minecraft:chiseled_quartz_block", 1);
+        sc_add(out, "minecraft:quartz_bricks", 1);
+        sc_add(out, "minecraft:quartz_pillar", 1);
+        sc_add(out, "minecraft:quartz_slab", 2);
+        sc_add(out, "minecraft:quartz_stairs", 1);
+        return;
+    }
+    if name == "minecraft:red_concrete" {
+        sc_add(out, "minecraft:red_concrete_slab", 2);
+        sc_add(out, "minecraft:red_concrete_stairs", 1);
+        return;
+    }
+    if name == "minecraft:red_nether_bricks" {
+        sc_add(out, "minecraft:red_nether_brick_slab", 2);
+        sc_add(out, "minecraft:red_nether_brick_stairs", 1);
+        sc_add(out, "minecraft:red_nether_brick_wall", 1);
+        return;
+    }
+    if name == "minecraft:red_sandstone" {
+        sc_add(out, "minecraft:chiseled_red_sandstone", 1);
+        sc_add(out, "minecraft:cut_red_sandstone", 1);
+        sc_add(out, "minecraft:cut_red_sandstone_slab", 2);
+        sc_add(out, "minecraft:red_sandstone_slab", 2);
+        sc_add(out, "minecraft:red_sandstone_stairs", 1);
+        sc_add(out, "minecraft:red_sandstone_wall", 1);
+        return;
+    }
+    if name == "minecraft:resin_bricks" {
+        sc_add(out, "minecraft:chiseled_resin_bricks", 1);
+        sc_add(out, "minecraft:resin_brick_slab", 2);
+        sc_add(out, "minecraft:resin_brick_stairs", 1);
+        sc_add(out, "minecraft:resin_brick_wall", 1);
+        return;
+    }
+    if name == "minecraft:sandstone" {
+        sc_add(out, "minecraft:chiseled_sandstone", 1);
+        sc_add(out, "minecraft:cut_sandstone", 1);
+        sc_add(out, "minecraft:cut_sandstone_slab", 2);
+        sc_add(out, "minecraft:sandstone_slab", 2);
+        sc_add(out, "minecraft:sandstone_stairs", 1);
+        sc_add(out, "minecraft:sandstone_wall", 1);
+        return;
+    }
+    if name == "minecraft:smooth_quartz" {
+        sc_add(out, "minecraft:smooth_quartz_slab", 2);
+        sc_add(out, "minecraft:smooth_quartz_stairs", 1);
+        return;
+    }
+    if name == "minecraft:smooth_red_sandstone" {
+        sc_add(out, "minecraft:smooth_red_sandstone_slab", 2);
+        sc_add(out, "minecraft:smooth_red_sandstone_stairs", 1);
+        return;
+    }
+    if name == "minecraft:smooth_sandstone" {
+        sc_add(out, "minecraft:smooth_sandstone_slab", 2);
+        sc_add(out, "minecraft:smooth_sandstone_stairs", 1);
+        return;
+    }
+    if name == "minecraft:smooth_stone" {
+        sc_add(out, "minecraft:smooth_stone_slab", 2);
+        return;
+    }
+    if name == "minecraft:stone" {
+        sc_add(out, "minecraft:chiseled_stone_bricks", 1);
+        sc_add(out, "minecraft:cobblestone", 1);
+        sc_add(out, "minecraft:cobblestone_slab", 2);
+        sc_add(out, "minecraft:cobblestone_stairs", 1);
+        sc_add(out, "minecraft:cobblestone_wall", 1);
+        sc_add(out, "minecraft:stone_brick_slab", 2);
+        sc_add(out, "minecraft:stone_brick_stairs", 1);
+        sc_add(out, "minecraft:stone_brick_wall", 1);
+        sc_add(out, "minecraft:stone_bricks", 1);
+        sc_add(out, "minecraft:stone_slab", 2);
+        sc_add(out, "minecraft:stone_stairs", 1);
+        return;
+    }
+    if name == "minecraft:stone_bricks" {
+        sc_add(out, "minecraft:chiseled_stone_bricks", 1);
+        sc_add(out, "minecraft:stone_brick_slab", 2);
+        sc_add(out, "minecraft:stone_brick_stairs", 1);
+        sc_add(out, "minecraft:stone_brick_wall", 1);
+        return;
+    }
+    if name == "minecraft:sulfur" {
+        sc_add(out, "minecraft:chiseled_sulfur", 1);
+        sc_add(out, "minecraft:polished_sulfur", 1);
+        sc_add(out, "minecraft:polished_sulfur_slab", 2);
+        sc_add(out, "minecraft:polished_sulfur_stairs", 1);
+        sc_add(out, "minecraft:polished_sulfur_wall", 1);
+        sc_add(out, "minecraft:sulfur_brick_slab", 2);
+        sc_add(out, "minecraft:sulfur_brick_stairs", 1);
+        sc_add(out, "minecraft:sulfur_brick_wall", 1);
+        sc_add(out, "minecraft:sulfur_bricks", 1);
+        sc_add(out, "minecraft:sulfur_slab", 2);
+        sc_add(out, "minecraft:sulfur_stairs", 1);
+        sc_add(out, "minecraft:sulfur_wall", 1);
+        return;
+    }
+    if name == "minecraft:sulfur_bricks" {
+        sc_add(out, "minecraft:sulfur_brick_slab", 2);
+        sc_add(out, "minecraft:sulfur_brick_stairs", 1);
+        sc_add(out, "minecraft:sulfur_brick_wall", 1);
+        return;
+    }
+    if name == "minecraft:tuff" {
+        sc_add(out, "minecraft:chiseled_tuff", 1);
+        sc_add(out, "minecraft:chiseled_tuff_bricks", 1);
+        sc_add(out, "minecraft:polished_tuff", 1);
+        sc_add(out, "minecraft:polished_tuff_slab", 2);
+        sc_add(out, "minecraft:polished_tuff_stairs", 1);
+        sc_add(out, "minecraft:polished_tuff_wall", 1);
+        sc_add(out, "minecraft:tuff_brick_slab", 2);
+        sc_add(out, "minecraft:tuff_brick_stairs", 1);
+        sc_add(out, "minecraft:tuff_brick_wall", 1);
+        sc_add(out, "minecraft:tuff_bricks", 1);
+        sc_add(out, "minecraft:tuff_slab", 2);
+        sc_add(out, "minecraft:tuff_stairs", 1);
+        sc_add(out, "minecraft:tuff_wall", 1);
+        return;
+    }
+    if name == "minecraft:tuff_bricks" {
+        sc_add(out, "minecraft:chiseled_tuff_bricks", 1);
+        sc_add(out, "minecraft:tuff_brick_slab", 2);
+        sc_add(out, "minecraft:tuff_brick_stairs", 1);
+        sc_add(out, "minecraft:tuff_brick_wall", 1);
+        return;
+    }
+    if name == "minecraft:waxed_copper_block" {
+        sc_add(out, "minecraft:waxed_chiseled_copper", 4);
+        sc_add(out, "minecraft:waxed_copper_grate", 4);
+        sc_add(out, "minecraft:waxed_cut_copper", 4);
+        sc_add(out, "minecraft:waxed_cut_copper_slab", 8);
+        sc_add(out, "minecraft:waxed_cut_copper_stairs", 4);
+        return;
+    }
+    if name == "minecraft:waxed_cut_copper" {
+        sc_add(out, "minecraft:waxed_chiseled_copper", 1);
+        sc_add(out, "minecraft:waxed_cut_copper_slab", 2);
+        sc_add(out, "minecraft:waxed_cut_copper_stairs", 1);
+        return;
+    }
+    if name == "minecraft:waxed_exposed_copper" {
+        sc_add(out, "minecraft:waxed_exposed_chiseled_copper", 4);
+        sc_add(out, "minecraft:waxed_exposed_copper_grate", 4);
+        sc_add(out, "minecraft:waxed_exposed_cut_copper", 4);
+        sc_add(out, "minecraft:waxed_exposed_cut_copper_slab", 8);
+        sc_add(out, "minecraft:waxed_exposed_cut_copper_stairs", 4);
+        return;
+    }
+    if name == "minecraft:waxed_exposed_cut_copper" {
+        sc_add(out, "minecraft:waxed_exposed_chiseled_copper", 1);
+        sc_add(out, "minecraft:waxed_exposed_cut_copper_slab", 2);
+        sc_add(out, "minecraft:waxed_exposed_cut_copper_stairs", 1);
+        return;
+    }
+    if name == "minecraft:waxed_oxidized_copper" {
+        sc_add(out, "minecraft:waxed_oxidized_chiseled_copper", 4);
+        sc_add(out, "minecraft:waxed_oxidized_copper_grate", 4);
+        sc_add(out, "minecraft:waxed_oxidized_cut_copper", 4);
+        sc_add(out, "minecraft:waxed_oxidized_cut_copper_slab", 8);
+        sc_add(out, "minecraft:waxed_oxidized_cut_copper_stairs", 4);
+        return;
+    }
+    if name == "minecraft:waxed_oxidized_cut_copper" {
+        sc_add(out, "minecraft:waxed_oxidized_chiseled_copper", 1);
+        sc_add(out, "minecraft:waxed_oxidized_cut_copper_slab", 2);
+        sc_add(out, "minecraft:waxed_oxidized_cut_copper_stairs", 1);
+        return;
+    }
+    if name == "minecraft:waxed_weathered_copper" {
+        sc_add(out, "minecraft:waxed_weathered_chiseled_copper", 4);
+        sc_add(out, "minecraft:waxed_weathered_copper_grate", 4);
+        sc_add(out, "minecraft:waxed_weathered_cut_copper", 4);
+        sc_add(out, "minecraft:waxed_weathered_cut_copper_slab", 8);
+        sc_add(out, "minecraft:waxed_weathered_cut_copper_stairs", 4);
+        return;
+    }
+    if name == "minecraft:waxed_weathered_cut_copper" {
+        sc_add(out, "minecraft:waxed_weathered_chiseled_copper", 1);
+        sc_add(out, "minecraft:waxed_weathered_cut_copper_slab", 2);
+        sc_add(out, "minecraft:waxed_weathered_cut_copper_stairs", 1);
+        return;
+    }
+    if name == "minecraft:weathered_copper" {
+        sc_add(out, "minecraft:weathered_chiseled_copper", 4);
+        sc_add(out, "minecraft:weathered_copper_grate", 4);
+        sc_add(out, "minecraft:weathered_cut_copper", 4);
+        sc_add(out, "minecraft:weathered_cut_copper_slab", 8);
+        sc_add(out, "minecraft:weathered_cut_copper_stairs", 4);
+        return;
+    }
+    if name == "minecraft:weathered_cut_copper" {
+        sc_add(out, "minecraft:weathered_chiseled_copper", 1);
+        sc_add(out, "minecraft:weathered_cut_copper_slab", 2);
+        sc_add(out, "minecraft:weathered_cut_copper_stairs", 1);
+        return;
+    }
+    if name == "minecraft:white_concrete" {
+        sc_add(out, "minecraft:white_concrete_slab", 2);
+        sc_add(out, "minecraft:white_concrete_stairs", 1);
+        return;
+    }
+    if name == "minecraft:yellow_concrete" {
+        sc_add(out, "minecraft:yellow_concrete_slab", 2);
+        sc_add(out, "minecraft:yellow_concrete_stairs", 1);
+        return;
+    }
+}
+
+// Evaluate a single stonecutter craft for `input` at recipe index `selected_idx` (0-based).
+fn stonecutter_process(input: item::ItemStack, selected_idx: i32) -> StonecutterResult {
+    var res = StonecutterResult {};
+    if item::is_empty(input) || selected_idx < 0 { return res; }
+    var recipes: StonecutterRecipe[>..] = [];
+    stonecutter_recipes_for(input.item_id, recipes);
+    if selected_idx >= recipes.len { return res; }
+    let r = recipes[selected_idx];
+    if r.output_id == item::ITEM_AIR || r.count == 0 { return res; }
+    res.ok = true;
+    res.output = item::ItemStack { item_id: r.output_id, count: r.count };
+    res.input_consumed = 1;
+    return res;
 }

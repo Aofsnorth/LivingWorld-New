@@ -237,18 +237,35 @@ def _decode_component_patch(raw, off, enchantments, potions, comp_ids, found):
         cid_map.get('minecraft:stored_enchantments', 45),
     }
     potion_cid = cid_map.get('minecraft:potion_contents', 53)
+    empty_cids = {
+        cid_map.get('minecraft:unbreakable', 4),
+        cid_map.get('minecraft:creative_slot_lock', 20),
+        cid_map.get('minecraft:intangible_projectile', 22),
+        cid_map.get('minecraft:glider', 34),
+    }
     varint_cids = {
         cid_map.get('minecraft:max_stack_size', 1),
         cid_map.get('minecraft:max_damage', 2),
         cid_map.get('minecraft:damage', 3),
+        cid_map.get('minecraft:rarity', 12),
         cid_map.get('minecraft:repair_cost', 19),
         cid_map.get('minecraft:enchantable', 31),
+        cid_map.get('minecraft:map_id', 48),
+        cid_map.get('minecraft:ominous_bottle_amplifier', 65),
     }
     bool_cids = {
         cid_map.get('minecraft:enchantment_glint_override', 21),
     }
     float_cids = {
+        cid_map.get('minecraft:minimum_attack_charge', 7),
         cid_map.get('minecraft:potion_duration_scale', 54),
+    }
+    int_cids = {
+        cid_map.get('minecraft:dyed_color', 47),
+    }
+    str_cids = {
+        cid_map.get('minecraft:item_model', 10),
+        cid_map.get('minecraft:tooltip_style', 35),
     }
     nbt_cids = {
         cid_map.get('minecraft:custom_data', 0),
@@ -300,16 +317,20 @@ def _decode_component_patch(raw, off, enchantments, potions, comp_ids, found):
                 raise ValueError('invalid potion_contents name flag')
             if has_name:
                 _, off = vstr(raw, off)
+        elif cid in empty_cids:
+            pass
         elif cid in varint_cids:
             _, off = vi(raw, off)
         elif cid in bool_cids:
             if off >= len(raw):
                 raise ValueError('truncated bool component')
             off += 1
-        elif cid in float_cids:
+        elif cid in float_cids or cid in int_cids:
             if off + 4 > len(raw):
-                raise ValueError('truncated float component')
+                raise ValueError('truncated 4-byte component')
             off += 4
+        elif cid in str_cids:
+            _, off = vstr(raw, off)
         elif cid in nbt_cids:
             _, off, _ = _decode_network_nbt_strings(raw, off)
         else:
@@ -377,6 +398,19 @@ def _decode_slot_display(raw, off, items, enchantments, potions, comp_ids, found
             return off, a_ids, False
         off, b_ids, ok = _decode_slot_display(raw, off, items, enchantments, potions, comp_ids, found, depth + 1)
         return off, a_ids + b_ids, ok
+    if dtype == 8:  # smithing_trim (base, material, Holder<TrimPattern>)
+        off, a_ids, ok = _decode_slot_display(raw, off, items, enchantments, potions, comp_ids, found, depth + 1)
+        if not ok:
+            return off, a_ids, False
+        off, b_ids, ok = _decode_slot_display(raw, off, items, enchantments, potions, comp_ids, found, depth + 1)
+        if not ok:
+            return off, a_ids + b_ids, False
+        pat_holder, off = vi(raw, off)
+        if pat_holder < 0:
+            raise ValueError('negative smithing_trim pattern holder')
+        if pat_holder == 0:
+            return off, a_ids + b_ids, False
+        return off, a_ids + b_ids, True
     if dtype == 10:  # composite
         n, off = vi(raw, off)
         if n < 0 or n > 4096:
@@ -828,10 +862,13 @@ def _decode_packet_observations(name, raw, target, packet_keys, damage_types, so
             raise ValueError('malformed damage_event payload')
         if eid == target and 0 <= damage < len(damage_types):
             found.add(('damage_type', damage_types[damage]))
-    elif name == 'minecraft:sound':
+    elif name in ('minecraft:sound', 'minecraft:sound_entity'):
         holder, off = vi(raw)
+        if holder < 0:
+            raise ValueError(f'negative sound holder in {name}')
+        direct_name = None
         if holder == 0:
-            sname, off = vstr(raw, off)
+            direct_name, off = vstr(raw, off)
             if off >= len(raw) or raw[off] not in (0, 1):
                 raise ValueError('malformed direct sound fixed_range flag')
             has_range = raw[off]
@@ -840,16 +877,19 @@ def _decode_packet_observations(name, raw, target, packet_keys, damage_types, so
                 if off + 4 > len(raw):
                     raise ValueError('truncated direct sound fixed_range')
                 off += 4
-            _, off = vi(raw, off)  # sound source category
-            if len(raw) - off != struct.calcsize('>iiiffq'):
-                raise ValueError('malformed direct sound payload')
+        _, off = vi(raw, off)  # sound source category
+        if name == 'minecraft:sound_entity':
+            _, off = vi(raw, off)  # entity_id
+            tail_size = struct.calcsize('>ffq')
+        else:
+            tail_size = struct.calcsize('>iiiffq')
+        if len(raw) - off != tail_size:
+            raise ValueError(f'malformed {name} payload')
+        if holder == 0:
             valid_names = sound_names if sound_names is not None else set(sounds.values())
-            if sname in valid_names:
-                found.add(('sound', sname))
-        elif holder > 0 and holder - 1 in sounds:
-            _, off = vi(raw, off)
-            if len(raw) - off != struct.calcsize('>iiiffq'):
-                raise ValueError('malformed registered sound payload')
+            if direct_name in valid_names:
+                found.add(('sound', direct_name))
+        elif holder - 1 in sounds:
             found.add(('sound', sounds[holder - 1]))
     elif name in ('minecraft:update_mob_effect', 'minecraft:remove_mob_effect'):
         eid, off = vi(raw)
@@ -1135,9 +1175,48 @@ def runtime_report(paths, inventory, reports_dir, data_dir, candidate_sha256=Non
     def summarize(seen):
         details = {reg: {'observed_on_both': entries, 'unobserved': sorted(universe[reg] - entries.keys())}
                    for reg, entries in seen.items()}
-        summary = {reg: {'total': len(universe[reg]), 'observed_on_both': len(entries),
-                         'unobserved': len(universe[reg]) - len(entries)} for reg, entries in seen.items()}
-        return {'summary': summary, 'details': details}
+        summary = {}
+        for reg, entries in seen.items():
+            total = len(universe[reg])
+            obs_keys = set(entries.keys())
+            t3 = len(obs_keys)
+            t4 = 0
+            inv_cov = inventory.get('details', {}).get(reg, {}).get('covered', {})
+            t2 = 0
+            t1 = 0
+            if isinstance(inv_cov, dict):
+                for entry, refs in inv_cov.items():
+                    if entry in obs_keys:
+                        continue
+                    if isinstance(refs, (list, tuple, set)) and any(
+                        isinstance(r, str) and r.startswith('scenario:') for r in refs
+                    ):
+                        t2 += 1
+                    else:
+                        t1 += 1
+            elif isinstance(inv_cov, (list, tuple, set)):
+                for entry in inv_cov:
+                    if entry not in obs_keys:
+                        t1 += 1
+            t0 = max(0, total - (t1 + t2 + t3 + t4))
+            summary[reg] = {
+                'total': total,
+                'observed_on_both': t3,
+                'unobserved': total - t3,
+                'strict_certified': t4,
+                'tiers': {
+                    'T0_uncovered': t0,
+                    'T1_unit_test_only': t1,
+                    'T2_scenario_declared': t2,
+                    'T3_runtime_observed': t3,
+                    'T4_strict_certified': t4,
+                },
+            }
+        overall_tiers = {
+            k: sum(s['tiers'][k] for s in summary.values())
+            for k in ('T0_uncovered', 'T1_unit_test_only', 'T2_scenario_declared', 'T3_runtime_observed', 'T4_strict_certified')
+        }
+        return {'summary': summary, 'details': details, 'tiers': overall_tiers}
 
     decoder_kw = dict(
         entity_types=entity_types,

@@ -10,16 +10,27 @@ import gameplay.blocks;
 import world.world;
 import world.redstone.types;
 
+// Module-level reusable scratch buffers for zero-allocation hot-path queries (VP-PF03).
+var _rspw_name_buf: u8[>..] = [];
+var _rspw_st_buf:   u8[>..] = [];
+var _rspw_val_buf:  u8[>..] = [];
+
 fn is_daylight_detector(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:daylight_detector";
+    _rspw_name_buf.clear();
+    blocks::append_name(id, _rspw_name_buf);
+    return _rspw_name_buf == "minecraft:daylight_detector";
 }
 
 fn is_target_block(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:target";
+    _rspw_name_buf.clear();
+    blocks::append_name(id, _rspw_name_buf);
+    return _rspw_name_buf == "minecraft:target";
+}
+
+fn is_sculk_sensor_wire_block(id: u16) -> bool {
+    _rspw_name_buf.clear();
+    blocks::append_name(id, _rspw_name_buf);
+    return _rspw_name_buf == "minecraft:sculk_sensor" || _rspw_name_buf == "minecraft:calibrated_sculk_sensor";
 }
 
 fn is_power_source(id: u16) -> bool {
@@ -33,7 +44,7 @@ fn is_power_source(id: u16) -> bool {
     if is_repeater(id) || is_comparator(id) || is_observer(id) {
         return get_prop_bool(id, "powered");
     }
-    if is_daylight_detector(id) || is_target_block(id) {
+    if is_daylight_detector(id) || is_target_block(id) || is_sculk_sensor_wire_block(id) {
         return get_prop_int(id, "power", 0) > 0;
     }
     return false;
@@ -44,17 +55,19 @@ fn is_redstone_block(id: u16) -> bool {
        id == blocks::REDSTONE_LAMP || id == blocks::REDSTONE_LAMP_LIT || id == blocks::TNT {
         return true;
     }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return has_sub(name, "lever") || has_sub(name, "_button") || has_sub(name, "_door") ||
-           has_sub(name, "trapdoor") || has_sub(name, "fence_gate") || has_sub(name, "repeater") ||
-           has_sub(name, "comparator") || has_sub(name, "daylight_detector") || has_sub(name, "note_block") ||
-           has_sub(name, "redstone_block") || has_sub(name, "redstone_wall_torch") ||
-           has_sub(name, "redstone_torch") || has_sub(name, "pressure_plate") ||
-           has_sub(name, "copper_bulb") || name == "minecraft:dispenser" ||
-           name == "minecraft:dropper" || name == "minecraft:hopper" ||
-           name == "minecraft:observer" || name == "minecraft:piston" ||
-           name == "minecraft:sticky_piston" || name == "minecraft:target";
+    _rspw_name_buf.clear();
+    blocks::append_name(id, _rspw_name_buf);
+    return has_sub(_rspw_name_buf, "lever") || has_sub(_rspw_name_buf, "_button") || has_sub(_rspw_name_buf, "_door") ||
+           has_sub(_rspw_name_buf, "trapdoor") || has_sub(_rspw_name_buf, "fence_gate") || has_sub(_rspw_name_buf, "repeater") ||
+           has_sub(_rspw_name_buf, "comparator") || has_sub(_rspw_name_buf, "daylight_detector") || has_sub(_rspw_name_buf, "note_block") ||
+           has_sub(_rspw_name_buf, "redstone_block") || has_sub(_rspw_name_buf, "redstone_wall_torch") ||
+           has_sub(_rspw_name_buf, "redstone_torch") || has_sub(_rspw_name_buf, "pressure_plate") ||
+           has_sub(_rspw_name_buf, "copper_bulb") || has_sub(_rspw_name_buf, "sculk_sensor") ||
+           _rspw_name_buf == "minecraft:dispenser" ||
+           _rspw_name_buf == "minecraft:dropper" || _rspw_name_buf == "minecraft:hopper" ||
+           _rspw_name_buf == "minecraft:observer" || _rspw_name_buf == "minecraft:piston" ||
+           _rspw_name_buf == "minecraft:sticky_piston" || _rspw_name_buf == "minecraft:target" ||
+           _rspw_name_buf == "minecraft:crafter";
 }
 
 // --- Comparator analog output storage ----------------------------------------------
@@ -102,12 +115,12 @@ fn mounted_attach_dir(id: u16) -> u8 {
         return dir_opposite(get_facing(id));
     }
     if is_lever(id) || is_button(id) {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(id, st);
-        var face_val: u8[>..] = [];
-        if get_prop_value(st, "face", face_val) {
-            if face_val == "floor" { return DIR_DOWN; }
-            if face_val == "ceiling" { return DIR_UP; }
+        _rspw_st_buf.clear();
+        blocks::append_canonical_state(id, _rspw_st_buf);
+        _rspw_val_buf.clear();
+        if get_prop_value(_rspw_st_buf, "face", _rspw_val_buf) {
+            if _rspw_val_buf == "floor" { return DIR_DOWN; }
+            if _rspw_val_buf == "ceiling" { return DIR_UP; }
             return dir_opposite(get_facing(id));
         }
         return DIR_DOWN;
@@ -119,29 +132,39 @@ fn mounted_attach_dir(id: u16) -> u8 {
 
 // Returns true if block `id` exposes a full sturdy top surface capable of supporting
 // redstone wire, repeaters, and comparators (full blocks, glass, glowstone, top/double
-// slabs, upside-down stairs; rejects air, fluids, bottom slabs, and bottom stairs).
+// slabs, upside-down stairs, closed top trapdoors; rejects air, fluids, bottom slabs/stairs,
+// and bottom or open trapdoors).
 fn has_sturdy_top_face(id: u16) -> bool {
     if blocks::is_air_like(id) || blocks::is_fluid(id) { return false; }
     if !blocks::is_solid(id) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    if has_sub(name, "slab") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(id, st);
-        var tval: u8[>..] = [];
-        if get_prop_value(st, "type", tval) {
-            return tval == "top" || tval == "double";
+    _rspw_name_buf.clear();
+    blocks::append_name(id, _rspw_name_buf);
+    if has_sub(_rspw_name_buf, "slab") {
+        _rspw_st_buf.clear();
+        blocks::append_canonical_state(id, _rspw_st_buf);
+        _rspw_val_buf.clear();
+        if get_prop_value(_rspw_st_buf, "type", _rspw_val_buf) {
+            return _rspw_val_buf == "top" || _rspw_val_buf == "double";
         }
         return false;
     }
-    if has_sub(name, "stairs") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(id, st);
-        var hval: u8[>..] = [];
-        if get_prop_value(st, "half", hval) {
-            return hval == "top";
+    if has_sub(_rspw_name_buf, "stairs") {
+        _rspw_st_buf.clear();
+        blocks::append_canonical_state(id, _rspw_st_buf);
+        _rspw_val_buf.clear();
+        if get_prop_value(_rspw_st_buf, "half", _rspw_val_buf) {
+            return _rspw_val_buf == "top";
         }
         return false;
+    }
+    if has_sub(_rspw_name_buf, "trapdoor") {
+        _rspw_st_buf.clear();
+        blocks::append_canonical_state(id, _rspw_st_buf);
+        _rspw_val_buf.clear();
+        let is_top = get_prop_value(_rspw_st_buf, "half", _rspw_val_buf) && _rspw_val_buf == "top";
+        _rspw_val_buf.clear();
+        let is_open = get_prop_value(_rspw_st_buf, "open", _rspw_val_buf) && _rspw_val_buf == "true";
+        return is_top && !is_open;
     }
     return true;
 }
@@ -185,12 +208,12 @@ fn wire_power_of(id: u16) -> u8 {
 }
 
 fn wire_side_prop(id: u16, d: u8) -> u8 {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    var val: u8[>..] = [];
-    if !get_prop_value(st, dir_name(d), val) { return WIRE_NONE; }
-    if val == "side" { return WIRE_SIDE; }
-    if val == "up" { return WIRE_UP; }
+    _rspw_st_buf.clear();
+    blocks::append_canonical_state(id, _rspw_st_buf);
+    _rspw_val_buf.clear();
+    if !get_prop_value(_rspw_st_buf, dir_name(d), _rspw_val_buf) { return WIRE_NONE; }
+    if _rspw_val_buf == "side" { return WIRE_SIDE; }
+    if _rspw_val_buf == "up" { return WIRE_UP; }
     return WIRE_NONE;
 }
 
@@ -226,11 +249,14 @@ fn wire_connects_to_neighbor(nb: u16, d: u8) -> bool {
         // in dir_opposite(obs_facing) which must equal dir_opposite(d), i.e., obs_facing == d.
         return get_facing(nb) == d;
     }
-    var name: u8[>..] = [];
-    blocks::append_name(nb, name);
-    return name == "minecraft:daylight_detector" || name == "minecraft:target" ||
-           name == "minecraft:tripwire_hook" || name == "minecraft:trapped_chest" ||
-           name == "minecraft:lectern" || name == "minecraft:lightning_rod";
+    _rspw_name_buf.clear();
+    blocks::append_name(nb, _rspw_name_buf);
+    return _rspw_name_buf == "minecraft:daylight_detector" || _rspw_name_buf == "minecraft:target" ||
+           _rspw_name_buf == "minecraft:tripwire_hook" || _rspw_name_buf == "minecraft:trapped_chest" ||
+           _rspw_name_buf == "minecraft:lectern" || _rspw_name_buf == "minecraft:jukebox" ||
+           has_sub(_rspw_name_buf, "lightning_rod") ||
+           _rspw_name_buf == "minecraft:detector_rail" || _rspw_name_buf == "minecraft:sculk_sensor" ||
+           _rspw_name_buf == "minecraft:calibrated_sculk_sensor";
 }
 
 // Computes vanilla directional connections (north, east, south, west) for wire at (x, y, z).
@@ -284,9 +310,9 @@ fn compute_wire_connections(w: world::World&, x: i32, y: i32, z: i32) -> u8, u8,
 
 fn build_wire_state(n: u8, e: u8, s: u8, w_conn: u8, power: u8) -> u16, bool {
     let clamped: u8 = if power > 15 { 15 } else { power };
-    var st: u8[>..] = [];
+    _rspw_st_buf.clear();
     format(
-        st,
+        _rspw_st_buf,
         "minecraft:redstone_wire[east=",
         wire_conn_name(e),
         ",north=",
@@ -299,7 +325,7 @@ fn build_wire_state(n: u8, e: u8, s: u8, w_conn: u8, power: u8) -> u16, bool {
         wire_conn_name(w_conn),
         "]",
     );
-    let nid = blocks::id_by_state_str(st);
+    let nid = blocks::id_by_state_str(_rspw_st_buf);
     if nid >= 0 { return nid as u16, true; }
     return blocks::REDSTONE_WIRE, false;
 }

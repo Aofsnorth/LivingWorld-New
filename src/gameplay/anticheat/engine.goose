@@ -244,7 +244,7 @@ fn check_movement(dx: f64, dy: f64, dz: f64, on_ground: bool, creative: bool, pr
         if prof.violations < 2147483647 { prof.violations++; }
         return false;
     }
-    if on_ground || dy < -0.05 {
+    if on_ground || dy < FLOATING_DY_THRESHOLD {
         prof.air_ticks = 0;
     } else {
         if prof.air_ticks < 2147483647 { prof.air_ticks++; }
@@ -252,6 +252,28 @@ fn check_movement(dx: f64, dy: f64, dz: f64, on_ground: bool, creative: bool, pr
             if prof.violations < 2147483647 { prof.violations++; }
             return false;
         }
+    }
+    return true;
+}
+
+// Vanilla Java 26.3 ServerGamePacketListenerImpl floating kick tracker:
+// counts consecutive ticks with dy >= -0.03125 without ground/support/exemption and returns false
+// (kick: multiplayer.disconnect.flying) once air_ticks exceeds MAX_AIR_TICKS (80 ticks = 4.0s).
+fn check_floating_tick(
+    prof:               Profile&,
+    dy:                 f64,
+    exempt:             bool,
+    allow_flight:       bool,
+    has_support_around: bool,
+) -> bool {
+    if prof.exempt || exempt || allow_flight || has_support_around || (is_finite(dy) && dy < FLOATING_DY_THRESHOLD) {
+        prof.air_ticks = 0;
+        return true;
+    }
+    if prof.air_ticks < 2147483647 { prof.air_ticks++; }
+    if prof.air_ticks > MAX_AIR_TICKS {
+        if prof.violations < 2147483647 { prof.violations++; }
+        return false;
     }
     return true;
 }
@@ -349,9 +371,13 @@ fn check_player_move_dt(
     };
     let base_limit = if sprinting || !on_ground || dy > 0.05 { 13.5 } else { 8.5 };
     let max_dist = base_limit * mult * eff_dt;
+    let ticks = eff_dt / 0.05;
+    let max_3d_sq = MOVED_TOO_QUICKLY_MAX_SQ * ticks * ticks;
+    let h_dist_sq = dx * dx + dz * dz;
     if is_finite(fx) && is_finite(fy) && is_finite(fz)
         && is_finite(tx) && is_finite(ty) && is_finite(tz)
-        && dx * dx + dz * dz < max_dist * max_dist
+        && h_dist_sq < max_dist * max_dist
+        && h_dist_sq + dy * dy < max_3d_sq
     {
         return true;
     }
@@ -445,7 +471,6 @@ fn check_player_attack_dim(
     exempt: bool,
 ) -> bool {
     if p_dim != t_dim && (!g_engine.cfg.enabled || exempt) { return false; }
-    if p_dim != t_dim && (!g_engine.cfg.enabled || exempt) { return false; }
     if !g_engine.cfg.enabled || exempt { return true; }
     let ctx = make_ctx_dim(key, px, py, pz, yaw, pitch, false, true, exempt, p_dim);
     var ev = AttackEvent {
@@ -487,7 +512,28 @@ fn check_player_block_reach(
     prof:     Profile&,
 ) -> bool {
     if !g_engine.cfg.enabled || prof.exempt { return true; }
-    return check_reach(px, py + 1.62, pz, bx + 0.5, by + 0.5, bz + 0.5, creative, prof);
+    return check_reach(px, py + PLAYER_EYE_STANDING, pz, bx + 0.5, by + 0.5, bz + 0.5, creative, prof);
+}
+
+// Dimension-aware sibling of `check_player_block_reach` accepting explicit pose eye height
+// (`player_eye_height`: standing 1.62, sneak 1.27, swim/crawl/elytra 0.4, sleep 0.2).
+fn check_player_block_reach_dim_eye(
+    p_dim:      i32,
+    px:         f64,
+    py:         f64,
+    pz:         f64,
+    eye_height: f64,
+    b_dim:      i32,
+    bx:         i32,
+    by:         i32,
+    bz:         i32,
+    creative:   bool,
+    prof:       Profile&,
+) -> bool {
+    if p_dim != b_dim && (!g_engine.cfg.enabled || prof.exempt) { return false; }
+    if !g_engine.cfg.enabled || prof.exempt { return true; }
+    let eye = if is_finite(eye_height) { eye_height } else { PLAYER_EYE_STANDING };
+    return check_reach_dim(p_dim, px, py + eye, pz, b_dim, bx + 0.5, by + 0.5, bz + 0.5, creative, prof);
 }
 
 // Dimension-aware sibling of `check_player_block_reach`; rejects cross-dimension block actions.
@@ -503,7 +549,5 @@ fn check_player_block_reach_dim(
     creative: bool,
     prof:     Profile&,
 ) -> bool {
-    if p_dim != b_dim && (!g_engine.cfg.enabled || prof.exempt) { return false; }
-    if !g_engine.cfg.enabled || prof.exempt { return true; }
-    return check_reach_dim(p_dim, px, py + 1.62, pz, b_dim, bx + 0.5, by + 0.5, bz + 0.5, creative, prof);
+    return check_player_block_reach_dim_eye(p_dim, px, py, pz, PLAYER_EYE_STANDING, b_dim, bx, by, bz, creative, prof);
 }

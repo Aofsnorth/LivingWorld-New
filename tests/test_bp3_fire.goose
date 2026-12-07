@@ -441,7 +441,7 @@ fn test_spread_box_bounds_difficulty_and_rule_reschedule() {
     var peace_jungle_spread: i32 = 0;
     var r_hp = fire::java_rng_from_seed(98765);
     var r_pj = fire::java_rng_from_seed(98765);
-    for _ in 120 {
+    for _ in 400 {
         w.difficulty = 3;
         world::set_block(w, 8, 64, 24, fire::fire_state_id(0, false, false, false, false, false));
         world::set_block(w, 9, 64, 24, blocks::AIR);

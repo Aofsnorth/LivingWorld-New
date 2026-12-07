@@ -74,7 +74,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-linux-x64.tar.gz" -o goose.tar.gz
+          curl -fsSL --retry 3 --retry-all-errors "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-linux-x64.tar.gz" -o goose.tar.gz
           echo "${GOOSE_SHA256_LINUX_X64}  goose.tar.gz" | sha256sum -c -
           mkdir -p "$HOME/.local/goose"
           tar -xzf goose.tar.gz -C "$HOME/.local/goose"
@@ -85,7 +85,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-macos-arm64.tar.gz" -o goose.tar.gz
+          curl -fsSL --retry 3 --retry-all-errors "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-macos-arm64.tar.gz" -o goose.tar.gz
           echo "${GOOSE_SHA256_MACOS_ARM64}  goose.tar.gz" | shasum -a 256 -c -
           mkdir -p "$HOME/.local/goose"
           tar -xzf goose.tar.gz -C "$HOME/.local/goose"
@@ -132,8 +132,8 @@ jobs:
           mkdir -p "dist/${TARGET}"
           goose build -o "dist/${TARGET}/livingworld" livingworld.goose
           goose build -o "dist/${TARGET}/worldconvert" tools/cli/worldconvert.goose
-          goose build -o "dist/${TARGET}/packconvert" tools/packconvert.goose
-          goose build -o "dist/${TARGET}/worldstat" tools/worldstat.goose
+          goose build -o "dist/${TARGET}/packconvert" tools/cli/packconvert.goose
+          goose build -o "dist/${TARGET}/worldstat" tools/cli/worldstat.goose
           "./dist/${TARGET}/livingworld" --version
 
       - name: Build server & CLI tools (Windows)
@@ -147,8 +147,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist\$env:TARGET" | Out-Null
           goose build -o "dist\$env:TARGET\livingworld.exe" livingworld.goose
           goose build -o "dist\$env:TARGET\worldconvert.exe" tools/cli/worldconvert.goose
-          goose build -o "dist\$env:TARGET\packconvert.exe" tools/packconvert.goose
-          goose build -o "dist\$env:TARGET\worldstat.exe" tools/worldstat.goose
+          goose build -o "dist\$env:TARGET\packconvert.exe" tools/cli/packconvert.goose
+          goose build -o "dist\$env:TARGET\worldstat.exe" tools/cli/worldstat.goose
           & ".\dist\$env:TARGET\livingworld.exe" --version
 
       - name: Upload build artifacts

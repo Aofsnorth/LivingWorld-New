@@ -248,10 +248,21 @@ fn handle_player_or_crafting_click(
                             let _ = quick_move_to_player_inv_main_first(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx]);
                             broadcast_player_equipment(s, pmgr, c);
                         } else {
-                            // Main (9..35) or hotbar (0..8): equip armor into matching empty armor slot first
+                            // Main (9..35) or hotbar (0..8): equip armor into matching empty armor slot first,
+                            // or equip minecraft:shield into empty offhand slot (45 -> inv[40]) per Java 26.3.
                             let arm = armor_slot_for_item(st.item_id);
                             if arm >= 0 && item::is_empty(pmgr.players[c.player_idx].inventory[arm]) {
                                 pmgr.players[c.player_idx].inventory[arm] = item::ItemStack { item_id: st.item_id, count: 1, durability: st.durability, potion_id: st.potion_id };
+                                if st.count <= 1 {
+                                    pmgr.players[c.player_idx].inventory[inv_idx] = item::empty_stack();
+                                } else {
+                                    pmgr.players[c.player_idx].inventory[inv_idx].count--;
+                                }
+                                broadcast_player_equipment(s, pmgr, c);
+                            } else if item::props(st.item_id).name == "minecraft:shield"
+                                && item::is_empty(pmgr.players[c.player_idx].inventory[player::SLOT_OFFHAND_LEGACY])
+                            {
+                                pmgr.players[c.player_idx].inventory[player::SLOT_OFFHAND_LEGACY] = item::ItemStack { item_id: st.item_id, count: 1, durability: st.durability, potion_id: st.potion_id };
                                 if st.count <= 1 {
                                     pmgr.players[c.player_idx].inventory[inv_idx] = item::empty_stack();
                                 } else {
@@ -323,7 +334,128 @@ fn handle_player_or_crafting_click(
     }
 }
 
+const PLAYER_INV_CONTAINER_SLOTS: i32 = 36; // 27 main + 9 hotbar
+const CRAFTING_TOP_SLOT_COUNT:    i32 = 10; // 1 result + 9 grid (total 46)
+const ENCHANT_TOP_SLOT_COUNT:     i32 = 2;  // 0=item, 1=lapis (total 38)
+const ENCHANT_CONTENT_SLOT_COUNT: i32 = ENCHANT_TOP_SLOT_COUNT + PLAYER_INV_CONTAINER_SLOTS;
+const CRAFTER_GRID_SLOT_COUNT:    i32 = 9;  // 0..8 input grid
+// Live Java 26.3 CrafterMenu layout: 9 grid (0..8) + 27 main (9..35) + 9 hotbar (36..44) + 1 trailing result (45).
+const CRAFTER_CONTENT_SLOT_COUNT: i32 = CRAFTER_GRID_SLOT_COUNT + PLAYER_INV_CONTAINER_SLOTS + 1;
 const BREWING_CONTENT_SLOT_COUNT: i32 = 41; // 5 brewing (3 bottles + ingredient + fuel) + 27 main + 9 hotbar
+
+// Reusable non-reentrant scratch buffer for container-open CB_PLAY_SET_CONTENT framing.
+var g_jcont_open_body: u8[>..] = [];
+
+// Emit CB_PLAY_SET_CONTENT for containers with `top_slots` empty top slots followed by
+// 27 main inventory slots (inventory[9..35]), 9 hotbar slots (inventory[0..8]), and `carried`.
+fn encode_empty_top_container_content(
+    out:       u8[>..]&,
+    win_id:    i32,
+    state_id:  i32,
+    top_slots: i32,
+    p:         player::Player&,
+    carried:   item::ItemStack,
+) {
+    let safe_top = if top_slots > 0 { top_slots } else { 0 };
+    g_jcont_open_body.clear();
+    codec::write_i32(g_jcont_open_body, win_id);
+    codec::write_i32(g_jcont_open_body, state_id);
+    codec::write_i32(g_jcont_open_body, safe_top + PLAYER_INV_CONTAINER_SLOTS);
+    for _ in safe_top { java_packets::write_slot_stack(g_jcont_open_body, item::empty_stack()); }
+    for i in CHEST_SLOT_COUNT { java_packets::write_slot_stack(g_jcont_open_body, p.inventory[player::HOTBAR_SIZE + i]); }
+    for i in player::HOTBAR_SIZE { java_packets::write_slot_stack(g_jcont_open_body, p.inventory[i]); }
+    java_packets::write_slot_stack(g_jcont_open_body, carried);
+    codec::frame_java_packet(out, java_packets::CB_PLAY_SET_CONTENT, g_jcont_open_body);
+}
+
+// Emit CB_PLAY_SET_CONTENT (38 slots + carried) for EnchantmentMenu:
+// c.enchant_slots[0..1] + 27 main inventory + 9 hotbar + carried.
+fn encode_enchant_content(
+    out:      u8[>..]&,
+    win_id:   i32,
+    state_id: i32,
+    c:        JavaConn&,
+    p:        player::Player&,
+    carried:  item::ItemStack,
+) {
+    g_jcont_open_body.clear();
+    codec::write_i32(g_jcont_open_body, win_id);
+    codec::write_i32(g_jcont_open_body, state_id);
+    codec::write_i32(g_jcont_open_body, ENCHANT_CONTENT_SLOT_COUNT);
+    java_packets::write_slot_stack(g_jcont_open_body, c.enchant_slots[0]);
+    java_packets::write_slot_stack(g_jcont_open_body, c.enchant_slots[1]);
+    for i in CHEST_SLOT_COUNT { java_packets::write_slot_stack(g_jcont_open_body, p.inventory[player::HOTBAR_SIZE + i]); }
+    for i in player::HOTBAR_SIZE { java_packets::write_slot_stack(g_jcont_open_body, p.inventory[i]); }
+    java_packets::write_slot_stack(g_jcont_open_body, carried);
+    codec::frame_java_packet(out, java_packets::CB_PLAY_SET_CONTENT, g_jcont_open_body);
+}
+
+// Return the Java 26.3 (Protocol 777) leading container slot count before the 36 player inventory slots.
+// Note: MENU_TYPE_CRAFTER_3X3 has 1 additional trailing result slot at index 45 (total 46), and
+// MENU_TYPE_LECTERN has 0 player inventory slots (total 1). Returns -1 for unknown menu IDs.
+fn workstation_top_slot_count(menu_type: i32) -> i32 {
+    if menu_type == MENU_TYPE_GENERIC_9X1 || menu_type == MENU_TYPE_GENERIC_3X3 || menu_type == MENU_TYPE_CRAFTER_3X3 {
+        return 9;
+    }
+    if menu_type == MENU_TYPE_GENERIC_9X2 { return 18; }
+    if menu_type == MENU_TYPE_GENERIC_9X3 || menu_type == MENU_TYPE_SHULKER_BOX { return 27; }
+    if menu_type == MENU_TYPE_GENERIC_9X4 { return 36; }
+    if menu_type == MENU_TYPE_GENERIC_9X5 { return 45; }
+    if menu_type == MENU_TYPE_GENERIC_9X6 { return 54; }
+    if menu_type == MENU_TYPE_ANVIL
+        || menu_type == MENU_TYPE_BLAST_FURNACE
+        || menu_type == MENU_TYPE_FURNACE
+        || menu_type == MENU_TYPE_GRINDSTONE
+        || menu_type == MENU_TYPE_MERCHANT
+        || menu_type == MENU_TYPE_SMOKER
+        || menu_type == MENU_TYPE_CARTOGRAPHY_TABLE
+    {
+        return 3;
+    }
+    if menu_type == MENU_TYPE_BEACON || menu_type == MENU_TYPE_LECTERN { return 1; }
+    if menu_type == MENU_TYPE_BREWING_STAND || menu_type == MENU_TYPE_HOPPER { return 5; }
+    if menu_type == MENU_TYPE_CRAFTING { return CRAFTING_TOP_SLOT_COUNT; }
+    if menu_type == MENU_TYPE_ENCHANTMENT || menu_type == MENU_TYPE_STONECUTTER { return 2; }
+    if menu_type == MENU_TYPE_LOOM || menu_type == MENU_TYPE_SMITHING { return 4; }
+    return -1;
+}
+
+// Emit CB_PLAY_SET_CONTENT matching Java 26.3 exact slot count and layout for any workstation menu ID.
+fn encode_workstation_container_content(
+    out:       u8[>..]&,
+    win_id:    i32,
+    state_id:  i32,
+    menu_type: i32,
+    p:         player::Player&,
+    carried:   item::ItemStack,
+) {
+    if menu_type == MENU_TYPE_CRAFTER_3X3 {
+        g_jcont_open_body.clear();
+        codec::write_i32(g_jcont_open_body, win_id);
+        codec::write_i32(g_jcont_open_body, state_id);
+        codec::write_i32(g_jcont_open_body, CRAFTER_CONTENT_SLOT_COUNT);
+        for _ in CRAFTER_GRID_SLOT_COUNT { java_packets::write_slot_stack(g_jcont_open_body, item::empty_stack()); }
+        for i in CHEST_SLOT_COUNT { java_packets::write_slot_stack(g_jcont_open_body, p.inventory[player::HOTBAR_SIZE + i]); }
+        for i in player::HOTBAR_SIZE { java_packets::write_slot_stack(g_jcont_open_body, p.inventory[i]); }
+        java_packets::write_slot_stack(g_jcont_open_body, item::empty_stack()); // slot 45: non-interactive result preview
+        java_packets::write_slot_stack(g_jcont_open_body, carried);
+        codec::frame_java_packet(out, java_packets::CB_PLAY_SET_CONTENT, g_jcont_open_body);
+        return;
+    }
+    if menu_type == MENU_TYPE_LECTERN {
+        g_jcont_open_body.clear();
+        codec::write_i32(g_jcont_open_body, win_id);
+        codec::write_i32(g_jcont_open_body, state_id);
+        codec::write_i32(g_jcont_open_body, 1);
+        java_packets::write_slot_stack(g_jcont_open_body, item::empty_stack());
+        java_packets::write_slot_stack(g_jcont_open_body, carried);
+        codec::frame_java_packet(out, java_packets::CB_PLAY_SET_CONTENT, g_jcont_open_body);
+        return;
+    }
+    let top_slots = workstation_top_slot_count(menu_type);
+    if top_slots < 0 { return; }
+    encode_empty_top_container_content(out, win_id, state_id, top_slots, p, carried);
+}
 
 fn encode_brewing_stand_content(
     out:      u8[>..]&,
@@ -360,9 +492,19 @@ fn handle_container_click(
     let win_id, _, slot, button, mode, ok = java_packets::decode_container_click(payload);
     if !ok { return; }
     c.state_id++;
+    // BH-R1-182: Enforce reach and block-existence validation (Vanilla AbstractContainerMenu.stillValid)
+    // for all non-player windows before processing drags, outside drops, or slot clicks.
+    if win_id != 0 {
+        if c.open_window_id <= 0 || win_id != c.open_window_id { return; }
+        if !java_open_container_still_valid(c, w, pmgr.players[c.player_idx]) {
+            close_open_barrel_for_conn(s, c, w, pmgr);
+            force_close_invalid_container(c, pmgr, drop_store);
+            return;
+        }
+    }
     // Mode 5: QUICK_CRAFT drag-painting (left-drag even split, right-drag 1 per slot, middle-drag creative)
     if mode == CLICK_MODE_QUICK_CRAFT {
-        handle_quick_craft_drag(c, win_id, slot, button, pmgr, containers);
+        handle_quick_craft_drag(c, win_id, slot, button, w, pmgr, drop_store, containers);
         return;
     }
     // Drop cursor outside window (slot == -999)
@@ -382,12 +524,22 @@ fn handle_container_click(
         return;
     }
     if slot < 0 { return; }
-    let has_open_win = c.open_window_id > 0 && win_id == c.open_window_id && c.open_dim == pmgr.players[c.player_idx].dim;
+    let has_open_win = win_id != 0 && c.open_window_id > 0 && win_id == c.open_window_id && c.open_dim == pmgr.players[c.player_idx].dim;
     let is_table = has_open_win && c.open_window_type == MENU_TYPE_CRAFTING;
     let is_chest = has_open_win && (c.open_window_type == MENU_TYPE_GENERIC_9X3 || c.open_window_type == MENU_TYPE_SHULKER_BOX);
     let is_furnace = has_open_win && (c.open_window_type == MENU_TYPE_FURNACE || c.open_window_type == MENU_TYPE_BLAST_FURNACE || c.open_window_type == MENU_TYPE_SMOKER);
     let is_enchant = has_open_win && c.open_window_type == MENU_TYPE_ENCHANTMENT;
     let is_brewing = has_open_win && c.open_window_type == MENU_TYPE_BREWING_STAND;
+    let is_hopper = has_open_win && c.open_window_type == MENU_TYPE_HOPPER;
+    let is_dispenser = has_open_win && c.open_window_type == MENU_TYPE_GENERIC_3X3;
+    let is_crafter = has_open_win && c.open_window_type == MENU_TYPE_CRAFTER_3X3;
+    let is_ws_temp = has_open_win && (c.open_window_type == MENU_TYPE_ANVIL
+        || c.open_window_type == MENU_TYPE_GRINDSTONE
+        || c.open_window_type == MENU_TYPE_SMITHING
+        || c.open_window_type == MENU_TYPE_STONECUTTER
+        || c.open_window_type == MENU_TYPE_LOOM
+        || c.open_window_type == MENU_TYPE_CARTOGRAPHY_TABLE
+        || c.open_window_type == MENU_TYPE_BEACON);
     let is_player_win = win_id == 0;
     if is_chest {
         handle_chest_container_click(c, win_id, slot, button, mode, pmgr, drop_store, containers);
@@ -397,7 +549,21 @@ fn handle_container_click(
         handle_enchant_container_click(c, win_id, slot, button, mode, w, pmgr);
     } else if is_brewing {
         handle_brewing_stand_container_click(s, c, win_id, slot, button, mode, w, pmgr, drop_store);
+    } else if is_hopper {
+        handle_hopper_container_click(c, win_id, slot, button, mode, pmgr, drop_store, containers);
+    } else if is_dispenser {
+        handle_dispenser_container_click(c, win_id, slot, button, mode, w, pmgr, drop_store, containers);
+    } else if is_crafter {
+        handle_crafter_container_click(c, win_id, slot, button, mode, pmgr, drop_store);
+    } else if is_ws_temp {
+        handle_workstation_menu_click(c, win_id, slot, button, mode, w, pmgr, drop_store);
     } else if is_player_win || is_table {
         handle_player_or_crafting_click(s, c, win_id, slot, button, mode, is_player_win, is_table, pmgr, drop_store);
+    } else if has_open_win {
+        // Fallback resync on any remaining menu type so client slots/cursor never desync.
+        var rpkt: u8[>..] = [];
+        encode_workstation_container_content(rpkt, win_id, c.state_id, c.open_window_type, pmgr.players[c.player_idx], c.cursor);
+        java_packets::encode_set_cursor_item(rpkt, c.cursor);
+        send_conn(c, rpkt);
     }
 }

@@ -7,6 +7,7 @@ import binary;
 import core.net;
 import core.logging;
 import gameplay.blocks;
+import gameplay.item;
 import gameplay.permission;
 import command.command;
 import plugin.plugin;
@@ -18,6 +19,8 @@ import entity.mob;
 import entity.boss;
 import entity.sound;
 import protocol.codec;
+import protocol.nbt;
+import protocol.blockconv;
 import protocol.java_packets;
 import protocol.java.types;
 import protocol.java.transport;
@@ -28,6 +31,7 @@ import protocol.java.play_actions_quickmove;
 const TP_GRACE_NS_COMMAND:   i64 = 1000000000;
 const TP_ID_COMMAND:         i32 = 2;
 const CB_PLAY_CHUNKS_BIOMES: i32 = 13; // MC 26.3 play/clientbound/minecraft:chunks_biomes
+const CB_PLAY_DISCONNECT:    i32 = 32; // MC 26.3 play/clientbound/minecraft:disconnect
 const RESPAWN_KEEP_ALL_DATA: u8  = 3;  // 0x01 KEEP_ATTRIBUTES | 0x02 KEEP_ENTITY_DATA
 
 // Hoisted non-aliasing module-level scratch buffers for Java chat, command, and /fillbiome packet encoding.
@@ -38,6 +42,8 @@ var _chat_biome_pkt_buf:  u8[>..] = [];
 var _chat_line_buf:       u8[>..] = [];
 var _chat_cmd_log_buf:    u8[>..] = [];
 var _chat_pkt_buf:        u8[>..] = [];
+var _chat_nbt_doc = nbt::NbtDoc {};
+var _chat_nbt_err: u8[>..] = [];
 
 // Encode one 4x4x4 (64-cell) biome PalettedContainer matching Java 26.3 & chunks.goose:240-314.
 fn append_chunk_biomes_section(sec_data: u8[>..]&, c: chunk::Chunk&, sec: i32) {
@@ -257,6 +263,203 @@ fn drain_pending_falling_summons(out: PendingFallingSummon[>..]&) {
     g_pending_falling_summons.clear();
 }
 
+fn find_cmd_first_arg(cmd_str: const u8[:], bare: const u8[:], full: const u8[:]) -> u8[..160] {
+    let empty: u8[..160] = "";
+    let args = command::tokenize_args(cmd_str);
+    for i in args.tokens.len {
+        if i + 1 >= args.tokens.len { break; }
+        if i == 0 || command::canonical_command(args.tokens[i - 1]) == "run" {
+            let tok = command::canonical_command(args.tokens[i]);
+            let nm: const u8[:] = if tok.len > 0 && tok[0] == '/' { tok[1..] } else { tok };
+            if nm == bare || nm == full { return args.tokens[i + 1]; }
+            if nm != "execute" && nm != "minecraft:execute" { break; }
+        }
+    }
+    return empty;
+}
+
+fn is_java_ban_ip_match(peer_ip: const u8[:], target: const u8[:]) -> bool {
+    if peer_ip.len == 0 || target.len == 0 { return false; }
+    if command::is_valid_ipv4_or_v6(target) && command::eq_ci(peer_ip, target) { return true; }
+    // CommandResult.target_name caps at 32 bytes, truncating uncompressed IPv6 (>32 chars).
+    return target.len == 32 && peer_ip.len > 32 && command::is_ip_banned(peer_ip) && command::eq_ci(peer_ip[..32], target);
+}
+
+fn kick_conns_by_ip(s: Server&, target: const u8[:], reason: const u8[:]) -> i32 {
+    if target.len == 0 { return 0; }
+    var kicked: i32 = 0;
+    for &tc in s.conns {
+        if tc.fd < 0 || tc.tx_error || !is_java_ban_ip_match(tc.peer_ip, target) { continue; }
+        _chat_pkt_buf.clear();
+        match tc.state {
+            Play => {
+                _chat_biome_body_buf.clear();
+                if reason.len > 0 { nbt::write_translate_component(_chat_biome_body_buf, "multiplayer.disconnect.banned_ip.reason", reason); }
+                else { nbt::begin_network_compound(_chat_biome_body_buf); nbt::write_string(_chat_biome_body_buf, "translate", "multiplayer.disconnect.banned_ip"); nbt::end_compound(_chat_biome_body_buf); }
+                codec::frame_java_packet(_chat_pkt_buf, CB_PLAY_DISCONNECT, _chat_biome_body_buf);
+            },
+            Configuration => { _chat_line_buf.clear(); format(_chat_line_buf, "You have been IP banned from this server", if reason.len > 0 { ": " } else { "." }, reason); java_packets::encode_config_disconnect(_chat_pkt_buf, _chat_line_buf); },
+            Login => {
+                _chat_line_buf.clear();
+                if reason.len > 0 { _chat_biome_body_buf.clear(); append_slp_json_escaped(reason, _chat_biome_body_buf); format(_chat_line_buf, "{\"translate\":\"multiplayer.disconnect.banned_ip.reason\",\"with\":[\"", _chat_biome_body_buf, "\"]}"); }
+                else { _chat_line_buf.append("{\"translate\":\"multiplayer.disconnect.banned_ip\"}"); }
+                java_packets::encode_login_disconnect(_chat_pkt_buf, _chat_line_buf);
+            },
+            _ => {},
+        }
+        if _chat_pkt_buf.len > 0 { send_conn(tc, _chat_pkt_buf); flush_tx(tc); }
+        tc.state = ConnState.Closed; tc.tx_error = true; kicked++;
+    }
+    return kicked;
+}
+
+fn bind_temp_java_ban_ip(s: Server&, c: JavaConn&, cmd_str: const u8[:]) -> u8[..32], bool {
+    let empty: u8[..32] = "";
+    let tok = find_cmd_first_arg(cmd_str, "ban-ip", "minecraft:ban-ip");
+    if tok.len == 0 || command::is_valid_ipv4_or_v6(tok) { return empty, false; }
+    let _, already = command::find_online_peer_ip(tok);
+    if already { return empty, false; }
+    for &tc in s.conns {
+        if tc.fd >= 0 && !tc.tx_error && command::is_valid_ipv4_or_v6(tc.peer_ip) && command::eq_ci(tc.username, tok) { command::set_online_peer_ip(tc.username, tc.peer_ip); return tc.username, true; }
+    }
+    if c.fd >= 0 && !c.tx_error && command::is_valid_ipv4_or_v6(c.peer_ip) && command::eq_ci(c.username, tok) { command::set_online_peer_ip(c.username, c.peer_ip); return c.username, true; }
+    return empty, false;
+}
+
+fn nbt_num_f64(doc: nbt::NbtDoc&, idx: i64) -> f64, bool {
+    let u = if nbt::is_hetero_wrapper(doc, idx) { doc.nodes[idx].first_child } else { idx };
+    if u < 0 || u >= doc.nodes.len { return 0.0, false; }
+    let t = doc.nodes[u].tag;
+    if t == nbt::TAG_BYTE || t == nbt::TAG_SHORT || t == nbt::TAG_INT || t == nbt::TAG_LONG { return doc.nodes[u].i_val, true; }
+    if t == nbt::TAG_FLOAT { let fv: f64 = doc.nodes[u].f32_val; return fv, true; }
+    if t == nbt::TAG_DOUBLE { return doc.nodes[u].f64_val, true; }
+    return 0.0, false;
+}
+
+fn nbt_int_or(doc: nbt::NbtDoc&, comp: i64, key: const u8[:], def: i32) -> i32 {
+    let u = nbt::find_child(doc, comp, key);
+    if u < 0 || u >= doc.nodes.len { return def; }
+    let t = doc.nodes[u].tag;
+    if t == nbt::TAG_BYTE || t == nbt::TAG_SHORT || t == nbt::TAG_INT || t == nbt::TAG_LONG { return doc.nodes[u].i_val as i32; }
+    return def;
+}
+
+fn nbt_flt_or(doc: nbt::NbtDoc&, comp: i64, key: const u8[:], def: f32) -> f32 {
+    let v, ok = nbt_num_f64(doc, nbt::find_child(doc, comp, key));
+    return if ok { v as f32 } else { def };
+}
+
+fn color_chan_u32(v: f64) -> u32 {
+    if !is_finite(v) || v <= 0.0 { return 0; }
+    return if v >= 1.0 { 255 } else { (floor(v * 255.0 + 0.5) as i32) as! u32 };
+}
+
+fn nbt_color_or(doc: nbt::NbtDoc&, comp: i64, key: const u8[:], with_alpha: bool, def: u32) -> u32 {
+    let idx = nbt::find_child(doc, comp, key);
+    if idx < 0 || idx >= doc.nodes.len { return def; }
+    let t = doc.nodes[idx].tag;
+    if t == nbt::TAG_BYTE || t == nbt::TAG_SHORT || t == nbt::TAG_INT || t == nbt::TAG_LONG {
+        let raw = (doc.nodes[idx].i_val as! u64) as u32;
+        return if with_alpha { raw } else { raw & 0x00FFFFFF };
+    }
+    if t != nbt::TAG_LIST || doc.nodes[idx].child_count < 3 { return def; }
+    let r, ok_r = nbt_num_f64(doc, nbt::list_elem_at(doc, idx, 0));
+    let g, ok_g = nbt_num_f64(doc, nbt::list_elem_at(doc, idx, 1));
+    let b, ok_b = nbt_num_f64(doc, nbt::list_elem_at(doc, idx, 2));
+    if !ok_r || !ok_g || !ok_b { return def; }
+    var a_u: u32 = if with_alpha { 255 } else { 0 };
+    if with_alpha && doc.nodes[idx].child_count >= 4 { let a, ok_a = nbt_num_f64(doc, nbt::list_elem_at(doc, idx, 3)); if ok_a { a_u = color_chan_u32(a); } }
+    return (a_u << 24) | (color_chan_u32(r) << 16) | (color_chan_u32(g) << 8) | color_chan_u32(b);
+}
+
+fn nbt_apply_target(doc: nbt::NbtDoc&, comp: i64, key: const u8[:], opts: java_packets::ParticleOptions&) {
+    let idx = nbt::find_child(doc, comp, key);
+    if idx < 0 || idx >= doc.nodes.len { return; }
+    if doc.nodes[idx].tag == nbt::TAG_INT_ARRAY {
+        let arr = nbt::node_int_array(doc, idx);
+        if arr.len >= 3 { opts.has_target = true; opts.target_x = arr[0]; opts.target_y = arr[1]; opts.target_z = arr[2]; }
+    } else if doc.nodes[idx].tag == nbt::TAG_LIST && doc.nodes[idx].child_count >= 3 {
+        let x, ox = nbt_num_f64(doc, nbt::list_elem_at(doc, idx, 0));
+        let y, oy = nbt_num_f64(doc, nbt::list_elem_at(doc, idx, 1));
+        let z, oz = nbt_num_f64(doc, nbt::list_elem_at(doc, idx, 2));
+        if ox && oy && oz { opts.has_target = true; opts.target_x = x; opts.target_y = y; opts.target_z = z; }
+    }
+}
+
+fn parse_particle_options(particle_type: i32, raw_tok: const u8[:]) -> java_packets::ParticleOptions {
+    var opts = java_packets::default_particle_options();
+    var brace: i64 = -1;
+    for i in raw_tok.len { if raw_tok[i] == '{' { brace = i; break; } }
+    if brace < 0 { return opts; }
+    let root, ok = nbt::parse_snbt(raw_tok[brace..], _chat_nbt_doc, _chat_nbt_err);
+    if !ok || root < 0 || _chat_nbt_doc.nodes[root].tag != nbt::TAG_COMPOUND { return opts; }
+    match sound::particle_payload_kind(particle_type) {
+        BlockState => {
+            let bn = nbt::find_child(_chat_nbt_doc, root, "block_state");
+            if bn >= 0 {
+                let sidx = if _chat_nbt_doc.nodes[bn].tag == nbt::TAG_COMPOUND { nbt::find_child(_chat_nbt_doc, bn, "Name") } else { bn };
+                if sidx >= 0 && _chat_nbt_doc.nodes[sidx].tag == nbt::TAG_STRING { let cid, ok_b = command::resolve_block_state(nbt::node_string(_chat_nbt_doc, sidx)); if ok_b { opts.block_state_id = blockconv::canonical_to_java(cid); } }
+                else { opts.block_state_id = nbt_int_or(_chat_nbt_doc, root, "block_state", opts.block_state_id); }
+            }
+        },
+        Dust => {
+            opts.color_rgb = nbt_color_or(_chat_nbt_doc, root, "color", false, opts.color_rgb as! u32) as! i32;
+            if particle_type == sound::PARTICLE_EFFECT || particle_type == sound::PARTICLE_INSTANT_EFFECT { opts.power = nbt_flt_or(_chat_nbt_doc, root, "power", opts.power); }
+            else { opts.scale = nbt_flt_or(_chat_nbt_doc, root, "scale", opts.scale); }
+        },
+        DustColorTransition => { opts.color_rgb = nbt_color_or(_chat_nbt_doc, root, "from_color", false, opts.color_rgb as! u32) as! i32; opts.to_color_rgb = nbt_color_or(_chat_nbt_doc, root, "to_color", false, opts.to_color_rgb as! u32) as! i32; opts.scale = nbt_flt_or(_chat_nbt_doc, root, "scale", opts.scale); },
+        EntityEffect => { opts.color_argb = nbt_color_or(_chat_nbt_doc, root, "color", true, opts.color_argb); },
+        ItemStack => {
+            let itn = nbt::find_child(_chat_nbt_doc, root, "item");
+            if itn >= 0 {
+                let is_cmp = _chat_nbt_doc.nodes[itn].tag == nbt::TAG_COMPOUND;
+                let sidx = if is_cmp { nbt::find_child(_chat_nbt_doc, itn, "id") } else { itn };
+                if sidx >= 0 && _chat_nbt_doc.nodes[sidx].tag == nbt::TAG_STRING { let iid = item::id_by_name(command::lower_copy96(nbt::node_string(_chat_nbt_doc, sidx))); if iid > 0 { opts.item_id = iid; } }
+                else { opts.item_id = nbt_int_or(_chat_nbt_doc, root, "item", opts.item_id); }
+                if is_cmp { opts.item_count = nbt_int_or(_chat_nbt_doc, itn, "count", opts.item_count); }
+            }
+        },
+        SculkCharge => { if particle_type == sound::PARTICLE_DRAGON_BREATH { opts.power = nbt_flt_or(_chat_nbt_doc, root, "power", opts.power); } else { opts.roll = nbt_flt_or(_chat_nbt_doc, root, "roll", opts.roll); } },
+        Shriek => { opts.delay_ticks = nbt_int_or(_chat_nbt_doc, root, "delay", opts.delay_ticks); },
+        Vibration => {
+            opts.arrival_ticks = nbt_int_or(_chat_nbt_doc, root, "arrival_in_ticks", opts.arrival_ticks);
+            let dn = nbt::find_child(_chat_nbt_doc, root, "destination");
+            if dn >= 0 && _chat_nbt_doc.nodes[dn].tag == nbt::TAG_COMPOUND {
+                let tn = nbt::find_child(_chat_nbt_doc, dn, "type");
+                let tstr: const u8[:] = if tn >= 0 && _chat_nbt_doc.nodes[tn].tag == nbt::TAG_STRING { nbt::node_string(_chat_nbt_doc, tn) } else { "" };
+                if tstr == "entity" || tstr == "minecraft:entity" { opts.position_source_type = java_packets::PARTICLE_POS_SOURCE_ENTITY; opts.entity_id = nbt_int_or(_chat_nbt_doc, dn, "source", opts.entity_id); opts.entity_eye_height = nbt_flt_or(_chat_nbt_doc, dn, "y_offset", opts.entity_eye_height); }
+                else { nbt_apply_target(_chat_nbt_doc, dn, "pos", opts); }
+            }
+        },
+        Trail => { nbt_apply_target(_chat_nbt_doc, root, "target", opts); opts.trail_color_rgb = nbt_color_or(_chat_nbt_doc, root, "color", false, opts.trail_color_rgb as! u32) as! i32; opts.duration_ticks = nbt_int_or(_chat_nbt_doc, root, "duration", opts.duration_ticks); },
+        Geyser => { opts.water_blocks = nbt_int_or(_chat_nbt_doc, root, "water_blocks", opts.water_blocks); },
+        GeyserBase => { opts.water_blocks = nbt_int_or(_chat_nbt_doc, root, "water_blocks", opts.water_blocks); opts.burst_impulse_base = nbt_flt_or(_chat_nbt_doc, root, "burst_impulse_base", opts.burst_impulse_base); },
+        None => {},
+    }
+    return opts;
+}
+
+fn encode_particle_cmd_event(out: u8[>..]&, pid: i32, ev: command::ParticleCmdEvent&, raw_tok: const u8[:]) {
+    let use_raw = raw_tok.len > 0 && command::particle_type_protocol_id(raw_tok) == pid;
+    let opts = parse_particle_options(pid, if use_raw { raw_tok } else { ev.name });
+    let spd = ev.speed as f32;
+    java_packets::encode_level_particles_with_options(out, pid, ev.force, false, ev.x, ev.y, ev.z, ev.dx as f32, ev.dy as f32, ev.dz as f32, spd, spd, spd, ev.count, java_packets::PARTICLE_RANDOM_DEFAULT, opts);
+}
+
+fn kick_banned_players(s: Server&, pmgr: player::Manager&, target_name: const u8[:], reason: const u8[:], ban_count: i32) -> i32 {
+    var kicked: i32 = 0;
+    if target_name.len > 0 && kick_player(s, pmgr, target_name, reason) { kicked++; }
+    if ban_count > 1 {
+        for ci in s.conns.len {
+            if s.conns[ci].fd >= 0 && !s.conns[ci].tx_error && command::is_banned(s.conns[ci].username) {
+                let uname: u8[..32] = s.conns[ci].username;
+                if kick_player(s, pmgr, uname, reason) { kicked++; }
+            }
+        }
+    }
+    return kicked + kick_conns_by_ip(s, target_name, reason);
+}
+
 fn handle_java_chat_msg(s: Server&, c: JavaConn&, payload: const u8[:]) {
     let msg, _, ok = codec::read_string(payload, 0, 256);
     if ok && msg.len > 0 {
@@ -398,7 +601,9 @@ fn handle_java_chat_cmd(
     let trace_command = g_damage_trace_enabled && cmd_str.len >= 7
         && (cmd_str[..7] == "effect " || cmd_str[..7] == "damage ");
     if trace_command { damage_trace_command(c.username, cmd_str, true, pmgr); }
+    let temp_ban_user, temp_ban_ok = bind_temp_java_ban_ip(s, c, cmd_str);
     let res = command::dispatch(c.username, false, cmd_str, w, pmgr, perms);
+    if temp_ban_ok { command::clear_online_peer_ip(temp_ban_user); }
     if trace_command { damage_trace_command(c.username, cmd_str, false, pmgr); }
     if res.output.len > 0 {
         _chat_pkt_buf.clear();
@@ -584,6 +789,9 @@ fn handle_java_chat_cmd(
             KickPlayer => {
                 let _ = kick_player(s, pmgr, res.target_name, res.extra_text);
             },
+            BanPlayer => {
+                let _ = kick_banned_players(s, pmgr, res.target_name, res.extra_text, res.arg_i32);
+            },
             TickChange => {
                 _chat_pkt_buf.clear();
                 java_packets::encode_ticking_state(_chat_pkt_buf, w.tick_rate, w.tick_frozen);
@@ -720,67 +928,37 @@ fn handle_java_chat_cmd(
         command::pl9_clear_sound_events();
     }
     if command::g_pl9_store.particle_events.len > 0 {
+        let raw_ptok = find_cmd_first_arg(cmd_str, "particle", "minecraft:particle");
         for ev in command::g_pl9_store.particle_events {
             let pid = if ev.particle_id >= 0 { ev.particle_id } else { command::particle_type_protocol_id(ev.name) };
-            if pid >= 0 {
-                _chat_pkt_buf.clear();
-                java_packets::encode_level_particles_with_override(
-                    _chat_pkt_buf,
-                    pid,
-                    ev.force,
-                    false,
-                    ev.x,
-                    ev.y,
-                    ev.z,
-                    ev.dx as f32,
-                    ev.dy as f32,
-                    ev.dz as f32,
-                    ev.speed as f32,
-                    0.0,
-                    0.0,
-                    ev.count,
-                );
-                let max_dist: f64 = if ev.force { 512.0 } else { 32.0 };
-                let max_dist_sq = max_dist * max_dist;
-                if ev.viewers.len > 0 {
-                    if ev.viewers == "@s" {
-                        if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
-                            let vp .= pmgr.players[c.player_idx];
-                            if vp.dim == ev.dim {
-                                let dx = vp.x - ev.x;
-                                let dy = vp.y - ev.y;
-                                let dz = vp.z - ev.z;
-                                if dx * dx + dy * dy + dz * dz < max_dist_sq {
-                                    send_conn(c, _chat_pkt_buf);
-                                }
+            if pid < 0 { continue; }
+            _chat_pkt_buf.clear();
+            encode_particle_cmd_event(_chat_pkt_buf, pid, ev, raw_ptok);
+            let max_dist_sq: f64 = if ev.force { sound::PARTICLE_RANGE_LONG_SQ } else { sound::PARTICLE_RANGE_NORMAL_SQ };
+            if ev.viewers == "@s" {
+                if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
+                    let vp .= pmgr.players[c.player_idx];
+                    if vp.dim == ev.dim && sound::particle_in_range(ev.x, ev.y, ev.z, vp.x, vp.y, vp.z, ev.force) {
+                        send_conn(c, _chat_pkt_buf);
+                    }
+                }
+            } else if ev.viewers.len > 0 && ev.viewers != "@a" {
+                let tidx = player::find_by_name(pmgr, ev.viewers);
+                if tidx >= 0 && pmgr.players[tidx].online {
+                    let vp .= pmgr.players[tidx];
+                    if vp.dim == ev.dim && sound::particle_in_range(ev.x, ev.y, ev.z, vp.x, vp.y, vp.z, ev.force) {
+                        for &tc in s.conns {
+                            if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
+                                send_conn(tc, _chat_pkt_buf);
+                                break;
                             }
-                        }
-                    } else if ev.viewers == "@a" {
-                        broadcast_play_nearby_dim(s, pmgr, ev.dim, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
-                    } else {
-                        let tidx = player::find_by_name(pmgr, ev.viewers);
-                        if tidx >= 0 && pmgr.players[tidx].online {
-                            let vp .= pmgr.players[tidx];
-                            if vp.dim == ev.dim {
-                                let dx = vp.x - ev.x;
-                                let dy = vp.y - ev.y;
-                                let dz = vp.z - ev.z;
-                                if dx * dx + dy * dy + dz * dz < max_dist_sq {
-                                    for &tc in s.conns {
-                                        if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
-                                            send_conn(tc, _chat_pkt_buf);
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            broadcast_play_nearby_dim(s, pmgr, ev.dim, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
                         }
                     }
                 } else {
                     broadcast_play_nearby_dim(s, pmgr, ev.dim, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
                 }
+            } else {
+                broadcast_play_nearby_dim(s, pmgr, ev.dim, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
             }
         }
         command::pl9_clear_particle_events();

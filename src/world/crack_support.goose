@@ -28,14 +28,21 @@ fn ends_with(hay: const u8[:], suf: const u8[:]) -> bool {
     return hay[hay.len - suf.len..hay.len] == suf;
 }
 
+var g_ck_name_a:    u8[>..] = [];
+var g_ck_name_b:    u8[>..] = [];
+var g_ck_flag_name: u8[>..] = [];
+var g_ck_flag_st:   u8[>..] = [];
+var g_ck_st_buf:    u8[>..] = [];
+var g_ck_nb_st_buf: u8[>..] = [];
+
 fn same_block_name(a: u16, b: u16) -> bool {
     if a == b { return true; }
     if blocks::is_air_like(a) || blocks::is_air_like(b) { return false; }
-    var na: u8[>..] = [];
-    var nb: u8[>..] = [];
-    blocks::append_name(a, na);
-    blocks::append_name(b, nb);
-    return na == nb;
+    g_ck_name_a.clear();
+    g_ck_name_b.clear();
+    blocks::append_name(a, g_ck_name_a);
+    blocks::append_name(b, g_ck_name_b);
+    return g_ck_name_a == g_ck_name_b;
 }
 
 fn facing_offset_from_state(st: const u8[:]) -> i32, i32, i32 {
@@ -85,69 +92,69 @@ fn crack_flags(id: u16) -> u16 {
         g_crack_flag_cache[idx] = f;
         return f;
     }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
+    g_ck_flag_name.clear();
+    blocks::append_name(id, g_ck_flag_name);
 
     if !blocks::is_fluid(id) {
-        if blocks::is_solid(id) || name == "minecraft:farmland" || name == "minecraft:dirt_path" ||
-           name == "minecraft:mud" || name == "minecraft:soul_sand" || name == "minecraft:scaffolding" ||
-           name == "minecraft:hopper" || ends_with(name, "_fence") || ends_with(name, "_wall") ||
-           ends_with(name, "_glass") {
+        if blocks::is_solid(id) || g_ck_flag_name == "minecraft:farmland" || g_ck_flag_name == "minecraft:dirt_path" ||
+           g_ck_flag_name == "minecraft:mud" || g_ck_flag_name == "minecraft:soul_sand" || g_ck_flag_name == "minecraft:scaffolding" ||
+           g_ck_flag_name == "minecraft:hopper" || ends_with(g_ck_flag_name, "_fence") || ends_with(g_ck_flag_name, "_wall") ||
+           ends_with(g_ck_flag_name, "_glass") {
             f |= CF_SUPPORT_BELOW;
-        } else if ends_with(name, "_slab") {
-            var st: u8[>..] = [];
-            blocks::append_canonical_state(id, st);
-            if has_substring(st, "type=top") || has_substring(st, "type=double") { f |= CF_SUPPORT_BELOW; }
-        } else if ends_with(name, "_stairs") {
-            var st: u8[>..] = [];
-            blocks::append_canonical_state(id, st);
-            if has_substring(st, "half=top") { f |= CF_SUPPORT_BELOW; }
+        } else if ends_with(g_ck_flag_name, "_slab") {
+            g_ck_flag_st.clear();
+            blocks::append_canonical_state(id, g_ck_flag_st);
+            if has_substring(g_ck_flag_st, "type=top") || has_substring(g_ck_flag_st, "type=double") { f |= CF_SUPPORT_BELOW; }
+        } else if ends_with(g_ck_flag_name, "_stairs") {
+            g_ck_flag_st.clear();
+            blocks::append_canonical_state(id, g_ck_flag_st);
+            if has_substring(g_ck_flag_st, "half=top") { f |= CF_SUPPORT_BELOW; }
         }
     }
 
-    if is_door_name(name) { f |= CF_DOOR; }
-    if ends_with(name, "_bed") { f |= CF_BED; }
-    if name == "minecraft:lever" || ends_with(name, "_button") { f |= CF_FACE_MOUNTED; }
-    if name == "minecraft:lantern" || name == "minecraft:soul_lantern" { f |= CF_LANTERN; }
-    if is_wall_attached_facing_away(name) { f |= CF_WALL_AWAY; }
-    if name == "minecraft:vine" { f |= CF_VINE; }
-    if name == "minecraft:lily_pad" { f |= CF_LILY_PAD; }
+    if is_door_name(g_ck_flag_name) { f |= CF_DOOR; }
+    if ends_with(g_ck_flag_name, "_bed") { f |= CF_BED; }
+    if g_ck_flag_name == "minecraft:lever" || ends_with(g_ck_flag_name, "_button") { f |= CF_FACE_MOUNTED; }
+    if g_ck_flag_name == "minecraft:lantern" || g_ck_flag_name == "minecraft:soul_lantern" { f |= CF_LANTERN; }
+    if is_wall_attached_facing_away(g_ck_flag_name) { f |= CF_WALL_AWAY; }
+    if g_ck_flag_name == "minecraft:vine" { f |= CF_VINE; }
+    if g_ck_flag_name == "minecraft:lily_pad" { f |= CF_LILY_PAD; }
 
     if id == blocks::TORCH || id == blocks::REDSTONE_TORCH || id == blocks::REDSTONE_WIRE ||
        id == blocks::SHORT_GRASS || id == blocks::WHEAT || id == blocks::SUGAR_CANE ||
        id == blocks::CACTUS || id == blocks::SNOW || id == blocks::SEAGRASS ||
-       has_substring(name, "_carpet") || has_substring(name, "pressure_plate") ||
-       has_substring(name, "rail") || has_substring(name, "_sapling") ||
-       has_substring(name, "_propagule") || has_substring(name, "repeater") ||
-       has_substring(name, "comparator") ||
-       name == "minecraft:cornflower" || name == "minecraft:torchflower" ||
-       name == "minecraft:torchflower_crop" || name == "minecraft:wildflowers" ||
-       name == "minecraft:sunflower" || name == "minecraft:flowering_azalea" ||
-       has_substring(name, "poppy") || has_substring(name, "dandelion") ||
-       has_substring(name, "tulip") || has_substring(name, "orchid") ||
-       has_substring(name, "allium") || has_substring(name, "azure_bluet") ||
-       has_substring(name, "oxeye_daisy") || has_substring(name, "lily_of_the_valley") ||
-       has_substring(name, "wither_rose") || has_substring(name, "fern") ||
-       name == "minecraft:brown_mushroom" || name == "minecraft:red_mushroom" ||
-       has_substring(name, "red_shrub") || name == "minecraft:bamboo" ||
-       name == "minecraft:kelp" || name == "minecraft:kelp_plant" ||
-       has_substring(name, "twisting_vines") ||
-       has_substring(name, "dead_bush") || has_substring(name, "sweet_berry_bush") ||
-       has_substring(name, "pink_petals") || has_substring(name, "leaf_litter") ||
-       has_substring(name, "carrots") || has_substring(name, "potatoes") ||
-       has_substring(name, "beetroots") || has_substring(name, "nether_wart") ||
-       has_substring(name, "candle") || has_substring(name, "cake") ||
-       has_substring(name, "sea_pickle") ||
-       has_substring(name, "potted_") || has_substring(name, "soul_torch") ||
-       (has_substring(name, "_sign") && !has_substring(name, "_wall_sign") && !has_substring(name, "_hanging_sign")) ||
-       (has_substring(name, "_banner") && !has_substring(name, "_wall_banner")) {
+       has_substring(g_ck_flag_name, "_carpet") || has_substring(g_ck_flag_name, "pressure_plate") ||
+       has_substring(g_ck_flag_name, "rail") || has_substring(g_ck_flag_name, "_sapling") ||
+       has_substring(g_ck_flag_name, "_propagule") || has_substring(g_ck_flag_name, "repeater") ||
+       has_substring(g_ck_flag_name, "comparator") ||
+       g_ck_flag_name == "minecraft:cornflower" || g_ck_flag_name == "minecraft:torchflower" ||
+       g_ck_flag_name == "minecraft:torchflower_crop" || g_ck_flag_name == "minecraft:wildflowers" ||
+       g_ck_flag_name == "minecraft:sunflower" || g_ck_flag_name == "minecraft:flowering_azalea" ||
+       has_substring(g_ck_flag_name, "poppy") || has_substring(g_ck_flag_name, "dandelion") ||
+       has_substring(g_ck_flag_name, "tulip") || has_substring(g_ck_flag_name, "orchid") ||
+       has_substring(g_ck_flag_name, "allium") || has_substring(g_ck_flag_name, "azure_bluet") ||
+       has_substring(g_ck_flag_name, "oxeye_daisy") || has_substring(g_ck_flag_name, "lily_of_the_valley") ||
+       has_substring(g_ck_flag_name, "wither_rose") || has_substring(g_ck_flag_name, "fern") ||
+       g_ck_flag_name == "minecraft:brown_mushroom" || g_ck_flag_name == "minecraft:red_mushroom" ||
+       has_substring(g_ck_flag_name, "red_shrub") || g_ck_flag_name == "minecraft:bamboo" ||
+       g_ck_flag_name == "minecraft:kelp" || g_ck_flag_name == "minecraft:kelp_plant" ||
+       has_substring(g_ck_flag_name, "twisting_vines") ||
+       has_substring(g_ck_flag_name, "dead_bush") || has_substring(g_ck_flag_name, "sweet_berry_bush") ||
+       has_substring(g_ck_flag_name, "pink_petals") || has_substring(g_ck_flag_name, "leaf_litter") ||
+       has_substring(g_ck_flag_name, "carrots") || has_substring(g_ck_flag_name, "potatoes") ||
+       has_substring(g_ck_flag_name, "beetroots") || has_substring(g_ck_flag_name, "nether_wart") ||
+       has_substring(g_ck_flag_name, "candle") || has_substring(g_ck_flag_name, "cake") ||
+       has_substring(g_ck_flag_name, "sea_pickle") ||
+       has_substring(g_ck_flag_name, "potted_") || has_substring(g_ck_flag_name, "soul_torch") ||
+       (has_substring(g_ck_flag_name, "_sign") && !has_substring(g_ck_flag_name, "_wall_sign") && !has_substring(g_ck_flag_name, "_hanging_sign")) ||
+       (has_substring(g_ck_flag_name, "_banner") && !has_substring(g_ck_flag_name, "_wall_banner")) {
         f |= CF_REQ_SOLID;
     }
 
-    if has_substring(name, "weeping_vines") || has_substring(name, "cave_vines") ||
-       has_substring(name, "pale_hanging_moss") || has_substring(name, "hanging_roots") ||
-       has_substring(name, "spore_blossom") ||
-       (has_substring(name, "_hanging_sign") && !has_substring(name, "_wall_hanging_sign")) {
+    if has_substring(g_ck_flag_name, "weeping_vines") || has_substring(g_ck_flag_name, "cave_vines") ||
+       has_substring(g_ck_flag_name, "pale_hanging_moss") || has_substring(g_ck_flag_name, "hanging_roots") ||
+       has_substring(g_ck_flag_name, "spore_blossom") ||
+       (has_substring(g_ck_flag_name, "_hanging_sign") && !has_substring(g_ck_flag_name, "_wall_hanging_sign")) {
         f |= CF_REQ_ABOVE;
     }
 
@@ -193,11 +200,14 @@ fn is_cactus_crowded_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> 
            blocks::is_solid(n4) || n4 == blocks::CACTUS;
 }
 
+var g_ck_bfs_queue:  SupportPos[>..]  = [];
+var g_ck_popped_buf: PoppedBlock[>..] = [];
+
 // 6-directional BFS support cascade from changed block (x, y, z) in `dim`.
 // Appends exact coordinates and prior state of every broken block into `out`.
 fn cascade_support_break_collect_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, out: PoppedBlock[>..]&) -> i32 {
-    var queue: SupportPos[>..] = [];
-    queue.push(SupportPos { x: x, y: y, z: z });
+    g_ck_bfs_queue.clear();
+    g_ck_bfs_queue.push(SupportPos { x: x, y: y, z: z });
 
     let dx6: i32[6] = [0, 1, -1, 0, 0, 0];
     let dy6: i32[6] = [1, 0, 0, 0, 0, -1];
@@ -205,8 +215,8 @@ fn cascade_support_break_collect_dim(w: world::World&, dim: i32, x: i32, y: i32,
 
     var popped: i32 = 0;
     var head:   i64 = 0;
-    while head < queue.len && popped < 128 {
-        let cur = queue[head];
+    while head < g_ck_bfs_queue.len && popped < 128 {
+        let cur = g_ck_bfs_queue[head];
         head++;
         for d in 6 {
             let nx = cur.x + dx6[d];
@@ -221,13 +231,13 @@ fn cascade_support_break_collect_dim(w: world::World&, dim: i32, x: i32, y: i32,
             let cf = crack_flags(nb);
 
             if (cf & CF_DOOR) != 0 || blocks::is_double_plant(nb) {
-                var st: u8[>..] = [];
-                blocks::append_canonical_state(nb, st);
-                if has_substring(st, "half=upper") {
+                g_ck_st_buf.clear();
+                blocks::append_canonical_state(nb, g_ck_st_buf);
+                if has_substring(g_ck_st_buf, "half=upper") {
                     let below = world::get_block_dim(w, dim, nx, ny - 1, nz);
-                    var bst: u8[>..] = [];
-                    blocks::append_canonical_state(below, bst);
-                    if !same_block_name(below, nb) || !has_substring(bst, "half=lower") {
+                    g_ck_nb_st_buf.clear();
+                    blocks::append_canonical_state(below, g_ck_nb_st_buf);
+                    if !same_block_name(below, nb) || !has_substring(g_ck_nb_st_buf, "half=lower") {
                         unsupported = true;
                         drop_loot = false;
                     }
@@ -238,26 +248,26 @@ fn cascade_support_break_collect_dim(w: world::World&, dim: i32, x: i32, y: i32,
                         drop_loot = true;
                     } else {
                         let above = world::get_block_dim(w, dim, nx, ny + 1, nz);
-                        var ast: u8[>..] = [];
-                        blocks::append_canonical_state(above, ast);
-                        if !same_block_name(above, nb) || !has_substring(ast, "half=upper") {
+                        g_ck_nb_st_buf.clear();
+                        blocks::append_canonical_state(above, g_ck_nb_st_buf);
+                        if !same_block_name(above, nb) || !has_substring(g_ck_nb_st_buf, "half=upper") {
                             unsupported = true;
                             drop_loot = false;
                         }
                     }
                 }
             } else if (cf & CF_BED) != 0 {
-                var st: u8[>..] = [];
-                blocks::append_canonical_state(nb, st);
-                let fdx, _, fdz = facing_offset_from_state(st);
+                g_ck_st_buf.clear();
+                blocks::append_canonical_state(nb, g_ck_st_buf);
+                let fdx, _, fdz = facing_offset_from_state(g_ck_st_buf);
                 if fdx != 0 || fdz != 0 {
-                    if has_substring(st, "part=foot") {
+                    if has_substring(g_ck_st_buf, "part=foot") {
                         let head_b = world::get_block_dim(w, dim, nx + fdx, ny, nz + fdz);
                         if !same_block_name(head_b, nb) {
                             unsupported = true;
                             drop_loot = false;
                         }
-                    } else if has_substring(st, "part=head") {
+                    } else if has_substring(g_ck_st_buf, "part=head") {
                         let foot_b = world::get_block_dim(w, dim, nx - fdx, ny, nz - fdz);
                         if !same_block_name(foot_b, nb) {
                             unsupported = true;
@@ -266,26 +276,26 @@ fn cascade_support_break_collect_dim(w: world::World&, dim: i32, x: i32, y: i32,
                     }
                 }
             } else if (cf & CF_FACE_MOUNTED) != 0 {
-                var st: u8[>..] = [];
-                blocks::append_canonical_state(nb, st);
-                if has_substring(st, "face=floor") {
+                g_ck_st_buf.clear();
+                blocks::append_canonical_state(nb, g_ck_st_buf);
+                if has_substring(g_ck_st_buf, "face=floor") {
                     if !is_support_below(world::get_block_dim(w, dim, nx, ny - 1, nz)) {
                         unsupported = true;
                     }
-                } else if has_substring(st, "face=ceiling") {
+                } else if has_substring(g_ck_st_buf, "face=ceiling") {
                     if !blocks::is_solid(world::get_block_dim(w, dim, nx, ny + 1, nz)) {
                         unsupported = true;
                     }
                 } else {
-                    let fdx, _, fdz = facing_offset_from_state(st);
+                    let fdx, _, fdz = facing_offset_from_state(g_ck_st_buf);
                     if (fdx != 0 || fdz != 0) && !blocks::is_solid(world::get_block_dim(w, dim, nx - fdx, ny, nz - fdz)) {
                         unsupported = true;
                     }
                 }
             } else if (cf & CF_LANTERN) != 0 {
-                var st: u8[>..] = [];
-                blocks::append_canonical_state(nb, st);
-                if has_substring(st, "hanging=true") {
+                g_ck_st_buf.clear();
+                blocks::append_canonical_state(nb, g_ck_st_buf);
+                if has_substring(g_ck_st_buf, "hanging=true") {
                     let above = world::get_block_dim(w, dim, nx, ny + 1, nz);
                     if blocks::is_air_like(above) || blocks::is_fluid(above) {
                         unsupported = true;
@@ -296,9 +306,9 @@ fn cascade_support_break_collect_dim(w: world::World&, dim: i32, x: i32, y: i32,
                     }
                 }
             } else if (cf & CF_WALL_AWAY) != 0 {
-                var st: u8[>..] = [];
-                blocks::append_canonical_state(nb, st);
-                let fdx, _, fdz = facing_offset_from_state(st);
+                g_ck_st_buf.clear();
+                blocks::append_canonical_state(nb, g_ck_st_buf);
+                let fdx, _, fdz = facing_offset_from_state(g_ck_st_buf);
                 if fdx != 0 || fdz != 0 {
                     if !blocks::is_solid(world::get_block_dim(w, dim, nx - fdx, ny, nz - fdz)) {
                         unsupported = true;
@@ -322,9 +332,9 @@ fn cascade_support_break_collect_dim(w: world::World&, dim: i32, x: i32, y: i32,
                 var on_support = below == blocks::WATER || blocks::is_bubble_column(below) ||
                                  blocks::is_waterlogged(below) || below == blocks::ICE;
                 if !on_support {
-                    var bname: u8[>..] = [];
-                    blocks::append_name(below, bname);
-                    on_support = bname == "minecraft:frosted_ice";
+                    g_ck_nb_st_buf.clear();
+                    blocks::append_name(below, g_ck_nb_st_buf);
+                    on_support = g_ck_nb_st_buf == "minecraft:frosted_ice";
                 }
                 if !on_support {
                     unsupported = true;
@@ -344,7 +354,7 @@ fn cascade_support_break_collect_dim(w: world::World&, dim: i32, x: i32, y: i32,
                 world::set_block_dim(w, dim, nx, ny, nz, blocks::AIR);
                 out.push(PoppedBlock { x: nx, y: ny, z: nz, old_state: nb, drop_loot: drop_loot, dim: dim });
                 popped++;
-                queue.push(SupportPos { x: nx, y: ny, z: nz });
+                g_ck_bfs_queue.push(SupportPos { x: nx, y: ny, z: nz });
             }
         }
     }
@@ -358,8 +368,8 @@ fn cascade_support_break_collect(w: world::World&, x: i32, y: i32, z: i32, out: 
 
 // 6-directional BFS support cascade from broken block (x, y, z) in `dim`. Returns count of popped blocks.
 fn cascade_support_break_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> i32 {
-    var popped_list: PoppedBlock[>..] = [];
-    return cascade_support_break_collect_dim(w, dim, x, y, z, popped_list);
+    g_ck_popped_buf.clear();
+    return cascade_support_break_collect_dim(w, dim, x, y, z, g_ck_popped_buf);
 }
 
 // 6-directional BFS support cascade from broken block (x, y, z) in Overworld. Returns count of popped blocks.

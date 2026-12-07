@@ -7,6 +7,7 @@ namespace redstone;
 
 import std;
 import gameplay.blocks;
+import world.chunk;
 import world.world;
 import world.redstone.types;
 import world.redstone.power;
@@ -84,7 +85,14 @@ fn can_stick_to_each_other(a: u16, b: u16) -> bool {
     return a_slime || a_honey || b_slime || b_honey;
 }
 
-// Vanilla Java 26.3 PushReaction.DESTROY: broken & dropped when pushed; never pulled.
+fn piston_ends_with(s: const u8[:], suf: const u8[:]) -> bool {
+    if suf.len == 0 || s.len < suf.len { return false; }
+    let start = s.len - suf.len;
+    if start < 0 || start > s.len { return false; }
+    return s[start..s.len] == suf;
+}
+
+// Vanilla Java 26.3 PushReaction.DESTROY: broken when pushed (budding_amethyst drops nothing); never pulled.
 fn is_destroyable_by_piston(id: u16) -> bool {
     if blocks::is_air_like(id) { return false; }
     if blocks::is_fluid(id) { return true; }
@@ -137,23 +145,24 @@ fn is_destroyable_by_piston(id: u16) -> bool {
        name == "minecraft:big_dripleaf" || name == "minecraft:big_dripleaf_stem" ||
        name == "minecraft:small_dripleaf" || name == "minecraft:sea_pickle" ||
        name == "minecraft:turtle_egg" || name == "minecraft:frogspawn" ||
-       name == "minecraft:amethyst_cluster" || name == "minecraft:crimson_fungus" ||
+       name == "minecraft:amethyst_cluster" || name == "minecraft:budding_amethyst" ||
+       name == "minecraft:crimson_fungus" ||
        name == "minecraft:warped_fungus" || name == "minecraft:crimson_roots" ||
        name == "minecraft:warped_roots" || name == "minecraft:nether_sprouts" ||
        name == "minecraft:chorus_plant" || name == "minecraft:chorus_flower" ||
-       name == "minecraft:conduit" ||
        name == "minecraft:pumpkin_stem" || name == "minecraft:attached_pumpkin_stem" ||
        name == "minecraft:melon_stem" || name == "minecraft:attached_melon_stem" {
         return true;
     }
     if has_sub(name, "_tulip") || has_sub(name, "_sapling") ||
        (has_sub(name, "_mushroom") && !has_sub(name, "_mushroom_block")) ||
-       has_sub(name, "_carpet") || has_sub(name, "_bed") ||
-       has_sub(name, "_head") || has_sub(name, "_skull") ||
-       has_sub(name, "potted_") || has_sub(name, "_candle") ||
+       has_sub(name, "_carpet") || piston_ends_with(name, "_bed") ||
+       (piston_ends_with(name, "_head") && name != "minecraft:piston_head") ||
+       piston_ends_with(name, "_skull") ||
+       has_sub(name, ":potted_") || has_sub(name, "_candle") ||
        (has_sub(name, "_coral") && !has_sub(name, "_coral_block")) ||
-       has_sub(name, "_amethyst_bud") ||
-       has_sub(name, "shulker_box") {
+       piston_ends_with(name, "_amethyst_bud") ||
+       piston_ends_with(name, "shulker_box") {
         return true;
     }
     return false;
@@ -190,11 +199,14 @@ fn is_immovable_by_piston(id: u16) -> bool {
        name == "minecraft:sculk_shrieker" || name == "minecraft:sculk_catalyst" ||
        name == "minecraft:suspicious_sand" || name == "minecraft:suspicious_gravel" ||
        name == "minecraft:creaking_heart" || name == "minecraft:test_block" ||
-       name == "minecraft:test_instance_block" {
+       name == "minecraft:test_instance_block" || name == "minecraft:grindstone" ||
+       name == "minecraft:conduit" {
         return true;
     }
-    // Signs and banners are block entities with PushReaction.NORMAL (immovable in Java)
-    if has_sub(name, "_sign") || has_sub(name, "_banner") {
+    // Signs, banners, copper chests, and shelves are block entities (immovable in Java)
+    if has_sub(name, "_sign") || has_sub(name, "_banner") ||
+       has_sub(name, "_copper_chest") || has_sub(name, "_shelf") ||
+       name == "minecraft:copper_chest" {
         return true;
     }
     // Extended pistons cannot be pushed or pulled
@@ -252,9 +264,7 @@ fn add_unique_destroy(list: BlockPos[>..]&, x: i32, y: i32, z: i32) {
 }
 
 fn piston_y_in_bounds(dim: i32, y: i32) -> bool {
-    if dim == world::DIM_NETHER { return y >= 0 && y <= 127; }
-    if dim == world::DIM_END { return y >= 0 && y <= 255; }
-    return y >= -64 && y <= 319;
+    return y >= chunk::dim_min_y(dim) && y <= chunk::dim_max_y(dim);
 }
 
 fn can_push_block_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, allow_destroy: bool, extending: bool) -> bool {
@@ -377,12 +387,12 @@ fn add_block_line_dim(
         if !piston_y_in_bounds(dim, fy) { return false; }
         let fblk = world::get_block_dim(w, dim, fx, fy, fz);
         if blocks::is_air_like(fblk) { return true; }
+        if (fx == px && fy == py && fz == pz) || is_immovable_by_piston(fblk) {
+            return false;
+        }
         if is_destroyable_by_piston(fblk) {
             add_unique_destroy(to_destroy, fx, fy, fz);
             return true;
-        }
-        if (fx == px && fy == py && fz == pz) || is_immovable_by_piston(fblk) {
-            return false;
         }
         if to_push.len >= PISTON_PUSH_LIMIT {
             return false;
@@ -436,6 +446,10 @@ fn resolve_piston_structure_dim(
     let start_blk = world::get_block_dim(w, dim, start_x, start_y, start_z);
     if blocks::is_air_like(start_blk) { return true; }
 
+    if is_immovable_by_piston(start_blk) {
+        return false;
+    }
+
     if is_destroyable_by_piston(start_blk) {
         if extending {
             add_unique_destroy(to_destroy, start_x, start_y, start_z);
@@ -482,8 +496,8 @@ fn resolve_piston_structure_dim(
                 let nblk = world::get_block_dim(w, dim, nx, ny, nz);
                 if blocks::is_air_like(nblk) { continue; }
                 if !can_stick_to_each_other(blk, nblk) { continue; }
-                if is_destroyable_by_piston(nblk) { continue; }
                 if is_immovable_by_piston(nblk) { continue; }
+                if is_destroyable_by_piston(nblk) { continue; }
                 if !add_block_line_dim(w, dim, px, py, pz, push_dir, nx, ny, nz, to_push, to_destroy) {
                     return false;
                 }

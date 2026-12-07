@@ -112,7 +112,8 @@ fn subchunk_enc_write_paletted_layer(out: u8[>..]&, bpb: u8, pal_len: i32) {
     if bpb > 32 || pal_len < 0 || pal_len > SC_BLOCKS_PER_SUBCHUNK { return; }
     if bpb == 0 || pal_len <= 1 {
         out.push(1); // (0 << 1) | 1: 0-bit single-value runtime palette
-        codec::write_zigzag32(out, g_sc_palette[0] as! i32);
+        let single_rid = if pal_len == 0 { blockconv::air_rid() } else { g_sc_palette[0] };
+        codec::write_zigzag32(out, single_rid as! i32);
         return;
     }
 
@@ -447,11 +448,11 @@ fn subchunk_enc_decode_v9_layer0(data: const u8[:], out_rids: u32[4096]&) -> i64
     if !ok_pl || pal_len <= 0 || pal_len > 4096 { return 0, false; }
     off += n_pl;
 
-    var pal: u32[4096] = [0; 4096];
+    // Reuse module-owned `g_sc_palette` scratch buffer (non-reentrant decoder) to avoid 16 KiB stack frame.
     for p in pal_len {
         let rid_i32, n_r, ok_r = codec::read_zigzag32(data, off);
         if !ok_r { return 0, false; }
-        pal[p] = rid_i32 as! u32;
+        g_sc_palette[p] = rid_i32 as! u32;
         off += n_r;
     }
 
@@ -466,7 +467,7 @@ fn subchunk_enc_decode_v9_layer0(data: const u8[:], out_rids: u32[4096]&) -> i64
         while k < bpw && bi < SC_BLOCKS_PER_SUBCHUNK {
             let pidx = ((word >> ((k as u32) * bpb_u32)) & mask) as i32;
             if pidx >= pal_len { return 0, false; }
-            out_rids[bi] = pal[pidx];
+            out_rids[bi] = g_sc_palette[pidx];
             bi++;
             k++;
         }

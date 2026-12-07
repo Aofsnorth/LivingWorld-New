@@ -2,9 +2,14 @@
 import io
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from zipfile import ZipFile
+
+_DIFFTEST_DIR = str(Path(__file__).resolve().parent)
+if _DIFFTEST_DIR not in sys.path:
+    sys.path.insert(0, _DIFFTEST_DIR)
 
 import bedrock_cooldown_fixture as fixture
 
@@ -22,6 +27,7 @@ class ManifestVersionResolutionTest(unittest.TestCase):
             ([2, 3, 0], '2.3.0'),
             ([2, 4, 4], '2.4.4'),
             ([2, 5, 0], '2.5.0'),
+            ([2, 6, 0], '2.6.0'),
             ([1, 0, 5], '1.0.5'),
         ):
             archive = _make_mcpack({'format_version': 2, 'header': {'version': ver_list}})

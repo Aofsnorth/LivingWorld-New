@@ -474,7 +474,7 @@ fn dispatch_world_blocks(
 
     if cmd == "tick" {
         if !check_perm_level(sender, is_console, perms, "tick", permission::OP_LEVEL_ADMIN, false) {
-            let _ = deny(res, "tick");
+            res = deny(res, "tick");
             return true;
         }
         if nargs < 1 {
@@ -584,6 +584,9 @@ fn dispatch_world_blocks(
             if arg2 == "stop" {
                 if w.tick_sprint_remaining > 0 {
                     w.tick_sprint_remaining = 0;
+                    w.tick_state_dirty = true;
+                    res.action = CommandActionKind.TickChange;
+                    res.arg_i32 = w.tick_step_remaining;
                     set_out(res, "Stopped sprinting");
                 } else {
                     res.ok = false;

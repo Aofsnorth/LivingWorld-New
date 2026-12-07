@@ -19,10 +19,18 @@ import entity.combat_sim.types;
 
 // --- Ray-Exposure & Blast-Resistance Explosions (mirrors explosion.go + vanilla ray exposure) ---
 
-const COMBAT_I32_MIN:     i32 = -2147483647 - 1;
-const COMBAT_I32_MAX:     i32 = 2147483647;
-const COMBAT_I32_MIN_F64: f64 = -2147483648.0;
-const COMBAT_I32_MAX_F64: f64 = 2147483647.0;
+const COMBAT_I32_MIN:         i32 = -2147483647 - 1;
+const COMBAT_I32_MAX:         i32 = 2147483647;
+const COMBAT_I32_MIN_F64:     f64 = -2147483648.0;
+const COMBAT_I32_MAX_F64:     f64 = 2147483647.0;
+const FLUID_BLAST_RESISTANCE: f64 = 100.0; // Vanilla Water/Lava fluid explosion resistance
+const DDA_NO_STEP:            f64 = 2.0;   // Finite sentinel > 1.0 for inactive DDA axes
+const PLAYER_HALF_W_STAND:    f64 = 0.3;
+const PLAYER_HALF_W_SLEEP:    f64 = 0.1;
+const PLAYER_SWIM_HEIGHT:     f64 = 0.6;
+const PLAYER_SWIM_EYE_Y:      f64 = 0.4;
+const PLAYER_SLEEP_HEIGHT:    f64 = 0.2;
+const PLAYER_SLEEP_EYE_Y:     f64 = 0.2;
 
 fn combat_dim_min_y(dim: i32) -> i32 {
     if dim == world::DIM_NETHER || dim == world::DIM_END { return 0; }
@@ -51,7 +59,7 @@ fn safe_floor_i32(v: f64) -> i32 {
 fn compute_explosion_damage_with_exposure(power: f64, distance: f64, exposure: f64) -> f32 {
     if !is_finite(power) || !is_finite(distance) || !is_finite(exposure) { return 0.0; }
     if !(power > 0.0) || !(exposure > 0.0) { return 0.0; }
-    let max_p = EXPLOSION_MAX_POWER as f64;
+    let max_p: f64 = EXPLOSION_MAX_POWER;
     let eff_power = if power > max_p { max_p } else { power };
     let exp_clamped = if exposure > 1.0 { 1.0 } else { exposure };
     let radius = eff_power * 2.0;
@@ -87,13 +95,15 @@ fn scale_explosion_damage_for_difficulty(raw_dmg: f64, difficulty: i32) -> f64 {
 fn explosion_knockback_scale(blast_protection_epf: i32) -> f64 {
     let bp_lvl = if blast_protection_epf > 0 { blast_protection_epf / 2 } else { 0 };
     if bp_lvl >= 7 { return 0.0; }
-    let scale = 1.0 - (bp_lvl as f64) * 0.15;
+    let scale = 1.0 - bp_lvl * 0.15;
     if scale < 0.0 { return 0.0; }
     if scale > 1.0 { return 1.0; }
     return scale;
 }
 
-// Checks whether the ray from (x0,y0,z0) to (x1,y1,z1) is unobstructed by solid blocks in `dim`.
+// Checks whether the ray from (x0,y0,z0) to (x1,y1,z1) is unobstructed by solid blocks in `dim`
+// using exact 3D Amanatides-Woo voxel DDA (mirrors Vanilla BlockGetter.traverseBlocks).
+// Skips the origin voxel (ox,oy,oz) so explosions triggered at a block-impact point do not self-occlude.
 fn ray_unobstructed_dim(
     w:   world::World&,
     dim: i32,
@@ -107,27 +117,87 @@ fn ray_unobstructed_dim(
     let dx = x1 - x0;
     let dy = y1 - y0;
     let dz = z1 - z0;
-    let dist = sqrt(dx * dx + dy * dy + dz * dz);
-    if !is_finite(dist) { return false; }
-    if dist < 0.001 { return true; }
-    let raw_steps = ceil(dist * 4.0) + 1.0;
-    let steps = if !is_finite(raw_steps) || raw_steps > EXPLOSION_MAX_RAY_STEPS {
-        EXPLOSION_MAX_RAY_STEPS
-    } else if raw_steps < 2.0 {
-        2
-    } else {
-        raw_steps as i32
-    };
+    let dist_sq = dx * dx + dy * dy + dz * dz;
+    if !is_finite(dist_sq) { return false; }
+    if dist_sq < 0.000001 { return true; }
+
+    var bx = safe_floor_i32(x0);
+    var by = safe_floor_i32(y0);
+    var bz = safe_floor_i32(z0);
+    let ox = bx;
+    let oy = by;
+    let oz = bz;
+    var ex = safe_floor_i32(x1);
+    var ey = safe_floor_i32(y1);
+    var ez = safe_floor_i32(z1);
+    // Open endpoint on exact positive-axis integer boundaries so a box face touching a solid block does not self-occlude.
+    if dx > 0.0 && x1 == ex && ex > COMBAT_I32_MIN { ex--; }
+    if dy > 0.0 && y1 == ey && ey > COMBAT_I32_MIN { ey--; }
+    if dz > 0.0 && z1 == ez && ez > COMBAT_I32_MIN { ez--; }
+    if bx == ex && by == ey && bz == ez { return true; }
+
+    var sx:  i32 = 0;
+    var sy:  i32 = 0;
+    var sz:  i32 = 0;
+    var tmx: f64 = DDA_NO_STEP;
+    var tmy: f64 = DDA_NO_STEP;
+    var tmz: f64 = DDA_NO_STEP;
+    var tdx: f64 = DDA_NO_STEP;
+    var tdy: f64 = DDA_NO_STEP;
+    var tdz: f64 = DDA_NO_STEP;
+    if dx > 0.0 && bx < ex {
+        sx = 1;
+        tdx = 1.0 / dx;
+        let t = (bx + 1.0 - x0) / dx;
+        if is_finite(t) { tmx = t; }
+    } else if dx < 0.0 && bx > ex {
+        sx = -1;
+        tdx = -1.0 / dx;
+        let t = (bx - x0) / dx;
+        if is_finite(t) { tmx = t; }
+    }
+    if dy > 0.0 && by < ey {
+        sy = 1;
+        tdy = 1.0 / dy;
+        let t = (by + 1.0 - y0) / dy;
+        if is_finite(t) { tmy = t; }
+    } else if dy < 0.0 && by > ey {
+        sy = -1;
+        tdy = -1.0 / dy;
+        let t = (by - y0) / dy;
+        if is_finite(t) { tmy = t; }
+    }
+    if dz > 0.0 && bz < ez {
+        sz = 1;
+        tdz = 1.0 / dz;
+        let t = (bz + 1.0 - z0) / dz;
+        if is_finite(t) { tmz = t; }
+    } else if dz < 0.0 && bz > ez {
+        sz = -1;
+        tdz = -1.0 / dz;
+        let t = (bz - z0) / dz;
+        if is_finite(t) { tmz = t; }
+    }
+
     let d_min_y = combat_dim_min_y(dim);
     let d_max_y = combat_dim_max_y(dim);
-    let ox = safe_floor_i32(x0);
-    let oy = safe_floor_i32(y0);
-    let oz = safe_floor_i32(z0);
-    for i in 1..steps {
-        let t = (i as f64) / steps;
-        let bx = safe_floor_i32(x0 + dx * t);
-        let by = safe_floor_i32(y0 + dy * t);
-        let bz = safe_floor_i32(z0 + dz * t);
+    var steps: i32 = 0;
+    while steps < EXPLOSION_MAX_RAY_STEPS {
+        if bx == ex && by == ey && bz == ez { break; }
+        if tmx <= tmy && tmx <= tmz {
+            if !(tmx < DDA_NO_STEP) { break; }
+            bx += sx;
+            tmx = if bx == ex || !is_finite(tdx) { DDA_NO_STEP } else { tmx + tdx };
+        } else if tmy <= tmz {
+            if !(tmy < DDA_NO_STEP) { break; }
+            by += sy;
+            tmy = if by == ey || !is_finite(tdy) { DDA_NO_STEP } else { tmy + tdy };
+        } else {
+            if !(tmz < DDA_NO_STEP) { break; }
+            bz += sz;
+            tmz = if bz == ez || !is_finite(tdz) { DDA_NO_STEP } else { tmz + tdz };
+        }
+        steps++;
         if bx == ox && by == oy && bz == oz { continue; }
         if by < d_min_y || by > d_max_y { continue; }
         if blocks::is_solid(world::get_block_dim(w, dim, bx, by, bz)) {
@@ -181,11 +251,11 @@ fn calc_aabb_exposure_dim(
     var visible: i32 = 0;
     var total:   i32 = 0;
     var rx:      f64 = 0.0;
-    while rx <= 1.0001 && total < EXPLOSION_MAX_EXPOSURE_SAMPLES {
+    while rx <= 1.0 && total < EXPLOSION_MAX_EXPOSURE_SAMPLES {
         var ry: f64 = 0.0;
-        while ry <= 1.0001 && total < EXPLOSION_MAX_EXPOSURE_SAMPLES {
+        while ry <= 1.0 && total < EXPLOSION_MAX_EXPOSURE_SAMPLES {
             var rz: f64 = 0.0;
-            while rz <= 1.0001 && total < EXPLOSION_MAX_EXPOSURE_SAMPLES {
+            while rz <= 1.0 && total < EXPLOSION_MAX_EXPOSURE_SAMPLES {
                 let px = min_x + dx * rx + off_x;
                 let py = min_y + dy * ry;
                 let pz = min_z + dz * rz + off_z;
@@ -258,7 +328,7 @@ fn explode_internal_dim(
     hit_mobs:     bool,
 ) -> ExplosionResult {
     if !is_finite(cx) || !is_finite(cy) || !is_finite(cz)
-        || !is_finite(power as f64) || !(power > 0.0) {
+        || !is_finite(power) || !(power > 0.0) {
         return ExplosionResult {
             x:      if is_finite(cx) { cx } else { 0.0 },
             y:      if is_finite(cy) { cy } else { 0.0 },
@@ -269,7 +339,7 @@ fn explode_internal_dim(
         };
     }
     let clamped_power: f32 = if power > EXPLOSION_MAX_POWER { EXPLOSION_MAX_POWER } else { power };
-    let radius = (clamped_power as f64) * 2.0;
+    let radius = clamped_power * 2.0;
     var res = ExplosionResult {
         x:      cx,
         y:      cy,
@@ -311,27 +381,57 @@ fn explode_internal_dim(
                     var px = cx;
                     var py = cy;
                     var pz = cz;
-                    var ray_steps: i32 = 0;
+                    var has_last = false;
+                    var last_tx: i32 = 0;
+                    var last_ty: i32 = 0;
+                    var last_tz: i32 = 0;
+                    var cached_is_air = true;
+                    var cached_liquid = false;
+                    var cached_recorded = false;
+                    var cached_resist_step: f64 = 0.0;
+                    var ray_steps:          i32 = 0;
                     while is_finite(intensity) && intensity > 0.0 && ray_steps < EXPLOSION_MAX_RAY_STEPS {
                         if !is_finite(px) || !is_finite(py) || !is_finite(pz) { break; }
                         let tx = safe_floor_i32(px);
                         let ty = safe_floor_i32(py);
                         let tz = safe_floor_i32(pz);
                         if ty < d_min_y || ty > d_max_y { break; }
-                        let bid = world::get_block_dim(w, dim, tx, ty, tz);
-                        if !blocks::is_air_like(bid) {
-                            let bpr = blocks::props(bid);
-                            if bpr.hardness < 0.0 {
-                                break; // Bedrock / barrier / unbreakable stops the ray completely
-                            }
-                            let resist = if is_finite(bpr.resistance as f64) && bpr.resistance > 0.0 {
-                                bpr.resistance as f64
+                        if !has_last || tx != last_tx || ty != last_ty || tz != last_tz {
+                            has_last = true;
+                            last_tx = tx;
+                            last_ty = ty;
+                            last_tz = tz;
+                            cached_recorded = false;
+                            let bid = world::get_block_dim(w, dim, tx, ty, tz);
+                            cached_is_air = blocks::is_air_like(bid);
+                            if !cached_is_air {
+                                let bpr = blocks::props(bid);
+                                if bpr.hardness < 0.0 {
+                                    break; // Bedrock / barrier / unbreakable stops the ray completely
+                                }
+                                cached_liquid = bpr.liquid;
+                                var resist: f64 = if is_finite(bpr.resistance) && bpr.resistance > 0.0 {
+                                    bpr.resistance
+                                } else {
+                                    0.0
+                                };
+                                // Vanilla ExplosionDamageCalculator.getBlockExplosionResistance:
+                                // max(block.getExplosionResistance(), fluid.getExplosionResistance()).
+                                if (blocks::is_water(bid) || blocks::is_lava(bid) || blocks::is_waterlogged(bid))
+                                    && resist < FLUID_BLAST_RESISTANCE {
+                                    resist = FLUID_BLAST_RESISTANCE;
+                                }
+                                cached_resist_step = (resist + 0.3) * 0.3;
                             } else {
-                                0.0
-                            };
-                            intensity -= (resist + 0.3) * 0.3;
-                            if intensity > 0.0 && !bpr.liquid {
+                                cached_liquid = false;
+                                cached_resist_step = 0.0;
+                            }
+                        }
+                        if !cached_is_air {
+                            intensity -= cached_resist_step;
+                            if intensity > 0.0 && !cached_liquid && !cached_recorded {
                                 record_explosion_block_hit(to_destroy, seen, bx0, by0, bz0, tx, ty, tz);
+                                cached_recorded = true;
                             }
                         }
                         intensity -= 0.225;
@@ -363,14 +463,32 @@ fn explode_internal_dim(
         let dist = sqrt(fdx * fdx + fdy * fdy + fdz * fdz);
         if !is_finite(dist) || !(dist < radius) { continue; }
 
-        let p_height = if p.sneaking { PLAYER_SNEAK_HEIGHT } else { PLAYER_HEIGHT };
-        let exposure = calc_aabb_exposure_dim(w, dim, cx, cy, cz, px - 0.3, py, pz - 0.3, px + 0.3, py + p_height, pz + 0.3);
+        let p_hw = if p.sleeping { PLAYER_HALF_W_SLEEP } else { PLAYER_HALF_W_STAND };
+        let p_height = if p.sleeping {
+            PLAYER_SLEEP_HEIGHT
+        } else if p.swimming || p.elytra_flying {
+            PLAYER_SWIM_HEIGHT
+        } else if p.sneaking {
+            PLAYER_SNEAK_HEIGHT
+        } else {
+            PLAYER_HEIGHT
+        };
+        let exposure = calc_aabb_exposure_dim(w, dim, cx, cy, cz, px - p_hw, py, pz - p_hw, px + p_hw, py + p_height, pz + p_hw);
         if !is_finite(exposure) || !(exposure > 0.0) { continue; }
 
         let impact = (1.0 - (dist / radius)) * exposure;
         if !is_finite(impact) || !(impact > 0.0) { continue; }
-        let raw_dmg: f64 = compute_explosion_damage_with_exposure(clamped_power, dist, exposure);
-        let eye_h = if p.sneaking { PLAYER_SNEAK_EYE_Y } else { PLAYER_EYE_HEIGHT };
+        let raw_dmg:    f64 = compute_explosion_damage_with_exposure(clamped_power, dist, exposure);
+        let scaled_dmg: f64 = scale_explosion_damage_for_difficulty(raw_dmg, w.difficulty);
+        let eye_h = if p.sleeping {
+            PLAYER_SLEEP_EYE_Y
+        } else if p.swimming || p.elytra_flying {
+            PLAYER_SWIM_EYE_Y
+        } else if p.sneaking {
+            PLAYER_SNEAK_EYE_Y
+        } else {
+            PLAYER_EYE_HEIGHT
+        };
         let dir_x = px - cx;
         let dir_y = (py + eye_h) - cy;
         let dir_z = pz - cz;
@@ -379,15 +497,16 @@ fn explode_internal_dim(
         let nx = if dlen > 0.0001 { dir_x / dlen } else { 0.0 };
         let ny = if dlen > 0.0001 { dir_y / dlen } else { 1.0 };
         let nz = if dlen > 0.0001 { dir_z / dlen } else { 0.0 };
-        let bp_epf = p.blast_protection_epf;
+        let bp_epf = if p.blast_protection_epf > 0 { p.blast_protection_epf } else { 0 };
         let kb_scale = explosion_knockback_scale(bp_epf);
         let kx = nx * impact * kb_scale;
         let ky = ny * impact * kb_scale;
         let kz = nz * impact * kb_scale;
         if !is_finite(kx) || !is_finite(ky) || !is_finite(kz) { continue; }
 
-        let dealt = if is_finite(raw_dmg) && raw_dmg > 0.0 {
-            player::apply_damage_with_epf_cause(p, raw_dmg, false, false, bp_epf, "explosion")
+        let was_in_iframe = p.invuln_ticks > 0;
+        let dealt = if is_finite(scaled_dmg) && scaled_dmg > 0.0 {
+            player::apply_damage_with_epf_cause(p, scaled_dmg, false, false, bp_epf, "explosion")
         } else {
             0.0
         };
@@ -406,7 +525,8 @@ fn explode_internal_dim(
                 p.pending_kb_z = kz;
             }
         }
-        if is_finite(dealt) && dealt > 0.0 {
+        // Vanilla LivingEntity.hurtServer: higher-damage delta overrides during i-frames do not replay hurt animation/sound.
+        if !was_in_iframe && is_finite(dealt) && dealt > 0.0 {
             p.pending_hurt = true;
             p.pending_hurt_yaw = 0.0;
         }
@@ -467,8 +587,10 @@ fn explode_internal_dim(
             let impact = (1.0 - (dist / radius)) * exposure;
             if !is_finite(impact) || !(impact > 0.0) { continue; }
             let raw_dmg: f64 = compute_explosion_damage_with_exposure(clamped_power, dist, exposure);
+            let m_eye = mob::mob_eye_height(m, def);
+            let eye_off = if is_finite(m_eye) && m_eye >= 0.0 { m_eye } else { mh * 0.85 };
             let dir_x = mx - cx;
-            let dir_y = (my + mh * 0.85) - cy;
+            let dir_y = (my + eye_off) - cy;
             let dir_z = mz - cz;
             let dlen = sqrt(dir_x * dir_x + dir_y * dir_y + dir_z * dir_z);
             if !is_finite(dlen) { continue; }
@@ -480,9 +602,11 @@ fn explode_internal_dim(
             let kz = nz * impact;
             if !is_finite(kx) || !is_finite(ky) || !is_finite(kz) { continue; }
 
+            let raw_dmg_f32 = raw_dmg as f32;
             let was_in_iframe = m.invuln_ticks > 0;
+            let prev_last_hurt = m.last_hurt_dmg;
             let prev_kb_vy = if is_finite(m.kb_vy) { m.kb_vy } else { 0.0 };
-            let _, dealt_m, _ = mob::damage_mob_with_kb(mstore, mi, raw_dmg as f32, kx, kz);
+            let _, dealt_m, _ = mob::damage_mob_with_kb(mstore, mi, raw_dmg_f32, kx, kz);
             if mi < mstore.mobs.len && mstore.mobs[mi].entity_id == mob_eid && mstore.mobs[mi].alive && !def.no_knockback {
                 let ma .= mstore.mobs[mi];
                 if was_in_iframe {
@@ -493,13 +617,21 @@ fn explode_internal_dim(
                 }
                 ma.kb_vy = prev_kb_vy + ky;
             }
+            let reported_dmg: f32 = if !dealt_m {
+                0.0
+            } else if was_in_iframe {
+                let delta = raw_dmg_f32 - prev_last_hurt;
+                if delta > 0.0 { delta } else { 0.0 }
+            } else {
+                raw_dmg_f32
+            };
             if res.mobs.len < 64 {
                 res.mobs.push(MobExplosionHit {
                     mob_idx:   mi,
                     entity_id: mob_eid,
                     distance:  dist,
                     exposure:  exposure,
-                    damage:    if dealt_m { raw_dmg as f32 } else { 0.0 },
+                    damage:    reported_dmg,
                     knock_x:   kx,
                     knock_y:   ky,
                     knock_z:   kz,
@@ -610,7 +742,7 @@ fn process_mob_explosions_collect(
     mstore.pending_explosions.clear();
     for q in pending {
         if !is_finite(q.x) || !is_finite(q.y) || !is_finite(q.z)
-            || !is_finite(q.power as f64) || !(q.power > 0.0) {
+            || !is_finite(q.power) || !(q.power > 0.0) {
             continue;
         }
         if count >= TNT_MAX_DETONATIONS_TICK {

@@ -53,6 +53,8 @@ fn run_all() {
     test_wired_hostile_b_witch_and_enderman_parity();
     test_java26_species_mob_metadata();
     test_java26_mob_equipment_and_attributes();
+    test_vp_w9_mb08_spawn_categories_and_despawn();
+    test_bh_r1_051_to_054_mob_despawn_rain_and_sunburn();
     print("[PASS] test_area08_mobs");
 }
 
@@ -1481,25 +1483,38 @@ fn test_java26_species_mob_metadata() {
     let pat_swell_active: u8[6] = [16, 1, 1, 18, 8, 1];
     assert(meta_has_seq(wire, pat_swell_active));
 
-    // 4. Sheared Sheep: index 17, META_TYPE_BYTE (0), value 0x10
+    // 4. Sheared Sheep: index 18 (Java 26.3 AgeableMob.AGE_LOCKED = 17), META_TYPE_BYTE (0), value 0x10
     wire.clear();
     var sheep = mob::MobEntity { entity_id: 107, species: mob::MOB_SHEEP, is_living: true, health: 8.0, sheared: true };
     java_packets::encode_mob_metadata(wire, sheep);
-    let pat_sheared: u8[3] = [17, 0, 0x10];
+    let pat_sheared: u8[3] = [18, 0, 0x10];
     assert(meta_has_seq(wire, pat_sheared));
 
-    // 5. Wolf tamed (0x04) & tamed+sitting (0x05): index 17, META_TYPE_BYTE (0)
+    // 5. Wolf tamed (0x04) & tamed+sitting (0x05): index 18 (Java 26.3 AgeableMob.AGE_LOCKED = 17), META_TYPE_BYTE (0)
     wire.clear();
     var wolf_tamed = mob::MobEntity { entity_id: 108, species: mob::MOB_WOLF, is_living: true, health: 40.0, tamed: true, sitting: false };
     java_packets::encode_mob_metadata(wire, wolf_tamed);
-    let pat_wolf_tamed: u8[3] = [17, 0, 0x04];
+    let pat_wolf_tamed: u8[3] = [18, 0, 0x04];
     assert(meta_has_seq(wire, pat_wolf_tamed));
 
     wire.clear();
     var wolf_sitting = mob::MobEntity { entity_id: 109, species: mob::MOB_WOLF, is_living: true, health: 40.0, tamed: true, sitting: true };
     java_packets::encode_mob_metadata(wire, wolf_sitting);
-    let pat_wolf_sit: u8[3] = [17, 0, 0x05];
+    let pat_wolf_sit: u8[3] = [18, 0, 0x05];
     assert(meta_has_seq(wire, pat_wolf_sit));
+
+    // 6. Java 26.3 AgeableMob.AGE_LOCKED = 17 & AbstractHorse DATA_ID_FLAGS = 18 (0x02=TAME) + saddle equipment
+    assert(java_packets::META_INDEX_AGEABLE_BABY == 16);
+    assert(java_packets::META_INDEX_AGE_LOCKED == 17);
+    assert(java_packets::META_INDEX_HORSE_FLAGS == 18);
+    assert(java_packets::META_INDEX_SHEEP_WOOL == 18);
+    assert(java_packets::META_INDEX_TAMEABLE_FLAGS == 18);
+    assert(java_packets::META_INDEX_WOLF_ANGER_END_TIME == 22);
+    wire.clear();
+    var horse = mob::MobEntity { entity_id: 110, species: mob::MOB_HORSE, is_living: true, health: 22.0, tamed: true, saddled: true };
+    java_packets::encode_horse_metadata(wire, horse);
+    let pat_horse_tamed: u8[3] = [18, 0, 0x02];
+    assert(meta_has_seq(wire, pat_horse_tamed));
 }
 
 fn test_java26_mob_equipment_and_attributes() {
@@ -1727,4 +1742,244 @@ fn test_java26_mob_equipment_and_attributes() {
         }
     }
     assert(off == wire.len && saw_fly);
+}
+
+fn test_vp_w9_mb08_spawn_categories_and_despawn() {
+    // 1. Canonical Java 26.3 SPAWN_CAT_* constants & base mob caps
+    assert(mob::SPAWN_CAT_HOSTILE == 0);
+    assert(mob::SPAWN_CAT_CREATURE == 1);
+    assert(mob::SPAWN_CAT_AMBIENT == 2);
+    assert(mob::SPAWN_CAT_WATER == 3);
+    assert(mob::SPAWN_CAT_AXOLOTLS == 4);
+    assert(mob::SPAWN_CAT_UNDERGROUND_WATER_CREATURE == 5);
+    assert(mob::SPAWN_CAT_UNDERGROUND_WATER == 5);
+    assert(mob::SPAWN_CAT_WATER_AMBIENT == 6);
+    assert(mob::SPAWN_CAT_MISC == 7);
+
+    assert(mob::spawn_category_base_cap(mob::SPAWN_CAT_HOSTILE) == 70);
+    assert(mob::spawn_category_base_cap(mob::SPAWN_CAT_CREATURE) == 10);
+    assert(mob::spawn_category_base_cap(mob::SPAWN_CAT_AMBIENT) == 15);
+    assert(mob::spawn_category_base_cap(mob::SPAWN_CAT_WATER) == 5);
+    assert(mob::spawn_category_base_cap(mob::SPAWN_CAT_AXOLOTLS) == 5);
+    assert(mob::spawn_category_base_cap(mob::SPAWN_CAT_UNDERGROUND_WATER_CREATURE) == 5);
+    assert(mob::spawn_category_base_cap(mob::SPAWN_CAT_WATER_AMBIENT) == 20);
+    assert(mob::spawn_category_base_cap(mob::SPAWN_CAT_MISC) == 0);
+
+    assert(mob::mob_cap_for_spawn_cat(mob::SPAWN_CAT_AXOLOTLS) == 5);
+    assert(mob::mob_cap_for_spawn_cat(mob::SPAWN_CAT_UNDERGROUND_WATER_CREATURE) == 5);
+    assert(mob::mob_cap_for_spawn_cat(mob::SPAWN_CAT_WATER_AMBIENT) == 20);
+    assert(mob::mob_cap_for_spawn_cat(mob::SPAWN_CAT_MISC) == 0);
+
+    assert(mob::java_mob_cap(70, 289) == 70);
+    assert(mob::java_mob_cap(20, 289) == 20);
+    assert(mob::java_mob_cap(5, 289) == 5);
+    assert(mob::java_mob_cap(0, 289) == 0);
+    assert(mob::java_mob_cap(70, 0) == 0);
+
+    // 2. Instant despawn radii: 64m for WATER_AMBIENT, 128m for standard categories
+    assert(abs(mob::instant_despawn_dist_for_cat(mob::SPAWN_CAT_WATER_AMBIENT) - 64.0) < 0.0001);
+    assert(abs(mob::instant_despawn_dist_for_cat(mob::SPAWN_CAT_HOSTILE) - 128.0) < 0.0001);
+
+    var r = rng { 20260908 };
+    // Boundary at 64.0m (<= 4096.0) does not instant-despawn; > 64.0m instant-despawns WATER_AMBIENT only
+    assert(!mobspawn::should_despawn_water_ambient(64.0 * 64.0, 0, false, r));
+    assert(mobspawn::should_despawn_water_ambient(64.1 * 64.1, 0, false, r));
+    assert(!mobspawn::should_despawn_water_ambient(64.1 * 64.1, 0, true, r));
+    assert(!mobspawn::should_despawn_mob(64.1 * 64.1, 0, false, r));
+    assert(mobspawn::should_despawn_mob(128.1 * 128.1, 0, false, r));
+
+    var water_amb_def = mob::MobDef { spawn_cat: mob::SPAWN_CAT_WATER_AMBIENT };
+    var fish = mob::MobEntity { species: mob::MOB_ZOMBIE, alive: true };
+    assert(mob::despawn_system_with_dist(fish, water_amb_def, true, 65.0 * 65.0, r));
+    assert(!fish.alive && fish.despawn);
+
+    var misc_def = mob::MobDef { spawn_cat: mob::SPAWN_CAT_MISC };
+    var misc_mob = mob::MobEntity { species: mob::MOB_VILLAGER, alive: true };
+    assert(!mob::can_mob_naturally_despawn(misc_mob, misc_def));
+    assert(!mob::despawn_system_with_dist(misc_mob, misc_def, true, 200.0 * 200.0, r));
+    assert(misc_mob.alive && !misc_mob.despawn);
+
+    // 3. Strict > 600 idle ticks soft despawn threshold (`Mob.checkDespawn`)
+    for _ in 5000 {
+        assert(!mobspawn::should_despawn_mob(40.0 * 40.0, 600, false, r));
+    }
+    var saw_soft_despawn = false;
+    for _ in 5000 {
+        if mobspawn::should_despawn_mob(40.0 * 40.0, 601, false, r) {
+            saw_soft_despawn = true;
+            break;
+        }
+    }
+    assert(saw_soft_despawn);
+
+    let hostile_def = mob::def_by_id(mob::MOB_ZOMBIE);
+    var idle_z = mob::MobEntity { species: mob::MOB_ZOMBIE, alive: true, no_player_ticks: 599, target_entity_id: -1 };
+    assert(!mob::despawn_system_with_dist(idle_z, hostile_def, true, 40.0 * 40.0, r));
+    assert(idle_z.no_player_ticks == 600 && idle_z.alive);
+    var despawned_after_600 = false;
+    for _ in 8000 {
+        if mob::despawn_system_with_dist(idle_z, hostile_def, true, 40.0 * 40.0, r) {
+            despawned_after_600 = true;
+            break;
+        }
+    }
+    assert(despawned_after_600 && !idle_z.alive && idle_z.despawn);
+
+    // 4. Category cap counting excludes persistent mobs and MISC species (villager/golems)
+    var st = mob::Store {};
+    let _ = mob::spawn_species_dim(st, mob::MobSpecies.Zombie, 0.5, 64.0, 0.5, world::DIM_OVERWORLD);
+    let _ = mob::spawn_species_dim(st, mob::MobSpecies.Cow, 4.5, 64.0, 0.5, world::DIM_OVERWORLD);
+    let _ = mob::spawn_species_dim(st, mob::MobSpecies.Villager, 8.5, 64.0, 0.5, world::DIM_OVERWORLD);
+    let p_id = mob::spawn_species_dim(st, mob::MobSpecies.Zombie, 12.5, 64.0, 0.5, world::DIM_OVERWORLD);
+    let p_idx = mob::find_by_entity_id(st, p_id);
+    assert(p_idx >= 0);
+    st.mobs[p_idx].persistence_required = true;
+    let c_hostile, c_creature, c_ambient, c_water = mobspawn::count_by_category_dim(st, world::DIM_OVERWORLD);
+    assert(c_hostile == 1 && c_creature == 1 && c_ambient == 0 && c_water == 0);
+}
+
+fn test_bh_r1_051_to_054_mob_despawn_rain_and_sunburn() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 1607);
+    w.daytime = 18000;
+    var r = rng { 1607 };
+
+    // BH-R1-051: Spectator (gamemode == 3) and dead (!alive) players do not prevent despawn
+    // 1a. Normal tick path (spectator & dead within 16b, living survival player at 200b -> instant despawn)
+    var st_norm = mob::Store {};
+    let _ = mob::spawn_by_id(st_norm, mob::MOB_ZOMBIE, 0.5, -60.0, 0.5);
+    var pmgr_norm = player::Manager {};
+    let _ = player::spawn_player(pmgr_norm, "SpecNear", version::Edition.Java, 8.5, -60.0, 0.5, 0);
+    pmgr_norm.players[0].gamemode = 3;
+    let _ = player::spawn_player(pmgr_norm, "DeadNear", version::Edition.Java, 12.5, -60.0, 0.5, 0);
+    pmgr_norm.players[1].alive = false;
+    let _ = player::spawn_player(pmgr_norm, "AliveFar", version::Edition.Java, 200.5, -60.0, 0.5, 0);
+    mob::tick_all(st_norm, w, pmgr_norm, r);
+    assert(!st_norm.mobs[0].alive && st_norm.mobs[0].despawn);
+
+    // 1b. Simulation-distance fast-path (>96b XZ: spectator at 105b, living survival player at 200b -> instant despawn)
+    var st_fast = mob::Store {};
+    let _ = mob::spawn_by_id(st_fast, mob::MOB_ZOMBIE, 0.5, -60.0, 0.5);
+    var pmgr_fast = player::Manager {};
+    let _ = player::spawn_player(pmgr_fast, "SpecSim", version::Edition.Java, 105.5, -60.0, 0.5, 0);
+    pmgr_fast.players[0].gamemode = 3;
+    let _ = player::spawn_player(pmgr_fast, "AliveFarFast", version::Edition.Java, 200.5, -60.0, 0.5, 0);
+    mob::tick_all(st_fast, w, pmgr_fast, r);
+    assert(!st_fast.mobs[0].alive && st_fast.mobs[0].despawn);
+
+    // 1c. Soft despawn counter increments when spectator/dead are near and living player is 50b (>32b) away
+    var st_soft = mob::Store {};
+    let _ = mob::spawn_by_id(st_soft, mob::MOB_ZOMBIE, 0.5, -60.0, 0.5);
+    var pmgr_soft = player::Manager {};
+    let _ = player::spawn_player(pmgr_soft, "SpecClose", version::Edition.Java, 5.5, -60.0, 0.5, 0);
+    pmgr_soft.players[0].gamemode = 3;
+    let _ = player::spawn_player(pmgr_soft, "DeadClose", version::Edition.Java, 6.5, -60.0, 0.5, 0);
+    pmgr_soft.players[1].alive = false;
+    let _ = player::spawn_player(pmgr_soft, "AliveMid", version::Edition.Java, 50.5, -60.0, 0.5, 0);
+    mob::tick_all(st_soft, w, pmgr_soft, r);
+    assert(st_soft.mobs[0].alive && !st_soft.mobs[0].despawn && st_soft.mobs[0].no_player_ticks == 1);
+
+    // 1d. Only spectator/dead players online -> no valid despawn player, mob stays alive
+    var st_only = mob::Store {};
+    let _ = mob::spawn_by_id(st_only, mob::MOB_ZOMBIE, 0.5, -60.0, 0.5);
+    var pmgr_only = player::Manager {};
+    let _ = player::spawn_player(pmgr_only, "SpecOnly", version::Edition.Java, 200.5, -60.0, 0.5, 0);
+    pmgr_only.players[0].gamemode = 3;
+    let _ = player::spawn_player(pmgr_only, "DeadOnly", version::Edition.Java, 200.5, -60.0, 0.5, 0);
+    pmgr_only.players[1].alive = false;
+    mob::tick_all(st_only, w, pmgr_only, r);
+    assert(st_only.mobs[0].alive && !st_only.mobs[0].despawn && st_only.mobs[0].no_player_ticks == 0);
+
+    // BH-R1-052: Active combat target does not reset no_player_ticks beyond 32 blocks
+    let zdef = mob::def_by_id(mob::MOB_ZOMBIE);
+    var targeted_z = mob::MobEntity { species: mob::MOB_ZOMBIE, alive: true, no_player_ticks: 0, target_entity_id: 42 };
+    assert(!mob::despawn_system_with_dist(targeted_z, zdef, true, 40.0 * 40.0, r));
+    assert(targeted_z.alive && targeted_z.no_player_ticks == 1);
+    assert(!mob::despawn_system_with_dist(targeted_z, zdef, true, 20.0 * 20.0, r));
+    assert(targeted_z.no_player_ticks == 0);
+
+    // BH-R1-053: Biome precipitation gating in is_raining_at_dim (dry/snowy biomes do not hurt Enderman/Blaze)
+    let _ = world::surface_y_dim(w, world::DIM_OVERWORLD, 8, 8);
+    let _ = world::surface_y_dim(w, world::DIM_OVERWORLD, 24, 8);
+    let _ = world::surface_y_dim(w, world::DIM_OVERWORLD, 40, 8);
+    let c_snow = world::find_chunk_dim(w, world::DIM_OVERWORLD, 0, 0);
+    let c_dry = world::find_chunk_dim(w, world::DIM_OVERWORLD, 1, 0);
+    let c_rain = world::find_chunk_dim(w, world::DIM_OVERWORLD, 2, 0);
+    assert(c_snow >= 0 && c_dry >= 0 && c_rain >= 0);
+    chunk::fill_biomes(w.chunks[c_snow], terrain::BIOME_SNOWY_PLAINS);
+    chunk::fill_biomes(w.chunks[c_dry], terrain::BIOME_DESERT);
+    chunk::fill_biomes(w.chunks[c_rain], terrain::BIOME_CHERRY_GROVE);
+
+    w.weather_state.phase = weather::Phase.Rain;
+    w.daytime = 18000;
+    assert(!mob::is_raining_at_dim(w, world::DIM_OVERWORLD, 8.5, -60.0, 8.5));
+    assert(!mob::is_raining_at_dim(w, world::DIM_OVERWORLD, 24.5, -60.0, 8.5));
+    assert(mob::is_raining_at_dim(w, world::DIM_OVERWORLD, 40.5, -60.0, 8.5));
+
+    var empty_pmgr = player::Manager {};
+    var bio_store = mob::Store {};
+    let _ = mob::spawn_by_id(bio_store, mob::MOB_BLAZE, 8.5, -58.0, 8.5);
+    let _ = mob::spawn_by_id(bio_store, mob::MOB_ENDERMAN, 6.5, -60.0, 8.5);
+    let _ = mob::spawn_by_id(bio_store, mob::MOB_BLAZE, 24.5, -58.0, 8.5);
+    let _ = mob::spawn_by_id(bio_store, mob::MOB_ENDERMAN, 22.5, -60.0, 8.5);
+    let _ = mob::spawn_by_id(bio_store, mob::MOB_ZOMBIE, 10.5, -60.0, 8.5);
+    let _ = mob::spawn_by_id(bio_store, mob::MOB_ZOMBIE, 26.5, -60.0, 8.5);
+    let _ = mob::spawn_by_id(bio_store, mob::MOB_ZOMBIE, 40.5, -60.0, 8.5);
+    bio_store.mobs[4].fire_ticks = 40;
+    bio_store.mobs[5].fire_ticks = 40;
+    bio_store.mobs[6].fire_ticks = 40;
+    for _ in 10 {
+        bio_store.mobs[0].x = 8.5;
+        bio_store.mobs[0].z = 8.5;
+        bio_store.mobs[1].x = 6.5;
+        bio_store.mobs[1].z = 8.5;
+        bio_store.mobs[2].x = 24.5;
+        bio_store.mobs[2].z = 8.5;
+        bio_store.mobs[3].x = 22.5;
+        bio_store.mobs[3].z = 8.5;
+        bio_store.mobs[4].x = 10.5;
+        bio_store.mobs[4].z = 8.5;
+        bio_store.mobs[5].x = 26.5;
+        bio_store.mobs[5].z = 8.5;
+        bio_store.mobs[6].x = 40.5;
+        bio_store.mobs[6].z = 8.5;
+        mob::tick_all(bio_store, w, empty_pmgr, r);
+    }
+    assert(bio_store.mobs[0].health == 20.0);
+    assert(bio_store.mobs[1].health == 40.0);
+    assert(bio_store.mobs[2].health == 20.0);
+    assert(bio_store.mobs[3].health == 40.0);
+    assert(bio_store.mobs[4].fire_ticks == 30);
+    assert(bio_store.mobs[5].fire_ticks == 30);
+    assert(bio_store.mobs[6].fire_ticks == 0);
+
+    // BH-R1-054: 160-tick (8s) undead sunburn duration and skyDarken < 4 / thunder gate
+    w.weather_state.phase = weather::Phase.Clear;
+    w.daytime = 1000;
+    var sun_store = mob::Store {};
+    let _ = mob::spawn_by_id(sun_store, mob::MOB_ZOMBIE, 8.5, -60.0, 8.5);
+    let _ = mob::spawn_by_id(sun_store, mob::MOB_ZOMBIE, 10.5, -60.0, 8.5);
+    sun_store.mobs[1].equip_head = 1;
+    mob::tick_all(sun_store, w, empty_pmgr, r);
+    assert(sun_store.mobs[0].fire_ticks == 160);
+    assert(sun_store.mobs[1].fire_ticks == 0);
+
+    w.daytime = 12200;
+    var dusk_burn = mob::Store {};
+    let _ = mob::spawn_by_id(dusk_burn, mob::MOB_ZOMBIE, 8.5, -60.0, 8.5);
+    mob::tick_all(dusk_burn, w, empty_pmgr, r);
+    assert(dusk_burn.mobs[0].fire_ticks == 160);
+
+    w.daytime = 12600;
+    var dusk_safe = mob::Store {};
+    let _ = mob::spawn_by_id(dusk_safe, mob::MOB_ZOMBIE, 8.5, -60.0, 8.5);
+    mob::tick_all(dusk_safe, w, empty_pmgr, r);
+    assert(dusk_safe.mobs[0].fire_ticks == 0);
+
+    w.daytime = 6000;
+    w.weather_state.phase = weather::Phase.Thunder;
+    var thunder_safe = mob::Store {};
+    let _ = mob::spawn_by_id(thunder_safe, mob::MOB_ZOMBIE, 24.5, -60.0, 8.5);
+    mob::tick_all(thunder_safe, w, empty_pmgr, r);
+    assert(thunder_safe.mobs[0].fire_ticks == 0);
 }

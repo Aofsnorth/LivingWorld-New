@@ -433,12 +433,20 @@ def build_scenarios(
                 else f"registry_blocks_{theme}_{batch_idx:02d}"
             )
             steps: list[dict[str, Any]] = []
+            max_y = 64
             for idx, bid in enumerate(batch):
                 x = 10 + (idx % 16)
                 y = 64 + (idx // 16)
+                if y > max_y:
+                    max_y = y
                 z = 10
                 steps.append({"action": "command", "cmd": f"setblock {x} {y} {z} {bid}"})
             steps.append({"action": "wait", "seconds": 0.1})
+            # Teardown: clear placed blocks, gravity-fallen blocks, and floor spills (matches commit 6ef2964).
+            teardown_top_y = max(72, max_y + 5)
+            steps.append({"action": "command", "cmd": f"fill 9 64 9 26 {teardown_top_y} 11 minecraft:air"})
+            steps.append({"action": "command", "cmd": "fill 9 -59 9 26 63 11 minecraft:air"})
+            steps.append({"action": "command", "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"})
             scenarios.append(
                 {
                     "name": name,
@@ -515,6 +523,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Compute scenarios and print summary without writing to disk",
     )
+    ap.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify existing output file matches generated scenarios (exit 1 on drift)",
+    )
     args = ap.parse_args(argv)
 
     blocks, items = load_registry_entries(args.reports_dir)
@@ -524,6 +537,25 @@ def main(argv: list[str] | None = None) -> int:
         batch_size=args.batch_size,
         seed=args.seed,
     )
+
+    if args.check:
+        if not os.path.exists(args.out):
+            print(f"DRIFT: {args.out} does not exist.", file=sys.stderr)
+            return 1
+        with open(args.out, "r", encoding="utf-8") as f:
+            existing = json.load(f)
+        if existing != scenarios:
+            print(
+                f"DRIFT: {args.out} differs from generated scenarios "
+                f"(existing={len(existing)}, generated={len(scenarios)}).",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            f"IN SYNC: {args.out} matches {stats['total_scenarios']} scenarios "
+            f"({stats['blocks_total']} blocks, {stats['items_total']} items)."
+        )
+        return 0
 
     if not args.dry_run:
         os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)

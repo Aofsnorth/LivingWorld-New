@@ -9,6 +9,9 @@ namespace permission;
 import std;
 import gameplay.permission.types;
 
+const MAX_PERMISSION_GROUPS: i64 = 128;  // Matches 128-entry BFS queue/visited cap in allowed_with_level.
+const MAX_PERMISSION_USERS:  i64 = 4096; // High-water cap preventing unbounded username churn in soak runs.
+
 fn init_defaults(eng: Engine&) {
     eng.groups.clear();
     eng.users.clear();
@@ -63,6 +66,7 @@ fn ensure_group(eng: Engine&, name: const u8[:], weight: i32, prefix: const u8[:
         copy_raw32(eng.groups[idx].prefix, prefix);
         return idx;
     }
+    if eng.groups.len >= MAX_PERMISSION_GROUPS { return -1; }
     var g = Group { name: key, weight: weight, prefix: "", parents: [], permissions: [] };
     copy_raw32(g.prefix, prefix);
     eng.groups.push(g);
@@ -96,12 +100,29 @@ fn set_group_permission(eng: Engine&, group_name: const u8[:], node: const u8[:]
     }
 }
 
+fn is_default_user_record(u: const UserRecord&) -> bool {
+    return !u.is_op
+        && u.op_level == OP_LEVEL_NONE
+        && !u.bypasses_player_limit
+        && u.groups.len == 0
+        && u.permissions.len == 0;
+}
+
 fn ensure_user(eng: Engine&, username: const u8[:]) -> i64 {
     let key = make_name32(username);
     if key.len == 0 { return -1; }
     let idx = find_user_index(eng, key);
     if idx >= 0 { return idx; }
     var u = UserRecord { username: key, is_op: false, op_level: OP_LEVEL_NONE, bypasses_player_limit: false, groups: [], permissions: [] };
+    if eng.users.len >= MAX_PERMISSION_USERS {
+        for i in eng.users.len {
+            if is_default_user_record(eng.users[i]) {
+                eng.users[i] = u;
+                return i;
+            }
+        }
+        return -1;
+    }
     eng.users.push(u);
     return eng.users.len - 1;
 }
@@ -111,7 +132,7 @@ fn clamp_op_level(level: u8) -> u8 {
 }
 
 fn set_op(eng: Engine&, username: const u8[:], is_op_flag: bool) {
-    let idx = ensure_user(eng, username);
+    let idx = if is_op_flag { ensure_user(eng, username) } else { find_user_index(eng, username) };
     if idx < 0 { return; }
     eng.users[idx].is_op = is_op_flag;
     eng.users[idx].op_level = if is_op_flag { OP_LEVEL_OWNER } else { OP_LEVEL_NONE };
@@ -121,9 +142,9 @@ fn set_op(eng: Engine&, username: const u8[:], is_op_flag: bool) {
 }
 
 fn set_op_level(eng: Engine&, username: const u8[:], level: u8) {
-    let idx = ensure_user(eng, username);
-    if idx < 0 { return; }
     let clamped = clamp_op_level(level);
+    let idx = if clamped > OP_LEVEL_NONE { ensure_user(eng, username) } else { find_user_index(eng, username) };
+    if idx < 0 { return; }
     eng.users[idx].op_level = clamped;
     eng.users[idx].is_op = clamped > OP_LEVEL_NONE;
     if clamped == OP_LEVEL_NONE {
@@ -141,9 +162,8 @@ fn has_any_op(eng: Engine&) -> bool {
 fn op_level_of(eng: Engine&, username: const u8[:]) -> u8 {
     let idx = find_user_index(eng, username);
     if idx < 0 { return OP_LEVEL_NONE; }
-    let u = eng.users[idx];
-    if u.op_level > OP_LEVEL_NONE { return clamp_op_level(u.op_level); }
-    if u.is_op { return OP_LEVEL_OWNER; }
+    if eng.users[idx].op_level > OP_LEVEL_NONE { return clamp_op_level(eng.users[idx].op_level); }
+    if eng.users[idx].is_op { return OP_LEVEL_OWNER; }
     return OP_LEVEL_NONE;
 }
 
@@ -186,8 +206,23 @@ fn is_protected_spawn_block(
     return dist <= rad64;
 }
 
+// Dimension-aware variant matching DedicatedServer.isUnderSpawnProtection (Overworld dim == 0 only).
+fn is_protected_spawn_block_in_dim(
+    eng:      Engine&,
+    username: const u8[:],
+    dim:      i32,
+    block_x:  i32,
+    block_z:  i32,
+    spawn_x:  i32,
+    spawn_z:  i32,
+    radius:   i32,
+) -> bool {
+    if dim != 0 { return false; }
+    return is_protected_spawn_block(eng, username, block_x, block_z, spawn_x, spawn_z, radius);
+}
+
 fn set_bypasses_player_limit(eng: Engine&, username: const u8[:], bypass: bool) {
-    let idx = ensure_user(eng, username);
+    let idx = if bypass { ensure_user(eng, username) } else { find_user_index(eng, username) };
     if idx < 0 { return; }
     eng.users[idx].bypasses_player_limit = bypass;
 }

@@ -3,7 +3,12 @@
 namespace command;
 
 import std;
+import math;
 import gameplay.blocks;
+import gameplay.item;
+import gameplay.enchant;
+import gameplay.loot;
+import gameplay.container;
 import gameplay.permission;
 import world.chunk;
 import world.world;
@@ -13,13 +18,15 @@ import entity.mob;
 import command.parser.parser;
 import command.selector.selector;
 import command.state.gamerule;
+import command.handlers.player_inv;
 import command.handlers.world_blocks;
 
-var g_cmd_world_lower: u8[>..] = [];
-var g_cmd_world_check: u8[>..] = [];
-var g_cmd_world_canon: u8[>..] = [];
-var g_cmd_world_buf:   u8[>..] = [];
-var g_cmd_world_p0:    u8[>..] = [];
+var g_cmd_world_lower: u8[>..]              = [];
+var g_cmd_world_check: u8[>..]              = [];
+var g_cmd_world_canon: u8[>..]              = [];
+var g_cmd_world_buf:   u8[>..]              = [];
+var g_cmd_world_p0:    u8[>..]              = [];
+var g_cmd_loot_drops:  item::ItemStack[>..] = [];
 
 fn world_is_resloc_char(ch: u8) -> bool {
     return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '/' || ch == '-';
@@ -68,6 +75,204 @@ fn normalize_world_resloc(raw: const u8[:], out: u8[>..]&) -> bool {
     }
     out.append(g_cmd_world_lower);
     return out.len <= 128;
+}
+
+fn loot_has_prefix(s: const u8[:], pfx: const u8[:]) -> bool {
+    if s.len < pfx.len { return false; }
+    for i in pfx.len {
+        if s[i] != pfx[i] { return false; }
+    }
+    return true;
+}
+
+fn is_loot_container_block(blk: u16) -> bool {
+    if blocks::is_air_like(blk) { return false; }
+    g_cmd_world_check.clear();
+    blocks::append_name(blk, g_cmd_world_check);
+    if g_cmd_world_check == "minecraft:chest"
+        || g_cmd_world_check == "minecraft:trapped_chest"
+        || g_cmd_world_check == "minecraft:barrel"
+        || g_cmd_world_check == "minecraft:hopper"
+        || g_cmd_world_check == "minecraft:dispenser"
+        || g_cmd_world_check == "minecraft:dropper"
+        || g_cmd_world_check == "minecraft:furnace"
+        || g_cmd_world_check == "minecraft:blast_furnace"
+        || g_cmd_world_check == "minecraft:smoker"
+        || g_cmd_world_check == "minecraft:brewing_stand"
+        || g_cmd_world_check == "minecraft:chiseled_bookshelf"
+        || g_cmd_world_check == "minecraft:decorated_pot"
+        || g_cmd_world_check == "minecraft:crafter" {
+        return true;
+    }
+    return item::has_suffix(g_cmd_world_check, "shulker_box");
+}
+
+fn resolve_chest_loot_kind(path: const u8[:]) -> i32 {
+    if path == "desert_pyramid" { return container::STRUCT_CHEST_DESERT_PYRAMID; }
+    if path == "jungle_temple" || path == "jungle_temple_dispenser" { return container::STRUCT_CHEST_JUNGLE_TEMPLE; }
+    if path == "simple_dungeon" || path == "dungeon" { return container::STRUCT_CHEST_DUNGEON; }
+    if path == "abandoned_mineshaft" { return container::STRUCT_CHEST_MINESHAFT; }
+    if path == "nether_bridge" { return container::STRUCT_CHEST_NETHER_FORTRESS; }
+    if path == "end_city_treasure" { return container::STRUCT_CHEST_END_CITY; }
+    if loot_has_prefix(path, "village/") { return container::STRUCT_CHEST_VILLAGE; }
+    if loot_has_prefix(path, "stronghold_") { return container::STRUCT_CHEST_STRONGHOLD; }
+    if loot_has_prefix(path, "bastion_") { return container::STRUCT_CHEST_BASTION; }
+    if loot_has_prefix(path, "ancient_city") { return container::STRUCT_CHEST_ANCIENT_CITY; }
+    if loot_has_prefix(path, "trial_chambers/") { return container::STRUCT_CHEST_TRIAL_CHAMBER; }
+    if loot_has_prefix(path, "shipwreck_") || loot_has_prefix(path, "underwater_ruin_") || path == "buried_treasure" {
+        return container::STRUCT_CHEST_SHIPWRECK;
+    }
+    return container::STRUCT_CHEST_DUNGEON;
+}
+
+fn eval_fishing_loot(r: rng&, luck: i32, out_drops: item::ItemStack[>..]&) {
+    let clamped_luck = if luck < -10 { -10 } else if luck > 10 { 10 } else { luck };
+    var treasure_bps: i32 = 500 + clamped_luck * 200;
+    var junk_bps:     i32 = 1000 - clamped_luck * 200;
+    if treasure_bps < 0 { treasure_bps = 0; }
+    if junk_bps < 0 { junk_bps = 0; }
+    let roll = r.rand_int(10000) as i32;
+    var iid: u16 = item::ITEM_AIR;
+    if roll < treasure_bps {
+        let pick = r.rand_int(6) as i32;
+        if pick == 0 { iid = item::id_by_name("minecraft:bow"); }
+        else if pick == 1 { iid = item::id_by_name("minecraft:enchanted_book"); }
+        else if pick == 2 { iid = item::id_by_name("minecraft:fishing_rod"); }
+        else if pick == 3 { iid = item::id_by_name("minecraft:name_tag"); }
+        else if pick == 4 { iid = item::id_by_name("minecraft:nautilus_shell"); }
+        else { iid = item::id_by_name("minecraft:saddle"); }
+    } else if roll < treasure_bps + junk_bps {
+        let pick = r.rand_int(10) as i32;
+        if pick == 0 { iid = item::id_by_name("minecraft:lily_pad"); }
+        else if pick == 1 { iid = item::id_by_name("minecraft:bowl"); }
+        else if pick == 2 { iid = item::id_by_name("minecraft:leather"); }
+        else if pick == 3 { iid = item::id_by_name("minecraft:leather_boots"); }
+        else if pick == 4 { iid = item::id_by_name("minecraft:rotten_flesh"); }
+        else if pick == 5 { iid = item::id_by_name("minecraft:stick"); }
+        else if pick == 6 { iid = item::id_by_name("minecraft:string"); }
+        else if pick == 7 { iid = item::id_by_name("minecraft:bone"); }
+        else if pick == 8 { iid = item::id_by_name("minecraft:ink_sac"); }
+        else { iid = item::id_by_name("minecraft:tripwire_hook"); }
+    } else {
+        let froll = r.rand_int(100) as i32;
+        if froll < 60 { iid = item::id_by_name("minecraft:cod"); }
+        else if froll < 85 { iid = item::id_by_name("minecraft:salmon"); }
+        else if froll < 98 { iid = item::id_by_name("minecraft:pufferfish"); }
+        else { iid = item::id_by_name("minecraft:tropical_fish"); }
+    }
+    if iid != item::ITEM_AIR {
+        out_drops.push(item::ItemStack { item_id: iid, count: 1 });
+    }
+}
+
+fn eval_loot_table_id(canon_id: const u8[:], w: world::World&, luck: i32, out_drops: item::ItemStack[>..]&) -> bool {
+    let path = strip_minecraft_prefix(canon_id);
+    if loot_has_prefix(path, "chests/") {
+        let kind = resolve_chest_loot_kind(path[7..]);
+        var chest_rng: u64 = (w.seed as! u64)
+            ^ ((w.age as! u64) * 0x9E3779B97F4A7C15)
+            ^ ((w.rng_state.rand_int(1000000000) as u64) * 0xBF58476D1CE4E5B9);
+        if chest_rng == 0 { chest_rng = 0xCAFEBABE12345678; }
+        let num_stacks = container::loot_rng_range(chest_rng, 4, 9);
+        for _ in num_stacks {
+            let st = container::roll_structure_loot_item(kind, chest_rng);
+            if !item::is_empty(st) {
+                out_drops.push(st);
+            }
+        }
+        return true;
+    }
+    if loot_has_prefix(path, "blocks/") {
+        g_cmd_world_check.clear();
+        g_cmd_world_check.append("minecraft:");
+        g_cmd_world_check.append(path[7..]);
+        let bid = blocks::id_by_name(g_cmd_world_check);
+        if bid == blocks::AIR { return false; }
+        let _ = loot::eval_block_loot_with_tool(bid, false, false, 0, w.rng_state, out_drops);
+        return true;
+    }
+    if loot_has_prefix(path, "entities/") {
+        let mname = path[9..];
+        let kid = loot::mob_kind_from_name(mname);
+        if kid < 0 { return false; }
+        let _ = loot::eval_mob_loot_all(kid as u8, w.rng_state, out_drops);
+        return true;
+    }
+    if loot_has_prefix(path, "gameplay/fishing") {
+        eval_fishing_loot(w.rng_state, luck, out_drops);
+        return true;
+    }
+    let bid_fb = blocks::id_by_name(canon_id);
+    if bid_fb != blocks::AIR {
+        let _ = loot::eval_block_loot_with_tool(bid_fb, false, false, 0, w.rng_state, out_drops);
+        return true;
+    }
+    let kid_fb = loot::mob_kind_from_name(path);
+    if kid_fb >= 0 {
+        let _ = loot::eval_mob_loot_all(kid_fb as u8, w.rng_state, out_drops);
+        return true;
+    }
+    return false;
+}
+
+fn extract_kill_entity_type(tok: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    if tok.len == 0 { return false; }
+    let lc = lower_copy96(tok);
+    if lc[0] == '@' {
+        var i: i64 = 0;
+        while i + 5 <= lc.len {
+            if lc[i] == 't' && lc[i + 1] == 'y' && lc[i + 2] == 'p' && lc[i + 3] == 'e' && lc[i + 4] == '=' {
+                var pos = i + 5;
+                if pos < lc.len && lc[pos] == '!' { return false; }
+                let start = pos;
+                while pos < lc.len && lc[pos] != ',' && lc[pos] != ']' { pos++; }
+                if pos > start {
+                    let raw_t = strip_minecraft_prefix(lc[start..pos]);
+                    out.append(raw_t);
+                    return out.len > 0;
+                }
+                return false;
+            }
+            i++;
+        }
+        return false;
+    }
+    let bare = strip_minecraft_prefix(lc);
+    if bare.len == 0 { return false; }
+    out.append(bare);
+    return true;
+}
+
+fn resolve_loot_tool_context(
+    tok:    const u8[:],
+    sender: const u8[:],
+    pmgr:   player::Manager&,
+) -> u16, bool, i32, i32, bool {
+    let lc = lower_copy96(tok);
+    if lc == "mainhand" || lc == "offhand" {
+        let sidx = find_player_ci(pmgr, sender);
+        if sidx < 0 { return item::ITEM_AIR, false, 0, 0, true; }
+        let slot: i64 = if lc == "offhand" { player::SLOT_OFFHAND } else { pmgr.players[sidx].selected_slot as i64 };
+        let st = if lc == "offhand" {
+            player::offhand_item(pmgr.players[sidx])
+        } else {
+            player::held_item(pmgr.players[sidx])
+        };
+        if st.item_id == item::ITEM_AIR || st.count == 0 {
+            return item::ITEM_AIR, false, 0, 0, true;
+        }
+        var es = get_slot_enchants(pmgr.players[sidx].entity_id, slot, st.item_id);
+        let silk = enchant::has_enchant(es, enchant::ENCH_SILK_TOUCH);
+        let fort = enchant::get_level(es, enchant::ENCH_FORTUNE) as i32;
+        let luck = enchant::get_level(es, enchant::ENCH_LUCK_OF_THE_SEA) as i32;
+        return st.item_id, silk, fort, luck, true;
+    }
+    let iid = item::id_by_name(strip_item_components(lc));
+    if iid == item::ITEM_AIR {
+        return item::ITEM_AIR, false, 0, 0, false;
+    }
+    return iid, false, 0, 0, true;
 }
 
 fn resolve_world_biome_id(tok: const u8[:], out_name: u8[>..]&) -> u8, bool {
@@ -319,6 +524,7 @@ fn dispatch_world(
             res.arg_i32 = if b { 1 } else { 0 };
         }
         res.action = CommandActionKind.GameRuleChange;
+        res.arg_i64 = ridx;
         set_extra(res, canon_name);
         g_cmd_world_p0.clear();
         format_gamerule_value(g_gamerules, ridx, g_cmd_world_p0);
@@ -608,54 +814,373 @@ fn dispatch_world(
         return true;
     }
 
-    // --- /loot <give|spawn|insert|replace> ... loot <loot_table> -------------------
+    // --- /loot <give|spawn|insert|replace> ... <loot|fish|kill|mine> ... ------------
     if cmd == "loot" {
         if !check_perm_level(sender, is_console, perms, "loot", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "loot"); return true; }
         if nargs < 4 {
             res.ok = false;
-            set_out(res, "Usage: /loot <give|spawn|insert|replace> ... loot <loot_table>");
+            set_out(res, "Usage: /loot <give|spawn|insert|replace> ... <loot|fish|kill|mine> ...");
             return true;
         }
         let target_mode = lower_copy32(args.tokens[1]);
         if target_mode != "give" && target_mode != "spawn" && target_mode != "insert" && target_mode != "replace" {
             res.ok = false;
-            set_out(res, "Usage: /loot <give|spawn|insert|replace> ... loot <loot_table>");
+            set_out(res, "Usage: /loot <give|spawn|insert|replace> ... <loot|fish|kill|mine> ...");
             return true;
         }
-        var table_idx: i64 = -1;
-        var ti:        i64 = 2;
-        while ti < nargs {
-            let kw = lower_copy32(args.tokens[ti]);
-            if kw == "loot" || kw == "fish" {
-                table_idx = ti + 1;
-                break;
-            }
-            ti++;
-        }
-        if table_idx < 0 || table_idx > nargs {
-            res.ok = false;
-            set_out(res, "Missing loot table source");
-            return true;
-        }
-        g_cmd_world_canon.clear();
-        if !normalize_world_resloc(args.tokens[table_idx], g_cmd_world_canon) {
-            res.ok = false;
-            set_out(res, "Invalid loot table ID");
-            return true;
-        }
+
+        let sx, sy, sz = sender_pos(pmgr, sender);
+        let dim = sender_dim(pmgr, sender);
+
+        var targets = TargetList {};
+        var spawn_x: f64 = sx;
+        var spawn_y: f64 = sy;
+        var spawn_z: f64 = sz;
+        var blk_x:   i32 = 0;
+        var blk_y:   i32 = 0;
+        var blk_z:   i32 = 0;
+        var replace_is_entity = false;
+        var replace_slot:  i64 = 0;
+        var replace_count: i64 = -1;
+        var src_idx:       i64 = -1;
+
         if target_mode == "give" {
-            let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[2]);
-            if !ok_sel || targets.indices.len == 0 {
+            let t_res, ok_sel = resolve_targets(pmgr, sender, args.tokens[2]);
+            if !ok_sel || t_res.indices.len == 0 {
                 res.ok = false;
                 set_out(res, "Player not found");
                 return true;
             }
-            let first_p = targets.indices[0];
-            set_target(res, pmgr.players[first_p].username);
+            targets = t_res;
+            src_idx = 3;
+        } else if target_mode == "spawn" {
+            if nargs < 6 {
+                res.ok = false;
+                set_out(res, "Usage: /loot spawn <x> <y> <z> <loot|fish|kill|mine> ...");
+                return true;
+            }
+            let nx, ox = parse_coord_f64(args.tokens[2], sx);
+            let ny, oy = parse_coord_f64(args.tokens[3], sy);
+            let nz, oz = parse_coord_f64(args.tokens[4], sz);
+            if !ox || !oy || !oz {
+                res.ok = false;
+                set_out(res, "Invalid coordinates for /loot spawn");
+                return true;
+            }
+            spawn_x = nx;
+            spawn_y = ny;
+            spawn_z = nz;
+            src_idx = 5;
+        } else if target_mode == "insert" {
+            if nargs < 6 {
+                res.ok = false;
+                set_out(res, "Usage: /loot insert <x> <y> <z> <loot|fish|kill|mine> ...");
+                return true;
+            }
+            let bx, ox = parse_coord_int(args.tokens[2], sx);
+            let by, oy = parse_coord_int(args.tokens[3], sy);
+            let bz, oz = parse_coord_int(args.tokens[4], sz);
+            if !ox || !oy || !oz {
+                res.ok = false;
+                set_out(res, "Invalid coordinates for /loot insert");
+                return true;
+            }
+            blk_x = bx;
+            blk_y = by;
+            blk_z = bz;
+            src_idx = 5;
+        } else {
+            // replace entity <targets> <slot> [count] <source>
+            // replace block <x> <y> <z> <slot> [count] <source>
+            if nargs < 6 {
+                res.ok = false;
+                set_out(res, "Usage: /loot replace <entity|block> ... <loot|fish|kill|mine> ...");
+                return true;
+            }
+            let rkind = lower_copy32(args.tokens[2]);
+            if rkind == "entity" {
+                replace_is_entity = true;
+                let t_res, ok_sel = resolve_targets(pmgr, sender, args.tokens[3]);
+                if !ok_sel || t_res.indices.len == 0 {
+                    res.ok = false;
+                    set_out(res, "Player not found");
+                    return true;
+                }
+                targets = t_res;
+                let s_idx, ok_slot = resolve_item_slot_name(args.tokens[4]);
+                if !ok_slot {
+                    res.ok = false;
+                    set_out(res, "Unknown inventory slot");
+                    return true;
+                }
+                replace_slot = s_idx;
+                let opt_cnt, ok_cnt = parse_strict_i64(args.tokens[5]);
+                if ok_cnt {
+                    if opt_cnt < 1 || opt_cnt > 54 {
+                        res.ok = false;
+                        set_out(res, "Invalid slot count");
+                        return true;
+                    }
+                    replace_count = opt_cnt;
+                    src_idx = 6;
+                } else {
+                    src_idx = 5;
+                }
+            } else if rkind == "block" {
+                if nargs < 8 {
+                    res.ok = false;
+                    set_out(res, "Usage: /loot replace block <x> <y> <z> <slot> [count] <loot|fish|kill|mine> ...");
+                    return true;
+                }
+                let bx, ox = parse_coord_int(args.tokens[3], sx);
+                let by, oy = parse_coord_int(args.tokens[4], sy);
+                let bz, oz = parse_coord_int(args.tokens[5], sz);
+                if !ox || !oy || !oz {
+                    res.ok = false;
+                    set_out(res, "Invalid coordinates for /loot replace block");
+                    return true;
+                }
+                blk_x = bx;
+                blk_y = by;
+                blk_z = bz;
+                let s_idx, ok_slot = resolve_item_slot_name(args.tokens[6]);
+                if !ok_slot {
+                    res.ok = false;
+                    set_out(res, "Unknown container slot");
+                    return true;
+                }
+                replace_slot = s_idx;
+                let opt_cnt, ok_cnt = parse_strict_i64(args.tokens[7]);
+                if ok_cnt {
+                    if opt_cnt < 1 || opt_cnt > 54 {
+                        res.ok = false;
+                        set_out(res, "Invalid slot count");
+                        return true;
+                    }
+                    replace_count = opt_cnt;
+                    src_idx = 8;
+                } else {
+                    src_idx = 7;
+                }
+            } else {
+                res.ok = false;
+                set_out(res, "Usage: /loot replace <entity|block> ... <loot|fish|kill|mine> ...");
+                return true;
+            }
         }
+
+        if src_idx < 0 || src_idx > nargs {
+            res.ok = false;
+            set_out(res, "Missing loot source");
+            return true;
+        }
+
+        let src_kw = lower_copy32(args.tokens[src_idx]);
+        g_cmd_loot_drops.clear();
+        g_cmd_world_canon.clear();
+
+        if src_kw == "loot" {
+            if src_idx + 1 > nargs {
+                res.ok = false;
+                set_out(res, "Missing loot table ID");
+                return true;
+            }
+            if !normalize_world_resloc(args.tokens[src_idx + 1], g_cmd_world_canon) {
+                res.ok = false;
+                set_out(res, "Invalid loot table ID");
+                return true;
+            }
+            if !eval_loot_table_id(g_cmd_world_canon, w, 0, g_cmd_loot_drops) {
+                res.ok = false;
+                set_out(res, "Unknown loot table");
+                return true;
+            }
+        } else if src_kw == "fish" {
+            if src_idx + 1 > nargs {
+                res.ok = false;
+                set_out(res, "Missing fishing loot table ID");
+                return true;
+            }
+            if !normalize_world_resloc(args.tokens[src_idx + 1], g_cmd_world_canon) {
+                res.ok = false;
+                set_out(res, "Invalid loot table ID");
+                return true;
+            }
+            var fish_luck: i32 = 0;
+            if src_idx + 4 <= nargs {
+                let _, ox = parse_coord_int(args.tokens[src_idx + 2], sx);
+                let _, oy = parse_coord_int(args.tokens[src_idx + 3], sy);
+                let _, oz = parse_coord_int(args.tokens[src_idx + 4], sz);
+                if !ox || !oy || !oz {
+                    res.ok = false;
+                    set_out(res, "Invalid coordinates for /loot fish");
+                    return true;
+                }
+                if src_idx + 5 <= nargs {
+                    let _, _, _, tluck, ok_t = resolve_loot_tool_context(args.tokens[src_idx + 5], sender, pmgr);
+                    if !ok_t {
+                        res.ok = false;
+                        set_out(res, "Unknown tool item");
+                        return true;
+                    }
+                    fish_luck = tluck;
+                }
+            }
+            if !eval_loot_table_id(g_cmd_world_canon, w, fish_luck, g_cmd_loot_drops) {
+                res.ok = false;
+                set_out(res, "Unknown loot table");
+                return true;
+            }
+        } else if src_kw == "kill" {
+            if src_idx + 1 > nargs {
+                res.ok = false;
+                set_out(res, "Missing kill target");
+                return true;
+            }
+            g_cmd_world_p0.clear();
+            let has_etype = extract_kill_entity_type(args.tokens[src_idx + 1], g_cmd_world_p0);
+            let kid = if has_etype { loot::mob_kind_from_name(g_cmd_world_p0) } else { -1 };
+            if kid >= 0 {
+                format(g_cmd_world_canon, "minecraft:entities/", g_cmd_world_p0);
+                let _ = loot::eval_mob_loot_all(kid as u8, w.rng_state, g_cmd_loot_drops);
+            } else {
+                let ktargets, ok_kt = resolve_targets(pmgr, sender, args.tokens[src_idx + 1]);
+                if !ok_kt || ktargets.indices.len == 0 {
+                    res.ok = false;
+                    set_out(res, "Unknown entity target for /loot kill");
+                    return true;
+                }
+                g_cmd_world_canon.append("minecraft:entities/player");
+            }
+        } else if src_kw == "mine" {
+            if src_idx + 3 > nargs {
+                res.ok = false;
+                set_out(res, "Usage: /loot ... mine <x> <y> <z> [tool|mainhand|offhand]");
+                return true;
+            }
+            let mx, ox = parse_coord_int(args.tokens[src_idx + 1], sx);
+            let my, oy = parse_coord_int(args.tokens[src_idx + 2], sy);
+            let mz, oz = parse_coord_int(args.tokens[src_idx + 3], sz);
+            if !ox || !oy || !oz {
+                res.ok = false;
+                set_out(res, "Invalid coordinates for /loot mine");
+                return true;
+            }
+            var tool_id:  u16  = item::ITEM_AIR;
+            var silk_t:   bool = false;
+            var fort_lvl: i32  = 0;
+            if src_idx + 4 <= nargs {
+                let tid, st, fl, _, ok_t = resolve_loot_tool_context(args.tokens[src_idx + 4], sender, pmgr);
+                if !ok_t {
+                    res.ok = false;
+                    set_out(res, "Unknown tool item");
+                    return true;
+                }
+                tool_id = tid;
+                silk_t = st;
+                fort_lvl = fl;
+            }
+            let blk = world::get_block_dim(w, dim, mx, my, mz);
+            blocks::append_name(blk, g_cmd_world_canon);
+            if !blocks::is_air_like(blk) {
+                var tkind = blocks::ToolKind.None;
+                var ttier: u8 = 0;
+                if tool_id != item::ITEM_AIR {
+                    let pr = item::props(tool_id);
+                    tkind = pr.tool_kind;
+                    ttier = pr.tool_tier;
+                }
+                let _ = loot::eval_block_loot_harvested(blk, tkind, ttier, silk_t, fort_lvl, w.rng_state, g_cmd_loot_drops);
+            }
+        } else {
+            res.ok = false;
+            set_out(res, "Unknown loot source (expected loot, fish, kill, or mine)");
+            return true;
+        }
+
+        var delivered_items: i32 = 0;
+        if target_mode == "give" {
+            for pidx in targets.indices {
+                let dy = give_drop_y(pmgr.players[pidx]);
+                for st in g_cmd_loot_drops {
+                    if item::is_empty(st) { continue; }
+                    let leftover = player::give_item_remainder(pmgr.players[pidx], st);
+                    if leftover > 0 {
+                        enqueue_pending_drop(
+                            pmgr.players[pidx].dim,
+                            pmgr.players[pidx].x,
+                            dy,
+                            pmgr.players[pidx].z,
+                            pmgr.players[pidx].yaw,
+                            pmgr.players[pidx].pitch,
+                            item::ItemStack { item_id: st.item_id, count: leftover, durability: st.durability, potion_id: st.potion_id },
+                            false,
+                        );
+                    }
+                    delivered_items += st.count as i32;
+                }
+            }
+            res.action = CommandActionKind.GiveItem;
+            set_target(res, pmgr.players[targets.indices[0]].username);
+        } else if target_mode == "spawn" {
+            for st in g_cmd_loot_drops {
+                if item::is_empty(st) { continue; }
+                enqueue_pending_drop(dim, spawn_x, spawn_y, spawn_z, 0.0, 0.0, st, false);
+                delivered_items += st.count as i32;
+            }
+        } else if target_mode == "insert" {
+            let tblk = world::get_block_dim(w, dim, blk_x, blk_y, blk_z);
+            if !is_loot_container_block(tblk) {
+                res.ok = false;
+                set_out(res, "Target block is not a container");
+                return true;
+            }
+            for st in g_cmd_loot_drops {
+                if item::is_empty(st) { continue; }
+                enqueue_pending_drop(dim, (blk_x as f64) + 0.5, (blk_y as f64) + 1.0, (blk_z as f64) + 0.5, 0.0, 0.0, st, false);
+                delivered_items += st.count as i32;
+            }
+        } else if replace_is_entity {
+            let max_slots: i64 = if replace_count > 0 { replace_count } else { g_cmd_loot_drops.len };
+            for pidx in targets.indices {
+                let base_slot = if replace_slot < 0 { pmgr.players[pidx].selected_slot as i64 } else { replace_slot };
+                var placed: i64 = 0;
+                for st in g_cmd_loot_drops {
+                    if placed >= max_slots { break; }
+                    if item::is_empty(st) { continue; }
+                    let dst_slot = base_slot + placed;
+                    if dst_slot < 0 || dst_slot >= player::INVENTORY_SIZE { break; }
+                    pmgr.players[pidx].inventory[dst_slot] = st;
+                    clear_slot_enchants(pmgr.players[pidx].entity_id, dst_slot);
+                    delivered_items += st.count as i32;
+                    placed++;
+                }
+            }
+            res.action = CommandActionKind.GiveItem;
+            set_target(res, pmgr.players[targets.indices[0]].username);
+        } else {
+            let tblk = world::get_block_dim(w, dim, blk_x, blk_y, blk_z);
+            if !is_loot_container_block(tblk) {
+                res.ok = false;
+                set_out(res, "Target block is not a container");
+                return true;
+            }
+            let max_slots: i64 = if replace_count > 0 { replace_count } else { g_cmd_loot_drops.len };
+            var placed: i64 = 0;
+            for st in g_cmd_loot_drops {
+                if placed >= max_slots { break; }
+                if item::is_empty(st) { continue; }
+                enqueue_pending_drop(dim, (blk_x as f64) + 0.5, (blk_y as f64) + 1.0, (blk_z as f64) + 0.5, 0.0, 0.0, st, false);
+                delivered_items += st.count as i32;
+                placed++;
+            }
+        }
+
+        res.dim = dim;
+        res.arg_i32 = delivered_items;
         set_extra(res, g_cmd_world_canon);
         g_cmd_world_buf.clear();
-        format(g_cmd_world_buf, "Dropped 0 item(s) from ", g_cmd_world_canon);
+        format(g_cmd_world_buf, "Dropped ", delivered_items, " item(s) from ", g_cmd_world_canon);
         set_out(res, g_cmd_world_buf);
         return true;
     }

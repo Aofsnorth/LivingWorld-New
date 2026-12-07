@@ -650,6 +650,7 @@ fn dispatch_parity_player(
             sv.value = new_v;
             g_pl9_store.scores.push(sv);
         }
+        bump_score_rev();
         g_parity_store.triggers[trig_idx].enabled = false;
         res.arg_i32 = new_v;
         var buf: u8[>..] = [];

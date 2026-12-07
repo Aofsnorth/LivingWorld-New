@@ -5,8 +5,8 @@
 // Invariants:
 // - Connection state progresses strictly along `Handshake -> Status|Login -> Configuration -> Play -> Closed`;
 //   `JavaConn.player_idx` is valid in `[0, pmgr.players.len)` iff `state == ConnState.Play`.
-// - Per-connection buffers are fixed-capacity inline arrays (`rx_buf`: 32 KiB, `tx_buf`: 128 KiB,
-//   `loaded_chunks`/`chunk_queue`: 1024 entries) so connections cannot grow unboundedly.
+// - Per-connection buffers are fixed-capacity inline arrays (`rx_buf`: 32773 B = 32 KiB + 5-byte VarInt
+//   length prefix, `tx_buf`: 128 KiB, `loaded_chunks`/`chunk_queue`: 1024 entries) so connections cannot grow unboundedly.
 namespace java_proto;
 
 import std;
@@ -29,8 +29,12 @@ enum ConnState {
     Closed,
 }
 
+// Must match `JavaConn.rx_buf` inline capacity: 32 KiB max packet payload + up to 5-byte VarInt length prefix.
+const RX_BUF_CAP: i64 = 32773;
+
 struct JavaConn {
     fd:                    i64                = -1,
+    peer_ip:               u8[..46]           = "",
     state:                 ConnState          = ConnState.Handshake,
     protocol_version:      i32                = 0,
     username:              u8[..32]           = "",
@@ -77,7 +81,7 @@ struct JavaConn {
     chunk_queue:           i64[..1024]        = [],
     chunk_q_head:          i64                = 0,
     initial_chunk_sent:    bool               = false,
-    rx_buf:                u8[..32768]        = [],
+    rx_buf:                u8[..32773]        = [],
     rx_head:               i64                = 0,
     tx_buf:                u8[..131072]       = [],
     tx_head:               i64                = 0,
@@ -164,6 +168,7 @@ root struct Server {
     max_p:                    i32                      = 20,
     view_dist:                i32                      = 10,
     sim_dist:                 i32                      = 10,
+    spawn_protection:         i32                      = 16,
     default_gamemode:         i32                      = 0,
     difficulty:               u8                       = 2,
     online_mode:              bool                     = false,
@@ -223,19 +228,8 @@ fn start(s: Server&, cfg: config::Config) -> bool {
     return true;
 }
 
-fn stop(s: Server&) {
-    for &c in s.conns {
-        if c.fd >= 0 {
-            net::close(c.fd);
-            c.fd = -1;
-            c.state = ConnState.Closed;
-        }
-    }
-    if s.listen_fd >= 0 {
-        net::close(s.listen_fd);
-        s.listen_fd = -1;
-    }
-}
+// `stop(s: Server&)` lives in `protocol.java.poll` (same `java_proto` namespace) so it can
+// clear fd-keyed encryption, pending-pack, and chunk-pacing tables without circular imports.
 
 const SLP_JSON_CTRL_LIMIT: u8 = 0x20;
 

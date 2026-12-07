@@ -85,6 +85,19 @@ fn encode_move_actor_delta_pos(
 
 // Encode Bedrock MoveActorAbsolute (0x12) with independent pitch, body yaw, and head yaw
 // (matches LivingWorld Go internal/bedrock/server/mobs.go:65).
+// Quantize degree angle to unsigned Bedrock byte angle matching floor(norm * 256 / 360) with NaN/Inf guard.
+fn br_deg_to_angle_byte(deg: f32) -> u8 {
+    if !is_finite(deg) { return 0; }
+    let d: f64 = deg;
+    var norm = d % 360.0;
+    if norm < 0.0 {
+        norm += 360.0;
+        if norm >= 360.0 { return 255; }
+    }
+    let v = ((norm * 256.0) / 360.0) as i32;
+    return (v & 0xFF) as u8;
+}
+
 fn encode_move_actor_absolute_rot(
     out:        u8[>..]&,
     runtime_id: u64,
@@ -102,9 +115,9 @@ fn encode_move_actor_absolute_rot(
     binary::write_f32le(g_bmotion_body, x);
     binary::write_f32le(g_bmotion_body, y);
     binary::write_f32le(g_bmotion_body, z);
-    g_bmotion_body.push(((((pitch * 256.0) / 360.0) as i32) & 0xFF) as u8);
-    g_bmotion_body.push(((((yaw * 256.0) / 360.0) as i32) & 0xFF) as u8);
-    g_bmotion_body.push(((((head_yaw * 256.0) / 360.0) as i32) & 0xFF) as u8);
+    g_bmotion_body.push(br_deg_to_angle_byte(pitch));
+    g_bmotion_body.push(br_deg_to_angle_byte(yaw));
+    g_bmotion_body.push(br_deg_to_angle_byte(head_yaw));
     wrap_game_batch(out, PK_MOVE_ACTOR_ABS, g_bmotion_body);
 }
 

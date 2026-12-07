@@ -12,6 +12,9 @@ import std;
 import command.parser.parser;
 import command.data.advancement_data;
 
+const ADV_MAX_TRACKED_PLAYERS:  i64 = 4096;
+const ADV_MAX_CRITERIA_ENTRIES: i64 = 16384;
+
 struct PlayerAdvancements {
     username:          u8[..32] = "",
     mask_lo:           u64      = 0,
@@ -21,6 +24,7 @@ struct PlayerAdvancements {
     pending_revoke_lo: u64      = 0,
     pending_revoke_hi: u64      = 0,
     trigger_count:     i32      = 0,
+    last_access_seq:   u64      = 0,
 }
 
 struct CriterionProgress {
@@ -33,6 +37,7 @@ root struct AdvancementStore {
     players:         PlayerAdvancements[>..] = [],
     criteria:        CriterionProgress[>..]  = [],
     pending_players: i32                     = 0,
+    access_seq:      u64                     = 0,
 }
 
 var g_advancements = AdvancementStore {};
@@ -45,6 +50,7 @@ fn reset_advancements() {
     g_advancements.players.clear();
     g_advancements.criteria.clear();
     g_advancements.pending_players = 0;
+    g_advancements.access_seq = 0;
     g_last_mode_lo = 0;
     g_last_mode_hi = 0;
     g_last_mode_valid = false;
@@ -75,9 +81,36 @@ fn find_advancement_index(raw_id: const u8[:]) -> i64 {
     return -1;
 }
 
+fn adv_clear_all_criteria_for_user(store: AdvancementStore&, username: const u8[:]) {
+    var i: i64 = 0;
+    while i < store.criteria.len {
+        if eq_ci(store.criteria[i].username, username) {
+            let last = store.criteria.len - 1;
+            if i != last {
+                store.criteria[i] = store.criteria[last];
+            }
+            let _ = store.criteria.pop();
+        } else {
+            i++;
+        }
+    }
+}
+
+fn adv_push_criterion_bounded(store: AdvancementStore&, row: CriterionProgress) {
+    if store.criteria.len >= ADV_MAX_CRITERIA_ENTRIES {
+        store.criteria[0] = row;
+        return;
+    }
+    store.criteria.push(row);
+}
+
 fn find_adv_player_index(store: AdvancementStore&, username: const u8[:]) -> i64 {
     for i in store.players.len {
-        if eq_ci(store.players[i].username, username) { return i; }
+        if eq_ci(store.players[i].username, username) {
+            store.access_seq++;
+            store.players[i].last_access_seq = store.access_seq;
+            return i;
+        }
     }
     return -1;
 }
@@ -85,8 +118,34 @@ fn find_adv_player_index(store: AdvancementStore&, username: const u8[:]) -> i64
 fn ensure_adv_player(store: AdvancementStore&, username: const u8[:]) -> i64 {
     let idx = find_adv_player_index(store, username);
     if idx >= 0 { return idx; }
+    store.access_seq++;
     var rec = PlayerAdvancements {};
     rec.username = lower_copy32(username);
+    rec.last_access_seq = store.access_seq;
+    if store.players.len >= ADV_MAX_TRACKED_PLAYERS {
+        // LRU eviction (VP-PF07 P1): prefer evicting an entry with no pending toasts.
+        var victim: i64 = 0;
+        var victim_has_pending = store.players[0].pending_lo != 0 || store.players[0].pending_hi != 0;
+        var victim_seq = store.players[0].last_access_seq;
+        var i: i64 = 1;
+        while i < store.players.len {
+            let p_pend = store.players[i].pending_lo != 0 || store.players[i].pending_hi != 0;
+            let p_seq = store.players[i].last_access_seq;
+            if (victim_has_pending && !p_pend) || (victim_has_pending == p_pend && p_seq < victim_seq) {
+                victim = i;
+                victim_has_pending = p_pend;
+                victim_seq = p_seq;
+            }
+            i++;
+        }
+        if victim_has_pending && store.pending_players > 0 {
+            store.pending_players--;
+        }
+        let evicted_name = store.players[victim].username;
+        adv_clear_all_criteria_for_user(store, evicted_name);
+        store.players[victim] = rec;
+        return victim;
+    }
     store.players.push(rec);
     return store.players.len - 1;
 }
@@ -360,6 +419,7 @@ fn adv_criterion_count(adv_idx: i64) -> i32 {
     if adv_idx == 32 { return 5; }                 // nether/explore_nether (all_of 5 nether biomes)
     if adv_idx == 27 { return 4; }                 // nether/netherite_armor (all_of 4 netherite pieces)
     if adv_idx == 48 { return 2; }                 // adventure/root (any_of killed_something / killed_by_something)
+    if adv_idx == 121 { return 3; }                // husbandry/froglights (all_of 3 froglight variants)
     return 1;
 }
 
@@ -409,6 +469,12 @@ fn adv_criterion_name(adv_idx: i64, crit_idx: i32) -> const u8[:] {
     if adv_idx == 48 {
         if crit_idx == 0 { return "killed_something"; }
         if crit_idx == 1 { return "killed_by_something"; }
+        return "";
+    }
+    if adv_idx == 121 {
+        if crit_idx == 0 { return "ochre_froglight"; }
+        if crit_idx == 1 { return "pearlescent_froglight"; }
+        if crit_idx == 2 { return "verdant_froglight"; }
         return "";
     }
     if crit_idx == 0 { return "completed"; }
@@ -480,7 +546,7 @@ fn adv_grant_criterion(store: AdvancementStore&, username: const u8[:], adv_idx:
     row.username = lower_copy32(username);
     row.adv_idx = adv_idx as i32;
     copy_crit_48(row.criterion, criterion);
-    store.criteria.push(row);
+    adv_push_criterion_bounded(store, row);
 
     let granted = adv_granted_criteria_count(store, username, adv_idx);
     let need = if adv_requires_all_criteria(adv_idx) { adv_criterion_count(adv_idx) } else { 1 };
@@ -519,7 +585,7 @@ fn adv_revoke_criterion(store: AdvancementStore&, username: const u8[:], adv_idx
                 row.username = lower_copy32(username);
                 row.adv_idx = adv_idx as i32;
                 copy_crit_48(row.criterion, cname);
-                store.criteria.push(row);
+                adv_push_criterion_bounded(store, row);
             }
         }
     } else {

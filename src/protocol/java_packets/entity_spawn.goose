@@ -185,9 +185,9 @@ fn encode_spawn_mob(out: u8[>..]&, m: mob::MobEntity&) {
     binary::write_f64be(g_jspawn_body, m.y);
     binary::write_f64be(g_jspawn_body, m.z);
     g_jspawn_body.push(0); // lpVec3 zero velocity byte in 26.3
-    g_jspawn_body.push(0); // pitch
+    g_jspawn_body.push(deg_to_angle(m.head_pitch)); // pitch
     g_jspawn_body.push(deg_to_angle(m.yaw));
-    g_jspawn_body.push(deg_to_angle(m.yaw)); // head yaw
+    g_jspawn_body.push(deg_to_angle(m.head_yaw)); // head yaw
     codec::write_i32(g_jspawn_body, 0); // data
     codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, g_jspawn_body);
 }
@@ -367,6 +367,63 @@ fn encode_spawn_minecart(out: u8[>..]&, m: minecart::Minecart&) {
     g_jspawn_body.push(deg_to_angle(m.pitch));
     g_jspawn_body.push(deg_to_angle(m.yaw));
     g_jspawn_body.push(deg_to_angle(m.yaw)); // head yaw
+    codec::write_i32(g_jspawn_body, 0); // data
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, g_jspawn_body);
+}
+
+// Verified Java 26.3 (Protocol 777) `minecraft:entity_type` IDs from `registries.json`
+// for server-driven Display and Interaction primitives.
+const ENTITY_TYPE_BLOCK_DISPLAY: i32 = 15;  // minecraft:block_display
+const ENTITY_TYPE_INTERACTION:   i32 = 70;  // minecraft:interaction
+const ENTITY_TYPE_ITEM_DISPLAY:  i32 = 73;  // minecraft:item_display
+const ENTITY_TYPE_TEXT_DISPLAY:  i32 = 135; // minecraft:text_display
+
+// Spawn a Java 26.3 Display entity (`ENTITY_TYPE_BLOCK_DISPLAY`, `ENTITY_TYPE_ITEM_DISPLAY`,
+// or `ENTITY_TYPE_TEXT_DISPLAY`) using exact `ClientboundAddEntityPacket` layout.
+// Non-display entity types are rejected without emitting a packet.
+fn encode_spawn_display_entity(
+    out:         u8[>..]&,
+    entity_id:   i32,
+    entity_type: i32,
+    x:           f64,
+    y:           f64,
+    z:           f64,
+    yaw:         f32,
+    pitch:       f32,
+) {
+    if entity_type != ENTITY_TYPE_BLOCK_DISPLAY
+        && entity_type != ENTITY_TYPE_ITEM_DISPLAY
+        && entity_type != ENTITY_TYPE_TEXT_DISPLAY {
+        return;
+    }
+    g_jspawn_body.clear();
+    codec::write_i32(g_jspawn_body, entity_id);
+    write_pseudo_uuid(g_jspawn_body, entity_id, 41);
+    codec::write_i32(g_jspawn_body, entity_type);
+    binary::write_f64be(g_jspawn_body, x);
+    binary::write_f64be(g_jspawn_body, y);
+    binary::write_f64be(g_jspawn_body, z);
+    g_jspawn_body.push(0); // lpVec3 zero velocity byte in 26.3
+    g_jspawn_body.push(deg_to_angle(pitch));
+    g_jspawn_body.push(deg_to_angle(yaw));
+    g_jspawn_body.push(deg_to_angle(yaw)); // head yaw
+    codec::write_i32(g_jspawn_body, 0);    // data
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, g_jspawn_body);
+}
+
+// Spawn a Java 26.3 Interaction entity (`ENTITY_TYPE_INTERACTION` = 70, minecraft:interaction).
+fn encode_spawn_interaction_entity(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64) {
+    g_jspawn_body.clear();
+    codec::write_i32(g_jspawn_body, entity_id);
+    write_pseudo_uuid(g_jspawn_body, entity_id, 43);
+    codec::write_i32(g_jspawn_body, ENTITY_TYPE_INTERACTION);
+    binary::write_f64be(g_jspawn_body, x);
+    binary::write_f64be(g_jspawn_body, y);
+    binary::write_f64be(g_jspawn_body, z);
+    g_jspawn_body.push(0); // lpVec3 zero velocity byte in 26.3
+    g_jspawn_body.push(0); // pitch
+    g_jspawn_body.push(0); // yaw
+    g_jspawn_body.push(0); // head yaw
     codec::write_i32(g_jspawn_body, 0); // data
     codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, g_jspawn_body);
 }

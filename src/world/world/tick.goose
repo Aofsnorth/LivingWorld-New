@@ -58,12 +58,9 @@ fn set_do_weather_cycle(w: World&, enabled: bool) {
 // - Rain: ticks 12010..23991
 // - Clear: ticks 12542..23459
 fn can_sleep(w: World&) -> bool {
-    if w.weather_state.phase == weather::Phase.Thunder { return true; }
-    let tod = ((w.daytime % DAY_LENGTH_TICKS) + DAY_LENGTH_TICKS) % DAY_LENGTH_TICKS;
-    if w.weather_state.phase == weather::Phase.Rain {
-        return tod >= 12010 && tod <= 23991;
-    }
-    return tod >= 12542 && tod <= 23459;
+    let raining = weather::is_raining(w.weather_state) || w.weather_state.phase != weather::Phase.Clear;
+    let thundering = weather::is_thundering(w.weather_state) || w.weather_state.phase == weather::Phase.Thunder;
+    return weather::can_sleep_at(w.daytime, raining, thundering);
 }
 
 // Vanilla night-skip on sleep: advances daytime monotonically to the next 24000-tick morning
@@ -122,15 +119,18 @@ fn tick_budgeted(w: World&, max_scheduled: i32, max_light_chunks: i32) {
             return;
         }
         w.tick_step_remaining--;
+        if w.tick_step_remaining == 0 {
+            w.tick_state_dirty = true;
+        }
     } else if w.tick_sprint_remaining > 0 {
         w.tick_sprint_remaining--;
+        if w.tick_sprint_remaining == 0 {
+            w.tick_state_dirty = true;
+        }
     }
     w.age++;
     if w.day_night_cycle && !w.always_day {
         w.daytime++;
-        if w.daytime >= DAY_LENGTH_TICKS {
-            w.daytime = 0;
-        }
     } else if w.always_day {
         w.daytime = 6000;
     }

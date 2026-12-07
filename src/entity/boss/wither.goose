@@ -7,7 +7,6 @@ namespace boss;
 import std;
 import math;
 
-// --- Ender Dragon Constants ---
 import entity.boss.dragon;
 
 fn spawn_wither_dim(x: f64, y: f64, z: f64, dim: i32) -> Wither {
@@ -60,6 +59,14 @@ fn is_wither_armored(w: Wither&) -> bool {
     return w.alive && w.invuln_ticks <= 0 && is_finite(w.health) && is_finite(w.max_health) && w.health <= (w.max_health * 0.5);
 }
 
+fn finalize_wither_death(w: Wither&) {
+    w.health = 0.0;
+    w.alive = false;
+    w.dropped_nether_star = true;
+    w.nether_star_item_id = resolve_item("nether_star");
+    w.xp_dropped = WITHER_XP;
+}
+
 fn damage_wither(w: Wither&, amount: f32, is_projectile: bool) -> f32 {
     if !w.alive || !is_finite(amount) || !(amount > 0.0) || w.invuln_ticks > 0 {
         return 0.0;
@@ -68,28 +75,21 @@ fn damage_wither(w: Wither&, amount: f32, is_projectile: bool) -> f32 {
         return 0.0;
     }
     if !is_finite(w.health) || !(w.health > 0.0) {
-        w.health = 0.0;
-        w.alive = false;
-        w.dropped_nether_star = true;
-        w.nether_star_item_id = resolve_item("nether_star");
-        w.xp_dropped = WITHER_XP;
+        finalize_wither_death(w);
         return 0.0;
     }
     let applied = if amount > w.health { w.health } else { amount };
     w.health -= applied;
     if !(w.health > 0.0) {
-        w.health = 0.0;
-        w.alive = false;
-        w.dropped_nether_star = true;
-        w.nether_star_item_id = resolve_item("nether_star");
-        w.xp_dropped = WITHER_XP;
+        finalize_wither_death(w);
     }
     return applied;
 }
 
 fn fire_wither_skull(w: Wither&, target_x: f64, target_y: f64, target_z: f64, is_blue: bool) -> WitherSkull {
+    let origin_y = w.y + WITHER_MAIN_HEAD_Y_OFFSET;
     let dx = target_x - w.x;
-    let dy = target_y - (w.y + 2.0);
+    let dy = target_y - origin_y;
     let dz = target_z - w.z;
     let dist = sqrt(dx * dx + dy * dy + dz * dz);
     let valid_dir = is_finite(dist) && dist > 0.0001;
@@ -100,7 +100,7 @@ fn fire_wither_skull(w: Wither&, target_x: f64, target_y: f64, target_z: f64, is
     return WitherSkull {
         kind:            if is_blue { WitherSkullKind.Blue } else { WitherSkullKind.Black },
         x:               w.x,
-        y:               w.y + 2.0,
+        y:               origin_y,
         z:               w.z,
         dx:              ndx,
         dy:              ndy,
@@ -147,6 +147,10 @@ fn tick_wither(
     if w.invuln_ticks < 0 {
         w.invuln_ticks = 0;
     }
+    if !is_finite(w.health) || !(w.health > 0.0) {
+        finalize_wither_death(w);
+        return WitherSkull {}, false, false;
+    }
 
     // Passive 1 HP / 20 ticks regeneration.
     if w.regen_timer < 0 { w.regen_timer = 0; }
@@ -163,7 +167,8 @@ fn tick_wither(
     if w.skull_cooldown > 0 {
         w.skull_cooldown--;
     }
-    if has_target && w.skull_cooldown <= 0 {
+    let target_valid = has_target && is_finite(target_x) && is_finite(target_y) && is_finite(target_z);
+    if target_valid && w.skull_cooldown <= 0 {
         w.skull_cooldown = WITHER_SKULL_COOLDOWN;
         let is_blue = target_obstructed || (r.rand_int(1000) == 0);
         let sk = fire_wither_skull(w, target_x, target_y, target_z, is_blue);

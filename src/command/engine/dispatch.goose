@@ -115,5 +115,13 @@ fn dispatch_with_mobs(
     if dispatch_damage_with_mobs(cmd, args, nargs, sender, is_console, w, pmgr, mobs, perms, res) {
         return res;
     }
-    return dispatch(sender, is_console, raw_line, w, pmgr, perms);
+    if dispatch_inner(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) {
+        return res;
+    }
+
+    res.ok = false;
+    var err_buf: u8[>..] = [];
+    format(err_buf, "Unknown command: /", args.tokens[0], ". Try /help");
+    set_out(res, err_buf);
+    return res;
 }

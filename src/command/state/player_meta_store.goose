@@ -119,6 +119,7 @@ root struct Pl9DomainStore {
     display_sidebar:   u8[..32]              = "",
     display_list:      u8[..32]              = "",
     display_belowname: u8[..32]              = "",
+    score_rev:         u64                   = 0,
     teams:             TeamRecord[>..]       = [],
     team_members:      TeamMember[>..]       = [],
     bossbars:          BossbarRecord[>..]    = [],
@@ -139,6 +140,7 @@ fn reset_pl9_stores() {
     g_pl9_store.display_sidebar.clear();
     g_pl9_store.display_list.clear();
     g_pl9_store.display_belowname.clear();
+    g_pl9_store.score_rev = 0;
     g_pl9_store.teams.clear();
     g_pl9_store.team_members.clear();
     g_pl9_store.bossbars.clear();
@@ -146,6 +148,10 @@ fn reset_pl9_stores() {
     g_pl9_store.boss_rev = 0;
     g_pl9_store.sound_events.clear();
     g_pl9_store.particle_events.clear();
+}
+
+fn bump_score_rev() {
+    g_pl9_store.score_rev++;
 }
 
 fn pl9_clear_title_events() {
@@ -390,18 +396,48 @@ fn pl9_find_team(name: const u8[:]) -> i64 {
     return -1;
 }
 
+fn normalize_bossbar_id(dst: u8[..64]&, raw: const u8[:]) {
+    dst.clear();
+    if raw.len == 0 { return; }
+    var has_colon = false;
+    for i in raw.len {
+        if raw[i] == ':' {
+            has_colon = true;
+            break;
+        }
+    }
+    if !has_colon {
+        let pfx: const u8[:] = "minecraft:";
+        for i in pfx.len {
+            if dst.len < 64 { dst.push(pfx[i]); }
+        }
+    }
+    for i in raw.len {
+        if dst.len < 64 { dst.push(raw[i]); }
+    }
+}
+
 fn pl9_find_bossbar(id: const u8[:]) -> i64 {
+    var canon_q: u8[..64] = "";
+    normalize_bossbar_id(canon_q, id);
+    if canon_q.len == 0 { return -1; }
     for i in g_pl9_store.bossbars.len {
-        if eq_ci(g_pl9_store.bossbars[i].id, id) { return i; }
+        var canon_e: u8[..64] = "";
+        normalize_bossbar_id(canon_e, g_pl9_store.bossbars[i].id);
+        if eq_ci(canon_e, canon_q) { return i; }
     }
     return -1;
 }
 
 fn pl9_bossbar_has_player(bossbar_id: const u8[:], username: const u8[:]) -> bool {
-    let id_cmp: const u8[:] = if bossbar_id.len > 64 { bossbar_id[..64] } else { bossbar_id };
-    let u_cmp:  const u8[:] = if username.len > 32 { username[..32] } else { username };
+    var canon_q: u8[..64] = "";
+    normalize_bossbar_id(canon_q, bossbar_id);
+    if canon_q.len == 0 { return false; }
+    let u_cmp: const u8[:] = if username.len > 32 { username[..32] } else { username };
     for i in g_pl9_store.bossbar_players.len {
-        if eq_ci(g_pl9_store.bossbar_players[i].bossbar_id, id_cmp)
+        var canon_e: u8[..64] = "";
+        normalize_bossbar_id(canon_e, g_pl9_store.bossbar_players[i].bossbar_id);
+        if eq_ci(canon_e, canon_q)
             && eq_ci(g_pl9_store.bossbar_players[i].player, u_cmp)
         {
             return true;
@@ -411,10 +447,14 @@ fn pl9_bossbar_has_player(bossbar_id: const u8[:], username: const u8[:]) -> boo
 }
 
 fn pl9_clear_bossbar_players(bossbar_id: const u8[:]) {
-    let id_cmp: const u8[:] = if bossbar_id.len > 64 { bossbar_id[..64] } else { bossbar_id };
+    var canon_q: u8[..64] = "";
+    normalize_bossbar_id(canon_q, bossbar_id);
+    if canon_q.len == 0 { return; }
     var i: i64 = 0;
     while i < g_pl9_store.bossbar_players.len {
-        if eq_ci(g_pl9_store.bossbar_players[i].bossbar_id, id_cmp) {
+        var canon_e: u8[..64] = "";
+        normalize_bossbar_id(canon_e, g_pl9_store.bossbar_players[i].bossbar_id);
+        if eq_ci(canon_e, canon_q) {
             let last = g_pl9_store.bossbar_players.len - 1;
             if i != last {
                 g_pl9_store.bossbar_players[i] = g_pl9_store.bossbar_players[last];
@@ -448,9 +488,12 @@ fn dispatch_player_meta_audio(
             return true;
         }
         if sub == "add" && nargs >= 3 {
-            if pl9_find_bossbar(args.tokens[2]) >= 0 { return fail_cmd(res, "Bossbar already exists"); }
+            var canon_id: u8[..64] = "";
+            normalize_bossbar_id(canon_id, args.tokens[2]);
+            if canon_id.len == 0 { return fail_cmd(res, "Invalid bossbar id"); }
+            if pl9_find_bossbar(canon_id) >= 0 { return fail_cmd(res, "Bossbar already exists"); }
             var bb = BossbarRecord {};
-            copy_m64(bb.id, args.tokens[2]);
+            copy_m64(bb.id, canon_id);
             copy_m128(bb.name, args.tokens[3]);
             g_pl9_store.bossbars.push(bb);
             g_pl9_store.boss_rev++;

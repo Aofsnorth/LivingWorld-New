@@ -323,9 +323,9 @@ fn try_burn_neighbor(
     res:     FireTickResult&,
 ) {
     let nb, ok = world::get_block_if_loaded_dim(w, dim, nx, ny, nz);
-    if !ok { return; }
+    if !ok || chance <= 0 { return; }
+    // Vanilla FireBlock.checkBurnOut always consumes `random.nextInt(chance)` even when burn_odds == 0.
     let burn = burn_odds_of(nb);
-    if burn <= 0 || chance <= 0 { return; }
     if java_rng_next_int(r, chance) < burn {
         let tnt = is_tnt_block(nb);
         if java_rng_next_int(r, age + 10) < 5 && !is_raining_at(w, dim, nx, ny, nz) {

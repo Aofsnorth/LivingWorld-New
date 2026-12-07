@@ -106,6 +106,8 @@ fn tick_single_mob_with_scratch(
     var has_online = false;
     var min_dist_sq: f64 = 1.0e18;
     var min_xz_sq:   f64 = 1.0e18;
+    var has_despawn_player = false;
+    var despawn_min_dist_sq: f64 = 1.0e18;
     let mx0 = m.x;
     let my0 = m.y;
     let mz0 = m.z;
@@ -120,9 +122,15 @@ fn tick_single_mob_with_scratch(
         if xz_sq < min_xz_sq { min_xz_sq = xz_sq; }
         let sq = xz_sq + dy * dy;
         if sq < min_dist_sq { min_dist_sq = sq; }
-        if p.alive && p.gamemode != 3 && sq < nearest_sq {
-            nearest_sq = sq;
-            nearest_pidx = pi;
+        if p.alive && p.gamemode != 3 {
+            if is_finite(sq) {
+                has_despawn_player = true;
+                if sq < despawn_min_dist_sq { despawn_min_dist_sq = sq; }
+            }
+            if sq < nearest_sq {
+                nearest_sq = sq;
+                nearest_pidx = pi;
+            }
         }
     }
     m.nearest_player_id = if nearest_pidx >= 0 && nearest_pidx < pmgr.players.len { pmgr.players[nearest_pidx].entity_id } else { -1 };
@@ -130,7 +138,7 @@ fn tick_single_mob_with_scratch(
     if has_online && min_xz_sq > SIM_DIST_SQ {
         m.ai_tick++;
         expire_brain_memories(m, def, pmgr);
-        let _ = despawn_system_with_dist(m, def, has_online, min_dist_sq, r);
+        let _ = despawn_system_with_dist(m, def, has_despawn_player, despawn_min_dist_sq, r);
         return;
     }
 
@@ -224,7 +232,7 @@ fn tick_single_mob_with_scratch(
     if lava_and_fire_damage_system(s, idx, def, w) { return; }
     if water_damage_system(s, idx, def, w, r) { return; }
     if cactus_damage_system(s, idx, def, w) { return; }
-    if despawn_system_with_dist(m, def, has_online, min_dist_sq, r) { return; }
+    if despawn_system_with_dist(m, def, has_despawn_player, despawn_min_dist_sq, r) { return; }
 
     // 3. PaperMC-style Entity Activation Range (EAR) throttling
     if has_online && min_dist_sq > 1024.0 {
@@ -345,13 +353,16 @@ fn tick_single_mob_with_scratch(
         let ty = tp.y;
         let tz = tp.z;
         let dx = tx - m.x;
+        let dy = ty - m.y;
         let dz = tz - m.z;
         let dist_sq = dx * dx + dz * dz;
+        let dist3_sq = dist_sq + dy * dy;
         let min_range = if def.movement_mode == MOVE_FLY || def.movement_mode == MOVE_HOVER { 6.0 } else { 4.0 };
-        look_at(m, def, tx, ty + PLAYER_EYE_HEIGHT, tz, false);
-        let in_range = dist_sq <= def.attack_range_sq;
+        let tp_eye = if tp.sneaking { 1.27 } else { PLAYER_EYE_HEIGHT };
+        look_at(m, def, tx, ty + tp_eye, tz, false);
+        let in_range = dist3_sq <= def.attack_range_sq;
         let los = if in_range {
-            has_line_of_sight_dim(w, m.dim, m.x, m.y + 1.6, m.z, tx, ty + 1.0, tz)
+            has_line_of_sight_dim(w, m.dim, m.x, m.y + mob_eye_height(m, def), m.z, tx, ty + tp_eye, tz)
         } else {
             false
         };
@@ -412,6 +423,7 @@ fn tick_single_mob_with_scratch(
 }
 
 var g_tick_astar_sc = pathfind::AStarScratch {};
+var g_push_mob_indices: i64[>..] = [];
 
 fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&, r: rng&, is_day: bool) {
     tick_single_mob_with_scratch(s, idx, w, pmgr, r, is_day, g_tick_astar_sc);
@@ -430,8 +442,7 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
             }
         }
     }
-    let tod = w.daytime % 24000;
-    let is_day = tod >= 0 && tod < 12000;
+    let is_day = is_bright_daylight(w);
 
     let count = s.mobs.len;
     for i in count {
@@ -449,11 +460,22 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
         tick_single_mob_with_scratch(s, i, w, pmgr, r, is_day, g_tick_astar_sc);
     }
 
+    if s.mobs.len == 0 { return; }
+
     var has_push_player = false;
+    var dim_has_online: bool[3] = [false, false, false];
     for pi in pmgr.players.len {
-        if pmgr.players[pi].online && pmgr.players[pi].alive && pmgr.players[pi].gamemode != 3 {
+        if !pmgr.players[pi].online { continue; }
+        let pdim = pmgr.players[pi].dim;
+        if pdim == world::DIM_OVERWORLD {
+            dim_has_online[0] = true;
+        } else if pdim == world::DIM_NETHER {
+            dim_has_online[1] = true;
+        } else if pdim == world::DIM_END {
+            dim_has_online[2] = true;
+        }
+        if pmgr.players[pi].alive && pmgr.players[pi].gamemode != 3 {
             has_push_player = true;
-            break;
         }
     }
 
@@ -496,38 +518,61 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
     }
 
     // 2. Spatial hash grid Mob <-> Mob soft collision pushing, isolated per dimension
-    //    (allocation-free hot-path scratch reuse; skips mobs > 96b from same-dim players).
+    //    (allocation-free hot-path scratch reuse; skips dimensions with < 2 living mobs
+    //     and scatters via parallel `g_push_mob_indices` without a second sim-dist scan).
+    if s.mobs.len < 2 { return; }
+    var dim_living_cnt: i32[3] = [0, 0, 0];
+    for &m in s.mobs {
+        if !m.alive || !m.is_living { continue; }
+        if m.dim == world::DIM_OVERWORLD {
+            dim_living_cnt[0]++;
+        } else if m.dim == world::DIM_NETHER {
+            dim_living_cnt[1]++;
+        } else if m.dim == world::DIM_END {
+            dim_living_cnt[2]++;
+        }
+    }
+
     let push_dims: i32[3] = [world::DIM_OVERWORLD, world::DIM_NETHER, world::DIM_END];
     for di in 3 {
+        if dim_living_cnt[di] == 0 { continue; }
         let pdim = push_dims[di];
-        var has_dim_online = false;
-        for pi in pmgr.players.len {
-            if pmgr.players[pi].online && pmgr.players[pi].dim == pdim {
-                has_dim_online = true;
-                break;
-            }
-        }
+        let has_dim_online = dim_has_online[di];
         s.push_bodies.clear();
+        g_push_mob_indices.clear();
         for i in s.mobs.len {
             if s.mobs[i].alive && s.mobs[i].is_living && s.mobs[i].dim == pdim && (!has_dim_online || is_within_sim_dist_dim(pdim, s.mobs[i].x, s.mobs[i].z, pmgr)) {
                 let def = def_by_id(s.mobs[i].species);
-                let bw, _ = mob_hitbox_size(s.mobs[i], def);
-                s.push_bodies.push(spatial::Body { id: s.mobs[i].entity_id, x: s.mobs[i].x, y: s.mobs[i].y, z: s.mobs[i].z, radius: bw * 0.5, dim: pdim });
+                let bw, bh = mob_hitbox_size(s.mobs[i], def);
+                s.push_bodies.push(spatial::Body { id: s.mobs[i].entity_id, x: s.mobs[i].x, y: s.mobs[i].y, z: s.mobs[i].z, radius: bw * 0.5, height: bh, dim: pdim });
+                g_push_mob_indices.push(i);
             }
         }
         if s.push_bodies.len > 1 {
             spatial::resolve_pushes_with_scratch(s.push_bodies, s.push_next);
-            var bi: i64 = 0;
-            for &m in s.mobs {
-                if m.alive && m.is_living && m.dim == pdim && (!has_dim_online || is_within_sim_dist_dim(pdim, m.x, m.z, pmgr)) {
-                    if bi >= 0 && bi < s.push_bodies.len {
-                        let px = s.push_bodies[bi].push_x;
-                        let pz = s.push_bodies[bi].push_z;
-                        if px != 0.0 || pz != 0.0 {
-                            try_nudge_xz(m, w, px, pz);
+            for bi in g_push_mob_indices.len {
+                let mi = g_push_mob_indices[bi];
+                if mi < 0 || mi >= s.mobs.len || !s.mobs[mi].alive { continue; }
+                let px = s.push_bodies[bi].push_x;
+                let pz = s.push_bodies[bi].push_z;
+                let ov = s.push_bodies[bi].overlaps;
+                if px != 0.0 || pz != 0.0 {
+                    try_nudge_xz(s.mobs[mi], w, px, pz);
+                }
+                // Vanilla Java 26.3 LivingEntity.pushEntities entity cramming:
+                // >= 24 other overlapping non-passenger pushable entities -> 1-in-4 chance/tick of 6.0 HP damage.
+                if ov >= spatial::DEFAULT_MAX_ENTITY_CRAMMING
+                    && s.mobs[mi].rider_entity_id <= 0
+                    && s.mobs[mi].invuln_ticks <= 0
+                {
+                    let rand_mod4 = r.rand_int(4) as i32;
+                    if spatial::should_apply_cramming(ov, spatial::DEFAULT_MAX_ENTITY_CRAMMING, rand_mod4) {
+                        let cram_dmg = spatial::cramming_damage(ov, spatial::DEFAULT_MAX_ENTITY_CRAMMING, rand_mod4) as f32;
+                        let _ = damage_mob(s, mi, cram_dmg);
+                        if mi < s.mobs.len && s.mobs[mi].alive {
+                            s.mobs[mi].invuln_ticks = 10;
                         }
                     }
-                    bi++;
                 }
             }
         }

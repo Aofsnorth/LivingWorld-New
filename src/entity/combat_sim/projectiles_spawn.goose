@@ -17,6 +17,8 @@ fn projectile_kind_name(kind: u8) -> const u8[:] {
         PROJ_TRIDENT => "trident",
         PROJ_FIREBALL => "fireball",
         PROJ_SPLASH_POTION => "splash_potion",
+        PROJ_ENDER_PEARL => "ender_pearl",
+        PROJ_WIND_CHARGE => "wind_charge",
         _ => "arrow",
     };
 }
@@ -29,6 +31,8 @@ fn projectile_kind_from_name(name: const u8[:]) -> u8 {
     if name == "trident" { return PROJ_TRIDENT; }
     if name == "fireball" || name == "small_fireball" || name == "large_fireball" { return PROJ_FIREBALL; }
     if name == "splash_potion" || name == "potion" { return PROJ_SPLASH_POTION; }
+    if name == "ender_pearl" { return PROJ_ENDER_PEARL; }
+    if name == "wind_charge" || name == "breeze_wind_charge" { return PROJ_WIND_CHARGE; }
     return PROJ_ARROW;
 }
 
@@ -41,21 +45,26 @@ fn gravity_for_kind(kind: u8) -> f64 {
         PROJ_TRIDENT => 0.05,
         PROJ_FIREBALL => 0.0,
         PROJ_SPLASH_POTION => 0.05,
+        PROJ_ENDER_PEARL => ENDER_PEARL_GRAVITY,
+        PROJ_WIND_CHARGE => WIND_CHARGE_GRAVITY,
         _ => 0.05,
     };
 }
 
-// Vanilla air drag: arrows & throwables = 0.99; fireballs keep 1.0 here because `Projectile`
-// has no separate thruster acceleration vector (vanilla uses 0.95 inertia + 0.1 acceleration).
+// Vanilla air drag: arrows & throwables = 0.99; fireballs & wind charges = 1.0 (wind charge has
+// zero inertia loss; fireballs have no separate thruster acceleration vector here).
 fn drag_for_kind(kind: u8) -> f64 {
     return match kind {
         PROJ_FIREBALL => 1.0,
+        PROJ_WIND_CHARGE => WIND_CHARGE_AIR_DRAG,
+        PROJ_ENDER_PEARL => PROJ_AIR_DRAG,
         _ => PROJ_AIR_DRAG,
     };
 }
 
 // Vanilla Java 26.3 underwater inertia per projectile kind:
-// Arrow/SpectralArrow = 0.6, Trident = 0.99, Snowball/Egg/SplashPotion/Fireball = 0.8.
+// Arrow/SpectralArrow = 0.6, Trident = 0.99, Snowball/Egg/SplashPotion/Fireball/EnderPearl = 0.8,
+// WindCharge = 1.0.
 fn water_drag_for_kind(kind: u8) -> f64 {
     return match kind {
         PROJ_ARROW => ARROW_WATER_DRAG,
@@ -65,6 +74,8 @@ fn water_drag_for_kind(kind: u8) -> f64 {
         PROJ_EGG => THROWABLE_WATER_DRAG,
         PROJ_SPLASH_POTION => THROWABLE_WATER_DRAG,
         PROJ_FIREBALL => THROWABLE_WATER_DRAG,
+        PROJ_ENDER_PEARL => THROWABLE_WATER_DRAG,
+        PROJ_WIND_CHARGE => WIND_CHARGE_WATER_DRAG,
         _ => ARROW_WATER_DRAG,
     };
 }
@@ -79,6 +90,8 @@ fn default_speed_for_kind(kind: u8, blast_power: f32) -> f64 {
         PROJ_TRIDENT => 1.6,
         PROJ_FIREBALL => if strong_fireball { 1.6 } else { 0.6 },
         PROJ_SPLASH_POTION => 0.75,
+        PROJ_ENDER_PEARL => ENDER_PEARL_THROW_SPEED,
+        PROJ_WIND_CHARGE => WIND_CHARGE_THROW_SPEED,
         _ => 1.6,
     };
 }
@@ -92,13 +105,104 @@ fn default_damage_for_kind(kind: u8) -> f64 {
         PROJ_TRIDENT => 8.0,
         PROJ_FIREBALL => 6.0,
         PROJ_SPLASH_POTION => 0.0,
+        PROJ_ENDER_PEARL => 0.0,
+        PROJ_WIND_CHARGE => WIND_CHARGE_DIRECT_DAMAGE,
         _ => 4.0,
     };
 }
 
-// --- Spawning ---
+// --- Spawning & Throwable Item Cooldowns ---
+// Note: `spawn_ender_pearl`, `spawn_ender_pearl_dim`, `spawn_wind_charge`, and
+// `spawn_wind_charge_dim` live in sibling `projectiles.goose` (same `combat_sim` namespace).
 
-const THROWN_POTION_PLAYER_SPEED: f64 = 0.5; // Vanilla ThrowablePotionItem.PROJECTILE_SHOOT_POWER
+const THROWN_POTION_PLAYER_SPEED: f64 = 0.5;   // Vanilla ThrowablePotionItem.PROJECTILE_SHOOT_POWER
+const THROWN_POTION_PITCH_OFFSET: f64 = -20.0; // Vanilla ThrowablePotionItem.use() shootFromRotation pitch offset
+
+// Continues `mob::RANGED_*` sequence (after `mob::RANGED_SPLASH_POTION = 7` in unowned `mob/types.goose`).
+const RANGED_WIND_CHARGE: u8 = 8;
+
+// Vanilla Java 26.3 DataComponents.USE_COOLDOWN durations at 20 TPS.
+const ENDER_PEARL_COOLDOWN_TICKS: i64 = 20;  // 1.0s (EnderpearlItem)
+const WIND_CHARGE_COOLDOWN_TICKS: i64 = 10;  // 0.5s (WindChargeItem)
+const PROJ_COOLDOWN_MAX_ENTRIES:  i64 = 512;
+
+struct ProjItemCooldown {
+    entity_id:  i32 = 0,
+    proj_kind:  u8  = 0,
+    ready_tick: i64 = 0,
+}
+
+root struct ProjectileCooldownStore {
+    entries: ProjItemCooldown[>..<] = [],
+}
+
+var g_proj_cooldowns = ProjectileCooldownStore {};
+
+fn item_cooldown_ticks_for_kind(kind: u8) -> i64 {
+    return match kind {
+        PROJ_ENDER_PEARL => ENDER_PEARL_COOLDOWN_TICKS,
+        PROJ_WIND_CHARGE => WIND_CHARGE_COOLDOWN_TICKS,
+        _ => 0,
+    };
+}
+
+fn projectile_cooldown_remaining(cs: ProjectileCooldownStore&, entity_id: i32, proj_kind: u8, now_tick: i64) -> i64 {
+    for i in cs.entries.len {
+        let e = cs.entries[i];
+        if e.entity_id == entity_id && e.proj_kind == proj_kind {
+            return if now_tick < e.ready_tick { e.ready_tick - now_tick } else { 0 };
+        }
+    }
+    return 0;
+}
+
+fn is_projectile_on_cooldown(cs: ProjectileCooldownStore&, entity_id: i32, proj_kind: u8, now_tick: i64) -> bool {
+    return projectile_cooldown_remaining(cs, entity_id, proj_kind, now_tick) > 0;
+}
+
+fn start_projectile_cooldown(
+    cs:             ProjectileCooldownStore&,
+    entity_id:      i32,
+    proj_kind:      u8,
+    now_tick:       i64,
+    duration_ticks: i64,
+) {
+    if duration_ticks <= 0 { return; }
+    let ready_tick = now_tick + duration_ticks;
+    var expired_idx: i64 = -1;
+    var oldest_idx:  i64 = 0;
+    for i in cs.entries.len {
+        let e = cs.entries[i];
+        if e.entity_id == entity_id && e.proj_kind == proj_kind {
+            cs.entries[i].ready_tick = ready_tick;
+            return;
+        }
+        if expired_idx < 0 && e.ready_tick <= now_tick {
+            expired_idx = i;
+        }
+        if e.ready_tick < cs.entries[oldest_idx].ready_tick {
+            oldest_idx = i;
+        }
+    }
+    let fresh = ProjItemCooldown {
+        entity_id:  entity_id,
+        proj_kind:  proj_kind,
+        ready_tick: ready_tick,
+    };
+    if expired_idx >= 0 {
+        cs.entries[expired_idx] = fresh;
+        return;
+    }
+    if cs.entries.len < PROJ_COOLDOWN_MAX_ENTRIES {
+        cs.entries.push(fresh);
+        return;
+    }
+    cs.entries[oldest_idx] = fresh;
+}
+
+fn clear_projectile_cooldowns(cs: ProjectileCooldownStore&) {
+    cs.entries.clear();
+}
 
 fn sanitize_proj_kind(kind: u8) -> u8 {
     return if kind < PROJ_KIND_COUNT { kind } else { PROJ_ARROW };
@@ -291,7 +395,11 @@ fn spawn_projectile_aimed_dim(
     }
     let safe_kind = sanitize_proj_kind(kind);
     let safe_blast = sanitize_proj_blast(blast_power);
-    let spd = default_speed_for_kind(safe_kind, safe_blast);
+    let spd = if shooter_is_mob && safe_kind == PROJ_WIND_CHARGE {
+        BREEZE_WIND_CHARGE_SPEED
+    } else {
+        default_speed_for_kind(safe_kind, safe_blast)
+    };
     let yr = yaw_deg * DEG_TO_RAD;
     let pr = pitch_deg * DEG_TO_RAD;
     let vx = -sin(yr) * cos(pr) * spd;
@@ -368,9 +476,15 @@ fn spawn_thrown_potion_dim(
     let spd = THROWN_POTION_PLAYER_SPEED;
     let yr = yaw_deg * DEG_TO_RAD;
     let pr = pitch_deg * DEG_TO_RAD;
-    let vx = -sin(yr) * cos(pr) * spd;
-    let vy = -sin(pr) * spd;
-    let vz = cos(yr) * cos(pr) * spd;
+    let pr_off = (pitch_deg + THROWN_POTION_PITCH_OFFSET) * DEG_TO_RAD;
+    let dx = -sin(yr) * cos(pr);
+    let dy = -sin(pr_off);
+    let dz = cos(yr) * cos(pr);
+    let dlen = sqrt(dx * dx + dy * dy + dz * dz);
+    if !is_finite(dlen) || !(dlen > 0.000000001) { return -1; }
+    let vx = (dx / dlen) * spd;
+    let vy = (dy / dlen) * spd;
+    let vz = (dz / dlen) * spd;
     if !is_finite(vx) || !is_finite(vy) || !is_finite(vz) { return -1; }
     if !has_projectile_slot(s) { return -1; }
     let id = alloc_proj_id(s);
@@ -474,6 +588,7 @@ fn drain_mob_projectiles(mstore: mob::Store&, pstore: ProjectileStore&) -> i32 {
             mob::RANGED_SMALL_FIREBALL => PROJ_FIREBALL,
             mob::RANGED_LARGE_FIREBALL => PROJ_FIREBALL,
             mob::RANGED_SPLASH_POTION => PROJ_SPLASH_POTION,
+            RANGED_WIND_CHARGE => PROJ_WIND_CHARGE,
             _ => PROJ_ARROW,
         };
         let pid = spawn_projectile_aimed_dim(

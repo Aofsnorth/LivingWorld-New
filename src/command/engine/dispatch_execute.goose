@@ -54,6 +54,10 @@ fn unwrap_return_cmd(
         }
         let sub = lower_copy32(cur_args.tokens[1]);
         if sub == "fail" {
+            if cur_nargs != 1 {
+                let _ = fail_cmd(res, "Usage: /return fail");
+                return true, false, cur_args;
+            }
             res.ok = false;
             res.arg_i32 = 0;
             set_out(res, "Returned failure");
@@ -75,6 +79,10 @@ fn unwrap_return_cmd(
                 continue;
             }
             return true, true, cur_args;
+        }
+        if cur_nargs != 1 {
+            let _ = fail_cmd(res, "Usage: /return (<value> | fail | run <command>)");
+            return true, false, cur_args;
         }
         let val64, ok_v = parse_strict_i64(cur_args.tokens[1]);
         if !ok_v || val64 < -2147483648 || val64 > 2147483647 {
@@ -128,6 +136,8 @@ fn dispatch_execute_impl(
 
     var idx: i64 = 1;
     var has_run = false;
+    var last_was_cond = false;
+    var last_cond_count: i32 = 0;
 
     while idx < args.tokens.len {
         let sub = lower_copy32(args.tokens[idx]);
@@ -154,6 +164,8 @@ fn dispatch_execute_impl(
                 if idx >= args.tokens.len {
                     return fail_cmd(res, "Usage: /execute <as|at|positioned|rotated|facing|align|anchored|in|if|unless|store|run> ...");
                 }
+                last_was_cond = false;
+                last_cond_count = 0;
                 continue;
             }
             has_run = true;
@@ -167,8 +179,8 @@ fn dispatch_execute_impl(
             for c in ctxs {
                 let tgts, ok = resolve_targets_at_dim(pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
                 if !ok { return fail_cmd(res, "Invalid entity selector in /execute as"); }
-                if tgts.indices.len == 0 && c.store_mode != EXEC_STORE_NONE {
-                    set_score(c.store_tgt, c.store_obj, 0);
+                if tgts.indices.len == 0 {
+                    apply_execute_store(c, 0);
                 }
                 for ti in tgts.indices {
                     if next.len >= 64 { break; }
@@ -179,6 +191,8 @@ fn dispatch_execute_impl(
                 }
             }
             ctxs = next;
+            last_was_cond = false;
+            last_cond_count = 0;
             idx += 2;
             continue;
         }
@@ -190,9 +204,7 @@ fn dispatch_execute_impl(
             for c in ctxs {
                 let tgts, ok = resolve_targets_at_dim(pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
                 if !ok { return fail_cmd(res, "Invalid entity selector in /execute at"); }
-                if tgts.indices.len == 0 && c.store_mode != EXEC_STORE_NONE {
-                    set_score(c.store_tgt, c.store_obj, 0);
-                }
+                var added: i64 = 0;
                 for ti in tgts.indices {
                     if next.len >= 64 { break; }
                     var nc = c;
@@ -203,25 +215,46 @@ fn dispatch_execute_impl(
                     nc.pitch = pmgr.players[ti].pitch;
                     nc.dim = pmgr.players[ti].dim;
                     next.push(nc);
+                    added++;
+                }
+                if has_mobs {
+                    let m_tgts, ok_m = resolve_mob_targets_at_dim(mobs, pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
+                    if !ok_m { return fail_cmd(res, "Invalid entity selector in /execute at"); }
+                    for mi in m_tgts.indices {
+                        if next.len >= 64 { break; }
+                        var nc = c;
+                        nc.x = mobs.mobs[mi].x;
+                        nc.y = mobs.mobs[mi].y;
+                        nc.z = mobs.mobs[mi].z;
+                        nc.yaw = mobs.mobs[mi].yaw;
+                        nc.pitch = mobs.mobs[mi].head_pitch;
+                        nc.dim = mobs.mobs[mi].dim;
+                        next.push(nc);
+                        added++;
+                    }
+                }
+                if added == 0 {
+                    apply_execute_store(c, 0);
                 }
             }
             ctxs = next;
+            last_was_cond = false;
+            last_cond_count = 0;
             idx += 2;
             continue;
         }
 
         if sub == "positioned" {
-            if idx + 1 >= args.tokens.len { return fail_cmd(res, "Expected coordinates or 'as' after 'positioned'"); }
-            if lower_copy32(args.tokens[idx + 1]) == "as" {
+            if idx + 1 >= args.tokens.len { return fail_cmd(res, "Expected coordinates, 'as', or 'over' after 'positioned'"); }
+            let psub = lower_copy32(args.tokens[idx + 1]);
+            if psub == "as" {
                 if idx + 2 >= args.tokens.len { return fail_cmd(res, "Expected target after 'positioned as'"); }
                 let tok = args.tokens[idx + 2];
                 var next: ExecuteContext[..64] = [];
                 for c in ctxs {
                     let tgts, ok = resolve_targets_at_dim(pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
                     if !ok { return fail_cmd(res, "Invalid entity selector in /execute positioned as"); }
-                    if tgts.indices.len == 0 && c.store_mode != EXEC_STORE_NONE {
-                        set_score(c.store_tgt, c.store_obj, 0);
-                    }
+                    var added: i64 = 0;
                     for ti in tgts.indices {
                         if next.len >= 64 { break; }
                         var nc = c;
@@ -229,9 +262,41 @@ fn dispatch_execute_impl(
                         nc.y = pmgr.players[ti].y;
                         nc.z = pmgr.players[ti].z;
                         next.push(nc);
+                        added++;
+                    }
+                    if has_mobs {
+                        let m_tgts, ok_m = resolve_mob_targets_at_dim(mobs, pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
+                        if !ok_m { return fail_cmd(res, "Invalid entity selector in /execute positioned as"); }
+                        for mi in m_tgts.indices {
+                            if next.len >= 64 { break; }
+                            var nc = c;
+                            nc.x = mobs.mobs[mi].x;
+                            nc.y = mobs.mobs[mi].y;
+                            nc.z = mobs.mobs[mi].z;
+                            next.push(nc);
+                            added++;
+                        }
+                    }
+                    if added == 0 {
+                        apply_execute_store(c, 0);
                     }
                 }
                 ctxs = next;
+                last_was_cond = false;
+                last_cond_count = 0;
+                idx += 3;
+                continue;
+            }
+            if psub == "over" {
+                if idx + 2 >= args.tokens.len { return fail_cmd(res, "Expected heightmap after 'positioned over'"); }
+                let hm_tok = args.tokens[idx + 2];
+                for &c in ctxs {
+                    let hy, ok_hm = eval_heightmap_y(w, c.dim, floor(c.x) as i32, floor(c.z) as i32, hm_tok);
+                    if !ok_hm { return fail_cmd(res, "Invalid heightmap in /execute positioned over"); }
+                    c.y = hy;
+                }
+                last_was_cond = false;
+                last_cond_count = 0;
                 idx += 3;
                 continue;
             }
@@ -254,6 +319,8 @@ fn dispatch_execute_impl(
                 c.y = ny;
                 c.z = nz;
             }
+            last_was_cond = false;
+            last_cond_count = 0;
             idx += 4;
             continue;
         }
@@ -267,18 +334,34 @@ fn dispatch_execute_impl(
                 for c in ctxs {
                     let tgts, ok = resolve_targets_at_dim(pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
                     if !ok { return fail_cmd(res, "Invalid entity selector in /execute rotated as"); }
-                    if tgts.indices.len == 0 && c.store_mode != EXEC_STORE_NONE {
-                        set_score(c.store_tgt, c.store_obj, 0);
-                    }
+                    var added: i64 = 0;
                     for ti in tgts.indices {
                         if next.len >= 64 { break; }
                         var nc = c;
                         nc.yaw = pmgr.players[ti].yaw;
                         nc.pitch = pmgr.players[ti].pitch;
                         next.push(nc);
+                        added++;
+                    }
+                    if has_mobs {
+                        let m_tgts, ok_m = resolve_mob_targets_at_dim(mobs, pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
+                        if !ok_m { return fail_cmd(res, "Invalid entity selector in /execute rotated as"); }
+                        for mi in m_tgts.indices {
+                            if next.len >= 64 { break; }
+                            var nc = c;
+                            nc.yaw = mobs.mobs[mi].yaw;
+                            nc.pitch = mobs.mobs[mi].head_pitch;
+                            next.push(nc);
+                            added++;
+                        }
+                    }
+                    if added == 0 {
+                        apply_execute_store(c, 0);
                     }
                 }
                 ctxs = next;
+                last_was_cond = false;
+                last_cond_count = 0;
                 idx += 3;
                 continue;
             }
@@ -290,6 +373,8 @@ fn dispatch_execute_impl(
                 c.yaw = nyaw;
                 c.pitch = npitch;
             }
+            last_was_cond = false;
+            last_cond_count = 0;
             idx += 3;
             continue;
         }
@@ -306,9 +391,7 @@ fn dispatch_execute_impl(
                 for c in ctxs {
                     let tgts, ok = resolve_targets_at_dim(pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
                     if !ok { return fail_cmd(res, "Invalid entity selector in /execute facing entity"); }
-                    if tgts.indices.len == 0 && c.store_mode != EXEC_STORE_NONE {
-                        set_score(c.store_tgt, c.store_obj, 0);
-                    }
+                    var added: i64 = 0;
                     let oy = c.y + (if c.anchor_eyes { 1.62 } else { 0.0 });
                     for ti in tgts.indices {
                         if next.len >= 64 { break; }
@@ -317,9 +400,28 @@ fn dispatch_execute_impl(
                         nc.yaw = fy;
                         nc.pitch = fp;
                         next.push(nc);
+                        added++;
+                    }
+                    if has_mobs {
+                        let m_tgts, ok_m = resolve_mob_targets_at_dim(mobs, pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
+                        if !ok_m { return fail_cmd(res, "Invalid entity selector in /execute facing entity"); }
+                        for mi in m_tgts.indices {
+                            if next.len >= 64 { break; }
+                            var nc = c;
+                            let fy, fp = compute_facing_rot(c.x, oy, c.z, mobs.mobs[mi].x, mobs.mobs[mi].y + tgt_eye, mobs.mobs[mi].z);
+                            nc.yaw = fy;
+                            nc.pitch = fp;
+                            next.push(nc);
+                            added++;
+                        }
+                    }
+                    if added == 0 {
+                        apply_execute_store(c, 0);
                     }
                 }
                 ctxs = next;
+                last_was_cond = false;
+                last_cond_count = 0;
                 idx += 4;
                 continue;
             }
@@ -343,6 +445,8 @@ fn dispatch_execute_impl(
                 c.yaw = fy;
                 c.pitch = fp;
             }
+            last_was_cond = false;
+            last_cond_count = 0;
             idx += 4;
             continue;
         }
@@ -366,6 +470,8 @@ fn dispatch_execute_impl(
                 if ay { c.y = floor(c.y); }
                 if az { c.z = floor(c.z); }
             }
+            last_was_cond = false;
+            last_cond_count = 0;
             idx += 2;
             continue;
         }
@@ -375,6 +481,8 @@ fn dispatch_execute_impl(
             let anc = lower_copy32(args.tokens[idx + 1]);
             if anc != "feet" && anc != "eyes" { return fail_cmd(res, "Expected 'feet' or 'eyes' after 'anchored'"); }
             for &c in ctxs { c.anchor_eyes = anc == "eyes"; }
+            last_was_cond = false;
+            last_cond_count = 0;
             idx += 2;
             continue;
         }
@@ -384,33 +492,61 @@ fn dispatch_execute_impl(
             let dim_id, ok_dim = parse_dimension_id(args.tokens[idx + 1]);
             if !ok_dim { return fail_cmd(res, "Unknown dimension in /execute in"); }
             for &c in ctxs { c.dim = dim_id; }
+            last_was_cond = false;
+            last_cond_count = 0;
             idx += 2;
             continue;
         }
 
         if sub == "store" {
-            if idx + 4 >= args.tokens.len { return fail_cmd(res, "Usage: store <result|success> score <target> <objective>"); }
+            if idx + 4 >= args.tokens.len { return fail_cmd(res, "Usage: store <result|success> (score <target> <objective> | bossbar <id> <value|max>)"); }
             let smode = lower_copy32(args.tokens[idx + 1]);
             let stype = lower_copy32(args.tokens[idx + 2]);
-            if (smode != "result" && smode != "success") || stype != "score" {
-                return fail_cmd(res, "Usage: store <result|success> score <target> <objective>");
+            if smode != "result" && smode != "success" {
+                return fail_cmd(res, "Usage: store <result|success> (score <target> <objective> | bossbar <id> <value|max>)");
             }
             let mode_val = if smode == "result" { EXEC_STORE_RESULT } else { EXEC_STORE_SUCCESS };
-            let tgt_tok = args.tokens[idx + 3];
-            let obj_tok = args.tokens[idx + 4];
-            for &c in ctxs {
-                let holder, ok_h = resolve_score_holder(pmgr, c, tgt_tok);
-                if !ok_h { return fail_cmd(res, "Invalid store score target"); }
-                c.store_mode = mode_val;
-                c.store_tgt = holder;
-                copy_u8_32(c.store_obj, obj_tok);
+            if stype == "score" {
+                let tgt_tok = args.tokens[idx + 3];
+                let obj_tok = args.tokens[idx + 4];
+                for &c in ctxs {
+                    let holder, ok_h = resolve_score_holder(pmgr, c, tgt_tok);
+                    if !ok_h { return fail_cmd(res, "Invalid store score target"); }
+                    c.store_mode = mode_val;
+                    c.store_is_bossbar = false;
+                    c.store_boss_max = false;
+                    c.store_tgt = holder;
+                    copy_u8_32(c.store_obj, obj_tok);
+                }
+                last_was_cond = false;
+                last_cond_count = 0;
+                idx += 5;
+                continue;
             }
-            idx += 5;
-            continue;
+            if stype == "bossbar" {
+                let id_tok = args.tokens[idx + 3];
+                let field_tok = lower_copy32(args.tokens[idx + 4]);
+                if field_tok != "value" && field_tok != "max" {
+                    return fail_cmd(res, "Usage: store <result|success> bossbar <id> <value|max>");
+                }
+                let is_max = field_tok == "max";
+                for &c in ctxs {
+                    c.store_mode = mode_val;
+                    c.store_is_bossbar = true;
+                    c.store_boss_max = is_max;
+                    copy_u8_64(c.store_boss_id, id_tok);
+                }
+                last_was_cond = false;
+                last_cond_count = 0;
+                idx += 5;
+                continue;
+            }
+            return fail_cmd(res, "Usage: store <result|success> (score <target> <objective> | bossbar <id> <value|max>)");
         }
 
         if sub == "if" || sub == "unless" {
-            if !eval_execute_if_unless(args, idx, ctxs, w, pmgr, has_mobs, mobs, sub == "unless", res) { return true; }
+            if !eval_execute_if_unless(args, idx, ctxs, w, pmgr, has_mobs, mobs, sub == "unless", last_cond_count, res) { return true; }
+            last_was_cond = true;
             continue;
         }
 
@@ -418,6 +554,10 @@ fn dispatch_execute_impl(
     }
 
     if !has_run {
+        // Only terminal if/unless conditions are executable without 'run' in Vanilla Java 26.3 Brigadier.
+        if !last_was_cond {
+            return fail_cmd(res, "Incomplete /execute command (expected 'run' or terminal condition)");
+        }
         // Terminal condition check (e.g. /execute if block ... without run)
         if ctxs.len == 0 {
             res.ok = false;
@@ -425,12 +565,12 @@ fn dispatch_execute_impl(
             set_out(res, "Test failed");
             return true;
         }
-        let passed_count = ctxs.len as i32;
+        let passed_count: i32 = if last_cond_count > 0 { last_cond_count } else { ctxs.len as i32 };
         for c in ctxs {
             if c.store_mode == EXEC_STORE_RESULT {
-                set_score(c.store_tgt, c.store_obj, passed_count);
+                apply_execute_store(c, passed_count);
             } else if c.store_mode == EXEC_STORE_SUCCESS {
-                set_score(c.store_tgt, c.store_obj, 1);
+                apply_execute_store(c, 1);
             }
         }
         res.ok = true;
@@ -459,9 +599,7 @@ fn dispatch_execute_impl(
     for c in ctxs {
         let sub_args, ok_sub = build_run_args(args, idx, c);
         if !ok_sub || sub_args.tokens.len == 0 {
-            if c.store_mode != EXEC_STORE_NONE {
-                set_score(c.store_tgt, c.store_obj, 0);
-            }
+            apply_execute_store(c, 0);
             return fail_cmd(res, "Invalid arguments in /execute ... run");
         }
         g_exec_override.active = true;
@@ -519,9 +657,9 @@ fn dispatch_execute_impl(
                     0
                 };
             }
-            set_score(c.store_tgt, c.store_obj, rval);
+            apply_execute_store(c, rval);
         } else if c.store_mode == EXEC_STORE_SUCCESS {
-            set_score(c.store_tgt, c.store_obj, if sub_res.ok { 1 } else { 0 });
+            apply_execute_store(c, if sub_res.ok { 1 } else { 0 });
         }
         if sub_res.ok {
             any_ok = true;

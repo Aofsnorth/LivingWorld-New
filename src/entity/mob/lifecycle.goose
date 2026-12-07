@@ -52,7 +52,8 @@ fn spawn_with_options_dim(s: Store&, species_id: u8, x: f64, y: f64, z: f64, siz
     let eff_size = if size > 0 { size } else if def.default_size > 0 { def.default_size } else { 1 };
     var hp = def.max_health;
     if (species_id == MOB_SLIME || species_id == MOB_MAGMA_CUBE) && eff_size > 0 {
-        hp = (eff_size as f32) * eff_size;
+        let fsz: f32 = eff_size;
+        hp = fsz * fsz;
     }
     let fresh = MobEntity {
         entity_id:         id,
@@ -180,7 +181,7 @@ fn spawn(s: Store&, k: MobKind, x: f64, y: f64, z: f64) -> i32 {
 }
 
 fn spawn_with_difficulty_dim(s: Store&, w: world::World&, species_id: u8, x: f64, y: f64, z: f64, dim: i32) -> i32 {
-    if w.difficulty <= 0 && is_hostile_mob(species_id) {
+    if w.difficulty <= 0 && is_vanilla_entity_hostile(species_to_vanilla_entity_id(species_id)) {
         return -1;
     }
     return spawn_by_id_dim(s, species_id, x, y, z, dim);
@@ -190,15 +191,15 @@ fn spawn_with_difficulty(s: Store&, w: world::World&, species_id: u8, x: f64, y:
     return spawn_with_difficulty_dim(s, w, species_id, x, y, z, 0);
 }
 
-// Immediately despawns a single hostile mob when the world is in Peaceful difficulty (0).
+// Immediately despawns a single non-peaceful-allowed mob when the world is in Peaceful difficulty (0).
 fn despawn_mob_if_peaceful(m: MobEntity&, difficulty: i32) -> bool {
     if difficulty > 0 || !m.alive { return false; }
-    let hostile = if m.species == MOB_VANILLA_GENERIC {
-        is_vanilla_entity_hostile(m.vanilla_entity_id)
+    let vid = if m.species == MOB_VANILLA_GENERIC {
+        m.vanilla_entity_id
     } else {
-        is_hostile_mob(m.species)
+        species_to_vanilla_entity_id(m.species)
     };
-    if !hostile { return false; }
+    if !is_vanilla_entity_hostile(vid) { return false; }
     m.alive = false;
     m.despawn = true;
     m.target_entity_id = -1;
@@ -254,12 +255,23 @@ fn is_mob_angry(m: MobEntity&) -> bool {
 // --- Feeding & Breeding (love mode 600t, baby growth 24000t, cooldown 6000t) ---
 
 fn is_breed_food(def: MobDef, item_name: const u8[:]) -> bool {
-    if def.food_item.len == 0 || item_name.len == 0 { return false; }
+    if item_name.len == 0 { return false; }
+    if def.species_id == MOB_BEE {
+        return is_vanilla_breed_food("bee", item_name);
+    }
+    if def.species_id == MOB_WOLF {
+        return is_wolf_food(item_name);
+    }
+    if def.food_item.len == 0 { return false; }
     if item_name == def.food_item { return true; }
     if def.species_id == MOB_PIG {
         if item_name == "minecraft:potato" || item_name == "minecraft:beetroot" { return true; }
     } else if def.species_id == MOB_CHICKEN {
-        if item_name == "minecraft:melon_seeds" || item_name == "minecraft:pumpkin_seeds" || item_name == "minecraft:beetroot_seeds" {
+        if item_name == "minecraft:melon_seeds"
+            || item_name == "minecraft:pumpkin_seeds"
+            || item_name == "minecraft:beetroot_seeds"
+            || item_name == "minecraft:torchflower_seeds"
+            || item_name == "minecraft:pitcher_pod" {
             return true;
         }
     }
@@ -270,10 +282,22 @@ fn feed_mob(s: Store&, mob_idx: i64, item_name: const u8[:]) -> bool {
     if mob_idx < 0 || mob_idx >= s.mobs.len || !s.mobs[mob_idx].alive { return false; }
     let def = def_by_id(s.mobs[mob_idx].species);
     if !is_breed_food(def, item_name) { return false; }
+    if s.mobs[mob_idx].species == MOB_WOLF {
+        if !s.mobs[mob_idx].tamed { return false; }
+        if s.mobs[mob_idx].health < s.mobs[mob_idx].max_health {
+            let heal = wolf_food_heal_amount(item_name);
+            if heal <= 0.0 { return false; }
+            s.mobs[mob_idx].health += heal;
+            if s.mobs[mob_idx].health > s.mobs[mob_idx].max_health {
+                s.mobs[mob_idx].health = s.mobs[mob_idx].max_health;
+            }
+            return true;
+        }
+    }
     if s.mobs[mob_idx].baby {
-        // Feeding a baby accelerates remaining growth by 10% (vanilla AgeableMob).
+        // Feeding a baby accelerates remaining growth by whole-second 10% (vanilla AgeableMob).
         let rem = -s.mobs[mob_idx].age_ticks;
-        let boost = if rem >= 10 { rem / 10 } else { 1 };
+        let boost = baby_feed_speedup_ticks(rem);
         s.mobs[mob_idx].age_ticks += boost;
         if s.mobs[mob_idx].age_ticks >= 0 {
             s.mobs[mob_idx].age_ticks = 0;
@@ -287,20 +311,7 @@ fn feed_mob(s: Store&, mob_idx: i64, item_name: const u8[:]) -> bool {
 }
 
 fn is_horse_food(item_name: const u8[:]) -> bool {
-    return item_name == "minecraft:sugar"
-        || item_name == "minecraft:wheat"
-        || item_name == "minecraft:apple"
-        || item_name == "minecraft:golden_carrot"
-        || item_name == "minecraft:golden_apple"
-        || item_name == "minecraft:enchanted_golden_apple"
-        || item_name == "minecraft:hay_block"
-        || item_name == "sugar"
-        || item_name == "wheat"
-        || item_name == "apple"
-        || item_name == "golden_carrot"
-        || item_name == "golden_apple"
-        || item_name == "enchanted_golden_apple"
-        || item_name == "hay_block";
+    return horse_food_stats(item_name).valid;
 }
 
 fn is_horse_saddle(item_name: const u8[:]) -> bool {
@@ -309,69 +320,49 @@ fn is_horse_saddle(item_name: const u8[:]) -> bool {
 
 fn is_horse_armor(item_name: const u8[:]) -> bool {
     return item_name == "minecraft:leather_horse_armor"
+        || item_name == "minecraft:copper_horse_armor"
         || item_name == "minecraft:iron_horse_armor"
         || item_name == "minecraft:golden_horse_armor"
         || item_name == "minecraft:diamond_horse_armor"
+        || item_name == "minecraft:netherite_horse_armor"
         || item_name == "leather_horse_armor"
+        || item_name == "copper_horse_armor"
         || item_name == "iron_horse_armor"
         || item_name == "golden_horse_armor"
-        || item_name == "diamond_horse_armor";
+        || item_name == "diamond_horse_armor"
+        || item_name == "netherite_horse_armor";
 }
 
 fn feed_horse(s: Store&, mob_idx: i64, item_name: const u8[:]) -> bool {
     if mob_idx < 0 || mob_idx >= s.mobs.len || !s.mobs[mob_idx].alive { return false; }
-    if s.mobs[mob_idx].species != MOB_HORSE || !is_horse_food(item_name) { return false; }
-    var heal:       f32 = 2.0;
-    var temper_add: i32 = 3;
-    var can_breed = false;
-    if item_name == "minecraft:sugar" || item_name == "sugar" {
-        heal = 1.0;
-        temper_add = 3;
-    } else if item_name == "minecraft:wheat" || item_name == "wheat" {
-        heal = 2.0;
-        temper_add = 3;
-    } else if item_name == "minecraft:apple" || item_name == "apple" {
-        heal = 3.0;
-        temper_add = 3;
-    } else if item_name == "minecraft:golden_carrot" || item_name == "golden_carrot" {
-        heal = 4.0;
-        temper_add = 5;
-        can_breed = true;
-    } else if item_name == "minecraft:golden_apple" || item_name == "golden_apple"
-        || item_name == "minecraft:enchanted_golden_apple" || item_name == "enchanted_golden_apple" {
-        heal = 10.0;
-        temper_add = 10;
-        can_breed = true;
-    } else if item_name == "minecraft:hay_block" || item_name == "hay_block" {
-        heal = 20.0;
-        temper_add = 5;
-    }
+    if s.mobs[mob_idx].species != MOB_HORSE { return false; }
+    let st = horse_food_stats(item_name);
+    if !st.valid { return false; }
     var used = false;
     if s.mobs[mob_idx].health < s.mobs[mob_idx].max_health {
-        s.mobs[mob_idx].health += heal;
+        s.mobs[mob_idx].health += st.heal;
         if s.mobs[mob_idx].health > s.mobs[mob_idx].max_health {
             s.mobs[mob_idx].health = s.mobs[mob_idx].max_health;
         }
         used = true;
     }
     if s.mobs[mob_idx].baby {
-        let rem = -s.mobs[mob_idx].age_ticks;
-        let boost = if rem >= 10 { rem / 10 } else { 1 };
-        s.mobs[mob_idx].age_ticks += boost;
+        // Vanilla AbstractHorse.handleEating: fixed per-food ageUp(seconds) * 20 ticks.
+        s.mobs[mob_idx].age_ticks += st.age_up_ticks;
         if s.mobs[mob_idx].age_ticks >= 0 {
             s.mobs[mob_idx].age_ticks = 0;
             s.mobs[mob_idx].baby = false;
         }
         used = true;
     } else {
-        if !s.mobs[mob_idx].tamed && s.mobs[mob_idx].temper < 100 {
-            s.mobs[mob_idx].temper += temper_add;
-            if s.mobs[mob_idx].temper > 100 {
-                s.mobs[mob_idx].temper = 100;
+        if !s.mobs[mob_idx].tamed && st.temper_add > 0 && s.mobs[mob_idx].temper < HORSE_MAX_TEMPER {
+            s.mobs[mob_idx].temper += st.temper_add;
+            if s.mobs[mob_idx].temper > HORSE_MAX_TEMPER {
+                s.mobs[mob_idx].temper = HORSE_MAX_TEMPER;
             }
             used = true;
         }
-        if can_breed && s.mobs[mob_idx].tamed && s.mobs[mob_idx].breed_cooldown <= 0 && s.mobs[mob_idx].love_ticks <= 0 {
+        if st.can_breed && s.mobs[mob_idx].tamed && s.mobs[mob_idx].breed_cooldown <= 0 && s.mobs[mob_idx].love_ticks <= 0 {
             s.mobs[mob_idx].love_ticks = LOVE_DURATION_TICKS;
             used = true;
         }
@@ -412,9 +403,9 @@ fn queue_bee_hive_anger(bx: i32, by: i32, bz: i32, attacker_id: i32, spawn_count
 fn flush_pending_bee_anger(s: Store&) {
     if g_pending_bee_anger.len == 0 { return; }
     for ev in g_pending_bee_anger {
-        let cx = (ev.x as f64) + 0.5;
-        let cy = (ev.y as f64) + 0.5;
-        let cz = (ev.z as f64) + 0.5;
+        let cx = ev.x + 0.5;
+        let cy = ev.y + 0.5;
+        let cz = ev.z + 0.5;
         // Provoke existing adult non-stung bees within 16 blocks
         if ev.attacker_id >= 0 {
             for i in s.mobs.len {
@@ -435,7 +426,7 @@ fn flush_pending_bee_anger(s: Store&) {
         // Spawn bees emerging from inside the hive/nest (capped at 3)
         let cnt = if ev.spawn_count > 3 { 3 } else if ev.spawn_count < 0 { 0 } else { ev.spawn_count };
         for si in cnt {
-            let off_x = ((si as f64) - 1.0) * 0.35;
+            let off_x = (si - 1.0) * 0.35;
             let off_z = if (si & 1) == 0 { 0.3 } else { -0.3 };
             let eid = spawn_with_options_dim(s, MOB_BEE, cx + off_x, cy + 0.2, cz + off_z, 1, false, ev.dim);
             let midx = find_by_entity_id_dim(s, ev.dim, eid);
@@ -550,23 +541,29 @@ fn damage_mob_with_kb(s: Store&, mob_idx: i64, dmg: f32, kb_x: f64, kb_z: f64) -
     return damage_mob_by_attacker(s, mob_idx, -1, dmg, kb_x, kb_z);
 }
 
+// Vanilla Java 26.3 AbstractCubeMob.getSplitCount(): 2 + random.nextInt(3) -> [2, 4].
+fn slime_split_count(r: rng&) -> i32 {
+    return 2 + (r.rand_int(3) as i32);
+}
+
 // Apply damage to a mob; triggers passive panic, neutral retaliation, hurt/death sounds, and Slime/MagmaCube split.
 fn damage_mob(s: Store&, mob_idx: i64, dmg: f32) -> i32 {
     if mob_idx < 0 || mob_idx >= s.mobs.len { return 0; }
     let m .= s.mobs[mob_idx];
     if !m.alive { return 0; }
     let sp = m.species;
+    let is_generic = sp == MOB_VANILLA_GENERIC;
     let def = def_by_id(sp);
     m.health -= dmg;
     m.hurt_ticks = 10;
-    if !def.hostile && !def.neutral {
+    if !is_generic && !def.hostile && !def.neutral {
         m.panic_ticks = PANIC_DURATION_TICKS;
         m.ai_state = AIState.Flee;
         // Mirror Go PanicGoal.Start(): clear existing wander timer & path so flee_from picks a fresh heading immediately.
         m.walk_ticks = 0;
         m.stuck_ticks = 0;
         release_mob_path(s, mob_idx);
-    } else if def.neutral || def.aggressive_at_night || def.aggressive_unless_gold || def.aggravated_by_gaze {
+    } else if !is_generic && (def.neutral || def.aggressive_at_night || def.aggressive_unless_gold || def.aggravated_by_gaze) {
         m.provoked = true;
         if m.hurt_by_entity_id >= 0 {
             m.target_entity_id = m.hurt_by_entity_id;
@@ -582,20 +579,47 @@ fn damage_mob(s: Store&, mob_idx: i64, dmg: f32) -> i32 {
         m.provoked = false;
         m.anger_target_id = -1;
         m.target_entity_id = -1;
-        push_sound(s, m, def, sound::SoundKind.Death, 1.0, mob_voice_pitch());
-        if def.split_on_death && m.size > 1 {
-            let child_sz = m.size / 2;
+        let m_size = m.size;
+        let m_baby = m.baby;
+        let m_vid = m.vanilla_entity_id;
+        if !is_generic {
+            push_sound(s, m, def, sound::SoundKind.Death, 1.0, mob_voice_pitch());
+        }
+        if !is_generic && def.split_on_death && m_size > 1 {
+            // Preserve deterministic 2-child split contract (tests/test_entity.goose:898,
+            // tests/test_vanilla_parity.goose:3064,3073) with Vanilla AbstractCubeMob.remove() offsets.
+            let child_sz = m_size / 2;
+            let half_w = (0.52 * m_size) * 0.5;
             let cx = m.x;
-            let cy = m.y;
+            let cy = m.y + 0.5;
             let cz = m.z;
             let cdim = m.dim;
             for k in 2 {
-                let _ = spawn_with_options_dim(s, sp, cx + k * 0.5, cy, cz, child_sz, false, cdim);
+                let off_x = ((k % 2) - 0.5) * half_w;
+                let off_z = ((k / 2) - 0.5) * half_w;
+                let _ = spawn_with_options_dim(s, sp, cx + off_x, cy, cz + off_z, child_sz, false, cdim);
             }
+        }
+        if is_generic {
+            return vanilla_entity_xp_drop(m_vid);
+        }
+        if sp == MOB_SLIME || sp == MOB_MAGMA_CUBE {
+            // Vanilla Slime.setSize / MagmaCube.setSize: xpReward = size (1, 2, 4).
+            return if m_size > 0 { m_size } else { 1 };
+        }
+        if m_baby {
+            // Vanilla Zombie.getBaseExperienceReward: (int)(xpReward * 2.5) = 12; baby animals drop 0.
+            if sp == MOB_ZOMBIE || sp == MOB_HUSK || sp == MOB_ZOMBIE_VILLAGER
+                || sp == MOB_DROWNED || sp == MOB_ZOMBIFIED_PIGLIN {
+                return (def.xp_drop * 2.5) as i32;
+            }
+            return 0;
         }
         return def.xp_drop;
     }
-    push_sound(s, m, def, sound::SoundKind.Hurt, 1.0, mob_voice_pitch());
+    if !is_generic {
+        push_sound(s, m, def, sound::SoundKind.Hurt, 1.0, mob_voice_pitch());
+    }
     return 0;
 }
 

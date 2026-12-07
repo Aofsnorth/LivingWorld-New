@@ -109,7 +109,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-linux-x64.tar.gz" -o goose.tar.gz
+          curl -fsSL --retry 3 --retry-all-errors "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-linux-x64.tar.gz" -o goose.tar.gz
           echo "${GOOSE_SHA256_LINUX_X64}  goose.tar.gz" | sha256sum -c -
           mkdir -p "$HOME/.local/goose"
           tar -xzf goose.tar.gz -C "$HOME/.local/goose"
@@ -180,6 +180,7 @@ jobs:
         shell: bash
         run: |
           python3 -X utf8 tools/cli/check_deps.py
+          python3 -X utf8 tools/cli/check_governance.py --root .
           python3 -X utf8 tools/codegen/gen_indexes.py --check
           python3 -X utf8 tools/cli/wp_status.py --check-ownership
 
@@ -238,7 +239,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-linux-x64.tar.gz" -o goose.tar.gz
+          curl -fsSL --retry 3 --retry-all-errors "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-linux-x64.tar.gz" -o goose.tar.gz
           echo "${GOOSE_SHA256_LINUX_X64}  goose.tar.gz" | sha256sum -c -
           mkdir -p "$HOME/.local/goose"
           tar -xzf goose.tar.gz -C "$HOME/.local/goose"
@@ -368,7 +369,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-linux-x64.tar.gz" -o goose.tar.gz
+          curl -fsSL --retry 3 --retry-all-errors "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-linux-x64.tar.gz" -o goose.tar.gz
           echo "${GOOSE_SHA256_LINUX_X64}  goose.tar.gz" | sha256sum -c -
           mkdir -p "$HOME/.local/goose"
           tar -xzf goose.tar.gz -C "$HOME/.local/goose"
@@ -379,7 +380,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-macos-arm64.tar.gz" -o goose.tar.gz
+          curl -fsSL --retry 3 --retry-all-errors "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-macos-arm64.tar.gz" -o goose.tar.gz
           echo "${GOOSE_SHA256_MACOS_ARM64}  goose.tar.gz" | shasum -a 256 -c -
           mkdir -p "$HOME/.local/goose"
           tar -xzf goose.tar.gz -C "$HOME/.local/goose"
@@ -421,8 +422,24 @@ jobs:
           goose version
           goose toolchain
 
-      - name: Generate local Bedrock cooldown pack from pinned Java client
-        run: python tools/codegen/gen_bedrock_cooldown_pack.py --download
+      - name: Cache Mojang client HUD reference JAR
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/mc-26.3
+          key: mc-26.3-client-hud-${{ hashFiles('tools/codegen/gen_bedrock_cooldown_pack.py') }}
+
+      - name: Generate local Bedrock cooldown pack from pinned Java client (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: python3 -X utf8 tools/codegen/gen_bedrock_cooldown_pack.py --download
+
+      - name: Generate local Bedrock cooldown pack from pinned Java client (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -X utf8 tools/codegen/gen_bedrock_cooldown_pack.py --download
 
       - name: Run master test suite
         if: runner.os != 'macOS'
@@ -437,11 +454,35 @@ jobs:
           /tmp/livingworld_run_tests
           rm -f /tmp/livingworld_run_tests
 
-      - name: Run all standalone Goose test suites
-        run: python -X utf8 tools/cli/run_ci.py --only-standalone-tests
+      - name: Run all standalone Goose test suites (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: python3 -X utf8 tools/cli/run_ci.py --only-standalone-tests
 
-      - name: Build native executable
-        run: goose build -o livingworld livingworld.goose
+      - name: Run all standalone Goose test suites (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -X utf8 tools/cli/run_ci.py --only-standalone-tests
 
-      - name: Smoke test --version
-        run: ./livingworld --version
+      - name: Build native executable & smoke test --version (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          goose build -o "${RUNNER_TEMP}/livingworld" livingworld.goose
+          "${RUNNER_TEMP}/livingworld" --version
+          rm -f "${RUNNER_TEMP}/livingworld"
+
+      - name: Build native executable & smoke test --version (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $out = Join-Path $env:RUNNER_TEMP "livingworld.exe"
+          goose build -o $out livingworld.goose
+          & $out --version
+          Remove-Item -Force $out

@@ -259,7 +259,7 @@ A task is not complete if its documentation remains materially incorrect, mislea
 
 ## 48. Documentation Architecture and Evidence Records
 
-> **Enforcement:** `Automatically Enforced` (standards routing, relative link integrity, root `AGENTS.md` size cap, and scoped `AGENTS.md` hygiene via `tools/cli/check_governance.py`); `Manually Verified` (precise status taxonomy, ADR recording, contradiction resolution, historical doc labeling); `Recommended` (machine-generated large reports).
+> **Enforcement:** `Automatically Enforced` (required governance files, relative link & `#anchor` integrity, root `AGENTS.md` <= 180-line cap, scoped `AGENTS.md` hygiene, and `check_deps.py` docstring alignment via `tools/cli/check_governance.py`); `Manually Verified` (standards routing completeness, precise status taxonomy, ADR recording, contradiction resolution, historical doc labeling); `Recommended` (machine-generated large reports).
 
 ### 48.1 Status categories
 

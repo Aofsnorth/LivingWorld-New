@@ -18,18 +18,19 @@ import entity.mob.golem;
 import entity.mob.hostile_a;
 import entity.mob.hostile_b;
 
-const GOAL_CACHE_MASK:        i64 = 255;
+const GOAL_CACHE_SIZE:        i64 = 512;
+const GOAL_CACHE_MASK:        i64 = 511;
 const BREED_SEARCH_RANGE:     f64 = 8.0;
 const FOLLOW_PARENT_RANGE:    f64 = 8.0;
 const FOLLOW_PARENT_RANGE_SQ: f64 = 64.0;
 const FOLLOW_PARENT_STOP_SQ:  f64 = 9.0;
 
-var g_breed_owner_id:  i32[256] = [-1; 256];
-var g_breed_mate_id:   i32[256] = [-1; 256];
-var g_breed_mate_idx:  i64[256] = [-1; 256];
-var g_parent_owner_id: i32[256] = [-1; 256];
-var g_parent_mob_id:   i32[256] = [-1; 256];
-var g_parent_mob_idx:  i64[256] = [-1; 256];
+var g_breed_owner_id:  i32[GOAL_CACHE_SIZE] = [-1; GOAL_CACHE_SIZE];
+var g_breed_mate_id:   i32[GOAL_CACHE_SIZE] = [-1; GOAL_CACHE_SIZE];
+var g_breed_mate_idx:  i64[GOAL_CACHE_SIZE] = [-1; GOAL_CACHE_SIZE];
+var g_parent_owner_id: i32[GOAL_CACHE_SIZE] = [-1; GOAL_CACHE_SIZE];
+var g_parent_mob_id:   i32[GOAL_CACHE_SIZE] = [-1; GOAL_CACHE_SIZE];
+var g_parent_mob_idx:  i64[GOAL_CACHE_SIZE] = [-1; GOAL_CACHE_SIZE];
 
 fn clear_breed_cache_for(eid: i32) {
     let slot = eid & GOAL_CACHE_MASK;
@@ -314,9 +315,13 @@ fn tick_mob_melee_and_passive_goals(
         let vanilla_reach = mw * 0.5 + 0.8284271247461903 + 0.3;
         let vanilla_reach_sq = vanilla_reach * vanilla_reach;
         let eff_range_sq = if def.attack_range_sq < vanilla_reach_sq { def.attack_range_sq } else { vanilla_reach_sq };
-        let y_overlap = m.y <= ty + 1.8 && ty <= m.y + mh;
+        let tp_h = if tp.sneaking { 1.5 } else { 1.8 };
+        let y_overlap = m.y <= ty + tp_h && ty <= m.y + mh;
+        let raw_eye = mob_eye_height(m, def);
+        let m_eye_y = m.y + (if raw_eye < 1.0 { 1.0 } else { raw_eye });
+        let tp_eye_y = ty + (if tp.sneaking { 1.27 } else { PLAYER_EYE_HEIGHT });
         let can_hit = !def.has_explosion && dist_sq <= eff_range_sq && y_overlap
-            && has_line_of_sight_dim(w, m.dim, m.x, m.y + 1.0, m.z, tx, ty + 1.0, tz);
+            && has_line_of_sight_dim(w, m.dim, m.x, m_eye_y, m.z, tx, tp_eye_y, tz);
         if !can_hit {
             m.ai_state = AIState.Pursue;
             navigate_to_with_scratch(s, idx, def, w, tx, ty, tz, def.chase_speed, astar_sc);
@@ -533,7 +538,12 @@ fn tick_mob_post_breed_goals(
                         let b0 = world::get_block_dim(w, m.dim, cx, cy, cz);
                         let b1 = world::get_block_dim(w, m.dim, cx, cy + 1, cz);
                         if blocks::is_solid(below) && !blocks::is_fluid(below)
+                            && !pathfind::is_fence_or_wall_block(below)
+                            && !pathfind::is_fire_hazard_block(below)
+                            && !pathfind::is_damage_other_block(below)
                             && !blocks::is_solid(b0) && !blocks::is_fluid(b0)
+                            && !pathfind::is_fire_hazard_block(b0)
+                            && !pathfind::is_damage_other_block(b0)
                             && !blocks::is_solid(b1) && !blocks::is_fluid(b1) {
                             tp_x = cx;
                             tp_y = cy;

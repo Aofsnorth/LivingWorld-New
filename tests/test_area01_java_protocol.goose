@@ -18,6 +18,7 @@ import lw.entity.drops;
 import lw.entity.player;
 import lw.entity.mob;
 import lw.world.world;
+import lw.command.command;
 import lw.command.state.gamerule;
 import lw.protocol.codec;
 import lw.protocol.java;
@@ -48,6 +49,12 @@ fn run_all() {
     test_java_26_3_commands_damage_and_execute_redirects();
     test_java_26_3_locator_bar_waypoints();
     test_java_compression_decoder_security_limits();
+    test_java_tx_buffer_overflow_and_tx_error();
+    test_codec_varint_varlong_and_string_bounds();
+    test_java_chunk_skylight_mask_encoding();
+    test_java_online_aes_cfb8_rx_tx_roundtrip_and_cleanup();
+    test_java_login_ban_and_config_keep_alive_mismatch();
+    test_java_tcp_peer_ip_and_login_ip_ban();
     print("[PASS] test_area01_java_protocol");
 }
 
@@ -396,19 +403,18 @@ fn test_config_known_packs_handshake_and_keep_alive() {
     let kpcnt, kpok2 = java_packets::decode_known_packs(kpbody[kpn1..]);
     assert(kpok2 && kpcnt == 1);
 
-    // Send SB_CFG_KEEP_ALIVE (4) -> server replies with CB_CFG_KEEP_ALIVE (4), NOT CB_CFG_PING (5)
-    var ka_body: u8[>..] = [];
-    binary::write_i64be(ka_body, 72623859790382856);
-    var ka_wire: u8[>..] = [];
-    codec::frame_java_packet(ka_wire, java_packets::SB_CFG_KEEP_ALIVE, ka_body);
-    assert(net::tcp_send(cli, ka_wire) == ka_wire.len);
+    // Trigger server-initiated CB_CFG_KEEP_ALIVE (4) on tick 200, NOT CB_CFG_PING (5), then ack matching ID
+    jsrv.conns[0].cfg_wait_polls = 0;
+    jsrv.conns[0].keep_alive_tick = 199;
+    jsrv.tick_count = 199;
+    java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+    assert(jsrv.conns[0].last_keep_alive_id == 200);
 
     var ka_resp: u8[>..] = [];
     var ka_tries = 0;
     var ka_complete = false;
     while !ka_complete && ka_tries < 500 {
-        if jsrv.conns[0].last_keep_alive_id != 72623859790382856
-            || jsrv.conns[0].tx_buf.len > jsrv.conns[0].tx_head {
+        if jsrv.conns[0].tx_buf.len > jsrv.conns[0].tx_head {
             java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         }
         let got = net::tcp_recv(cli, ka_resp, 1024);
@@ -430,8 +436,21 @@ fn test_config_known_packs_handshake_and_keep_alive() {
     let rpid, rn1, rok1 = codec::read_i32(rbody, 0);
     assert(rok1 && rpid == java_packets::CB_CFG_KEEP_ALIVE);
     let rval, rok2 = binary::read_i64be(rbody, rn1);
-    assert(rok2 && rval == 72623859790382856);
-    assert(jsrv.conns[0].last_keep_alive_id == 72623859790382856);
+    assert(rok2 && rval == 200);
+
+    var ka_body: u8[>..] = [];
+    binary::write_i64be(ka_body, 200);
+    var ka_wire: u8[>..] = [];
+    codec::frame_java_packet(ka_wire, java_packets::SB_CFG_KEEP_ALIVE, ka_body);
+    assert(net::tcp_send(cli, ka_wire) == ka_wire.len);
+    ka_tries = 0;
+    while jsrv.conns[0].last_keep_alive_id == 200 && ka_tries < 500 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if jsrv.conns[0].last_keep_alive_id == 200 { sleep_ms(1); }
+        ka_tries++;
+    }
+    assert(jsrv.conns[0].state == java_proto::ConnState.Configuration);
+    assert(jsrv.conns[0].last_keep_alive_id == -1 && jsrv.conns[0].keep_alive_tick >= 201);
 
     // Now send SB_CFG_KNOWN_PACKS (7) -> server immediately dumps 32 registries + tags + FinishConfig
     var skp_body: u8[>..] = [];
@@ -1124,6 +1143,7 @@ fn test_java_shift_click_quick_move_and_double_click() {
     c.cursor = item::empty_stack();
 
     // 8. Chest (win_id=1, type=2): chest slot 0 -> player hotbar reversed (inv[7], since inv[8] has sticks)
+    world::set_block(w, 1, 4, 1, blocks::CHEST);
     c.open_window_id = 1;
     c.open_window_type = 2;
     c.open_bx = 1;
@@ -1147,6 +1167,7 @@ fn test_java_shift_click_quick_move_and_double_click() {
 
     // 10. Crafting Table (win_id=2, type=12): Vanilla 26.3 CraftingMenu.quickMoveStack moves
     //     player inv/hotbar (10..45) into 3x3 crafting grid (1..9) first; falls back to hotbar <-> main when grid is full.
+    world::set_block(w, 1, 4, 1, blocks::CRAFTING_TABLE);
     c.open_window_id = 2;
     c.open_window_type = 12;
     for gi in 9 { c.craft_grid[gi] = item::empty_stack(); }
@@ -1164,6 +1185,7 @@ fn test_java_shift_click_quick_move_and_double_click() {
     assert(pmgr.players[pidx].inventory[9].item_id == stick && pmgr.players[pidx].inventory[9].count == 4);
 
     // 11. Furnace (win_id=3, type=14): smeltable -> input (0), fuel -> fuel (1)
+    world::set_block(w, 2, 4, 2, blocks::FURNACE);
     c.open_window_id = 3;
     c.open_window_type = 14;
     c.open_bx = 2;
@@ -2065,4 +2087,817 @@ fn test_java_26_3_locator_bar_waypoints() {
     command::g_gamerules.locator_bar = false; assert(java_proto::sync_player_waypoints(s, pmgr) >= 1 && !s.waypoints[b].tracked);
     command::g_gamerules.locator_bar = true; let _ = java_proto::sync_player_waypoints(s, pmgr); assert(s.waypoints[b].tracked);
     pmgr.players[b].online = false; let _ = java_proto::sync_player_waypoints(s, pmgr); assert(!s.waypoints[b].tracked);
+}
+
+fn test_java_tx_buffer_overflow_and_tx_error() {
+    // 1. TX buffer capacity bound (TX_BUF_MAX_BYTES = 131072), compaction, and overflow safety.
+    var c = java_proto::JavaConn {
+        fd:                    -1,
+        state:                 java_proto::ConnState.Play,
+        compression_threshold: -1,
+    };
+    assert(!c.tx_error && java_proto::tx_pending_len(c) == 0);
+
+    var chunk16k: u8[>..] = [];
+    chunk16k.resize(16384, 0);
+    for _ in 8 {
+        java_proto::tx_append(c, chunk16k);
+    }
+    assert(c.tx_buf.len == java_proto::TX_BUF_MAX_BYTES);
+    assert(java_proto::tx_pending_len(c) == java_proto::TX_BUF_MAX_BYTES);
+
+    // Advancing tx_head and appending past TX_BUF_MAX_BYTES triggers compaction instead of overflow.
+    c.tx_head = 65536;
+    java_proto::tx_append(c, chunk16k);
+    assert(c.tx_head == 0);
+    assert(c.tx_buf.len == 81920);
+    assert(java_proto::tx_pending_len(c) == 81920);
+
+    // Refill to full capacity and append extra bytes with fd = -1 (unflushable overflow):
+    // must remain cleanly bounded by TX_BUF_MAX_BYTES without panic or OOB.
+    for _ in 3 {
+        java_proto::tx_append(c, chunk16k);
+    }
+    assert(c.tx_buf.len == java_proto::TX_BUF_MAX_BYTES);
+    var extra: u8[>..] = [0xAA, 0xBB, 0xCC, 0xDD];
+    java_proto::tx_append(c, extra);
+    assert(c.tx_buf.len <= java_proto::TX_BUF_MAX_BYTES);
+    assert(c.tx_head >= 0 && c.tx_head <= c.tx_buf.len);
+
+    // 2. Socket write failure in flush_tx marks tx_error = true and drains/clears tx_buf cleanly.
+    let lfd = net::tcp_listen("127.0.0.1", 39289);
+    assert(lfd >= 0);
+    let cli = net::tcp_connect("127.0.0.1", 39289);
+    assert(cli >= 0);
+    var srv_fd: i64 = -1;
+    var tries:  i32 = 0;
+    while srv_fd < 0 && tries < 500 {
+        srv_fd = net::tcp_accept(lfd);
+        if srv_fd < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(srv_fd >= 0);
+
+    // Close srv_fd so tcp_send returns < 0 on flush_tx.
+    net::close(srv_fd);
+    var c_err = java_proto::JavaConn {
+        fd:                    srv_fd,
+        state:                 java_proto::ConnState.Play,
+        compression_threshold: -1,
+    };
+    java_proto::tx_append(c_err, [0x01, 0x02, 0x03, 0x04]);
+    assert(!c_err.tx_error && c_err.tx_buf.len == 4);
+    java_proto::flush_tx(c_err);
+    assert(c_err.tx_error);
+    assert(c_err.tx_buf.len == 0 && c_err.tx_head == 0 && java_proto::tx_pending_len(c_err) == 0);
+
+    net::close(cli);
+    net::close(lfd);
+}
+
+fn test_codec_varint_varlong_and_string_bounds() {
+    // 1. VarInt (i32) boundary round-trips
+    let max_i32:   i32    = 2147483647;
+    let min_i32:   i32    = -2147483647 - 1;
+    let i32_cases: i32[8] = [0, 127, 128, 16383, 16384, max_i32, -1, min_i32];
+    let i32_lens:  i64[8] = [1, 1, 2, 2, 3, 5, 5, 5];
+    var buf: u8[>..] = [];
+    for idx in 8 {
+        buf.clear();
+        codec::write_i32(buf, i32_cases[idx]);
+        assert(buf.len == i32_lens[idx]);
+        let v, n, ok = codec::read_i32(buf, 0);
+        assert(ok && v == i32_cases[idx] && n == i32_lens[idx]);
+    }
+
+    // 2. VarInt > 5 bytes, truncated, and OOB offsets must be rejected
+    let vi_overlong: u8[6] = [0x80, 0x80, 0x80, 0x80, 0x80, 0x01];
+    let v_ov, n_ov, ok_ov = codec::read_i32(vi_overlong, 0);
+    assert(!ok_ov && v_ov == 0 && n_ov == 0);
+
+    let vi_5cont: u8[5] = [0xFF, 0xFF, 0xFF, 0xFF, 0x80];
+    let _, _, ok_5c = codec::read_i32(vi_5cont, 0);
+    assert(!ok_5c);
+
+    let vi_trunc1: u8[1] = [0x80];
+    let _, _, ok_t1 = codec::read_i32(vi_trunc1, 0);
+    assert(!ok_t1);
+
+    let vi_trunc4: u8[4] = [0x80, 0x80, 0x80, 0x80];
+    let _, _, ok_t4 = codec::read_i32(vi_trunc4, 0);
+    assert(!ok_t4);
+
+    let vi_one: u8[1] = [0x01];
+    let _, _, ok_neg_off = codec::read_i32(vi_one, -1);
+    let _, _, ok_oob_off = codec::read_i32(vi_one, 1);
+    assert(!ok_neg_off && !ok_oob_off);
+
+    // 3. VarLong (i64) boundary round-trips
+    let max_i64:   i64    = 9223372036854775807;
+    let min_i64:   i64    = -9223372036854775807 - 1;
+    let i64_cases: i64[5] = [0, 127, -1, max_i64, min_i64];
+    let i64_lens:  i64[5] = [1, 1, 10, 9, 10];
+    for idx in 5 {
+        buf.clear();
+        codec::write_i64(buf, i64_cases[idx]);
+        assert(buf.len == i64_lens[idx]);
+        let v, n, ok = codec::read_i64(buf, 0);
+        assert(ok && v == i64_cases[idx] && n == i64_lens[idx]);
+    }
+
+    // 4. VarLong > 10 bytes (11 bytes) and truncated 9-byte continuation must be rejected
+    let vl_overlong: u8[11] = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01];
+    let vl_v, vl_n, ok_vl_ov = codec::read_i64(vl_overlong, 0);
+    assert(!ok_vl_ov && vl_v == 0 && vl_n == 0);
+
+    let vl_trunc: u8[9] = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80];
+    let _, _, ok_vl_tr = codec::read_i64(vl_trunc, 0);
+    assert(!ok_vl_tr);
+
+    let _, _, ok_vl_neg = codec::read_i64(vi_one, -1);
+    let _, _, ok_vl_oob = codec::read_i64(vi_one, 1);
+    assert(!ok_vl_neg && !ok_vl_oob);
+
+    // 5. UTF-8 string length bounds, negative length, and truncated payload checks
+    buf.clear();
+    codec::write_string(buf, "hello");
+    let s_ok, sn_ok, ok_s1 = codec::read_string(buf, 0, 5);
+    assert(ok_s1 && s_ok == "hello" && sn_ok == 6);
+
+    // Exceeds max_len -> rejected
+    let _, sn_ex, ok_ex = codec::read_string(buf, 0, 4);
+    assert(!ok_ex && sn_ex == 0);
+
+    // Empty string with max_len = 0 -> accepted
+    buf.clear();
+    codec::write_string(buf, "");
+    let s_emp, sn_emp, ok_emp = codec::read_string(buf, 0, 0);
+    assert(ok_emp && s_emp.len == 0 && sn_emp == 1);
+
+    // Negative string length prefix (-1) -> rejected
+    buf.clear();
+    codec::write_i32(buf, -1);
+    let _, _, ok_sneg = codec::read_string(buf, 0, 64);
+    assert(!ok_sneg);
+
+    // Truncated string payload (declares 10 bytes, only 4 present) -> rejected
+    buf.clear();
+    codec::write_i32(buf, 10);
+    buf.append([0x61, 0x62, 0x63, 0x64]);
+    let _, _, ok_strunc = codec::read_string(buf, 0, 64);
+    assert(!ok_strunc);
+
+    // Truncated length VarInt -> rejected
+    let _, _, ok_svtrunc = codec::read_string(vi_trunc1, 0, 64);
+    assert(!ok_svtrunc);
+
+    // Multi-byte valid UTF-8 ("héllo" = 6 UTF-8 bytes): exact byte bound passes, max_len=5 fails
+    buf.clear();
+    codec::write_string(buf, "héllo");
+    let s_u8, sn_u8, ok_u8_6 = codec::read_string(buf, 0, 6);
+    assert(ok_u8_6 && s_u8 == "héllo" && sn_u8 == 7);
+    let _, _, ok_u8_5 = codec::read_string(buf, 0, 5);
+    assert(!ok_u8_5);
+
+    // 6. Strict RFC 3629 UTF-8 validation (valid 3/4-byte sequences pass; overlong/surrogate/truncated/>U+10FFFF rejected)
+    let utf8_valid_34: u8[7] = [0xE2, 0x98, 0x83, 0xF0, 0x9F, 0x98, 0x80]; // U+2603 + U+1F600
+    assert(codec::is_valid_utf8(utf8_valid_34));
+    buf.clear();
+    codec::write_i32(buf, 7);
+    buf.append(utf8_valid_34);
+    let s_v34, sn_v34, ok_v34 = codec::read_string(buf, 0, 16);
+    assert(ok_v34 && s_v34.len == 7 && sn_v34 == 8);
+
+    let utf8_overlong2: u8[2] = [0xC0, 0xAF];
+    assert(!codec::is_valid_utf8(utf8_overlong2));
+    buf.clear();
+    codec::write_i32(buf, 2);
+    buf.append(utf8_overlong2);
+    let _, _, ok_ol2 = codec::read_string(buf, 0, 16);
+    assert(!ok_ol2);
+
+    let utf8_overlong3: u8[3] = [0xE0, 0x80, 0xAF];
+    assert(!codec::is_valid_utf8(utf8_overlong3));
+    buf.clear();
+    codec::write_i32(buf, 3);
+    buf.append(utf8_overlong3);
+    let _, _, ok_ol3 = codec::read_string(buf, 0, 16);
+    assert(!ok_ol3);
+
+    let utf8_surrogate: u8[3] = [0xED, 0xA0, 0x80]; // U+D800
+    assert(!codec::is_valid_utf8(utf8_surrogate));
+    buf.clear();
+    codec::write_i32(buf, 3);
+    buf.append(utf8_surrogate);
+    let _, _, ok_sur = codec::read_string(buf, 0, 16);
+    assert(!ok_sur);
+
+    let utf8_oob_cp: u8[4] = [0xF4, 0x90, 0x80, 0x80]; // U+110000 (> U+10FFFF)
+    assert(!codec::is_valid_utf8(utf8_oob_cp));
+    buf.clear();
+    codec::write_i32(buf, 4);
+    buf.append(utf8_oob_cp);
+    let _, _, ok_cp = codec::read_string(buf, 0, 16);
+    assert(!ok_cp);
+
+    let utf8_lone_cont: u8[1] = [0x80];
+    let utf8_trunc3:    u8[2] = [0xE2, 0x82];
+    assert(!codec::is_valid_utf8(utf8_lone_cont));
+    assert(!codec::is_valid_utf8(utf8_trunc3));
+    buf.clear();
+    codec::write_i32(buf, 2);
+    buf.append(utf8_trunc3);
+    let _, _, ok_tr3 = codec::read_string(buf, 0, 16);
+    assert(!ok_tr3);
+}
+
+fn read_codec_bitset_u32(buf: const u8[:], at: i64) -> u32, i64, bool {
+    let nbytes, vn, ok = codec::read_i32(buf, at);
+    if !ok || nbytes < 0 || nbytes > 4 { return 0, 0, false; }
+    let start = at + vn;
+    let end = start + nbytes;
+    if end > buf.len { return 0, 0, false; }
+    var bits: u32 = 0;
+    var bi:   i32 = 0;
+    while bi < nbytes {
+        let b: u32 = buf[start + bi];
+        bits = bits | (b << ((bi * 8) as u32));
+        bi++;
+    }
+    return bits, vn + nbytes, true;
+}
+
+fn test_java_chunk_skylight_mask_encoding() {
+    // 1. codecBitSet 26-bit mask encoding boundaries
+    var bs: u8[>..] = [];
+    java_packets::write_codec_bitset_u32(bs, 0x00000000);
+    assert(bs.len == 1 && bs[0] == 0x00);
+    let b0, n0_bs, ok0_bs = read_codec_bitset_u32(bs, 0);
+    assert(ok0_bs && b0 == 0 && n0_bs == 1);
+
+    bs.clear();
+    java_packets::write_codec_bitset_u32(bs, 0x00000001);
+    assert(bs.len == 2 && bs[0] == 0x01 && bs[1] == 0x01);
+    let b1, n1_bs, ok1_bs = read_codec_bitset_u32(bs, 0);
+    assert(ok1_bs && b1 == 0x00000001 && n1_bs == 2);
+
+    bs.clear();
+    java_packets::write_codec_bitset_u32(bs, 0x03FFFFFE);
+    assert(bs.len == 5 && bs[0] == 0x04 && bs[1] == 0xFE && bs[2] == 0xFF && bs[3] == 0xFF && bs[4] == 0x03);
+    let b_sky, n_sky_bs, ok_sky_bs = read_codec_bitset_u32(bs, 0);
+    assert(ok_sky_bs && b_sky == 0x03FFFFFE && n_sky_bs == 5);
+
+    bs.clear();
+    java_packets::write_codec_bitset_u32(bs, 0x03FFFFFF);
+    assert(bs.len == 5 && bs[0] == 0x04 && bs[1] == 0xFF && bs[2] == 0xFF && bs[3] == 0xFF && bs[4] == 0x03);
+
+    bs.clear();
+    java_packets::write_codec_bitset_u32(bs, 0x00010000);
+    assert(bs.len == 4 && bs[0] == 0x03 && bs[1] == 0x00 && bs[2] == 0x00 && bs[3] == 0x01);
+
+    // 2. Full CB_PLAY_CHUNK_DATA wire verification of 26-bit sky/block light masks & 25 sky sections
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 91);
+    let cidx = world::ensure_chunk(w, 0, 0);
+    assert(cidx >= 0);
+
+    var pkt: u8[>..] = [];
+    java_packets::encode_chunk_data_with_light(pkt, w.chunks[cidx]);
+
+    let plen, n0, ok0 = codec::read_i32(pkt, 0);
+    assert(ok0 && plen > 0 && n0 + plen == pkt.len);
+    let body = pkt[n0..(n0 + plen)];
+    let pid, n1, ok1 = codec::read_i32(body, 0);
+    assert(ok1 && pid == java_packets::CB_PLAY_CHUNK_DATA);
+
+    var off: i64 = n1;
+    let cx, ok_cx = binary::read_i32be(body, off);
+    let cz, ok_cz = binary::read_i32be(body, off + 4);
+    assert(ok_cx && ok_cz && cx == 0 && cz == 0);
+    off += 8;
+
+    // Heightmaps: 2 entries (WORLD_SURFACE=1, MOTION_BLOCKING=4), 37 u64be longs each
+    let hm_cnt, n_hm, ok_hm = codec::read_i32(body, off);
+    assert(ok_hm && hm_cnt == 2);
+    off += n_hm;
+    for _ in 2 {
+        let _, n_ht, ok_ht = codec::read_i32(body, off);
+        assert(ok_ht);
+        off += n_ht;
+        let hm_longs, n_hl, ok_hl = codec::read_i32(body, off);
+        assert(ok_hl && hm_longs == 37);
+        off += n_hl + 37 * 8;
+    }
+
+    // Section byte array
+    let sec_len, n_sl, ok_sl = codec::read_i32(body, off);
+    assert(ok_sl && sec_len > 0 && off + n_sl + sec_len <= body.len);
+    off += n_sl + sec_len;
+
+    // Block entities
+    let be_cnt, n_be, ok_be = codec::read_i32(body, off);
+    assert(ok_be && be_cnt >= 0);
+    off += n_be;
+    for _ in be_cnt {
+        off += 3; // packed_xz (1) + y (2)
+        let _, n_bet, ok_bet = codec::read_i32(body, off);
+        assert(ok_bet);
+        off += n_bet + 2; // empty TAG_Compound (0x0A, 0x00)
+    }
+
+    // 26-bit light masks: bits 0..25 (all_bits = 0x03FFFFFF)
+    let all_bits: u32 = 0x03FFFFFF;
+    let sky_mask, n_sm, ok_sm = read_codec_bitset_u32(body, off);
+    assert(ok_sm && sky_mask == 0x03FFFFFE);
+    off += n_sm;
+
+    let blk_mask, n_bm, ok_bm = read_codec_bitset_u32(body, off);
+    assert(ok_bm && (blk_mask & (~all_bits)) == 0);
+    off += n_bm;
+
+    let empty_sky_mask, n_esm, ok_esm = read_codec_bitset_u32(body, off);
+    assert(ok_esm && empty_sky_mask == 0x00000001);
+    assert((sky_mask ^ empty_sky_mask) == all_bits);
+    assert((sky_mask & empty_sky_mask) == 0);
+    off += n_esm;
+
+    let empty_blk_mask, n_ebm, ok_ebm = read_codec_bitset_u32(body, off);
+    assert(ok_ebm && (blk_mask ^ empty_blk_mask) == all_bits);
+    assert((blk_mask & empty_blk_mask) == 0);
+    off += n_ebm;
+
+    // 25 sky light arrays (24 world sections + 1 above-world full-sky section)
+    let sky_cnt, n_sc, ok_sc = codec::read_i32(body, off);
+    assert(ok_sc && sky_cnt == 25);
+    off += n_sc;
+    for si in 25 {
+        let alen, n_al, ok_al = codec::read_i32(body, off);
+        assert(ok_al && alen == 2048 && off + n_al + alen <= body.len);
+        off += n_al;
+        if si == 24 {
+            // Above-world virtual section must be full sky light (15/15 = 0xFF)
+            assert(body[off] == 0xFF && body[off + 2047] == 0xFF);
+        }
+        off += alen;
+    }
+
+    // Block light arrays count must match popcount(blk_mask)
+    var expected_blk_cnt: i32 = 0;
+    var bit_i:            u32 = 0;
+    while bit_i < 26 {
+        if (blk_mask & ((1 as u32) << bit_i)) != 0 { expected_blk_cnt++; }
+        bit_i++;
+    }
+    let blk_cnt, n_bc, ok_bc = codec::read_i32(body, off);
+    assert(ok_bc && blk_cnt == expected_blk_cnt);
+    off += n_bc;
+    for _ in blk_cnt {
+        let blen, n_bl, ok_bl = codec::read_i32(body, off);
+        assert(ok_bl && blen == 2048 && off + n_bl + blen <= body.len);
+        off += n_bl + blen;
+    }
+    assert(off == body.len);
+}
+
+fn test_java_online_aes_cfb8_rx_tx_roundtrip_and_cleanup() {
+    let fd: i64 = 987654;
+    java_proto::jhs_clear_online_auth(fd);
+
+    // 1. Plaintext Login/Status packets before encryption is enabled must NOT be modified.
+    var c = java_proto::JavaConn { fd: fd, state: java_proto::ConnState.Login };
+    let pre_plain: const u8[:] = "hello-plain";
+    java_proto::tx_append(c, pre_plain);
+    assert(!c.tx_error && c.tx_buf == pre_plain);
+    c.tx_buf.clear();
+
+    var passthrough: u8[>..] = [];
+    passthrough.append(pre_plain);
+    assert(java_proto::jhs_encrypt_tx_in_place(fd, passthrough));
+    assert(passthrough == pre_plain);
+    assert(java_proto::jhs_decrypt_rx_in_place(fd, passthrough));
+    assert(passthrough == pre_plain);
+
+    // 2. Enable bidirectional AES-128-CFB8 RX + TX with identical 16-byte shared secret.
+    let key: u8[16] = [
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+        0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF,
+    ];
+    assert(java_proto::tx_enable_encryption(fd, key));
+    var rx_st = java_proto::OnlineLoginAuth { fd: fd, rx_encrypted: true };
+    for i in 16 {
+        rx_st.rx_key[i] = key[i];
+        rx_st.rx_iv[i] = key[i];
+    }
+    java_proto::g_jhs_online_auth.push(rx_st);
+
+    // 3. Chunk 1 (<16 bytes, exercises partial-shift CFB8 IV roll) via tx_append -> jhs_decrypt_rx_in_place.
+    let msg1: const u8[:] = "alpha";
+    java_proto::tx_append(c, msg1);
+    assert(!c.tx_error && c.tx_buf.len == msg1.len && c.tx_buf != msg1);
+    var rx1: u8[>..] = [];
+    rx1.append(c.tx_buf);
+    c.tx_buf.clear();
+    assert(java_proto::jhs_decrypt_rx_in_place(fd, rx1));
+    assert(rx1 == msg1);
+
+    // 4. Chunk 2 (>=16 bytes, exercises full-tail CFB8 IV roll) via jhs_encrypt_tx_in_place -> jhs_decrypt_rx_in_place.
+    let msg2: const u8[:] = "0123456789abcdef-stream!";
+    var wire2: u8[>..] = [];
+    wire2.append(msg2);
+    assert(java_proto::jhs_encrypt_tx_in_place(fd, wire2));
+    assert(wire2.len == msg2.len && wire2 != msg2);
+    assert(java_proto::jhs_decrypt_rx_in_place(fd, wire2));
+    assert(wire2 == msg2);
+
+    // 5. Cleanup wipes BOTH RX and TX cipher entries and restores plaintext passthrough.
+    java_proto::jhs_clear_online_auth(fd);
+    assert(java_proto::jhs_find_online_auth(fd) == -1);
+    assert(java_proto::tx_find_cipher(fd) == -1);
+    java_proto::tx_append(c, pre_plain);
+    assert(!c.tx_error && c.tx_buf == pre_plain);
+}
+
+fn send_login_hello_packet(fd: i64, uname: const u8[:]) {
+    var ls: u8[>..] = [];
+    codec::write_string(ls, uname);
+    var wire: u8[>..] = [];
+    codec::frame_java_packet(wire, java_packets::SB_LOGIN_HELLO, ls);
+    assert(net::tcp_send(fd, wire) == wire.len);
+}
+
+fn assert_cfg_disconnect_timeout(raw: const u8[:]) {
+    let flen, n0, ok0 = codec::read_i32(raw, 0);
+    assert(ok0 && flen > 0 && n0 + flen == raw.len);
+    let body = raw[n0..(n0 + flen)];
+    let pid, n1, ok1 = codec::read_i32(body, 0);
+    assert(ok1 && pid == java_packets::CB_CFG_DISCONNECT);
+    assert(n1 + 3 <= body.len && body[n1] == 8);
+    let slen, ok_s = binary::read_u16be(body, n1 + 1);
+    assert(ok_s && slen == 18 && n1 + 21 == body.len);
+    assert(body[(n1 + 3)..body.len] == "disconnect.timeout");
+}
+
+fn test_java_login_ban_and_config_keep_alive_mismatch() {
+    command::reset_bans();
+
+    var cfg = config::default_config();
+    cfg.world.world_type = "superflat";
+    cfg.world.persistence = false;
+    cfg.java.bind = "127.0.0.1";
+    cfg.java.port = 27006;
+    cfg.java.skin_source = "none";
+
+    var w = world::World {};
+    world::init(w, cfg.world, 42);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+    var containers = container::Store {};
+    var jsrv = java_proto::Server {};
+    assert(java_proto::start(jsrv, cfg));
+    jsrv.enable_compression = false;
+
+    // 1. Banned offline login with custom reason (JSON-escaped) + case-insensitive username match -> CB_LOGIN_DISCONNECT & Closed
+    assert(command::ban_player(command::g_bans, "BannedBob", "grief \"spawn\""));
+    let c_ban = net::tcp_connect("127.0.0.1", 27006);
+    assert(c_ban >= 0);
+    send_handshake_packet(c_ban, 777, 27006, java_packets::HS_INTENT_LOGIN);
+    send_login_hello_packet(c_ban, "bannedbob");
+    var ban_rx: u8[>..] = [];
+    var tries = 0;
+    var done = false;
+    while !done && tries < 500 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let got = net::tcp_recv(c_ban, ban_rx, 1024);
+        if ban_rx.len > 0 {
+            let flen, fn0, fok = codec::read_i32(ban_rx, 0);
+            if fok && flen > 0 && fn0 + flen <= ban_rx.len { done = true; }
+        }
+        if !done && got <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(done && jsrv.conns.len == 1);
+    let blen, bn0, bok0 = codec::read_i32(ban_rx, 0);
+    assert(bok0 && bn0 + blen == ban_rx.len);
+    let bbody = ban_rx[bn0..(bn0 + blen)];
+    let bpid, bn1, bok1 = codec::read_i32(bbody, 0);
+    let bmsg, _, bok2 = codec::read_string(bbody, bn1, 512);
+    assert(bok1 && bok2 && bpid == java_packets::CB_LOGIN_DISCONNECT);
+    assert(bmsg == "{\"translate\":\"multiplayer.disconnect.banned.reason\",\"with\":[\"grief \\\"spawn\\\"\"]}");
+    assert(jsrv.conns[0].state == java_proto::ConnState.Closed && jsrv.conns[0].fd == -1);
+    assert(pmgr.players.len == 0);
+    net::close(c_ban);
+
+    // 2. Banned offline login with empty reason -> bare multiplayer.disconnect.banned & Closed
+    assert(command::ban_player(command::g_bans, "NoReason", ""));
+    let c_ban2 = net::tcp_connect("127.0.0.1", 27006);
+    assert(c_ban2 >= 0);
+    send_handshake_packet(c_ban2, 777, 27006, java_packets::HS_INTENT_LOGIN);
+    send_login_hello_packet(c_ban2, "NoReason");
+    var ban_rx2: u8[>..] = [];
+    tries = 0;
+    done = false;
+    while !done && tries < 500 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let got = net::tcp_recv(c_ban2, ban_rx2, 1024);
+        if ban_rx2.len > 0 {
+            let flen, fn0, fok = codec::read_i32(ban_rx2, 0);
+            if fok && flen > 0 && fn0 + flen <= ban_rx2.len { done = true; }
+        }
+        if !done && got <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(done && jsrv.conns.len == 2);
+    let b2len, b2n0, b2ok0 = codec::read_i32(ban_rx2, 0);
+    assert(b2ok0 && b2n0 + b2len == ban_rx2.len);
+    let b2body = ban_rx2[b2n0..(b2n0 + b2len)];
+    let b2pid, b2n1, b2ok1 = codec::read_i32(b2body, 0);
+    let b2msg, _, b2ok2 = codec::read_string(b2body, b2n1, 512);
+    assert(b2ok1 && b2ok2 && b2pid == java_packets::CB_LOGIN_DISCONNECT);
+    assert(b2msg == "{\"translate\":\"multiplayer.disconnect.banned\"}");
+    assert(jsrv.conns[1].state == java_proto::ConnState.Closed && pmgr.players.len == 0);
+    net::close(c_ban2);
+
+    // 3. Unbanned offline login pass-through -> CB_LOGIN_FINISHED
+    let c_ok = net::tcp_connect("127.0.0.1", 27006);
+    assert(c_ok >= 0);
+    send_handshake_packet(c_ok, 777, 27006, java_packets::HS_INTENT_LOGIN);
+    send_login_hello_packet(c_ok, "AllowedAlice");
+    var ok_rx: u8[>..] = [];
+    tries = 0;
+    done = false;
+    while !done && tries < 500 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let got = net::tcp_recv(c_ok, ok_rx, 1024);
+        if ok_rx.len > 0 {
+            let flen, fn0, fok = codec::read_i32(ok_rx, 0);
+            if fok && flen > 0 && fn0 + flen <= ok_rx.len { done = true; }
+        }
+        if !done && got <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(done && jsrv.conns.len == 3);
+    let olen, on0, ook0 = codec::read_i32(ok_rx, 0);
+    assert(ook0 && on0 + olen == ok_rx.len);
+    let opid, _, ook1 = codec::read_i32(ok_rx, on0);
+    assert(ook1 && opid == java_packets::CB_LOGIN_FINISHED);
+    assert(jsrv.conns[2].login_finished_sent && pmgr.players.len == 1);
+
+    // 4. Mismatched SB_CFG_KEEP_ALIVE -> CB_CFG_DISCONNECT("disconnect.timeout"), no echo, no keep_alive_tick refresh
+    var empty: u8[>..] = [];
+    var ack_w: u8[>..] = [];
+    codec::frame_java_packet(ack_w, java_packets::SB_LOGIN_ACK, empty);
+    assert(net::tcp_send(c_ok, ack_w) == ack_w.len);
+    var intro_rx: u8[>..] = [];
+    tries = 0;
+    done = false;
+    while !done && tries < 500 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let got = net::tcp_recv(c_ok, intro_rx, 4096);
+        var pos: i64 = 0;
+        var cnt: i32 = 0;
+        while cnt < 3 && pos < intro_rx.len {
+            let flen, fn0, fok = codec::read_i32(intro_rx, pos);
+            if !fok || flen <= 0 || pos + fn0 + flen > intro_rx.len { break; }
+            pos += fn0 + flen;
+            cnt++;
+        }
+        if cnt >= 3 { done = true; }
+        else if got <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(done && jsrv.conns[2].state == java_proto::ConnState.Configuration);
+    jsrv.conns[2].cfg_wait_polls = 0;
+    jsrv.conns[2].last_keep_alive_id = 7777;
+    jsrv.conns[2].keep_alive_tick = 10;
+    jsrv.tick_count = 50;
+
+    var bad_ka: u8[>..] = [];
+    binary::write_i64be(bad_ka, 9999);
+    var bad_wire: u8[>..] = [];
+    codec::frame_java_packet(bad_wire, java_packets::SB_CFG_KEEP_ALIVE, bad_ka);
+    assert(net::tcp_send(c_ok, bad_wire) == bad_wire.len);
+    var bad_rx: u8[>..] = [];
+    tries = 0;
+    done = false;
+    while !done && tries < 500 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let got = net::tcp_recv(c_ok, bad_rx, 1024);
+        if bad_rx.len > 0 {
+            let flen, fn0, fok = codec::read_i32(bad_rx, 0);
+            if fok && flen > 0 && fn0 + flen <= bad_rx.len { done = true; }
+        }
+        if !done && got <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(done);
+    assert_cfg_disconnect_timeout(bad_rx);
+    assert(jsrv.conns[2].state == java_proto::ConnState.Closed);
+    assert(jsrv.conns[2].keep_alive_tick == 10 && jsrv.conns[2].last_keep_alive_id == 7777);
+    net::close(c_ok);
+
+    // 5. Unsolicited SB_CFG_KEEP_ALIVE when no keep-alive is pending (even ka_id == -1) -> CB_CFG_DISCONNECT & Closed
+    let c_unsol = net::tcp_connect("127.0.0.1", 27006);
+    assert(c_unsol >= 0);
+    send_handshake_packet(c_unsol, 777, 27006, java_packets::HS_INTENT_LOGIN);
+    send_login_hello_packet(c_unsol, "UnsolBot");
+    var ul_rx: u8[>..] = [];
+    tries = 0;
+    done = false;
+    while !done && tries < 500 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let got = net::tcp_recv(c_unsol, ul_rx, 1024);
+        if ul_rx.len > 0 {
+            let flen, fn0, fok = codec::read_i32(ul_rx, 0);
+            if fok && flen > 0 && fn0 + flen <= ul_rx.len { done = true; }
+        }
+        if !done && got <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(done && jsrv.conns.len == 4);
+    assert(net::tcp_send(c_unsol, ack_w) == ack_w.len);
+    var ui_rx: u8[>..] = [];
+    tries = 0;
+    done = false;
+    while !done && tries < 500 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let got = net::tcp_recv(c_unsol, ui_rx, 4096);
+        var pos: i64 = 0;
+        var cnt: i32 = 0;
+        while cnt < 3 && pos < ui_rx.len {
+            let flen, fn0, fok = codec::read_i32(ui_rx, pos);
+            if !fok || flen <= 0 || pos + fn0 + flen > ui_rx.len { break; }
+            pos += fn0 + flen;
+            cnt++;
+        }
+        if cnt >= 3 { done = true; }
+        else if got <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(done && jsrv.conns[3].last_keep_alive_id == -1);
+    jsrv.conns[3].cfg_wait_polls = 0;
+    jsrv.conns[3].keep_alive_tick = 12;
+    jsrv.tick_count = 60;
+
+    var unsol_ka: u8[>..] = [];
+    binary::write_i64be(unsol_ka, -1);
+    var unsol_wire: u8[>..] = [];
+    codec::frame_java_packet(unsol_wire, java_packets::SB_CFG_KEEP_ALIVE, unsol_ka);
+    assert(net::tcp_send(c_unsol, unsol_wire) == unsol_wire.len);
+    var unsol_rx: u8[>..] = [];
+    tries = 0;
+    done = false;
+    while !done && tries < 500 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let got = net::tcp_recv(c_unsol, unsol_rx, 1024);
+        if unsol_rx.len > 0 {
+            let flen, fn0, fok = codec::read_i32(unsol_rx, 0);
+            if fok && flen > 0 && fn0 + flen <= unsol_rx.len { done = true; }
+        }
+        if !done && got <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(done);
+    assert_cfg_disconnect_timeout(unsol_rx);
+    assert(jsrv.conns[3].state == java_proto::ConnState.Closed);
+    assert(jsrv.conns[3].keep_alive_tick == 12 && jsrv.conns[3].last_keep_alive_id == -1);
+    net::close(c_unsol);
+
+    command::reset_bans();
+    java_proto::stop(jsrv);
+}
+
+fn test_java_tcp_peer_ip_and_login_ip_ban() {
+    command::reset_bans();
+    command::reset_ip_bans();
+
+    // 1. JavaConn.peer_ip defaults to empty string and accepts IPv4/IPv6 text up to 46 bytes.
+    let c_def = java_proto::JavaConn {};
+    assert(c_def.peer_ip == "");
+    let c_v6 = java_proto::JavaConn { fd: -1, peer_ip: "2001:db8::1", state: java_proto::ConnState.Login };
+    assert(c_v6.peer_ip == "2001:db8::1");
+
+    // 2. net::tcp_peer_ip rejects invalid fds and clears any stale output bytes.
+    var ip_buf: u8[>..] = [];
+    ip_buf.append("stale");
+    assert(!net::tcp_peer_ip(-1, ip_buf));
+    assert(ip_buf.len == 0);
+    assert(!net::tcp_peer_ip(-99, ip_buf));
+    assert(ip_buf.len == 0);
+
+    var cfg = config::default_config();
+    cfg.world.world_type = "superflat";
+    cfg.world.persistence = false;
+    cfg.java.bind = "127.0.0.1";
+    cfg.java.port = 27007;
+    cfg.java.skin_source = "none";
+
+    var w = world::World {};
+    world::init(w, cfg.world, 43);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+    var containers = container::Store {};
+    var jsrv = java_proto::Server {};
+    assert(java_proto::start(jsrv, cfg));
+    jsrv.enable_compression = false;
+
+    // 3. Banned peer IP with custom reason (JSON-escaped) -> CB_LOGIN_DISCONNECT(banned_ip.reason) & Closed.
+    assert(command::ban_ip(command::g_ip_bans, "127.0.0.1", "bot \"raid\""));
+    let c_ban = net::tcp_connect("127.0.0.1", 27007);
+    assert(c_ban >= 0);
+    send_handshake_packet(c_ban, 777, 27007, java_packets::HS_INTENT_LOGIN);
+    send_login_hello_packet(c_ban, "CleanUser");
+    var ban_rx: u8[>..] = [];
+    var tries = 0;
+    var done = false;
+    while !done && tries < 500 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let got = net::tcp_recv(c_ban, ban_rx, 1024);
+        if ban_rx.len > 0 {
+            let flen, fn0, fok = codec::read_i32(ban_rx, 0);
+            if fok && flen > 0 && fn0 + flen <= ban_rx.len { done = true; }
+        }
+        if !done && got <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(done && jsrv.conns.len == 1);
+    assert(jsrv.conns[0].peer_ip == "127.0.0.1");
+    let blen, bn0, bok0 = codec::read_i32(ban_rx, 0);
+    assert(bok0 && bn0 + blen == ban_rx.len);
+    let bbody = ban_rx[bn0..(bn0 + blen)];
+    let bpid, bn1, bok1 = codec::read_i32(bbody, 0);
+    let bmsg, _, bok2 = codec::read_string(bbody, bn1, 512);
+    assert(bok1 && bok2 && bpid == java_packets::CB_LOGIN_DISCONNECT);
+    assert(bmsg == "{\"translate\":\"multiplayer.disconnect.banned_ip.reason\",\"with\":[\"bot \\\"raid\\\"\"]}");
+    assert(jsrv.conns[0].state == java_proto::ConnState.Closed && jsrv.conns[0].fd == -1);
+    assert(pmgr.players.len == 0);
+    net::close(c_ban);
+
+    // 4. Banned peer IP with empty reason -> bare multiplayer.disconnect.banned_ip & Closed.
+    assert(!command::ban_ip(command::g_ip_bans, "127.0.0.1", ""));
+    let c_ban2 = net::tcp_connect("127.0.0.1", 27007);
+    assert(c_ban2 >= 0);
+    send_handshake_packet(c_ban2, 777, 27007, java_packets::HS_INTENT_LOGIN);
+    send_login_hello_packet(c_ban2, "CleanUser2");
+    var ban_rx2: u8[>..] = [];
+    tries = 0;
+    done = false;
+    while !done && tries < 500 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let got = net::tcp_recv(c_ban2, ban_rx2, 1024);
+        if ban_rx2.len > 0 {
+            let flen, fn0, fok = codec::read_i32(ban_rx2, 0);
+            if fok && flen > 0 && fn0 + flen <= ban_rx2.len { done = true; }
+        }
+        if !done && got <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(done && jsrv.conns.len == 2);
+    assert(jsrv.conns[1].peer_ip == "127.0.0.1");
+    let b2len, b2n0, b2ok0 = codec::read_i32(ban_rx2, 0);
+    assert(b2ok0 && b2n0 + b2len == ban_rx2.len);
+    let b2body = ban_rx2[b2n0..(b2n0 + b2len)];
+    let b2pid, b2n1, b2ok1 = codec::read_i32(b2body, 0);
+    let b2msg, _, b2ok2 = codec::read_string(b2body, b2n1, 512);
+    assert(b2ok1 && b2ok2 && b2pid == java_packets::CB_LOGIN_DISCONNECT);
+    assert(b2msg == "{\"translate\":\"multiplayer.disconnect.banned_ip\"}");
+    assert(jsrv.conns[1].state == java_proto::ConnState.Closed && pmgr.players.len == 0);
+    net::close(c_ban2);
+
+    // 5. Pardoned peer IP -> live tcp_peer_ip resolves 127.0.0.1 and login succeeds with CB_LOGIN_FINISHED.
+    assert(command::pardon_ip(command::g_ip_bans, "127.0.0.1"));
+    let c_ok = net::tcp_connect("127.0.0.1", 27007);
+    assert(c_ok >= 0);
+    assert(net::tcp_peer_ip(c_ok, ip_buf));
+    assert(ip_buf == "127.0.0.1");
+    send_handshake_packet(c_ok, 777, 27007, java_packets::HS_INTENT_LOGIN);
+    send_login_hello_packet(c_ok, "AllowedIpUser");
+    var ok_rx: u8[>..] = [];
+    tries = 0;
+    done = false;
+    while !done && tries < 500 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let got = net::tcp_recv(c_ok, ok_rx, 1024);
+        if ok_rx.len > 0 {
+            let flen, fn0, fok = codec::read_i32(ok_rx, 0);
+            if fok && flen > 0 && fn0 + flen <= ok_rx.len { done = true; }
+        }
+        if !done && got <= 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(done && jsrv.conns.len == 3);
+    assert(jsrv.conns[2].peer_ip == "127.0.0.1");
+    let olen, on0, ook0 = codec::read_i32(ok_rx, 0);
+    assert(ook0 && on0 + olen == ok_rx.len);
+    let opid, _, ook1 = codec::read_i32(ok_rx, on0);
+    assert(ook1 && opid == java_packets::CB_LOGIN_FINISHED);
+    assert(jsrv.conns[2].login_finished_sent && pmgr.players.len == 1);
+    net::close(c_ok);
+
+    command::reset_ip_bans();
+    command::reset_bans();
+    java_proto::stop(jsrv);
 }

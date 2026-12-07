@@ -275,8 +275,18 @@ fn interact_functional_blocks_part3(
         return res;
     }
 
-    // 19. Tool-on-Block Functional Interactions (Hoe till, Shovel path, Axe strip/de-wax, Honeycomb wax)
+    // 19. Tool-on-Block Functional Interactions (Hoe till, Shovel path, Axe strip/de-wax/scrape, Honeycomb wax)
     if held_item != item::ITEM_AIR && item::is_hoe(held_item) {
+        if bname == "minecraft:rooted_dirt" {
+            world::set_block_dim(w, dim, x, y, z, blocks::DIRT);
+            res.handled = true;
+            res.block_changed = true;
+            res.new_state = blocks::DIRT;
+            res.give_item_id = item::id_by_name("minecraft:hanging_roots");
+            res.give_item_count = 1;
+            set_result_sound(res, "minecraft:item.hoe.till", "use.gravel", 1.0, 1.0);
+            return res;
+        }
         let above = world::get_block_dim(w, dim, x, y + 1, z);
         if blocks::is_air_like(above) || blocks::is_replaceable(above) {
             if bname == "minecraft:dirt" || bname == "minecraft:grass_block" || bname == "minecraft:dirt_path" {
@@ -340,6 +350,28 @@ fn interact_functional_blocks_part3(
                 res.new_state = next;
                 set_result_sound(res, "minecraft:item.axe.wax_off", "copper.wax.off", 1.0, 1.0);
                 return res;
+            }
+        } else if redstone::has_sub(bname, "copper") {
+            var scraped: u8[>..] = [];
+            if str_has_prefix(bname, "minecraft:oxidized_") && bname.len > 19 {
+                format(scraped, "minecraft:weathered_", bname[19..]);
+            } else if str_has_prefix(bname, "minecraft:weathered_") && bname.len > 20 {
+                format(scraped, "minecraft:exposed_", bname[20..]);
+            } else if bname == "minecraft:exposed_copper" {
+                scraped.append("minecraft:copper_block");
+            } else if str_has_prefix(bname, "minecraft:exposed_") && bname.len > 18 {
+                format(scraped, "minecraft:", bname[18..]);
+            }
+            if scraped.len > 0 {
+                let next, ok = swap_block_base_name(cur, scraped);
+                if ok {
+                    world::set_block_dim(w, dim, x, y, z, next);
+                    res.handled = true;
+                    res.block_changed = true;
+                    res.new_state = next;
+                    set_result_sound(res, "minecraft:item.axe.scrape", "copper.wax.off", 1.0, 1.0);
+                    return res;
+                }
             }
         }
     }

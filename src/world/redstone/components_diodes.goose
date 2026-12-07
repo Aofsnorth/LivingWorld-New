@@ -37,10 +37,39 @@ fn find_or_add_burnout(dim: i32, x: i32, y: i32, z: i32) -> i64 {
     return 0;
 }
 
-fn torch_burnout_remaining_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> i64 {
+// Returns remaining ticks until the scheduled 160-tick burnout auto-restart tick, or 0 if elapsed.
+fn torch_restart_remaining_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> i64 {
     for e in g_torch_burnout {
         if e.dim == dim && e.x == x && e.y == y && e.z == z {
             if w.age < e.burned_until { return e.burned_until - w.age; }
+            return 0;
+        }
+    }
+    return 0;
+}
+
+// Vanilla Java 26.3 RedstoneTorchBlock uses a 60-tick sliding toggle window
+// (RECENT_TOGGLE_TIMER = 60, MAX_RECENT_TOGGLES = 8; 160t is only the auto-restart delay).
+// Returns ticks remaining until fewer than 8 toggles fall inside the 60-tick window, or 0 when
+// an external neighbor update may relight the torch (BH-R1-042).
+fn torch_burnout_remaining_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> i64 {
+    for e in g_torch_burnout {
+        if e.dim == dim && e.x == x && e.y == y && e.z == z {
+            let raw_cnt = e.count as i64;
+            let cnt = if raw_cnt > 8 { 8 } else { raw_cnt };
+            var recent: u8  = 0;
+            var oldest: i64 = 0;
+            for i in cnt {
+                let t = e.ticks[i];
+                if w.age >= t && w.age - t <= TORCH_BURNOUT_WINDOW {
+                    if recent == 0 || t < oldest { oldest = t; }
+                    recent++;
+                }
+            }
+            if recent >= TORCH_BURNOUT_LIMIT {
+                let expire = oldest + TORCH_BURNOUT_WINDOW + 1;
+                if w.age < expire { return expire - w.age; }
+            }
             return 0;
         }
     }
@@ -70,7 +99,7 @@ fn record_torch_toggle(dim: i32, x: i32, y: i32, z: i32, now_tick: i64) -> bool 
     let cnt = if raw_cnt > 8 { 8 } else { raw_cnt };
     for i in cnt {
         let t = g_torch_burnout[idx].ticks[i];
-        if now_tick - t <= TORCH_BURNOUT_WINDOW {
+        if now_tick >= t && now_tick - t <= TORCH_BURNOUT_WINDOW {
             if kc < 8 {
                 kept[kc] = t;
                 kc++;
@@ -88,6 +117,7 @@ fn record_torch_toggle(dim: i32, x: i32, y: i32, z: i32, now_tick: i64) -> bool 
     g_torch_burnout[idx].ticks = kept;
     g_torch_burnout[idx].count = kc;
     if kc >= TORCH_BURNOUT_LIMIT {
+        // Track the 160-tick Vanilla auto-restart deadline separately from the 60-tick lockout window.
         g_torch_burnout[idx].burned_until = now_tick + TORCH_BURNOUT_COOLDOWN;
         return true;
     }
@@ -132,12 +162,7 @@ fn schedule_torch_check_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) 
     let cur_lit = get_prop_bool(id, "lit");
     let want_unlit = torch_should_be_unlit_dim(w, dim, x, y, z, id);
     if cur_lit == want_unlit {
-        let rem = torch_burnout_remaining_dim(w, dim, x, y, z);
-        if !cur_lit && rem > 0 {
-            world::schedule_tick(w, dim, x, y, z, rem, world::TICK_KIND_REDSTONE, 0);
-        } else {
-            world::schedule_tick(w, dim, x, y, z, 2, world::TICK_KIND_REDSTONE, 0);
-        }
+        world::schedule_tick(w, dim, x, y, z, 2, world::TICK_KIND_REDSTONE, 0);
     }
 }
 
@@ -147,8 +172,8 @@ fn schedule_torch_check(w: world::World&, x: i32, y: i32, z: i32) {
 
 // --- Repeater Delays (2/4/6/8 ticks), Locking & Diode Priority ---------------------
 
-// Vanilla Java 26.3 DiodeBlock.shouldPrioritize: returns true when this diode outputs directly
-// into another diode (repeater or comparator) that is not facing the same direction.
+// Vanilla Java 26.3 DiodeBlock.shouldPrioritize (1.8+ / MC-54711): returns true when this diode
+// outputs directly into another diode whose FACING != out_dir (i.e. not pointing back into it).
 fn diode_should_prioritize_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, id: u16) -> bool {
     let f = get_facing(id);
     let out_dir = dir_opposite(f);
@@ -157,7 +182,7 @@ fn diode_should_prioritize_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i3
     let fz = z + dir_dz(out_dir);
     let front = world::get_block_dim(w, dim, fx, y, fz);
     if is_repeater(front) || is_comparator(front) {
-        return get_facing(front) != f;
+        return get_facing(front) != out_dir;
     }
     return false;
 }
@@ -270,7 +295,8 @@ fn update_repeater_state(w: world::World&, x: i32, y: i32, z: i32, changed: Chan
 
 // --- Comparator: Compare/Subtract Modes & Container Fullness (0..15) ---------------
 
-const COMP_SIG_CACHED: u8 = 0x80;
+const COMP_SIG_CACHED:     u8 = 0x80;
+const COMP_SIG_HAS_ANALOG: u8 = 0x40;
 var g_comp_sig_cache: u8[>..] = [];
 
 // Reads comparator analog signal (0..15) from blockstate-only containers (composter, cauldron,

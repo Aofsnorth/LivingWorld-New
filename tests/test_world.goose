@@ -30,6 +30,8 @@ import lw.world.dimension;
 import lw.world.convert;
 import lw.entity.player;
 import lw.entity.mob;
+import lw.protocol.codec;
+import lw.protocol.java_packets;
 
 fn run_all() {
     test_terrain_and_chunk();
@@ -48,6 +50,7 @@ fn run_all() {
     test_dripleaf_and_functional_blocks();
     test_paletted_section_compaction();
     test_steelmc_ffi_hardening_and_fallback();
+    test_java_sparse_overworld_sky_mask();
     print("[PASS] test_world");
 }
 
@@ -1366,4 +1369,194 @@ fn test_safe_spawn_y_resolution() {
     assert(sy1 >= world::SPAWN_MIN_FEET_Y && sy1 <= world::SPAWN_MAX_FEET_Y);
     let gy = (floor(sy1) as i32) - 1;
     assert(world::is_safe_spawn_standing_spot_dim(ow1, world::DIM_OVERWORLD, sx1, gy, sz1));
+}
+
+fn tw_read_codec_bitset_u32(buf: const u8[:], at: i64) -> u32, i64, bool {
+    let nbytes, vn, ok = codec::read_i32(buf, at);
+    if !ok || nbytes < 0 || nbytes > 4 { return 0, 0, false; }
+    let start = at + vn;
+    let end = start + nbytes;
+    if end > buf.len { return 0, 0, false; }
+    var bits: u32 = 0;
+    var bi:   i32 = 0;
+    while bi < nbytes {
+        let b: u32 = buf[start + bi];
+        bits = bits | (b << ((bi * 8) as u32));
+        bi++;
+    }
+    return bits, vn + nbytes, true;
+}
+
+fn tw_popcount_u32_26(mask: u32) -> i32 {
+    var cnt:   i32 = 0;
+    var bit_i: u32 = 0;
+    while bit_i < 26 {
+        if (mask & ((1 as u32) << bit_i)) != 0 { cnt++; }
+        bit_i++;
+    }
+    return cnt;
+}
+
+fn tw_skip_chunk_prefix(pkt: const u8[:]) -> i64, i64 {
+    let plen, n0, ok0 = codec::read_i32(pkt, 0);
+    assert(ok0 && plen > 0 && n0 + plen == pkt.len);
+    let body_start = n0;
+    let body_end = n0 + plen;
+    let pid, n1, ok1 = codec::read_i32(pkt, body_start);
+    assert(ok1 && pid == java_packets::CB_PLAY_CHUNK_DATA);
+    var off: i64 = body_start + n1 + 8; // skip cx, cz
+    let hm_cnt, n_hm, ok_hm = codec::read_i32(pkt, off);
+    assert(ok_hm && hm_cnt == 2);
+    off += n_hm;
+    for _ in 2 {
+        let _, n_ht, ok_ht = codec::read_i32(pkt, off);
+        assert(ok_ht);
+        off += n_ht;
+        let hm_longs, n_hl, ok_hl = codec::read_i32(pkt, off);
+        assert(ok_hl && hm_longs == 37);
+        off += n_hl + 37 * 8;
+    }
+    let sec_len, n_sl, ok_sl = codec::read_i32(pkt, off);
+    assert(ok_sl && sec_len > 0 && off + n_sl + sec_len <= body_end);
+    off += n_sl + sec_len;
+    let be_cnt, n_be, ok_be = codec::read_i32(pkt, off);
+    assert(ok_be && be_cnt >= 0);
+    off += n_be;
+    for _ in be_cnt {
+        off += 3;
+        let _, n_bet, ok_bet = codec::read_i32(pkt, off);
+        assert(ok_bet);
+        off += n_bet + 2;
+    }
+    return off, body_end;
+}
+
+fn test_java_sparse_overworld_sky_mask() {
+    let all_bits: u32 = 0x03FFFFFF;
+
+    // 1. Overworld chunk with 5 dark underground sections (s=0..4, Y=-64..15 solid STONE),
+    //    1 mixed non-uniform lit section (s=5, Y=16..31 with stone block at (4,24,4)),
+    //    and 18 uniform full-sky sections (s=6..23, Y=32..319 AIR).
+    var c_dark = chunk::Chunk { dim: 0, cx: 0, cz: 0 };
+    chunk::clear_blocks(c_dark);
+    var y: i32 = chunk::MIN_Y;
+    while y <= 15 {
+        for lz in 16 {
+            for lx in 16 {
+                chunk::set_block_idx(c_dark, chunk::block_index(lx as i32, y, lz as i32), blocks::STONE);
+            }
+        }
+        y++;
+    }
+    chunk::set_block(c_dark, 4, 24, 4, blocks::STONE);
+    chunk::compact_block_sections(c_dark);
+    chunk::recompute_heightmap(c_dark);
+    light::recompute_all(c_dark);
+
+    for s in 5 {
+        let uni, uval = chunk::is_section_uniform_sky(c_dark, s as i32);
+        assert(uni && uval == 0);
+    }
+    let u5, _ = chunk::is_section_uniform_sky(c_dark, 5);
+    assert(!u5);
+    assert(chunk::get_sky_light_idx(c_dark, chunk::block_index(4, 24, 4)) == 0);
+    assert(chunk::get_sky_light_idx(c_dark, chunk::block_index(4, 23, 4)) == 14);
+
+    var pkt: u8[>..] = [];
+    java_packets::encode_chunk_data_with_light(pkt, c_dark);
+    let off0, body_end = tw_skip_chunk_prefix(pkt);
+    var off: i64 = off0;
+
+    let sky_mask, n_sm, ok_sm = tw_read_codec_bitset_u32(pkt, off);
+    assert(ok_sm);
+    off += n_sm;
+    let blk_mask, n_bm, ok_bm = tw_read_codec_bitset_u32(pkt, off);
+    assert(ok_bm && blk_mask == 0);
+    off += n_bm;
+    let empty_sky_mask, n_esm, ok_esm = tw_read_codec_bitset_u32(pkt, off);
+    assert(ok_esm);
+    off += n_esm;
+    let empty_blk_mask, n_ebm, ok_ebm = tw_read_codec_bitset_u32(pkt, off);
+    assert(ok_ebm && empty_blk_mask == all_bits);
+    off += n_ebm;
+
+    // Partition invariants: bit 0 + bits 1..5 in empty_sky_mask; bits 6..25 in sky_mask (20 < 25).
+    assert((sky_mask & empty_sky_mask) == 0);
+    assert((sky_mask | empty_sky_mask) == all_bits);
+    assert((sky_mask ^ empty_sky_mask) == all_bits);
+    assert(sky_mask == 0x03FFFFC0);
+    assert(empty_sky_mask == 0x0000003F);
+
+    let sky_cnt, n_sc, ok_sc = codec::read_i32(pkt, off);
+    let pop_sky = tw_popcount_u32_26(sky_mask);
+    assert(ok_sc && pop_sky == 20 && sky_cnt == pop_sky && sky_cnt < 25);
+    off += n_sc;
+
+    // Verify bit-identical nibble encoding for every lit world section + above-world 0xFF array.
+    for s in chunk::SECTIONS {
+        if (sky_mask & ((1 as u32) << ((s + 1) as u32))) == 0 { continue; }
+        let alen, n_al, ok_al = codec::read_i32(pkt, off);
+        assert(ok_al && alen == 2048 && off + n_al + alen <= body_end);
+        off += n_al;
+        let base_y = chunk::MIN_Y + s * 16;
+        var out_i: i64 = 0;
+        for dy in 16 {
+            for dz in 16 {
+                var dx: i32 = 0;
+                while dx < 16 {
+                    let lo = chunk::get_sky_light_idx(c_dark, chunk::block_index(dx, base_y + (dy as i32), dz as i32));
+                    let hi = chunk::get_sky_light_idx(c_dark, chunk::block_index(dx + 1, base_y + (dy as i32), dz as i32));
+                    let want: u8 = lo | (hi << 4);
+                    assert(pkt[off + out_i] == want);
+                    out_i++;
+                    dx += 2;
+                }
+            }
+        }
+        off += alen;
+    }
+    let top_len, n_tl, ok_tl = codec::read_i32(pkt, off);
+    assert(ok_tl && top_len == 2048 && off + n_tl + top_len <= body_end);
+    off += n_tl;
+    for bi in 2048 {
+        assert(pkt[off + bi] == 0xFF);
+    }
+    off += top_len;
+
+    let blk_cnt, n_bc, ok_bc = codec::read_i32(pkt, off);
+    assert(ok_bc && blk_cnt == 0);
+    off += n_bc;
+    assert(off == body_end);
+    chunk::release_sections(c_dark);
+
+    // 2. Nether and End (!has_sky) remain unchanged: empty masks and 0 sky light arrays.
+    let no_sky_dims: i32[2] = [-1, 1];
+    for di in 2 {
+        var cd = chunk::Chunk { dim: no_sky_dims[di], cx: 0, cz: 0 };
+        if no_sky_dims[di] == -1 {
+            dimension::generate_nether(cd, 42, 0, 0);
+        } else {
+            dimension::generate_end(cd, 42, 0, 0);
+        }
+        light::recompute_all(cd);
+        var dpkt: u8[>..] = [];
+        java_packets::encode_chunk_data_with_light(dpkt, cd);
+        let doff0, _ = tw_skip_chunk_prefix(dpkt);
+        var doff: i64 = doff0;
+        let d_sm, dn_sm, dok_sm = tw_read_codec_bitset_u32(dpkt, doff);
+        assert(dok_sm && d_sm == 0);
+        doff += dn_sm;
+        let _, dn_bm, dok_bm = tw_read_codec_bitset_u32(dpkt, doff);
+        assert(dok_bm);
+        doff += dn_bm;
+        let d_esm, dn_esm, dok_esm = tw_read_codec_bitset_u32(dpkt, doff);
+        assert(dok_esm && d_esm == 0);
+        doff += dn_esm;
+        let _, dn_ebm, dok_ebm = tw_read_codec_bitset_u32(dpkt, doff);
+        assert(dok_ebm);
+        doff += dn_ebm;
+        let d_sc, _, dok_sc = codec::read_i32(dpkt, doff);
+        assert(dok_sc && d_sc == 0);
+        chunk::release_sections(cd);
+    }
 }

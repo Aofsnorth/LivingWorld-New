@@ -3,7 +3,8 @@
 // Invariants:
 // - `SkinCache` is strictly bounded to `MAX_CACHE_ENTRIES` (256) via FIFO eviction, with inline
 //   caps `CACHE_SHA_MAX` (64 B) and `CACHE_TEX_MAX` (1024 B) so cache memory never grows unboundedly.
-// - `cache_lookup` returns -1 when absent; `cache_store` updates existing SHA-256 entries in place.
+// - `cache_lookup` returns -1 when absent; `cache_store` updates existing SHA-256 entries in place
+//   and skips caching oversized entries (> CACHE_SHA_MAX / CACHE_TEX_MAX) instead of truncating.
 namespace skinbridge;
 
 import core.net;
@@ -43,14 +44,14 @@ fn cache_lookup(c: SkinCache&, sha256: const u8[:]) -> i64 {
 }
 
 fn cache_store(c: SkinCache&, sha256: const u8[:], value: const u8[:], sig: const u8[:]) {
+    if sha256.len == 0 || sha256.len > CACHE_SHA_MAX || value.len > CACHE_TEX_MAX || sig.len > CACHE_TEX_MAX {
+        return;
+    }
     let idx = cache_lookup(c, sha256);
     var e = CachedSkin {};
-    let ns = if sha256.len < CACHE_SHA_MAX { sha256.len } else { CACHE_SHA_MAX };
-    for i in ns { e.sha256.push(sha256[i]); }
-    let nv = if value.len < CACHE_TEX_MAX { value.len } else { CACHE_TEX_MAX };
-    for i in nv { e.value.push(value[i]); }
-    let ng = if sig.len < CACHE_TEX_MAX { sig.len } else { CACHE_TEX_MAX };
-    for i in ng { e.signature.push(sig[i]); }
+    for i in sha256.len { e.sha256.push(sha256[i]); }
+    for i in value.len { e.value.push(value[i]); }
+    for i in sig.len { e.signature.push(sig[i]); }
     if idx >= 0 {
         c.entries[idx] = e;
     } else {

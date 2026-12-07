@@ -3,6 +3,7 @@ namespace bedrock_packets;
 
 import std;
 import binary;
+import gameplay.item;
 import protocol.codec;
 import protocol.blockconv;
 import protocol.bedrock_packets.constants;
@@ -13,9 +14,20 @@ import protocol.bedrock_packets.entities_stack_req;
 const ITEM_USERDATA_MAX_BYTES: i32 = 16384;
 
 // Module-level non-aliasing scratch buffers for inventory/equipment bodies and item NBT user data.
-var g_bitems_body:       u8[>..]  = [];
-var g_bitems_ud:         u8[>..]  = [];
-var g_bitems_empty_dmgs: i16[>..] = [];
+var g_bitems_body:          u8[>..]  = [];
+var g_bitems_ud:            u8[>..]  = [];
+var g_bitems_empty_dmgs:    i16[>..] = [];
+var g_bitems_shield_jid:    u16      = 0;
+var g_bitems_shield_inited: bool     = false;
+
+fn bitems_is_shield(java_item_id: u16) -> bool {
+    if java_item_id == 0 { return false; }
+    if !g_bitems_shield_inited {
+        g_bitems_shield_jid = item::id_by_name("minecraft:shield");
+        g_bitems_shield_inited = true;
+    }
+    return g_bitems_shield_jid != 0 && java_item_id == g_bitems_shield_jid;
+}
 
 // Read a Protocol 2225 NetworkItemStackDescriptor (v1.26.66):
 // NetworkID(i16le), Count(u16le), Metadata(u32), HasNetID(bool), [StackNetID(zz32)], BlockRID(u32), UserData(ByteSlice).
@@ -80,11 +92,12 @@ fn write_item_instance_damaged(
         out.push(0);
     }
     codec::write_u32(out, 0); // BlockRuntimeID = 0
+    let is_shield = bitems_is_shield(java_item_id);
     if damage > 0 {
         // itemUserData with Little-Endian NBT compound { "Damage": TAG_Int(damage) }:
         // [nbt_len=-1 (i16le)][nbt_ver=1 (u8)][TAG_Compound=10][root_name_len=0 (u16le)]
         // [TAG_Int=3][name_len=6 (u16le)]["Damage"][damage (i32le)][TAG_End=0]
-        // [canBePlacedOn=0 (u32le)][canBreak=0 (u32le)]
+        // [canBePlacedOn=0 (u32le)][canBreak=0 (u32le)][blockingTick=0 (i64le if shield)]
         g_bitems_ud.clear();
         binary::write_i16le(g_bitems_ud, -1);
         g_bitems_ud.push(1);
@@ -97,14 +110,20 @@ fn write_item_instance_damaged(
         g_bitems_ud.push(NBT_TAG_END);
         binary::write_u32le(g_bitems_ud, 0);
         binary::write_u32le(g_bitems_ud, 0);
+        if is_shield {
+            binary::write_i64le(g_bitems_ud, 0);
+        }
         codec::write_u32(out, g_bitems_ud.len as u32);
         out.append(g_bitems_ud);
     } else {
-        // itemUserData when present (non-shield): [len=10][nbt_len=0 (i16le)][canBePlacedOn=0 (u32le)][canBreak=0 (u32le)]
-        codec::write_u32(out, 10);
+        // itemUserData: [len=10 (18 for shield)][nbt_len=0 (i16le)][canBePlacedOn=0 (u32le)][canBreak=0 (u32le)][blockingTick=0 (i64le if shield)]
+        codec::write_u32(out, if is_shield { 18 } else { 10 });
         binary::write_i16le(out, 0);
         binary::write_u32le(out, 0);
         binary::write_u32le(out, 0);
+        if is_shield {
+            binary::write_i64le(out, 0);
+        }
     }
 }
 

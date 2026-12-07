@@ -85,6 +85,67 @@ fn can_java_crit_hit(p: player::Player&, w: world::World&, cd_strength: f64) -> 
     return combat::is_critical_hit(falling, false, p.sprinting, in_water);
 }
 
+// Vanilla Java 26.3 MaceItem heavy smash sound threshold (`fallDistance > 5.0F`).
+const MACE_HEAVY_SMASH_FALL_THRESHOLD: f64 = 5.0;
+
+// Centralized Density enchantment level lookup matching item_has_vanishing_curse
+// (transport_damage.goose). ItemStack does not yet carry an EnchantSet field
+// (gameplay/item/registry.goose); once it does, read enchant::ENCH_DENSITY here.
+fn item_density_level(stack: item::ItemStack) -> i32 {
+    if item::is_empty(stack) { return 0; }
+    return 0;
+}
+
+// Vanilla Java 26.3 Player.attack melee damage order for LivingEntity targets:
+// 1. Scale base weapon damage by cooldown multiplier (`scaled_dmg = base_dmg * cd_mult`).
+// 2. Add unscaled Mace smash bonus (piecewise fall distance + Density).
+// 3. Apply 1.5x critical hit multiplier to `(scaled_dmg + bonus)` before armor/EPF/resistance.
+fn resolve_java_mace_smash(
+    held_id:       u16,
+    fall_distance: f64,
+    elytra_flying: bool,
+    density_lvl:   i32,
+    scaled_dmg:    f64,
+    is_crit:       bool,
+) -> bool, f64, f64 {
+    let is_smash = combat::can_mace_smash(held_id, fall_distance, elytra_flying);
+    let bonus = if is_smash { combat::mace_smash_bonus_damage(fall_distance, density_lvl) } else { 0.0 };
+    let pre_crit = scaled_dmg + bonus;
+    let final_dmg = if is_crit { combat::critical(pre_crit) } else { pre_crit };
+    return is_smash, pre_crit, final_dmg;
+}
+
+// Vanilla Java 26.3 MaceItem.hurtEnemy sound selection:
+// - Airborne target -> minecraft:item.mace.smash_air
+// - Grounded target with pre-reset fall_distance > 5.0 -> minecraft:item.mace.smash_ground_heavy
+// - Grounded target with pre-reset fall_distance <= 5.0 -> minecraft:item.mace.smash_ground
+fn select_mace_smash_sound(pre_reset_fall_distance: f64, target_on_ground: bool) -> const u8[:] {
+    if !target_on_ground {
+        return "minecraft:item.mace.smash_air";
+    }
+    if is_finite(pre_reset_fall_distance) && pre_reset_fall_distance > MACE_HEAVY_SMASH_FALL_THRESHOLD {
+        return "minecraft:item.mace.smash_ground_heavy";
+    }
+    return "minecraft:item.mace.smash_ground";
+}
+
+fn broadcast_mace_smash_sound(
+    s:                       Server&,
+    pmgr:                    player::Manager&,
+    dim:                     i32,
+    x:                       f64,
+    y:                       f64,
+    z:                       f64,
+    pre_reset_fall_distance: f64,
+    target_on_ground:        bool,
+) {
+    if s.conns.len == 0 { return; }
+    let snd_name = select_mace_smash_sound(pre_reset_fall_distance, target_on_ground);
+    g_combat_pkt.clear();
+    java_packets::encode_sound(g_combat_pkt, snd_name, SOUND_CAT_PLAYERS, x, y, z, 1.0, 1.0, 0);
+    broadcast_play_nearby_dim(s, pmgr, dim, -1, x, y, z, SOUND_RADIUS_SQ, g_combat_pkt);
+}
+
 fn handle_java_attack(
     s:          Server&,
     c:          JavaConn&,
@@ -103,7 +164,8 @@ fn handle_java_attack(
     let atk_slot = if p_atk.selected_slot < player::HOTBAR_SIZE { p_atk.selected_slot as i64 } else { 0 };
     let held = p_atk.inventory[atk_slot];
     let held_id = if !item::is_empty(held) { held.item_id } else { item::ITEM_AIR };
-    let base_dmg = combat::weapon_damage(held_id);
+    var base_dmg = combat::weapon_damage(held_id) + player::melee_damage_modifier(p_atk);
+    if base_dmg < 0.0 { base_dmg = 0.0; }
     let cd_strength = player::attack_cooldown_strength(p_atk);
     // Query strength first. Vanilla ignores nonexistent targets before
     // entering Player.attack; an ignored packet cannot spend cooldown.
@@ -122,7 +184,26 @@ fn handle_java_attack(
     let atk_pitch = p_atk.pitch;
     let atk_sprinting = p_atk.sprinting;
     let atk_on_ground = p_atk.on_ground;
+    let atk_dim = p_atk.dim;
+    let atk_fall_dist = p_atk.fall_distance;
+    let atk_elytra_flying = p_atk.elytra_flying;
 
+    // BH-R1-164: Validate minecart reach before damaging/breaking (non-exempt attackers).
+    var mc_in_reach = true;
+    if !atk_exempt {
+        for &mc in minecart::g_minecarts.items {
+            if mc.alive && mc.dim == p_atk.dim && mc.id == target_id {
+                let mdx = mc.x - p_atk.x;
+                let mdy = mc.y - p_atk.y;
+                let mdz = mc.z - p_atk.z;
+                if mdx * mdx + mdy * mdy + mdz * mdz > 36.0 {
+                    mc_in_reach = false;
+                }
+                break;
+            }
+        }
+    }
+    if !mc_in_reach { return; }
     let mc_hit, mc_broken = minecart::attack_minecart_dim(
         minecart::g_minecarts,
         p_atk.dim,
@@ -188,10 +269,15 @@ fn handle_java_attack(
     let midx = mob::find_by_entity_id(mobs, target_id);
     if midx >= 0 {
         let m = mobs.mobs[midx];
+        let m_on_ground = m.on_ground;
         if !anticheat::check_player_attack_dim(p_atk.username, p_atk.dim, p_atk.x, p_atk.y, p_atk.z, p_atk.yaw, p_atk.pitch, m.dim, m.x, m.y + 0.9, m.z, atk_exempt) {
             return;
         }
-        if !plugin::emit_attack(p_atk.username, "mob", final_dmg as f32) {
+        let density_lvl = item_density_level(held);
+        let is_mace_smash, _, mob_dmg = resolve_java_mace_smash(
+            held_id, atk_fall_dist, atk_elytra_flying, density_lvl, scaled_dmg, is_crit,
+        );
+        if !plugin::emit_attack(p_atk.username, "mob", mob_dmg as f32) {
             return;
         }
         pmgr.players[c.player_idx].attack_ticks = 0;
@@ -202,16 +288,22 @@ fn handle_java_attack(
             pmgr.players[c.player_idx].sprinting = false;
             pmgr.players[c.player_idx].meta_dirty = true;
         }
-        let _, dealt, killed = mob::damage_mob_by_attacker(mobs, midx, p_atk.entity_id, final_dmg as f32, kb.x, kb.z);
+        let _, dealt, killed = mob::damage_mob_by_attacker(mobs, midx, p_atk.entity_id, mob_dmg as f32, kb.x, kb.z);
         let is_knockback = atk_sprinting && cd_strength > combat::ATTACK_COOLDOWN_CRIT_THRESHOLD;
         let is_sweep = dealt && combat::is_sweep_attack(held_id, cd_strength, atk_on_ground, is_crit, atk_sprinting);
         broadcast_player_attack_sound(s, pmgr, c.player_idx, dealt, is_crit, is_knockback, is_sweep, cd_strength);
         if dealt {
+            if is_mace_smash {
+                let pre_reset_fall = atk_fall_dist;
+                pmgr.players[c.player_idx].fall_distance = 0.0;
+                pmgr.players[c.player_idx].last_fall_distance = 0.0;
+                broadcast_mace_smash_sound(s, pmgr, atk_dim, atk_x, atk_y, atk_z, pre_reset_fall, m_on_ground);
+            }
             apply_melee_weapon_wear(s, c, pmgr, c.player_idx, atk_slot);
             var hurt: u8[>..] = [];
             java_packets::encode_hurt_animation(hurt, target_id, 0.0);
             if is_crit {
-                java_packets::encode_animate_effect(hurt, target_id, ANIM_CRIT_EFFECT);
+                java_packets::encode_animate_effect(hurt, target_id, java_packets::ANIMATE_ACTION_CRITICAL_HIT);
             }
             broadcast_play_dim(s, pmgr, mobs.mobs[midx].dim, hurt);
             if killed {
@@ -233,7 +325,7 @@ fn handle_java_attack(
                     let cy = m.y;
                     let cz = m.z;
                     for si in mobs.mobs.len {
-                        if si == midx || !mobs.mobs[si].alive { continue; }
+                        if si == midx || !mobs.mobs[si].alive || mobs.mobs[si].dim != m.dim { continue; }
                         let dy = mobs.mobs[si].y - cy;
                         if dy > 1.0 || dy < -1.0 { continue; }
                         let sdx = mobs.mobs[si].x - cx;
@@ -275,7 +367,11 @@ fn handle_java_attack(
                 if !anticheat::check_player_attack_dim(pmgr.players[pidx].username, pmgr.players[pidx].dim, atk_x, atk_y, atk_z, atk_yaw, atk_pitch, pmgr.players[ti].dim, vt_x, vt_y + 1.0, vt_z, atk_exempt) {
                     break;
                 }
-                if !plugin::emit_attack(pmgr.players[pidx].username, pmgr.players[ti].username, final_dmg as f32) {
+                let density_lvl = item_density_level(held);
+                let is_mace_smash, pvp_pre_crit_dmg, pvp_final_dmg = resolve_java_mace_smash(
+                    held_id, atk_fall_dist, atk_elytra_flying, density_lvl, scaled_dmg, is_crit,
+                );
+                if !plugin::emit_attack(pmgr.players[pidx].username, pmgr.players[ti].username, pvp_final_dmg as f32) {
                     break;
                 }
                 pmgr.players[pidx].attack_ticks = 0;
@@ -286,11 +382,20 @@ fn handle_java_attack(
                     pmgr.players[pidx].sprinting = false;
                     pmgr.players[pidx].meta_dirty = true;
                 }
-                player::record_damage_cause(pmgr.players[ti], "player", pmgr.players[pidx].username);
+                // Note: sync_player_melee_hit (unowned transport_melee.goose) hardcodes
+                // DAMAGE_TYPE_PLAYER_ATTACK and "player" death key; record_damage_cause carries
+                // "mace_smash" on Player.last_damage_cause for crossplay & state tracking.
+                let pvp_cause: const u8[:] = if is_mace_smash { "mace_smash" } else { "player" };
+                player::record_damage_cause(pmgr.players[ti], pvp_cause, pmgr.players[pidx].username);
                 // Pass attacker world X/Z for vanilla 180-degree frontal shield blocking & axe disable.
-                let dealt, _ = player::apply_melee_damage_from(pmgr.players[ti], scaled_dmg, is_crit, held_id, atk_x, atk_z);
+                let dealt, _ = player::apply_melee_damage_from(pmgr.players[ti], pvp_pre_crit_dmg, is_crit, held_id, atk_x, atk_z);
                 let is_knockback = atk_sprinting && cd_strength > combat::ATTACK_COOLDOWN_CRIT_THRESHOLD;
                 if dealt > 0.0 {
+                    let pre_reset_fall = atk_fall_dist;
+                    if is_mace_smash {
+                        pmgr.players[pidx].fall_distance = 0.0;
+                        pmgr.players[pidx].last_fall_distance = 0.0;
+                    }
                     apply_melee_weapon_wear(s, c, pmgr, pidx, atk_slot);
                     let is_sweep = combat::is_sweep_attack(held_id, cd_strength, atk_on_ground, is_crit, atk_sprinting);
                     if pmgr.players[ti].edition == version::Edition.Java {
@@ -321,7 +426,7 @@ fn handle_java_attack(
                         );
                         if is_crit {
                             var jcrit: u8[>..] = [];
-                            java_packets::encode_animate_effect(jcrit, target_id, ANIM_CRIT_EFFECT);
+                            java_packets::encode_animate_effect(jcrit, target_id, java_packets::ANIMATE_ACTION_CRITICAL_HIT);
                             broadcast_play_dim(s, pmgr, pmgr.players[ti].dim, jcrit);
                         }
                     } else {
@@ -335,12 +440,75 @@ fn handle_java_attack(
                         pmgr.players[ti].pending_hurt_yaw = atk_yaw;
                         if is_crit { pmgr.players[ti].pending_crit = true; }
                     }
+                    if is_mace_smash {
+                        broadcast_mace_smash_sound(s, pmgr, atk_dim, atk_x, atk_y, atk_z, pre_reset_fall, vt_on_ground);
+                    }
                 } else {
                     broadcast_player_attack_sound(s, pmgr, pidx, false, false, false, false, cd_strength);
                 }
                 break;
             }
         }
+    }
+}
+
+fn try_throw_java_projectile(
+    s:          Server&,
+    c:          JavaConn&,
+    pmgr:       player::Manager&,
+    pidx:       i64,
+    slot:       i64,
+    proj_kind:  u8,
+    now_tick:   i64,
+    sound_name: const u8[:],
+) {
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let peid = pmgr.players[pidx].entity_id;
+    let pdim = pmgr.players[pidx].dim;
+    let gm = pmgr.players[pidx].gamemode;
+    if !pmgr.players[pidx].alive || pmgr.players[pidx].health <= 0.0 || gm == GM_SPECTATOR {
+        return;
+    }
+    let cd_ticks = combat_sim::item_cooldown_ticks_for_kind(proj_kind);
+    if cd_ticks > 0 && combat_sim::is_projectile_on_cooldown(combat_sim::g_proj_cooldowns, peid, proj_kind, now_tick) {
+        sync_hotbar(c, pmgr.players[pidx]);
+        return;
+    }
+    let px = pmgr.players[pidx].x;
+    let py = pmgr.players[pidx].y + anticheat::player_eye_height(
+        pmgr.players[pidx].sneaking,
+        pmgr.players[pidx].swimming,
+        pmgr.players[pidx].elytra_flying,
+        pmgr.players[pidx].sleeping,
+    );
+    let pz = pmgr.players[pidx].z;
+    let pyaw = pmgr.players[pidx].yaw;
+    let ppitch = pmgr.players[pidx].pitch;
+    let pid = if proj_kind == combat_sim::PROJ_ENDER_PEARL {
+        combat_sim::spawn_ender_pearl_dim(combat_sim::g_projectiles, peid, px, py, pz, pyaw, ppitch, pdim)
+    } else {
+        combat_sim::spawn_wind_charge_dim(combat_sim::g_projectiles, peid, false, px, py, pz, pyaw, ppitch, pdim)
+    };
+    if pid < 0 {
+        sync_hotbar(c, pmgr.players[pidx]);
+        return;
+    }
+    if cd_ticks > 0 {
+        combat_sim::start_projectile_cooldown(combat_sim::g_proj_cooldowns, peid, proj_kind, now_tick, cd_ticks);
+    }
+    if gm != GM_CREATIVE {
+        if pmgr.players[pidx].inventory[slot].count <= 1 {
+            pmgr.players[pidx].inventory[slot] = item::empty_stack();
+            pmgr.players[pidx].attack_ticks = 0;
+        } else {
+            pmgr.players[pidx].inventory[slot].count--;
+        }
+        sync_hotbar(c, pmgr.players[pidx]);
+    }
+    if s.conns.len > 0 && sound_name.len > 0 {
+        g_combat_pkt.clear();
+        java_packets::encode_sound(g_combat_pkt, sound_name, SOUND_CAT_PLAYERS, px, py, pz, 0.5, 0.45, 0);
+        broadcast_play_nearby_dim(s, pmgr, pdim, -1, px, py, pz, SOUND_RADIUS_SQ, g_combat_pkt);
     }
 }
 
@@ -353,6 +521,7 @@ fn handle_java_use_item(
 ) {
     let pidx = c.player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
+    if !pmgr.players[pidx].alive || pmgr.players[pidx].health <= 0.0 || pmgr.players[pidx].gamemode == 3 { return; }
     let slot = if pmgr.players[pidx].selected_slot < player::HOTBAR_SIZE { pmgr.players[pidx].selected_slot as i64 } else { 0 };
     if try_use_java_bucket(s, c, slot, false, 0, 0, 0, 1, w, pmgr, drop_store) {
         return;
@@ -381,11 +550,12 @@ fn handle_java_use_item(
             return;
         }
         if held.item_id == splash_item || held.item_id == linger_item {
+            let eye_h = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
             let _ = combat_sim::spawn_thrown_potion_dim(
                 combat_sim::g_projectiles,
                 p.entity_id,
                 p.x,
-                p.y + combat_sim::PLAYER_EYE_HEIGHT,
+                p.y + eye_h,
                 p.z,
                 p.yaw,
                 p.pitch,
@@ -402,6 +572,16 @@ fn handle_java_use_item(
                 }
                 sync_hotbar(c, p);
             }
+            return;
+        }
+        let pearl_item = item::id_by_name("minecraft:ender_pearl");
+        let wind_item = item::id_by_name("minecraft:wind_charge");
+        if pearl_item != item::ITEM_AIR && held.item_id == pearl_item {
+            try_throw_java_projectile(s, c, pmgr, pidx, slot, combat_sim::PROJ_ENDER_PEARL, w.age, "minecraft:entity.ender_pearl.throw");
+            return;
+        }
+        if wind_item != item::ITEM_AIR && held.item_id == wind_item {
+            try_throw_java_projectile(s, c, pmgr, pidx, slot, combat_sim::PROJ_WIND_CHARGE, w.age, "minecraft:entity.wind_charge.throw");
             return;
         }
         let pr = item::props(held.item_id);
@@ -443,6 +623,7 @@ fn handle_java_punch(s: Server&, c: JavaConn&, payload: const u8[:], pmgr: playe
     let pidx = c.player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let p .= pmgr.players[pidx];
+    if !p.alive || p.health <= 0.0 || p.gamemode == 3 { return; }
     p.attack_ticks = 0;
     p.pending_swing = true;
     g_combat_pkt.clear();

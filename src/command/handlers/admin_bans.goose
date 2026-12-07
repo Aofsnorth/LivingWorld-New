@@ -75,13 +75,72 @@ root struct IpBanList {
 }
 
 var g_ip_bans = IpBanList {};
-var g_autosave_enabled:    bool = true;
-var g_admin_save_requests: i32  = 0;
-var g_reload_count:        i32  = 0;
-var g_perf_running:        bool = false;
+
+struct OnlinePeerIp {
+    username: u8[..32] = "",
+    ip:       u8[..64] = "",
+}
+
+root struct OnlinePeerIpTable {
+    entries: OnlinePeerIp[>..] = [],
+}
+
+var g_online_peer_ips = OnlinePeerIpTable {};
+var g_autosave_enabled:    bool    = true;
+var g_admin_save_requests: i32     = 0;
+var g_reload_count:        i32     = 0;
+var g_perf_running:        bool    = false;
+var g_cmd_ban_out:         u8[>..] = [];
+var g_cmd_ban_reason:      u8[>..] = [];
 
 fn reset_ip_bans() {
     g_ip_bans.entries.clear();
+}
+
+fn reset_online_peer_ips() {
+    g_online_peer_ips.entries.clear();
+}
+
+fn set_online_peer_ip(username: const u8[:], ip: const u8[:]) {
+    if username.len == 0 || !is_valid_ipv4_or_v6(ip) { return; }
+    let key = lower_copy32(username);
+    var rec = OnlinePeerIp { username: key };
+    let n = if ip.len < 64 { ip.len } else { 64 };
+    for i in n { rec.ip.push(ip[i]); }
+    for i in g_online_peer_ips.entries.len {
+        if eq_ci(g_online_peer_ips.entries[i].username, key) {
+            g_online_peer_ips.entries[i] = rec;
+            return;
+        }
+    }
+    g_online_peer_ips.entries.push(rec);
+}
+
+fn clear_online_peer_ip(username: const u8[:]) {
+    if username.len == 0 { return; }
+    let key = lower_copy32(username);
+    for i in g_online_peer_ips.entries.len {
+        if eq_ci(g_online_peer_ips.entries[i].username, key) {
+            let last = g_online_peer_ips.entries.len - 1;
+            if i != last {
+                g_online_peer_ips.entries[i] = g_online_peer_ips.entries[last];
+            }
+            let _ = g_online_peer_ips.entries.pop();
+            return;
+        }
+    }
+}
+
+fn find_online_peer_ip(username: const u8[:]) -> u8[..64], bool {
+    let empty: u8[..64] = "";
+    if username.len == 0 { return empty, false; }
+    let key = lower_copy32(username);
+    for i in g_online_peer_ips.entries.len {
+        if eq_ci(g_online_peer_ips.entries[i].username, key) {
+            return g_online_peer_ips.entries[i].ip, true;
+        }
+    }
+    return empty, false;
 }
 
 fn reset_admin_state() {
@@ -208,19 +267,30 @@ fn dispatch_admin_server(
             return true;
         }
         let sub = lower_copy32(args.tokens[1]);
-        if sub == "on" {
+        if sub == "on" && nargs == 1 {
+            if access::g_whitelist.enabled {
+                set_i18n0(res, "commands.whitelist.alreadyOn");
+                return fail_cmd(res, "Whitelist is already turned on");
+            }
             access::set_whitelist_enabled(access::g_whitelist, true);
+            res.arg_i32 = 1;
             set_out(res, "Whitelist enabled");
             return true;
         }
-        if sub == "off" {
+        if sub == "off" && nargs == 1 {
+            if !access::g_whitelist.enabled {
+                set_i18n0(res, "commands.whitelist.alreadyOff");
+                return fail_cmd(res, "Whitelist is already turned off");
+            }
             access::set_whitelist_enabled(access::g_whitelist, false);
+            res.arg_i32 = 1;
             set_out(res, "Whitelist disabled");
             return true;
         }
-        if sub == "list" {
+        if sub == "list" && nargs == 1 {
             var sorted: u8[..32][>..] = [];
             access::list_sorted(access::g_whitelist, sorted);
+            res.arg_i32 = sorted.len as i32;
             var buf: u8[>..] = [];
             format(buf, "Whitelist (", if access::g_whitelist.enabled { "ON" } else { "OFF" }, "): ");
             for i in sorted.len {
@@ -231,25 +301,88 @@ fn dispatch_admin_server(
             set_out(res, buf);
             return true;
         }
-        if sub == "add" && nargs >= 2 && args.tokens[2].len > 0 {
-            let added = access::add_entry(access::g_whitelist, args.tokens[2]);
-            var buf: u8[>..] = [];
-            format(buf, if added { "Added " } else { "Already whitelisted: " }, args.tokens[2]);
-            set_out(res, buf);
+        if sub == "add" && nargs == 2 && args.tokens[2].len > 0 {
+            var first_target: u8[..32] = "";
+            var added_cnt:    i32      = 0;
+            if args.tokens[2][0] == '@' {
+                let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[2]);
+                if !ok_sel || targets.indices.len == 0 {
+                    return fail_cmd(res, "Player not found");
+                }
+                for ti in targets.indices.len {
+                    let uname = pmgr.players[targets.indices[ti]].username;
+                    if access::add_entry(access::g_whitelist, uname) {
+                        if added_cnt == 0 {
+                            for i in uname.len { if i < 32 { first_target.push(uname[i]); } }
+                        }
+                        added_cnt++;
+                    }
+                }
+            } else {
+                let raw = args.tokens[2];
+                for i in raw.len { if i < 32 { first_target.push(raw[i]); } }
+                if access::add_entry(access::g_whitelist, first_target) {
+                    added_cnt = 1;
+                }
+            }
+            if added_cnt == 0 {
+                set_i18n0(res, "commands.whitelist.add.failed");
+                return fail_cmd(res, "Player is already whitelisted");
+            }
+            res.arg_i32 = added_cnt;
+            g_cmd_ban_out.clear();
+            if added_cnt == 1 {
+                format(g_cmd_ban_out, "Added ", first_target);
+            } else {
+                format(g_cmd_ban_out, "Added ", added_cnt, " player(s)");
+            }
+            set_out(res, g_cmd_ban_out);
             return true;
         }
-        if sub == "reload" {
+        if sub == "reload" && nargs == 1 {
             if access::g_whitelist.path.len > 0 {
                 let _ = access::load_whitelist_file(access::g_whitelist, access::g_whitelist.path);
             }
+            res.arg_i32 = 1;
             set_out(res, "Reloaded the whitelist");
             return true;
         }
-        if sub == "remove" && nargs >= 2 && args.tokens[2].len > 0 {
-            let removed = access::remove_entry(access::g_whitelist, args.tokens[2]);
-            var buf: u8[>..] = [];
-            format(buf, if removed { "Removed " } else { "Not whitelisted: " }, args.tokens[2]);
-            set_out(res, buf);
+        if sub == "remove" && nargs == 2 && args.tokens[2].len > 0 {
+            var first_target: u8[..32] = "";
+            var removed_cnt:  i32      = 0;
+            if args.tokens[2][0] == '@' {
+                let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[2]);
+                if !ok_sel || targets.indices.len == 0 {
+                    return fail_cmd(res, "Player not found");
+                }
+                for ti in targets.indices.len {
+                    let uname = pmgr.players[targets.indices[ti]].username;
+                    if access::remove_entry(access::g_whitelist, uname) {
+                        if removed_cnt == 0 {
+                            for i in uname.len { if i < 32 { first_target.push(uname[i]); } }
+                        }
+                        removed_cnt++;
+                    }
+                }
+            } else {
+                let raw = args.tokens[2];
+                for i in raw.len { if i < 32 { first_target.push(raw[i]); } }
+                if access::remove_entry(access::g_whitelist, first_target) {
+                    removed_cnt = 1;
+                }
+            }
+            if removed_cnt == 0 {
+                set_i18n0(res, "commands.whitelist.remove.failed");
+                return fail_cmd(res, "Player is not whitelisted");
+            }
+            res.arg_i32 = removed_cnt;
+            g_cmd_ban_out.clear();
+            if removed_cnt == 1 {
+                format(g_cmd_ban_out, "Removed ", first_target);
+            } else {
+                format(g_cmd_ban_out, "Removed ", removed_cnt, " player(s)");
+            }
+            set_out(res, g_cmd_ban_out);
             return true;
         }
         res.ok = false;
@@ -257,39 +390,55 @@ fn dispatch_admin_server(
         return true;
     }
 
-    // --- /ban-ip <ip> [reason] ------------------------------------------------------
+    // --- /ban-ip <target> [reason] --------------------------------------------------
     if cmd == "ban-ip" {
         if !check_perm_level(sender, is_console, perms, "ban-ip", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "ban-ip"); return true; }
         if nargs < 1 {
-            return fail_cmd(res, "Usage: /ban-ip <ip> [reason]");
+            return fail_cmd(res, "Usage: /ban-ip <target> [reason]");
         }
-        let ip_tok = args.tokens[1];
-        if !is_valid_ipv4_or_v6(ip_tok) {
-            return fail_cmd(res, "Invalid IP address");
-        }
-        var reason: u8[>..] = [];
-        if nargs >= 2 {
-            join_args(args, 2, reason);
+        var resolved_ip: u8[..64] = "";
+        let raw_tok = args.tokens[1];
+        if is_valid_ipv4_or_v6(raw_tok) {
+            let n = if raw_tok.len < 64 { raw_tok.len } else { 64 };
+            for i in n { resolved_ip.push(raw_tok[i]); }
         } else {
-            reason.append("Banned by an operator");
+            let pidx = find_player_ci(pmgr, raw_tok);
+            if pidx >= 0 && pmgr.players[pidx].online {
+                let bound_ip, ok_ip = find_online_peer_ip(pmgr.players[pidx].username);
+                if ok_ip && is_valid_ipv4_or_v6(bound_ip) {
+                    resolved_ip = bound_ip;
+                }
+            }
+            if resolved_ip.len == 0 {
+                set_i18n0(res, "commands.banip.invalid");
+                return fail_cmd(res, "Invalid IP address or unknown player");
+            }
         }
-        let added = ban_ip(g_ip_bans, ip_tok, reason);
+        g_cmd_ban_reason.clear();
+        if nargs >= 2 {
+            join_args(args, 2, g_cmd_ban_reason);
+        } else {
+            g_cmd_ban_reason.append("Banned by an operator");
+        }
+        let added = ban_ip(g_ip_bans, resolved_ip, g_cmd_ban_reason);
         if !added {
+            set_i18n0(res, "commands.banip.failed");
             return fail_cmd(res, "That IP address is already banned");
         }
         res.action = CommandActionKind.BanPlayer;
-        set_target(res, ip_tok);
-        set_extra(res, reason);
-        var buf: u8[>..] = [];
-        format(buf, "Banned IP ", ip_tok, ": ", reason);
-        set_out(res, buf);
+        set_target(res, resolved_ip);
+        set_extra(res, g_cmd_ban_reason);
+        res.arg_i32 = 1;
+        g_cmd_ban_out.clear();
+        format(g_cmd_ban_out, "Banned IP ", resolved_ip, ": ", g_cmd_ban_reason);
+        set_out(res, g_cmd_ban_out);
         return true;
     }
 
     // --- /pardon-ip <ip> ------------------------------------------------------------
     if cmd == "pardon-ip" {
         if !check_perm_level(sender, is_console, perms, "pardon-ip", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "pardon-ip"); return true; }
-        if nargs < 1 {
+        if nargs != 1 {
             return fail_cmd(res, "Usage: /pardon-ip <ip>");
         }
         if !is_valid_ipv4_or_v6(args.tokens[1]) {
@@ -297,18 +446,23 @@ fn dispatch_admin_server(
         }
         let removed = pardon_ip(g_ip_bans, args.tokens[1]);
         if !removed {
+            set_i18n0(res, "commands.pardonip.failed");
             return fail_cmd(res, "That IP address is not banned");
         }
         set_target(res, args.tokens[1]);
-        var buf: u8[>..] = [];
-        format(buf, "Unbanned IP ", args.tokens[1]);
-        set_out(res, buf);
+        res.arg_i32 = 1;
+        g_cmd_ban_out.clear();
+        format(g_cmd_ban_out, "Unbanned IP ", args.tokens[1]);
+        set_out(res, g_cmd_ban_out);
         return true;
     }
 
     // --- /banlist [players|ips] -----------------------------------------------------
     if cmd == "banlist" {
         if !check_perm_level(sender, is_console, perms, "banlist", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "banlist"); return true; }
+        if nargs > 1 {
+            return fail_cmd(res, "Usage: /banlist [players|ips]");
+        }
         var mode: u8[..32] = "all";
         if nargs >= 1 {
             mode = lower_copy32(args.tokens[1]);
@@ -356,8 +510,11 @@ fn dispatch_admin_server(
     // --- /save-all [flush], /save-on, /save-off -------------------------------------
     if cmd == "save-all" {
         if !check_perm_level(sender, is_console, perms, "save-all", permission::OP_LEVEL_OWNER, false) { res = deny(res, "save-all"); return true; }
-        let is_flush = nargs >= 1 && lower_copy32(args.tokens[1]) == "flush";
-        if nargs >= 1 && !is_flush {
+        if nargs > 1 {
+            return fail_cmd(res, "Usage: /save-all [flush]");
+        }
+        let is_flush = nargs == 1 && lower_copy32(args.tokens[1]) == "flush";
+        if nargs == 1 && !is_flush {
             return fail_cmd(res, "Usage: /save-all [flush]");
         }
         if w.persistence_on {
@@ -371,7 +528,11 @@ fn dispatch_admin_server(
 
     if cmd == "save-on" {
         if !check_perm_level(sender, is_console, perms, "save-on", permission::OP_LEVEL_OWNER, false) { res = deny(res, "save-on"); return true; }
+        if nargs > 0 {
+            return fail_cmd(res, "Usage: /save-on");
+        }
         if g_autosave_enabled {
+            set_i18n0(res, "commands.save.alreadyOn");
             return fail_cmd(res, "Saving is already turned on");
         }
         g_autosave_enabled = true;
@@ -382,7 +543,11 @@ fn dispatch_admin_server(
 
     if cmd == "save-off" {
         if !check_perm_level(sender, is_console, perms, "save-off", permission::OP_LEVEL_OWNER, false) { res = deny(res, "save-off"); return true; }
+        if nargs > 0 {
+            return fail_cmd(res, "Usage: /save-off");
+        }
         if !g_autosave_enabled {
+            set_i18n0(res, "commands.save.alreadyOff");
             return fail_cmd(res, "Saving is already turned off");
         }
         g_autosave_enabled = false;
@@ -394,6 +559,9 @@ fn dispatch_admin_server(
     // --- /reload --------------------------------------------------------------------
     if cmd == "reload" {
         if !check_perm_level(sender, is_console, perms, "reload", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "reload"); return true; }
+        if nargs > 0 {
+            return fail_cmd(res, "Usage: /reload");
+        }
         g_reload_count++;
         res.arg_i32 = g_reload_count;
         set_out(res, "Reloading!");
@@ -403,7 +571,7 @@ fn dispatch_admin_server(
     // --- /perf <start|stop> ---------------------------------------------------------
     if cmd == "perf" {
         if !check_perm_level(sender, is_console, perms, "perf", permission::OP_LEVEL_OWNER, false) { res = deny(res, "perf"); return true; }
-        if nargs < 1 {
+        if nargs != 1 {
             return fail_cmd(res, "Usage: /perf <start|stop>");
         }
         let sub = lower_copy32(args.tokens[1]);
@@ -432,6 +600,9 @@ fn dispatch_admin_server(
     // Note: OP_LEVEL_GAMEMASTER bump deferred for test compatibility (tests/test_area11_commands.goose:517).
     if cmd == "say" {
         if !check_perm_level(sender, is_console, perms, "say", permission::OP_LEVEL_NONE, true) { res = deny(res, "say"); return true; }
+        if nargs < 1 {
+            return fail_cmd(res, "Usage: /say <message>");
+        }
         var body: u8[>..] = [];
         join_args(args, 1, body);
         var msg: u8[>..] = [];

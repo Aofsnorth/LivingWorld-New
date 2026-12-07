@@ -170,6 +170,36 @@ fn random_spread_potential_chunk(world_seed: i64, cx: i32, cz: i32, spec: Random
     return ChunkCoord { cx: rx * spec.spacing + ox, cz: rz * spec.spacing + oz };
 }
 
+// Exact Java default frequency check (StructurePlacement.probabilityReducer).
+// Note: Vanilla calls setLargeFeatureWithSalt(seed, salt, chunkX, chunkZ).
+fn frequency_passes_default(world_seed: i64, cx: i32, cz: i32, salt: i32, frequency: f32) -> bool {
+    let zero: f32 = 0.0;
+    let one:  f32 = 1.0;
+    if !(frequency > zero) || (frequency - frequency) != zero {
+        return false;
+    }
+    if frequency >= one {
+        return true;
+    }
+    var r = legacy_from_seed(0);
+    wg_set_large_feature_with_salt(r, world_seed, salt, cx, cz);
+    return legacy_next_float(r) < frequency;
+}
+
+// Unified Java 26.3 StructurePlacement.FrequencyReductionMethod dispatcher.
+fn frequency_passes(world_seed: i64, cx: i32, cz: i32, spec: RandomSpreadSpec) -> bool {
+    if spec.freq_method == FREQ_LEGACY_TYPE_1 {
+        return frequency_passes_legacy_type_1(world_seed, cx, cz, spec.frequency);
+    }
+    if spec.freq_method == FREQ_LEGACY_TYPE_2 {
+        return frequency_passes_legacy_type_2(world_seed, cx, cz, spec.frequency);
+    }
+    if spec.freq_method == FREQ_LEGACY_TYPE_3 {
+        return frequency_passes_legacy_type_3(world_seed, cx, cz, spec.frequency);
+    }
+    return frequency_passes_default(world_seed, cx, cz, spec.salt, spec.frequency);
+}
+
 // Exact Java legacy_type_1 frequency check (used by pillager_outposts, frequency=0.2)
 fn frequency_passes_legacy_type_1(world_seed: i64, cx: i32, cz: i32, frequency: f32) -> bool {
     let zero:      f32 = 0.0;
@@ -265,11 +295,14 @@ fn compute_stronghold_rings(world_seed: i64) -> ChunkCoord[128] {
     var ring_size: i32 = STRONGHOLD_SPREAD;
 
     for i in STRONGHOLD_COUNT {
+        // Exact Java ChunkGeneratorStructureState.generateRingPositions:
+        // d = (4 * distance + distance * ring * 6) + (random.nextDouble() - 0.5) * distance * 2.5
+        // cx = (int)Math.round(Math.cos(angle) * d), cz = (int)Math.round(Math.sin(angle) * d)
         let dist_chunks = (4.0 * STRONGHOLD_DISTANCE)
-            + (4.0 * STRONGHOLD_DISTANCE * ring)
+            + (6.0 * STRONGHOLD_DISTANCE * ring)
             + ((legacy_next_double(r) - 0.5) * STRONGHOLD_DISTANCE * 2.5);
-        let cx = floor(cos(angle) * dist_chunks) as i32;
-        let cz = floor(sin(angle) * dist_chunks) as i32;
+        let cx = floor(cos(angle) * dist_chunks + 0.5) as i32;
+        let cz = floor(sin(angle) * dist_chunks + 0.5) as i32;
         out[i] = ChunkCoord { cx: cx, cz: cz };
 
         angle = angle + (6.283185307179586 / ring_size);

@@ -9,6 +9,7 @@ import core.logging;
 import protocol.resourcepack;
 import protocol.resourcepack_archive;
 import protocol.resourcepack_cooldown;
+import protocol.resourcepack_http;
 
 fn read_pack_archive_bounded(path: const u8[:], max_bytes: i64, out: u8[>..]&) -> bool {
     out.clear();
@@ -39,7 +40,7 @@ fn read_pack_archive(path: const u8[:], out: u8[>..]&) -> bool {
 }
 
 fn register_native_bedrock_zip(
-    reg: Registry&, archive: const u8[:], subpack: const u8[:], required: bool,
+    reg: Registry&, archive: const u8[:], subpack: const u8[:], required: bool, base_url: const u8[:] = "",
 ) -> bool {
     if archive.len <= 0 || archive.len > MAX_PACK_ARCHIVE_BYTES { return false; }
     var manifest: u8[>..] = [];
@@ -51,7 +52,12 @@ fn register_native_bedrock_zip(
     if find_by_uuid_bytes(reg, ub) >= 0 { return true; }
     if archive.len > pack_blob_remaining(reg) { return false; }
     if !extract_manifest_version(manifest, version) { return false; }
-    register_bytes(reg, uuid, version, archive, required, subpack);
+    var url: u8[>..] = [];
+    if base_url.len > 0 && build_bedrock_http_url(base_url, uuid, url) {
+        register_pack(reg, uuid, version, url, "", archive, required, subpack);
+    } else {
+        register_bytes(reg, uuid, version, archive, required, subpack);
+    }
     return true;
 }
 
@@ -127,13 +133,18 @@ fn prepare_local_pack(reg: Registry&, entry: config::ResourcePackConfig, java_ba
         }
     }
     if entry.editions != config::PackAudience.Java {
+        let bedrock_base: const u8[:] = if pack_http_running() { java_base_url } else { "" };
         if source == PackEdition.Bedrock {
             let bed_required = entry.required || is_boss_cooldown_pack;
-            log_pack_result(entry.path, source, register_native_bedrock_zip(reg, original, entry.subpack, bed_required));
+            log_pack_result(
+                entry.path,
+                source,
+                register_native_bedrock_zip(reg, original, entry.subpack, bed_required, bedrock_base),
+            );
         } else {
             var converted: u8[>..] = [];
             let report = convert_pack_zip(original, members, source, converted);
-            let ok = report.ok && register_native_bedrock_zip(reg, converted, "", entry.required);
+            let ok = report.ok && register_native_bedrock_zip(reg, converted, "", entry.required, bedrock_base);
             log_pack_result(entry.path, PackEdition.Bedrock, ok, report.skipped);
         }
     }
@@ -152,11 +163,14 @@ fn discover_local_packs(
     if !settings.auto_discover { return; }
     var listing: u8[>..] = [];
     if !list_dir(settings.directory, listing) { return; }
-    var start = 0;
-    for end in listing.len {
-        if listing[end] != '\n' { continue; }
-        let name = listing[start..end];
-        start = end + 1;
+    var start: i64 = 0;
+    while start < listing.len {
+        var end = start;
+        while end < listing.len && listing[end] != '\n' { end++; }
+        var trim_end = end;
+        if trim_end > start && listing[trim_end - 1] == '\r' { trim_end--; }
+        let name = listing[start..trim_end];
+        start = if end < listing.len { end + 1 } else { listing.len };
         if name.len == 0 || name == COOLDOWN_PACK_NAME || has_path_sep_or_nul(name) || name == "." || name == ".." { continue; }
         var path: u8[>..] = [];
         format(path, settings.directory, "/", name);

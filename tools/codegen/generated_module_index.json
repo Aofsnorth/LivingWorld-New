@@ -1,5 +1,5 @@
 {
-  "index_sha256": "fef73debac39c730bb3ac71f0878352d7d9ee69c2bbf66de88419bfc36925524",
+  "index_sha256": "0679fb955a48a5d1314d916e857fca3caf1bd18feabcc06a566fd21c5e8ecd48",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -441,9 +441,11 @@
       "src/world/world/support_predicates.goose",
       "src/world/world/tick.goose",
       "src/world/world/types.goose",
+      "src/world/worldgen/biome.goose",
       "src/world/worldgen/carver.goose",
       "src/world/worldgen/climate.goose",
       "src/world/worldgen/density.goose",
+      "src/world/worldgen/end.goose",
       "src/world/worldgen/features.goose",
       "src/world/worldgen/mc263_content.goose",
       "src/world/worldgen/nether_end.goose",
@@ -451,7 +453,8 @@
       "src/world/worldgen/pipeline.goose",
       "src/world/worldgen/rng.goose",
       "src/world/worldgen/spline.goose",
-      "src/world/worldgen/structures.goose"
+      "src/world/worldgen/structures.goose",
+      "src/world/worldgen/surface.goose"
     ],
     "tests": [
       "tests/bench_extension_overhead.goose",
@@ -537,5 +540,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 516
+  "total_goose_files": 519
 }

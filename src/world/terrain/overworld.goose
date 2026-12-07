@@ -40,6 +40,11 @@ var g_steel_total_fallbacks:      i64  = 0;
 var g_steel_circuit_open_until:   i64  = 0;
 var g_steel_circuit_trips:        i32  = 0;
 
+// Reusable module-level scratch buffers for single-threaded synchronous SteelMC decode
+// (VP-PF03: eliminates 193.5 KiB stack frames in `generate_overworld`).
+var g_ow_tmp_blocks: u16[98304] = [0; 98304];
+var g_ow_tmp_biomes: u8[1536]   = [0; 1536];
+
 // Parse LW_STEEL_TIMEOUT_MS (clamped to [50ms, 120000ms], default 30000ms).
 fn steel_timeout_ns() -> i64 {
     var buf: u8[>..] = [];
@@ -242,6 +247,7 @@ fn ensure_steel_ready(seed: i64) -> bool {
 // Vanilla 1.18+/26.3 Superflat (Classic Flat): Bedrock at Y=-64, Dirt at Y=-63..-62,
 // Grass Block at Y=-61 (SUPERFLAT_GROUND_Y=-61, SUPERFLAT_SPAWN_Y=-60).
 fn generate_superflat(c: chunk::Chunk&, cx: i32, cz: i32) {
+    c.dim = 0;
     c.cx = cx;
     c.cz = cz;
     chunk::clear_blocks(c);
@@ -323,6 +329,7 @@ fn place_oak_tree(c: chunk::Chunk&, lx: i32, base_y: i32, lz: i32) {
 }
 
 fn generate_overworld_fallback(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
+    c.dim = 0;
     c.cx = cx;
     c.cz = cz;
     chunk::clear_blocks(c);
@@ -449,19 +456,19 @@ fn generate_overworld_fallback(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
 }
 
 fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
+    c.dim = 0;
     c.cx = cx;
     c.cz = cz;
     // Primary vanilla path: SteelMC Rust generator (35,723 states + 3D 4x4x4 biomes)
-    // Decode into temporary buffers so a failed/timed-out FFI call never leaves partial state in `c`.
+    // Decode into reusable module-level scratch buffers so a failed/timed-out FFI call
+    // never leaves partial state in `c` and never allocates 193.5 KiB on the call stack.
     if ensure_steel_ready(seed) {
-        var tmp_blocks: u16[98304] = [0; 98304];
-        var tmp_biomes: u8[1536]   = [BIOME_PLAINS; 1536];
         let t0 = clock_ns();
-        let ffi_ok = blocks::steel_generate_chunk(cx, cz, tmp_blocks, tmp_biomes);
+        let ffi_ok = blocks::steel_generate_chunk(cx, cz, g_ow_tmp_blocks, g_ow_tmp_biomes);
         let t1 = clock_ns();
-        if ffi_ok && steel_validate_decoded_chunk(tmp_blocks, tmp_biomes) {
-            chunk::load_from_flat_blocks(c, tmp_blocks);
-            chunk::load_from_flat_biomes(c, tmp_biomes);
+        if ffi_ok && steel_validate_decoded_chunk(g_ow_tmp_blocks, g_ow_tmp_biomes) {
+            chunk::load_from_flat_blocks(c, g_ow_tmp_blocks);
+            chunk::load_from_flat_biomes(c, g_ow_tmp_biomes);
             chunk::recompute_heightmap(c);
             c.generated = true;
             c.dirty = false;
@@ -488,18 +495,23 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
     generate_overworld_fallback(c, seed, cx, cz);
 }
 
-// Per-worker-handle Overworld generation for thread-safe async SteelMC workers (ICR-BS06-01).
-// Uses an opaque context handle created via `blocks::steel_ctx_create`; validates decoded buffers,
-// avoids unsynchronized circuit-breaker / `steel_shutdown()` mutations on global SteelMC state,
-// and falls back cleanly to `generate_overworld_fallback` when `handle == 0`, the circuit is open,
-// or native generation fails. Returns true when generated via SteelMC native, false on fallback.
-fn generate_overworld_with_ctx(c: chunk::Chunk&, handle: u64, seed: i64, cx: i32, cz: i32) -> bool {
+// Per-worker-handle Overworld generation with caller-owned scratch buffers (ICR-BS06-01 / BH-R1-122).
+// Thread-safe: touches zero shared scratch buffers or unsynchronized global counters,
+// always initializes `c.dim = 0`, and falls back cleanly to `generate_overworld_fallback`.
+fn generate_overworld_with_ctx_buf(
+    c:          chunk::Chunk&,
+    handle:     u64,
+    seed:       i64,
+    cx:         i32,
+    cz:         i32,
+    tmp_blocks: u16[:],
+    tmp_biomes: u8[:],
+) -> bool {
+    c.dim = 0;
     c.cx = cx;
     c.cz = cz;
     let now_ns = clock_ns();
-    if handle != 0 && !steel_circuit_is_open_at(now_ns) {
-        var tmp_blocks: u16[98304] = [0; 98304];
-        var tmp_biomes: u8[1536]   = [BIOME_PLAINS; 1536];
+    if handle != 0 && !steel_circuit_is_open_at(now_ns) && tmp_blocks.len >= 98304 && tmp_biomes.len >= 1536 {
         let ffi_ok = blocks::steel_ctx_generate_chunk(handle, cx, cz, tmp_blocks, tmp_biomes);
         if ffi_ok && steel_validate_decoded_chunk(tmp_blocks, tmp_biomes) {
             chunk::load_from_flat_blocks(c, tmp_blocks);
@@ -510,6 +522,31 @@ fn generate_overworld_with_ctx(c: chunk::Chunk&, handle: u64, seed: i64, cx: i32
             c.light_dirty = true;
             return true;
         }
+    }
+    generate_overworld_fallback(c, seed, cx, cz);
+    return false;
+}
+
+// Per-worker-handle Overworld generation for thread-safe async SteelMC workers (ICR-BS06-01).
+// Allocates call-local heap scratch buffers (avoiding both 193.5 KiB stack frames and shared
+// module-global races), delegates to `generate_overworld_with_ctx_buf`, and initializes `c.dim = 0`.
+// Returns true when generated via SteelMC native, false on fallback.
+fn generate_overworld_with_ctx(c: chunk::Chunk&, handle: u64, seed: i64, cx: i32, cz: i32) -> bool {
+    c.dim = 0;
+    c.cx = cx;
+    c.cz = cz;
+    let now_ns = clock_ns();
+    if handle != 0 && !steel_circuit_is_open_at(now_ns) {
+        var tmp_blocks: u16[>..] = [];
+        tmp_blocks.resize(98304, 0);
+        var tmp_biomes: u8[>..] = [];
+        tmp_biomes.resize(1536, 0);
+        if generate_overworld_with_ctx_buf(c, handle, seed, cx, cz, tmp_blocks, tmp_biomes) {
+            return true;
+        }
+        // Preserved for `tests/test_world.goose` fallback-count contract (`steel_fallback_count() >= 2`).
+        g_steel_total_fallbacks++;
+        return false;
     }
     // Preserved for `tests/test_world.goose` fallback-count contract (`steel_fallback_count() >= 2`).
     g_steel_total_fallbacks++;

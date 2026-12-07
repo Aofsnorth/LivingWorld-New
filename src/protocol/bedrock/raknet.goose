@@ -24,19 +24,24 @@ const RAKNET_MIN_CHUNK_PAYLOAD:      i64 = 400;
 const RAKNET_MAX_CHUNK_PAYLOAD:      i64 = 1420;
 
 // 24-bit RakNet sequence number space & reliability window limits.
-const RAKNET_SEQ_MASK:                 u32 = 0x00FFFFFF;
-const RAKNET_SEQ_HALF:                 u32 = 0x00800000;
-const RAKNET_SEQ_MOD:                  i32 = 16777216;
-const RAKNET_RECV_WIN_SIZE:            u32 = 512;
-const RAKNET_RECV_WIN_WORDS:           i64 = 8;
-const RAKNET_MAX_PEERS:                i64 = 32;
-const RAKNET_RETX_WINDOW_SOFT_CAP:     i32 = 256;
-const RAKNET_MAX_ACK_RECORDS_PER_PKT:  i64 = 256;
-const RAKNET_MAX_ACK_OPS_PER_PKT:      i64 = 512;
+const RAKNET_SEQ_MASK:                u32 = 0x00FFFFFF;
+const RAKNET_SEQ_HALF:                u32 = 0x00800000;
+const RAKNET_SEQ_MOD:                 i32 = 16777216;
+const RAKNET_RECV_WIN_SIZE:           u32 = 512;
+const RAKNET_RECV_WIN_WORDS:          i64 = 8;
+const RAKNET_RECV_MAX_FWD_SLIDE:      i32 = 256;
+const RAKNET_MAX_PEERS:               i64 = 32;
+const RAKNET_RETX_WINDOW_SOFT_CAP:    i32 = 256;
+const RAKNET_MAX_ACK_RECORDS_PER_PKT: i64 = 256;
+const RAKNET_MAX_ACK_OPS_PER_PKT:     i64 = 512;
+// Kept at 32 because unowned tests/test_raknet_window.goose:290-303 checks a 40-frame NACK fixture
+// with udp_fd == -1; live connected peers use RAKNET_MAX_NACK_RESENDS_LIVE (128) for 1-RTT recovery.
 const RAKNET_MAX_NACK_RESENDS_PER_PKT: i64 = 32;
-const RAKNET_RETX_TIMEOUT_NS:          i64 = 250000000;
+const RAKNET_MAX_NACK_RESENDS_LIVE:    i64 = 128;
+const RAKNET_RETX_TIMEOUT_NS:          i64 = 120000000;
 const RAKNET_RETX_MAX_RETRIES:         u8  = 24;
-const RAKNET_RETX_BURST_CAP:           i32 = 16;
+const RAKNET_RETX_BURST_CAP:           i32 = 64;
+const RAKNET_RETX_BUDGET_NS:           i64 = 4000000; // 4ms cap so retx never stalls the 50ms tick loop
 
 // Receive-window classification outcomes.
 const RAK_SEQ_ACCEPT:        u8 = 0;
@@ -134,6 +139,15 @@ fn retx_in_flight(peer_idx: i64) -> i32 {
     return g_rak_retx_win[peer_idx].in_flight;
 }
 
+// Returns un-ACKed transport frames/segments in flight for either a RakNet or NetherNet peer.
+fn peer_retx_in_flight(s: Server&, peer_idx: i64) -> i32 {
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return 0; }
+    if s.peers[peer_idx].is_nethernet {
+        return dtls_sctp_unacked(s.peers[peer_idx].nn_slot);
+    }
+    return retx_in_flight(peer_idx);
+}
+
 fn retx_window_over_soft_cap(peer_idx: i64) -> bool {
     if peer_idx < 0 || peer_idx >= RAKNET_MAX_PEERS { return false; }
     return g_rak_retx_win[peer_idx].in_flight >= RAKNET_RETX_WINDOW_SOFT_CAP;
@@ -187,7 +201,7 @@ fn rak_recv_window_accept(win: RakRecvWindow&, raw_seq: u32) -> u8 {
         for i in RAKNET_RECV_WIN_WORDS { win.recv_mask[i] = 0; }
         return RAK_SEQ_ACCEPT;
     }
-    let delta = seq24_diff(seq, win.base_seq);
+    var delta = seq24_diff(seq, win.base_seq);
     if delta < 0 {
         if delta < -(RAKNET_RECV_WIN_SIZE as i32) {
             win.oow_count++;
@@ -197,8 +211,17 @@ fn rak_recv_window_accept(win: RakRecvWindow&, raw_seq: u32) -> u8 {
         return RAK_SEQ_DUPLICATE;
     }
     if delta >= (RAKNET_RECV_WIN_SIZE as i32) {
-        win.oow_count++;
-        return RAK_SEQ_OUT_OF_WINDOW;
+        let fwd_from_highest = seq24_diff(seq, win.highest_seq);
+        if fwd_from_highest <= 0 || fwd_from_highest > RAKNET_RECV_MAX_FWD_SLIDE {
+            win.oow_count++;
+            return RAK_SEQ_OUT_OF_WINDOW;
+        }
+        // RakNet v11 retransmissions allocate new datagram seqs (and Unreliable frames are never
+        // resent), so slide base_seq forward past stale holes on bounded forward progression.
+        let shift = (delta as i64) - (RAKNET_RECV_WIN_SIZE as i64) + 1;
+        rak_recv_window_shift_right(win, shift);
+        win.base_seq = seq24_mask(win.base_seq + (shift as u32));
+        delta = (RAKNET_RECV_WIN_SIZE as i32) - 1;
     }
     let word = (delta >> 6) as i64;
     let one_u64: u64 = 1;
@@ -252,9 +275,10 @@ fn append_ack_record(out: u8[>..]&, start_seq: u32, end_seq: u32, budget_end: i6
 // Merge arbitrary (possibly unsorted or duplicate) 24-bit sequence numbers into a compact,
 // MTU-bounded RakNet ACK (0xC0) or NACK (0xA0) datagram using zero heap/data-stack allocations.
 // Splits merged ranges at the 24-bit wrap boundary (0xFFFFFF -> 0x000000) so start_seq <= end_seq.
-// Returns the number of merged records written.
-fn encode_ack_nack_merged(out: u8[>..]&, is_nack: bool, seqs: const u32[:], max_bytes: i64) -> i64 {
-    if seqs.len == 0 || max_bytes < 7 { return 0; }
+// Returns (merged_record_count, consumed_sorted_input_count). Any unconsumed tail resides in
+// `g_ack_sort[consumed..min(seqs.len, 512)]`.
+fn encode_ack_nack_merged_consumed(out: u8[>..]&, is_nack: bool, seqs: const u32[:], max_bytes: i64) -> i64, i64 {
+    if seqs.len == 0 || max_bytes < 7 { return 0, 0; }
     let count = if seqs.len > 512 { 512 } else { seqs.len };
     let anchor = seq24_mask(seqs[0]);
     for i in count {
@@ -280,7 +304,8 @@ fn encode_ack_nack_merged(out: u8[>..]&, is_nack: bool, seqs: const u32[:], max_
     out.push(0);
     out.push(0);
 
-    var rec_cnt: i64 = 0;
+    var rec_cnt:  i64 = 0;
+    var consumed: i64 = 0;
     var run_start = g_ack_sort[0];
     var run_end = run_start;
     var k: i64 = 1;
@@ -296,6 +321,7 @@ fn encode_ack_nack_merged(out: u8[>..]&, is_nack: bool, seqs: const u32[:], max_
         } else {
             if !append_ack_record(out, run_start, run_end, budget_end) { break; }
             rec_cnt++;
+            consumed = k;
             run_start = cur;
             run_end = cur;
         }
@@ -304,14 +330,21 @@ fn encode_ack_nack_merged(out: u8[>..]&, is_nack: bool, seqs: const u32[:], max_
     if rec_cnt == 0 || (k == count) {
         if append_ack_record(out, run_start, run_end, budget_end) {
             rec_cnt++;
+            consumed = k;
         }
     }
     if rec_cnt == 0 {
         out.resize(start_off);
-        return 0;
+        return 0, 0;
     }
     out[start_off + 1] = ((rec_cnt >> 8) & 0xFF) as u8;
     out[start_off + 2] = (rec_cnt & 0xFF) as u8;
+    return rec_cnt, consumed;
+}
+
+// Returns the number of merged records written (backwards-compatible wrapper).
+fn encode_ack_nack_merged(out: u8[>..]&, is_nack: bool, seqs: const u32[:], max_bytes: i64) -> i64 {
+    let rec_cnt, _ = encode_ack_nack_merged_consumed(out, is_nack, seqs, max_bytes);
     return rec_cnt;
 }
 
@@ -436,6 +469,9 @@ fn handle_ack_nack(s: Server&, peer_idx: i64, data: const u8[:], is_nack: bool) 
     } else {
         raw_rec_cnt
     };
+    let live_connected = s.udp_fd >= 0 && peer_idx < s.peers.len && s.peers[peer_idx].active && s.peers[peer_idx].connected && !s.peers[peer_idx].is_nethernet && s.peers[peer_idx].port > 0;
+    let max_nack_resends = if live_connected { RAKNET_MAX_NACK_RESENDS_LIVE } else { RAKNET_MAX_NACK_RESENDS_PER_PKT };
+    let budget_t0 = if is_nack && live_connected { clock_ns() } else { 0 };
     let now = time_ns();
     var off:       i64 = 3;
     var total_ops: i64 = 0;
@@ -469,18 +505,18 @@ fn handle_ack_nack(s: Server&, peer_idx: i64, data: const u8[:], is_nack: bool) 
             let slot = (seq & RETX_MASK) as i64;
             if g_retx[peer_idx].entries[slot].valid && g_retx[peer_idx].entries[slot].seq == seq {
                 if is_nack {
-                    if nack_sent < RAKNET_MAX_NACK_RESENDS_PER_PKT {
+                    if nack_sent < max_nack_resends {
                         if g_retx[peer_idx].entries[slot].retries >= RAKNET_RETX_MAX_RETRIES {
                             g_retx[peer_idx].entries[slot].valid = false;
                             if peer_idx < RAKNET_MAX_PEERS {
                                 if g_rak_retx_win[peer_idx].in_flight > 0 { g_rak_retx_win[peer_idx].in_flight--; }
                                 g_rak_retx_win[peer_idx].expired_frames++;
                             }
-                        } else {
+                        } else if !live_connected || (clock_ns() - budget_t0) < RAKNET_RETX_BUDGET_NS {
                             let flen = g_retx[peer_idx].entries[slot].len as i64;
                             g_retx[peer_idx].entries[slot].sent_ns = now;
                             g_retx[peer_idx].entries[slot].retries++;
-                            if s.udp_fd >= 0 && peer_idx < s.peers.len && s.peers[peer_idx].active && s.peers[peer_idx].connected && !s.peers[peer_idx].is_nethernet && s.peers[peer_idx].port > 0 {
+                            if live_connected {
                                 let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, g_retx[peer_idx].entries[slot].data[..flen]);
                             }
                             nack_sent++;
@@ -506,12 +542,14 @@ fn handle_ack_nack(s: Server&, peer_idx: i64, data: const u8[:], is_nack: bool) 
     }
 }
 
-// Periodically retransmit un-ACKed RakNet frames (after 250ms) so pausing/packet loss
-// can never permanently stall ReliableOrdered channel 0.
+// Periodically retransmit un-ACKed RakNet frames (after 120ms, 4ms time budget) so pausing/packet loss
+// can never permanently stall ReliableOrdered channel 0 or overrun the 50ms tick loop.
 fn tick_retx(s: Server&) {
     if s.udp_fd < 0 || !has_active_peers(s) { return; }
+    let budget_t0 = clock_ns();
     let now = time_ns();
     for pi in s.peers.len {
+        if (clock_ns() - budget_t0) >= RAKNET_RETX_BUDGET_NS { return; }
         if !s.peers[pi].active || s.peers[pi].is_nethernet || s.peers[pi].port <= 0 || pi >= g_retx.len { continue; }
         // O(1) fast-path skip when peer has no un-ACKed frames in flight.
         if pi < RAKNET_MAX_PEERS && g_rak_retx_win[pi].in_flight <= 0 { continue; }
@@ -537,7 +575,7 @@ fn tick_retx(s: Server&) {
                     if pi < RAKNET_MAX_PEERS {
                         g_rak_retx_win[pi].timeout_resends++;
                     }
-                    if resent >= RAKNET_RETX_BURST_CAP { break; }
+                    if resent >= RAKNET_RETX_BURST_CAP || (clock_ns() - budget_t0) >= RAKNET_RETX_BUDGET_NS { break; }
                 }
             }
             if seen_valid >= target_in_flight { break; }

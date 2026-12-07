@@ -13,12 +13,14 @@ import lw.gameplay.permission;
 import lw.gameplay.container;
 import lw.gameplay.item;
 import lw.gameplay.blocks;
+import lw.gameplay.anticheat;
 import lw.core.version;
 import lw.core.auth;
 import lw.protocol.codec;
 import lw.protocol.blockconv;
 import lw.protocol.bedrock;
 import lw.protocol.bedrock_packets;
+import lw.protocol.bedrock_packets.subchunk_enc;
 
 fn has_bytes(hay: const u8[:], needle: const u8[:]) -> bool {
     if needle.len == 0 || hay.len < needle.len { return false; }
@@ -1393,7 +1395,7 @@ fn test_start_game_2225_schema_difftest() {
     off += nsy;
     let sz, nsz, oksz = codec::read_zigzag32(body, off);
     off += nsz;
-    assert(oksx && oksy && oksz && sx == 10 && sy == 65 && sz == -4);
+    assert(oksx && oksy && oksz && sx == 10 && sy == 65 && sz == -5);
     // #7 AchievementsDisabled(1) + #8 EditorWorldType(zz32) + #9 CreatedInEditor(1) + #10 ExportedFromEditor(1) + #11 EditorLevelMigrationVersion(1)
     assert(body[off] == 1);
     off++;
@@ -2556,6 +2558,12 @@ fn run_all() {
     test_bedrock_swing_then_attack_full_damage_and_crit();
     test_crypto04_bedrock_es384_fail_closed_login();
     test_wave77_bedrock_beacon_pyramid();
+    test_bedrock_pending_disconnect_lifecycle();
+    test_subchunk_v9_layer1_waterlogging();
+    test_sctp_retx_ring_fast_rto_and_window();
+    test_vp_pf07_bedrock_kick_releases_nethernet_and_peer_slots();
+    test_vp_w12_03_start_game_perm_and_world_metadata();
+    test_w14_03_bedrock_pose_aware_block_reach();
     print("[PASS] test_area02_bedrock_protocol");
 }
 
@@ -2856,7 +2864,7 @@ fn test_crypto04_bedrock_es384_fail_closed_login() {
     var hdr_eph: u8[>..] = [];
     format(hdr_eph, "{\"alg\":\"ES384\",\"x5u\":\"", spki_b64, "\"}");
     var pay_eph: u8[>..] = [];
-    format(pay_eph, "{\"extraData\":{\"displayName\":\"UntrustedRoot\",\"identity\":\"11111111-2222-3333-4444-555555555555\"},\"identityPublicKey\":\"", spki_b64, "\"}");
+    format(pay_eph, "{\"nbf\":1700000000,\"exp\":4102444800,\"extraData\":{\"displayName\":\"UntrustedRoot\",\"identity\":\"11111111-2222-3333-4444-555555555555\"},\"identityPublicKey\":\"", spki_b64, "\"}");
     var chain_jwt: u8[>..] = [];
     crypto04_build_signed_jwt(priv48, hdr_eph, pay_eph, chain_jwt);
     var client_jwt: u8[>..] = [];
@@ -2892,6 +2900,787 @@ fn test_crypto04_bedrock_es384_fail_closed_login() {
     srv.peers[0].active = true;
     bedrock_proto::handle_login(srv, 0, plain_login, w, pmgr);
     assert(srv.peers[0].active && srv.peers[0].logged_in && player::online_count(pmgr) == 1);
+}
+
+fn test_bedrock_pending_disconnect_lifecycle() {
+    var srv = bedrock_proto::Server {};
+    var w = world::World {};
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+    var containers = container::Store {};
+
+    let pidx = player::spawn_player(pmgr, "PendingDisc", version::Edition.Bedrock, 0.5, 64.0, 0.5, 0);
+    srv.peers.push(bedrock_proto::BedrockPeer {
+        host:       "127.0.0.1",
+        port:       27601,
+        logged_in:  true,
+        player_idx: pidx,
+        entity_id:  pmgr.players[pidx].entity_id,
+        active:     true,
+    });
+    assert(srv.peers[0].active && !srv.peers[0].pending_disconnect);
+
+    // 1. ResourcePackClientResponse(cancel) queues reliable Disconnect and sets pending_disconnect
+    //    while keeping peer.active == true so the disconnect packet flushes before teardown.
+    var rp_cancel: u8[>..] = [];
+    codec::write_u32(rp_cancel, 0);
+    codec::write_string(rp_cancel, "cancel");
+    bedrock_proto::handle_resource_pack_client_resp(srv, 0, rp_cancel, w, pmgr);
+    assert(srv.peers[0].active && srv.peers[0].pending_disconnect);
+    assert(srv.peers[0].pack_downloads.len == 0);
+
+    // 2. While pending_disconnect is armed, follow-up handshake/game packets are ignored cleanly.
+    var rp_have_all: u8[>..] = [];
+    codec::write_u32(rp_have_all, 2);
+    codec::write_string(rp_have_all, "downloadingfinished");
+    bedrock_proto::handle_resource_pack_client_resp(srv, 0, rp_have_all, w, pmgr);
+    assert(!srv.peers[0].rp_stack_sent && srv.peers[0].pending_disconnect);
+
+    var an_body: u8[>..] = [];
+    an_body.push(bedrock_packets::ANIMATE_SWING_ARM);
+    codec::write_i64(an_body, pmgr.players[pidx].entity_id);
+    bedrock_proto::handle_single_game_packet(srv, 0, bedrock_packets::PK_ANIMATE, an_body, w, pmgr, perms, drop_store, mobs, containers);
+    assert(!pmgr.players[pidx].pending_swing && srv.peers[0].active && srv.peers[0].pending_disconnect);
+
+    // Verify RequestNetworkSettings is also gated when pending_disconnect is armed on a pre-login peer.
+    srv.peers.push(bedrock_proto::BedrockPeer {
+        host:               "127.0.0.1",
+        port:               27602,
+        active:             true,
+        pending_disconnect: true,
+    });
+    var valid_req: u8[>..] = [];
+    binary::write_i32be(valid_req, 2225);
+    bedrock_proto::handle_request_network_settings(srv, 1, valid_req);
+    assert(!srv.peers[1].compression_enabled && srv.peers[1].pending_disconnect);
+
+    // 3. Deferred poll teardown clears active, pending_disconnect, and player online state.
+    bedrock_proto::disconnect_bedrock_peer_with_world(srv, 0, w, pmgr, drop_store, mobs, "transport closed");
+    assert(!srv.peers[0].active && !srv.peers[0].pending_disconnect && !srv.peers[0].logged_in);
+    assert(srv.peers[0].player_idx == -1 && !pmgr.players[pidx].online);
+}
+
+fn test_subchunk_v9_layer1_waterlogging() {
+    var wl_state: u16 = 0;
+    var sc:       u16 = 1;
+    while sc < 20000 {
+        if blockconv::bedrock_is_waterlogged(sc)
+            && (sc < bedrock_packets::BLOCK_ACTOR_MIN_STATE || bedrock_packets::bedrock_block_actor_id(sc).len == 0)
+        {
+            wl_state = sc;
+            break;
+        }
+        sc++;
+    }
+    assert(wl_state != 0);
+    let stone_state: u16 = 1;
+    assert(!blockconv::bedrock_is_waterlogged(stone_state));
+
+    let wl_rid = blockconv::canonical_to_bedrock(wl_state);
+    let stone_rid = blockconv::canonical_to_bedrock(stone_state);
+    let water_rid = blockconv::still_water_rid();
+    let air_rid = blockconv::air_rid();
+    assert(water_rid != air_rid && wl_rid != air_rid);
+
+    // 1. Dry section (no waterlogged blocks): emits exactly 1 storage layer and exact EOF.
+    var c_dry = chunk::Chunk {};
+    chunk::set_block(c_dry, 1, 0, 1, stone_state);
+    var raw_dry: u8[>..] = [];
+    bedrock_packets::encode_subchunk_v9(raw_dry, c_dry, 4);
+    assert(raw_dry[0] == bedrock_packets::SUBCHUNK_STORAGE_V9 && raw_dry[1] == 1 && (raw_dry[2] as! i8) == 0);
+    var dec_dry: u32[4096] = [0; 4096];
+    let off_dry, _, _ = decode_paletted_storage_layer(raw_dry, 3, dec_dry);
+    assert(off_dry == raw_dry.len);
+
+    // 2. Sparse waterlogged section spanning word boundaries (wi = 0, 31, 32, 4095):
+    //    Layer 0 holds waterlogged block runtime IDs; Layer 1 holds 1-bit [air_rid, still_water_rid].
+    var c_wl = chunk::Chunk {};
+    chunk::set_block(c_wl, 1, 0, 1, stone_state);
+    chunk::set_block(c_wl, 0, 0, 0, wl_state);
+    chunk::set_block(c_wl, 0, 15, 1, wl_state);
+    chunk::set_block(c_wl, 0, 0, 2, wl_state);
+    chunk::set_block(c_wl, 15, 15, 15, wl_state);
+
+    var raw_wl: u8[>..] = [];
+    bedrock_packets::encode_subchunk_v9(raw_wl, c_wl, 4);
+    assert(raw_wl[0] == bedrock_packets::SUBCHUNK_STORAGE_V9 && raw_wl[1] == 2 && (raw_wl[2] as! i8) == 0);
+
+    var dec_l0: u32[4096] = [0; 4096];
+    var dec_l1: u32[4096] = [0; 4096];
+    let off1, _, _ = decode_paletted_storage_layer(raw_wl, 3, dec_l0);
+    let off2, bpb1, plen1 = decode_paletted_storage_layer(raw_wl, off1, dec_l1);
+    assert(bpb1 == 1 && plen1 == 2 && off2 == raw_wl.len);
+
+    let stone_wi: i64 = (1 << 8) | (1 << 4);
+    assert(dec_l0[0] == wl_rid && dec_l0[31] == wl_rid && dec_l0[32] == wl_rid && dec_l0[4095] == wl_rid);
+    assert(dec_l0[stone_wi] == stone_rid);
+    for wi in 4096 {
+        let expect_wl = wi == 0 || wi == 31 || wi == 32 || wi == 4095;
+        assert(dec_l1[wi] == (if expect_wl { water_rid } else { air_rid }));
+    }
+
+    // Verify subchunk_enc_v9_adaptive matches encode_subchunk_v9 byte-for-byte and records waterlogged_layers.
+    bedrock_packets::subchunk_enc_reset_stats();
+    var raw_adapt: u8[>..] = [];
+    bedrock_packets::subchunk_enc_v9_adaptive(raw_adapt, c_wl, 4);
+    assert(raw_adapt == raw_wl);
+    assert(bedrock_packets::subchunk_enc_get_stats().waterlogged_layers == 1);
+
+    // 3. Full-section waterlogged subchunk: all 4096 blocks have Layer 0 = wl_rid and Layer 1 = water_rid.
+    var c_full = chunk::Chunk {};
+    for lx in 16 {
+        for lz in 16 {
+            for dy in 16 {
+                chunk::set_block(c_full, lx as i32, dy as i32, lz as i32, wl_state);
+            }
+        }
+    }
+    var raw_full: u8[>..] = [];
+    bedrock_packets::encode_subchunk_v9(raw_full, c_full, 4);
+    assert(raw_full[0] == bedrock_packets::SUBCHUNK_STORAGE_V9 && raw_full[1] == 2);
+    var dec_fl0: u32[4096] = [0; 4096];
+    var dec_fl1: u32[4096] = [0; 4096];
+    let foff1, fbpb0, _ = decode_paletted_storage_layer(raw_full, 3, dec_fl0);
+    let foff2, _, _ = decode_paletted_storage_layer(raw_full, foff1, dec_fl1);
+    assert(fbpb0 == 0 && foff2 == raw_full.len);
+    for i in 4096 {
+        assert(dec_fl0[i] == wl_rid && dec_fl1[i] == water_rid);
+    }
+}
+
+fn test_sctp_retx_ring_fast_rto_and_window() {
+    let slots = bedrock_proto::SCTP_RETX_SLOTS;
+    assert(slots >= 128);
+    assert(((bedrock_proto::SCTP_RETX_MASK as i64) + 1) == slots);
+
+    var assoc = bedrock_proto::SctpAssoc {
+        established: true,
+        local_tag:   0x12345678,
+        remote_tag:  0x87654321,
+        local_tsn:   1000,
+    };
+    var ring = bedrock_proto::SctpRetxRing {};
+    bedrock_proto::sctp_init_cc(assoc, bedrock_proto::SCTP_A_RWND);
+    bedrock_proto::sctp_retx_reset(ring, assoc);
+
+    // 1. Fill all SCTP_RETX_SLOTS slots with distinct in-flight TSNs.
+    let t0:       i64 = 1000000000;
+    let base_tsn: u32 = 1000;
+    var pkt_buf: u8[>..] = [];
+    for i in slots {
+        pkt_buf.clear();
+        let tsn = base_tsn + (i as u32);
+        let payload: u8[4] = [0x00, (i & 0xFF) as u8, 0xAA, 0x55];
+        bedrock_proto::sctp_ensure_header(pkt_buf, 5000, 5000, assoc.remote_tag);
+        bedrock_proto::sctp_append_data_chunk(
+            pkt_buf,
+            bedrock_proto::SCTP_DATA_FLAG_BE,
+            tsn,
+            0,
+            i as u16,
+            bedrock_proto::SCTP_PPID_BINARY,
+            payload,
+        );
+        bedrock_proto::sctp_finalize_packet(pkt_buf);
+        assert(bedrock_proto::sctp_retx_record(ring, assoc, tsn, pkt_buf, t0));
+    }
+    assert(assoc.unacked_count == (slots as i32));
+
+    // 2. RFC 4960 s7.2.4 Fast Retransmit: 3 gap SACKs with cum_tsn=1000 and gap [2..4] mark TSN 1001.
+    var sack_gap: u8[>..] = [];
+    sack_gap.push(bedrock_proto::SCTP_CHUNK_SACK);
+    sack_gap.push(0);
+    binary::write_u16be(sack_gap, 20);
+    binary::write_u32be(sack_gap, base_tsn);
+    binary::write_u32be(sack_gap, bedrock_proto::SCTP_A_RWND);
+    binary::write_u16be(sack_gap, 1);
+    binary::write_u16be(sack_gap, 0);
+    binary::write_u16be(sack_gap, 2);
+    binary::write_u16be(sack_gap, 4);
+
+    assert(bedrock_proto::sctp_process_sack(assoc, ring, sack_gap, t0 + 10000000) == 0);
+    assert(bedrock_proto::sctp_process_sack(assoc, ring, sack_gap, t0 + 12000000) == 0);
+    assert(bedrock_proto::sctp_process_sack(assoc, ring, sack_gap, t0 + 14000000) == 1);
+
+    var retx_out: u8[>..] = [];
+    assert(bedrock_proto::sctp_pop_fast_retx(ring, assoc, t0 + 20000000, retx_out));
+    assert(retx_out.len == 32 && assoc.fast_retx_cnt == 1 && assoc.retx_sent == 1);
+    let fast_tsn, ok_ftsn = binary::read_u32be(retx_out, bedrock_proto::SCTP_HEADER_LEN + 4);
+    assert(ok_ftsn && fast_tsn == base_tsn + 1);
+    assert(!bedrock_proto::sctp_pop_fast_retx(ring, assoc, t0 + 20000000, retx_out));
+
+    // 3. T3-rtx RTO Retransmit: nothing pops before RTO; once RTO elapses, oldest un-ACKed TSN pops.
+    assert(!bedrock_proto::sctp_pop_rto_retx(ring, assoc, t0 + 20000000, retx_out));
+    let t_rto = t0 + assoc.rto_ns + 50000000;
+    assert(bedrock_proto::sctp_pop_rto_retx(ring, assoc, t_rto, retx_out));
+    assert(retx_out.len == 32 && assoc.rto_retx_cnt == 1 && assoc.retx_sent == 2);
+    let rto_tsn, ok_rtsn = binary::read_u32be(retx_out, bedrock_proto::SCTP_HEADER_LEN + 4);
+    assert(ok_rtsn && rto_tsn == base_tsn + 1);
+
+    // 4. Cumulative SACK across the full ring retires all remaining un-ACKed TSNs.
+    var sack_all: u8[>..] = [];
+    sack_all.push(bedrock_proto::SCTP_CHUNK_SACK);
+    sack_all.push(0);
+    binary::write_u16be(sack_all, 16);
+    binary::write_u32be(sack_all, base_tsn + (slots as u32) - 1);
+    binary::write_u32be(sack_all, bedrock_proto::SCTP_A_RWND);
+    binary::write_u16be(sack_all, 0);
+    binary::write_u16be(sack_all, 0);
+    let _ = bedrock_proto::sctp_process_sack(assoc, ring, sack_all, t_rto + 10000000);
+    assert(assoc.unacked_count == 0);
+    assert(!bedrock_proto::sctp_pop_rto_retx(ring, assoc, t_rto + assoc.rto_ns + 50000000, retx_out));
+
+    // 5. Exhausting SCTP_MAX_RETRIES evicts the entry and decrements unacked_count to 0.
+    var cur_t: i64 = 5000000000;
+    let drop_tsn: u32 = 2000;
+    pkt_buf.clear();
+    let dpay: u8[4] = [0x00, 0x01, 0x02, 0x03];
+    bedrock_proto::sctp_ensure_header(pkt_buf, 5000, 5000, assoc.remote_tag);
+    bedrock_proto::sctp_append_data_chunk(
+        pkt_buf,
+        bedrock_proto::SCTP_DATA_FLAG_BE,
+        drop_tsn,
+        0,
+        0,
+        bedrock_proto::SCTP_PPID_BINARY,
+        dpay,
+    );
+    bedrock_proto::sctp_finalize_packet(pkt_buf);
+    assert(bedrock_proto::sctp_retx_record(ring, assoc, drop_tsn, pkt_buf, cur_t));
+    assert(assoc.unacked_count == 1);
+
+    var r_i: u8 = 0;
+    while r_i < bedrock_proto::SCTP_MAX_RETRIES {
+        cur_t += assoc.rto_ns + 1000000;
+        assert(bedrock_proto::sctp_pop_rto_retx(ring, assoc, cur_t, retx_out));
+        r_i++;
+    }
+    cur_t += assoc.rto_ns + 1000000;
+    assert(!bedrock_proto::sctp_pop_rto_retx(ring, assoc, cur_t, retx_out));
+    assert(assoc.unacked_count == 0);
+}
+
+fn test_vp_pf07_bedrock_kick_releases_nethernet_and_peer_slots() {
+    bedrock_proto::nn_reset_peers();
+    var srv = bedrock_proto::Server {};
+    var w = world::World {};
+    var pmgr = player::Manager {};
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+
+    // 1. Live NetherNet kick arms pending_disconnect (idempotent) and teardown releases the DTLS/SCTP slot
+    //    without exhausting NN_MAX_PEERS across >16 sequential kicks.
+    let rounds = bedrock_proto::NN_MAX_PEERS + 2;
+    for r in rounds {
+        let pidx = player::spawn_player(pmgr, "NnKickBot", version::Edition.Bedrock, 0.5, 64.0, 0.5, 0);
+        let slot = bedrock_proto::nn_find_or_alloc_peer("kick-nn-peer");
+        assert(slot >= 0);
+        assert(bedrock_proto::dtls_ensure_slot(slot));
+        bedrock_proto::dtls_reset_slot(slot);
+        bedrock_proto::g_nn.peers[slot].active = true;
+        bedrock_proto::g_nn.peers[slot].dtls_state = bedrock_proto::DTLS_STATE_ESTABLISHED;
+        bedrock_proto::g_dtls[slot].state = bedrock_proto::DTLS_STATE_ESTABLISHED;
+        bedrock_proto::g_nn.peers[slot].peer_idx = 0;
+
+        let peer = bedrock_proto::BedrockPeer {
+            host:         "127.0.0.1",
+            port:         50123,
+            logged_in:    true,
+            spawned:      true,
+            player_idx:   pidx,
+            entity_id:    pmgr.players[pidx].entity_id,
+            active:       true,
+            is_nethernet: true,
+            nn_slot:      slot,
+        };
+        if srv.peers.len == 0 {
+            srv.peers.push(peer);
+        } else {
+            srv.peers[0] = peer;
+        }
+
+        assert(bedrock_proto::kick_player(srv, pmgr, "NnKickBot", "kicked for test"));
+        assert(srv.peers[0].active && srv.peers[0].pending_disconnect);
+        // Second kick while already pending_disconnect must be a no-op.
+        assert(!bedrock_proto::kick_player(srv, pmgr, "NnKickBot", "duplicate kick"));
+
+        bedrock_proto::disconnect_bedrock_peer_with_world(srv, 0, w, pmgr, drop_store, mobs, "kicked for test");
+        assert(!srv.peers[0].active && !srv.peers[0].pending_disconnect);
+        assert(!srv.peers[0].is_nethernet && srv.peers[0].nn_slot == -1 && srv.peers[0].player_idx == -1);
+        assert(!pmgr.players[pidx].online);
+        assert(!bedrock_proto::g_nn.peers[slot].active);
+        assert(bedrock_proto::g_nn.peers[slot].dtls_state == bedrock_proto::DTLS_STATE_INIT);
+        assert(bedrock_proto::g_dtls[slot].state == bedrock_proto::DTLS_STATE_INIT);
+        let _ = r;
+    }
+
+    var active_nn: i32 = 0;
+    for si in bedrock_proto::NN_MAX_PEERS {
+        if bedrock_proto::g_nn.peers[si].active { active_nn++; }
+    }
+    assert(active_nn == 0);
+
+    // 2. Socketless RakNet fixture kick (udp_fd = -1, port = 0) performs immediate inline teardown
+    //    and returns held cursor items without leaking peer slot state.
+    let pidx2 = player::spawn_player(pmgr, "RakKickBot", version::Edition.Bedrock, 0.5, 64.0, 0.5, 0);
+    srv.peers.push(bedrock_proto::BedrockPeer {
+        host:        "127.0.0.1",
+        port:        0,
+        logged_in:   true,
+        spawned:     true,
+        cursor_item: item::ItemStack { item_id: item::ITEM_DIAMOND, count: 2 },
+        player_idx:  pidx2,
+        entity_id:   pmgr.players[pidx2].entity_id,
+        active:      true,
+    });
+    assert(bedrock_proto::kick_player(srv, pmgr, "RakKickBot", "offline kick"));
+    assert(!srv.peers[1].active && !srv.peers[1].pending_disconnect && srv.peers[1].player_idx == -1);
+    assert(item::is_empty(srv.peers[1].cursor_item));
+    assert(!pmgr.players[pidx2].online);
+    assert(pmgr.players[pidx2].inventory[0].item_id == item::ITEM_DIAMOND && pmgr.players[pidx2].inventory[0].count == 2);
+
+    bedrock_proto::nn_reset_peers();
+}
+
+fn decode_start_game_meta(batch: const u8[:]) -> i32, i32, i32, i32, bool {
+    var body: u8[>..] = [];
+    unwrap_body(batch, bedrock_packets::PK_START_GAME, body);
+    var off: i64 = 0;
+    let _, n0, ok0 = codec::read_zigzag64(body, off);
+    if !ok0 { return 0, 0, 0, 0, false; }
+    off += n0;
+    let _, n1, ok1 = codec::read_i64(body, off);
+    if !ok1 { return 0, 0, 0, 0, false; }
+    off += n1;
+    let _, n2, ok2 = codec::read_zigzag32(body, off);
+    if !ok2 { return 0, 0, 0, 0, false; }
+    off += n2;
+    off += 30; // Vec3 Pos(12) + Vec2 Rot(8) + Seed(8) + SpawnBiomeType(2)
+    let _, nbi, okbi = codec::read_string(body, off, 64);
+    if !okbi { return 0, 0, 0, 0, false; }
+    off += nbi;
+    let dim, ndim, okdim = codec::read_zigzag32(body, off);
+    if !okdim { return 0, 0, 0, 0, false; }
+    off += ndim;
+    let gen, ngen, okgen = codec::read_zigzag32(body, off);
+    if !okgen { return 0, 0, 0, 0, false; }
+    off += ngen;
+    let _, nwgm, okwgm = codec::read_zigzag32(body, off);
+    if !okwgm { return 0, 0, 0, 0, false; }
+    off += nwgm;
+    off++; // Hardcore
+    let diff, ndiff, okdiff = codec::read_zigzag32(body, off);
+    if !okdiff { return 0, 0, 0, 0, false; }
+    off += ndiff;
+    for _ in 3 {
+        let _, nsc, oksc = codec::read_zigzag32(body, off);
+        if !oksc { return 0, 0, 0, 0, false; }
+        off += nsc;
+    }
+    off++; // AchievementsDisabled
+    let _, newt, okewt = codec::read_zigzag32(body, off);
+    if !okewt { return 0, 0, 0, 0, false; }
+    off += newt;
+    off += 2; // CreatedInEditor + ExportedFromEditor
+    let _, nmig, okmig = codec::read_zigzag32(body, off);
+    if !okmig { return 0, 0, 0, 0, false; }
+    off += nmig;
+    let _, ndcst, okdcst = codec::read_zigzag32(body, off);
+    if !okdcst { return 0, 0, 0, 0, false; }
+    off += ndcst;
+    let _, nedo, okedo = codec::read_i32(body, off);
+    if !okedo { return 0, 0, 0, 0, false; }
+    off += nedo;
+    off++; // EducationFeaturesEnabled
+    let _, nedp, okedp = codec::read_string(body, off, 64);
+    if !okedp { return 0, 0, 0, 0, false; }
+    off += nedp;
+    off += 11; // Rain(4) + Lightning(4) + ConfirmedLocked(1) + MultiPlayer(1) + LANBroadcast(1)
+    let _, nxbl, okxbl = codec::read_zigzag32(body, off);
+    if !okxbl { return 0, 0, 0, 0, false; }
+    off += nxbl;
+    let _, npbm, okpbm = codec::read_zigzag32(body, off);
+    if !okpbm { return 0, 0, 0, 0, false; }
+    off += npbm;
+    off += 2; // CommandsEnabled + TexturePackRequired
+    let gr_cnt, ngr, okgr = codec::read_i32(body, off);
+    if !okgr || gr_cnt != 0 { return 0, 0, 0, 0, false; }
+    off += ngr;
+    off += 7; // Experiments u32le(4) + PrevToggled(1) + BonusChest(1) + StartWithMap(1)
+    let perm, nperm, okperm = codec::read_zigzag32(body, off);
+    if !okperm { return 0, 0, 0, 0, false; }
+    off += nperm;
+    let tick_rad, oktick = binary::read_i32le(body, off);
+    if !oktick || tick_rad != 4 { return 0, 0, 0, 0, false; }
+    return dim, gen, diff, perm, true;
+}
+
+fn test_vp_w12_03_start_game_perm_and_world_metadata() {
+    let member_marker: u8[23] = [
+        0x02,                                  // PlayerPermissions = ZigZag32(PLAYER_PERM_MEMBER = 1)
+        0x04, 0x00, 0x00, 0x00,                // ServerChunkTickRange = 4
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0,          // 10 bool flags (ordinals 31..40)
+        7, '1', '.', '2', '6', '.', '6', '6',  // BaseGameVersion
+    ];
+    let op_marker: u8[23] = [
+        0x04,                                  // PlayerPermissions = ZigZag32(PLAYER_PERM_OPERATOR = 2)
+        0x04, 0x00, 0x00, 0x00,                // ServerChunkTickRange = 4
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0,          // 10 bool flags (ordinals 31..40)
+        7, '1', '.', '2', '6', '.', '6', '6',  // BaseGameVersion
+    ];
+
+    // 1. Non-op encodes PLAYER_PERM_MEMBER (1 -> ZigZag32 0x02) + Overworld Generator (1).
+    var b_mem: u8[>..] = [];
+    bedrock_packets::encode_start_game_full(
+        b_mem, 11, 0, 0.5, 64.0, 0.5, 42, "World", 0.0, 0.0,
+        bedrock_packets::BEDROCK_DIM_OVERWORLD, false, 1, bedrock_packets::BEDROCK_GEN_OVERWORLD,
+    );
+    let d1, g1, df1, p1, ok1 = decode_start_game_meta(b_mem);
+    assert(ok1 && d1 == 0 && g1 == 1 && df1 == 1 && p1 == 1);
+    var body_mem: u8[>..] = [];
+    unwrap_body(b_mem, bedrock_packets::PK_START_GAME, body_mem);
+    assert(has_bytes(body_mem, member_marker) && !has_bytes(body_mem, op_marker));
+
+    // 2. Op encodes PLAYER_PERM_OPERATOR (2 -> ZigZag32 0x04) + Superflat Generator (2).
+    var b_op: u8[>..] = [];
+    bedrock_packets::encode_start_game_full(
+        b_op, 11, 0, 0.5, 64.0, 0.5, 42, "FlatWorld", 0.0, 0.0,
+        bedrock_packets::BEDROCK_DIM_OVERWORLD, true, 3, bedrock_packets::BEDROCK_GEN_FLAT,
+    );
+    let d2, g2, df2, p2, ok2 = decode_start_game_meta(b_op);
+    assert(ok2 && d2 == 0 && g2 == 2 && df2 == 3 && p2 == 2);
+    var body_op: u8[>..] = [];
+    unwrap_body(b_op, bedrock_packets::PK_START_GAME, body_op);
+    assert(has_bytes(body_op, op_marker) && !has_bytes(body_op, member_marker));
+
+    // 3. Difficulty clamping [0..3] matches wire output (Peaceful=0..Hard=3).
+    let raw_diffs: i32[7] = [-5, 0, 1, 2, 3, 4, 99];
+    let exp_diffs: i32[7] = [0, 0, 1, 2, 3, 3, 3];
+    for di in 7 {
+        var b_df: u8[>..] = [];
+        bedrock_packets::encode_start_game_full(
+            b_df, 1, 0, 0.0, 64.0, 0.0, 1, "Diff", 0.0, 0.0, 0, false, raw_diffs[di], bedrock_packets::BEDROCK_GEN_OVERWORLD,
+        );
+        let _, _, got_df, got_p, ok_df = decode_start_game_meta(b_df);
+        assert(ok_df && got_df == exp_diffs[di] && got_p == 1);
+    }
+
+    // 4. GeneratorType enum bounds [0..5] pass through; out-of-range falls back to Overworld (1).
+    let raw_gens: i32[9] = [-1, 0, 1, 2, 3, 4, 5, 6, 42];
+    let exp_gens: i32[9] = [1, 0, 1, 2, 3, 4, 5, 1, 1];
+    for gi in 9 {
+        var b_gn: u8[>..] = [];
+        bedrock_packets::encode_start_game_full(
+            b_gn, 1, 0, 0.0, 64.0, 0.0, 1, "Gen", 0.0, 0.0, 0, false, 2, raw_gens[gi],
+        );
+        let _, got_g, _, _, ok_gn = decode_start_game_meta(b_gn);
+        assert(ok_gn && got_g == exp_gens[gi]);
+    }
+    assert(bedrock_proto::spawn_wire_bedrock_generator(false) == bedrock_packets::BEDROCK_GEN_OVERWORLD);
+    assert(bedrock_proto::spawn_wire_bedrock_generator(true) == bedrock_packets::BEDROCK_GEN_FLAT);
+
+    // 5. Legacy wrappers stay byte-identical to encode_start_game_full(..., is_op=true, diff=2, gen=1).
+    var b_legacy: u8[>..] = [];
+    var b_full:   u8[>..] = [];
+    bedrock_packets::encode_start_game_with_weather_dim(b_legacy, 7, 0, 1.0, 65.0, 2.0, 12345, "LW", 0.25, 0.5, 1);
+    bedrock_packets::encode_start_game_full(b_full, 7, 0, 1.0, 65.0, 2.0, 12345, "LW", 0.25, 0.5, 1, true, 2, 1);
+    assert(b_legacy == b_full);
+
+    // 6. UpdateAbilities matches non-op permission level (no operatorCommands/teleport bits).
+    var ua_mem_b: u8[>..] = [];
+    bedrock_packets::encode_update_abilities(ua_mem_b, 11, 0, false);
+    var ua_mem: u8[>..] = [];
+    unwrap_body(ua_mem_b, bedrock_packets::PK_UPDATE_ABILITIES, ua_mem);
+    let ua_vals, ok_uav = binary::read_u32le(ua_mem, 17);
+    let op_bits: u32 = (1 << 6) | (1 << 7);
+    assert(ok_uav && ua_mem.len == 33);
+    assert(ua_mem[8] == bedrock_packets::PLAYER_PERM_MEMBER && ua_mem[9] == bedrock_packets::CMD_PERM_NORMAL);
+    assert((ua_vals & op_bits) == 0);
+}
+
+fn set_bedrock_test_pose(p: player::Player&, sneaking: bool, swimming: bool, elytra: bool, sleeping: bool) {
+    p.sneaking = sneaking;
+    p.swimming = swimming;
+    p.elytra_flying = elytra;
+    p.sleeping = sleeping;
+}
+
+fn test_w14_03_bedrock_pose_aware_block_reach() {
+    let prev_ac_enabled = anticheat::g_engine.cfg.enabled;
+    anticheat::g_engine.cfg.enabled = true;
+
+    // 1. Canonical Vanilla eye heights & pose priority (sleeping > swim/elytra > sneaking > standing).
+    assert(anticheat::player_eye_height(false, false, false, false) == 1.62);
+    assert(anticheat::player_eye_height(true, false, false, false) == 1.27);
+    assert(anticheat::player_eye_height(false, true, false, false) == 0.4);
+    assert(anticheat::player_eye_height(false, false, true, false) == 0.4);
+    assert(anticheat::player_eye_height(false, false, false, true) == 0.2);
+    assert(anticheat::player_eye_height(true, true, true, true) == 0.2);
+    assert(anticheat::player_eye_height(true, true, false, false) == 0.4);
+    assert(anticheat::player_eye_height(true, false, true, false) == 0.4);
+
+    var srv = bedrock_proto::Server {};
+    // Superflat keeps y=-60..319 air so Overworld SEA_LEVEL=63 water never hijacks fluid raycasts.
+    var w = world::World { is_superflat: true };
+    w.age = 100;
+    var pmgr = player::Manager {};
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+    var containers = container::Store {};
+
+    let pidx = player::spawn_player(pmgr, "PoseReachBot", version::Edition.Bedrock, 0.5, 63.05, 0.5, 0);
+    assert(pidx >= 0);
+    pmgr.players[pidx].ac_profile.exempt = false;
+    pmgr.players[pidx].yaw = 0.0;
+    pmgr.players[pidx].pitch = 0.0;
+    pmgr.players[pidx].selected_slot = 0;
+
+    srv.peers.push(bedrock_proto::BedrockPeer {
+        host:       "127.0.0.1",
+        port:       50135,
+        logged_in:  true,
+        spawned:    true,
+        player_idx: pidx,
+        entity_id:  pmgr.players[pidx].entity_id,
+        active:     true,
+    });
+
+    // 2. Overhead block (0, 70, 0) center y=70.5; survival limit=6.0 (threshold eye_y=64.5).
+    //    py=63.05 separates standing (eye=64.67, dy=5.83 <= 6.0) from sneaking (eye=64.32, dy=6.18 > 6.0).
+    pmgr.players[pidx].y = 63.05;
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, false, false);
+    assert(bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0));
+    assert(bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+    set_bedrock_test_pose(pmgr.players[pidx], true, false, false, false);
+    assert(!bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0));
+    assert(!bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+    set_bedrock_test_pose(pmgr.players[pidx], false, true, false, false);
+    assert(!bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0));
+    assert(!bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, true, false);
+    assert(!bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0));
+    assert(!bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, false, true);
+    assert(!bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0));
+    assert(!bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+
+    //    py=63.65 separates sneaking (eye=64.92, dy=5.58 <= 6.0) from swim/elytra (eye=64.05, dy=6.45 > 6.0).
+    pmgr.players[pidx].y = 63.65;
+    set_bedrock_test_pose(pmgr.players[pidx], true, false, false, false);
+    assert(bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0));
+    assert(bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+    set_bedrock_test_pose(pmgr.players[pidx], false, true, false, false);
+    assert(!bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0));
+    assert(!bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, true, false);
+    assert(!bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0));
+    assert(!bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+    //    Priority: swimming/elytra override sneaking.
+    set_bedrock_test_pose(pmgr.players[pidx], true, true, false, false);
+    assert(!bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0));
+    assert(!bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+    set_bedrock_test_pose(pmgr.players[pidx], true, false, true, false);
+    assert(!bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0));
+    assert(!bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+
+    //    py=64.20 separates swim/elytra (eye=64.60, dy=5.90 <= 6.0) from sleeping (eye=64.40, dy=6.10 > 6.0).
+    pmgr.players[pidx].y = 64.20;
+    set_bedrock_test_pose(pmgr.players[pidx], false, true, false, false);
+    assert(bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0));
+    assert(bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, true, false);
+    assert(bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0));
+    assert(bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, false, true);
+    assert(!bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0));
+    assert(!bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+    //    Priority: sleeping overrides all other pose flags.
+    set_bedrock_test_pose(pmgr.players[pidx], true, true, true, true);
+    assert(!bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0));
+    assert(!bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+
+    // 3. Downward reach inversion: target (0, 50, 0) center y=50.5 (threshold eye_y=56.5).
+    //    Lower eye height extends downward reach.
+    pmgr.players[pidx].y = 55.05;
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, false, false);
+    assert(!bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 50, 0)); // eye=56.67, dy=6.17
+    assert(!bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 50, 0));
+    set_bedrock_test_pose(pmgr.players[pidx], true, false, false, false);
+    assert(bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 50, 0));  // eye=56.32, dy=5.82
+    assert(bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 50, 0));
+
+    pmgr.players[pidx].y = 55.50;
+    set_bedrock_test_pose(pmgr.players[pidx], true, false, false, false);
+    assert(!bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 50, 0)); // eye=56.77, dy=6.27
+    assert(!bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 50, 0));
+    set_bedrock_test_pose(pmgr.players[pidx], false, true, false, false);
+    assert(bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 50, 0));  // eye=55.90, dy=5.40
+    assert(bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 50, 0));
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, true, false);
+    assert(bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 50, 0));  // eye=55.90, dy=5.40
+    assert(bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 50, 0));
+
+    pmgr.players[pidx].y = 56.20;
+    set_bedrock_test_pose(pmgr.players[pidx], false, true, false, false);
+    assert(!bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 50, 0)); // eye=56.60, dy=6.10
+    assert(!bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 50, 0));
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, true, false);
+    assert(!bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 50, 0)); // eye=56.60, dy=6.10
+    assert(!bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 50, 0));
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, false, true);
+    assert(bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 50, 0));  // eye=56.40, dy=5.90
+    assert(bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 50, 0));
+
+    // 4. Creative reach (7.5, threshold eye_y=63.0 for by=70) also shifts by pose eye height.
+    pmgr.players[pidx].gamemode = 1;
+    pmgr.players[pidx].y = 61.55;
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, false, false);
+    assert(bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0));  // eye=63.17, dy=7.33
+    assert(bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+    set_bedrock_test_pose(pmgr.players[pidx], true, false, false, false);
+    assert(!bedrock_proto::bbrk_player_reach_ok(pmgr, pidx, 0, 70, 0)); // eye=62.82, dy=7.68
+    assert(!bedrock_proto::bint_can_interact_block(pmgr, pidx, 0, 70, 0));
+    pmgr.players[pidx].gamemode = 0;
+
+    // 5. Handler integration: block placement (play_blocks.goose) isolates place_reach_ok
+    //    by clicking reachable (0, 69, 0) UP face -> target cell (0, 70, 0).
+    let stone_item = item::id_by_name("minecraft:stone");
+    assert(stone_item != item::ITEM_AIR);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 0, 69, 0, blocks::STONE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 0, 70, 0, blocks::AIR);
+    pmgr.players[pidx].y = 63.05;
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: stone_item, count: 1 };
+    w.age++;
+    set_bedrock_test_pose(pmgr.players[pidx], true, false, false, false);
+    bedrock_proto::handle_bedrock_click_block(srv, 0, pidx, 0, 69, 0, 1, 0, w, pmgr, drop_store, containers);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 70, 0) == blocks::AIR);
+    assert(pmgr.players[pidx].inventory[0].count == 1);
+    w.age++;
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, false, false);
+    bedrock_proto::handle_bedrock_click_block(srv, 0, pidx, 0, 69, 0, 1, 0, w, pmgr, drop_store, containers);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 70, 0) == blocks::STONE);
+    assert(item::is_empty(pmgr.players[pidx].inventory[0]));
+
+    // 6. Handler integration: block breaking (play_break.goose).
+    pmgr.players[pidx].y = 63.65;
+    set_bedrock_test_pose(pmgr.players[pidx], false, true, false, false);
+    bedrock_proto::break_block_bedrock(srv, pidx, 0, 70, 0, w, pmgr, drop_store, containers);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 70, 0) == blocks::STONE);
+    set_bedrock_test_pose(pmgr.players[pidx], true, false, false, false);
+    bedrock_proto::break_block_bedrock(srv, pidx, 0, 70, 0, w, pmgr, drop_store, containers);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 70, 0) == blocks::AIR);
+
+    // 7. Handler integration: bucket place & scoop (play_blocks_items.goose).
+    let wb_id = item::id_by_name("minecraft:water_bucket");
+    let eb_id = item::id_by_name("minecraft:bucket");
+    assert(wb_id != item::ITEM_AIR && eb_id != item::ITEM_AIR);
+    pmgr.players[pidx].y = 63.05;
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: wb_id, count: 1 };
+    set_bedrock_test_pose(pmgr.players[pidx], true, false, false, false);
+    assert(bedrock_proto::try_use_bedrock_bucket(srv, 0, pidx, 0, true, 0, 70, 0, 1, w, pmgr, drop_store));
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 70, 0) == blocks::AIR);
+    assert(pmgr.players[pidx].inventory[0].item_id == wb_id);
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, false, false);
+    assert(bedrock_proto::try_use_bedrock_bucket(srv, 0, pidx, 0, true, 0, 70, 0, 1, w, pmgr, drop_store));
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 70, 0) == blocks::WATER);
+    assert(pmgr.players[pidx].inventory[0].item_id == eb_id);
+
+    pmgr.players[pidx].y = 63.65;
+    pmgr.players[pidx].pitch = 0.0;
+    set_bedrock_test_pose(pmgr.players[pidx], false, true, false, false);
+    assert(bedrock_proto::try_use_bedrock_bucket(srv, 0, pidx, 0, true, 0, 70, 0, 1, w, pmgr, drop_store));
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 70, 0) == blocks::WATER);
+    assert(pmgr.players[pidx].inventory[0].item_id == eb_id);
+    set_bedrock_test_pose(pmgr.players[pidx], true, false, false, false);
+    assert(bedrock_proto::try_use_bedrock_bucket(srv, 0, pidx, 0, true, 0, 70, 0, 1, w, pmgr, drop_store));
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 70, 0) == blocks::AIR);
+    assert(pmgr.players[pidx].inventory[0].item_id == wb_id);
+
+    //    Pose-aware eye height on horizontal (+Z) fluid raycast (elytra=0.4, sleeping=0.2 vs standing=1.62).
+    //    At py=64.20, elytra (eye=64.60) and sleeping (eye=64.40) raycast through y=64, missing (0, 65, 2);
+    //    standing (eye=65.82) raycasts through y=65 and hits (0, 65, 2) at dist_sq=4.1024 <= 36.0.
+    world::set_block_dim(w, world::DIM_OVERWORLD, 0, 65, 2, blocks::WATER);
+    pmgr.players[pidx].y = 64.20;
+    pmgr.players[pidx].yaw = 0.0;
+    pmgr.players[pidx].pitch = 0.0;
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: eb_id, count: 1 };
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, true, false);
+    assert(!bedrock_proto::try_use_bedrock_bucket(srv, 0, pidx, 0, false, 0, 0, 0, 1, w, pmgr, drop_store));
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 65, 2) == blocks::WATER);
+    assert(pmgr.players[pidx].inventory[0].item_id == eb_id);
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, false, true);
+    assert(!bedrock_proto::try_use_bedrock_bucket(srv, 0, pidx, 0, false, 0, 0, 0, 1, w, pmgr, drop_store));
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 65, 2) == blocks::WATER);
+    assert(pmgr.players[pidx].inventory[0].item_id == eb_id);
+    let boat_id = item::id_by_name("minecraft:oak_boat");
+    assert(boat_id != item::ITEM_AIR);
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: boat_id, count: 1 };
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, true, false);
+    assert(!bedrock_proto::try_place_bedrock_boat(srv, 0, pidx, 0, false, 0, 0, 0, 1, w, pmgr));
+    assert(pmgr.players[pidx].inventory[0].count == 1);
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, false, true);
+    assert(!bedrock_proto::try_place_bedrock_boat(srv, 0, pidx, 0, false, 0, 0, 0, 1, w, pmgr));
+    assert(pmgr.players[pidx].inventory[0].count == 1);
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: eb_id, count: 1 };
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, false, false);
+    assert(bedrock_proto::try_use_bedrock_bucket(srv, 0, pidx, 0, false, 0, 0, 0, 1, w, pmgr, drop_store));
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 65, 2) == blocks::AIR);
+    assert(pmgr.players[pidx].inventory[0].item_id == wb_id);
+
+    // 8. Handler integration: boat, minecart, and spawn egg (play_blocks_items.goose).
+    world::set_block_dim(w, world::DIM_OVERWORLD, 0, 70, 0, blocks::WATER);
+    pmgr.players[pidx].y = 63.05;
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: boat_id, count: 1 };
+    set_bedrock_test_pose(pmgr.players[pidx], true, false, false, false);
+    assert(bedrock_proto::try_place_bedrock_boat(srv, 0, pidx, 0, true, 0, 70, 0, 1, w, pmgr));
+    assert(pmgr.players[pidx].inventory[0].count == 1);
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, false, false);
+    assert(bedrock_proto::try_place_bedrock_boat(srv, 0, pidx, 0, true, 0, 70, 0, 1, w, pmgr));
+    assert(item::is_empty(pmgr.players[pidx].inventory[0]));
+
+    let rail_blk = blocks::id_by_name("minecraft:rail");
+    let cart_id = item::id_by_name("minecraft:minecart");
+    assert(rail_blk != blocks::AIR && cart_id != item::ITEM_AIR);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 0, 70, 0, rail_blk);
+    pmgr.players[pidx].y = 63.65;
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: cart_id, count: 1 };
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, true, false);
+    assert(bedrock_proto::try_place_bedrock_minecart(srv, 0, pidx, 0, 0, 70, 0, w, pmgr));
+    assert(pmgr.players[pidx].inventory[0].count == 1);
+    set_bedrock_test_pose(pmgr.players[pidx], true, false, false, false);
+    assert(bedrock_proto::try_place_bedrock_minecart(srv, 0, pidx, 0, 0, 70, 0, w, pmgr));
+    assert(item::is_empty(pmgr.players[pidx].inventory[0]));
+
+    let egg_id = item::id_by_name("minecraft:pig_spawn_egg");
+    assert(egg_id != item::ITEM_AIR);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 0, 70, 0, blocks::AIR);
+    pmgr.players[pidx].y = 64.20;
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: egg_id, count: 1 };
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, false, true);
+    assert(bedrock_proto::try_use_bedrock_spawn_egg(srv, 0, pidx, 0, 0, 70, 0, 1, w, pmgr, mobs));
+    assert(pmgr.players[pidx].inventory[0].count == 1);
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, true, false);
+    assert(bedrock_proto::try_use_bedrock_spawn_egg(srv, 0, pidx, 0, 0, 70, 0, 1, w, pmgr, mobs));
+    assert(item::is_empty(pmgr.players[pidx].inventory[0]));
+
+    // 9. Handler integration: TNT ignition (play_blocks.goose) with fire charge.
+    let fc_id = item::id_by_name("minecraft:fire_charge");
+    assert(fc_id != item::ITEM_AIR);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 0, 70, 0, blocks::TNT);
+    pmgr.players[pidx].y = 63.05;
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: fc_id, count: 1 };
+    w.age++;
+    set_bedrock_test_pose(pmgr.players[pidx], true, false, false, false);
+    bedrock_proto::handle_bedrock_click_block(srv, 0, pidx, 0, 70, 0, 1, 0, w, pmgr, drop_store, containers);
+    assert(pmgr.players[pidx].inventory[0].count == 1);
+    w.age++;
+    set_bedrock_test_pose(pmgr.players[pidx], false, false, false, false);
+    bedrock_proto::handle_bedrock_click_block(srv, 0, pidx, 0, 70, 0, 1, 0, w, pmgr, drop_store, containers);
+    assert(item::is_empty(pmgr.players[pidx].inventory[0]));
+
+    anticheat::g_engine.cfg.enabled = prev_ac_enabled;
 }
 
 fn main() {

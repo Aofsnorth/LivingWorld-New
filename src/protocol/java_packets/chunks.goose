@@ -361,12 +361,27 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
         g_chk_body.push(0x00); // TAG_End
     }
 
-    // Light data: 26 mask bits (bit 0 = below world, bits 1..24 = 24 sections, bit 25 = above world)
-    // Emit sky light for all 24 sections + above-world full-sky section (bits 1..25 = 0x03FFFFFE)
-    // Emit block light for every section that has non-zero block light emitters (torches, lava, glowstone)
-    let all_bits:       u32 = 0x03FFFFFF;
-    let sky_mask:       u32 = 0x03FFFFFE;
-    let empty_sky_mask: u32 = all_bits ^ sky_mask;
+    // Light data: 26 mask bits (bit 0 = below world, bits 1..24 = 24 sections, bit 25 = above world).
+    // Overworld (dim == 0) emits sparse sky light: omit uniform-zero sections from sky_mask (moving
+    // them into empty_sky_mask), keep bit 25 (above-world full sky) set, and bit 0 in empty_sky_mask.
+    // Nether (dim == -1) and The End (dim == 1) have no sky light: emit empty sky masks and 0 sky light arrays.
+    let all_bits: u32  = 0x03FFFFFF;
+    let has_sky:  bool = c.dim == 0;
+    var sky_mask:      u32 = 0;
+    var sky_sec_count: i32 = 0;
+    if has_sky {
+        for s in chunk::SECTIONS {
+            let sky_uni, sky_uval = chunk::is_section_uniform_sky(c, s);
+            if !(sky_uni && sky_uval == 0) {
+                sky_mask = sky_mask | ((1 as u32) << ((s + 1) as u32));
+                sky_sec_count++;
+            }
+        }
+        // Keep bit 25 (above-world virtual full-sky section) set.
+        sky_mask = sky_mask | 0x02000000;
+        sky_sec_count++;
+    }
+    let empty_sky_mask: u32 = if has_sky { all_bits ^ sky_mask } else { 0 };
     var blk_mask:      u32 = 0;
     var blk_sec_count: i32 = 0;
     for s in chunk::SECTIONS {
@@ -382,38 +397,43 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
     write_codec_bitset_u32(g_chk_body, empty_blk_mask); // empty block mask
 
     var light_buf: u8[2048] = [0; 2048];
-    // 25 sky light arrays (24 sections + 1 above-world full sky)
-    codec::write_i32(g_chk_body, 25);
-    for s in chunk::SECTIONS {
-        codec::write_i32(g_chk_body, 2048);
-        let sky_uni, sky_uval = chunk::is_section_uniform_sky(c, s);
-        if sky_uni {
-            let v = sky_uval & 0x0F;
-            fill_u8_2048(light_buf, v | (v << 4));
-        } else {
-            let base_y = chunk::MIN_Y + s * 16;
-            var out_i: i64 = 0;
-            for dy in 16 {
-                for dz in 16 {
-                    var dx: i32 = 0;
-                    while dx < 16 {
-                        let lo = chunk::get_sky_light_idx(c, chunk::block_index(dx, base_y + dy as i32, dz as i32));
-                        let hi = chunk::get_sky_light_idx(c, chunk::block_index(dx + 1, base_y + dy as i32, dz as i32));
-                        if out_i < 2048 {
-                            light_buf[out_i] = lo | (hi << 4);
+    if has_sky {
+        // Sparse sky light arrays (only non-empty world sections + 1 above-world full sky)
+        codec::write_i32(g_chk_body, sky_sec_count);
+        for s in chunk::SECTIONS {
+            if (sky_mask & ((1 as u32) << ((s + 1) as u32))) == 0 { continue; }
+            codec::write_i32(g_chk_body, 2048);
+            let sky_uni, sky_uval = chunk::is_section_uniform_sky(c, s);
+            if sky_uni {
+                let v = sky_uval & 0x0F;
+                fill_u8_2048(light_buf, v | (v << 4));
+            } else {
+                let base_y = chunk::MIN_Y + s * 16;
+                var out_i: i64 = 0;
+                for dy in 16 {
+                    for dz in 16 {
+                        var dx: i32 = 0;
+                        while dx < 16 {
+                            let lo = chunk::get_sky_light_idx(c, chunk::block_index(dx, base_y + dy as i32, dz as i32));
+                            let hi = chunk::get_sky_light_idx(c, chunk::block_index(dx + 1, base_y + dy as i32, dz as i32));
+                            if out_i < 2048 {
+                                light_buf[out_i] = lo | (hi << 4);
+                            }
+                            out_i++;
+                            dx += 2;
                         }
-                        out_i++;
-                        dx += 2;
                     }
                 }
             }
+            g_chk_body.append(light_buf);
         }
+        // Above-world virtual section (full sky = 15)
+        codec::write_i32(g_chk_body, 2048);
+        fill_u8_2048(light_buf, 0xFF);
         g_chk_body.append(light_buf);
+    } else {
+        codec::write_i32(g_chk_body, 0);
     }
-    // Above-world virtual section (full sky = 15)
-    codec::write_i32(g_chk_body, 2048);
-    fill_u8_2048(light_buf, 0xFF);
-    g_chk_body.append(light_buf);
 
     // Block light arrays for sections with non-zero emitters
     codec::write_i32(g_chk_body, blk_sec_count);

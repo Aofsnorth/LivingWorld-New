@@ -103,6 +103,85 @@ fn resolve_cmd_target_peer(
     return tidx, -1;
 }
 
+fn is_ban_host_match(peer_host: const u8[:], target: const u8[:]) -> bool {
+    if peer_host.len == 0 || target.len == 0 { return false; }
+    if command::is_valid_ipv4_or_v6(target) && command::eq_ci(peer_host, target) {
+        return true;
+    }
+    // CommandResult.target_name caps at 32 bytes, truncating uncompressed IPv6 addresses (>32 chars).
+    if target.len == 32 && peer_host.len > 32 && command::is_ip_banned(peer_host) {
+        return command::eq_ci(peer_host[..32], target);
+    }
+    return false;
+}
+
+fn kick_peers_by_host(s: Server&, pmgr: player::Manager&, host: const u8[:], reason: const u8[:]) -> i32 {
+    if host.len == 0 { return 0; }
+    var kicked: i32 = 0;
+    for i in s.peers.len {
+        if !s.peers[i].active || s.peers[i].pending_disconnect { continue; }
+        if !is_ban_host_match(s.peers[i].host, host) { continue; }
+        let pidx = s.peers[i].player_idx;
+        if pidx >= 0 && pidx < pmgr.players.len && pmgr.players[pidx].username.len > 0 {
+            var uname: u8[..32] = "";
+            for ui in pmgr.players[pidx].username.len {
+                if ui < 32 { uname.push(pmgr.players[pidx].username[ui]); }
+            }
+            if kick_player(s, pmgr, uname, reason) {
+                kicked++;
+            }
+        } else {
+            _bcmd_pkt_buf.clear();
+            if s.peers[i].compression_enabled {
+                bedrock_packets::encode_disconnect(_bcmd_pkt_buf, reason);
+            } else {
+                bedrock_packets::encode_disconnect_raw(_bcmd_pkt_buf, reason);
+            }
+            send_reliable(s, i, _bcmd_pkt_buf);
+            if s.peers[i].is_nethernet || (s.udp_fd >= 0 && s.peers[i].port > 0) {
+                s.peers[i].pending_disconnect = true;
+            } else {
+                s.peers[i].active = false;
+                s.peers[i].connected = false;
+                s.peers[i].logged_in = false;
+                s.peers[i].spawned = false;
+            }
+            kicked++;
+        }
+    }
+    return kicked;
+}
+
+fn kick_banned_players(
+    s:           Server&,
+    pmgr:        player::Manager&,
+    target_name: const u8[:],
+    reason:      const u8[:],
+    ban_count:   i32,
+) -> i32 {
+    var kicked: i32 = 0;
+    if target_name.len > 0 && kick_player(s, pmgr, target_name, reason) {
+        kicked++;
+    }
+    if ban_count > 1 {
+        for i in s.peers.len {
+            if !s.peers[i].active || s.peers[i].pending_disconnect { continue; }
+            let pidx = s.peers[i].player_idx;
+            if pidx >= 0 && pidx < pmgr.players.len && command::is_banned(pmgr.players[pidx].username) {
+                var uname: u8[..32] = "";
+                for ui in pmgr.players[pidx].username.len {
+                    if ui < 32 { uname.push(pmgr.players[pidx].username[ui]); }
+                }
+                if kick_player(s, pmgr, uname, reason) {
+                    kicked++;
+                }
+            }
+        }
+    }
+    kicked += kick_peers_by_host(s, pmgr, target_name, reason);
+    return kicked;
+}
+
 fn send_bedrock_cmd_teleport(s: Server&, target_peer: i64, p: player::Player&, tx: f64, ty: f64, tz: f64) {
     player::mark_server_teleport(p, tx, ty, tz, 1000000000);
     _bcmd_pkt_buf.clear();
@@ -301,6 +380,9 @@ fn handle_bedrock_command_request(
             },
             KickPlayer => {
                 let _ = kick_player(s, pmgr, res.target_name, res.extra_text);
+            },
+            BanPlayer => {
+                let _ = kick_banned_players(s, pmgr, res.target_name, res.extra_text, res.arg_i32);
             },
             OpChange => {
                 let tidx = player::find_by_name(pmgr, res.target_name);

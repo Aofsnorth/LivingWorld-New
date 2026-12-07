@@ -45,6 +45,8 @@ fn run_all() {
     test_projectiles_7_kinds_and_explosions();
     test_java_26_3_projectile_and_explosion_parity();
     test_minecart_rail_placement_physics_mount_and_break();
+    test_entity_cramming_threshold_and_damage();
+    test_entity_pose_hitbox_and_eye_height();
     print("[PASS] test_entity");
 }
 
@@ -540,14 +542,17 @@ fn test_player_crit_environment_and_death_messages() {
     pmgr.players[idx].x = 14.5;
     pmgr.players[idx].y = 4.0;
     pmgr.players[idx].z = 14.5;
+    pmgr.players[idx].invuln_ticks = 0;
     let hp_lava = pmgr.players[idx].health;
     let lava_out = player::tick_player_environment(pmgr.players[idx], w);
     assert(lava_out.damage == 4.0 && pmgr.players[idx].on_fire && pmgr.players[idx].fire_ticks == 300);
     assert(pmgr.players[idx].health == hp_lava - 4.0);
     for _ in 9 {
+        if pmgr.players[idx].invuln_ticks > 0 { pmgr.players[idx].invuln_ticks--; }
         let no_hit = player::tick_player_environment(pmgr.players[idx], w);
         assert(no_hit.damage == 0.0);
     }
+    if pmgr.players[idx].invuln_ticks > 0 { pmgr.players[idx].invuln_ticks--; }
     let next_lava = player::tick_player_environment(pmgr.players[idx], w);
     assert(next_lava.damage == 4.0 && pmgr.players[idx].health == hp_lava - 8.0);
 
@@ -575,6 +580,7 @@ fn test_player_crit_environment_and_death_messages() {
         pmgr.players[idx].y = 4.0;
         pmgr.players[idx].z = 16.5;
         pmgr.players[idx].lava_tick_cooldown = 0;
+        pmgr.players[idx].invuln_ticks = 0;
         let fl_out = player::tick_player_environment(pmgr.players[idx], w);
         assert(fl_out.damage == 4.0 && pmgr.players[idx].on_fire);
         pmgr.players[idx].x = 18.5;
@@ -595,8 +601,8 @@ fn test_player_crit_environment_and_death_messages() {
     let water_fall_dmg = player::update_movement_in_world(pmgr.players[idx], w, 20.5, 5.0, 20.5, true);
     assert(water_fall_dmg == 0.0 && pmgr.players[idx].fall_distance == 0.0);
 
-    // Void damage below y=-64 kills with "fell out of the world"
-    pmgr.players[idx].y = -70.0;
+    // Void damage below Overworld min_y - 64 = -128 kills with "fell out of the world" (BH-R1-170)
+    pmgr.players[idx].y = -130.0;
     pmgr.players[idx].health = 4.0;
     pmgr.players[idx].void_tick_cooldown = 0;
     let void_out = player::tick_player_environment(pmgr.players[idx], w);
@@ -1236,7 +1242,10 @@ fn test_projectiles_7_kinds_and_explosions() {
     let d_blk, was_blk = player::apply_melee_damage(panic_pmgr.players[atk_idx], 7.0, false, item::ITEM_DIAMOND_SWORD);
     assert(was_blk && d_blk == 0.0 && panic_pmgr.players[atk_idx].health == 20.0 && panic_pmgr.players[atk_idx].pending_shield_block);
     let d_axe, was_axe_blk = player::apply_melee_damage(panic_pmgr.players[atk_idx], 7.0, false, axe_id);
-    assert(!was_axe_blk && d_axe > 0.0 && panic_pmgr.players[atk_idx].health < 20.0);
+    assert(was_axe_blk && d_axe == 0.0 && panic_pmgr.players[atk_idx].health == 20.0 && panic_pmgr.players[atk_idx].shield_disable_ticks > 0);
+    // Subsequent hit while shield is disabled deals full damage
+    let d_after, was_after_blk = player::apply_melee_damage(panic_pmgr.players[atk_idx], 7.0, false, item::ITEM_DIAMOND_SWORD);
+    assert(!was_after_blk && d_after > 0.0 && panic_pmgr.players[atk_idx].health < 20.0);
 
     // Primed TNT: 80-tick fuse, block removal, pop velocity, gravity, crafting_table/planks/chest/furnace
     // destruction, obsidian/bedrock/water preservation, and chain-ignition (10..30 tick fuse).
@@ -1638,4 +1647,178 @@ fn test_w13b_09_effect_opts_and_potions() {
     let sh = combat_sim::tick_projectiles(pstore, w, pmgr);
     assert(sh >= 1);
     assert(player::has_effect(pmgr.players[victim_idx], player::EFFECT_SPEED));
+}
+
+fn test_entity_cramming_threshold_and_damage() {
+    // 1. Vanilla Java 26.3 maxEntityCramming defaults & gamerule parity
+    assert(spatial::DEFAULT_MAX_ENTITY_CRAMMING == 24);
+    assert(abs(spatial::CRAMMING_DAMAGE - 6.0) < 0.001);
+    assert(spatial::CRAMMING_CHANCE_DENOM == 4);
+    var gr = command::GameRules {};
+    assert(gr.max_entity_cramming == spatial::DEFAULT_MAX_ENTITY_CRAMMING);
+
+    // 2. Direct predicate & damage boundary: <= 24 total entities (<= 23 other overlaps) -> 0.0,
+    //    > 24 total entities (>= 24 other overlaps) -> 6.0 HP on 1-in-4 RNG hit (rand_mod4 == 0)
+    assert(!spatial::should_apply_cramming(0, 24, 0));
+    assert(spatial::cramming_damage(0, 24, 0) == 0.0);
+    assert(!spatial::should_apply_cramming(23, 24, 0));
+    assert(spatial::cramming_damage(23, 24, 0) == 0.0);
+    assert(spatial::should_apply_cramming(24, 24, 0));
+    assert(abs(spatial::cramming_damage(24, 24, 0) - 6.0) < 0.001);
+    assert(spatial::should_apply_cramming(30, 24, 0));
+    assert(abs(spatial::cramming_damage(30, 24, 0) - 6.0) < 0.001);
+
+    // Non-zero 1-in-4 RNG rolls must not trigger damage
+    assert(!spatial::should_apply_cramming(24, 24, 1));
+    assert(!spatial::should_apply_cramming(24, 24, 2));
+    assert(!spatial::should_apply_cramming(24, 24, 3));
+    assert(spatial::cramming_damage(24, 24, 1) == 0.0);
+    assert(spatial::cramming_damage(24, 24, 2) == 0.0);
+    assert(spatial::cramming_damage(24, 24, 3) == 0.0);
+
+    // Disabled gamerule (max_cramming <= 0) never applies cramming damage; custom thresholds scale cleanly
+    assert(!spatial::should_apply_cramming(50, 0, 0));
+    assert(spatial::cramming_damage(50, 0, 0) == 0.0);
+    assert(!spatial::should_apply_cramming(50, -1, 0));
+    assert(spatial::cramming_damage(50, -1, 0) == 0.0);
+    assert(!spatial::should_apply_cramming(4, 5, 0));
+    assert(spatial::cramming_damage(4, 5, 0) == 0.0);
+    assert(spatial::should_apply_cramming(5, 5, 0));
+    assert(abs(spatial::cramming_damage(5, 5, 0) - 6.0) < 0.001);
+
+    // 3. End-to-end CSR spatial overlap counting: 24 stacked entities stay safe (overlaps == 23)
+    var bodies:  spatial::Body[>..] = [];
+    var next_id: i32                = 1;
+    for _ in 24 {
+        bodies.push(spatial::Body { id: next_id, x: 10.0, y: 64.0, z: 10.0, radius: 0.3, height: 1.8, dim: 0 });
+        next_id += 1;
+    }
+    spatial::resolve_pushes(bodies);
+    for i in bodies.len {
+        assert(bodies[i].overlaps == 23);
+        assert(!spatial::should_apply_cramming(bodies[i].overlaps, gr.max_entity_cramming, 0));
+        assert(spatial::cramming_damage(bodies[i].overlaps, gr.max_entity_cramming, 0) == 0.0);
+    }
+
+    // 4. Adding a 25th entity in another dimension does NOT trigger cramming
+    bodies.push(spatial::Body { id: next_id, x: 10.0, y: 64.0, z: 10.0, radius: 0.3, height: 1.8, dim: 1 });
+    spatial::resolve_pushes(bodies);
+    for i in 24 {
+        assert(bodies[i].overlaps == 23);
+        assert(spatial::cramming_damage(bodies[i].overlaps, gr.max_entity_cramming, 0) == 0.0);
+    }
+    assert(bodies[24].overlaps == 0);
+
+    // 5. Moving the 25th entity to dim 0 but vertically above (y=66.0 >= 64.0 + 1.8) does NOT trigger cramming
+    bodies[24].dim = 0;
+    bodies[24].y = 66.0;
+    spatial::resolve_pushes(bodies);
+    for i in 24 {
+        assert(bodies[i].overlaps == 23);
+        assert(spatial::cramming_damage(bodies[i].overlaps, gr.max_entity_cramming, 0) == 0.0);
+    }
+    assert(bodies[24].overlaps == 0);
+
+    // 6. Moving the 25th entity into the same AABB (> 24 total entities) triggers 6.0 HP cramming damage
+    bodies[24].y = 64.0;
+    spatial::resolve_pushes(bodies);
+    for i in bodies.len {
+        assert(bodies[i].overlaps == 24);
+        assert(spatial::should_apply_cramming(bodies[i].overlaps, gr.max_entity_cramming, 0));
+        assert(abs(spatial::cramming_damage(bodies[i].overlaps, gr.max_entity_cramming, 0) - 6.0) < 0.001);
+        assert(spatial::cramming_damage(bodies[i].overlaps, gr.max_entity_cramming, 1) == 0.0);
+    }
+}
+
+fn test_entity_pose_hitbox_and_eye_height() {
+    // 1. Canonical Java 26.3 Pose enum count & names
+    assert(sound::POSE_COUNT == 18);
+    assert(sound::pose_name(sound::ENTITY_POSE_STANDING) == "standing");
+    assert(sound::pose_name(sound::ENTITY_POSE_FALL_FLYING) == "fall_flying");
+    assert(sound::pose_name(sound::ENTITY_POSE_SLEEPING) == "sleeping");
+    assert(sound::pose_name(sound::ENTITY_POSE_SWIMMING) == "swimming");
+    assert(sound::pose_name(sound::ENTITY_POSE_SPIN_ATTACK) == "spin_attack");
+    assert(sound::pose_name(sound::ENTITY_POSE_CROUCHING) == "crouching");
+    assert(sound::pose_name(sound::ENTITY_POSE_DYING) == "dying");
+    assert(sound::pose_name(sound::ENTITY_POSE_INHALING) == "inhaling");
+    assert(sound::pose_name(99) == "other");
+
+    // 2. Vanilla Player.POSES hitbox (width, height) & eye_height table
+    let d_stand = sound::player_pose_dimensions(sound::ENTITY_POSE_STANDING);
+    assert(abs(d_stand.width - 0.6) < 0.001 && abs(d_stand.height - 1.8) < 0.001 && abs(d_stand.eye_height - 1.62) < 0.001);
+
+    let d_crouch = sound::player_pose_dimensions(sound::ENTITY_POSE_CROUCHING);
+    assert(abs(d_crouch.width - 0.6) < 0.001 && abs(d_crouch.height - 1.5) < 0.001 && abs(d_crouch.eye_height - 1.27) < 0.001);
+
+    let d_swim = sound::player_pose_dimensions(sound::ENTITY_POSE_SWIMMING);
+    assert(abs(d_swim.width - 0.6) < 0.001 && abs(d_swim.height - 0.6) < 0.001 && abs(d_swim.eye_height - 0.4) < 0.001);
+
+    let d_glide = sound::player_pose_dimensions(sound::ENTITY_POSE_FALL_FLYING);
+    assert(abs(d_glide.width - 0.6) < 0.001 && abs(d_glide.height - 0.6) < 0.001 && abs(d_glide.eye_height - 0.4) < 0.001);
+
+    let d_spin = sound::player_pose_dimensions(sound::ENTITY_POSE_SPIN_ATTACK);
+    assert(abs(d_spin.width - 0.6) < 0.001 && abs(d_spin.height - 0.6) < 0.001 && abs(d_spin.eye_height - 0.4) < 0.001);
+
+    let d_sleep = sound::player_pose_dimensions(sound::ENTITY_POSE_SLEEPING);
+    assert(abs(d_sleep.width - 0.2) < 0.001 && abs(d_sleep.height - 0.2) < 0.001 && abs(d_sleep.eye_height - 0.2) < 0.001);
+
+    let d_dying = sound::player_pose_dimensions(sound::ENTITY_POSE_DYING);
+    assert(abs(d_dying.width - 0.2) < 0.001 && abs(d_dying.height - 0.2) < 0.001 && abs(d_dying.eye_height - 1.62) < 0.001);
+
+    let d_fallback = sound::player_pose_dimensions(sound::ENTITY_POSE_SITTING);
+    assert(abs(d_fallback.width - 0.6) < 0.001 && abs(d_fallback.height - 1.8) < 0.001 && abs(d_fallback.eye_height - 1.62) < 0.001);
+
+    // 3. Spatial & combat_sim pose-height helpers and priority precedence
+    assert(abs(spatial::PLAYER_HITBOX_WIDTH - 0.6) < 0.001);
+    assert(abs(spatial::PLAYER_HEIGHT_STANDING - 1.8) < 0.001);
+    assert(abs(spatial::PLAYER_HEIGHT_SNEAKING - 1.5) < 0.001);
+    assert(abs(spatial::PLAYER_HEIGHT_SWIMMING - 0.6) < 0.001);
+    assert(abs(spatial::PLAYER_HEIGHT_SLEEPING - 0.2) < 0.001);
+    assert(abs(combat_sim::PLAYER_EYE_HEIGHT - 1.62) < 0.001);
+    assert(abs(combat_sim::PLAYER_SNEAK_EYE_Y - 1.27) < 0.001);
+
+    assert(abs(spatial::player_pose_height(false, false, false, false) - 1.8) < 0.001);
+    assert(abs(spatial::player_pose_height(true, false, false, false) - 1.5) < 0.001);
+    assert(abs(spatial::player_pose_height(false, true, false, false) - 0.6) < 0.001);
+    assert(abs(spatial::player_pose_height(false, false, true, false) - 0.6) < 0.001);
+    assert(abs(spatial::player_pose_height(false, false, false, true) - 0.2) < 0.001);
+    // Priority: sleeping > swimming/elytra > sneaking > standing
+    assert(abs(spatial::player_pose_height(true, true, true, true) - 0.2) < 0.001);
+    assert(abs(spatial::player_pose_height(true, true, false, false) - 0.6) < 0.001);
+    assert(abs(spatial::player_pose_height(true, false, true, false) - 0.6) < 0.001);
+
+    var pmgr = player::Manager {};
+    let p0 = player::spawn_player(pmgr, "PoseLower", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let p1 = player::spawn_player(pmgr, "PoseUpper", version::Edition.Java, 0.1, 65.6, 0.0, 0);
+    pmgr.players[p0].on_ground = true;
+    pmgr.players[p1].on_ground = true;
+
+    assert(abs(combat_sim::player_pose_height(pmgr.players[p0]) - 1.8) < 0.001);
+    pmgr.players[p0].sneaking = true;
+    assert(abs(combat_sim::player_pose_height(pmgr.players[p0]) - 1.5) < 0.001);
+    pmgr.players[p0].swimming = true;
+    assert(abs(combat_sim::player_pose_height(pmgr.players[p0]) - 0.6) < 0.001);
+    pmgr.players[p0].swimming = false;
+    pmgr.players[p0].elytra_flying = true;
+    assert(abs(combat_sim::player_pose_height(pmgr.players[p0]) - 0.6) < 0.001);
+    pmgr.players[p0].sleeping = true;
+    assert(abs(combat_sim::player_pose_height(pmgr.players[p0]) - 0.2) < 0.001);
+    pmgr.players[p0].sleeping = false;
+    pmgr.players[p0].elytra_flying = false;
+    pmgr.players[p0].sneaking = false;
+
+    // 4. Vertical AABB push regression with pose height transitions
+    // Standing (top=65.8 > 65.6) overlaps and pushes; sneaking (top=65.5 <= 65.6) clears vertically
+    assert(spatial::resolve_player_pushes(pmgr).len == 2);
+    pmgr.players[p0].sneaking = true;
+    assert(spatial::resolve_player_pushes(pmgr).len == 0);
+
+    // Upper player at y=64.7: sneaking (top=65.5 > 64.7) overlaps; swimming & elytra (top=64.6 <= 64.7) clear
+    pmgr.players[p1].y = 64.7;
+    assert(spatial::resolve_player_pushes(pmgr).len == 2);
+    pmgr.players[p0].swimming = true;
+    assert(spatial::resolve_player_pushes(pmgr).len == 0);
+    pmgr.players[p0].swimming = false;
+    pmgr.players[p0].elytra_flying = true;
+    assert(spatial::resolve_player_pushes(pmgr).len == 0);
 }

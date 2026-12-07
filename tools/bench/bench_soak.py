@@ -38,6 +38,8 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "difftest"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bench_mspt import EXECUTION_SLOTS, build_provenance, compute_dispersion  # noqa: E402
 from difftest import Java263Bot, decode_varint_from_buf, encode_varint  # noqa: E402
 
 TICK_METRIC_RE = re.compile(
@@ -112,6 +114,33 @@ def sample_process_memory_bytes(pid: int) -> dict[str, int] | None:
         }
 
 
+def sample_process_handle_count(pid: int) -> int | None:
+    """Return open OS handle count (Windows GetProcessHandleCount) or FD count (Linux /proc/<pid>/fd)."""
+    if pid <= 0:
+        return None
+    if os.name == "nt":
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return None
+        try:
+            count = wintypes.DWORD(0)
+            ok = kernel32.GetProcessHandleCount(handle, ctypes.byref(count))
+            if not ok:
+                return None
+            return int(count.value)
+        finally:
+            kernel32.CloseHandle(handle)
+    fd_dir = Path(f"/proc/{pid}/fd")
+    if not fd_dir.is_dir():
+        return None
+    try:
+        return len(os.listdir(fd_dir))
+    except OSError:
+        return None
+
+
 def linear_regression_slope(xs: list[float], ys: list[float]) -> float:
     """Ordinary least-squares slope dy/dx. Returns 0.0 for <2 points or zero variance."""
     n = len(xs)
@@ -144,8 +173,9 @@ def evaluate_flatness(
     warmup_sec: float,
     max_rss_slope_kib_per_min: float,
     max_drift_mib: float,
+    max_handle_drift: int = 8,
 ) -> dict[str, Any]:
-    """Evaluate post-warmup RSS and private-bytes flatness."""
+    """Evaluate post-warmup RSS, private-bytes, and OS handle/FD count flatness."""
     post = [s for s in samples if s["elapsed_s"] >= warmup_sec]
     if len(post) < 2:
         post = samples
@@ -168,11 +198,25 @@ def evaluate_flatness(
     rss_drift_mib = rss_end_mib - rss_start_mib
     priv_drift_mib = (priv_kib[-1] - priv_kib[0]) / 1024.0
 
+    handle_vals = [int(s["handle_count"]) for s in post if s.get("handle_count") is not None]
+    if handle_vals:
+        handle_start: int | None = handle_vals[0]
+        handle_end: int | None = handle_vals[-1]
+        handle_peak: int | None = max(handle_vals)
+        handle_drift: int | None = handle_end - handle_start
+        handle_ok = handle_drift <= max_handle_drift
+    else:
+        handle_start = None
+        handle_end = None
+        handle_peak = None
+        handle_drift = None
+        handle_ok = True
+
     slope_ok = rss_slope <= max_rss_slope_kib_per_min and priv_slope <= max_rss_slope_kib_per_min
     drift_ok = rss_drift_mib <= max_drift_mib and priv_drift_mib <= max_drift_mib
 
     return {
-        "ok": bool(slope_ok and drift_ok),
+        "ok": bool(slope_ok and drift_ok and handle_ok),
         "sample_count": len(post),
         "rss_start_mib": round(rss_start_mib, 3),
         "rss_end_mib": round(rss_end_mib, 3),
@@ -183,31 +227,93 @@ def evaluate_flatness(
         "private_slope_kib_per_min": round(priv_slope, 3),
         "max_rss_slope_kib_per_min": max_rss_slope_kib_per_min,
         "max_drift_mib": max_drift_mib,
+        "handle_start": handle_start,
+        "handle_end": handle_end,
+        "handle_peak": handle_peak,
+        "handle_drift": handle_drift,
+        "max_handle_drift": max_handle_drift,
         "slope_ok": slope_ok,
         "drift_ok": drift_ok,
+        "handle_ok": handle_ok,
     }
 
 
-def summarize_ticks(work_ms_samples: list[float]) -> dict[str, Any]:
+def parse_tick_work_ms(log_text: str, warmup_ticks: int = 0) -> tuple[list[float], int]:
+    """Parse LW_BENCH/BENCH_TICK work durations (ms), excluding ticks <= warmup_ticks."""
+    all_ms: list[float] = []
+    post_ms: list[float] = []
+    excluded = 0
+    for m in TICK_METRIC_RE.finditer(log_text):
+        tick_num = int(m.group(1))
+        val = int(m.group(3))
+        ms = val / 1_000_000.0 if m.group(2) == "ns" else val / 1_000.0
+        all_ms.append(ms)
+        if tick_num <= warmup_ticks:
+            excluded += 1
+        else:
+            post_ms.append(ms)
+    if post_ms:
+        return post_ms, excluded
+    return all_ms, 0
+
+
+def summarize_ticks(work_ms_samples: list[float], warmup_ticks_excluded: int = 0) -> dict[str, Any]:
     if not work_ms_samples:
         return {
             "count": 0,
+            "warmup_ticks_excluded": warmup_ticks_excluded,
+            "min_ms": 0.0,
             "mean_ms": 0.0,
+            "stdev_ms": 0.0,
+            "p25_ms": 0.0,
             "p50_ms": 0.0,
+            "p75_ms": 0.0,
+            "iqr_ms": 0.0,
+            "cv": 0.0,
             "p95_ms": 0.0,
             "p99_ms": 0.0,
             "max_ms": 0.0,
             "ticks_over_50ms": 0,
         }
+    ordered = sorted(float(v) for v in work_ms_samples)
+    disp = compute_dispersion(ordered, digits=4)
     return {
-        "count": len(work_ms_samples),
-        "mean_ms": round(statistics.fmean(work_ms_samples), 4),
-        "p50_ms": round(percentile(work_ms_samples, 50.0), 4),
-        "p95_ms": round(percentile(work_ms_samples, 95.0), 4),
-        "p99_ms": round(percentile(work_ms_samples, 99.0), 4),
-        "max_ms": round(max(work_ms_samples), 4),
-        "ticks_over_50ms": sum(1 for v in work_ms_samples if v > 50.0),
+        "count": len(ordered),
+        "warmup_ticks_excluded": warmup_ticks_excluded,
+        "min_ms": round(ordered[0], 4),
+        "mean_ms": round(statistics.fmean(ordered), 4),
+        "stdev_ms": disp["stdev"],
+        "p25_ms": disp["p25"],
+        "p50_ms": round(percentile(ordered, 50.0), 4),
+        "p75_ms": disp["p75"],
+        "iqr_ms": disp["iqr"],
+        "cv": disp["cv"],
+        "p95_ms": round(percentile(ordered, 95.0), 4),
+        "p99_ms": round(percentile(ordered, 99.0), 4),
+        "max_ms": round(ordered[-1], 4),
+        "ticks_over_50ms": sum(1 for v in ordered if v > 50.0),
     }
+
+
+def format_markdown_summary(report: dict[str, Any]) -> str:
+    t = report["ticks"]
+    f = report["flatness"]
+    status = "PASS" if report["ok"] else "FAIL"
+    lines = [
+        f"### Soak Benchmark Summary ({status})",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Duration (s) | {report['duration_sec_actual']} (warmup {report['warmup_sec']}s / {t['warmup_ticks_excluded']} ticks excluded) |",
+        f"| Bots | {report['bots_requested']} (ready={report['bots']['ready']}, disc={report['bots']['disconnected']}) |",
+        f"| MSPT mean / stdev / IQR (ms) | {t['mean_ms']} / {t['stdev_ms']} / {t['iqr_ms']} (CV={t['cv']}) |",
+        f"| MSPT min / p50 / p95 / p99 / max (ms) | {t['min_ms']} / {t['p50_ms']} / {t['p95_ms']} / {t['p99_ms']} / {t['max_ms']} |",
+        f"| Ticks > 50ms | {t['ticks_over_50ms']} / {t['count']} |",
+        f"| RSS start / end / peak (MiB) | {f.get('rss_start_mib')} / {f.get('rss_end_mib')} / {f.get('rss_peak_mib')} (slope={f.get('rss_slope_kib_per_min')} KiB/min) |",
+        f"| Handles/FDs start / end / peak | {f.get('handle_start')} / {f.get('handle_end')} / {f.get('handle_peak')} (drift={f.get('handle_drift')}) |",
+        f"| Clean shutdown | {report.get('clean_shutdown')} (exit_code={report.get('exit_code')}, forced_kill={report.get('forced_kill')}) |",
+    ]
+    return "\n".join(lines)
 
 
 class SoakJavaBot(Java263Bot):
@@ -470,6 +576,9 @@ def run_soak(
     seed: int = 12345,
     bots: int = 0,
     move_interval_sec: float = 0.5,
+    warmup_ticks: int | None = None,
+    execution_slot: str = "exclusive",
+    max_handle_drift: int = 8,
 ) -> dict[str, Any]:
     if not binary.is_file():
         raise FileNotFoundError(f"Server binary not found: {binary}")
@@ -525,11 +634,13 @@ bedrock:
     exit_code: int | None = None
     crashed = False
 
+    forced_kill = False
     try:
         with log_path.open("w", encoding="utf-8") as log_f:
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(tmp_dir),
+                stdin=subprocess.PIPE,
                 stdout=log_f,
                 stderr=subprocess.STDOUT,
             )
@@ -543,13 +654,15 @@ bedrock:
                         crashed = True
                         break
                     mem = sample_process_memory_bytes(proc.pid)
+                    handles = sample_process_handle_count(proc.pid)
                     if mem is not None:
-                        samples.append(
-                            {
-                                "elapsed_s": round(elapsed, 3),
-                                **mem,
-                            }
-                        )
+                        entry: dict[str, Any] = {
+                            "elapsed_s": round(elapsed, 3),
+                            **mem,
+                        }
+                        if handles is not None:
+                            entry["handle_count"] = handles
+                        samples.append(entry)
                     if elapsed >= duration_sec:
                         break
                     sleep_for = min(sample_interval_sec, max(0.05, duration_sec - elapsed))
@@ -558,27 +671,38 @@ bedrock:
                 if bot_pool is not None:
                     bot_pool.close()
                 if proc.poll() is None:
-                    proc.terminate()
+                    if proc.stdin is not None:
+                        try:
+                            proc.stdin.write(b"stop\n")
+                            proc.stdin.flush()
+                            proc.stdin.close()
+                        except OSError:
+                            pass
                     try:
-                        proc.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
                         proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            forced_kill = True
+                            proc.kill()
+                            proc.wait(timeout=5)
                 exit_code = proc.returncode
 
         log_text = log_path.read_text(encoding="utf-8", errors="ignore")
-        work_ms: list[float] = []
-        for m in TICK_METRIC_RE.finditer(log_text):
-            val = int(m.group(3))
-            work_ms.append(val / 1_000_000.0 if m.group(2) == "ns" else val / 1_000.0)
+        clean_shutdown = (not crashed) and (not forced_kill) and (exit_code == 0 or "Shutdown complete" in log_text)
+        eff_warmup_ticks = warmup_ticks if warmup_ticks is not None else max(0, int(round(warmup_sec * 20.0)))
+        work_ms, warmup_excluded = parse_tick_work_ms(log_text, warmup_ticks=eff_warmup_ticks)
 
         flatness = evaluate_flatness(
             samples,
             warmup_sec=warmup_sec,
             max_rss_slope_kib_per_min=max_rss_slope_kib_per_min,
             max_drift_mib=max_drift_mib,
+            max_handle_drift=max_handle_drift,
         )
-        ticks = summarize_ticks(work_ms)
+        ticks = summarize_ticks(work_ms, warmup_ticks_excluded=warmup_excluded)
         bot_summary = bot_pool.summary() if bot_pool is not None else {
             "requested": 0,
             "connected": 0,
@@ -588,16 +712,27 @@ bedrock:
             "errors": [],
         }
         bots_ok = (bots == 0) or (bot_summary["ready"] == bots and bot_summary["disconnected"] == 0)
-        ok = (not crashed) and flatness["ok"] and ticks["count"] > 0 and ticks["ticks_over_50ms"] == 0 and bots_ok
+        ok = (
+            (not crashed)
+            and clean_shutdown
+            and flatness["ok"]
+            and ticks["count"] > 0
+            and ticks["ticks_over_50ms"] == 0
+            and bots_ok
+        )
         return {
             "ok": ok,
+            "provenance": build_provenance("livingworld", binary=str(binary), execution_slot=execution_slot),
             "binary": str(binary),
             "port": port,
             "bots_requested": bots,
             "duration_sec_target": duration_sec,
             "duration_sec_actual": round(time.monotonic() - t_start, 3),
             "warmup_sec": warmup_sec,
+            "warmup_ticks": eff_warmup_ticks,
             "crashed": crashed,
+            "clean_shutdown": clean_shutdown,
+            "forced_kill": forced_kill,
             "exit_code": exit_code,
             "bots": bot_summary,
             "flatness": flatness,
@@ -609,25 +744,34 @@ bedrock:
 
 
 def run_self_test() -> int:
-    # 1. Verify current process memory sampling works on this OS
+    # 1. Verify current process memory & OS handle/FD sampling work on this OS
     mem = sample_process_memory_bytes(os.getpid())
     assert mem is not None and mem["rss_bytes"] > 0, f"Memory sampling failed: {mem}"
+    handles = sample_process_handle_count(os.getpid())
+    assert handles is not None and handles > 0, f"Handle/FD sampling failed: {handles}"
 
-    # 2. Verify flat RSS passes
+    # 2. Verify flat RSS & flat handle count pass
     flat_samples = [
-        {"elapsed_s": float(i * 10), "rss_bytes": 50 * 1024 * 1024 + (i % 3) * 4096, "private_bytes": 40 * 1024 * 1024}
+        {"elapsed_s": float(i * 10), "rss_bytes": 50 * 1024 * 1024 + (i % 3) * 4096, "private_bytes": 40 * 1024 * 1024, "handle_count": 40 + (i % 2)}
         for i in range(20)
     ]
-    res_flat = evaluate_flatness(flat_samples, warmup_sec=30.0, max_rss_slope_kib_per_min=64.0, max_drift_mib=8.0)
-    assert res_flat["ok"], f"Expected flat RSS to pass: {res_flat}"
+    res_flat = evaluate_flatness(flat_samples, warmup_sec=30.0, max_rss_slope_kib_per_min=64.0, max_drift_mib=8.0, max_handle_drift=8)
+    assert res_flat["ok"] and res_flat["handle_ok"], f"Expected flat RSS/handles to pass: {res_flat}"
 
-    # 3. Verify leaking RSS fails
+    # 3. Verify leaking RSS fails and leaking handle/FD count fails
     leak_samples = [
         {"elapsed_s": float(i * 60), "rss_bytes": (50 + i * 2) * 1024 * 1024, "private_bytes": (40 + i * 2) * 1024 * 1024}
         for i in range(10)
     ]
     res_leak = evaluate_flatness(leak_samples, warmup_sec=60.0, max_rss_slope_kib_per_min=64.0, max_drift_mib=8.0)
     assert not res_leak["ok"] and not res_leak["slope_ok"], f"Expected leaking RSS to fail: {res_leak}"
+
+    handle_leak_samples = [
+        {"elapsed_s": float(i * 10), "rss_bytes": 50 * 1024 * 1024, "private_bytes": 40 * 1024 * 1024, "handle_count": 40 + i * 3}
+        for i in range(10)
+    ]
+    res_handle_leak = evaluate_flatness(handle_leak_samples, warmup_sec=20.0, max_rss_slope_kib_per_min=64.0, max_drift_mib=8.0, max_handle_drift=8)
+    assert not res_handle_leak["ok"] and not res_handle_leak["handle_ok"], f"Expected handle leak to fail: {res_handle_leak}"
 
     # 4. Verify LW_BENCH work_ns regex + tick percentile summary
     sample_log = (
@@ -637,13 +781,14 @@ def run_self_test() -> int:
         "LW_BENCH tick=4 work_ns=500000 online=4 end_ns=1150000000\n"
         "LW_BENCH tick=5 work_ns=1000000 online=4 end_ns=1200000000\n"
     )
-    parsed_ms = [
-        int(m.group(3)) / 1_000_000.0 if m.group(2) == "ns" else int(m.group(3)) / 1_000.0
-        for m in TICK_METRIC_RE.finditer(sample_log)
-    ]
-    assert parsed_ms == [0.2, 0.3, 0.4, 0.5, 1.0], f"Unexpected work_ns parse: {parsed_ms}"
+    parsed_ms, excluded = parse_tick_work_ms(sample_log, warmup_ticks=0)
+    assert parsed_ms == [0.2, 0.3, 0.4, 0.5, 1.0] and excluded == 0, f"Unexpected work_ns parse: {parsed_ms}"
     t_sum = summarize_ticks(parsed_ms)
     assert t_sum["count"] == 5 and t_sum["ticks_over_50ms"] == 0 and t_sum["max_ms"] == 1.0
+    assert t_sum["min_ms"] == 0.2 and t_sum["stdev_ms"] > 0 and t_sum["iqr_ms"] >= 0 and t_sum["cv"] > 0
+
+    post_ms, post_excluded = parse_tick_work_ms(sample_log, warmup_ticks=2)
+    assert post_ms == [0.4, 0.5, 1.0] and post_excluded == 2, f"Warmup exclusion failed: {post_ms}, {post_excluded}"
 
     # 5. Verify SoakBotPool schema when bots=0
     pool_zero = SoakBotPool(port=23400, count=0)
@@ -655,8 +800,10 @@ def run_self_test() -> int:
             {
                 "self_test": "PASS",
                 "self_rss_mib": round(mem["rss_bytes"] / (1024 * 1024), 2),
+                "self_handle_count": handles,
                 "flat_slope_kib_per_min": res_flat["rss_slope_kib_per_min"],
                 "leak_slope_kib_per_min": res_leak["rss_slope_kib_per_min"],
+                "handle_leak_detected": not res_handle_leak["handle_ok"],
                 "work_ns_parsed_count": len(parsed_ms),
                 "bots_flag_supported": True,
             },
@@ -674,12 +821,16 @@ def main() -> int:
     parser.add_argument("--bots", type=int, default=0, help="Number of Java 26.3 bots to keep active during soak")
     parser.add_argument("--move-interval-sec", type=float, default=0.5, help="Per-bot movement cadence during soak")
     parser.add_argument("--duration-sec", type=float, default=3600.0, help="Soak duration (default 3600s = 1h)")
-    parser.add_argument("--warmup-sec", type=float, default=60.0, help="Warmup excluded from slope regression")
+    parser.add_argument("--warmup-sec", type=float, default=60.0, help="Warmup excluded from slope regression and ticks")
+    parser.add_argument("--warmup-ticks", type=int, default=None, help="Explicit warmup ticks excluded from tick MSPT summary (default: warmup_sec * 20)")
+    parser.add_argument("--execution-slot", choices=EXECUTION_SLOTS, default="exclusive", help="Provenance execution slot tag")
     parser.add_argument("--sample-interval-sec", type=float, default=5.0)
     parser.add_argument("--max-rss-slope-kib-per-min", type=float, default=64.0)
     parser.add_argument("--max-drift-mib", type=float, default=16.0)
+    parser.add_argument("--max-handle-drift", type=int, default=8, help="Max post-warmup OS handle/FD count growth (default: 8)")
     parser.add_argument("--seed", type=int, default=12345)
     parser.add_argument("--out", type=Path, default=None, help="Optional JSON output report path")
+    parser.add_argument("--markdown", action="store_true", help="Print concise Markdown summary table instead of JSON")
     args = parser.parse_args()
 
     if args.self_test:
@@ -690,9 +841,12 @@ def main() -> int:
         port=args.port,
         duration_sec=args.duration_sec,
         warmup_sec=args.warmup_sec,
+        warmup_ticks=args.warmup_ticks,
+        execution_slot=args.execution_slot,
         sample_interval_sec=args.sample_interval_sec,
         max_rss_slope_kib_per_min=args.max_rss_slope_kib_per_min,
         max_drift_mib=args.max_drift_mib,
+        max_handle_drift=args.max_handle_drift,
         seed=args.seed,
         bots=args.bots,
         move_interval_sec=args.move_interval_sec,
@@ -701,7 +855,10 @@ def main() -> int:
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(text + "\n", encoding="utf-8")
-    print(text)
+    if args.markdown:
+        print(format_markdown_summary(report))
+    else:
+        print(text)
     return 0 if report["ok"] else 1
 
 

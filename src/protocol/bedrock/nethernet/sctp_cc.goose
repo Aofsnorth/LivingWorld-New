@@ -88,17 +88,13 @@ fn sctp_cc_initial_cwnd(mtu: i64) -> i64 {
 fn sctp_cc_init(cc: SctpCcState&, mtu: i64, peer_rwnd: i64) {
     let m = sctp_cc_clamp_mtu(mtu);
     let min_thresh = 4 * m;
-    let rwnd = if peer_rwnd > 0 {
-        max(peer_rwnd, min_thresh)
-    } else {
-        SCTP_CC_DEFAULT_RWND
-    };
+    let actual_rwnd = if peer_rwnd > 0 { peer_rwnd } else { SCTP_CC_DEFAULT_RWND };
     cc.mtu = m;
     cc.cwnd = sctp_cc_initial_cwnd(m);
-    cc.ssthresh = rwnd;
+    cc.ssthresh = max(actual_rwnd, min_thresh);
     cc.partial_bytes_acked = 0;
     cc.flight_size = 0;
-    cc.peer_rwnd = rwnd;
+    cc.peer_rwnd = actual_rwnd;
 
     cc.in_fast_recovery = false;
     cc.fast_recovery_exit = 0;
@@ -259,11 +255,12 @@ fn sctp_cc_on_sack(
         cc.rto_backoff_count = 0;
     }
 
+    let was_in_fast_recovery = cc.in_fast_recovery;
     if cc.in_fast_recovery && cum_tsn_advanced && sctp_cc_tsn_ge(cum_tsn_ack, cc.fast_recovery_exit) {
         cc.in_fast_recovery = false;
     }
 
-    if cum_tsn_advanced && bytes_acked > 0 && !cc.in_fast_recovery {
+    if cum_tsn_advanced && bytes_acked > 0 && !was_in_fast_recovery && !cc.in_fast_recovery {
         if cc.cwnd <= cc.ssthresh {
             // RFC 4960 s7.2.1 Slow Start: advance cwnd only when window was fully utilized.
             if flight_before >= cc.cwnd {
@@ -324,7 +321,7 @@ fn sctp_cc_on_timeout(cc: SctpCcState&, bytes_marked_lost: i64) {
     cc.partial_bytes_acked = 0;
     cc.in_fast_recovery = false;
 
-    if cc.rto_ms >= cc.rto_max_ms / 2 {
+    if cc.rto_ms >= cc.rto_max_ms - cc.rto_ms {
         cc.rto_ms = cc.rto_max_ms;
     } else {
         cc.rto_ms = cc.rto_ms * 2;

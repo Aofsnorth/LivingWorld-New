@@ -6,6 +6,7 @@ import math;
 import gameplay.blocks;
 import world.world;
 import world.weather;
+import world.chunk;
 import entity.player;
 import entity.sound;
 import entity.mob.types;
@@ -15,6 +16,53 @@ import entity.mob.lifecycle;
 // --- Rotation, Line-of-Sight & Collision Primitives (mirrors ai/movement/movement.go) ---
 
 import entity.mob.physics_motion;
+
+const SUNBURN_FIRE_TICKS: i32 = 160; // Vanilla Java 8s undead sunburn duration
+
+// Reusable scratch buffer so biome precipitation lookups stay allocation-free.
+var g_mob_biome_name: u8[>..] = [];
+
+fn mob_str_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 || hay.len < needle.len { return false; }
+    var i: i64 = 0;
+    while i + needle.len <= hay.len {
+        if hay[i..i + needle.len] == needle { return true; }
+        i++;
+    }
+    return false;
+}
+
+// Mirrors `world/fire_tick.goose` biome precipitation helpers (Precipitation.NONE / SNOW never rain).
+fn mob_is_dry_biome_name(bname: const u8[:]) -> bool {
+    return mob_str_has_sub(bname, "desert")
+        || mob_str_has_sub(bname, "savanna")
+        || mob_str_has_sub(bname, "badlands")
+        || mob_str_has_sub(bname, "nether")
+        || mob_str_has_sub(bname, "soul_sand_valley")
+        || mob_str_has_sub(bname, "crimson_forest")
+        || mob_str_has_sub(bname, "warped_forest")
+        || mob_str_has_sub(bname, "basalt_deltas")
+        || mob_str_has_sub(bname, "the_end")
+        || mob_str_has_sub(bname, "end_highlands")
+        || mob_str_has_sub(bname, "end_midlands")
+        || mob_str_has_sub(bname, "small_end_islands")
+        || mob_str_has_sub(bname, "end_barrens")
+        || mob_str_has_sub(bname, "the_void");
+}
+
+fn mob_is_snowy_biome_name(bname: const u8[:]) -> bool {
+    return mob_str_has_sub(bname, "snowy_")
+        || mob_str_has_sub(bname, "ice_spikes")
+        || mob_str_has_sub(bname, "frozen_")
+        || mob_str_has_sub(bname, "jagged_peaks")
+        || bname == "minecraft:grove";
+}
+
+// Vanilla `Level.isBrightOutside()` / `skyDarken < 4` gate for undead daylight burning.
+fn is_bright_daylight(w: world::World&) -> bool {
+    if w.weather_state.phase == weather::Phase.Thunder { return false; }
+    return world::sky_darkness(w) < 4;
+}
 
 fn is_sky_exposed_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
     let bx = floor(x) as i32;
@@ -29,7 +77,19 @@ fn is_sky_exposed(w: world::World&, x: f64, y: f64, z: f64) -> bool {
 
 fn is_raining_at_dim(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
     if dim != world::DIM_OVERWORLD || w.weather_state.phase == weather::Phase.Clear { return false; }
-    return is_sky_exposed_dim(w, dim, x, y, z);
+    if !is_finite(x) || !is_finite(y) || !is_finite(z) { return false; }
+    if !is_sky_exposed_dim(w, dim, x, y, z) { return false; }
+    let bx = clamp_floor_i32(x);
+    let by = clamp_floor_i32(y);
+    let bz = clamp_floor_i32(z);
+    let cx = world::floor_div16(bx);
+    let cz = world::floor_div16(bz);
+    let cidx = world::find_chunk_dim(w, dim, cx, cz);
+    if cidx < 0 || cidx >= w.chunks.len { return false; }
+    let biome = chunk::get_biome_3d(w.chunks[cidx], bx - cx * 16, by, bz - cz * 16);
+    g_mob_biome_name.clear();
+    blocks::append_biome_name(biome, g_mob_biome_name);
+    return !mob_is_dry_biome_name(g_mob_biome_name) && !mob_is_snowy_biome_name(g_mob_biome_name);
 }
 
 fn is_raining_at(w: world::World&, x: f64, y: f64, z: f64) -> bool {
@@ -39,24 +99,32 @@ fn is_raining_at(w: world::World&, x: f64, y: f64, z: f64) -> bool {
 fn sunburn_system(s: Store&, idx: i64, def: MobDef, w: world::World&, is_day: bool) -> bool {
     if idx < 0 || idx >= s.mobs.len { return false; }
     let m .= s.mobs[idx];
+    let can_extinguish = !def.fire_immune && m.fire_ticks > 0;
+    // Note: MobEntity lacks a helmet durability field in `entity/mob/types.goose`, so helmet
+    // sunburn absorption does not currently deduct durability per tick (requires follow-up).
+    let wearing_helmet = m.has_helmet || m.equip_head != 0;
+    let can_sunburn = m.dim == world::DIM_OVERWORLD && def.burns_in_daylight && !def.fire_immune && is_day && !wearing_helmet;
+    if !can_extinguish && !can_sunburn { return false; }
     let fx = floor(m.x) as i32;
     let fy = floor(m.y) as i32;
     let fz = floor(m.z) as i32;
-    let wet = is_block_wet(world::get_block_dim(w, m.dim, fx, fy, fz))
-        || is_block_wet(world::get_block_dim(w, m.dim, fx, fy + 1, fz))
+    let cx = world::floor_div16(fx);
+    let cz = world::floor_div16(fz);
+    let cidx = world::find_chunk_dim(w, m.dim, cx, cz);
+    let wet = is_block_wet(mob_get_block_fast(w, m.dim, cx, cz, cidx, fx, fy, fz))
+        || is_block_wet(mob_get_block_fast(w, m.dim, cx, cz, cidx, fx, fy + 1, fz))
         || is_raining_at_dim(w, m.dim, m.x, m.y, m.z);
     if wet {
-        if !def.fire_immune && m.fire_ticks > 0 {
+        if can_extinguish {
             m.fire_ticks = 0;
             m.burn_tick = 0;
         }
         return false;
     }
-    if m.dim != world::DIM_OVERWORLD || !def.burns_in_daylight || def.fire_immune || !is_day { return false; }
-    if m.has_helmet { return false; }
+    if !can_sunburn { return false; }
     if !is_sky_exposed_dim(w, m.dim, m.x, m.y, m.z) { return false; }
 
-    if m.fire_ticks < 60 { m.fire_ticks = 60; }
+    if m.fire_ticks < SUNBURN_FIRE_TICKS { m.fire_ticks = SUNBURN_FIRE_TICKS; }
     return false;
 }
 
@@ -69,8 +137,12 @@ fn lava_and_fire_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World
     let fx = clamp_floor_i32(m.x);
     let fy = clamp_floor_i32(m.y);
     let fz = clamp_floor_i32(m.z);
-    let in_lava = blocks::is_lava(world::get_block_dim(w, m.dim, fx, fy, fz))
-        || blocks::is_lava(world::get_block_dim(w, m.dim, fx, clamp_floor_i32(m.y + 0.4), fz));
+    let cx = world::floor_div16(fx);
+    let cz = world::floor_div16(fz);
+    let cidx = world::find_chunk_dim(w, m.dim, cx, cz);
+    let mid_y = clamp_floor_i32(m.y + 0.4);
+    let feet_lava = blocks::is_lava(mob_get_block_fast(w, m.dim, cx, cz, cidx, fx, fy, fz));
+    let in_lava = feet_lava || (mid_y != fy && blocks::is_lava(mob_get_block_fast(w, m.dim, cx, cz, cidx, fx, mid_y, fz)));
     if in_lava {
         if m.fire_ticks < LAVA_FIRE_TICKS {
             m.fire_ticks = LAVA_FIRE_TICKS;
@@ -188,10 +260,13 @@ fn water_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rn
     let fx = clamp_floor_i32(m.x);
     let fy = clamp_floor_i32(m.y);
     let fz = clamp_floor_i32(m.z);
-    var wet = is_block_wet(world::get_block_dim(w, m.dim, fx, fy, fz))
-        || is_block_wet(world::get_block_dim(w, m.dim, fx, fy + 1, fz));
+    let cx = world::floor_div16(fx);
+    let cz = world::floor_div16(fz);
+    let cidx = world::find_chunk_dim(w, m.dim, cx, cz);
+    var wet = is_block_wet(mob_get_block_fast(w, m.dim, cx, cz, cidx, fx, fy, fz))
+        || is_block_wet(mob_get_block_fast(w, m.dim, cx, cz, cidx, fx, fy + 1, fz));
     if !wet && def.height >= 2.0 {
-        wet = is_block_wet(world::get_block_dim(w, m.dim, fx, fy + 2, fz));
+        wet = is_block_wet(mob_get_block_fast(w, m.dim, cx, cz, cidx, fx, fy + 2, fz));
     }
     if !wet {
         wet = is_raining_at_dim(w, m.dim, m.x, m.y, m.z);
@@ -241,6 +316,9 @@ fn cactus_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> b
     let max_y = clamp_floor_i32(m.y + scaled_h);
     let min_z = clamp_floor_i32(m.z - hw);
     let max_z = clamp_floor_i32(m.z + hw);
+    let cached_cx = world::floor_div16(min_x);
+    let cached_cz = world::floor_div16(min_z);
+    let cached_cidx = world::find_chunk_dim(w, m.dim, cached_cx, cached_cz);
     var touching = false;
     var bx = min_x;
     while bx <= max_x && !touching {
@@ -248,7 +326,7 @@ fn cactus_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> b
         while by <= max_y && !touching {
             var bz = min_z;
             while bz <= max_z && !touching {
-                let blk = world::get_block_dim(w, m.dim, bx, by, bz);
+                let blk = mob_get_block_fast(w, m.dim, cached_cx, cached_cz, cached_cidx, bx, by, bz);
                 if blk >= blocks::CACTUS && blk < blocks::CACTUS + 16 {
                     touching = true;
                 }
@@ -268,12 +346,16 @@ fn cactus_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> b
 }
 
 // Canonical Java 26.3 mob category caps (per 289 spawnable chunks = 17x17 area).
-const MOB_CAP_MONSTER:        i32 = 70;
-const MOB_CAP_CREATURE:       i32 = 10;
-const MOB_CAP_AMBIENT:        i32 = 15;
-const MOB_CAP_WATER_CREATURE: i32 = 5;
-const MOB_CAP_WATER_AMBIENT:  i32 = 20;
-const MOB_CAP_CHUNK_DIVISOR:  i32 = 289;
+const MOB_CAP_MONSTER:                    i32 = 70;
+const MOB_CAP_CREATURE:                   i32 = 10;
+const MOB_CAP_AMBIENT:                    i32 = 15;
+const MOB_CAP_AXOLOTLS:                   i32 = 5;
+const MOB_CAP_UNDERGROUND_WATER_CREATURE: i32 = 5;
+const MOB_CAP_UNDERGROUND_WATER:          i32 = 5;
+const MOB_CAP_WATER_CREATURE:             i32 = 5;
+const MOB_CAP_WATER_AMBIENT:              i32 = 20;
+const MOB_CAP_MISC:                       i32 = 0;
+const MOB_CAP_CHUNK_DIVISOR:              i32 = 289;
 
 // Java 26.3 Overworld monster spawn light thresholds: block_light == 0 and sky_light <= 7.
 const OVERWORLD_MONSTER_MAX_BLOCK_LIGHT: u8 = 0;
@@ -294,6 +376,10 @@ fn mob_cap_for_spawn_cat(spawn_cat: u8) -> i32 {
     if spawn_cat == SPAWN_CAT_CREATURE { return MOB_CAP_CREATURE; }
     if spawn_cat == SPAWN_CAT_AMBIENT { return MOB_CAP_AMBIENT; }
     if spawn_cat == SPAWN_CAT_WATER { return MOB_CAP_WATER_CREATURE; }
+    if spawn_cat == SPAWN_CAT_AXOLOTLS { return MOB_CAP_AXOLOTLS; }
+    if spawn_cat == SPAWN_CAT_UNDERGROUND_WATER_CREATURE { return MOB_CAP_UNDERGROUND_WATER_CREATURE; }
+    if spawn_cat == SPAWN_CAT_WATER_AMBIENT { return MOB_CAP_WATER_AMBIENT; }
+    if spawn_cat == SPAWN_CAT_MISC { return MOB_CAP_MISC; }
     return MOB_CAP_CREATURE;
 }
 
@@ -322,17 +408,25 @@ fn is_mob_persistent(m: MobEntity&) -> bool {
     return m.persistence_required || m.tamed || m.rider_entity_id >= 0;
 }
 
-// Vanilla Java 26.3 natural despawn eligibility: excludes persistent/nametagged mobs and passive land creatures.
+// Vanilla Java 26.3 natural despawn eligibility: excludes persistent/nametagged mobs, passive land creatures, and MISC entities.
 fn can_mob_naturally_despawn(m: MobEntity&, def: MobDef) -> bool {
-    if def.spawn_cat == SPAWN_CAT_CREATURE { return false; }
+    if def.spawn_cat == SPAWN_CAT_CREATURE || def.spawn_cat == SPAWN_CAT_MISC { return false; }
     return !is_mob_persistent(m);
 }
 
-// Vanilla Java 26.3 natural despawn distances: >128 blocks immediate, >32 blocks random (1/800) after 600 idle ticks.
-fn despawn_system_with_dist(m: MobEntity&, def: MobDef, has_online: bool, nearest_sq: f64, r: rng&) -> bool {
+// Vanilla Java 26.3 instant despawn radius for a spawn category: 64.0 blocks for WATER_AMBIENT, 128.0 blocks for all other categories.
+fn instant_despawn_dist_for_cat(spawn_cat: u8) -> f64 {
+    if spawn_cat == SPAWN_CAT_WATER_AMBIENT { return DESPAWN_WATER_AMBIENT_IMMEDIATE_DIST; }
+    return DESPAWN_IMMEDIATE_DIST;
+}
+
+// Vanilla Java 26.3 natural despawn with explicit instant despawn radius (`Mob.checkDespawn`):
+// >instant_despawn_dist immediate, >32 blocks random (1/800) when no_player_ticks > 600.
+fn despawn_system_with_instant_dist(m: MobEntity&, def: MobDef, has_online: bool, nearest_sq: f64, instant_despawn_dist: f64, r: rng&) -> bool {
     if !can_mob_naturally_despawn(m, def) || !has_online { return false; }
 
-    let imm_sq = DESPAWN_IMMEDIATE_DIST * DESPAWN_IMMEDIATE_DIST;
+    let imm_dist = if instant_despawn_dist > 0.0 { instant_despawn_dist } else { instant_despawn_dist_for_cat(def.spawn_cat) };
+    let imm_sq = imm_dist * imm_dist;
     if nearest_sq > imm_sq {
         m.alive = false;
         m.despawn = true;
@@ -340,18 +434,23 @@ fn despawn_system_with_dist(m: MobEntity&, def: MobDef, has_online: bool, neares
     }
 
     let rand_sq = DESPAWN_RANDOM_DIST * DESPAWN_RANDOM_DIST;
-    if nearest_sq <= rand_sq || m.target_entity_id >= 0 {
+    if nearest_sq <= rand_sq {
         m.no_player_ticks = 0;
         return false;
     }
 
     m.no_player_ticks++;
-    if m.no_player_ticks >= DESPAWN_IDLE_TICKS && r.rand_int(800) == 0 {
+    if m.no_player_ticks > DESPAWN_IDLE_TICKS && r.rand_int(800) == 0 {
         m.alive = false;
         m.despawn = true;
         return true;
     }
     return false;
+}
+
+// Vanilla Java 26.3 natural despawn distances: >128 blocks (>64 for WATER_AMBIENT) immediate, >32 blocks random (1/800) after >600 idle ticks.
+fn despawn_system_with_dist(m: MobEntity&, def: MobDef, has_online: bool, nearest_sq: f64, r: rng&) -> bool {
+    return despawn_system_with_instant_dist(m, def, has_online, nearest_sq, instant_despawn_dist_for_cat(def.spawn_cat), r);
 }
 
 fn despawn_system(m: MobEntity&, def: MobDef, pmgr: player::Manager&, r: rng&) -> bool {
@@ -374,12 +473,16 @@ fn despawn_system(m: MobEntity&, def: MobDef, pmgr: player::Manager&, r: rng&) -
 
 fn try_nudge_xz(m: MobEntity&, w: world::World&, dx: f64, dz: f64) {
     let fy = floor(m.y) as i32;
-    let nx = m.x + dx;
-    if !solid_at_footprint_dim(w, m.dim, nx, fy, m.z, MOB_HALF_WIDTH) && !solid_at_footprint_dim(w, m.dim, nx, fy + 1, m.z, MOB_HALF_WIDTH) {
-        m.x = nx;
+    if dx != 0.0 {
+        let nx = m.x + dx;
+        if !solid_at_footprint_dim(w, m.dim, nx, fy, m.z, MOB_HALF_WIDTH) && !solid_at_footprint_dim(w, m.dim, nx, fy + 1, m.z, MOB_HALF_WIDTH) {
+            m.x = nx;
+        }
     }
-    let nz = m.z + dz;
-    if !solid_at_footprint_dim(w, m.dim, m.x, fy, nz, MOB_HALF_WIDTH) && !solid_at_footprint_dim(w, m.dim, m.x, fy + 1, nz, MOB_HALF_WIDTH) {
-        m.z = nz;
+    if dz != 0.0 {
+        let nz = m.z + dz;
+        if !solid_at_footprint_dim(w, m.dim, m.x, fy, nz, MOB_HALF_WIDTH) && !solid_at_footprint_dim(w, m.dim, m.x, fy + 1, nz, MOB_HALF_WIDTH) {
+            m.z = nz;
+        }
     }
 }

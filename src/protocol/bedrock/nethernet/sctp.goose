@@ -10,35 +10,69 @@ namespace bedrock_proto;
 import std;
 import binary;
 import core.logging;
+import core.auth;
 import protocol.bedrock.nethernet.sctp_chunks;
 import protocol.bedrock.nethernet.sctp_cc;
 import protocol.bedrock.nethernet.sctp_sack;
 
-const SCTP_NS_PER_MS: i64 = 1000000;
+const SCTP_NS_PER_MS:        i64 = 1000000;
+const SCTP_OOO_MAX_SLOTS:    i64 = 16;
+const SCTP_OOO_CHUNK_CAP:    i64 = 1536;
+const SCTP_DCEP_RETX_MAX:    i64 = 4;
+const SCTP_DCEP_ACK_PKT_CAP: i64 = 40;
+
+var g_sctp_cookie_rnd:   u8[>..] = [];
+var g_sctp_ooo_payload:  u8[>..] = [];
+var g_sctp_dcep_ack_pkt: u8[>..] = [];
+
+struct SctpOooEntry {
+    valid:     bool       = false,
+    tsn:       u32        = 0,
+    stream_id: u16        = 0,
+    ssn:       u16        = 0,
+    flags:     u8         = 0,
+    ppid:      u32        = 0,
+    payload:   u8[..1536] = [],
+}
+
+struct SctpPendingDcepAck {
+    valid: bool     = false,
+    tsn:   u32      = 0,
+    data:  u8[..40] = [],
+}
 
 struct SctpAssoc {
-    established:       bool         = false,
-    local_tag:         u32          = 0,
-    remote_tag:        u32          = 0,
-    local_tsn:         u32          = 0,
-    remote_tsn:        u32          = 0,
-    has_remote_tsn:    bool         = false,
-    cum_tsn_acked:     u32          = 0,
-    has_cum_acked:     bool         = false,
-    rto_ns:            i64          = SCTP_RTO_INIT_NS,
-    unacked_count:     i32          = 0,
-    retx_sent:         u64          = 0,
-    fast_retx_cnt:     u64          = 0,
-    rto_retx_cnt:      u64          = 0,
-    reliable_stream:   u16          = 0,
-    unreliable_stream: u16          = 1,
-    reliable_ssn:      u16          = 0,
-    unreliable_ssn:    u16          = 0,
-    reliable_open:     bool         = false,
-    unreliable_open:   bool         = false,
-    frag_active:       bool         = false,
-    sctp_seg_rem:      u8           = 0,
-    frag_buf:          u8[..262144] = [],
+    established:        bool                  = false,
+    local_tag:          u32                   = 0,
+    remote_tag:         u32                   = 0,
+    state_cookie:       u8[8]                 = [0; 8],
+    state_cookie_set:   bool                  = false,
+    local_tsn:          u32                   = 0,
+    remote_tsn:         u32                   = 0,
+    has_remote_tsn:     bool                  = false,
+    cum_tsn_acked:      u32                   = 0,
+    has_cum_acked:      bool                  = false,
+    rto_ns:             i64                   = SCTP_RTO_INIT_NS,
+    unacked_count:      i32                   = 0,
+    retx_sent:          u64                   = 0,
+    fast_retx_cnt:      u64                   = 0,
+    rto_retx_cnt:       u64                   = 0,
+    reliable_stream:    u16                   = 0,
+    unreliable_stream:  u16                   = 1,
+    reliable_ssn:       u16                   = 0,
+    unreliable_ssn:     u16                   = 0,
+    reliable_open:      bool                  = false,
+    unreliable_open:    bool                  = false,
+    frag_active:        bool                  = false,
+    sctp_in_msg:        bool                  = false,
+    sctp_seg_rem:       u8                    = 0,
+    frag_buf:           u8[..262144]          = [],
+    next_deliver_tsn:   u32                   = 0,
+    has_next_deliver:   bool                  = false,
+    ooo_count:          i64                   = 0,
+    ooo_buf:            SctpOooEntry[16]      = [SctpOooEntry {}; 16],
+    dcep_pending_count: i64                   = 0,
+    dcep_pending_retx:  SctpPendingDcepAck[4] = [SctpPendingDcepAck {}; 4],
     cc: SctpCcState = SctpCcState {
         rto_ms:     SCTP_RTO_INIT_NS / SCTP_NS_PER_MS,
         rto_min_ms: SCTP_RTO_INIT_NS / SCTP_NS_PER_MS,
@@ -47,7 +81,109 @@ struct SctpAssoc {
     sack_tracker: SctpSackTracker = SctpSackTracker {},
 }
 
+fn sctp_reset_ooo_buf(assoc: SctpAssoc&) {
+    for i in SCTP_OOO_MAX_SLOTS {
+        assoc.ooo_buf[i].valid = false;
+        assoc.ooo_buf[i].tsn = 0;
+        assoc.ooo_buf[i].stream_id = 0;
+        assoc.ooo_buf[i].ssn = 0;
+        assoc.ooo_buf[i].flags = 0;
+        assoc.ooo_buf[i].ppid = 0;
+        assoc.ooo_buf[i].payload.clear();
+    }
+    assoc.ooo_count = 0;
+    assoc.next_deliver_tsn = 0;
+    assoc.has_next_deliver = false;
+}
+
+fn sctp_reset_dcep_pending(assoc: SctpAssoc&) {
+    for i in SCTP_DCEP_RETX_MAX {
+        assoc.dcep_pending_retx[i].valid = false;
+        assoc.dcep_pending_retx[i].tsn = 0;
+        assoc.dcep_pending_retx[i].data.clear();
+    }
+    assoc.dcep_pending_count = 0;
+}
+
+fn sctp_queue_pending_dcep_retx(assoc: SctpAssoc&, tsn: u32, pkt: const u8[:]) {
+    if pkt.len <= 0 || pkt.len > SCTP_DCEP_ACK_PKT_CAP { return; }
+    var slot: i64 = -1;
+    for i in SCTP_DCEP_RETX_MAX {
+        if !assoc.dcep_pending_retx[i].valid {
+            slot = i;
+            break;
+        }
+    }
+    if slot < 0 { slot = 0; }
+    if !assoc.dcep_pending_retx[slot].valid {
+        assoc.dcep_pending_count++;
+    }
+    assoc.dcep_pending_retx[slot].valid = true;
+    assoc.dcep_pending_retx[slot].tsn = tsn;
+    assoc.dcep_pending_retx[slot].data.clear();
+    for i in pkt.len {
+        assoc.dcep_pending_retx[slot].data.push(pkt[i]);
+    }
+}
+
+fn sctp_ooo_find_tsn(assoc: SctpAssoc&, tsn: u32) -> i64 {
+    for i in SCTP_OOO_MAX_SLOTS {
+        if assoc.ooo_buf[i].valid && assoc.ooo_buf[i].tsn == tsn {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn sctp_ooo_find_free_slot(assoc: SctpAssoc&) -> i64 {
+    for i in SCTP_OOO_MAX_SLOTS {
+        if !assoc.ooo_buf[i].valid {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn sctp_ooo_store(
+    assoc:     SctpAssoc&,
+    tsn:       u32,
+    stream_id: u16,
+    ssn:       u16,
+    flags:     u8,
+    ppid:      u32,
+    payload:   const u8[:],
+) -> bool {
+    if payload.len > SCTP_OOO_CHUNK_CAP { return false; }
+    if sctp_ooo_find_tsn(assoc, tsn) >= 0 { return true; }
+    let slot = sctp_ooo_find_free_slot(assoc);
+    if slot < 0 { return false; }
+    assoc.ooo_buf[slot].valid = true;
+    assoc.ooo_buf[slot].tsn = tsn;
+    assoc.ooo_buf[slot].stream_id = stream_id;
+    assoc.ooo_buf[slot].ssn = ssn;
+    assoc.ooo_buf[slot].flags = flags;
+    assoc.ooo_buf[slot].ppid = ppid;
+    assoc.ooo_buf[slot].payload.clear();
+    for i in payload.len {
+        assoc.ooo_buf[slot].payload.push(payload[i]);
+    }
+    assoc.ooo_count++;
+    return true;
+}
+
+fn sctp_ooo_prune_up_to(assoc: SctpAssoc&, cum_tsn: u32) {
+    for i in SCTP_OOO_MAX_SLOTS {
+        if assoc.ooo_buf[i].valid && sctp_tsn_le(assoc.ooo_buf[i].tsn, cum_tsn) {
+            assoc.ooo_buf[i].valid = false;
+            assoc.ooo_buf[i].payload.clear();
+            if assoc.ooo_count > 0 { assoc.ooo_count--; }
+        }
+    }
+}
+
 fn sctp_init_cc(assoc: SctpAssoc&, peer_rwnd: i64) {
+    sctp_reset_ooo_buf(assoc);
+    sctp_reset_dcep_pending(assoc);
     sctp_cc_init(assoc.cc, SCTP_CC_DEFAULT_MTU, peer_rwnd);
     let min_ms = SCTP_RTO_INIT_NS / SCTP_NS_PER_MS;
     let max_ms = SCTP_RTO_MAX_NS / SCTP_NS_PER_MS;
@@ -64,9 +200,35 @@ fn sctp_prepare_burst(assoc: SctpAssoc&) {
     sctp_cc_apply_max_burst(assoc.cc);
 }
 
+fn sctp_reset_cookie(assoc: SctpAssoc&) {
+    for i in SCTP_STATE_COOKIE_LEN {
+        assoc.state_cookie[i] = 0;
+    }
+    assoc.state_cookie_set = false;
+}
+
+fn sctp_generate_cookie(assoc: SctpAssoc&) -> bool {
+    sctp_reset_cookie(assoc);
+    g_sctp_cookie_rnd.clear();
+    auth::random_bytes(SCTP_STATE_COOKIE_LEN, g_sctp_cookie_rnd);
+    if g_sctp_cookie_rnd.len != SCTP_STATE_COOKIE_LEN {
+        for i in g_sctp_cookie_rnd.len { g_sctp_cookie_rnd[i] = 0; }
+        g_sctp_cookie_rnd.clear();
+        return false;
+    }
+    for i in SCTP_STATE_COOKIE_LEN {
+        assoc.state_cookie[i] = g_sctp_cookie_rnd[i];
+    }
+    for i in g_sctp_cookie_rnd.len { g_sctp_cookie_rnd[i] = 0; }
+    g_sctp_cookie_rnd.clear();
+    assoc.state_cookie_set = true;
+    return true;
+}
+
 fn sctp_append_init_ack(out: u8[>..]&, assoc: SctpAssoc&) {
-    // 20-byte INIT-ACK fixed header + 8-byte State Cookie TLV + 4-byte Forward-TSN-Supported TLV
-    let chunk_len: u16 = 32;
+    // 20-byte INIT-ACK fixed header + 12-byte State Cookie TLV (4B header + 8B random cookie)
+    // + 4-byte Forward-TSN-Supported TLV
+    let chunk_len: u16 = 36;
     out.push(SCTP_CHUNK_INIT_ACK);
     out.push(0);
     binary::write_u16be(out, chunk_len);
@@ -76,10 +238,12 @@ fn sctp_append_init_ack(out: u8[>..]&, assoc: SctpAssoc&) {
     binary::write_u16be(out, SCTP_NUM_STREAMS);
     binary::write_u32be(out, assoc.local_tsn);
 
-    // Minimal State Cookie parameter (type 0x0007)
+    // Random 64-bit State Cookie parameter (type 0x0007, length 12)
     binary::write_u16be(out, SCTP_PARAM_STATE_COOKIE);
-    binary::write_u16be(out, 8);
-    binary::write_u32be(out, assoc.local_tag ^ assoc.remote_tag ^ 0x4C574E4E);
+    binary::write_u16be(out, (4 + SCTP_STATE_COOKIE_LEN) as u16);
+    for i in SCTP_STATE_COOKIE_LEN {
+        out.push(assoc.state_cookie[i]);
+    }
 
     // RFC 3758 / RFC 8831 Forward-TSN-Supported parameter (type 0xC000, len 4)
     binary::write_u16be(out, SCTP_PARAM_FORWARD_TSN_SUPPORT);
@@ -107,13 +271,24 @@ fn sctp_handle_dcep(
     let label = payload[12..12 + label_len];
     var ack_ssn: u16 = 0;
     if sctp_bytes_eq(label, "ReliableDataChannel") {
-        assoc.reliable_stream = stream_id;
-        assoc.reliable_open = true;
+        // RFC 8832 s5.2 & s6: Each newly opened stream starts ordered SSN numbering at 0.
+        if !assoc.reliable_open || assoc.reliable_stream != stream_id {
+            assoc.reliable_stream = stream_id;
+            assoc.reliable_open = true;
+            assoc.reliable_ssn = 0;
+            assoc.frag_buf.clear();
+            assoc.frag_active = false;
+            assoc.sctp_in_msg = false;
+            assoc.sctp_seg_rem = 0;
+        }
         ack_ssn = assoc.reliable_ssn;
         assoc.reliable_ssn = sctp_inc_u16(assoc.reliable_ssn);
     } else if sctp_bytes_eq(label, "UnreliableDataChannel") {
-        assoc.unreliable_stream = stream_id;
-        assoc.unreliable_open = true;
+        if !assoc.unreliable_open || assoc.unreliable_stream != stream_id {
+            assoc.unreliable_stream = stream_id;
+            assoc.unreliable_open = true;
+            assoc.unreliable_ssn = 0;
+        }
         ack_ssn = assoc.unreliable_ssn;
         assoc.unreliable_ssn = sctp_inc_u16(assoc.unreliable_ssn);
     }
@@ -121,17 +296,35 @@ fn sctp_handle_dcep(
     format(dlog, "NetherNet DCEP channel opened: ", label, " (stream=", stream_id, ")");
     logging::info("bedrock", dlog);
 
+    let ack_tsn = assoc.local_tsn;
     sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
     let ack_body: u8[1] = [DCEP_MSG_ACK];
     sctp_append_data_chunk(
         sctp_reply_out,
         SCTP_DATA_FLAG_BE,
-        assoc.local_tsn,
+        ack_tsn,
         stream_id,
         ack_ssn,
         SCTP_PPID_DCEP,
         ack_body,
     );
+
+    // Stage finalized standalone DATA_CHANNEL_ACK packet for sctp_retx_record() enrollment
+    // so UDP loss triggers RFC 4960 fast/RTO retransmission instead of stalling the stream.
+    g_sctp_dcep_ack_pkt.clear();
+    sctp_ensure_header(g_sctp_dcep_ack_pkt, src_port, dst_port, assoc.remote_tag);
+    sctp_append_data_chunk(
+        g_sctp_dcep_ack_pkt,
+        SCTP_DATA_FLAG_BE,
+        ack_tsn,
+        stream_id,
+        ack_ssn,
+        SCTP_PPID_DCEP,
+        ack_body,
+    );
+    sctp_finalize_packet(g_sctp_dcep_ack_pkt);
+    sctp_queue_pending_dcep_retx(assoc, ack_tsn, g_sctp_dcep_ack_pkt);
+
     assoc.local_tsn = sctp_inc_u32(assoc.local_tsn);
 }
 
@@ -148,7 +341,9 @@ fn sctp_handle_binary_payload(
     // Mojang NetherNetOnboardingGuide.md s6.1:
     // UnreliableDataChannel does NOT support fragmentation; header byte MUST be 0,
     // and delivery MUST NOT interfere with ReliableDataChannel reassembly state.
-    if stream_id == assoc.unreliable_stream && stream_id != assoc.reliable_stream {
+    let is_unrel = stream_id == assoc.unreliable_stream
+        && (stream_id != assoc.reliable_stream || (assoc.unreliable_open && !assoc.reliable_open));
+    if is_unrel {
         if !is_b || !is_e || payload.len < 1 || payload[0] != 0 { return; }
         app_msg_out.clear();
         for i in 1..payload.len {
@@ -168,6 +363,14 @@ fn sctp_handle_binary_payload(
     var frag = payload;
     if is_b {
         if payload.len < 1 { return; }
+        if assoc.sctp_in_msg {
+            // Previous SCTP user message never terminated with E=1; discard corrupted fragment buffer.
+            assoc.frag_buf.clear();
+            assoc.frag_active = false;
+            assoc.sctp_in_msg = false;
+            assoc.sctp_seg_rem = 0;
+            return;
+        }
         let hdr = payload[0];
         frag = payload[1..];
         if !assoc.frag_active {
@@ -179,19 +382,24 @@ fn sctp_handle_binary_payload(
             if assoc.sctp_seg_rem == 0 || hdr != assoc.sctp_seg_rem - 1 {
                 assoc.frag_buf.clear();
                 assoc.frag_active = false;
+                assoc.sctp_in_msg = false;
                 assoc.sctp_seg_rem = 0;
                 return;
             }
             assoc.sctp_seg_rem = hdr;
         }
-    } else if !assoc.frag_active {
-        // Drop orphan SCTP continuation chunk with no active reassembly.
+        assoc.sctp_in_msg = !is_e;
+    } else if !assoc.frag_active || !assoc.sctp_in_msg {
+        // Drop orphan SCTP continuation chunk with no open multi-chunk SCTP user message.
         return;
+    } else if is_e {
+        assoc.sctp_in_msg = false;
     }
 
     if assoc.frag_buf.len + frag.len > SCTP_FRAG_BUF_CAP {
         assoc.frag_buf.clear();
         assoc.frag_active = false;
+        assoc.sctp_in_msg = false;
         assoc.sctp_seg_rem = 0;
         return;
     }
@@ -205,6 +413,69 @@ fn sctp_handle_binary_payload(
         }
         assoc.frag_buf.clear();
         assoc.frag_active = false;
+        assoc.sctp_in_msg = false;
+    }
+}
+
+fn sctp_dispatch_data_chunk(
+    assoc:          SctpAssoc&,
+    src_port:       u16,
+    dst_port:       u16,
+    stream_id:      u16,
+    chunk_flags:    u8,
+    ppid:           u32,
+    payload:        const u8[:],
+    sctp_reply_out: u8[>..]&,
+    app_msg_out:    u8[>..]&,
+) {
+    if ppid == SCTP_PPID_DCEP {
+        sctp_handle_dcep(assoc, src_port, dst_port, stream_id, payload, sctp_reply_out);
+    } else if ppid == SCTP_PPID_BINARY {
+        sctp_handle_binary_payload(assoc, stream_id, chunk_flags, payload, app_msg_out);
+    }
+}
+
+fn sctp_ooo_drain_contiguous(
+    assoc:          SctpAssoc&,
+    src_port:       u16,
+    dst_port:       u16,
+    sctp_reply_out: u8[>..]&,
+    app_msg_out:    u8[>..]&,
+) {
+    if !assoc.has_next_deliver || !assoc.sack_tracker.initialized { return; }
+    while sctp_tsn_le(assoc.next_deliver_tsn, assoc.sack_tracker.cum_tsn_ack) {
+        if assoc.ooo_count == 0 {
+            assoc.next_deliver_tsn = sctp_inc_u32(assoc.sack_tracker.cum_tsn_ack);
+            break;
+        }
+        let idx = sctp_ooo_find_tsn(assoc, assoc.next_deliver_tsn);
+        if idx >= 0 {
+            if assoc.ooo_buf[idx].ppid == SCTP_PPID_BINARY && app_msg_out.len > 0 {
+                break;
+            }
+            let e_sid = assoc.ooo_buf[idx].stream_id;
+            let e_flags = assoc.ooo_buf[idx].flags;
+            let e_ppid = assoc.ooo_buf[idx].ppid;
+            g_sctp_ooo_payload.clear();
+            for k in assoc.ooo_buf[idx].payload.len {
+                g_sctp_ooo_payload.push(assoc.ooo_buf[idx].payload[k]);
+            }
+            assoc.ooo_buf[idx].valid = false;
+            assoc.ooo_buf[idx].payload.clear();
+            if assoc.ooo_count > 0 { assoc.ooo_count--; }
+            sctp_dispatch_data_chunk(
+                assoc,
+                src_port,
+                dst_port,
+                e_sid,
+                e_flags,
+                e_ppid,
+                g_sctp_ooo_payload,
+                sctp_reply_out,
+                app_msg_out,
+            );
+        }
+        assoc.next_deliver_tsn = sctp_inc_u32(assoc.next_deliver_tsn);
     }
 }
 
@@ -237,9 +508,9 @@ fn sctp_handle_packet(
             if init_clen < 4 || SCTP_HEADER_LEN + init_clen > pkt.len || SCTP_HEADER_LEN + init_padded < pkt.len {
                 return false;
             }
-        } else if first_type == SCTP_CHUNK_ABORT {
-            let abort_t_hdr = (first_flags & 0x01) != 0;
-            if abort_t_hdr {
+        } else if first_type == SCTP_CHUNK_ABORT || first_type == SCTP_CHUNK_SHUTDOWN_COMPLETE {
+            let t_bit_hdr = (first_flags & 0x01) != 0;
+            if t_bit_hdr {
                 if assoc.remote_tag == 0 || pkt_vtag != assoc.remote_tag { return false; }
             } else if assoc.local_tag != 0 && pkt_vtag != assoc.local_tag {
                 return false;
@@ -264,20 +535,29 @@ fn sctp_handle_packet(
             if chunk_len < SCTP_INIT_MIN_LEN { return false; }
             let init_tag, ok_it = binary::read_u32be(pkt, off + 4);
             let init_a_rwnd, ok_rwnd = binary::read_u32be(pkt, off + 8);
+            let init_os, ok_os = binary::read_u16be(pkt, off + 12);
+            let init_mis, ok_mis = binary::read_u16be(pkt, off + 14);
             let init_tsn, ok_tsn = binary::read_u32be(pkt, off + 16);
-            if !ok_it || !ok_rwnd || !ok_tsn || init_tag == 0 { return false; }
+            if !ok_it || !ok_rwnd || !ok_os || !ok_mis || !ok_tsn || init_tag == 0 || init_os == 0 || init_mis == 0 {
+                return false;
+            }
 
             assoc.remote_tag = init_tag;
             sctp_sack_init(assoc.sack_tracker, init_tsn);
             assoc.remote_tsn = assoc.sack_tracker.cum_tsn_ack;
             assoc.has_remote_tsn = false;
+            assoc.has_cum_acked = false;
+            assoc.cum_tsn_acked = 0;
             sctp_init_cc(assoc, init_a_rwnd);
+            assoc.next_deliver_tsn = init_tsn;
+            assoc.has_next_deliver = true;
             assoc.established = false;
             assoc.reliable_open = false;
             assoc.unreliable_open = false;
             assoc.reliable_ssn = 0;
             assoc.unreliable_ssn = 0;
             assoc.frag_active = false;
+            assoc.sctp_in_msg = false;
             assoc.sctp_seg_rem = 0;
             assoc.frag_buf.clear();
             if assoc.local_tag == 0 {
@@ -285,6 +565,9 @@ fn sctp_handle_packet(
             }
             if assoc.local_tsn == 0 {
                 assoc.local_tsn = (init_tsn ^ 0x13572468) | 1;
+            }
+            if !sctp_generate_cookie(assoc) {
+                return false;
             }
 
             sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
@@ -294,39 +577,49 @@ fn sctp_handle_packet(
             if assoc.local_tag != 0 && pkt_vtag != assoc.local_tag { return false; }
             if assoc.remote_tag == 0 { return false; }
             // Legacy empty 4-byte COOKIE_ECHO preserved for tests/test_sctp_retx.goose:327-329;
-            // non-empty COOKIE_ECHO must carry the valid 4-byte State Cookie (chunk_len >= 8).
+            // non-empty COOKIE_ECHO must carry the exact 8-byte random State Cookie (chunk_len == 12).
             if chunk_len != 4 {
-                if chunk_len < 8 { return false; }
-                let cookie, ok_ck = binary::read_u32be(pkt, off + 4);
-                let expected_cookie = assoc.local_tag ^ assoc.remote_tag ^ 0x4C574E4E;
-                if !ok_ck || cookie != expected_cookie { return false; }
+                if !assoc.state_cookie_set || chunk_len != 4 + SCTP_STATE_COOKIE_LEN { return false; }
+                let cookie = pkt[off + 4..off + 4 + SCTP_STATE_COOKIE_LEN];
+                if !sctp_ct_eq(cookie, assoc.state_cookie) { return false; }
             }
             assoc.established = true;
             sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
             sctp_append_simple_chunk(sctp_reply_out, SCTP_CHUNK_COOKIE_ACK);
         } else if chunk_type == SCTP_CHUNK_HEARTBEAT {
+            if assoc.local_tag == 0 || assoc.remote_tag == 0 { return false; }
             let hb_payload = pkt[off + 4..off + chunk_len];
             sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
             sctp_append_heartbeat_ack(sctp_reply_out, hb_payload);
         } else if chunk_type == SCTP_CHUNK_SHUTDOWN {
+            if assoc.local_tag == 0 || assoc.remote_tag == 0 { return false; }
             assoc.established = false;
+            sctp_reset_cookie(assoc);
             assoc.reliable_open = false;
             assoc.unreliable_open = false;
             assoc.frag_active = false;
+            assoc.sctp_in_msg = false;
             assoc.sctp_seg_rem = 0;
             assoc.frag_buf.clear();
+            sctp_reset_ooo_buf(assoc);
+            sctp_reset_dcep_pending(assoc);
             sctp_sack_reset(assoc.sack_tracker);
             assoc.has_remote_tsn = false;
             assoc.remote_tsn = 0;
             sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
             sctp_append_simple_chunk(sctp_reply_out, SCTP_CHUNK_SHUTDOWN_ACK);
         } else if chunk_type == SCTP_CHUNK_SHUTDOWN_ACK {
+            if assoc.local_tag == 0 || assoc.remote_tag == 0 { return false; }
             assoc.established = false;
+            sctp_reset_cookie(assoc);
             assoc.reliable_open = false;
             assoc.unreliable_open = false;
             assoc.frag_active = false;
+            assoc.sctp_in_msg = false;
             assoc.sctp_seg_rem = 0;
             assoc.frag_buf.clear();
+            sctp_reset_ooo_buf(assoc);
+            sctp_reset_dcep_pending(assoc);
             sctp_sack_reset(assoc.sack_tracker);
             assoc.has_remote_tsn = false;
             assoc.remote_tsn = 0;
@@ -340,23 +633,44 @@ fn sctp_handle_packet(
                 return false;
             }
             assoc.established = false;
+            sctp_reset_cookie(assoc);
             assoc.reliable_open = false;
             assoc.unreliable_open = false;
             assoc.frag_active = false;
+            assoc.sctp_in_msg = false;
             assoc.sctp_seg_rem = 0;
             assoc.frag_buf.clear();
+            sctp_reset_ooo_buf(assoc);
+            sctp_reset_dcep_pending(assoc);
             sctp_sack_reset(assoc.sack_tracker);
             assoc.has_remote_tsn = false;
             assoc.remote_tsn = 0;
         } else if chunk_type == SCTP_CHUNK_SACK {
             // Handled by sctp_process_packet_sacks without direct reply
         } else if chunk_type == SCTP_CHUNK_FORWARD_TSN {
-            if chunk_len < 8 { return false; }
+            if !assoc.established || chunk_len < 8 || ((chunk_len - 8) % 4) != 0 { return false; }
             let new_cum_tsn, ok_ft = binary::read_u32be(pkt, off + 4);
             if ok_ft {
+                var foff = off + 8;
+                while foff + 4 <= off + chunk_len {
+                    let fsid, ok_fs = binary::read_u16be(pkt, foff);
+                    if ok_fs && fsid == assoc.reliable_stream && assoc.frag_active {
+                        assoc.frag_buf.clear();
+                        assoc.frag_active = false;
+                        assoc.sctp_in_msg = false;
+                        assoc.sctp_seg_rem = 0;
+                    }
+                    foff += 4;
+                }
                 if sctp_sack_advance_cum_tsn(assoc.sack_tracker, new_cum_tsn) {
                     assoc.remote_tsn = assoc.sack_tracker.cum_tsn_ack;
                     assoc.has_remote_tsn = assoc.sack_tracker.initialized;
+                    sctp_ooo_prune_up_to(assoc, new_cum_tsn);
+                    if !assoc.has_next_deliver || sctp_tsn_le(assoc.next_deliver_tsn, new_cum_tsn) {
+                        assoc.next_deliver_tsn = sctp_inc_u32(new_cum_tsn);
+                        assoc.has_next_deliver = true;
+                    }
+                    sctp_ooo_drain_contiguous(assoc, src_port, dst_port, sctp_reply_out, app_msg_out);
                 }
                 need_sack = true;
             }
@@ -365,27 +679,114 @@ fn sctp_handle_packet(
             if !assoc.established || chunk_len < SCTP_DATA_HDR_LEN { return false; }
             let tsn, ok_t = binary::read_u32be(pkt, off + 4);
             let stream_id, ok_sid = binary::read_u16be(pkt, off + 8);
-            let _, ok_ssn = binary::read_u16be(pkt, off + 10);
+            let ssn, ok_ssn = binary::read_u16be(pkt, off + 10);
             let ppid, ok_ppid = binary::read_u32be(pkt, off + 12);
             if !ok_t || !ok_sid || !ok_ssn || !ok_ppid { return false; }
+
+            sctp_ooo_drain_contiguous(assoc, src_port, dst_port, sctp_reply_out, app_msg_out);
+
+            let payload = pkt[off + SCTP_DATA_HDR_LEN..off + chunk_len];
+            let is_unordered = (chunk_flags & SCTP_DATA_FLAG_U) != 0;
 
             // Guard single-message app_msg_out against silent overwrite on bundled complete binary DATA:
             // leave trailing binary DATA un-ACKed so the sender retransmits it cleanly.
             if !(ppid == SCTP_PPID_BINARY && app_msg_out.len > 0) {
-                let sack_status = sctp_sack_record_tsn(assoc.sack_tracker, tsn);
-                assoc.remote_tsn = assoc.sack_tracker.cum_tsn_ack;
-                assoc.has_remote_tsn = assoc.sack_tracker.initialized;
-                need_sack = true;
+                if !is_unordered {
+                    // Ordered DATA chunk (e.g. ReliableDataChannel / DCEP):
+                    // buffer OOO chunks until missing preceding TSNs arrive, and never gap-ACK
+                    // an OOO chunk that exceeds the reorder buffer capacity.
+                    let is_ooo_ordered = assoc.sack_tracker.initialized
+                        && sctp_tsn_after(tsn, sctp_inc_u32(assoc.sack_tracker.cum_tsn_ack));
+                    if is_ooo_ordered {
+                        let already_buffered = sctp_ooo_find_tsn(assoc, tsn) >= 0;
+                        if already_buffered {
+                            let _ = sctp_sack_record_tsn(assoc.sack_tracker, tsn);
+                            assoc.remote_tsn = assoc.sack_tracker.cum_tsn_ack;
+                            assoc.has_remote_tsn = assoc.sack_tracker.initialized;
+                            need_sack = true;
+                        } else if payload.len <= SCTP_OOO_CHUNK_CAP && sctp_ooo_find_free_slot(assoc) >= 0 {
+                            let sack_status = sctp_sack_record_tsn(assoc.sack_tracker, tsn);
+                            assoc.remote_tsn = assoc.sack_tracker.cum_tsn_ack;
+                            assoc.has_remote_tsn = assoc.sack_tracker.initialized;
+                            need_sack = true;
+                            if sack_status == SCTP_SACK_STATUS_OUT_OF_ORDER {
+                                let _ = sctp_ooo_store(assoc, tsn, stream_id, ssn, chunk_flags, ppid, payload);
+                            }
+                        } else {
+                            // Unbufferable OOO ordered chunk: emit SACK without gap-ACKing this TSN
+                            // so the peer retransmits it cleanly in order.
+                            need_sack = true;
+                        }
+                    } else {
+                        let sack_status = sctp_sack_record_tsn(assoc.sack_tracker, tsn);
+                        assoc.remote_tsn = assoc.sack_tracker.cum_tsn_ack;
+                        assoc.has_remote_tsn = assoc.sack_tracker.initialized;
+                        need_sack = true;
+                        if sack_status == SCTP_SACK_STATUS_IN_ORDER {
+                            if !assoc.has_next_deliver {
+                                assoc.next_deliver_tsn = tsn;
+                                assoc.has_next_deliver = true;
+                            }
+                            if tsn == assoc.next_deliver_tsn {
+                                sctp_dispatch_data_chunk(
+                                    assoc,
+                                    src_port,
+                                    dst_port,
+                                    stream_id,
+                                    chunk_flags,
+                                    ppid,
+                                    payload,
+                                    sctp_reply_out,
+                                    app_msg_out,
+                                );
+                                assoc.next_deliver_tsn = sctp_inc_u32(assoc.next_deliver_tsn);
+                            } else if sctp_tsn_after(tsn, assoc.next_deliver_tsn) {
+                                let _ = sctp_ooo_store(assoc, tsn, stream_id, ssn, chunk_flags, ppid, payload);
+                            }
+                            sctp_ooo_drain_contiguous(assoc, src_port, dst_port, sctp_reply_out, app_msg_out);
+                        }
+                    }
+                } else {
+                    // Unordered DATA chunk (U=1, e.g. UnreliableDataChannel): deliver immediately on arrival
+                    // while suppressing duplicates via sack_tracker.
+                    let sack_status = sctp_sack_record_tsn(assoc.sack_tracker, tsn);
+                    assoc.remote_tsn = assoc.sack_tracker.cum_tsn_ack;
+                    assoc.has_remote_tsn = assoc.sack_tracker.initialized;
+                    need_sack = true;
 
-                if sack_status == SCTP_SACK_STATUS_IN_ORDER || sack_status == SCTP_SACK_STATUS_OUT_OF_ORDER {
-                    let payload = pkt[off + SCTP_DATA_HDR_LEN..off + chunk_len];
-                    if ppid == SCTP_PPID_DCEP {
-                        sctp_handle_dcep(assoc, src_port, dst_port, stream_id, payload, sctp_reply_out);
-                    } else if ppid == SCTP_PPID_BINARY {
-                        sctp_handle_binary_payload(assoc, stream_id, chunk_flags, payload, app_msg_out);
+                    if sack_status == SCTP_SACK_STATUS_IN_ORDER || sack_status == SCTP_SACK_STATUS_OUT_OF_ORDER {
+                        if sack_status == SCTP_SACK_STATUS_IN_ORDER && !assoc.has_next_deliver {
+                            assoc.next_deliver_tsn = sctp_inc_u32(tsn);
+                            assoc.has_next_deliver = true;
+                        }
+                        sctp_dispatch_data_chunk(
+                            assoc,
+                            src_port,
+                            dst_port,
+                            stream_id,
+                            chunk_flags,
+                            ppid,
+                            payload,
+                            sctp_reply_out,
+                            app_msg_out,
+                        );
+                        if sack_status == SCTP_SACK_STATUS_IN_ORDER {
+                            sctp_ooo_drain_contiguous(assoc, src_port, dst_port, sctp_reply_out, app_msg_out);
+                        }
                     }
                 }
             }
+        } else if chunk_type == SCTP_CHUNK_INIT_ACK
+            || chunk_type == SCTP_CHUNK_HEARTBEAT_ACK
+            || chunk_type == SCTP_CHUNK_ERROR
+            || chunk_type == SCTP_CHUNK_COOKIE_ACK
+            || chunk_type == SCTP_CHUNK_SHUTDOWN_COMPLETE
+            || chunk_type == 12
+            || chunk_type == 13 {
+            // Known control chunks requiring no direct reply in passive server mode.
+        } else if (chunk_type & 0x80) == 0 {
+            // RFC 4960 s3.2 / RFC 9260 s3.2: upper 2 bits 00/01 stop processing further chunks in packet.
+            break;
         }
 
         let padded_len = ((chunk_len + 3) / 4) * 4;
@@ -454,7 +855,8 @@ fn sctp_retx_record(ring: SctpRetxRing&, assoc: SctpAssoc&, tsn: u32, sctp_pkt: 
 }
 
 fn sctp_tsn_add(base: u32, delta: u32) -> u32 {
-    let sum: u64 = (base as u64) + delta;
+    let b:   u64 = base;
+    let sum: u64 = b + delta;
     return (sum & 0xFFFFFFFF) as u32;
 }
 
@@ -504,32 +906,28 @@ fn sctp_process_sack(assoc: SctpAssoc&, ring: SctpRetxRing&, chunk: const u8[:],
     for g in decoded.gap_count {
         let start_off = decoded.gaps[g].start_offset;
         let end_off = decoded.gaps[g].end_offset;
+        let gap_start = sctp_tsn_add(cum_tsn, start_off);
         let gap_end = sctp_tsn_add(cum_tsn, end_off);
         if !has_gap || sctp_tsn_after(gap_end, highest_gap_tsn) {
             highest_gap_tsn = gap_end;
             has_gap = true;
         }
-        var d: u32 = start_off;
-        let end_u32: u32 = end_off;
-        var steps: i32 = 0;
-        while d <= end_u32 && steps < 128 {
-            let tsn = sctp_tsn_add(cum_tsn, d);
-            let slot = (tsn & SCTP_RETX_MASK) as i64;
-            if ring.entries[slot].valid && ring.entries[slot].tsn == tsn {
-                if !ring.entries[slot].acked {
-                    if !ring.entries[slot].fast_retx {
-                        newly_acked_bytes += ring.entries[slot].len;
+        // Scan bounded retx ring directly so large gap blocks (>256 TSNs) never truncate.
+        for i in SCTP_RETX_SLOTS {
+            if !ring.entries[i].valid { continue; }
+            if sctp_tsn_in_range(ring.entries[i].tsn, gap_start, gap_end) {
+                if !ring.entries[i].acked {
+                    if !ring.entries[i].fast_retx {
+                        newly_acked_bytes += ring.entries[i].len;
                     }
-                    if !has_rtt && ring.entries[slot].retries == 0 && now_ns >= ring.entries[slot].sent_ns {
-                        rtt_sample_ms = (now_ns - ring.entries[slot].sent_ns) / SCTP_NS_PER_MS;
+                    if !has_rtt && ring.entries[i].retries == 0 && now_ns >= ring.entries[i].sent_ns {
+                        rtt_sample_ms = (now_ns - ring.entries[i].sent_ns) / SCTP_NS_PER_MS;
                         has_rtt = true;
                     }
                 }
-                ring.entries[slot].acked = true;
-                ring.entries[slot].fast_retx = false;
+                ring.entries[i].acked = true;
+                ring.entries[i].fast_retx = false;
             }
-            d++;
-            steps++;
         }
     }
 
@@ -537,7 +935,7 @@ fn sctp_process_sack(assoc: SctpAssoc&, ring: SctpRetxRing&, chunk: const u8[:],
         sctp_cc_update_rtt(assoc.cc, rtt_sample_ms);
     }
     sctp_cc_on_sack(assoc.cc, cum_tsn, cum_advanced, newly_acked_bytes, decoded.a_rwnd);
-    if cum_advanced {
+    if cum_advanced || has_rtt {
         assoc.rto_ns = assoc.cc.rto_ms * SCTP_NS_PER_MS;
     }
 
@@ -568,7 +966,30 @@ fn sctp_process_sack(assoc: SctpAssoc&, ring: SctpRetxRing&, chunk: const u8[:],
     return fast_ready;
 }
 
+fn sctp_flush_pending_dcep_retx(assoc: SctpAssoc&, ring: SctpRetxRing&, now_ns: i64) -> i32 {
+    if assoc.dcep_pending_count == 0 { return 0; }
+    var flushed: i32 = 0;
+    for i in SCTP_DCEP_RETX_MAX {
+        if !assoc.dcep_pending_retx[i].valid { continue; }
+        let tsn = assoc.dcep_pending_retx[i].tsn;
+        g_sctp_dcep_ack_pkt.clear();
+        for k in assoc.dcep_pending_retx[i].data.len {
+            g_sctp_dcep_ack_pkt.push(assoc.dcep_pending_retx[i].data[k]);
+        }
+        assoc.dcep_pending_retx[i].valid = false;
+        assoc.dcep_pending_retx[i].data.clear();
+        if g_sctp_dcep_ack_pkt.len > 0 {
+            if sctp_retx_record(ring, assoc, tsn, g_sctp_dcep_ack_pkt, now_ns) {
+                flushed++;
+            }
+        }
+    }
+    assoc.dcep_pending_count = 0;
+    return flushed;
+}
+
 fn sctp_process_packet_sacks(assoc: SctpAssoc&, ring: SctpRetxRing&, pkt: const u8[:], now_ns: i64) -> i32 {
+    let _ = sctp_flush_pending_dcep_retx(assoc, ring, now_ns);
     if pkt.len < SCTP_HEADER_LEN { return 0; }
     var fast_ready: i32 = 0;
     var off:        i64 = SCTP_HEADER_LEN;
@@ -589,6 +1010,7 @@ fn sctp_process_packet_sacks(assoc: SctpAssoc&, ring: SctpRetxRing&, pkt: const 
 }
 
 fn sctp_pop_fast_retx(ring: SctpRetxRing&, assoc: SctpAssoc&, now_ns: i64, out_pkt: u8[>..]&) -> bool {
+    let _ = sctp_flush_pending_dcep_retx(assoc, ring, now_ns);
     out_pkt.clear();
     for i in SCTP_RETX_SLOTS {
         if ring.entries[i].valid && !ring.entries[i].acked && ring.entries[i].fast_retx {
@@ -608,6 +1030,7 @@ fn sctp_pop_fast_retx(ring: SctpRetxRing&, assoc: SctpAssoc&, now_ns: i64, out_p
 }
 
 fn sctp_pop_rto_retx(ring: SctpRetxRing&, assoc: SctpAssoc&, now_ns: i64, out_pkt: u8[>..]&) -> bool {
+    let _ = sctp_flush_pending_dcep_retx(assoc, ring, now_ns);
     out_pkt.clear();
     var best_idx: i64 = -1;
     var best_tsn: u32 = 0;
@@ -664,16 +1087,15 @@ fn sctp_build_data_packet(
     if !assoc.established { return false; }
     if SCTP_DATA_HDR_LEN + 1 + segment.len > 65535 { return false; }
 
+    // RFC 4960 s6.6 / RFC 9260 s6.6: Unordered (U=1) DATA chunks carry SSN=0 and do NOT increment SSN.
     var stream_id = assoc.unreliable_stream;
-    var ssn = assoc.unreliable_ssn;
+    var ssn: u16 = 0;
     var flags = SCTP_DATA_FLAG_UBE;
     if reliable {
         stream_id = assoc.reliable_stream;
         ssn = assoc.reliable_ssn;
         assoc.reliable_ssn = sctp_inc_u16(assoc.reliable_ssn);
         flags = SCTP_DATA_FLAG_BE;
-    } else {
-        assoc.unreliable_ssn = sctp_inc_u16(assoc.unreliable_ssn);
     }
 
     sctp_ensure_header(out, src_port, dst_port, assoc.remote_tag);
@@ -721,16 +1143,15 @@ fn sctp_build_app_packet(
             app_msg.len
         };
         let remaining = (total_segs - 1 - seg_idx) as u8;
+        // RFC 4960 s6.6 / RFC 9260 s6.6: Unordered (U=1) DATA chunks carry SSN=0 and do NOT increment SSN.
         var stream_id = assoc.unreliable_stream;
-        var ssn = assoc.unreliable_ssn;
+        var ssn: u16 = 0;
         var flags = SCTP_DATA_FLAG_UBE;
         if reliable {
             stream_id = assoc.reliable_stream;
             ssn = assoc.reliable_ssn;
             assoc.reliable_ssn = sctp_inc_u16(assoc.reliable_ssn);
             flags = SCTP_DATA_FLAG_BE;
-        } else {
-            assoc.unreliable_ssn = sctp_inc_u16(assoc.unreliable_ssn);
         }
         sctp_append_nethernet_data_chunk(
             out,

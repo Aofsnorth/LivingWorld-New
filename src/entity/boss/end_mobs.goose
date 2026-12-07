@@ -125,13 +125,19 @@ fn damage_shulker(s: Shulker&, amount: f32, is_arrow: bool, is_shulker_bullet: b
         s.alive = false;
         return applied, false;
     }
-    // Vanilla 1.17+ / 26.3 Shulker duplication when hit by another Shulker's bullet while open.
+    // Vanilla 1.17+ / 26.3 Shulker.hurtServer: below 50% HP, 25% chance to teleport away
+    // instead of entering hitByShulkerBullet() duplication.
     var dup = false;
-    if is_shulker_bullet && s.peek > 0 && nearby_shulkers < 5 {
-        let clamped_nearby = if nearby_shulkers < 0 { 0 } else { nearby_shulkers };
-        let chance = 1.0 - (clamped_nearby as f32) * 0.2;
-        if r.rand_f32() < chance {
-            dup = true;
+    if is_shulker_bullet {
+        if s.health < SHULKER_MAX_HP * 0.5 && r.rand_int(4) == 0 {
+            return applied, false;
+        }
+        if s.peek > 0 && nearby_shulkers < 5 {
+            let clamped_nearby = if nearby_shulkers < 0 { 0 } else { nearby_shulkers };
+            let chance = 1.0 - (clamped_nearby as f32) * 0.2;
+            if r.rand_f32() < chance {
+                dup = true;
+            }
         }
     }
     return applied, dup;

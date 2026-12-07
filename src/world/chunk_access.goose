@@ -321,12 +321,26 @@ checkfree inline fn biome_index(lx: i32, y: i32, lz: i32) -> i64 {
     return ((ry / 4) as i64) * 16 + ((clz / 4) as i64) * 4 + (clx / 4);
 }
 
+checkfree fn dim_min_y(dim: i32) -> i32 {
+    if dim == -1 || dim == 1 { return 0; }
+    return MIN_Y;
+}
+
+checkfree fn dim_max_y(dim: i32) -> i32 {
+    if dim == -1 || dim == 1 { return 255; }
+    return MAX_Y;
+}
+
 checkfree fn in_bounds(lx: i32, y: i32, lz: i32) -> bool {
     return lx >= 0 && lx < 16 && lz >= 0 && lz < 16 && y >= MIN_Y && y <= MAX_Y;
 }
 
+checkfree fn in_bounds_dim(dim: i32, lx: i32, y: i32, lz: i32) -> bool {
+    return lx >= 0 && lx < 16 && lz >= 0 && lz < 16 && y >= dim_min_y(dim) && y <= dim_max_y(dim);
+}
+
 checkfree fn get_block(c: Chunk&, lx: i32, y: i32, lz: i32) -> u16 {
-    if !in_bounds(lx, y, lz) { return blocks::AIR; }
+    if !in_bounds_dim(c.dim, lx, y, lz) { return blocks::AIR; }
     return get_block_idx(c, block_index(lx, y, lz));
 }
 
@@ -347,7 +361,7 @@ fn find_highest_non_air_section(c: Chunk&) -> i32 {
 }
 
 fn scan_down_world_surface(c: Chunk&, lx: i32, lz: i32, start_y: i32) -> i32, i64 {
-    if start_y < MIN_Y { return MIN_Y - 1, 0; }
+    if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 || start_y < MIN_Y { return MIN_Y, 0; }
     var reads: i64 = 0;
     let col_off = ((lz << 4) + lx) as i64;
     let sh4 = ((lx & 15) << 2) as u64;
@@ -410,11 +424,11 @@ fn scan_down_world_surface(c: Chunk&, lx: i32, lz: i32, start_y: i32) -> i32, i6
         sec--;
         top_dy = 15;
     }
-    return MIN_Y - 1, reads;
+    return MIN_Y, reads;
 }
 
 fn scan_down_motion_blocking(c: Chunk&, lx: i32, lz: i32, start_y: i32) -> i32, i64 {
-    if start_y < MIN_Y { return MIN_Y - 1, 0; }
+    if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 || start_y < MIN_Y { return MIN_Y, 0; }
     var reads: i64 = 0;
     let col_off = ((lz << 4) + lx) as i64;
     let sh4 = ((lx & 15) << 2) as u64;
@@ -477,10 +491,11 @@ fn scan_down_motion_blocking(c: Chunk&, lx: i32, lz: i32, start_y: i32) -> i32, 
         sec--;
         top_dy = 15;
     }
-    return MIN_Y - 1, reads;
+    return MIN_Y, reads;
 }
 
 fn recompute_column_from_sec(c: Chunk&, lx: i32, lz: i32, highest_sec: i32) -> i64 {
+    if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 { return 0; }
     let hidx = (lz * 16 + lx) as i64;
     if highest_sec < 0 {
         c.heightmap[hidx] = MIN_Y as i16;
@@ -494,6 +509,7 @@ fn recompute_column_from_sec(c: Chunk&, lx: i32, lz: i32, highest_sec: i32) -> i
     var found_mb = false;
     var reads: i64 = 0;
     var sec = highest_sec;
+    if sec >= SECTIONS { sec = SECTIONS - 1; }
     while sec >= 0 {
         let tag = c.block_secs[sec];
         if tag < 0 {
@@ -581,7 +597,7 @@ fn recompute_column_from_sec(c: Chunk&, lx: i32, lz: i32, highest_sec: i32) -> i
 }
 
 fn set_block(c: Chunk&, lx: i32, y: i32, lz: i32, state: u16) {
-    if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 || y < MIN_Y || y > MAX_Y { return; }
+    if !in_bounds_dim(c.dim, lx, y, lz) { return; }
     let hidx = (lz * 16 + lx) as i64;
     let was_dirty = is_heightmap_col_dirty_idx(c, hidx);
     let idx = block_index(lx, y, lz);

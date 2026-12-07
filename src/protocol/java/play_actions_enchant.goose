@@ -24,7 +24,8 @@ const ENCHANT_CLUE_NONE:          i16 = -1;
 
 // Per-player enchantment_seed table (keyed by player entity_id; persists across slot edits,
 // re-rolls on successful enchant matching vanilla Player.onEnchantmentPerformed).
-const MAX_ENCHANT_SEEDS: i64 = 256;
+// Sized >= 300 (512 slots) so 300-player sessions never wrap/evict active enchantment seeds (VP-PF03).
+const MAX_ENCHANT_SEEDS: i64 = 512;
 
 struct PlayerEnchantSeed {
     entity_id: i32  = 0,
@@ -32,8 +33,8 @@ struct PlayerEnchantSeed {
     active:    bool = false,
 }
 
-var g_player_enchant_seeds: PlayerEnchantSeed[256] = [PlayerEnchantSeed {}; 256];
-var g_enchant_seed_cursor:  i64                    = 0;
+var g_player_enchant_seeds: PlayerEnchantSeed[MAX_ENCHANT_SEEDS] = [PlayerEnchantSeed {}; MAX_ENCHANT_SEEDS];
+var g_enchant_seed_cursor:  i64                                  = 0;
 
 fn next_positive_enchant_seed(w: world::World&) -> i32 {
     return (w.rng_state.rand_int(2147483646) as i32) + 1;
@@ -62,8 +63,10 @@ fn set_player_enchantment_seed(entity_id: i32, seed: i32) {
         }
     }
     let idx = g_enchant_seed_cursor % MAX_ENCHANT_SEEDS;
-    g_enchant_seed_cursor++;
-    g_player_enchant_seeds[idx] = PlayerEnchantSeed { entity_id: entity_id, seed: normalized, active: true };
+    g_enchant_seed_cursor = (idx + 1) % MAX_ENCHANT_SEEDS;
+    if idx >= 0 && idx < MAX_ENCHANT_SEEDS {
+        g_player_enchant_seeds[idx] = PlayerEnchantSeed { entity_id: entity_id, seed: normalized, active: true };
+    }
 }
 
 fn get_or_init_enchantment_seed(entity_id: i32, w: world::World&) -> i32 {
@@ -181,6 +184,11 @@ fn handle_container_btn_click(
                 } else {
                     c.enchant_slots[1].count -= lapis_need;
                 }
+            }
+            let book_id = item::id_by_name("minecraft:book");
+            let ench_book_id = item::id_by_name("minecraft:enchanted_book");
+            if book_id != item::ITEM_AIR && ench_book_id != item::ITEM_AIR && c.enchant_slots[0].item_id == book_id {
+                c.enchant_slots[0].item_id = ench_book_id;
             }
             let _ = reroll_player_enchantment_seed(c.entity_id, w);
             c.state_id++;

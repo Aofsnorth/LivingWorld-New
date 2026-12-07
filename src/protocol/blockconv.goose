@@ -389,6 +389,9 @@ fn bedrock_to_canonical(runtime_id: u32) -> u16 {
 }
 
 fn bedrock_is_waterlogged(canonical: u16) -> bool {
+    if canonical == blocks::AIR || canonical >= blocks::state_count() {
+        return false;
+    }
     return c_java_is_waterlogged(canonical);
 }
 

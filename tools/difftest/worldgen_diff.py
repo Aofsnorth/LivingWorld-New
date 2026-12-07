@@ -52,6 +52,7 @@ from run_java_oracle import DEFAULT_JAR as DEFAULT_ORACLE_JAR, JavaOracleServer 
 
 
 DEFAULT_SEEDS = [12345, 42, 1337, 1, 20260326]
+DEFAULT_MIN_PARITY = 95.0
 SECTIONS_COUNT = 24
 MIN_Y = -64
 BLOCKS_PER_SECTION = 4096
@@ -108,13 +109,15 @@ def _decode_paletted_container(
     palette: list[int] | None = None
     if bpe <= max_indirect_bits:
         pal_len, pos = decode_varint_from_buf(buf, pos)
+        if pal_len <= 0:
+            raise ValueError(f"Invalid PalettedContainer indirect palette length: {pal_len} (bpe={bpe})")
         palette = []
         for _ in range(pal_len):
             v, pos = decode_varint_from_buf(buf, pos)
             palette.append(v)
     else:
-        if bpe == 0:
-            bpe = direct_bits_fallback
+        if bpe > 64:
+            raise ValueError(f"Invalid PalettedContainer bits-per-entry: {bpe}")
 
     per_long = 64 // bpe
     num_longs = (entry_count + per_long - 1) // per_long
@@ -136,7 +139,12 @@ def _decode_paletted_container(
                 if idx >= entry_count:
                     break
                 pi = (lv >> (j * bpe)) & mask
-                out[idx] = palette[pi] if pi < pal_len else 0
+                if pi >= pal_len:
+                    raise ValueError(
+                        f"Out-of-bounds PalettedContainer palette index {pi} >= palette length {pal_len} "
+                        f"at entry {idx} (bpe={bpe})"
+                    )
+                out[idx] = palette[pi]
                 idx += 1
     else:
         for lv in longs:
@@ -306,8 +314,8 @@ class ChunkCaptureBot(Java263Bot):
                 if has_nbt:
                     pos = _skip_network_nbt(data, pos)
             self.biome_registry = entries
-        except Exception:
-            pass
+        except Exception as exc:
+            self.chunk_decode_errors.append(f"Biome registry decode error: {exc}")
 
     def _handle_play_packet(self, pid: int, data: bytes):
         if pid == 0x2E:  # LevelChunkWithLight (46)
@@ -476,8 +484,8 @@ def capture_livingworld_chunks(
         proc = subprocess.Popen(
             [str(lw_bin.resolve()), "--port", str(port), "--offline"],
             cwd=workdir,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         if not _wait_tcp_open("127.0.0.1", port, timeout_s=15.0):
             raise RuntimeError(f"LivingWorld failed to listen on port {port}")
@@ -499,7 +507,18 @@ def capture_livingworld_chunks(
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-        shutil.rmtree(workdir, ignore_errors=True)
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    pass
+        for _ in range(5):
+            try:
+                shutil.rmtree(workdir)
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            shutil.rmtree(workdir, ignore_errors=True)
 
 
 def capture_vanilla_chunks(
@@ -520,10 +539,10 @@ def capture_vanilla_chunks(
         difficulty="peaceful",
         memory="1G",
     ) as oracle:
-        oracle.send_command("gamerule doMobSpawning false")
-        oracle.send_command("gamerule doDaylightCycle false")
-        oracle.send_command("gamerule doWeatherCycle false")
-        oracle.send_command("gamerule randomTickSpeed 0")
+        oracle.send_command("gamerule spawn_mobs false")
+        oracle.send_command("gamerule advance_time false")
+        oracle.send_command("gamerule advance_weather false")
+        oracle.send_command("gamerule random_tick_speed 0")
         oracle.send_command("op DiffBot")
 
         bot = ChunkCaptureBot("127.0.0.1", port, username="DiffBot", view_dist=view_dist)
@@ -834,7 +853,44 @@ def render_markdown_report(report: dict[str, Any], cmd_str: str) -> str:
     return "\n".join(lines)
 
 
-def main() -> int:
+def evaluate_parity_gate(
+    report: dict[str, Any],
+    min_parity: float = DEFAULT_MIN_PARITY,
+) -> tuple[bool, list[str]]:
+    """Fail-closed parity gate over aggregate worldgen diff metrics."""
+    failures: list[str] = []
+    if not (0.0 < min_parity <= 100.0):
+        failures.append(f"Invalid min_parity threshold: {min_parity} (must be in (0, 100])")
+        return False, failures
+
+    total_target = int(report.get("total_target_chunks", 0))
+    total_common = int(report.get("total_common_chunks", 0))
+    if total_target <= 0 or total_common <= 0:
+        failures.append(f"No chunks compared (common={total_common}, target={total_target})")
+    elif total_common != total_target:
+        failures.append(f"Incomplete chunk capture: compared {total_common}/{total_target} target chunks")
+
+    v_errs = int(report.get("vanilla_decode_errors", 0))
+    lw_errs = int(report.get("lw_decode_errors", 0))
+    if v_errs > 0:
+        failures.append(f"Vanilla chunk decode errors: {v_errs}")
+    if lw_errs > 0:
+        failures.append(f"LivingWorld chunk decode errors: {lw_errs}")
+
+    for key, label in (
+        ("block_match_pct", "Block-state parity"),
+        ("biome_match_pct", "3D Biome parity"),
+        ("ws_heightmap_match_pct", "WORLD_SURFACE heightmap parity"),
+        ("mb_heightmap_match_pct", "MOTION_BLOCKING heightmap parity"),
+    ):
+        val = float(report.get(key, 0.0))
+        if val <= 0.0 or val < min_parity:
+            failures.append(f"{label} {val:.4f}% < min_parity {min_parity:.4f}%")
+
+    return len(failures) == 0, failures
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="Live Java 26.3 (Protocol 777) Worldgen Parity Diff Tool vs Vanilla server.jar"
     )
@@ -857,9 +913,19 @@ def main() -> int:
     ap.add_argument("--lw-port", type=int, default=25801, help="Base TCP port for LivingWorld")
     ap.add_argument("--vanilla-port", type=int, default=25802, help="Base TCP port for Vanilla 26.3")
     ap.add_argument("--timeout", type=float, default=35.0, help="Chunk capture timeout per server (seconds)")
+    ap.add_argument(
+        "--min-parity",
+        type=float,
+        default=DEFAULT_MIN_PARITY,
+        help=f"Minimum required block/biome/heightmap parity %% in (0, 100] (default: {DEFAULT_MIN_PARITY})",
+    )
     ap.add_argument("--json-out", type=Path, default=None, help="Optional JSON report output path")
     ap.add_argument("--md-out", type=Path, default=None, help="Optional Markdown report output path")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+
+    if not (0.0 < args.min_parity <= 100.0):
+        print(f"[ERROR] --min-parity must be in (0, 100], got: {args.min_parity}", file=sys.stderr)
+        return 2
 
     if not args.jar.is_file():
         print(f"[ERROR] Vanilla 26.3 server.jar not found: {args.jar}", file=sys.stderr)
@@ -1019,6 +1085,11 @@ def main() -> int:
         for d in report["top_block_diffs"][:5]:
             print(f"  {d['count']:>8,d}x  vanilla={d['vanilla']}  vs  lw={d['lw']}")
 
+    gate_ok, gate_failures = evaluate_parity_gate(report, min_parity=args.min_parity)
+    report["min_parity_pct"] = args.min_parity
+    report["parity_passed"] = gate_ok
+    report["parity_failures"] = gate_failures
+
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -1030,7 +1101,11 @@ def main() -> int:
         args.md_out.write_text(render_markdown_report(report, cmd_str), encoding="utf-8")
         print(f"Wrote Markdown report: {args.md_out}")
 
-    return 0 if total_common == total_target and v_decode_errs == 0 and lw_decode_errs == 0 else 1
+    if not gate_ok:
+        for reason in gate_failures:
+            print(f"[PARITY FAIL] {reason}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

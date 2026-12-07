@@ -1,7 +1,7 @@
 # LivingWorld-New Source File Ownership Registry
 
 - **Canonical Reference**: Derived from `docs/ORCHESTRATOR_SQUADS.md` and `docs/work/W7-CLEANUP-01.md`.
-- **Scope**: Every tracked `.goose` and `.c` file under `src/` plus root `livingworld.goose` (`391` files total: `383` `.goose` under `src/`, `7` `.c` under `src/native/`, `1` root `livingworld.goose`).
+- **Scope**: Every `.goose` and `.c` file under `src/` plus root `livingworld.goose` (`453` source files total: `439` `.goose` under `src/` [`436` git-tracked + `3` pending `git add`], `13` `.c` under `src/native/`, `1` root `livingworld.goose`), plus `1` explicitly registered C header (`src/native/lw_outbuf.h`, `454` table rows total; `.h` headers are ignored by `wp_status.py`).
 - **Invariant**: Every source file maps to **exactly one** Area/Squad and WP owner — **0 orphans**, **0 double ownership**.
 - **Validation Command**: `python -X utf8 tools/cli/wp_status.py --check-ownership`
 
@@ -9,19 +9,19 @@
 
 | Area / Squad | WP Owner | Port Range | Source Files |
 | :--- | :--- | :--- | ---: |
-| Squad 1: Foundation & Core (Area 00) | `F1-F3 / Core, Native, Plugin` | `20000-20999` | 24 |
-| Squad 2: Worldgen Parity (Area 03) | `WG*` | `21000-21999` | 23 |
-| Squad 3: Block Physics & Redstone (Area 04-05) | `BP*` | `22000-22999` | 38 |
-| Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` | `23000-23999` | 36 |
-| Squad 5: Mobs & AI (Area 08-09) | `MB*` | `24000-24999` | 38 |
-| Squad 6: Player & Commands (Area 10-11) | `PL*` | `25000-25999` | 59 |
+| Squad 1: Foundation & Core (Area 00) | `F1-F3 / Core, Native, Plugin` | `20000-20999` | 31 |
+| Squad 2: Worldgen Parity (Area 03) | `WG*` | `21000-21999` | 28 |
+| Squad 3: Block Physics & Redstone (Area 04-05) | `BP*` | `22000-22999` | 39 |
+| Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` | `23000-23999` | 37 |
+| Squad 5: Mobs & AI (Area 08-09) | `MB*` | `24000-24999` | 41 |
+| Squad 6: Player & Commands (Area 10-11) | `PL*` | `25000-25999` | 66 |
 | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` | `26000-26999` | 38 |
-| Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` | `27000-27999` | 126 |
+| Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` | `27000-27999` | 164 |
 | Squad 9: Fuzzing & Coverage Closure (Area 16) | `VER* (tools/docs only)` | `28000-28999` | 0 |
 | Squad 10: Server, Spatial & Perf (Area 15) | `PERF* / REL*` | `29000-29999` | 9 |
-| **Total** | — | — | **407** |
+| **Total** | — | — | **453** |
 
-*(Note: Squad 9 owns `tools/difftest/scenarios/**` and verification reports under `docs/`, so it holds `0` source files under `src/`.)*
+*(Note: Squad 9 owns `tools/difftest/scenarios/**` and verification reports under `docs/`, so it holds `0` source files under `src/`. Squad 1 additionally registers `1` C header row (`src/native/lw_outbuf.h`, bringing total table rows to `454`; `wp_status.py --check-ownership` checks `.goose`/`.c` only). Squad 2 includes `3` Wave-1/2 files pending `git add` (`src/world/worldgen/{biome,end,surface}.goose`: `25` tracked + `3` untracked = `28`). Squad 8 totals `135` `Wire & Crossplay (Area 01-02, 14)` rows + `29` `Networking & Crossplay (Area 01-02/14)` (`M0-M10`) rows = `164`.)*
 
 ## Canonical File Ownership Map
 
@@ -45,10 +45,10 @@
 | `src/command/handlers/player_meta_score.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/state/player_meta_store.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/handlers/world.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/handlers/parity_player.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
-| `src/command/state/parity_store.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
-| `src/command/handlers/parity_ops.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
-| `src/command/handlers/parity_world.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
+| `src/command/handlers/parity_player.goose` | Squad 6: Player & Commands (Area 10-11) | `W13B-14` |
+| `src/command/state/parity_store.goose` | Squad 6: Player & Commands (Area 10-11) | `W13B-14` |
+| `src/command/handlers/parity_ops.goose` | Squad 6: Player & Commands (Area 10-11) | `W13B-14` |
+| `src/command/handlers/parity_world.goose` | Squad 6: Player & Commands (Area 10-11) | `W13B-14` |
 | `src/command/handlers/world_blocks.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/handlers/world_border.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/command.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
@@ -91,7 +91,7 @@
 | `src/entity/combat_sim/explosions.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
 | `src/entity/combat_sim/explosions_core.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
 | `src/entity/combat_sim/projectiles.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
-| `src/server/tick_boss_raid.goose` | Area 08: Mobs & Entities | Squad 5: Mobs & AI | `W13B-09` |
+| `src/server/tick_boss_raid.goose` | Squad 5: Mobs & AI (Area 08-09) | `W13B-09` |
 | `src/entity/combat_sim/projectiles_spawn.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
 | `src/entity/combat_sim/types.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
 | `src/entity/drops.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
@@ -204,6 +204,7 @@
 | `src/native/lw_png.c` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
 | `src/native/lw_net_transport.c` | Squad 1: Foundation & Core (Area 00) | `F2 / Native` |
 | `src/native/lw_net_console_http.c` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
+| `src/native/lw_outbuf.h` | Squad 1: Foundation & Core (Area 00) | `F2 / Native` |
 | `src/native/lw_steel_bridge.c` | Squad 1: Foundation & Core (Area 00) | `F2 / Native` |
 | `src/plugin/plugin.goose` | Squad 1: Foundation & Core (Area 00) | `F3 / Plugin` |
 | `src/protocol/bedrock.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
@@ -216,17 +217,17 @@
 | `src/protocol/bedrock/nethernet/dtls_dispatch.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/dtls_handshake.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/sctp.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
-| `src/protocol/bedrock/nethernet/sctp_cc.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BS02` |
-| `src/protocol/bedrock/nethernet/sctp_sack.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BS03` |
+| `src/protocol/bedrock/nethernet/sctp_cc.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `W13-BS02` |
+| `src/protocol/bedrock/nethernet/sctp_sack.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `W13-BS03` |
 | `src/protocol/bedrock/nethernet/sctp_chunks.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/signaling.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/signaling_http.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/stun.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/types.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/play.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
-| `src/protocol/bedrock/chunk_queue.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BL04` |
-| `src/protocol/bedrock_packets/subchunk_enc.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BL03` |
-| `src/protocol/bedrock/play_dimension.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BS08` |
+| `src/protocol/bedrock/chunk_queue.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `W13-BL04` |
+| `src/protocol/bedrock_packets/subchunk_enc.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `W13-BL03` |
+| `src/protocol/bedrock/play_dimension.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `W13-BS08` |
 | `src/protocol/bedrock/play_blocks.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/play_blocks_interact.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/play_blocks_items.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
@@ -420,7 +421,7 @@
 | `src/world/terrain/dimensions_nether.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/terrain/noise.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/terrain/overworld.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
-| `src/world/terrain/async_gen.goose` | Area 03: Worldgen | Squad 2: Worldgen Parity | `W13-BS06` |
+| `src/world/terrain/async_gen.goose` | Squad 2: Worldgen Parity (Area 03) | `W13-BS06` |
 | `src/world/terrain/structures_overworld.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/weather.goose` | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` |
 | `src/world/weather_sleep.goose` | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` |
@@ -435,9 +436,11 @@
 | `src/world/world/support_predicates.goose` | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` |
 | `src/world/world/tick.goose` | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` |
 | `src/world/world/types.goose` | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` |
+| `src/world/worldgen/biome.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/worldgen/carver.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/worldgen/climate.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/worldgen/density.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
+| `src/world/worldgen/end.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/worldgen/features.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/worldgen/mc263_content.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/worldgen/nether_end.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
@@ -446,6 +449,7 @@
 | `src/world/worldgen/rng.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/worldgen/spline.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/worldgen/structures.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
+| `src/world/worldgen/surface.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/command/ext_commands.goose` | Squad 6: Player & Commands (Area 10-11) | `M0-M10` |
 | `src/plugin/bedrock_addon.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
 | `src/plugin/bedrock_hosts_compat.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |

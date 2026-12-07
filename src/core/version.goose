@@ -2,7 +2,8 @@
 // 1:1 parity with LivingWorld internal/version/version.go.
 //
 // Public invariants:
-// - Exclusive single-target defaults: Java `26.3` (Protocol `777`) and Bedrock `26.66` (Protocol `2225`).
+// - Exclusive single-target defaults: Java `26.3` (Protocol `777`, DataVersion `5023`, DP `121.0`, RP `97.1`)
+//   and Bedrock `26.66` (`1.26.66`, Protocol `2225`, BDS `1.26.66.1`).
 // - Runtime registry is lazily initialized on first query, capped at `MAX_REGISTERED_VERSIONS = 16`,
 //   and enforces unique `label` strings on `register_version`.
 // - `resolve` performs exact protocol matching per `Edition`; `sorted_builds` appends bytewise-sorted tokens to `out`.
@@ -21,6 +22,19 @@ fn edition_name(e: Edition) -> const u8[:] {
         Bedrock => "bedrock",
     };
 }
+
+const JAVA_VERSION = "26.3";
+const JAVA_PROTOCOL:           i32 = 777;
+const JAVA_DATA_VERSION:       i32 = 5023;
+const JAVA_DATAPACK_MAJOR:     i32 = 121;
+const JAVA_DATAPACK_MINOR:     i32 = 0;
+const JAVA_RESOURCEPACK_MAJOR: i32 = 97;
+const JAVA_RESOURCEPACK_MINOR: i32 = 1;
+
+const BEDROCK_VERSION = "26.66";
+const BEDROCK_FULL_VERSION = "1.26.66";
+const BEDROCK_PROTOCOL: i32 = 2225;
+const BEDROCK_BDS_VERSION = "1.26.66.1";
 
 const CAP_CUSTOM_PLAYER_MODELS: u32 = 1;
 const CAP_NETHER_UPDATE_NOTES:  u32 = 2;
@@ -63,9 +77,9 @@ fn set_build_tag(tag: const u8[:]) {
 fn default_current_version() -> LWVersion {
     return LWVersion {
         label:            "26.3/26.66",
-        java_protocol:    777,
+        java_protocol:    JAVA_PROTOCOL,
         java_builds:      "26.3",
-        bedrock_protocol: 2225,
+        bedrock_protocol: BEDROCK_PROTOCOL,
         bedrock_builds:   "26.66",
         capabilities:     CAP_CUSTOM_PLAYER_MODELS | CAP_NETHER_UPDATE_NOTES,
         changelog_url:    "https://github.com/Aofsnorth/LivingWorld-New/releases/tag/v26.3-26.66",
@@ -141,7 +155,7 @@ fn resolve(e: Edition, proto: i32) -> LWVersion, bool {
 }
 
 fn java_protocol_for(release_id: const u8[:]) -> i32, bool {
-    if release_id == "26.3" { return 777, true; }
+    if release_id == "26.3" { return JAVA_PROTOCOL, true; }
     return 0, false;
 }
 

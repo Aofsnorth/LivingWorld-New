@@ -139,6 +139,30 @@ fn str_contains_bytes(hay: const u8[:], needle: const u8[:]) -> bool {
     return false;
 }
 
+// Vanilla Java 26.3 unified player pose dimensions (`Player.POSES` / `EntityDimensions`):
+// - Sleeping:          width 0.2, height 0.2, eye 0.2
+// - Swimming / Elytra: width 0.6, height 0.6, eye 0.4
+// - Sneaking:          width 0.6, height 1.5, eye 1.27
+// - Standing:          width 0.6, height 1.8, eye 1.62
+fn player_pose_height(p: Player&) -> f64 {
+    if p.sleeping { return 0.2; }
+    if p.swimming || p.elytra_flying { return 0.6; }
+    if p.sneaking { return 1.5; }
+    return 1.8;
+}
+
+fn player_pose_width(p: Player&) -> f64 {
+    if p.sleeping { return 0.2; }
+    return 0.6;
+}
+
+fn player_eye_height(p: Player&) -> f64 {
+    if p.sleeping { return 0.2; }
+    if p.swimming || p.elytra_flying { return 0.4; }
+    if p.sneaking { return 1.27; }
+    return 1.62;
+}
+
 fn block_intersects_any_player_impl(
     mgr:        Manager&,
     filter_dim: bool,
@@ -159,10 +183,11 @@ fn block_intersects_any_player_impl(
     for &p in mgr.players {
         if !p.online || !p.alive || p.gamemode == 3 { continue; }
         if filter_dim && p.dim != dim { continue; }
-        let ph: f64 = if p.swimming { 0.6 } else if p.sneaking { 1.5 } else { 1.8 };
-        if (p.x + 0.3) > bmin_x && (p.x - 0.3) < bmax_x
+        let ph = player_pose_height(p);
+        let half_w = player_pose_width(p) * 0.5;
+        if (p.x + half_w) > bmin_x && (p.x - half_w) < bmax_x
             && (p.y + ph) > bmin_y && p.y < bmax_y
-            && (p.z + 0.3) > bmin_z && (p.z - 0.3) < bmax_z {
+            && (p.z + half_w) > bmin_z && (p.z - half_w) < bmax_z {
             return true;
         }
     }
@@ -226,9 +251,29 @@ fn can_place_block_at(mgr: Manager&, bx: i32, by: i32, bz: i32, place_state: u16
     return !block_intersects_any_player(mgr, bx, by, bz, min_y_off, max_y_off);
 }
 
+// Fast-path common full-cube opaque solid blocks (collision height 1.0, suffocating, non-ice, non-powder-snow)
+// to avoid C-registry name stringification on hot player movement/collision/suffocation ticks.
+fn is_common_full_cube_block(id: u16) -> bool {
+    return id == blocks::STONE || id == blocks::GRASS_BLOCK || id == blocks::DIRT
+        || id == blocks::COBBLESTONE || id == blocks::DEEPSLATE || id == blocks::BEDROCK
+        || id == blocks::SAND || id == blocks::RED_SAND || id == blocks::GRAVEL
+        || id == blocks::GRANITE || id == blocks::DIORITE || id == blocks::ANDESITE
+        || id == blocks::OAK_PLANKS || id == blocks::OAK_LOG || id == blocks::OBSIDIAN
+        || id == blocks::SNOW_BLOCK || id == blocks::NETHERRACK || id == blocks::MYCELIUM
+        || id == blocks::END_STONE || id == blocks::MAGMA_BLOCK || id == blocks::CRAFTING_TABLE
+        || id == blocks::FURNACE || id == blocks::FURNACE_LIT || id == blocks::TNT
+        || id == blocks::COAL_ORE || id == blocks::IRON_ORE || id == blocks::GOLD_ORE
+        || id == blocks::DIAMOND_ORE || id == blocks::GLOWSTONE
+        || id == blocks::REDSTONE_LAMP || id == blocks::REDSTONE_LAMP_LIT;
+}
+
 fn is_ice_block(id: u16) -> bool {
     if id == blocks::ICE { return true; }
-    if blocks::is_air_like(id) { return false; }
+    if !blocks::is_solid(id) || blocks::is_air_like(id) || blocks::is_fluid(id)
+        || is_common_full_cube_block(id) || blocks::is_leaves(id)
+        || id == blocks::GLASS || id == blocks::SOUL_SAND {
+        return false;
+    }
     g_ice_name_buf.clear();
     blocks::append_name(id, g_ice_name_buf);
     return g_ice_name_buf == "minecraft:packed_ice" || g_ice_name_buf == "minecraft:blue_ice"
@@ -267,13 +312,19 @@ fn block_collision_height(
     sneaking:          bool,
     has_leather_boots: bool,
 ) -> f64 {
-    if blocks::is_air_like(id) || blocks::is_fluid(id) { return 0.0; }
+    if blocks::is_air_like(id) || blocks::is_fluid(id)
+        || id == blocks::SHORT_GRASS || id == blocks::RED_SHRUB || id == blocks::SEAGRASS
+        || id == blocks::TORCH || id == blocks::REDSTONE_TORCH || id == blocks::REDSTONE_WIRE
+        || id == blocks::WHEAT || id == blocks::SUGAR_CANE {
+        return 0.0;
+    }
     // Fast-path common full-cube non-slab terrain blocks without string lookup.
-    if id == blocks::STONE || id == blocks::GRASS_BLOCK || id == blocks::DIRT || id == blocks::COBBLESTONE
-        || id == blocks::DEEPSLATE || id == blocks::BEDROCK || id == blocks::SAND || id == blocks::GRAVEL
-        || id == blocks::OAK_PLANKS || id == blocks::NETHERRACK || id == blocks::END_STONE {
+    if is_common_full_cube_block(id) || id == blocks::GLASS || id == blocks::ICE
+        || blocks::is_leaves(id) || (id >= blocks::CACTUS && id < blocks::CACTUS + 16) {
         return 1.0;
     }
+    if id == blocks::SOUL_SAND { return 0.875; }
+    if id >= blocks::FARMLAND && id <= blocks::FARMLAND + 7 { return 0.9375; }
     g_coll_name_buf.clear();
     blocks::append_name(id, g_coll_name_buf);
     if g_coll_name_buf == "minecraft:powder_snow" {
@@ -323,19 +374,20 @@ fn resolve_step_up(w: world::World&, p: Player&, target_x: f64, target_z: f64) -
     let by = floor(p.y) as i32;
     let bz = floor(target_z) as i32;
     let blk = world::get_block_or_air_dim(w, p.dim, bx, by, bz);
-    let h = block_collision_height(blk, p.y, by, p.sneaking, wearing_leather_boots(p));
+    let has_leather_boots = wearing_leather_boots(p);
+    let h = block_collision_height(blk, p.y, by, p.sneaking, has_leather_boots);
     if h <= 0.0 { return true, p.y; }
     let top_y = by + h;
     let rise = top_y - p.y;
     if rise <= 0.0 { return true, p.y; }
     if rise > STEP_UP_HEIGHT + 0.0001 { return false, p.y; }
-    // Verify headroom (2 blocks above top_y for standing, 1.5 for sneaking).
-    let ph: f64 = if p.swimming { 0.6 } else if p.sneaking { 1.5 } else { 1.8 };
+    // Verify headroom using unified Vanilla pose height.
+    let ph = player_pose_height(p);
     let head_by = floor(top_y + ph - 0.001) as i32;
     var cy = floor(top_y + 0.001) as i32;
     while cy <= head_by {
         let cb = world::get_block_or_air_dim(w, p.dim, bx, cy, bz);
-        let cbh = block_collision_height(cb, top_y, cy, p.sneaking, wearing_leather_boots(p));
+        let cbh = block_collision_height(cb, top_y, cy, p.sneaking, has_leather_boots);
         if cbh > 0.0 && cy + cbh > top_y + 0.001 {
             return false, p.y;
         }
@@ -347,10 +399,14 @@ fn resolve_step_up(w: world::World&, p: Player&, target_x: f64, target_z: f64) -
 // Vanilla Java 26.3 full-cube suffocation predicate (excludes transparent/partial blocks).
 fn is_suffocating_block(id: u16) -> bool {
     if !blocks::is_solid(id) || blocks::is_air_like(id) || blocks::is_fluid(id) { return false; }
-    if id == blocks::STONE || id == blocks::GRASS_BLOCK || id == blocks::DIRT || id == blocks::COBBLESTONE
-        || id == blocks::DEEPSLATE || id == blocks::BEDROCK || id == blocks::SAND || id == blocks::GRAVEL
-        || id == blocks::OAK_PLANKS || id == blocks::NETHERRACK || id == blocks::END_STONE {
+    if is_common_full_cube_block(id) || (id >= blocks::CACTUS && id < blocks::CACTUS + 16) {
         return true;
+    }
+    if id == blocks::GLASS || id == blocks::ICE || id == blocks::SOUL_SAND
+        || (id >= blocks::FARMLAND && id <= blocks::FARMLAND + 7)
+        || id == blocks::CHEST || (id >= blocks::ANVIL && id <= blocks::ANVIL + 3)
+        || blocks::is_leaves(id) {
+        return false;
     }
     g_suff_name_buf.clear();
     blocks::append_name(id, g_suff_name_buf);
@@ -378,7 +434,7 @@ fn is_suffocating_block(id: u16) -> bool {
         || g_suff_name_buf == "minecraft:end_portal_frame" || g_suff_name_buf == "minecraft:lectern"
         || g_suff_name_buf == "minecraft:composter" || g_suff_name_buf == "minecraft:grindstone"
         || g_suff_name_buf == "minecraft:stonecutter" || g_suff_name_buf == "minecraft:daylight_detector"
-        || g_suff_name_buf == "minecraft:cake" {
+        || g_suff_name_buf == "minecraft:cake" || g_suff_name_buf == "minecraft:cactus" {
         return false;
     }
     return true;
@@ -390,9 +446,9 @@ fn tick_player_suffocation(p: Player&, w: world::World&) -> f64 {
         p.suffocation_ticks = 0;
         return 0.0;
     }
-    let eye_offset = if p.sleeping { 0.2 } else if p.swimming || p.elytra_flying { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    let eye_offset = player_eye_height(p);
     let eye_y = p.y + eye_offset;
-    let half_w: f64 = 0.24; // 0.6 * 0.8 / 2
+    let half_w: f64 = player_pose_width(p) * 0.4; // width * 0.8 / 2
     let min_x = floor(p.x - half_w) as i32;
     let max_x = floor(p.x + half_w) as i32;
     let by = floor(eye_y) as i32;
@@ -421,7 +477,12 @@ fn tick_player_suffocation(p: Player&, w: world::World&) -> f64 {
 }
 
 fn is_powder_snow_block(id: u16) -> bool {
-    if blocks::is_air_like(id) { return false; }
+    if blocks::is_air_like(id) || blocks::is_fluid(id) || is_common_full_cube_block(id)
+        || blocks::is_leaves(id) || id == blocks::GLASS || id == blocks::ICE
+        || id == blocks::SOUL_SAND || id == blocks::SNOW || id == blocks::SHORT_GRASS
+        || id == blocks::TORCH || (id >= blocks::CACTUS && id < blocks::CACTUS + 16) {
+        return false;
+    }
     g_ps_name_buf.clear();
     blocks::append_name(id, g_ps_name_buf);
     return g_ps_name_buf == "minecraft:powder_snow";
@@ -438,19 +499,23 @@ fn tick_player_powder_snow_freeze(p: Player&, w: world::World&, freeze_damage_en
         freeze_cd_clear(p.entity_id);
         return 0.0;
     }
-    let min_x = floor(p.x - 0.3) as i32;
-    let max_x = floor(p.x + 0.3) as i32;
-    let min_z = floor(p.z - 0.3) as i32;
-    let max_z = floor(p.z + 0.3) as i32;
+    let half_w = player_pose_width(p) * 0.5;
+    let min_x = floor(p.x - half_w) as i32;
+    let max_x = floor(p.x + half_w) as i32;
+    let min_z = floor(p.z - half_w) as i32;
+    let max_z = floor(p.z + half_w) as i32;
+    let body_h = player_pose_height(p);
     let by0 = floor(p.y) as i32;
-    let by1 = floor(p.y + 0.9) as i32;
+    let by1 = floor(p.y + body_h * 0.5) as i32;
+    let by2 = floor(p.y + body_h - 0.001) as i32;
     var in_ps = false;
     var sx = min_x;
     while sx <= max_x && !in_ps {
         var sz = min_z;
         while sz <= max_z {
             if is_powder_snow_block(world::get_block_or_air_dim(w, p.dim, sx, by0, sz))
-                || (by1 != by0 && is_powder_snow_block(world::get_block_or_air_dim(w, p.dim, sx, by1, sz))) {
+                || (by1 != by0 && is_powder_snow_block(world::get_block_or_air_dim(w, p.dim, sx, by1, sz)))
+                || (by2 != by1 && by2 != by0 && is_powder_snow_block(world::get_block_or_air_dim(w, p.dim, sx, by2, sz))) {
                 in_ps = true;
                 break;
             }

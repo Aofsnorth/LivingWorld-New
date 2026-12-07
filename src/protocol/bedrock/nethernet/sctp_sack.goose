@@ -271,7 +271,7 @@ fn sctp_sack_get_gap_block(t: SctpSackTracker&, idx: i64) -> SctpGapBlock, bool 
     }
     let start_dist = sctp_tsn_sub(t.gaps[idx].start, t.cum_tsn_ack);
     let end_dist = sctp_tsn_sub(t.gaps[idx].end, t.cum_tsn_ack);
-    if start_dist == 0 || start_dist > SCTP_SACK_MAX_GAP_OFFSET || end_dist > SCTP_SACK_MAX_GAP_OFFSET || end_dist < start_dist {
+    if start_dist < 2 || start_dist > SCTP_SACK_MAX_GAP_OFFSET || end_dist > SCTP_SACK_MAX_GAP_OFFSET || end_dist < start_dist {
         return SctpGapBlock {}, false;
     }
     return SctpGapBlock { start_offset: start_dist as u16, end_offset: end_dist as u16 }, true;
@@ -342,11 +342,15 @@ fn sctp_sack_decode_chunk(chunk: const u8[:], out: SctpSackChunk&) -> bool {
     out.cum_tsn_ack = cum_tsn;
     out.a_rwnd = a_rwnd;
 
-    var off: i64 = SCTP_SACK_LEN;
+    var off:      i64 = SCTP_SACK_LEN;
+    var prev_end: u16 = 0;
     for i in num_gaps {
         let s_off, ok_s = binary::read_u16be(chunk, off);
         let e_off, ok_e = binary::read_u16be(chunk, off + 2);
-        if !ok_s || !ok_e || s_off == 0 || e_off < s_off { return false; }
+        // RFC 4960 s3.3.4 / RFC 9260 s3.3.4: start_offset >= 2, end >= start, strictly ascending non-overlapping blocks.
+        if !ok_s || !ok_e || s_off < 2 || e_off < s_off { return false; }
+        if i > 0 && s_off <= prev_end { return false; }
+        prev_end = e_off;
         if i < SCTP_SACK_MAX_GAPS {
             out.gaps[out.gap_count] = SctpGapBlock { start_offset: s_off, end_offset: e_off };
             out.gap_count += 1;

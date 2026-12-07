@@ -7,7 +7,8 @@ import core.logging;
 import protocol.resourcepack.registry;
 import protocol.resourcepack.zip;
 
-const VERSION_PART_MAX: i32 = 2147483647;
+const VERSION_PART_MAX:        i32 = 2147483647;
+const PACK_CANONICAL_UUID_LEN: i64 = 36;
 
 // Extracts the first `"uuid": "<value>"` string value from a Bedrock manifest.json buffer.
 fn extract_manifest_uuid(json: const u8[:], out: u8[>..]&) -> bool {
@@ -194,4 +195,71 @@ fn load_bedrock_packs_root(reg: Registry&, packs_dir: const u8[:], mandatory: bo
         }
     }
     return loaded;
+}
+
+// Returns true when `uuid` is an exact 36-character canonical hyphenated UUID (8-4-4-4-12).
+fn is_canonical_uuid_str(uuid: const u8[:]) -> bool {
+    if uuid.len != PACK_CANONICAL_UUID_LEN { return false; }
+    for i in PACK_CANONICAL_UUID_LEN {
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if uuid[i] != '-' { return false; }
+        } else if hex_nibble(uuid[i]) < 0 {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Builds `<base_url>/resourcepacks/<uuid>.mcpack` (trimming trailing slashes on `base_url`)
+// and validates that the result is a safe HTTP/HTTPS URL fitting `PACK_URL_CAP`.
+fn build_bedrock_http_url(base_url: const u8[:], uuid: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    var end = base_url.len;
+    while end > 0 && base_url[end - 1] == '/' { end--; }
+    if end == 0 || !is_canonical_uuid_str(uuid) { return false; }
+    let clean_base = base_url[..end];
+    if !is_valid_http_url(clean_base) { return false; }
+    for i in clean_base.len {
+        if clean_base[i] == '?' || clean_base[i] == '#' { return false; }
+    }
+    format(out, clean_base, "/resourcepacks/", uuid, ".mcpack");
+    if !is_valid_http_url(out) {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+// Returns true when any registered Java or Bedrock pack carries in-memory archive bytes
+// eligible for local HTTP download.
+fn has_hostable_http_pack(reg: Registry&) -> bool {
+    for pack in reg.packs {
+        if pack.data_len > 0 && pack.data_offset >= 0 && pack.data_offset <= reg.blob.len - pack.data_len {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Populates `pk.url` with `<base_url>/resourcepacks/<uuid>.mcpack` for loaded Bedrock and
+// crossplay packs (`!java_only`, `data_len > 0`) that have no explicit `url` yet.
+// Call after the local HTTP pack server starts; Bedrock clients fall back to RakNet/NetherNet
+// `ResourcePackChunkRequest` automatically if the HTTP URL is unreachable.
+fn assign_bedrock_http_urls(reg: Registry&, base_url: const u8[:]) -> i64 {
+    if base_url.len == 0 { return 0; }
+    var assigned: i64     = 0;
+    var url:      u8[>..] = [];
+    for i in reg.packs.len {
+        let dl = reg.packs[i].data_len;
+        let doff = reg.packs[i].data_offset;
+        if reg.packs[i].java_only || dl <= 0 || doff < 0 || doff > reg.blob.len - dl || reg.packs[i].url.len > 0 {
+            continue;
+        }
+        if !build_bedrock_http_url(base_url, reg.packs[i].uuid, url) { continue; }
+        let entry .= reg.packs[i];
+        let nurl = min(url.len, PACK_URL_CAP);
+        for j in nurl { entry.url.push(url[j]); }
+        assigned++;
+    }
+    return assigned;
 }

@@ -8,7 +8,7 @@ import math;
 // --- Enderman ---
 const ENDERMAN_TELEPORT_ATTEMPTS: i32 = 64;
 const ENDERMAN_TELEPORT_HORIZ:    i32 = 32;
-const ENDERMAN_TELEPORT_VERT:     i32 = 16;
+const ENDERMAN_TELEPORT_VERT:     i32 = 32; // Enderman.teleport(): nextInt(64) - 32 ([-32, +31])
 
 // Vanilla Enderman gaze check: player wearing carved pumpkin never aggravates Enderman.
 fn enderman_is_stared_at(wearing_carved_pumpkin: bool, look_dot: f64, dist: f64, has_los: bool) -> bool {
@@ -90,8 +90,8 @@ fn silverfish_in_call_range(dx: i32, dy: i32, dz: i32) -> bool {
 // --- Breeze (Java 26.3) ---
 const BREEZE_MAX_HP:          f32 = 30.0;
 const BREEZE_WIND_CHARGE_DMG: f32 = 1.0;
-const BREEZE_LEAP_COOLDOWN:   i32 = 40;
-const BREEZE_SHOOT_COOLDOWN:  i32 = 40;
+const BREEZE_LEAP_COOLDOWN:   i32 = 10; // LongJump.JUMP_COOLDOWN_TICKS (2 when hurt)
+const BREEZE_SHOOT_COOLDOWN:  i32 = 10; // Shoot.SHOOT_COOLDOWN_TICKS (+15t charge, +4t recover)
 
 fn breeze_deflects_projectile(is_arrow_or_trident_or_fireball: bool) -> bool {
     return is_arrow_or_trident_or_fireball;
@@ -100,7 +100,7 @@ fn breeze_deflects_projectile(is_arrow_or_trident_or_fireball: bool) -> bool {
 // --- Warden ---
 const WARDEN_MAX_HP:            f32 = 500.0;
 const WARDEN_ANGER_MAX:         i32 = 150;
-const WARDEN_ANGER_AGITATED:    i32 = 80;
+const WARDEN_ANGER_AGITATED:    i32 = 80; // AngerLevel.ANGRY threshold (AngerLevel.AGITATED is 40)
 const WARDEN_ANGER_VIBRATION:   i32 = 35;
 const WARDEN_ANGER_HURT:        i32 = 100;
 const WARDEN_SONIC_RANGE_H:     f64 = 15.0;
@@ -148,7 +148,8 @@ fn warden_is_agitated(w: WardenAnger&) -> bool {
 fn warden_can_sonic_boom(w: WardenAnger&, dx: f64, dy: f64, dz: f64) -> bool {
     if !warden_is_agitated(w) || w.sonic_cooldown > 0 { return false; }
     let ady = if dy < 0.0 { -dy } else { dy };
-    return (dx * dx + dz * dz) <= (WARDEN_SONIC_RANGE_H * WARDEN_SONIC_RANGE_H) && ady <= WARDEN_SONIC_RANGE_V;
+    // Java 26.3 Entity.closerThan(target, 15.0, 20.0) uses strict '<' on both XZ and Y.
+    return (dx * dx + dz * dz) < (WARDEN_SONIC_RANGE_H * WARDEN_SONIC_RANGE_H) && ady < WARDEN_SONIC_RANGE_V;
 }
 
 // --- Guardian ---
@@ -178,11 +179,11 @@ struct RavagerState {
     roar_ticks: i32 = 0,
 }
 
-// Shield block against Ravager has 50% chance to stun for 40 ticks, followed by roar.
+// Shield block against Ravager has 50% chance to stun for 40 ticks (only when roarTick == 0), followed by roar.
 fn ravager_on_shield_block(st: RavagerState&, r: rng&) -> bool {
+    if st.roar_ticks != 0 { return false; }
     if r.rand_int(2) == 0 {
         st.stun_ticks = RAVAGER_STUN_TICKS;
-        st.roar_ticks = RAVAGER_ROAR_DELAY;
         return true;
     }
     return false;

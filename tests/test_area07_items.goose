@@ -290,12 +290,64 @@ fn test_loot_fortune_silk_touch_looting() {
     assert(total_l3 > total_l0);
 }
 
-fn main() {
+fn test_vp_w4_odd_durability_mending_xp_consumption() {
+    // 1. item::repair_with_mending uses floor division (repaired / 2) for XP consumed
+    var dmg1 = item::ItemStack { item_id: item::ITEM_DIAMOND_PICKAXE, count: 1, durability: 1 };
+    let rem_d1 = item::repair_with_mending(dmg1, 1);
+    assert(dmg1.durability == 0 && rem_d1 == 1);
+
+    var dmg3 = item::ItemStack { item_id: item::ITEM_DIAMOND_PICKAXE, count: 1, durability: 3 };
+    let rem_d3 = item::repair_with_mending(dmg3, 2);
+    assert(dmg3.durability == 0 && rem_d3 == 1);
+
+    var dmg5_hi = item::ItemStack { item_id: item::ITEM_DIAMOND_PICKAXE, count: 1, durability: 5 };
+    let rem_d5_hi = item::repair_with_mending(dmg5_hi, 5);
+    assert(dmg5_hi.durability == 0 && rem_d5_hi == 3);
+
+    var dmg5_lo = item::ItemStack { item_id: item::ITEM_DIAMOND_PICKAXE, count: 1, durability: 5 };
+    let rem_d5_lo = item::repair_with_mending(dmg5_lo, 2);
+    assert(dmg5_lo.durability == 1 && rem_d5_lo == 0);
+
+    // 2. experience::pickup_xp odd-durability floor division (repaired / 2)
+    let base = experience::State {};
+    let s1, rep1 = experience::pickup_xp(base, 1, 1);
+    assert(rep1 == 1 && s1.total_xp == 1);
+
+    let s2, rep2 = experience::pickup_xp(base, 2, 3);
+    assert(rep2 == 3 && s2.total_xp == 1);
+
+    let s3, rep3 = experience::pickup_xp(base, 3, 5);
+    assert(rep3 == 5 && s3.total_xp == 1);
+
+    let s4, rep4 = experience::pickup_xp(base, 2, 5);
+    assert(rep4 == 4 && s4.total_xp == 0);
+
+    // 3. experience::pickup_xp_mending_slots multi-slot odd-durability cascade
+    //    Three 1-damage slots repaired by a single 1 XP orb: each consumes 1 / 2 = 0 XP,
+    //    repairing all 3 slots and leaving 1 XP for the player.
+    var slots_ones: i32[>..] = [1, 1, 1];
+    let sm1, rep_m1 = experience::pickup_xp_mending_slots(base, 1, slots_ones, 12345);
+    assert(rep_m1 == 3 && sm1.total_xp == 1);
+    assert(slots_ones[0] == 0 && slots_ones[1] == 0 && slots_ones[2] == 0);
+
+    //    Slots [3, 1] with 2 XP: total repaired == 4, XP consumed == (3/2) + (1/2) == 1, leftover == 1.
+    var slots_mix: i32[>..] = [3, 1];
+    let sm2, rep_m2 = experience::pickup_xp_mending_slots(base, 2, slots_mix, 98765);
+    assert(rep_m2 == 4 && sm2.total_xp == 1);
+    assert(slots_mix[0] == 0 && slots_mix[1] == 0);
+}
+
+fn run_all() {
     print("=== Area 07 Items/Enchants/XP/Loot/Drops Tests ===");
     test_item_durability_and_repair();
     test_enchantment_registry_and_formulas();
     test_experience_curve_and_orbs();
     test_drops_merge_delay_despawn_and_fire_immunity();
     test_loot_fortune_silk_touch_looting();
+    test_vp_w4_odd_durability_mending_xp_consumption();
     print("=== AREA 07 TESTS PASSED ===");
+}
+
+fn main() {
+    run_all();
 }

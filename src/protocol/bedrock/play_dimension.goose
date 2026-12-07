@@ -17,6 +17,7 @@ import entity.player;
 import entity.boat;
 import entity.vehicle.minecart;
 import command.state.advancement;
+import command.state.gamerule;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
@@ -483,11 +484,12 @@ fn trigger_bedrock_end_portal(
     if from_dim == world::DIM_END {
         to_dim = player::respawn_target_dim(pmgr.players[pidx]);
         let p = pmgr.players[pidx];
-        if p.has_respawn_point {
+        if p.has_respawn_point && to_dim != world::DIM_END {
             dest_x = p.respawn_x;
             dest_y = p.respawn_y;
             dest_z = p.respawn_z;
         } else {
+            to_dim = world::DIM_OVERWORLD;
             let sx, sy, sz = world::find_safe_spawn(w);
             dest_x = sx + 0.5;
             dest_y = sy;
@@ -500,6 +502,8 @@ fn trigger_bedrock_end_portal(
         dest_x = ex;
         dest_y = ey;
         dest_z = ez;
+        pmgr.players[pidx].yaw = 90.0;
+        pmgr.players[pidx].pitch = 0.0;
     }
 
     s.peers[peer_idx].portal_ticks = 0;
@@ -527,9 +531,10 @@ fn tick_bedrock_portal_transition(
     let by = floor(p.y) as i32;
     let bz = floor(p.z) as i32;
     let blk, loaded = world::get_block_if_loaded_dim(w, dim, bx, by, bz);
+    let blk_upper, loaded_upper = world::get_block_if_loaded_dim(w, dim, bx, by + 1, bz);
 
-    let in_nether = loaded && is_nether_portal_block(blk);
-    let in_end = loaded && is_end_portal_block(blk);
+    let in_nether = (loaded && is_nether_portal_block(blk)) || (loaded_upper && is_nether_portal_block(blk_upper));
+    let in_end = (loaded && is_end_portal_block(blk)) || (loaded_upper && is_end_portal_block(blk_upper));
 
     if !in_nether && !in_end {
         s.peers[peer_idx].portal_ticks = 0;
@@ -547,8 +552,14 @@ fn tick_bedrock_portal_transition(
         return trigger_bedrock_end_portal(s, peer_idx, w, pmgr);
     }
 
-    // Nether portal dwell check: Creative = 0 ticks (instant), Survival/Adventure = 80 ticks.
-    let delay = if p.gamemode == 1 { NETHER_PORTAL_CREATIVE_DELAY_TICKS } else { NETHER_PORTAL_SURVIVAL_DELAY_TICKS };
+    // Nether portal dwell check: Creative = 0 ticks (instant),
+    // Survival/Adventure honors `players_nether_portal_default_delay` gamerule (default 80 ticks).
+    var delay = if p.gamemode == 1 {
+        NETHER_PORTAL_CREATIVE_DELAY_TICKS
+    } else {
+        command::g_gamerules.players_nether_portal_default_delay
+    };
+    if delay < 0 { delay = 0; }
     if delay <= 0 {
         return trigger_bedrock_nether_portal(s, peer_idx, w, pmgr);
     }
@@ -619,5 +630,291 @@ fn handle_bedrock_dimension_change_ack(
     send_reliable(s, peer_idx, g_bdim_pkt);
 
     pump_peer_chunks(s, peer_idx, w, 12);
+    return true;
+}
+
+// ==================== Bedrock 26.66 Virtual-Sector Mapping & Per-Player Ambience ====================
+
+const BEDROCK_SECTOR_STRIDE:        i32 = 4096;
+const BEDROCK_SECTOR_HALF_EXTENT:   i32 = 1536;
+const BEDROCK_SECTOR_OVERWORLD_Z:   i32 = 10000;
+const BEDROCK_SECTOR_NETHER_Z:      i32 = 14096;
+const BEDROCK_SECTOR_END_Z:         i32 = 18192;
+const BEDROCK_SECTOR_CAP_OVERWORLD: i32 = 16;
+const BEDROCK_SECTOR_CAP_NETHER:    i32 = 12;
+const BEDROCK_SECTOR_CAP_END:       i32 = 12;
+const BEDROCK_SECTOR_MAX_SLOT_IDX:  i32 = 4096;
+const BEDROCK_SECTOR_MAX_SLOTS:     i64 = 64;
+const BEDROCK_MAX_PEER_AMBIENCE:    i64 = 32;
+
+struct BedrockDimensionAmbience {
+    fog_id:         u8[..64] = "",
+    sky_color_rgb:  u32      = 0x78A7FF,
+    biome_tint_rgb: u32      = 0x79C05A,
+    fixed_time:     i32      = 0,
+    has_fixed_time: bool     = false,
+    ambient_light:  f32      = 0.0,
+    has_skylight:   bool     = true,
+    has_ceiling:    bool     = false,
+    rain_level:     f32      = 0.0,
+    thunder_level:  f32      = 0.0,
+}
+
+struct BedrockSectorMapping {
+    dim_id:      i32                      = 0,
+    proxy_dim:   i32                      = 0,
+    slot_idx:    i32                      = 0,
+    bedrock_dim: i32                      = 0,
+    offset_x:    i32                      = 0,
+    offset_z:    i32                      = 0,
+    ambience:    BedrockDimensionAmbience = BedrockDimensionAmbience {},
+    active:      bool                     = false,
+}
+
+struct BedrockSectorTable {
+    entries:      BedrockSectorMapping[..64] = [],
+    ow_count:     i32                        = 0,
+    nether_count: i32                        = 0,
+    end_count:    i32                        = 0,
+}
+
+struct PeerDimensionAmbienceState {
+    active:      bool                     = false,
+    logical_dim: i32                      = 0,
+    proxy_dim:   i32                      = 0,
+    slot_idx:    i32                      = 0,
+    bedrock_dim: i32                      = 0,
+    offset_x:    i32                      = 0,
+    offset_z:    i32                      = 0,
+    ambience:    BedrockDimensionAmbience = BedrockDimensionAmbience {},
+    dirty:       bool                     = false,
+}
+
+var g_peer_dim_ambience: PeerDimensionAmbienceState[32] = [PeerDimensionAmbienceState {}; 32];
+
+fn bdim_copy_64(dst: u8[..64]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 64 { src.len } else { 64 };
+    for i in n { dst.push(src[i]); }
+}
+
+fn bdim_abs_f64(v: f64) -> f64 {
+    return if v < 0.0 { -v } else { v };
+}
+
+fn is_valid_proxy_dim(proxy_dim: i32) -> bool {
+    return proxy_dim == world::DIM_OVERWORLD || proxy_dim == world::DIM_NETHER || proxy_dim == world::DIM_END;
+}
+
+// Deterministic non-overlapping Bedrock virtual-sector mapping.
+// Vanilla dimensions (0, -1, 1) stay untouched at (0, 0) offset.
+// Custom dimensions map into 4096-block spaced sectors per proxy dimension:
+// - Overworld proxy (0):  bedrock_dim = 0, offset_z = 10000, offset_x = slot_idx * 4096
+// - Nether proxy (-1):    bedrock_dim = 1, offset_z = 14096, offset_x = slot_idx * 4096
+// - End proxy (1):        bedrock_dim = 2, offset_z = 18192, offset_x = slot_idx * 4096
+fn bedrock_sector_for_dim(dim_id: i32, proxy_dim: i32, slot_idx: i32) -> i32, i32, i32 {
+    if dim_id == world::DIM_OVERWORLD { return bedrock_packets::BEDROCK_DIM_OVERWORLD, 0, 0; }
+    if dim_id == world::DIM_NETHER { return bedrock_packets::BEDROCK_DIM_NETHER, 0, 0; }
+    if dim_id == world::DIM_END { return bedrock_packets::BEDROCK_DIM_END, 0, 0; }
+    var safe_slot = slot_idx;
+    if safe_slot < 0 { safe_slot = 0; }
+    if safe_slot > BEDROCK_SECTOR_MAX_SLOT_IDX { safe_slot = BEDROCK_SECTOR_MAX_SLOT_IDX; }
+    let ox = safe_slot * BEDROCK_SECTOR_STRIDE;
+    if proxy_dim == world::DIM_NETHER {
+        return bedrock_packets::BEDROCK_DIM_NETHER, ox, BEDROCK_SECTOR_NETHER_Z;
+    }
+    if proxy_dim == world::DIM_END {
+        return bedrock_packets::BEDROCK_DIM_END, ox, BEDROCK_SECTOR_END_Z;
+    }
+    return bedrock_packets::BEDROCK_DIM_OVERWORLD, ox, BEDROCK_SECTOR_OVERWORLD_Z;
+}
+
+// Translates a logical custom-dimension coordinate into its Bedrock wire dimension and offset sector position.
+fn logical_to_bedrock_sector_pos(
+    dim_id:    i32,
+    proxy_dim: i32,
+    slot_idx:  i32,
+    x:         f64,
+    y:         f64,
+    z:         f64,
+) -> i32, f64, f64, f64 {
+    let bdim, ox, oz = bedrock_sector_for_dim(dim_id, proxy_dim, slot_idx);
+    return bdim, x + ox, y, z + oz;
+}
+
+// Translates a Bedrock sector wire position back into exact logical dimension coordinates.
+fn bedrock_sector_to_logical_pos(
+    dim_id:    i32,
+    proxy_dim: i32,
+    slot_idx:  i32,
+    bx:        f64,
+    by:        f64,
+    bz:        f64,
+) -> f64, f64, f64 {
+    let _, ox, oz = bedrock_sector_for_dim(dim_id, proxy_dim, slot_idx);
+    return bx - ox, by, bz - oz;
+}
+
+fn default_ambience_for_proxy(
+    proxy_dim:      i32,
+    fog_id:         const u8[:],
+    has_fixed_time: bool,
+    fixed_time:     i32,
+    ambient_light:  f32,
+) -> BedrockDimensionAmbience {
+    var amb = BedrockDimensionAmbience {};
+    bdim_copy_64(amb.fog_id, fog_id);
+    amb.has_fixed_time = has_fixed_time;
+    amb.fixed_time = fixed_time;
+    amb.ambient_light = ambient_light;
+    if proxy_dim == world::DIM_NETHER {
+        amb.sky_color_rgb = 0x330808;
+        amb.biome_tint_rgb = 0x90814D;
+        amb.has_skylight = false;
+        amb.has_ceiling = true;
+    } else if proxy_dim == world::DIM_END {
+        amb.sky_color_rgb = 0x0B0814;
+        amb.biome_tint_rgb = 0x8EB971;
+        amb.has_skylight = false;
+        amb.has_ceiling = false;
+    }
+    return amb;
+}
+
+fn reset_bedrock_sector_table(tbl: BedrockSectorTable&) {
+    tbl.entries.clear();
+    tbl.ow_count = 0;
+    tbl.nether_count = 0;
+    tbl.end_count = 0;
+}
+
+fn find_bedrock_sector_by_dim(tbl: const BedrockSectorTable&, dim_id: i32) -> i64 {
+    for i in tbl.entries.len {
+        if tbl.entries[i].active && tbl.entries[i].dim_id == dim_id { return i; }
+    }
+    return -1;
+}
+
+fn register_bedrock_sector(
+    tbl:       BedrockSectorTable&,
+    dim_id:    i32,
+    proxy_dim: i32,
+    amb:       const BedrockDimensionAmbience&,
+) -> i32, bool {
+    if is_valid_world_dim(dim_id) || !is_valid_proxy_dim(proxy_dim) { return -1, false; }
+    if find_bedrock_sector_by_dim(tbl, dim_id) >= 0 { return -1, false; }
+    if tbl.entries.len >= BEDROCK_SECTOR_MAX_SLOTS { return -1, false; }
+
+    var slot: i32 = 0;
+    if proxy_dim == world::DIM_OVERWORLD {
+        if tbl.ow_count >= BEDROCK_SECTOR_CAP_OVERWORLD { return -1, false; }
+        slot = tbl.ow_count;
+        tbl.ow_count += 1;
+    } else if proxy_dim == world::DIM_NETHER {
+        if tbl.nether_count >= BEDROCK_SECTOR_CAP_NETHER { return -1, false; }
+        slot = tbl.nether_count;
+        tbl.nether_count += 1;
+    } else {
+        if tbl.end_count >= BEDROCK_SECTOR_CAP_END { return -1, false; }
+        slot = tbl.end_count;
+        tbl.end_count += 1;
+    }
+
+    let bdim, ox, oz = bedrock_sector_for_dim(dim_id, proxy_dim, slot);
+    var entry = BedrockSectorMapping {};
+    entry.dim_id = dim_id;
+    entry.proxy_dim = proxy_dim;
+    entry.slot_idx = slot;
+    entry.bedrock_dim = bdim;
+    entry.offset_x = ox;
+    entry.offset_z = oz;
+    entry.ambience = amb;
+    entry.active = true;
+    tbl.entries.push(entry);
+    return slot, true;
+}
+
+fn detect_bedrock_sector_at(tbl: const BedrockSectorTable&, bedrock_dim: i32, bx: f64, bz: f64) -> i64 {
+    if !is_valid_bedrock_dim(bedrock_dim) || !bdim_is_finite(bx) || !bdim_is_finite(bz) { return -1; }
+    for i in tbl.entries.len {
+        if !tbl.entries[i].active || tbl.entries[i].bedrock_dim != bedrock_dim { continue; }
+        if bdim_abs_f64(bx - tbl.entries[i].offset_x) <= BEDROCK_SECTOR_HALF_EXTENT
+            && bdim_abs_f64(bz - tbl.entries[i].offset_z) <= BEDROCK_SECTOR_HALF_EXTENT
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn reset_peer_dim_ambience(peer_idx: i64) {
+    if peer_idx < 0 || peer_idx >= BEDROCK_MAX_PEER_AMBIENCE { return; }
+    g_peer_dim_ambience[peer_idx] = PeerDimensionAmbienceState {};
+}
+
+fn set_peer_dim_ambience(peer_idx: i64, m: const BedrockSectorMapping&) -> bool {
+    if peer_idx < 0 || peer_idx >= BEDROCK_MAX_PEER_AMBIENCE || !m.active { return false; }
+    var st = PeerDimensionAmbienceState {};
+    st.active = true;
+    st.logical_dim = m.dim_id;
+    st.proxy_dim = m.proxy_dim;
+    st.slot_idx = m.slot_idx;
+    st.bedrock_dim = m.bedrock_dim;
+    st.offset_x = m.offset_x;
+    st.offset_z = m.offset_z;
+    st.ambience = m.ambience;
+    st.dirty = true;
+    g_peer_dim_ambience[peer_idx] = st;
+    return true;
+}
+
+fn get_peer_dim_ambience(peer_idx: i64) -> PeerDimensionAmbienceState, bool {
+    if peer_idx < 0 || peer_idx >= BEDROCK_MAX_PEER_AMBIENCE || !g_peer_dim_ambience[peer_idx].active {
+        return PeerDimensionAmbienceState {}, false;
+    }
+    return g_peer_dim_ambience[peer_idx], true;
+}
+
+// Emits per-player time and weather packets matching the peer's active custom-sector ambience.
+// Fog stack (`fog_id`) and sky/biome tint RGB stay stored on `g_peer_dim_ambience[peer_idx]`
+// for callers once a canonical PlayerFog wire constant is registered in `bedrock_packets`.
+fn sync_peer_dim_ambience(s: Server&, peer_idx: i64, w: world::World&) -> bool {
+    if peer_idx < 0 || peer_idx >= s.peers.len || peer_idx >= BEDROCK_MAX_PEER_AMBIENCE { return false; }
+    if !s.peers[peer_idx].active || !g_peer_dim_ambience[peer_idx].active { return false; }
+    let amb = g_peer_dim_ambience[peer_idx].ambience;
+
+    let time_val = if amb.has_fixed_time { amb.fixed_time } else { w.daytime as i32 };
+    g_bdim_aux.clear();
+    bedrock_packets::encode_set_time(g_bdim_aux, time_val);
+    send_reliable(s, peer_idx, g_bdim_aux);
+
+    let max_w: f32 = bedrock_packets::LEVEL_EVENT_WEATHER_MAX_DATA;
+    let do_rain = amb.has_skylight && amb.rain_level > 0.0;
+    var rain_data: i32 = 0;
+    if do_rain {
+        var cr: f32 = amb.rain_level;
+        if cr > 1.0 { cr = 1.0; }
+        let sr = (cr * max_w) as i32;
+        rain_data = if sr > 0 { sr } else { bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA };
+    }
+    let rain_ev = if do_rain { bedrock_packets::LEVEL_EVENT_START_RAIN } else { bedrock_packets::LEVEL_EVENT_STOP_RAIN };
+    g_bdim_aux.clear();
+    bedrock_packets::encode_level_event(g_bdim_aux, rain_ev, 0.0, 0.0, 0.0, rain_data);
+    send_reliable(s, peer_idx, g_bdim_aux);
+
+    let do_thunder = do_rain && amb.thunder_level > 0.0;
+    var th_data: i32 = 0;
+    if do_thunder {
+        var ct: f32 = amb.thunder_level;
+        if ct > 1.0 { ct = 1.0; }
+        let st = (ct * max_w) as i32;
+        th_data = if st > 0 { st } else { bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA };
+    }
+    let th_ev = if do_thunder { bedrock_packets::LEVEL_EVENT_START_THUNDER } else { bedrock_packets::LEVEL_EVENT_STOP_THUNDER };
+    g_bdim_aux.clear();
+    bedrock_packets::encode_level_event(g_bdim_aux, th_ev, 0.0, 0.0, 0.0, th_data);
+    send_reliable(s, peer_idx, g_bdim_aux);
+
+    g_peer_dim_ambience[peer_idx].dirty = false;
     return true;
 }

@@ -40,16 +40,32 @@ fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
     return v;
 }
 
+fn snap_to_curve_chord(m: Minecart&, cx: f64, cz: f64, e0x: f64, e0z: f64, e1x: f64, e1z: f64) {
+    let p0x = cx + e0x * 0.5;
+    let p0z = cz + e0z * 0.5;
+    let cdx = (e1x - e0x) * 0.5;
+    let cdz = (e1z - e0z) * 0.5;
+    let len2 = cdx * cdx + cdz * cdz;
+    if len2 > 0.0001 {
+        let t = ((m.x - p0x) * cdx + (m.z - p0z) * cdz) / len2;
+        m.x = p0x + t * cdx;
+        m.z = p0z + t * cdz;
+    }
+}
+
 fn tick_minecart_on_rail(m: Minecart&, w: world::World&, bx: i32, by: i32, bz: i32, rail_blk: u16) {
     let shape = rail_shape_from_state(rail_blk);
     let e0x, e0y, e0z, e1x, e1y, e1z = rail_exit_vectors(shape);
+    let in_water = blocks::is_waterlogged(rail_blk) || blocks::is_water(rail_blk);
+    let slope_accel = if in_water { MINECART_SLOPE_ACCEL_WATER } else { MINECART_SLOPE_ACCEL };
+    let max_speed = if in_water { MINECART_MAX_SPEED_WATER } else { MINECART_MAX_SPEED };
 
     // 1. Slope gravity
     match shape {
-        AscendingEast => { m.vx -= MINECART_SLOPE_ACCEL; },
-        AscendingWest => { m.vx += MINECART_SLOPE_ACCEL; },
-        AscendingNorth => { m.vz += MINECART_SLOPE_ACCEL; },
-        AscendingSouth => { m.vz -= MINECART_SLOPE_ACCEL; },
+        AscendingEast => { m.vx -= slope_accel; },
+        AscendingWest => { m.vx += slope_accel; },
+        AscendingNorth => { m.vz += slope_accel; },
+        AscendingSouth => { m.vz -= slope_accel; },
         _ => {},
     }
 
@@ -76,29 +92,27 @@ fn tick_minecart_on_rail(m: Minecart&, w: world::World&, bx: i32, by: i32, bz: i
                 m.vx += (m.vx / speed) * MINECART_POWERED_ACCEL;
                 m.vz += (m.vz / speed) * MINECART_POWERED_ACCEL;
             } else {
-                // Vanilla launch-pad kick: if an adjacent solid block sits at one end of the rail, launch away from it.
-                let is_ew = match shape {
-                    EastWest => true,
-                    AscendingEast => true,
-                    AscendingWest => true,
-                    _ => false,
-                };
-                if is_ew {
-                    let west_solid = blocks::is_solid(world::get_block_dim(w, m.dim, bx - 1, by, bz));
-                    let east_solid = blocks::is_solid(world::get_block_dim(w, m.dim, bx + 1, by, bz));
-                    if west_solid && !east_solid {
-                        m.vx = 0.02;
-                    } else if east_solid && !west_solid {
-                        m.vx = -0.02;
-                    }
-                } else {
-                    let north_solid = blocks::is_solid(world::get_block_dim(w, m.dim, bx, by, bz - 1));
-                    let south_solid = blocks::is_solid(world::get_block_dim(w, m.dim, bx, by, bz + 1));
-                    if north_solid && !south_solid {
-                        m.vz = 0.02;
-                    } else if south_solid && !north_solid {
-                        m.vz = -0.02;
-                    }
+                // Vanilla OldMinecartBehavior launch-pad kick: flat rails only, against redstone conductor blocks.
+                match shape {
+                    EastWest => {
+                        let west_solid = blocks::is_redstone_solid(world::get_block_dim(w, m.dim, bx - 1, by, bz));
+                        let east_solid = blocks::is_redstone_solid(world::get_block_dim(w, m.dim, bx + 1, by, bz));
+                        if west_solid && !east_solid {
+                            m.vx = 0.02;
+                        } else if east_solid && !west_solid {
+                            m.vx = -0.02;
+                        }
+                    },
+                    NorthSouth => {
+                        let north_solid = blocks::is_redstone_solid(world::get_block_dim(w, m.dim, bx, by, bz - 1));
+                        let south_solid = blocks::is_redstone_solid(world::get_block_dim(w, m.dim, bx, by, bz + 1));
+                        if north_solid && !south_solid {
+                            m.vz = 0.02;
+                        } else if south_solid && !north_solid {
+                            m.vz = -0.02;
+                        }
+                    },
+                    _ => {},
                 }
             }
         } else {
@@ -112,9 +126,9 @@ fn tick_minecart_on_rail(m: Minecart&, w: world::World&, bx: i32, by: i32, bz: i
         }
     }
 
-    // 4. Clamp to vanilla max rail speed and advance horizontally
-    let move_x = clamp_f64(m.vx, -MINECART_MAX_SPEED, MINECART_MAX_SPEED);
-    let move_z = clamp_f64(m.vz, -MINECART_MAX_SPEED, MINECART_MAX_SPEED);
+    // 4. Clamp to vanilla max rail speed (8 m/s dry, 4 m/s in water) and advance horizontally
+    let move_x = clamp_f64(m.vx, -max_speed, max_speed);
+    let move_z = clamp_f64(m.vz, -max_speed, max_speed);
     let next_x = m.x + move_x;
     let next_z = m.z + move_z;
 
@@ -175,8 +189,23 @@ fn tick_minecart_on_rail(m: Minecart&, w: world::World&, bx: i32, by: i32, bz: i
             let t = clamp_f64(m.z - bz, 0.0, 1.0);
             m.y = by + MINECART_FLAT_Y_OFFSET + t;
         },
+        SouthEast => {
+            snap_to_curve_chord(m, cx, cz, e0x, e0z, e1x, e1z);
+            m.y = by + MINECART_FLAT_Y_OFFSET;
+        },
+        SouthWest => {
+            snap_to_curve_chord(m, cx, cz, e0x, e0z, e1x, e1z);
+            m.y = by + MINECART_FLAT_Y_OFFSET;
+        },
+        NorthWest => {
+            snap_to_curve_chord(m, cx, cz, e0x, e0z, e1x, e1z);
+            m.y = by + MINECART_FLAT_Y_OFFSET;
+        },
+        NorthEast => {
+            snap_to_curve_chord(m, cx, cz, e0x, e0z, e1x, e1z);
+            m.y = by + MINECART_FLAT_Y_OFFSET;
+        },
         _ => {
-            // Curved rail: keep flat rail height
             m.y = by + MINECART_FLAT_Y_OFFSET;
         },
     }
@@ -202,10 +231,14 @@ fn tick_minecart_on_rail(m: Minecart&, w: world::World&, bx: i32, by: i32, bz: i
 
 fn tick_minecart_off_rail(m: Minecart&, w: world::World&) {
     m.on_rail = false;
-    m.vy -= MINECART_GRAVITY;
-    let next_x = m.x + clamp_f64(m.vx, -MINECART_MAX_SPEED, MINECART_MAX_SPEED);
+    let cur_blk = world::get_block_dim(w, m.dim, floor(m.x) as i32, floor(m.y) as i32, floor(m.z) as i32);
+    let in_water = blocks::is_water(cur_blk) || blocks::is_waterlogged(cur_blk);
+    let grav = if in_water { MINECART_GRAVITY_WATER } else { MINECART_GRAVITY };
+    let max_speed = if in_water { MINECART_MAX_SPEED_WATER } else { MINECART_MAX_SPEED };
+    m.vy -= grav;
+    let next_x = m.x + clamp_f64(m.vx, -max_speed, max_speed);
     let next_y = m.y + m.vy;
-    let next_z = m.z + clamp_f64(m.vz, -MINECART_MAX_SPEED, MINECART_MAX_SPEED);
+    let next_z = m.z + clamp_f64(m.vz, -max_speed, max_speed);
 
     // Resolve horizontal wall collision first so off-rail carts cannot climb vertical walls.
     let cur_bx = floor(m.x) as i32;
@@ -248,15 +281,98 @@ fn tick_minecart_off_rail(m: Minecart&, w: world::World&) {
     if abs(m.vz) < 0.0005 { m.vz = 0.0; }
 }
 
+struct DetectorPos {
+    dim: i32 = 0,
+    x:   i32 = 0,
+    y:   i32 = 0,
+    z:   i32 = 0,
+}
+
+fn release_detector_rail_if_empty(store: Store&, w: world::World&, dim: i32, rx: i32, ry: i32, rz: i32) {
+    for j in store.items.len {
+        if store.items[j].alive
+            && store.items[j].on_detector_rail
+            && store.items[j].detector_dim == dim
+            && store.items[j].detector_x == rx
+            && store.items[j].detector_y == ry
+            && store.items[j].detector_z == rz {
+            return;
+        }
+    }
+    let cur = world::get_block_dim(w, dim, rx, ry, rz);
+    if is_detector_rail_state(cur) && is_rail_powered(cur) {
+        let off_state, ok = set_rail_powered_state(cur, false);
+        if ok && off_state != cur {
+            world::set_block_dim(w, dim, rx, ry, rz, off_state);
+        }
+    }
+}
+
+fn activate_minecart_on_rail(m: Minecart&, w: world::World&, pmgr: player::Manager&, powered: bool) {
+    match m.kind {
+        Regular => {
+            if powered && m.rider_entity_id > 0 {
+                let rider_id = m.rider_entity_id;
+                m.hurt_time = 10;
+                for &p in pmgr.players {
+                    if p.entity_id == rider_id && p.riding_entity_id == m.id {
+                        p.riding_entity_id = -1;
+                        if p.dim == m.dim {
+                            let sx, sy, sz = find_safe_dismount_pos(w, m.dim, m.x, m.y, m.z);
+                            p.x = sx;
+                            p.y = sy;
+                            p.z = sz;
+                            p.fall_distance = 0.0;
+                        }
+                        break;
+                    }
+                }
+                m.rider_entity_id = -1;
+                m.rider_dirty = true;
+            }
+        },
+        Hopper => {
+            // Vanilla MinecartHopper.activateMinecart: powered activator rail locks/disables pickup.
+            m.hopper_enabled = !powered;
+        },
+        Tnt => {
+            // Vanilla MinecartTNT.activateMinecart: powered activator rail primes 80-tick fuse.
+            if powered && !m.tnt_primed {
+                m.tnt_primed = true;
+                m.tnt_fuse_ticks = MINECART_TNT_FUSE_TICKS;
+            }
+        },
+        _ => {},
+    }
+}
+
 // Step all active minecarts at 20 Hz.
 fn tick_all(store: Store&, w: world::World&, pmgr: player::Manager&) {
+    var pending_release: DetectorPos[..32] = [];
+
     for &m in store.items {
-        if !m.alive { continue; }
+        if !m.alive {
+            if m.on_detector_rail {
+                if pending_release.len < 32 {
+                    pending_release.push(DetectorPos {
+                        dim: m.detector_dim,
+                        x:   m.detector_x,
+                        y:   m.detector_y,
+                        z:   m.detector_z,
+                    });
+                }
+                m.on_detector_rail = false;
+            }
+            continue;
+        }
 
         if m.hurt_time > 0 { m.hurt_time--; }
         if m.hurt_damage > 0.0 {
             m.hurt_damage -= 1.0;
             if m.hurt_damage < 0.0 { m.hurt_damage = 0.0; }
+        }
+        if m.tnt_primed && m.tnt_fuse_ticks > 0 {
+            m.tnt_fuse_ticks--;
         }
 
         // Player-to-minecart push when walking into an unoccupied or occupied cart
@@ -293,12 +409,63 @@ fn tick_all(store: Store&, w: world::World&, pmgr: player::Manager&) {
 
         if is_rail_state(blk) {
             tick_minecart_on_rail(m, w, bx, by, bz, blk);
+            if is_activator_rail_state(blk) {
+                activate_minecart_on_rail(m, w, pmgr, is_rail_powered(blk));
+            }
         } else {
             tick_minecart_off_rail(m, w);
         }
 
-        if m.y < VOID_Y {
+        if m.y < void_y_for_dim(m.dim) {
             m.alive = false;
+        }
+
+        // Update detector rail powered state based on post-step rail block occupancy.
+        var cur_on_det = false;
+        var det_x: i32 = 0;
+        var det_y: i32 = 0;
+        var det_z: i32 = 0;
+        if m.alive {
+            let pbx = floor(m.x) as i32;
+            var pby = floor(m.y) as i32;
+            let pbz = floor(m.z) as i32;
+            var pblk = world::get_block_dim(w, m.dim, pbx, pby, pbz);
+            if !is_rail_state(pblk) {
+                let pbelow = world::get_block_dim(w, m.dim, pbx, pby - 1, pbz);
+                if is_rail_state(pbelow) && (m.y - pby) <= 0.35 {
+                    pby = pby - 1;
+                    pblk = pbelow;
+                }
+            }
+            if is_detector_rail_state(pblk) {
+                cur_on_det = true;
+                det_x = pbx;
+                det_y = pby;
+                det_z = pbz;
+                if !is_rail_powered(pblk) {
+                    let on_state, ok_on = set_rail_powered_state(pblk, true);
+                    if ok_on && on_state != pblk {
+                        world::set_block_dim(w, m.dim, pbx, pby, pbz, on_state);
+                    }
+                }
+            }
+        }
+        if m.on_detector_rail && (!cur_on_det || m.detector_dim != m.dim || m.detector_x != det_x || m.detector_y != det_y || m.detector_z != det_z) {
+            if pending_release.len < 32 {
+                pending_release.push(DetectorPos {
+                    dim: m.detector_dim,
+                    x:   m.detector_x,
+                    y:   m.detector_y,
+                    z:   m.detector_z,
+                });
+            }
+        }
+        m.on_detector_rail = cur_on_det;
+        if cur_on_det {
+            m.detector_dim = m.dim;
+            m.detector_x = det_x;
+            m.detector_y = det_y;
+            m.detector_z = det_z;
         }
 
         m.moved_this_tick = abs(m.x - old_x) > 0.0001
@@ -332,6 +499,10 @@ fn tick_all(store: Store&, w: world::World&, pmgr: player::Manager&) {
                 m.rider_dirty = true;
             }
         }
+    }
+
+    for pos in pending_release {
+        release_detector_rail_if_empty(store, w, pos.dim, pos.x, pos.y, pos.z);
     }
 }
 

@@ -15,6 +15,7 @@
 
 #include "goose.h"
 #include "lw_crypto_ct.h"
+#include <stdlib.h>
 
 typedef struct {
     const uint8_t *data;
@@ -27,16 +28,32 @@ bool dtls_csprng_fill(uint8_t *buf, size_t len) {
     return lw_os_csprng_fill(buf, len);
 }
 
+#define DTLS_RANDOM_CHUNK_BYTES 4096
+#define DTLS_RANDOM_MAX_BYTES   (16 * 1024 * 1024)
+
+bool lw_random_bytes_checked(int64_t n, gs_rref out) {
+    if (n == 0) return true;
+    if (n < 0 || n > DTLS_RANDOM_MAX_BYTES) return false;
+    uint8_t buf[DTLS_RANDOM_CHUNK_BYTES];
+    int64_t rem = n;
+    while (rem > 0) {
+        size_t chunk = rem > DTLS_RANDOM_CHUNK_BYTES ? DTLS_RANDOM_CHUNK_BYTES : (size_t)rem;
+        if (!dtls_csprng_fill(buf, chunk)) {
+            lw_secure_zero(buf, sizeof(buf));
+            return false;
+        }
+        gs_bld_append(out, buf, chunk);
+        rem -= (int64_t)chunk;
+    }
+    lw_secure_zero(buf, sizeof(buf));
+    return true;
+}
+
 void lw_random_bytes(int64_t n, gs_rref out) {
     if (n <= 0) return;
-    if (n > 4096) n = 4096;
-    uint8_t buf[4096];
-    if (!dtls_csprng_fill(buf, (size_t)n)) {
-        lw_secure_zero(buf, (size_t)n);
-        return;
+    if (!lw_random_bytes_checked(n, out)) {
+        abort();
     }
-    gs_bld_append(out, buf, (size_t)n);
-    lw_secure_zero(buf, (size_t)n);
 }
 
 /* ==================== Castagnoli CRC-32C (RFC 4960 SCTP, Slicing-by-8) ==================== */
@@ -519,8 +536,9 @@ static void dtls_ghash_update(const dtls_ghash_ctx *g, uint64_t *yh, uint64_t *y
 }
 
 #define DTLS_GCM_OUT_CHUNK 1536
-/* NIST SP 800-38D s5.2.1.1: max plaintext/ciphertext length = (2^32 - 2) * 16 bytes. */
-#define DTLS_GCM_MAX_BYTES 68719476704LL
+/* NIST SP 800-38D s5.2.1.1: max plaintext/ciphertext = (2^32 - 2) * 16 bytes; max AAD = (2^61 - 1) bytes. */
+#define DTLS_GCM_MAX_BYTES     68719476704LL
+#define DTLS_GCM_MAX_AAD_BYTES 2305843009213693951LL
 
 static void dtls_aes128_gcm_encrypt_core(const uint8_t key16[16], const uint8_t nonce12[12],
                                          const uint8_t *aad, int64_t aad_len,
@@ -713,7 +731,7 @@ cleanup:
 bool lw_aes128_gcm_encrypt(lw_csl_u8 key16, lw_csl_u8 nonce12, lw_csl_u8 aad, lw_csl_u8 plain, gs_rref out) {
     if (key16.len != 16 || !key16.data) return false;
     if (nonce12.len != 12 || !nonce12.data) return false;
-    if (aad.len < 0 || plain.len < 0 || plain.len > DTLS_GCM_MAX_BYTES) return false;
+    if (aad.len < 0 || aad.len > DTLS_GCM_MAX_AAD_BYTES || plain.len < 0 || plain.len > DTLS_GCM_MAX_BYTES) return false;
     if ((aad.len > 0 && !aad.data) || (plain.len > 0 && !plain.data)) return false;
     dtls_aes128_gcm_encrypt_core(key16.data, nonce12.data, aad.data, aad.len,
                                  plain.data, plain.len, NULL, 0, out);
@@ -723,7 +741,7 @@ bool lw_aes128_gcm_encrypt(lw_csl_u8 key16, lw_csl_u8 nonce12, lw_csl_u8 aad, lw
 bool lw_aes128_gcm_decrypt(lw_csl_u8 key16, lw_csl_u8 nonce12, lw_csl_u8 aad, lw_csl_u8 cipher_and_tag, gs_rref out) {
     if (key16.len != 16 || !key16.data) return false;
     if (nonce12.len != 12 || !nonce12.data) return false;
-    if (aad.len < 0 || cipher_and_tag.len < 16) return false;
+    if (aad.len < 0 || aad.len > DTLS_GCM_MAX_AAD_BYTES || cipher_and_tag.len < 16) return false;
     if ((aad.len > 0 && !aad.data) || !cipher_and_tag.data) return false;
 
     int64_t cipher_len = cipher_and_tag.len - 16;

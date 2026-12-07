@@ -13,8 +13,9 @@ import core.net;
 import protocol.codec;
 import protocol.bedrock_packets.constants;
 
-const RAK_MAX_FRAME_PAYLOAD_BYTES: i64 = 8191; // max bytes where (len * 8) <= 65535 (u16 bit length)
-const RAK_MAX_SPLIT_COUNT:         u32 = 4096; // wire sanity cap (inbound reassembler enforces stricter MAX_SPLIT_PARTS)
+const RAK_MAX_FRAME_PAYLOAD_BYTES: i64 = 8191;    // max bytes where (len * 8) <= 65535 (u16 bit length)
+const RAK_MAX_SPLIT_COUNT:         u32 = 4096;    // wire sanity cap (inbound reassembler enforces stricter MAX_SPLIT_PARTS)
+const RAK_MAX_DECOMPRESS_BYTES:    i64 = 8388608; // 8 MiB strict decompression cap (matches Java MAXIMUM_UNCOMPRESSED_LENGTH)
 
 fn write_u24le(out: u8[>..]&, v: u32) {
     out.push((v & 0xFF) as u8);
@@ -112,14 +113,22 @@ fn encode_frameset_reliable_ordered_split(
 }
 
 struct ParsedFrame {
-    payload_start: i64  = 0,
-    payload_len:   i64  = 0,
-    next_off:      i64  = 0,
-    is_split:      bool = false,
-    split_count:   u32  = 0,
-    split_id:      u16  = 0,
-    split_index:   u32  = 0,
-    ok:            bool = false,
+    payload_start:          i64  = 0,
+    payload_len:            i64  = 0,
+    next_off:               i64  = 0,
+    reliability:            u8   = 0,
+    has_reliable_index:     bool = false,
+    reliable_message_index: u32  = 0,
+    has_sequenced_index:    bool = false,
+    sequenced_index:        u32  = 0,
+    has_ordering_index:     bool = false,
+    ordering_index:         u32  = 0,
+    order_channel:          u8   = 0,
+    is_split:               bool = false,
+    split_count:            u32  = 0,
+    split_id:               u16  = 0,
+    split_index:            u32  = 0,
+    ok:                     bool = false,
 }
 
 // Parse one encapsulated frame starting at byte offset `at` inside a RakNet FrameSet datagram.
@@ -135,17 +144,31 @@ fn parse_frameset_frame(data: const u8[:], at: i64) -> ParsedFrame {
     if !ok_bl { return pf; }
     off += 2;
     let byte_len = ((bit_len as i64) + 7) / 8;
+    pf.reliability = rel;
 
     // Reliable message index (3 bytes) for reliability 2, 3, 4, 6, 7
     if rel == 2 || rel == 3 || rel == 4 || rel == 6 || rel == 7 {
+        let rmi, ok_rmi = read_u24le(data, off);
+        if !ok_rmi { return pf; }
+        pf.has_reliable_index = true;
+        pf.reliable_message_index = rmi;
         off += 3;
     }
     // Sequenced index (3 bytes) for reliability 1, 4
     if rel == 1 || rel == 4 {
+        let si, ok_si = read_u24le(data, off);
+        if !ok_si { return pf; }
+        pf.has_sequenced_index = true;
+        pf.sequenced_index = si;
         off += 3;
     }
     // Ordering index (3 bytes) + channel (1 byte) for reliability 1, 3, 4, 7
     if rel == 1 || rel == 3 || rel == 4 || rel == 7 {
+        let oi, ok_oi = read_u24le(data, off);
+        if !ok_oi || data.len - off < 4 { return pf; }
+        pf.has_ordering_index = true;
+        pf.ordering_index = oi;
+        pf.order_channel = data[off + 3];
         off += 4;
     }
     if is_split {
@@ -229,12 +252,26 @@ fn wrap_game_batch_raw(out: u8[>..]&, pk_id: i32, body: const u8[:]) {
     out.append(body);
 }
 
+// Wrap one Bedrock game packet inside a post-NetworkSettings 0xFE batch with compression=none (0xFF).
+// Skips DEFLATE on already-compressed payloads (e.g. 131 KiB .mcpack ZIP chunks).
+fn wrap_game_batch_uncompressed(out: u8[>..]&, pk_id: i32, body: const u8[:]) {
+    let id_u32 = pk_id as! u32;
+    let id_len = codec::varint_len_u32(id_u32);
+    out.push(RAK_GAME_BATCH);
+    out.push(0xFF); // compression = none
+    codec::write_u32(out, (id_len + body.len) as u32);
+    codec::write_u32(out, id_u32);
+    out.append(body);
+}
+
 // Wrap a pre-framed multi-packet Bedrock game batch payload inside a post-NetworkSettings 0xFE batch.
 fn wrap_game_batch_framed(out: u8[>..]&, framed: const u8[:]) {
     out.push(RAK_GAME_BATCH);
     if framed.len >= 256 {
         g_bed_batch_zbuf.clear();
-        if net::flate_compress(framed, g_bed_batch_zbuf) && g_bed_batch_zbuf.len > 0 {
+        if net::flate_compress(framed, g_bed_batch_zbuf)
+            && g_bed_batch_zbuf.len > 0
+            && g_bed_batch_zbuf.len < framed.len {
             out.push(0x00); // Flate
             out.append(g_bed_batch_zbuf);
             return;
@@ -261,7 +298,7 @@ fn decompress_game_batch(batch: const u8[:], out_inner: u8[>..]&) -> bool {
     if batch.len < 2 || batch[0] != RAK_GAME_BATCH { return false; }
     let alg = batch[1];
     if alg == 0x00 {
-        return net::flate_decompress(batch[2..], out_inner);
+        return net::flate_decompress_limit(batch[2..], RAK_MAX_DECOMPRESS_BYTES, out_inner);
     }
     if alg == 0xFF {
         out_inner.append(batch[2..]);
@@ -275,24 +312,31 @@ fn decompress_game_batch(batch: const u8[:], out_inner: u8[>..]&) -> bool {
 // Decompress a NetherNet DataChannel batch (no 0xFE RakNet header; compression byte appears only after NetworkSettings).
 fn decompress_nethernet_batch(batch: const u8[:], compression_enabled: bool, out_inner: u8[>..]&) -> bool {
     if batch.len == 0 { return false; }
-    if batch[0] == RAK_GAME_BATCH {
-        return decompress_game_batch(batch, out_inner);
+    let has_rak_prefix = batch[0] == RAK_GAME_BATCH;
+    var off: i64 = 0;
+    if has_rak_prefix {
+        if batch.len < 2 { return false; }
+        off = 1;
     }
+    let rem = batch.len - off;
     if !compression_enabled {
-        out_inner.append(batch);
+        // Pre-NetworkSettings: reject Flate (0x00) / invalid zero-length prefix and cap raw payload size.
+        if batch[off] == 0x00 || rem > RAK_MAX_DECOMPRESS_BYTES { return false; }
+        if has_rak_prefix && batch[off] == 0xFF { return false; }
+        out_inner.append(batch[off..]);
         return true;
     }
-    if batch.len < 2 { return false; }
-    let alg = batch[0];
+    if rem < 2 { return false; }
+    let alg = batch[off];
     if alg == 0x00 {
-        return net::flate_decompress(batch[1..], out_inner);
+        return net::flate_decompress_limit(batch[off + 1..], RAK_MAX_DECOMPRESS_BYTES, out_inner);
     }
     if alg == 0xFF {
-        out_inner.append(batch[1..]);
+        if rem - 1 > RAK_MAX_DECOMPRESS_BYTES { return false; }
+        out_inner.append(batch[off + 1..]);
         return true;
     }
-    out_inner.append(batch);
-    return true;
+    return false;
 }
 
 // Unwrap one game packet from a decompressed batch starting at `at`.

@@ -168,6 +168,106 @@ class TestJava263Codegen(unittest.TestCase):
             gen_registries.patch_java_block_table(str(self.reports_dir), str(copy_c), check=True)
             self.assertEqual(copy_c.read_text(encoding="utf-8"), original)
 
+    def test_08_light_lut_vanilla_26_3_overrides(self):
+        """VP-W12-04 (VP-WS04): Verify all 104 k_bstate_light op/em nibble overrides and --check repair."""
+        original = self.block_table_c.read_text(encoding="utf-8")
+        light_vals = gen_registries._extract_c_ints(original, "k_bstate_light")
+
+        # Verify representative canonical Java 26.3 state IDs directly.
+        rep_expected = {
+            105: ("minecraft:lava", 1, 15),
+            18419: ("minecraft:kelp", 1, 0),
+            18445: ("minecraft:kelp_plant", 1, 0),
+            2370: ("minecraft:seagrass", 1, 0),
+            2371: ("minecraft:tall_seagrass", 1, 0),
+            2372: ("minecraft:tall_seagrass", 1, 0),
+            8686: ("minecraft:glowstone", 15, 15),
+            14739: ("minecraft:sea_lantern", 15, 15),
+            8693: ("minecraft:jack_o_lantern", 15, 15),
+            11198: ("minecraft:lava_cauldron", 0, 15),
+            11202: ("minecraft:end_portal", 0, 15),
+            16797: ("minecraft:end_gateway", 0, 15),
+            35722: ("minecraft:firefly_bush", 0, 2),
+        }
+        for sid, (bname, exp_op, exp_em) in rep_expected.items():
+            valid_sids = {st["id"] for st in self.blocks_json[bname]["states"]}
+            self.assertIn(sid, valid_sids, f"State {sid} does not belong to {bname}")
+            op = light_vals[sid] & 0x0F
+            em = (light_vals[sid] >> 4) & 0x0F
+            self.assertEqual((op, em), (exp_op, exp_em), f"{bname} state {sid}: got {(op, em)}, want {(exp_op, exp_em)}")
+
+        # Exhaustively verify all 8 *_copper_grate (16 states) and all 8 *_copper_lantern (32 states) variants.
+        copper_grates = sorted(k for k in self.blocks_json if k.endswith("copper_grate"))
+        copper_lanterns = sorted(k for k in self.blocks_json if k.endswith("copper_lantern"))
+        self.assertEqual(len(copper_grates), 8)
+        self.assertEqual(len(copper_lanterns), 8)
+
+        grate_count = 0
+        for bname in copper_grates:
+            for st in self.blocks_json[bname]["states"]:
+                sid = st["id"]
+                grate_count += 1
+                self.assertEqual(
+                    (light_vals[sid] & 0x0F, (light_vals[sid] >> 4) & 0x0F),
+                    (0, 0),
+                    f"{bname} state {sid} expected (op=0, em=0)",
+                )
+        self.assertEqual(grate_count, 16)
+
+        lantern_count = 0
+        for bname in copper_lanterns:
+            for st in self.blocks_json[bname]["states"]:
+                sid = st["id"]
+                lantern_count += 1
+                self.assertEqual(
+                    (light_vals[sid] & 0x0F, (light_vals[sid] >> 4) & 0x0F),
+                    (0, 15),
+                    f"{bname} state {sid} expected (op=0, em=15)",
+                )
+        self.assertEqual(lantern_count, 32)
+
+        # Exhaustively verify all 28 blocks / 104 distinct state IDs in JAVA_26_3_LIGHT_OVERRIDES.
+        self.assertEqual(len(gen_registries.JAVA_26_3_LIGHT_OVERRIDES), 28)
+        seen_sids: set[int] = set()
+        for bname, (exp_op, exp_em) in gen_registries.JAVA_26_3_LIGHT_OVERRIDES.items():
+            for st in self.blocks_json[bname]["states"]:
+                sid = st["id"]
+                self.assertNotIn(sid, seen_sids, f"Duplicate state ID {sid}")
+                seen_sids.add(sid)
+                self.assertEqual(
+                    (light_vals[sid] & 0x0F, (light_vals[sid] >> 4) & 0x0F),
+                    (exp_op, exp_em),
+                    f"{bname} state {sid} mismatch",
+                )
+        self.assertEqual(len(seen_sids), 104)
+
+        # Verify --check catches regressed entries and patch mode repairs them byte-identically.
+        with tempfile.TemporaryDirectory() as td:
+            copy_c = Path(td) / "lw_block_table_26_3.c"
+            bad_light = list(light_vals)
+            bad_light[105] = (15 << 4) | 0     # lava op 1 -> 0
+            bad_light[8686] = (15 << 4) | 0    # glowstone op 15 -> 0
+            bad_light[32878] = 15              # copper_grate op 0 -> 15
+            bad_light[24205] = 0               # copper_lantern em 15 -> 0
+            bad_light[35722] = 0               # firefly_bush em 2 -> 0
+
+            m_light = re.search(r"(static const uint8_t k_bstate_light\[35723\] = \{\n)(.*?)(\n\};)", original, re.S)
+            self.assertIsNotNone(m_light)
+            mutated = (
+                original[:m_light.start(2)]
+                + gen_registries.fmt_c_array(bad_light, per_line=24)
+                + original[m_light.end(2):]
+            )
+            self.assertNotEqual(mutated, original)
+            copy_c.write_text(mutated, encoding="utf-8", newline="\n")
+
+            with self.assertRaises(ValueError):
+                gen_registries.patch_java_block_table(str(self.reports_dir), str(copy_c), check=True)
+
+            gen_registries.patch_java_block_table(str(self.reports_dir), str(copy_c), check=False)
+            gen_registries.patch_java_block_table(str(self.reports_dir), str(copy_c), check=True)
+            self.assertEqual(copy_c.read_text(encoding="utf-8"), original)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

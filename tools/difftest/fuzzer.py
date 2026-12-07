@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -53,12 +54,15 @@ for _p in (_SCRIPT_DIR, _ORACLE_DIR):
         sys.path.insert(0, _p)
 
 from difftest import (  # noqa: E402
+    JAVA_ORACLE_SHA1,
     JAVA_PROTOCOL,
     JAVA_VERSION,
     Java263Bot,
+    _configure_oracle_isolation,
     _prepare_lw_workdir,
     _wait_for_tcp_port,
     check_expectations,
+    compute_scenario_bounds,
     diff_snapshots,
     encode_string,
     encode_varint,
@@ -74,6 +78,7 @@ SB_PLAY_CONTAINER_CLICK = 0x12
 SB_PLAY_CONTAINER_CLOSE = 0x13
 SB_PLAY_INTERACT = 0x1A
 SB_PLAY_MOVE_POS = 0x1E
+SB_PLAY_MOVE_POS_ROT = 0x1F
 SB_PLAY_PLAYER_ACTION = 0x29
 SB_PLAY_PLAYER_COMMAND = 0x2A
 SB_PLAY_PLAYER_INPUT = 0x2B
@@ -126,9 +131,32 @@ SAFE_COMMANDS = (
     "setblock 3 {y} 3 minecraft:chest",
     "setblock 4 {y} 3 minecraft:furnace",
     "setblock 5 {y} 3 minecraft:stone",
+    "setblock 5 {y} 4 minecraft:redstone_wire",
+    "setblock 6 {y} 4 minecraft:piston[facing=east]",
+    "setblock 5 {y} 5 minecraft:sand",
     "summon zombie 3 {y} 2",
     "summon cow 4 {y} 2",
 )
+
+_LOG_ERROR_TOKENS = (
+    "panic",
+    "fatal",
+    "segmentation fault",
+    "assertion failed",
+    "sigsegv",
+    "sigabrt",
+    "traceback",
+)
+
+
+def _scan_log_for_errors(log_text: str) -> list[str]:
+    """Return lines from server stdout/stderr that indicate a panic, crash, or assertion failure."""
+    hits: list[str] = []
+    for raw_line in log_text.splitlines():
+        low = raw_line.lower()
+        if any(tok in low for tok in _LOG_ERROR_TOKENS):
+            hits.append(raw_line.strip()[:240])
+    return hits
 
 
 def _rebase_command_y(cmd: str, dy: int) -> str:
@@ -189,6 +217,7 @@ class FuzzJava263Bot(Java263Bot):
         self.sneaking = False
         self.socket_closed_unexpectedly = False
         self.spawn_y: float | None = None
+        self.active_window_id: int | None = None
 
     def close(self):
         try:
@@ -199,9 +228,12 @@ class FuzzJava263Bot(Java263Bot):
 
     def _handle_play_packet(self, pid: int, data: bytes):
         # Capture CB Disconnect in Play state (0x1D / 0x20 depending on minor build; also check Login/Config)
+        prev_windows = len(self.open_windows)
         super()._handle_play_packet(pid, data)
         if pid == 0x49 and self.spawn_y is None:  # PlayerPosition (73): capture post-spawn Y
             self.spawn_y = float(self.pos[1])
+        if pid == 0x3C and len(self.open_windows) > prev_windows:  # OpenScreen (60)
+            self.active_window_id = int(self.open_windows[-1]["window_id"])
         if pid == 0x20 and self.disconnected_reason is None:  # CB Play Disconnect (Protocol 777)
             self.disconnected_reason = data[:120].decode("utf-8", "ignore")
 
@@ -226,9 +258,9 @@ class FuzzJava263Bot(Java263Bot):
                 self._handle_play_packet(pid, data)
             self.sock.settimeout(10.0)
             return
-        end = time.time() + duration_sec
+        end = time.monotonic() + duration_sec
         self.sock.settimeout(min(0.05, max(0.001, duration_sec)))
-        while time.time() < end:
+        while time.monotonic() < end:
             try:
                 pid, data = self.recv_packet()
             except socket.timeout:
@@ -255,12 +287,38 @@ class FuzzJava263Bot(Java263Bot):
         self.send_packet(SB_PLAY_PLAYER_INPUT, bytes([flags]))
         self.sneaking = sneaking
 
+    def move_pos_rot(self, x: float, y: float, z: float, yaw: float, pitch: float, on_ground: bool = True):
+        # SB MovePlayerPosRot (31 = 0x1F in 777)
+        flags = 1 if on_ground else 0
+        self.send_packet(SB_PLAY_MOVE_POS_ROT, struct.pack(">dddffB", x, y, z, yaw, pitch, flags))
+        self.send_packet(0x0D)  # minecraft:client_tick_end (13)
+        self.pos = [round(x, 3), round(y, 3), round(z, 3)]
+
     def jump(self, x: float, y: float, z: float):
         flags = 0x10 | (0x20 if self.sneaking else 0x00) | (0x40 if self.sprinting else 0x00)
         self.send_packet(SB_PLAY_PLAYER_INPUT, bytes([flags]))
-        self.move_to(x, y + 1.25, z, on_ground=False)
+        # Parabolic per-tick jump arc (vy0=0.42, gravity=-0.08, drag=0.98)
+        cur_y = y
+        vy = 0.42
+        for _ in range(12):
+            cur_y += vy
+            vy = (vy - 0.08) * 0.98
+            if cur_y <= y:
+                break
+            self.move_to(x, round(cur_y, 3), z, on_ground=False)
         self.move_to(x, y, z, on_ground=True)
         self.send_packet(SB_PLAY_PLAYER_INPUT, bytes([flags & ~0x10]))
+
+    def send_malformed_wire(self, kind: str = "truncated_varint"):
+        """Send a bounded malformed wire packet to test server resilience (opt-in via --malformed-wire)."""
+        if kind == "truncated_varint":
+            self.send_packet(SB_PLAY_USE_ITEM, b"\x80\x80")
+        elif kind == "invalid_pid":
+            self.send_packet(0x7F, b"\x00\x01\x02")
+        elif kind == "nan_move":
+            self.send_packet(SB_PLAY_MOVE_POS, struct.pack(">dddB", float("nan"), 64.0, 0.0, 1))
+        else:
+            self.send_packet(SB_PLAY_CONTAINER_CLICK, b"\xff\xff")
 
     def use_item(self, hand: int = 0, seq: int = 1, yaw: float = 0.0, pitch: float = 0.0):
         # SB UseItem (67 = 0x43): hand(VarInt), sequence(VarInt), yaw(f32), pitch(f32)
@@ -270,6 +328,8 @@ class FuzzJava263Bot(Java263Bot):
     def close_container(self, window_id: int = 1):
         # SB ContainerClose (19 = 0x13): window_id(VarInt)
         self.send_packet(SB_PLAY_CONTAINER_CLOSE, encode_varint(window_id))
+        if self.active_window_id == window_id:
+            self.active_window_id = None
 
     def send_chat(self, message: str):
         # SB ChatMessage (9 = 0x09): msg(String), timestamp(i64), salt(i64), has_sig(bool=0), msg_count(VarInt=0), ack(3 bytes), checksum(u8)
@@ -307,6 +367,7 @@ def generate_fuzz_scenario(
     target_ticks: int,
     actions_per_scenario: int = 0,
     base_y: int = DEFAULT_BASE_Y,
+    malformed_wire: bool = False,
 ) -> dict:
     """Deterministically generate a fuzz scenario covering all action categories."""
     rng = random.Random(seed)
@@ -360,7 +421,11 @@ def generate_fuzz_scenario(
             dz = rng.choice([-1.5, -0.75, -0.5, 0.5, 0.75, 1.5])
             x = round(_clamp(x + dx, -10.5, 10.5), 2)
             z = round(_clamp(z + dz, -10.5, 10.5), 2)
-            steps.append({"action": "move", "x": x, "y": y, "z": z, "on_ground": True})
+            st_move: dict = {"action": "move", "x": x, "y": y, "z": z, "on_ground": True}
+            if rng.random() < 0.35:
+                st_move["yaw"] = round(rng.uniform(-180.0, 180.0), 1)
+                st_move["pitch"] = round(rng.uniform(-60.0, 60.0), 1)
+            steps.append(st_move)
         elif op == "sprint":
             sprinting = not sprinting
             steps.append({"action": "sprint", "active": sprinting})
@@ -373,7 +438,8 @@ def generate_fuzz_scenario(
             bx = int(round(x)) + rng.randint(-2, 2)
             by = base_y + rng.choice([-1, 0, 1])
             bz = int(round(z)) + rng.randint(-2, 2)
-            steps.append({"action": "dig", "x": bx, "y": by, "z": bz, "face": rng.randint(0, 5)})
+            dig_mode = rng.choice(["break", "break", "abort", "drop_item", "swap_offhand"])
+            steps.append({"action": "dig", "x": bx, "y": by, "z": bz, "face": rng.randint(0, 5), "dig_mode": dig_mode})
         elif op == "place":
             bx = int(round(x)) + rng.randint(-2, 2)
             by = base_y + rng.choice([-1, 0])
@@ -387,20 +453,27 @@ def generate_fuzz_scenario(
                 "slot": rng.randint(0, 8),
             })
         elif op == "use_item":
-            steps.append({"action": "use_item", "hand": 0})
+            steps.append({
+                "action": "use_item",
+                "hand": rng.choice([0, 1]),
+                "yaw": round(rng.uniform(-180.0, 180.0), 1),
+                "pitch": round(rng.uniform(-45.0, 45.0), 1),
+            })
         elif op == "slot":
             steps.append({"action": "slot", "slot": rng.randint(0, 8)})
         elif op == "container_cycle":
             cx, cy, cz = 3, base_y, 3
-            block = rng.choice(["minecraft:chest", "minecraft:furnace"])
+            block = rng.choice(["minecraft:chest", "minecraft:furnace", "minecraft:crafting_table", "minecraft:anvil"])
             steps.append({"action": "command", "cmd": f"setblock {cx} {cy} {cz} {block}"})
             steps.append({"action": "container_open", "x": cx, "y": cy, "z": cz, "face": 1})
+            c_mode = rng.choice([0, 1, 2, 4, 6])
+            c_slot = -999 if (c_mode == 0 and rng.random() < 0.2) else rng.randint(0, 8)
             steps.append({
                 "action": "container_click",
                 "window_id": window_id,
-                "slot": rng.randint(0, 8),
+                "slot": c_slot,
                 "button": rng.choice([0, 1]),
-                "mode": 0,
+                "mode": c_mode,
             })
             steps.append({"action": "container_close", "window_id": window_id})
             container_open = False
@@ -409,12 +482,14 @@ def generate_fuzz_scenario(
             steps.append({"action": "container_open", "x": cx, "y": cy, "z": cz, "face": 1})
             container_open = True
         elif op == "container_click":
+            c_mode = rng.choice([0, 1, 2, 3, 4, 5, 6])
+            c_slot = -999 if (c_mode in (0, 4) and rng.random() < 0.25) else rng.randint(0, 26)
             steps.append({
                 "action": "container_click",
                 "window_id": window_id,
-                "slot": rng.randint(0, 26),
+                "slot": c_slot,
                 "button": rng.choice([0, 1]),
-                "mode": 0,
+                "mode": c_mode,
             })
         elif op == "container_close":
             steps.append({"action": "container_close", "window_id": window_id})
@@ -428,17 +503,23 @@ def generate_fuzz_scenario(
             if rng.random() < 0.5:
                 steps.append({"action": "attack", "entity_id": 0})
             else:
-                steps.append({"action": "interact_entity", "entity_id": 0, "hand": 0})
+                steps.append({"action": "interact_entity", "entity_id": 0, "hand": rng.choice([0, 1])})
         elif op == "attack":
             steps.append({"action": "attack", "entity_id": 0})
         elif op == "interact_entity":
-            steps.append({"action": "interact_entity", "entity_id": 0, "hand": 0})
+            steps.append({"action": "interact_entity", "entity_id": 0, "hand": rng.choice([0, 1])})
 
     for op in mandatory_ops:
         _append_op(op)
 
     while len(steps) < num_actions:
         _append_op(rng.choice(weighted_ops))
+
+    if malformed_wire:
+        steps.append({
+            "action": "malformed_wire",
+            "kind": rng.choice(["truncated_varint", "invalid_pid", "nan_move", "bad_click"]),
+        })
 
     # Distribute target_ticks deterministically across steps so sum(step["ticks"]) == target_ticks
     n = len(steps)
@@ -514,6 +595,12 @@ def run_fuzz_scenario_on_bot(
                 bot.spawn_y = float(bot.pos[1])
         spawn_y = float(bot.spawn_y) if bot.spawn_y is not None else float(bot.pos[1])
         if isolate_state and bot.state == "play" and not bot.socket_closed_unexpectedly:
+            if bot.active_window_id is not None:
+                bot.close_container(bot.active_window_id)
+            if bot.sprinting:
+                bot.set_sprint(False)
+            if bot.sneaking:
+                bot.set_sneak(False)
             sy_i = int(round(spawn_y))
             for reset_cmd in _build_isolation_reset_commands(sy_i):
                 bot.send_command(reset_cmd)
@@ -522,7 +609,9 @@ def run_fuzz_scenario_on_bot(
             bot.block_updates.clear()
             bot.open_windows.clear()
             bot.containers.clear()
+            bot.entities.clear()
             bot.chat_messages.clear()
+            bot.active_window_id = None
         base_y = int(scenario.get("base_y", DEFAULT_BASE_Y))
         steps_to_run = _rebase_steps_y(scenario.get("steps", []), base_y, spawn_y)
         seq = 1
@@ -535,7 +624,14 @@ def run_fuzz_scenario_on_bot(
                 ticks = step_ticks if step_ticks is not None else max(1, oracle_step_ticks or 1)
                 _advance(min(0.25, ticks * 0.01), explicit_ticks=ticks, force_step=True)
             elif act == "move":
-                bot.move_to(float(step["x"]), float(step["y"]), float(step["z"]), bool(step.get("on_ground", True)))
+                if "yaw" in step and "pitch" in step:
+                    bot.move_pos_rot(
+                        float(step["x"]), float(step["y"]), float(step["z"]),
+                        float(step["yaw"]), float(step["pitch"]),
+                        bool(step.get("on_ground", True)),
+                    )
+                else:
+                    bot.move_to(float(step["x"]), float(step["y"]), float(step["z"]), bool(step.get("on_ground", True)))
                 _advance(step_delay, explicit_ticks=step_ticks)
             elif act == "sprint":
                 bot.set_sprint(bool(step.get("active", True)))
@@ -552,10 +648,26 @@ def run_fuzz_scenario_on_bot(
             elif act == "dig":
                 bx, by, bz = int(step["x"]), int(step["y"]), int(step["z"])
                 face = int(step.get("face", 1))
-                bot.dig_block(bx, by, bz, status=0, face=face, seq=seq)
-                seq += 1
-                bot.dig_block(bx, by, bz, status=2, face=face, seq=seq)
-                seq += 1
+                dig_mode = str(step.get("dig_mode", "break"))
+                if dig_mode == "abort":
+                    bot.dig_block(bx, by, bz, status=0, face=face, seq=seq)
+                    seq += 1
+                    bot.dig_block(bx, by, bz, status=1, face=face, seq=seq)
+                    seq += 1
+                elif dig_mode == "drop_item":
+                    bot.dig_block(bx, by, bz, status=4, face=face, seq=seq)
+                    seq += 1
+                elif dig_mode == "swap_offhand":
+                    bot.dig_block(bx, by, bz, status=6, face=face, seq=seq)
+                    seq += 1
+                else:
+                    bot.dig_block(bx, by, bz, status=0, face=face, seq=seq)
+                    seq += 1
+                    bot.dig_block(bx, by, bz, status=2, face=face, seq=seq)
+                    seq += 1
+                _advance(step_delay, explicit_ticks=step_ticks)
+            elif act == "malformed_wire":
+                bot.send_malformed_wire(str(step.get("kind", "truncated_varint")))
                 _advance(step_delay, explicit_ticks=step_ticks)
             elif act in ("place", "interact", "container_open"):
                 if "slot" in step:
@@ -564,19 +676,25 @@ def run_fuzz_scenario_on_bot(
                 seq += 1
                 _advance(step_delay, explicit_ticks=step_ticks)
             elif act == "use_item":
-                bot.use_item(hand=int(step.get("hand", 0)), seq=seq)
+                bot.use_item(
+                    hand=int(step.get("hand", 0)),
+                    seq=seq,
+                    yaw=float(step.get("yaw", 0.0)),
+                    pitch=float(step.get("pitch", 0.0)),
+                )
                 seq += 1
                 _advance(step_delay, explicit_ticks=step_ticks)
             elif act == "container_click":
+                wid = _resolve_active_window_id(bot, step)
                 bot.container_click(
-                    int(step.get("window_id", 1)),
+                    wid,
                     int(step.get("slot", 0)),
                     button=int(step.get("button", 0)),
                     mode=int(step.get("mode", 0)),
                 )
                 _advance(step_delay, explicit_ticks=step_ticks)
             elif act == "container_close":
-                bot.close_container(int(step.get("window_id", 1)))
+                bot.close_container(_resolve_active_window_id(bot, step))
                 _advance(step_delay, explicit_ticks=step_ticks)
             elif act == "chat":
                 bot.send_chat(str(step.get("message", "fuzz")))
@@ -585,16 +703,12 @@ def run_fuzz_scenario_on_bot(
                 bot.send_command(str(step["cmd"]))
                 _advance(step_delay, explicit_ticks=step_ticks)
             elif act == "attack":
-                eid = int(step.get("entity_id", 0))
-                if eid == 0 and bot.entities:
-                    eid = int(next(iter(bot.entities.keys())))
+                eid = _pick_target_entity_id(bot, step)
                 if eid > 0:
                     bot.attack_entity(eid)
                 _advance(step_delay, explicit_ticks=step_ticks)
             elif act == "interact_entity":
-                eid = int(step.get("entity_id", 0))
-                if eid == 0 and bot.entities:
-                    eid = int(next(iter(bot.entities.keys())))
+                eid = _pick_target_entity_id(bot, step)
                 if eid > 0:
                     bot.interact_entity(eid, hand=int(step.get("hand", 0)), sneaking=bot.sneaking)
                 _advance(step_delay, explicit_ticks=step_ticks)
@@ -669,23 +783,137 @@ def run_fuzz_scenario_on_port(
         time.sleep(0.05 if oracle is not None else 0.02)
 
 
-def check_livingworld_invariants(scenario: dict, lw_result: dict, lw_proc: subprocess.Popen | None = None) -> list[dict]:
+def _resolve_active_window_id(bot: FuzzJava263Bot, step: dict) -> int:
+    """Resolve the active container window ID so multi-open scenarios track server increments."""
+    req_wid = int(step.get("window_id", 1))
+    if bot.active_window_id is not None and req_wid <= 1:
+        return bot.active_window_id
+    return req_wid
+
+
+def _pick_target_entity_id(bot: FuzzJava263Bot, step: dict) -> int:
+    """Deterministically pick a non-self target entity ID when step['entity_id'] == 0."""
+    eid = int(step.get("entity_id", 0))
+    if eid > 0:
+        return eid
+    if not bot.entities:
+        return 0
+    candidates: list[int] = []
+    for raw_eid in bot.entities.keys():
+        try:
+            cand = int(raw_eid)
+        except (TypeError, ValueError):
+            continue
+        if cand > 0 and cand != bot.player_eid:
+            candidates.append(cand)
+    return min(candidates) if candidates else 0
+
+
+def _issue_signature(issues: list[dict]) -> frozenset[str]:
+    """Extract specific issue signatures (field + kind/detail) to prevent drift during shrinking."""
+    sigs: set[str] = set()
+    for it in issues:
+        field = str(it.get("field", ""))
+        if not field:
+            continue
+        if "returncode" in it:
+            sigs.add(f"{field}:rc={it['returncode']}")
+        elif "error" in it and it["error"]:
+            sigs.add(f"{field}:err={str(it['error'])[:48]}")
+        elif "reference" in it or "candidate" in it:
+            sigs.add(f"{field}:ref={it.get('reference')!r}:cand={it.get('candidate')!r}")
+        else:
+            sigs.add(f"{field}:exp={it.get('expected')!r}:act={it.get('actual')!r}")
+    return frozenset(sigs)
+
+
+def _resolve_lw_connection_mode(
+    host: str,
+    lw_port: int,
+    lw_bin: str | None,
+    connect_existing: bool,
+    port_open_fn: Callable[[str, int], bool] | None = None,
+) -> str:
+    """Resolve LivingWorld target mode fail-closed (VP-QA09 P0-1).
+
+    When ``lw_bin`` is provided without ``connect_existing``, refuse to silently
+    attach to a pre-existing listener on ``host:lw_port`` (which would bypass
+    ``lw_bin``, crash checks, and panic-log scanning).
+    """
+    check_open = port_open_fn if port_open_fn is not None else _port_is_open
+    if connect_existing:
+        if not check_open(host, lw_port):
+            raise RuntimeError(
+                f"--connect-existing specified, but no server is listening on {host}:{lw_port}"
+            )
+        return "connect_existing"
+    if lw_bin:
+        if check_open(host, lw_port):
+            raise RuntimeError(
+                f"Port {host}:{lw_port} is already in use; refusing to silently attach when "
+                f"--lw-bin={lw_bin!r} is set (pass --connect-existing to attach explicitly or use a free --lw-port)"
+            )
+        return "spawn_lw_bin"
+    raise RuntimeError("No LivingWorld target specified: pass --lw-bin, --connect-existing, or --dry-run")
+
+
+def _verify_oracle_jar_sha1(jar_path: str, expected_sha1: str = JAVA_ORACLE_SHA1) -> str:
+    """Verify official Vanilla Java 26.3 oracle JAR SHA-1 before launching (VP-QA09 P0-2)."""
+    if not os.path.isfile(jar_path):
+        raise FileNotFoundError(f"Oracle server JAR not found: {jar_path}")
+    h = hashlib.sha1()
+    with open(jar_path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    actual = h.hexdigest().lower()
+    if expected_sha1 and actual != expected_sha1.lower():
+        raise RuntimeError(
+            f"Oracle JAR SHA-1 mismatch for {jar_path}: expected {expected_sha1}, got {actual}"
+        )
+    return actual
+
+
+def check_livingworld_invariants(
+    scenario: dict,
+    lw_result: dict,
+    lw_proc: subprocess.Popen | None = None,
+    server_log_errors: list[str] | None = None,
+) -> list[dict]:
     """Check runtime invariants on a LivingWorld-only fuzz run."""
-    issues = list(check_expectations(scenario, lw_result))
-    if not lw_result.get("ok"):
+    has_malformed = bool(scenario.get("malformed_wire")) or any(
+        st.get("action") == "malformed_wire" for st in scenario.get("steps", [])
+    )
+    issues = [] if has_malformed else list(check_expectations(scenario, lw_result))
+    if not has_malformed and not lw_result.get("ok"):
         issues.append({"field": "run_ok", "expected": True, "actual": False, "error": lw_result.get("error")})
     snap = lw_result.get("snapshot", {})
-    if snap.get("disconnected_reason"):
+    if not has_malformed and snap.get("disconnected_reason"):
         issues.append({"field": "disconnected_reason", "expected": None, "actual": snap.get("disconnected_reason")})
-    if snap.get("socket_closed_unexpectedly"):
+    if not has_malformed and snap.get("socket_closed_unexpectedly"):
         issues.append({"field": "socket_closed_unexpectedly", "expected": False, "actual": True})
-    if snap.get("logged_in") and not snap.get("chunks_received_gt0"):
+    if not has_malformed and snap.get("logged_in") and not snap.get("chunks_received_gt0"):
         issues.append({"field": "chunks_received_gt0", "expected": True, "actual": False})
     hp = snap.get("health", 20.0)
-    if not isinstance(hp, (int, float)) or math.isnan(hp) or hp < 0.0 or hp > 1024.0:
+    if not isinstance(hp, (int, float)) or not math.isfinite(hp) or hp < 0.0 or hp > 1024.0:
         issues.append({"field": "health_valid", "expected": "0..1024", "actual": hp})
+    pos = snap.get("pos")
+    if pos is not None:
+        if (
+            not isinstance(pos, (list, tuple))
+            or len(pos) != 3
+            or not all(isinstance(v, (int, float)) and math.isfinite(v) and abs(v) <= 30_000_000.0 for v in pos)
+        ):
+            issues.append({"field": "pos_valid", "expected": "finite [x, y, z] within +-30000000", "actual": pos})
+    food = snap.get("food")
+    if food is not None and (not isinstance(food, (int, float)) or not math.isfinite(food) or food < 0 or food > 20):
+        issues.append({"field": "food_valid", "expected": "0..20", "actual": food})
+    xp_level = snap.get("xp_level")
+    if xp_level is not None and (not isinstance(xp_level, (int, float)) or not math.isfinite(xp_level) or xp_level < 0 or xp_level > 21863):
+        issues.append({"field": "xp_level_valid", "expected": "0..21863", "actual": xp_level})
     if lw_proc is not None and lw_proc.poll() is not None:
         issues.append({"field": "server_alive", "expected": True, "actual": False, "returncode": lw_proc.returncode})
+    if server_log_errors:
+        issues.append({"field": "server_log_error", "expected": [], "actual": server_log_errors[:5]})
     return issues
 
 
@@ -697,7 +925,7 @@ def minimize_steps(
     """
     Minimize a failing/divergent action sequence using:
       1. Prefix binary search (O(log N) reduction to earliest failing prefix)
-      2. Zeller's ddmin delta-debugging (1-minimal subset reduction)
+      2. Zeller's ddmin delta-debugging (1-minimal subset reduction) with memoization
 
     Returns (minimized_steps, evaluations_used).
     """
@@ -705,13 +933,19 @@ def minimize_steps(
         return list(steps), 0
 
     evals = 0
+    cache: dict[str, bool] = {}
 
     def _test(candidate: list[dict]) -> bool:
         nonlocal evals
+        key = json.dumps(candidate, sort_keys=True, separators=(",", ":"))
+        if key in cache:
+            return cache[key]
         if evals >= max_evals:
             return False
         evals += 1
-        return bool(reproduces_fn(candidate))
+        res = bool(reproduces_fn(candidate))
+        cache[key] = res
+        return res
 
     # Phase 1: Binary search for shortest reproducing prefix
     lo, hi = 1, len(steps)
@@ -745,16 +979,18 @@ def minimize_steps(
             if reduced:
                 continue
 
-        # Try complements (removing one chunk at a time)
-        for idx in range(len(chunks)):
-            if evals >= max_evals:
-                break
-            complement = [item for j, ch in enumerate(chunks) if j != idx for item in ch]
-            if complement and _test(complement):
-                best = complement
-                n = max(n - 1, 2)
-                reduced = True
-                break
+        # Try complements (removing one chunk at a time); skip when len(chunks) <= 2 since
+        # 2-chunk complements are identical to the individual chunks already tested above.
+        if len(chunks) > 2:
+            for idx in range(len(chunks)):
+                if evals >= max_evals:
+                    break
+                complement = [item for j, ch in enumerate(chunks) if j != idx for item in ch]
+                if complement and _test(complement):
+                    best = complement
+                    n = max(n - 1, 2)
+                    reduced = True
+                    break
 
         if not reduced:
             if n >= len(best):
@@ -893,6 +1129,7 @@ def main() -> None:
     ap.add_argument("--connect-existing", action="store_true", help="Connect to an already-running LivingWorld server")
     ap.add_argument("--reuse-session", action="store_true", help="Reuse a persistent Play session across scenarios (auto-reconnects on failure)")
     ap.add_argument("--no-isolate-state", action="store_true", help="Disable per-scenario world/inventory/position reset commands when sharing servers")
+    ap.add_argument("--malformed-wire", action="store_true", help="Inject bounded malformed wire packets to fuzz server parser resilience")
     ap.add_argument("--dry-run", action="store_true", help="Validate deterministic generation and shrinker without a server")
     ap.add_argument(
         "--out-dir",
@@ -910,6 +1147,7 @@ def main() -> None:
             seed=master_rng.randrange(0, 2**32),
             target_ticks=args.ticks,
             actions_per_scenario=args.actions_per_scenario,
+            malformed_wire=args.malformed_wire,
         )
         for i in range(args.scenarios)
     ]
@@ -928,6 +1166,7 @@ def main() -> None:
     lw_proc: subprocess.Popen | None = None
     lw_work_dir: str | None = None
     reused_existing_lw = False
+    server_restarts = 0
     passed = 0
     failures: list[dict] = []
     regressions: list[str] = []
@@ -939,7 +1178,13 @@ def main() -> None:
         if args.dry_run:
             # Verify determinism by regenerating scenario 0 with the same master seed
             verify_rng = random.Random(args.seed)
-            sc0_again = generate_fuzz_scenario(0, verify_rng.randrange(0, 2**32), args.ticks, args.actions_per_scenario)
+            sc0_again = generate_fuzz_scenario(
+                0,
+                verify_rng.randrange(0, 2**32),
+                args.ticks,
+                args.actions_per_scenario,
+                malformed_wire=args.malformed_wire,
+            )
             if scenarios and sc0_again != scenarios[0]:
                 raise RuntimeError("Determinism self-check failed: regenerated scenario 0 differed")
             reset_cmds = _build_isolation_reset_commands(-60)
@@ -970,6 +1215,7 @@ def main() -> None:
                 }
         else:
             if args.use_oracle:
+                _verify_oracle_jar_sha1(args.oracle_jar)
                 oracle = JavaOracleServer(
                     jar_path=args.oracle_jar,
                     seed=str(args.seed),
@@ -977,14 +1223,29 @@ def main() -> None:
                     memory=args.oracle_memory,
                 )
                 oracle.start()
+                _configure_oracle_isolation(oracle, scenarios)
                 if args.oracle_step > 0:
                     oracle.tick_freeze()
 
-            if args.connect_existing or _port_is_open(args.host, args.lw_port):
-                reused_existing_lw = True
-            elif args.lw_bin:
-                if not os.path.isfile(args.lw_bin):
-                    raise FileNotFoundError(f"LivingWorld binary not found: {args.lw_bin}")
+            lw_log_path: str | None = None
+            lw_log_fh = None
+            lw_log_offset = 0
+
+            def _start_lw_server() -> None:
+                nonlocal lw_proc, lw_work_dir, lw_log_path, lw_log_fh, lw_log_offset
+                if lw_proc is not None and lw_proc.poll() is None:
+                    lw_proc.terminate()
+                    try:
+                        lw_proc.wait(timeout=5.0)
+                    except subprocess.TimeoutExpired:
+                        lw_proc.kill()
+                if lw_log_fh is not None:
+                    try:
+                        lw_log_fh.close()
+                    except OSError:
+                        pass
+                if lw_work_dir is not None:
+                    shutil.rmtree(lw_work_dir, ignore_errors=True)
                 bedrock_port = (
                     args.bedrock_port
                     if args.bedrock_port is not None
@@ -1000,15 +1261,41 @@ def main() -> None:
                     gamemode="creative",
                     extra_ops=extra_ops,
                 )
+                lw_log_path = os.path.join(lw_work_dir, "lw_server.log")
+                lw_log_fh = open(lw_log_path, "w", encoding="utf-8", errors="replace")
+                lw_log_offset = 0
                 lw_cmd = [os.path.abspath(args.lw_bin), "--no-tui"]
                 lw_proc = subprocess.Popen(
                     lw_cmd,
                     cwd=lw_work_dir,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                    stdout=lw_log_fh,
+                    stderr=subprocess.STDOUT,
                 )
                 if not _wait_for_tcp_port(args.host, args.lw_port, timeout=30.0):
                     raise RuntimeError(f"LivingWorld ({args.lw_bin}) did not listen on {args.host}:{args.lw_port}")
+
+            def _drain_lw_log_errors() -> list[str]:
+                nonlocal lw_log_offset
+                if not lw_log_path or not os.path.isfile(lw_log_path):
+                    return []
+                try:
+                    with open(lw_log_path, "r", encoding="utf-8", errors="replace") as rf:
+                        rf.seek(lw_log_offset)
+                        chunk = rf.read()
+                        lw_log_offset = rf.tell()
+                    return _scan_log_for_errors(chunk)
+                except OSError:
+                    return []
+
+            conn_mode = _resolve_lw_connection_mode(
+                args.host, args.lw_port, args.lw_bin, args.connect_existing
+            )
+            if conn_mode == "connect_existing":
+                reused_existing_lw = True
+            else:
+                if not os.path.isfile(args.lw_bin):
+                    raise FileNotFoundError(f"LivingWorld binary not found: {args.lw_bin}")
+                _start_lw_server()
 
             shared_bot: FuzzJava263Bot | None = None
 
@@ -1035,10 +1322,16 @@ def main() -> None:
                 except OSError:
                     return None
 
-            isolate_state = (not args.no_isolate_state) and (args.use_oracle or args.shrink)
+            isolate_state = not args.no_isolate_state
 
             def _evaluate(sc_template: dict, cand_steps: list[dict], allow_reuse: bool = False) -> tuple[list[dict], dict, dict | None]:
-                nonlocal shared_bot
+                nonlocal shared_bot, server_restarts
+                if lw_proc is not None and lw_proc.poll() is not None and args.lw_bin and not reused_existing_lw:
+                    if shared_bot is not None:
+                        shared_bot.close()
+                        shared_bot = None
+                    server_restarts += 1
+                    _start_lw_server()
                 cand_sc = dict(sc_template)
                 cand_sc["steps"] = cand_steps
                 if allow_reuse and args.reuse_session and not args.use_oracle:
@@ -1067,10 +1360,16 @@ def main() -> None:
                         step_delay=args.step_delay,
                         isolate_state=isolate_state,
                     )
-                issues = check_livingworld_invariants(cand_sc, lw_res, lw_proc=lw_proc)
+                log_errs = _drain_lw_log_errors()
+                issues = check_livingworld_invariants(
+                    cand_sc, lw_res, lw_proc=lw_proc, server_log_errors=log_errs
+                )
                 if issues and allow_reuse and shared_bot is not None:
                     shared_bot.close()
                     shared_bot = None
+                if lw_proc is not None and lw_proc.poll() is not None and args.lw_bin and not reused_existing_lw:
+                    server_restarts += 1
+                    _start_lw_server()
                 van_res = None
                 if args.use_oracle:
                     van_res = run_fuzz_scenario_on_port(
@@ -1082,7 +1381,23 @@ def main() -> None:
                         step_delay=args.step_delay,
                         isolate_state=isolate_state,
                     )
-                    issues.extend(diff_snapshots(van_res, lw_res))
+                    if not van_res.get("ok"):
+                        issues.append({
+                            "field": "oracle_ok",
+                            "expected": True,
+                            "actual": False,
+                            "error": van_res.get("error"),
+                        })
+                    resolved_y = lw_res.get("spawn_y")
+                    if resolved_y is None:
+                        resolved_y = van_res.get("spawn_y")
+                    bounds_sc = cand_sc
+                    if resolved_y is not None:
+                        base_y = int(cand_sc.get("base_y", DEFAULT_BASE_Y))
+                        bounds_sc = dict(cand_sc)
+                        bounds_sc["steps"] = _rebase_steps_y(cand_steps, base_y, float(resolved_y))
+                    bounds = compute_scenario_bounds(bounds_sc)
+                    issues.extend(diff_snapshots(van_res, lw_res, scenario_bounds=bounds))
                 return issues, lw_res, van_res
 
             try:
@@ -1103,13 +1418,16 @@ def main() -> None:
                     }
                     if args.shrink:
                         min_issues_holder: list[list[dict]] = [issues]
+                        target_sig = _issue_signature(issues)
 
                         def _shrink_reproduces(cand: list[dict]) -> bool:
                             cand_issues, _lw_r, _van_r = _evaluate(sc, cand, allow_reuse=False)
-                            if cand_issues:
-                                min_issues_holder[0] = cand_issues
-                                return True
-                            return False
+                            if not cand_issues:
+                                return False
+                            if target_sig and not target_sig.issubset(_issue_signature(cand_issues)):
+                                return False
+                            min_issues_holder[0] = cand_issues
+                            return True
 
                         min_steps, evals = minimize_steps(
                             sc["steps"],
@@ -1135,6 +1453,11 @@ def main() -> None:
             finally:
                 if shared_bot is not None:
                     shared_bot.close()
+                if lw_log_fh is not None:
+                    try:
+                        lw_log_fh.close()
+                    except OSError:
+                        pass
     finally:
         if oracle is not None:
             oracle.stop()
@@ -1168,6 +1491,7 @@ def main() -> None:
         "total_actions": total_actions,
         "passed": passed,
         "failed": len(failures),
+        "server_restarts": server_restarts,
         "category_counts": dict(category_counts),
         "regressions": regressions,
         "failures": failures,
@@ -1179,7 +1503,8 @@ def main() -> None:
         write_markdown_report(args.report, summary)
 
     print(json.dumps(summary, indent=2))
-    sys.exit(0 if len(failures) == 0 else 1)
+    shrink_ok = dry_run_shrink_check is None or bool(dry_run_shrink_check.get("verified"))
+    sys.exit(0 if len(failures) == 0 and shrink_ok else 1)
 
 
 if __name__ == "__main__":

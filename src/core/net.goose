@@ -39,6 +39,7 @@ extern fn local_time_hms(out: u8[>..]&) = "lw_local_time_hms";
 
 extern fn tcp_listen_raw(host: const u8[:], port: i32) -> i64 = "lw_tcp_listen";
 extern fn tcp_accept_raw(listen_fd: i64) -> i64 = "lw_tcp_accept";
+extern fn tcp_peer_ip_raw(fd: i64, out: u8[>..]&) -> bool = "lw_tcp_peer_ip";
 extern fn tcp_connect_raw(host: const u8[:], port: i32) -> i64 = "lw_tcp_connect";
 extern fn tcp_recv_raw(fd: i64, out: u8[>..]&, max_bytes: i64) -> i64 = "lw_tcp_recv";
 extern fn tcp_recv_batch_raw(fd: i64, out: u8[>..]&, max_bytes: i64, max_reads: i32) -> i64 = "lw_tcp_recv_batch";
@@ -219,6 +220,12 @@ fn tcp_listen(host: const u8[:], port: i32) -> i64 {
 fn tcp_accept(listen_fd: i64) -> i64 {
     if listen_fd < 0 { return -1; }
     return tcp_accept_raw(listen_fd);
+}
+
+fn tcp_peer_ip(fd: i64, out: u8[>..]&) -> bool {
+    out.clear();
+    if fd < 0 { return false; }
+    return tcp_peer_ip_raw(fd, out);
 }
 
 fn tcp_connect(host: const u8[:], port: i32) -> i64 {

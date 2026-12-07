@@ -13,9 +13,10 @@ const SCTP_NUM_STREAMS:      u16 = 1024;
 const SCTP_FRAG_BUF_CAP:     i64 = 262144;
 const SCTP_MAX_SEG_SIZE:     i64 = 10000;
 const SCTP_CRC32C_POLY:      u32 = 0x82F63B78;
-const SCTP_RETX_SLOTS:       i64 = 128;
-const SCTP_RETX_MASK:        u32 = 127;
+const SCTP_RETX_SLOTS:       i64 = 512;
+const SCTP_RETX_MASK:        u32 = 511;
 const SCTP_RETX_PKT_CAP:     i64 = 1280;
+const SCTP_STATE_COOKIE_LEN: i64 = 8;
 const SCTP_FAST_RETX_THRESH: u8  = 3;
 const SCTP_RTO_INIT_NS:      i64 = 250000000;
 const SCTP_RTO_MAX_NS:       i64 = 3000000000;
@@ -71,7 +72,7 @@ struct SctpRetxEntry {
 }
 
 struct SctpRetxRing {
-    entries: SctpRetxEntry[128] = [SctpRetxEntry {}; 128],
+    entries: SctpRetxEntry[512] = [SctpRetxEntry {}; 512],
 }
 
 // --- Pure-Goose Castagnoli CRC-32C (RFC 4960 Section 6.8 / Appendix B) ---
@@ -142,6 +143,15 @@ fn sctp_bytes_eq(a: const u8[:], b: const u8[:]) -> bool {
         if a[i] != b[i] { return false; }
     }
     return true;
+}
+
+fn sctp_ct_eq(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    var diff: u8 = 0;
+    for i in a.len {
+        diff = diff | (a[i] ^ b[i]);
+    }
+    return diff == 0;
 }
 
 fn sctp_ensure_header(out: u8[>..]&, src_port: u16, dst_port: u16, vtag: u32) {

@@ -3,6 +3,7 @@ namespace villager;
 
 import std;
 import math;
+import gameplay.item;
 import entity.villager.types;
 import entity.villager.offers;
 
@@ -139,17 +140,51 @@ fn effective_buy_a_cost(offer: TradeOffer, reputation: i32, hero_level: u8) -> u
     return total as u8;
 }
 
-fn execute_trade(v: Villager&, offer_idx: i32, player_id: i64, hero_level: u8) -> TradeResult {
+fn can_trade_with(v: Villager&) -> bool {
+    return is_job_profession(v.profession) && v.offers.len > 0;
+}
+
+// Read-only trade validation and effective price preview for merchant UI / select-trade packets.
+fn preview_trade(v: Villager&, offer_idx: i32, player_id: i64, hero_level: u8) -> TradeResult {
     var res = TradeResult {};
+    if !is_job_profession(v.profession) {
+        return res;
+    }
     if offer_idx < 0 || offer_idx >= (v.offers.len as i32) {
         return res;
     }
     let off = v.offers[offer_idx];
-    if off.uses >= off.max_uses {
+    if off.max_uses == 0 || off.uses >= off.max_uses {
+        return res;
+    }
+    if off.buy_a_item == item::ITEM_AIR || off.sell_item == item::ITEM_AIR || off.sell_count == 0 {
+        return res;
+    }
+    if off.buy_b_count > 0 && off.buy_b_item == item::ITEM_AIR {
         return res;
     }
     let rep = reputation_for(v, player_id);
     let cost_a = effective_buy_a_cost(off, rep, hero_level);
+
+    res.ok = true;
+    res.cost_a = cost_a;
+    res.buy_a_item = off.buy_a_item;
+    res.buy_b_item = off.buy_b_item;
+    res.buy_b_count = off.buy_b_count;
+    res.sell_item = off.sell_item;
+    res.sell_count = off.sell_count;
+    res.leveled_up = false;
+    res.new_tier = v.tier;
+    res.map_target = off.map_target;
+    return res;
+}
+
+fn execute_trade(v: Villager&, offer_idx: i32, player_id: i64, hero_level: u8) -> TradeResult {
+    var res = preview_trade(v, offer_idx, player_id, hero_level);
+    if !res.ok {
+        return res;
+    }
+    let off = v.offers[offer_idx];
 
     v.offers[offer_idx].uses++;
     v.xp += off.villager_xp;
@@ -162,17 +197,34 @@ fn execute_trade(v: Villager&, offer_idx: i32, player_id: i64, hero_level: u8) -
         leveled = true;
     }
 
-    res.ok = true;
-    res.cost_a = cost_a;
-    res.buy_a_item = off.buy_a_item;
-    res.buy_b_item = off.buy_b_item;
-    res.buy_b_count = off.buy_b_count;
-    res.sell_item = off.sell_item;
-    res.sell_count = off.sell_count;
     res.leveled_up = leveled;
     res.new_tier = v.tier;
-    res.map_target = off.map_target;
     return res;
+}
+
+// Atomic input-checked trade entrypoint for protocol merchant output-slot handlers:
+// validates player slot A/B items and counts before mutating villager uses, XP, gossip, or tier.
+fn execute_trade_checked(
+    v:             Villager&,
+    offer_idx:     i32,
+    player_id:     i64,
+    hero_level:    u8,
+    input_a_item:  u16,
+    input_a_count: u8,
+    input_b_item:  u16,
+    input_b_count: u8,
+) -> TradeResult {
+    let preview = preview_trade(v, offer_idx, player_id, hero_level);
+    if !preview.ok {
+        return TradeResult {};
+    }
+    if input_a_item != preview.buy_a_item || input_a_count < preview.cost_a {
+        return TradeResult {};
+    }
+    if preview.buy_b_count > 0 && (input_b_item != preview.buy_b_item || input_b_count < preview.buy_b_count) {
+        return TradeResult {};
+    }
+    return execute_trade(v, offer_idx, player_id, hero_level);
 }
 
 fn needs_restock(v: Villager&) -> bool {
@@ -244,7 +296,10 @@ fn execute_wandering_trade(wt: WanderingTrader&, offer_idx: i32) -> TradeResult 
         return res;
     }
     let off = wt.offers[offer_idx];
-    if off.uses >= off.max_uses {
+    if off.max_uses == 0 || off.uses >= off.max_uses {
+        return res;
+    }
+    if off.buy_a_item == item::ITEM_AIR || off.sell_item == item::ITEM_AIR || off.sell_count == 0 {
         return res;
     }
     wt.offers[offer_idx].uses++;

@@ -16,8 +16,23 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#ifndef LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+#define LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR 0x00000100u
+#endif
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800u
+#endif
 typedef HMODULE lw_lib_handle;
-static lw_lib_handle lw_lib_open(const char *path) { return LoadLibraryA(path); }
+static lw_lib_handle lw_lib_open_safe(const char *abs_path) {
+    HMODULE h = LoadLibraryExA(
+        abs_path, NULL,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32
+    );
+    if (!h && GetLastError() == ERROR_INVALID_PARAMETER) {
+        h = LoadLibraryExA(abs_path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    }
+    return h;
+}
 static void *lw_lib_sym(lw_lib_handle h, const char *name) { return (void *)GetProcAddress(h, name); }
 static void lw_lib_close(lw_lib_handle h) { if (h) FreeLibrary(h); }
 #else
@@ -26,8 +41,9 @@ static void lw_lib_close(lw_lib_handle h) { if (h) FreeLibrary(h); }
 #include <pthread.h>
 #include <time.h>
 #include <errno.h>
+#include <limits.h>
 typedef void *lw_lib_handle;
-static lw_lib_handle lw_lib_open(const char *path) { return dlopen(path, RTLD_NOW | RTLD_LOCAL); }
+static lw_lib_handle lw_lib_open_safe(const char *abs_path) { return dlopen(abs_path, RTLD_NOW | RTLD_LOCAL); }
 static void *lw_lib_sym(lw_lib_handle h, const char *name) { return dlsym(h, name); }
 static void lw_lib_close(lw_lib_handle h) { if (h) dlclose(h); }
 #endif
@@ -129,22 +145,45 @@ static uint64_t lw_steel_now_ms(void) {
 #endif
 }
 
-/* Cross-platform lock for bridge API serialization */
+/* Cross-platform lock for bridge API serialization (SRWLOCK on Windows, pthread_mutex on POSIX) */
 #ifdef _WIN32
-static volatile LONG g_steel_spin = 0;
-static void lw_steel_lock(void) {
-    while (InterlockedCompareExchange(&g_steel_spin, 1, 0) != 0) {
-        Sleep(0);
-    }
-}
-static void lw_steel_unlock(void) {
-    InterlockedExchange(&g_steel_spin, 0);
-}
+static SRWLOCK g_steel_srw = SRWLOCK_INIT;
+static void lw_steel_lock(void) { AcquireSRWLockExclusive(&g_steel_srw); }
+static void lw_steel_unlock(void) { ReleaseSRWLockExclusive(&g_steel_srw); }
 #else
 static pthread_mutex_t g_steel_mu = PTHREAD_MUTEX_INITIALIZER;
 static void lw_steel_lock(void) { pthread_mutex_lock(&g_steel_mu); }
 static void lw_steel_unlock(void) { pthread_mutex_unlock(&g_steel_mu); }
 #endif
+
+/* Generation-tagged opaque handle table for per-worker SteelContext* (PF08-06).
+ * Prevents UAF, double-free, and forged pointer dereference across the uint64_t FFI ABI.
+ */
+#define LW_STEEL_MAX_CTX_HANDLES 64u
+
+typedef struct {
+    SteelContext *ctx;
+    uint32_t generation;
+    uint32_t refcount;
+    bool occupied;
+    bool closing;
+} lw_steel_ctx_slot_t;
+
+static lw_steel_ctx_slot_t g_ctx_slots[LW_STEEL_MAX_CTX_HANDLES];
+
+static bool lw_steel_decode_handle(uint64_t handle, uint32_t *out_idx, uint32_t *out_gen) {
+    if (handle == 0u) return false;
+    uint32_t slot_p1 = (uint32_t)(handle & 0xFFFFFFFFu);
+    uint32_t gen = (uint32_t)(handle >> 32);
+    if (slot_p1 == 0u || slot_p1 > LW_STEEL_MAX_CTX_HANDLES || gen == 0u) return false;
+    *out_idx = slot_p1 - 1u;
+    *out_gen = gen;
+    return true;
+}
+
+static uint64_t lw_steel_encode_handle(uint32_t idx, uint32_t gen) {
+    return ((uint64_t)gen << 32) | (uint64_t)(idx + 1u);
+}
 
 /* Dedicated single-owner worker thread mailbox.
  * SteelContext is created, queried, and freed exclusively on this thread so
@@ -226,19 +265,13 @@ static void lw_steel_worker_exec_op(
 }
 
 #ifdef _WIN32
-static volatile LONG g_w_spin = 0;
+static SRWLOCK g_w_srw = SRWLOCK_INIT;
 static HANDLE g_w_ev_req = NULL;
 static HANDLE g_w_ev_done = NULL;
 static HANDLE g_w_thread = NULL;
 
-static void lw_w_lock(void) {
-    while (InterlockedCompareExchange(&g_w_spin, 1, 0) != 0) {
-        Sleep(0);
-    }
-}
-static void lw_w_unlock(void) {
-    InterlockedExchange(&g_w_spin, 0);
-}
+static void lw_w_lock(void) { AcquireSRWLockExclusive(&g_w_srw); }
+static void lw_w_unlock(void) { ReleaseSRWLockExclusive(&g_w_srw); }
 
 static DWORD WINAPI lw_steel_worker_main(LPVOID arg) {
     (void)arg;
@@ -582,11 +615,70 @@ static bool lw_steel_dispatch_timed(
 #endif
 }
 
-static bool lw_steel_try_load_path(const char *path) {
+static bool lw_steel_has_dotdot_segment(const char *path) {
+    if (!path) return true;
+    const char *p = path;
+    while (*p != '\0') {
+        if (p[0] == '.' && p[1] == '.' && (p[2] == '\0' || p[2] == '/' || p[2] == '\\')) {
+            return true;
+        }
+        while (*p != '\0' && *p != '/' && *p != '\\') p++;
+        while (*p == '/' || *p == '\\') p++;
+    }
+    return false;
+}
+
+static bool lw_steel_is_abs_local_path(const char *path) {
+    if (!path || path[0] == '\0') return false;
+#ifdef _WIN32
+    /* Require drive-letter absolute path (X:\... or X:/...); reject UNC \\server\share */
+    if (((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'))
+        && path[1] == ':' && (path[2] == '\\' || path[2] == '/')) {
+        return true;
+    }
+    return false;
+#else
+    return path[0] == '/';
+#endif
+}
+
+static bool lw_steel_canonicalize_existing_file(const char *path, char *out_abs, size_t out_cap) {
+    if (!path || path[0] == '\0' || !out_abs || out_cap == 0u) return false;
+    size_t plen = strlen(path);
+    if (plen == 0u || plen > LW_STEEL_MAX_PATH_LEN) return false;
+#ifdef _WIN32
+    DWORD n = GetFullPathNameA(path, (DWORD)out_cap, out_abs, NULL);
+    if (n == 0u || (size_t)n >= out_cap) return false;
+    if (!lw_steel_is_abs_local_path(out_abs)) return false;
+    DWORD attrs = GetFileAttributesA(out_abs);
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
+        return false;
+    }
+    return true;
+#else
+    char resolved[PATH_MAX];
+    if (!realpath(path, resolved)) return false;
+    size_t rlen = strlen(resolved);
+    if (rlen == 0u || rlen >= out_cap) return false;
+    memcpy(out_abs, resolved, rlen + 1u);
+    return true;
+#endif
+}
+
+static bool lw_steel_try_load_path(const char *path, bool require_abs_env) {
     if (!path || path[0] == '\0') return false;
     size_t plen = strlen(path);
     if (plen == 0u || plen > LW_STEEL_MAX_PATH_LEN) return false;
-    lw_lib_handle h = lw_lib_open(path);
+    if (require_abs_env) {
+        if (!lw_steel_is_abs_local_path(path) || lw_steel_has_dotdot_segment(path)) {
+            return false;
+        }
+    }
+    char abs_path[LW_STEEL_MAX_PATH_LEN + 1u];
+    if (!lw_steel_canonicalize_existing_file(path, abs_path, sizeof(abs_path))) {
+        return false;
+    }
+    lw_lib_handle h = lw_lib_open_safe(abs_path);
     if (!h) return false;
     lw_steel_ctx_new_fn f_new = (lw_steel_ctx_new_fn)lw_lib_sym(h, "steel_context_new");
     lw_steel_gen_chunk_fn f_gen = (lw_steel_gen_chunk_fn)lw_lib_sym(h, "steel_generate_chunk");
@@ -605,48 +697,74 @@ static bool lw_steel_try_load_path(const char *path) {
     return true;
 }
 
+static bool lw_steel_try_load_exe_relative(const char *rel_suffix) {
+    if (!rel_suffix || rel_suffix[0] == '\0') return false;
+#ifdef _WIN32
+    char exe_buf[LW_STEEL_MAX_PATH_LEN + 1u];
+    DWORD n = GetModuleFileNameA(NULL, exe_buf, (DWORD)LW_STEEL_MAX_PATH_LEN);
+    if (n == 0u || n >= LW_STEEL_MAX_PATH_LEN) return false;
+    exe_buf[n] = '\0';
+    size_t sep = (size_t)n;
+    while (sep > 0u && exe_buf[sep - 1u] != '\\' && exe_buf[sep - 1u] != '/') {
+        sep--;
+    }
+    if (sep == 0u) return false;
+    size_t slen = strlen(rel_suffix);
+    if (sep + slen >= sizeof(exe_buf)) return false;
+    memcpy(exe_buf + sep, rel_suffix, slen + 1u);
+    return lw_steel_try_load_path(exe_buf, false);
+#else
+    (void)rel_suffix;
+    return false;
+#endif
+}
+
 static bool lw_steel_ensure_loaded_locked(void) {
     if (g_steel_probed) return g_steel_loaded;
     g_steel_probed = true;
 
     const char *env1 = getenv("LW_STEEL_BRIDGE_PATH");
-    if (lw_steel_try_load_path(env1)) return true;
+    if (lw_steel_try_load_path(env1, true)) return true;
     const char *env2 = getenv("LIVINGWORLD_STEEL_BRIDGE_PATH");
-    if (lw_steel_try_load_path(env2)) return true;
+    if (lw_steel_try_load_path(env2, true)) return true;
 
 #ifdef _WIN32
+    /* Prefer executable-directory paths first to prevent CWD DLL hijacking */
+    static const char *const k_exe_rel[] = {
+        "steel_bridge.dll",
+        "src\\native\\steel_bridge.dll",
+        "native\\steel_bridge.dll",
+    };
+    for (size_t i = 0u; i < sizeof(k_exe_rel) / sizeof(k_exe_rel[0]); i++) {
+        if (lw_steel_try_load_exe_relative(k_exe_rel[i])) return true;
+    }
+    /* Canonicalized local workspace candidates (bare "steel_bridge.dll" intentionally excluded) */
     static const char *const k_candidates[] = {
-        "./steel_bridge.dll",
         "./src/native/steel_bridge.dll",
         "./native/steel_bridge.dll",
         "./native/target/release/steel_bridge.dll",
         "../LivingWorld/native/target/release/steel_bridge.dll",
         "D:\\LivingWorld\\native\\target\\release\\steel_bridge.dll",
-        "steel_bridge.dll",
     };
 #elif defined(__APPLE__)
     static const char *const k_candidates[] = {
-        "./libsteel_bridge.dylib",
         "./src/native/libsteel_bridge.dylib",
         "./native/libsteel_bridge.dylib",
         "./native/target/release/libsteel_bridge.dylib",
         "../LivingWorld/native/target/release/libsteel_bridge.dylib",
-        "libsteel_bridge.dylib",
     };
 #else
     static const char *const k_candidates[] = {
-        "./libsteel_bridge.so",
         "./src/native/libsteel_bridge.so",
         "./native/libsteel_bridge.so",
         "./native/target/release/libsteel_bridge.so",
         "../LivingWorld/native/target/release/libsteel_bridge.so",
-        "libsteel_bridge.so",
     };
 #endif
 
     size_t count = sizeof(k_candidates) / sizeof(k_candidates[0]);
     for (size_t i = 0u; i < count; i++) {
-        if (lw_steel_try_load_path(k_candidates[i])) return true;
+        if (lw_steel_try_load_path(k_candidates[i], false)) return true;
     }
     return false;
 }
@@ -793,18 +911,57 @@ uint64_t lw_steel_ctx_create(int64_t seed, uint32_t workers, uint32_t cache_chun
         return 0u;
     }
     lw_steel_lock();
+    uint32_t slot_idx = LW_STEEL_MAX_CTX_HANDLES;
+    for (uint32_t i = 0u; i < LW_STEEL_MAX_CTX_HANDLES; i++) {
+        if (!g_ctx_slots[i].occupied && g_ctx_slots[i].ctx == NULL && g_ctx_slots[i].refcount == 0u) {
+            slot_idx = i;
+            break;
+        }
+    }
+    if (slot_idx >= LW_STEEL_MAX_CTX_HANDLES) {
+        lw_steel_unlock();
+        f_cfree(ctx);
+        return 0u;
+    }
+    g_ctx_slots[slot_idx].generation++;
+    if (g_ctx_slots[slot_idx].generation == 0u) {
+        g_ctx_slots[slot_idx].generation = 1u;
+    }
+    g_ctx_slots[slot_idx].ctx = ctx;
+    g_ctx_slots[slot_idx].refcount = 0u;
+    g_ctx_slots[slot_idx].occupied = true;
+    g_ctx_slots[slot_idx].closing = false;
+    uint64_t handle = lw_steel_encode_handle(slot_idx, g_ctx_slots[slot_idx].generation);
     lw_steel_record_success_locked();
     lw_steel_unlock();
-    return (uint64_t)(uintptr_t)ctx;
+    return handle;
 }
 
 void lw_steel_ctx_destroy(uint64_t handle) {
-    if (handle == 0u) return;
+    uint32_t idx = 0u;
+    uint32_t gen = 0u;
+    if (!lw_steel_decode_handle(handle, &idx, &gen)) return;
+
+    SteelContext *ctx_to_free = NULL;
     lw_steel_lock();
     lw_steel_ctx_free_fn f_cfree = g_fn_ctx_free;
+    lw_steel_ctx_slot_t *slot = &g_ctx_slots[idx];
+    if (slot->occupied && !slot->closing && slot->generation == gen && slot->ctx != NULL) {
+        if (slot->refcount == 0u) {
+            ctx_to_free = slot->ctx;
+            slot->ctx = NULL;
+            slot->occupied = false;
+            slot->closing = false;
+            slot->generation++;
+            if (slot->generation == 0u) slot->generation = 1u;
+        } else {
+            slot->closing = true;
+        }
+    }
     lw_steel_unlock();
-    if (f_cfree) {
-        f_cfree((SteelContext *)(uintptr_t)handle);
+
+    if (ctx_to_free != NULL && f_cfree != NULL) {
+        f_cfree(ctx_to_free);
     }
 }
 
@@ -834,6 +991,100 @@ static bool swg1_str(const uint8_t *buf, size_t len, size_t *pos, const char **p
     return true;
 }
 
+/* Per-chunk zero-heap FNV-1a palette caches for SWG1 decoding (VP-PF04).
+ * Keys borrow pointers directly from the immutable SWG1 input buffer and verify
+ * exact byte equality, eliminating >90% of repeated state/biome lookups across
+ * the 24 sections of a chunk with zero locks and zero collision risk.
+ */
+#define LW_STEEL_BLOCK_CACHE_SIZE 256u
+#define LW_STEEL_BLOCK_CACHE_MASK (LW_STEEL_BLOCK_CACHE_SIZE - 1u)
+#define LW_STEEL_BIOME_CACHE_SIZE 64u
+#define LW_STEEL_BIOME_CACHE_MASK (LW_STEEL_BIOME_CACHE_SIZE - 1u)
+
+typedef struct {
+    uint64_t hash;
+    const char *state_p;
+    size_t state_n;
+    const char *def_p;
+    size_t def_n;
+    uint16_t resolved;
+    uint8_t flags;
+    uint8_t valid;
+} lw_swg1_block_cache_entry_t;
+
+typedef struct {
+    uint64_t hash;
+    const char *name_p;
+    size_t name_n;
+    uint8_t resolved;
+    uint8_t valid;
+} lw_swg1_biome_cache_entry_t;
+
+static uint64_t lw_fnv1a64_step(uint64_t h, const char *p, size_t n) {
+    for (size_t i = 0u; i < n; i++) {
+        h ^= (uint64_t)(uint8_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static uint16_t lw_swg1_resolve_block_cached(
+    lw_swg1_block_cache_entry_t *cache,
+    const char *state_p, size_t state_n,
+    const char *def_p, size_t def_n,
+    uint8_t flags
+) {
+    uint64_t h = 14695981039346656037ULL;
+    h = lw_fnv1a64_step(h, state_p, state_n);
+    h ^= 0xFFULL;
+    h *= 1099511628211ULL;
+    h = lw_fnv1a64_step(h, def_p, def_n);
+    h ^= (uint64_t)flags;
+    h *= 1099511628211ULL;
+
+    lw_swg1_block_cache_entry_t *e = &cache[(size_t)(h & LW_STEEL_BLOCK_CACHE_MASK)];
+    if (e->valid != 0u
+        && e->hash == h
+        && e->flags == flags
+        && e->state_n == state_n
+        && e->def_n == def_n
+        && (state_n == 0u || memcmp(e->state_p, state_p, state_n) == 0)
+        && (def_n == 0u || memcmp(e->def_p, def_p, def_n) == 0)) {
+        return e->resolved;
+    }
+    uint16_t id = lw_block_resolve_swg1_state(state_p, state_n, def_p, def_n, flags);
+    e->hash = h;
+    e->state_p = state_p;
+    e->state_n = state_n;
+    e->def_p = def_p;
+    e->def_n = def_n;
+    e->flags = flags;
+    e->resolved = id;
+    e->valid = 1u;
+    return id;
+}
+
+static uint8_t lw_swg1_resolve_biome_cached(
+    lw_swg1_biome_cache_entry_t *cache,
+    const char *bname_p, size_t bname_n
+) {
+    uint64_t h = lw_fnv1a64_step(14695981039346656037ULL, bname_p, bname_n);
+    lw_swg1_biome_cache_entry_t *e = &cache[(size_t)(h & LW_STEEL_BIOME_CACHE_MASK)];
+    if (e->valid != 0u
+        && e->hash == h
+        && e->name_n == bname_n
+        && memcmp(e->name_p, bname_p, bname_n) == 0) {
+        return e->resolved;
+    }
+    uint8_t bid = lw_biome_id_by_name_raw(bname_p, bname_n);
+    e->hash = h;
+    e->name_p = bname_p;
+    e->name_n = bname_n;
+    e->resolved = bid;
+    e->valid = 1u;
+    return bid;
+}
+
 /* Decodes an SWG1 payload directly into flat out_blocks[98304] and 3D out_biomes[1536].
  * Rejects truncated, partial-read, or out-of-range palette payloads strictly.
  */
@@ -850,18 +1101,30 @@ static bool lw_steel_decode_swg1(
     if (!swg1_u16le(data, len, &pos, &min_y_u)) return false;
     if (!swg1_u16le(data, len, &pos, &sections)) return false;
     int16_t min_y = (int16_t)min_y_u;
-    if (min_y < -2048 || min_y > 2048) return false;
+    if (min_y < -2048 || min_y > 2048 || (((int32_t)min_y + 64) & 15) != 0) return false;
     if (sections == 0u || sections > LW_STEEL_MAX_SECTIONS) return false;
+
+    int32_t sec_base = ((int32_t)min_y + 64) / 16;
+    if (sec_base > 0) {
+        size_t pre = (sec_base < (int32_t)LW_STEEL_TARGET_SECTIONS) ? (size_t)sec_base : (size_t)LW_STEEL_TARGET_SECTIONS;
+        memset(out_blocks, 0, pre * 4096u * sizeof(uint16_t));
+        memset(out_biomes, 41, pre * 64u);
+    }
 
     uint16_t bpal[LW_STEEL_MAX_BLOCK_PALETTE];
     uint8_t biome_pal[LW_STEEL_MAX_BIOME_PALETTE];
+    lw_swg1_block_cache_entry_t block_cache[LW_STEEL_BLOCK_CACHE_SIZE];
+    lw_swg1_biome_cache_entry_t biome_cache[LW_STEEL_BIOME_CACHE_SIZE];
+    memset(block_cache, 0, sizeof(block_cache));
+    memset(biome_cache, 0, sizeof(biome_cache));
 
     for (uint16_t sec = 0u; sec < sections; sec++) {
         uint16_t pal_len = 0u;
         if (!swg1_u16le(data, len, &pos, &pal_len)) return false;
         if (pal_len == 0u || pal_len > LW_STEEL_MAX_BLOCK_PALETTE) return false;
 
-        bool in_range = (sec < LW_STEEL_TARGET_SECTIONS);
+        int32_t dst_sec = sec_base + (int32_t)sec;
+        bool in_range = (dst_sec >= 0 && dst_sec < (int32_t)LW_STEEL_TARGET_SECTIONS);
         for (uint16_t i = 0u; i < pal_len; i++) {
             const char *state_p = NULL, *def_p = NULL;
             size_t state_n = 0u, def_n = 0u;
@@ -871,13 +1134,13 @@ static bool lw_steel_decode_swg1(
             if (!swg1_u8(data, len, &pos, &flags)) return false;
             if (state_n == 0u && def_n == 0u) return false;
             if (in_range) {
-                bpal[i] = lw_block_resolve_swg1_state(state_p, state_n, def_p, def_n, flags);
+                bpal[i] = lw_swg1_resolve_block_cached(block_cache, state_p, state_n, def_p, def_n, flags);
             }
         }
 
         if (pos > len || (len - pos) < 4096u * 2u) return false;
         if (in_range) {
-            uint16_t *dst = out_blocks + ((size_t)sec * 4096u);
+            uint16_t *dst = out_blocks + ((size_t)dst_sec * 4096u);
             if (pal_len == 1u) {
                 uint16_t fill = bpal[0];
                 if (fill == 0u) {
@@ -908,13 +1171,13 @@ static bool lw_steel_decode_swg1(
             if (!swg1_str(data, len, &pos, &bname_p, &bname_n)) return false;
             if (bname_n == 0u) return false;
             if (in_range) {
-                biome_pal[i] = lw_biome_id_by_name_raw(bname_p, bname_n);
+                biome_pal[i] = lw_swg1_resolve_biome_cached(biome_cache, bname_p, bname_n);
             }
         }
 
         if (pos > len || (len - pos) < 64u * 2u) return false;
         if (in_range) {
-            uint8_t *bdst = out_biomes + ((size_t)sec * 64u);
+            uint8_t *bdst = out_biomes + ((size_t)dst_sec * 64u);
             if (bpal_len == 1u) {
                 memset(bdst, biome_pal[0], 64u);
             } else {
@@ -932,10 +1195,12 @@ static bool lw_steel_decode_swg1(
 
     if (pos > len) return false;
 
-    if (sections < LW_STEEL_TARGET_SECTIONS) {
-        size_t rem = (size_t)(LW_STEEL_TARGET_SECTIONS - sections);
-        memset(out_blocks + ((size_t)sections * 4096u), 0, rem * 4096u * sizeof(uint16_t));
-        memset(out_biomes + ((size_t)sections * 64u), 41, rem * 64u);
+    int32_t end_sec = sec_base + (int32_t)sections;
+    if (end_sec < 0) end_sec = 0;
+    if (end_sec < (int32_t)LW_STEEL_TARGET_SECTIONS) {
+        size_t rem = (size_t)((int32_t)LW_STEEL_TARGET_SECTIONS - end_sec);
+        memset(out_blocks + ((size_t)end_sec * 4096u), 0, rem * 4096u * sizeof(uint16_t));
+        memset(out_biomes + ((size_t)end_sec * 64u), 41, rem * 64u);
     }
 
     return true;
@@ -999,7 +1264,9 @@ bool lw_steel_ctx_generate_chunk(
     lw_sb_sl_u16 out_blocks,
     lw_sb_sl_u8 out_biomes
 ) {
-    if (handle == 0u) {
+    uint32_t idx = 0u;
+    uint32_t gen = 0u;
+    if (!lw_steel_decode_handle(handle, &idx, &gen)) {
         lw_steel_zero_outputs(out_blocks, out_biomes);
         return false;
     }
@@ -1012,18 +1279,25 @@ bool lw_steel_ctx_generate_chunk(
         return false;
     }
 
+    const SteelContext *ctx = NULL;
     lw_steel_lock();
     bool circuit_open = lw_steel_circuit_open_locked(lw_steel_now_ms());
     lw_steel_gen_chunk_fn f_gen = g_fn_gen_chunk;
     lw_steel_buf_free_fn f_bfree = g_fn_buf_free;
+    lw_steel_ctx_free_fn f_cfree = g_fn_ctx_free;
+    lw_steel_ctx_slot_t *slot = &g_ctx_slots[idx];
+    if (!circuit_open && f_gen && f_bfree
+        && slot->occupied && !slot->closing && slot->generation == gen && slot->ctx != NULL) {
+        slot->refcount++;
+        ctx = slot->ctx;
+    }
     lw_steel_unlock();
-    if (circuit_open || !f_gen || !f_bfree) {
+    if (!ctx) {
         lw_steel_zero_outputs(out_blocks, out_biomes);
         return false;
     }
 
     uint64_t t0 = lw_steel_now_ms();
-    const SteelContext *ctx = (const SteelContext *)(uintptr_t)handle;
     SteelBuffer buf = f_gen(ctx, cx, cz);
     uint64_t t1 = lw_steel_now_ms();
     bool timed_out = (t1 >= t0) && ((t1 - t0) >= (uint64_t)lw_steel_timeout_ms());
@@ -1037,16 +1311,32 @@ bool lw_steel_ctx_generate_chunk(
     }
     if (!ok) {
         lw_steel_zero_outputs(out_blocks, out_biomes);
-        lw_steel_lock();
-        lw_steel_record_failure_locked(t1, timed_out);
-        lw_steel_unlock();
-        return false;
     }
 
+    SteelContext *deferred_free = NULL;
     lw_steel_lock();
-    lw_steel_record_success_locked();
+    if (slot->refcount > 0u) {
+        slot->refcount--;
+    }
+    if (slot->closing && slot->refcount == 0u) {
+        deferred_free = slot->ctx;
+        slot->ctx = NULL;
+        slot->occupied = false;
+        slot->closing = false;
+        slot->generation++;
+        if (slot->generation == 0u) slot->generation = 1u;
+    }
+    if (!ok) {
+        lw_steel_record_failure_locked(t1, timed_out);
+    } else {
+        lw_steel_record_success_locked();
+    }
     lw_steel_unlock();
-    return true;
+
+    if (deferred_free != NULL && f_cfree != NULL) {
+        f_cfree(deferred_free);
+    }
+    return ok;
 }
 
 /* ============================================================================
@@ -1096,18 +1386,12 @@ static bool                  g_a_ctx_det = false;
 static uint32_t              g_a_ctx_chunks = 0u;
 
 #ifdef _WIN32
-static volatile LONG g_a_spin = 0;
-static HANDLE        g_a_ev_req = NULL;
-static HANDLE        g_a_thread = NULL;
+static SRWLOCK g_a_srw = SRWLOCK_INIT;
+static HANDLE  g_a_ev_req = NULL;
+static HANDLE  g_a_thread = NULL;
 
-static void lw_a_lock(void) {
-    while (InterlockedCompareExchange(&g_a_spin, 1, 0) != 0) {
-        Sleep(0);
-    }
-}
-static void lw_a_unlock(void) {
-    InterlockedExchange(&g_a_spin, 0);
-}
+static void lw_a_lock(void) { AcquireSRWLockExclusive(&g_a_srw); }
+static void lw_a_unlock(void) { ReleaseSRWLockExclusive(&g_a_srw); }
 #else
 static pthread_mutex_t g_a_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_a_cv_req = PTHREAD_COND_INITIALIZER;
@@ -1353,8 +1637,14 @@ int32_t lw_steel_async_poll(
     }
     if (!decoded) {
         lw_steel_zero_outputs(out_blocks, out_biomes);
+        lw_steel_lock();
+        lw_steel_record_failure_locked(lw_steel_now_ms(), false);
+        lw_steel_unlock();
         return -1;
     }
+    lw_steel_lock();
+    lw_steel_record_success_locked();
+    lw_steel_unlock();
     return 1;
 }
 
@@ -1362,6 +1652,9 @@ void lw_steel_async_reset(void) {
     lw_steel_lock();
     lw_steel_buf_free_fn f_bfree = g_fn_buf_free;
     lw_steel_unlock();
+
+    SteelBuffer to_free[LW_STEEL_ASYNC_CAP];
+    uint32_t n_free = 0u;
 
     lw_a_lock();
     g_a_epoch++;
@@ -1371,10 +1664,16 @@ void lw_steel_async_reset(void) {
         lw_steel_async_done_t item = g_a_done[g_a_done_head];
         g_a_done_head = (g_a_done_head + 1u) % LW_STEEL_ASYNC_CAP;
         g_a_done_count--;
-        if (item.buf.data != NULL && f_bfree != NULL) {
-            f_bfree(item.buf);
+        if (item.buf.data != NULL && n_free < LW_STEEL_ASYNC_CAP) {
+            to_free[n_free++] = item.buf;
         }
     }
     lw_a_unlock();
+
+    if (f_bfree != NULL) {
+        for (uint32_t i = 0u; i < n_free; i++) {
+            f_bfree(to_free[i]);
+        }
+    }
 }
 

@@ -10,6 +10,8 @@ import io
 import json
 from pathlib import Path
 import struct
+import time
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
 import zlib
@@ -28,10 +30,16 @@ BOSS_PACK_NAME = "livingworld_bedrock_boss_cooldown.mcpack"
 BOSS_OUTPUT = ROOT / ".cache/bedrock-cooldown-boss" / BOSS_PACK_NAME
 BOSS_PACK_UUID = "8f3c5a1b-4d2e-49a7-9c12-6e8b3f4a0d51"
 BOSS_MODULE_UUID = "4a7e9b2c-1f3d-48b6-a5e0-7d9c2b1e8f64"
-BOSS_PACK_VERSION = [2, 5, 0]
+BOSS_PACK_VERSION = [2, 6, 0]
 JAVA_SPRITES = "assets/minecraft/textures/gui/sprites/hud/crosshair_attack_indicator_"
 JAVA_HOTBAR_SPRITES = "assets/minecraft/textures/gui/sprites/hud/hotbar_attack_indicator_"
+JAVA_SWEEP_PARTICLES = "assets/minecraft/textures/particle/sweep_"
 TEXTURE_ROOT = "textures/ui/livingworld_cooldown"
+SWEEP_FRAME_SIZE = 32
+SWEEP_FRAME_COUNT = 8
+SWEEP_TEXTURE_PATH = "textures/particle/livingworld_sweep.png"
+SWEEP_PARTICLE_PATH = "particles/livingworld.sweep_attack.particle.json"
+SWEEP_PARTICLE_ID = "livingworld:sweep_attack"
 WIDTH = 16
 BAR_HEIGHT = 4
 HOTBAR_SIZE = 18
@@ -85,7 +93,7 @@ def manifest():
             "description": "Java 26.3 crosshair cooldown overlay for LivingWorld.",
             "uuid": PACK_UUID,
             "version": PACK_VERSION,
-            "min_engine_version": [1, 26, 66],
+            "min_engine_version": [1, 26, 65],
         },
         "modules": [
             {"type": "resources", "uuid": MODULE_UUID, "version": PACK_VERSION}
@@ -178,7 +186,7 @@ def boss_manifest():
         "format_version": 2,
         "header": {
             "name": "LivingWorld Bedrock - Java Attack Indicator (BossEvent)",
-            "description": "Java-style attack cooldown crosshair and hotbar HUD for LivingWorld.",
+            "description": "Java-style attack cooldown HUD, first-person weapon drop/rise recovery animation, and sweeping edge slash effect for LivingWorld.",
             "uuid": BOSS_PACK_UUID,
             "version": BOSS_PACK_VERSION,
             "min_engine_version": [1, 26, 65],
@@ -323,13 +331,28 @@ def client_digest(path):
         return hashlib.file_digest(stream, "sha1").hexdigest()
 
 
-def get_client(path, download):
+def get_client(path, download, max_attempts=3, base_backoff_sec=2.0):
     if not path.exists() and download:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(".download")
-        with urlopen(CLIENT_URL, timeout=60) as source, temporary.open("wb") as target:
-            while chunk := source.read(1024 * 1024):
-                target.write(chunk)
+        last_exc = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                with urlopen(CLIENT_URL, timeout=60) as source, temporary.open("wb") as target:
+                    while chunk := source.read(1024 * 1024):
+                        target.write(chunk)
+                last_exc = None
+                break
+            except (URLError, HTTPError, TimeoutError, OSError) as exc:
+                last_exc = exc
+                if temporary.exists():
+                    temporary.unlink()
+                if attempt < max_attempts:
+                    time.sleep(base_backoff_sec * (2 ** (attempt - 1)))
+        if last_exc is not None:
+            raise RuntimeError(
+                f"Failed to download {CLIENT_URL} after {max_attempts} attempts: {last_exc}"
+            ) from last_exc
         if client_digest(temporary) != CLIENT_SHA1:
             temporary.unlink()
             raise ValueError("Official client SHA-1 mismatch")
@@ -543,19 +566,20 @@ def _style_java_crosshair_rgba(rgba, is_background=False):
 
 
 def attack_recovery_animations():
-    # Override animation.player.first_person.swap_item, which vanilla 1.21.130+/1.26.65
+    # Override animation.player.first_person.swap_item, which vanilla 1.21.130+/1.26.66
     # maps in player.entity.json and runs every first-person frame while not blocking
     # (unlike first_person_breathing_bob, which 1.21.130 removed from player.entity.json).
     tiers = ("wooden", "stone", "copper", "iron", "golden", "diamond", "netherite")
     # Java 26.3 base attack cooldown periods in ticks, matching gameplay/combat/weapons.goose.
     # Spears are intentionally omitted: Java 26.3 piercing attacks use resetOnlyAttackStrengthTicker()
-    # and Bedrock 1.26.65 plays its dedicated first_person_melee_spear_attack animation.
+    # and Bedrock 1.26.66 plays its dedicated first_person_melee_spear_attack animation.
+    sword_items = tuple(f"{tier}_sword" for tier in tiers)
     periods = (
         (25, ("wooden_axe", "stone_axe", "copper_axe")),
         (20 / 0.9, ("iron_axe",)),
         (20, ("golden_axe", "diamond_axe", "netherite_axe", "wooden_hoe", "golden_hoe")),
         (20, tuple(f"{tier}_shovel" for tier in tiers)),
-        (12.5, tuple(f"{tier}_sword" for tier in tiers)),
+        (12.5, sword_items),
         (20 / 1.2, tuple(f"{tier}_pickaxe" for tier in tiers)),
         (10, ("stone_hoe", "copper_hoe")),
         (20 / 3, ("iron_hoe",)),
@@ -565,10 +589,15 @@ def attack_recovery_animations():
     )
     motion = ["t.item_name = q.get_equipped_item_name;", "t.period = 0.0;"]
     for ticks, items in periods:
-        # Match vanilla 1.21.130+/1.26.65 player_firstperson / player.animation_controllers
+        # Match vanilla 1.21.130+/1.26.66 player_firstperson / player.animation_controllers
         # item checks directly and stay well below the 4 KB Molang expression budget.
         cond = " || ".join(f"t.item_name == '{name}'" for name in items)
-        motion.append(f"t.period = ({cond}) ? {ticks / 20:.7f} : t.period;")
+        if items is sword_items:
+            motion.append(f"t.is_sword = ({cond});")
+            motion.append(f"t.period = t.is_sword ? {ticks / 20:.7f} : t.period;")
+            motion.append("v.lw_cd_sword = t.is_sword ? 1.0 : 0.0;")
+        else:
+            motion.append(f"t.period = ({cond}) ? {ticks / 20:.7f} : t.period;")
     motion.extend((
         "t.now = q.life_time;",
         "t.dt = math.clamp(t.now - (v.lw_cd_time ?? t.now), 0.0, 0.1);",
@@ -596,13 +625,14 @@ def attack_recovery_animations():
         "t.target_h = math.pow(t.charge, 3.0);",
         "t.cur_h = t.keep ? (v.lw_cd_height ?? 1.0) : 1.0;",
         "t.cur_h = (t.enabled && t.swap_restart) ? math.min(t.cur_h, t.arm_h) : t.cur_h;",
-        "t.step = 8.0 * t.dt;",
-        "v.lw_cd_height = v.lw_cd_active ? math.clamp(t.cur_h + math.clamp(t.target_h - t.cur_h, -t.step, t.step), 0.0, 1.0) : 1.0;",
+        "t.down_step = 11.0 * t.dt;",
+        "t.up_step = 8.0 * t.dt;",
+        "v.lw_cd_height = v.lw_cd_active ? math.clamp(t.cur_h + math.clamp(t.target_h - t.cur_h, -t.down_step, t.up_step), 0.0, 1.0) : 1.0;",
         "v.lw_cd_dip = v.lw_cd_active ? (1.0 - v.lw_cd_height) : 0.0;",
         "v.lw_cd_active = v.lw_cd_active && (t.charge < 1.0 || v.lw_cd_height < 0.999);",
-        "t.dip_ease = math.clamp(((v.lw_cd_elapsed ?? 0.0) - 0.08) / 0.14, 0.0, 1.0);",
+        "t.dip_ease = math.clamp(((v.lw_cd_elapsed ?? 0.0) - 0.05) / 0.10, 0.0, 1.0);",
         "t.vanilla_dip = math.clamp(1.0 - t.arm_h, 0.0, 1.0);",
-        "return -math.max(7.0 * v.lw_cd_dip * t.dip_ease, 10.0 * t.vanilla_dip);",
+        "return -math.max(12.5 * v.lw_cd_dip * t.dip_ease, 10.0 * t.vanilla_dip);",
     ))
     arm_init = (
         "t.is_t = (v.lw_cd_period ?? 0.0) > 0.0 && q.get_equipped_item_name != 'trident'; "
@@ -611,17 +641,21 @@ def attack_recovery_animations():
     )
     item_init = (
         "t.is_t = (v.lw_cd_period ?? 0.0) > 0.0 && q.get_equipped_item_name != 'trident'; "
+        "t.is_sw = (v.lw_cd_sword ?? 0.0) > 0.5; "
         "t.a = math.clamp((variable.attack_time ?? 0.0), 0.0, 1.0); "
         "t.g = math.sin(math.sqrt(t.a) * 180.0); "
         "t.f = math.sin(t.a * t.a * 180.0); "
+        "t.s = math.sin(math.sqrt(t.a) * 360.0); "
+        "t.h = math.sin(t.a * 180.0); "
     )
     return {
         "format_version": "1.8.0",
         "animations": {
             # For cooldown tool attachables, suppress bare-fist rightarm punch and apply
-            # a fixed, snappy 180/360-degree version of Mojang's rightitem swing
-            # (fixing Mojang's unfinished math.pi radian/degree mix in attack_rotation_item
-            # that made rotations crawl in slow-motion and positions overshoot).
+            # a fixed, snappy 180/360-degree version of Mojang's rightitem swing:
+            # swords execute a crisp horizontal right-to-left inward sweep low across the
+            # screen (matching Java Sweeping Edge), while axes/pickaxes/shovels/hoes/mace
+            # keep Java's snappy vertical chop.
             "animation.player.first_person.attack_rotation": {
                 "loop": True,
                 "bones": {
@@ -639,14 +673,14 @@ def attack_recovery_animations():
                     },
                     "rightitem": {
                         "position": [
-                            item_init + "return t.is_t ? (1.91 * t.g + 2.05 * math.sin(math.sqrt(t.a) * 360.0) - 2.26 * math.sin(t.a * 180.0)) : 0.0;",
-                            item_init + "return t.is_t ? (-2.41 * t.g - 1.93 * math.sin(math.sqrt(t.a) * 360.0) - 2.25 * math.sin(t.a * 180.0)) : 0.0;",
-                            item_init + "return t.is_t ? (-5.61 * t.g + 1.53 * math.sin(math.sqrt(t.a) * 360.0) + 0.20 * math.sin(t.a * 180.0)) : 0.0;",
+                            item_init + "return !t.is_t ? 0.0 : (t.is_sw ? (1.22 * t.g + 0.90 * t.s - 2.82 * t.h) : (1.91 * t.g + 2.05 * t.s - 2.26 * t.h));",
+                            item_init + "return !t.is_t ? 0.0 : (t.is_sw ? (-1.99 * t.g - 0.84 * t.s - 2.81 * t.h) : (-2.41 * t.g - 1.93 * t.s - 2.25 * t.h));",
+                            item_init + "return !t.is_t ? 0.0 : (t.is_sw ? (-8.77 * t.g + 0.67 * t.s + 0.25 * t.h) : (-5.61 * t.g + 1.53 * t.s + 0.20 * t.h));",
                         ],
                         "rotation": [
-                            item_init + "return t.is_t ? (51.0 * t.g) : 0.0;",
-                            item_init + "return t.is_t ? (23.0 * t.g - 14.0 * t.f) : 0.0;",
-                            item_init + "return t.is_t ? (-52.0 * t.g) : 0.0;",
+                            item_init + "return !t.is_t ? 0.0 : (t.is_sw ? (35.1 * t.g) : (51.0 * t.g));",
+                            item_init + "return !t.is_t ? 0.0 : (t.is_sw ? (66.9 * t.g - 16.0 * t.f) : (23.0 * t.g - 14.0 * t.f));",
+                            item_init + "return !t.is_t ? 0.0 : (t.is_sw ? (-23.2 * t.g) : (-52.0 * t.g));",
                         ],
                     },
                 },
@@ -810,6 +844,80 @@ def axe_attachment_files():
     return {name: json.dumps(data, separators=(",", ":")).encode() for name, data in files.items()}
 
 
+def sweep_attack_particle():
+    """Bedrock 1.10.0 flipbook particle matching Java AttackSweepParticle (8 frames, 32x256)."""
+    return {
+        "format_version": "1.10.0",
+        "particle_effect": {
+            "description": {
+                "identifier": SWEEP_PARTICLE_ID,
+                "basic_render_parameters": {
+                    "material": "particles_alpha",
+                    "texture": "textures/particle/livingworld_sweep",
+                },
+            },
+            "components": {
+                "minecraft:emitter_rate_instant": {
+                    "num_particles": 1,
+                },
+                "minecraft:emitter_lifetime_once": {
+                    "active_time": 0.35,
+                },
+                "minecraft:emitter_shape_point": {},
+                "minecraft:particle_lifetime_expression": {
+                    "max_lifetime": 0.32,
+                },
+                "minecraft:particle_initial_speed": 0.0,
+                "minecraft:particle_appearance_billboard": {
+                    "size": [1.35, 1.35],
+                    "facing_camera_mode": "rotate_xyz",
+                    "uv": {
+                        "texture_width": SWEEP_FRAME_SIZE,
+                        "texture_height": SWEEP_FRAME_SIZE * SWEEP_FRAME_COUNT,
+                        "flipbook": {
+                            "base_UV": [0, 0],
+                            "size_UV": [SWEEP_FRAME_SIZE, SWEEP_FRAME_SIZE],
+                            "step_UV": [0, SWEEP_FRAME_SIZE],
+                            "max_frame": SWEEP_FRAME_COUNT,
+                            "stretch_to_lifetime": True,
+                            "loop": False,
+                        },
+                    },
+                },
+                "minecraft:particle_appearance_tinting": {
+                    "color": [1.0, 1.0, 1.0, 1.0],
+                },
+            },
+        },
+    }
+
+
+def _stitch_sweep_strip_png(jar):
+    """Extract Java sweep_0..7.png (32x32 each) and stitch vertically into a 32x256 RGBA PNG."""
+    stitched = bytearray()
+    for frame in range(SWEEP_FRAME_COUNT):
+        entry = f"{JAVA_SWEEP_PARTICLES}{frame}.png"
+        image = jar.read(entry)
+        if png_size(image) != (SWEEP_FRAME_SIZE, SWEEP_FRAME_SIZE):
+            raise ValueError(f"Unexpected Java sweep particle dimensions: {entry}")
+        w, h, rgba = _decode_png_rgba(image)
+        if (w, h) != (SWEEP_FRAME_SIZE, SWEEP_FRAME_SIZE):
+            raise ValueError(f"Unexpected decoded sweep frame size: {entry}")
+        # Preserve original crescent alpha shape and crisp white/near-white shading;
+        # zero RGB of fully transparent pixels for clean deterministic encoding.
+        cleaned = bytearray(len(rgba))
+        has_alpha = False
+        for i in range(0, len(rgba), 4):
+            a = rgba[i + 3]
+            if a:
+                has_alpha = True
+                cleaned[i : i + 4] = rgba[i : i + 4]
+        if not has_alpha:
+            raise ValueError(f"Empty alpha channel in Java sweep frame: {entry}")
+        stitched.extend(cleaned)
+    return _encode_png_rgba(SWEEP_FRAME_SIZE, SWEEP_FRAME_SIZE * SWEEP_FRAME_COUNT, bytes(stitched))
+
+
 def archive_bytes(client, boss=False):
     pack_manifest = boss_manifest() if boss else manifest()
     pack_hud = boss_hud(hotbar=False) if boss else hud()
@@ -819,13 +927,21 @@ def archive_bytes(client, boss=False):
         "ui/hud_screen.json": json.dumps(pack_hud, ensure_ascii=False, indent=2).encode(),
     }
     if boss:
-        # Leave vanilla Bedrock 2D C++ item rendering and swing animations completely untouched
-        # for 1:1 vanilla pose, sway, and swing; provide Java cooldown via Crosshair/Hotbar HUD.
+        # Crosshair/Hotbar BossEvent cooldown HUD + first-person weapon drop/rise recovery
+        # animation & attachables (without overriding entity/player.entity.json so vanilla
+        # skins, capes, armor, trims, and spears remain untouched) + Sweeping Edge slash particle.
         files["subpacks/crosshair/ui/hud_screen.json"] = json.dumps(
             boss_hud(hotbar=False), ensure_ascii=False, indent=2
         ).encode()
         files["subpacks/hotbar/ui/hud_screen.json"] = json.dumps(
             boss_hud(hotbar=True), ensure_ascii=False, indent=2
+        ).encode()
+        files["animations/livingworld.attack_recovery.animation.json"] = json.dumps(
+            attack_recovery_animations(), separators=(",", ":")
+        ).encode()
+        files.update(axe_attachment_files())
+        files[SWEEP_PARTICLE_PATH] = json.dumps(
+            sweep_attack_particle(), indent=2
         ).encode()
     with ZipFile(client) as jar:
         crosshair_dimensions = {
@@ -863,6 +979,7 @@ def archive_bytes(client, boss=False):
                         files[f"{TEXTURE_ROOT}/hotbar_progress_{step:02}.png"] = _crop_bottom_up_rgba(
                             hw, hh, hrgba, keep_rows
                         )
+            files[SWEEP_TEXTURE_PATH] = _stitch_sweep_strip_png(jar)
         else:
             for name, image in crosshair_sprites.items():
                 files[f"{TEXTURE_ROOT}/{name}.png"] = image

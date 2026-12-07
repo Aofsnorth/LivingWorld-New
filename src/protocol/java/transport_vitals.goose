@@ -2,7 +2,6 @@
 namespace java_proto;
 
 import std;
-import core.net;
 import core.config;
 import gameplay.blocks;
 import world.world;
@@ -578,19 +577,19 @@ fn send_mob_effect_flags(s: Server&, entity_id: i32, effect_id: i32, amplifier: 
 
 fn kick_player(s: Server&, pmgr: player::Manager&, username: const u8[:], reason: const u8[:]) -> bool {
     for &c in s.conns {
-        if c.fd >= 0 && config::eq_ignore_case(c.username, username) {
+        if c.fd >= 0 && !c.tx_error && config::eq_ignore_case(c.username, username) {
             g_transport_str.clear();
             format(g_transport_str, "Kicked: ", reason);
             g_transport_pkt.clear();
             java_packets::encode_system_chat_colored(g_transport_pkt, g_transport_str, "red", false);
             send_conn(c, g_transport_pkt);
-            if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
-                pmgr.players[c.player_idx].online = false;
-                player::release_skin_slot(pmgr, c.player_idx);
-            }
-            net::close(c.fd);
-            c.fd = -1;
+            flush_tx(c);
+            // Keep c.fd >= 0 with c.tx_error = true and ConnState.Closed so poll() routes through
+            // disconnect_java_conn() on the next tick (cleaning online-auth/pack state, tx/rx/chunk
+            // buffers, cursor/craft/enchant items, barrel close, persistence, boat dismount,
+            // anticheat::forget, PlayerInfoRemove/RemoveEntity, and PlayerLeave).
             c.state = ConnState.Closed;
+            c.tx_error = true;
             return true;
         }
     }

@@ -24,7 +24,6 @@ const FALLING_EID_MAX:          i64 = 79999;
 const FALLING_GRAVITY:          f64 = 0.04;
 const FALLING_AIR_DRAG:         f64 = 0.98;
 const MAX_FALLING_TICKS:        i32 = 600;
-const VOID_Y:                   f64 = -64.0;
 const ANVIL_DAMAGE_PER_BLOCK:   f64 = 2.0;
 const ANVIL_MAX_DAMAGE:         f64 = 40.0;
 const ANVIL_HELMET_DAMAGE_MULT: f64 = 0.75;
@@ -196,6 +195,45 @@ fn is_suspicious_block(block_state: u16) -> bool {
     g_fall_name.clear();
     blocks::append_name(block_state, g_fall_name);
     return g_fall_name == "minecraft:suspicious_sand" || g_fall_name == "minecraft:suspicious_gravel";
+}
+
+fn is_pointed_dripstone(block_state: u16) -> bool {
+    if blocks::is_air_like(block_state) { return false; }
+    g_fall_name.clear();
+    blocks::append_name(block_state, g_fall_name);
+    return g_fall_name == "minecraft:pointed_dripstone";
+}
+
+// Vanilla detachment rules for FLAG_GRAVITY blocks:
+// - scaffolding only detaches when distance=7 (ScaffoldingBlock.tick)
+// - downward pointed_dripstone (stalactite) only detaches when ceiling support is lost
+// - standard gravity blocks detach when the block directly below is free (FallingBlock.isFree)
+fn can_gravity_detach(w: world::World&, dim: i32, x: i32, y: i32, z: i32, state: u16, max_y: i32) -> bool {
+    g_fall_name.clear();
+    blocks::append_name(state, g_fall_name);
+    if g_fall_name == "minecraft:scaffolding" {
+        g_fall_state.clear();
+        blocks::append_canonical_state(state, g_fall_state);
+        if !str_has_sub(g_fall_state, "distance=7") { return false; }
+    } else if g_fall_name == "minecraft:pointed_dripstone" {
+        g_fall_state.clear();
+        blocks::append_canonical_state(state, g_fall_state);
+        if str_has_sub(g_fall_state, "vertical_direction=down") {
+            if y >= max_y { return true; }
+            let above = world::get_block_dim(w, dim, x, y + 1, z);
+            if !blocks::is_solid(above) { return true; }
+            g_fall_name.clear();
+            blocks::append_name(above, g_fall_name);
+            if g_fall_name == "minecraft:pointed_dripstone" {
+                g_fall_state.clear();
+                blocks::append_canonical_state(above, g_fall_state);
+                return !str_has_sub(g_fall_state, "vertical_direction=down");
+            }
+            return false;
+        }
+    }
+    let below = world::get_block_dim(w, dim, x, y - 1, z);
+    return can_fall_into(below);
 }
 
 // Degrades anvil by one vanilla damage tier preserving facing: anvil -> chipped -> damaged -> destroyed (AIR).
@@ -428,8 +466,7 @@ fn spawn_due_from_world(s: Store&, w: world::World&) -> i32 {
             world::set_block_dim(w, st.dim, st.x, st.y, st.z, concrete_id);
             continue;
         }
-        let below = world::get_block_dim(w, st.dim, st.x, st.y - 1, st.z);
-        if !can_fall_into(below) { continue; }
+        if !can_gravity_detach(w, st.dim, st.x, st.y, st.z, cur, max_y) { continue; }
         world::set_block_dim(w, st.dim, st.x, st.y, st.z, blocks::AIR);
         pop_column_above_on_fall(s, w, st.dim, st.x, st.y + 1, st.z);
         let _ = spawn_dim(s, st.dim, st.x, st.y, st.z, cur);
@@ -465,6 +502,10 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
     s.pending_pops.clear();
     for &fb in s.blocks {
         if !fb.alive { continue; }
+        if blocks::is_air_like(fb.block_state) {
+            fb.alive = false;
+            continue;
+        }
         fb.age_ticks++;
         fb.vy -= FALLING_GRAVITY;
         let next_y = fb.y + fb.vy;
@@ -473,25 +514,17 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
 
         let min_y = dim_min_y(fb.dim);
         let max_y = dim_max_y(fb.dim);
-        if next_y < min_y {
-            fb.alive = false;
-            continue;
-        }
-        if fb.age_ticks > MAX_FALLING_TICKS {
-            drop_broken_falling_block(w, drop_store, fb.dim, bx, fb.y, bz, fb.block_state);
-            fb.alive = false;
-            continue;
-        }
-
-        let start_cell_y = floor(fb.y) as i32;
-        let end_cell_y = floor(next_y) as i32;
+        let raw_start = floor(fb.y) as i32;
+        let raw_end = floor(next_y) as i32;
+        let start_cell_y = if raw_start > max_y { max_y } else { raw_start };
+        let end_cell_y = if raw_end < min_y { min_y } else { raw_end };
         let concrete_id, is_powder = concrete_powder_to_concrete(fb.block_state);
         var sy = start_cell_y;
         var resolved = false;
         while sy >= end_cell_y {
             let hit = world::get_block_dim(w, fb.dim, bx, sy, bz);
             if !blocks::is_solid(hit) {
-                if is_powder && sy >= min_y && sy <= max_y && touches_water(w, fb.dim, bx, sy, bz) {
+                if is_powder && (blocks::is_water(hit) || blocks::is_waterlogged(hit)) {
                     let place_y = if can_place_landed(hit) { sy } else { sy + 1 };
                     let can_place_water = place_y >= min_y && place_y <= max_y
                         && (place_y == sy || can_place_landed(world::get_block_dim(w, fb.dim, bx, place_y, bz)));
@@ -547,6 +580,9 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
                     // Damaged anvil shattered completely on impact (no block placed, no item drop).
                 } else if is_suspicious_block(placed_state) {
                     // Vanilla BrushableBlock (suspicious_sand/gravel): shatters on any landing with no block placed and no drop.
+                } else if is_pointed_dripstone(placed_state) {
+                    // Vanilla PointedDripstoneBlock.onBrokenAfterFall: falling dripstone always breaks into an item drop.
+                    drop_broken_falling_block(w, drop_store, fb.dim, bx, land_y, bz, placed_state);
                 } else if !in_bounds {
                     // Landed outside dimension build height bounds: break into an item drop instead of out-of-range write.
                     drop_broken_falling_block(w, drop_store, fb.dim, bx, land_y, bz, placed_state);
@@ -573,6 +609,12 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
         if !resolved {
             fb.y = next_y;
             fb.vy *= FALLING_AIR_DRAG;
+            if fb.age_ticks > MAX_FALLING_TICKS || (fb.age_ticks > 100 && raw_end > max_y) {
+                drop_broken_falling_block(w, drop_store, fb.dim, bx, fb.y, bz, fb.block_state);
+                fb.alive = false;
+            } else if next_y < min_y {
+                fb.alive = false;
+            }
         }
     }
     compact_dead(s);

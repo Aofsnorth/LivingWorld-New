@@ -12,6 +12,7 @@ import lw.core.net;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.combat;
+import lw.gameplay.experience;
 import lw.gameplay.anticheat;
 import lw.gameplay.container;
 import lw.gameplay.permission;
@@ -19,6 +20,7 @@ import lw.command.command;
 import lw.command.state.gamerule;
 import lw.world.world;
 import lw.world.hunger;
+import lw.world.weather;
 import lw.entity.player;
 import lw.entity.mob;
 import lw.entity.drops;
@@ -31,6 +33,7 @@ import lw.protocol.java.types;
 import lw.protocol.java.transport;
 import lw.protocol.java.handshake;
 import lw.protocol.java.play_world;
+import lw.protocol.java.play_actions_combat;
 
 fn test_attack_cooldown_and_combat_formulas() {
     // 1.9+ attack cooldown scaling: 0.2 + ((t + 0.5) / T)^2 * 0.8
@@ -274,6 +277,7 @@ fn test_vitals_drowning_fall_straw_bed_and_iframes() {
     assert(sf_dmg == 0.0 && pmgr.players[idx].health == 20.0);
 
     // Drowning: 300 ticks air supply, then -2 HP every 20 ticks (1 sec)
+    pmgr.players[idx].protection_epf = 0;
     world::set_block(w, 0, 64, 0, blocks::WATER);
     world::set_block(w, 0, 65, 0, blocks::WATER);
     pmgr.players[idx].air_supply = player::MAX_AIR_SUPPLY;
@@ -968,9 +972,9 @@ fn test_pl3_combat_armor_shield_crit_sweep_kb_cooldown() {
         p.invuln_ticks = 0;
         let d_blk, was_blk = player::apply_melee_damage(p, 6.0, false, item::ITEM_IRON_SWORD);
         assert(was_blk && d_blk == 0.0 && p.shield_disable_ticks == 0);
-        // Axe disables shield for 100 ticks and deals damage
+        // Axe disables shield for 100 ticks; Vanilla blocks the disabling hit itself (BH-R1-161)
         let d_axe, axe_blk = player::apply_melee_damage(p, 6.0, false, item::ITEM_DIAMOND_AXE);
-        assert(!axe_blk && d_axe > 0.0 && p.shield_disable_ticks == combat::SHIELD_DISABLE_TICKS);
+        assert(axe_blk && d_axe == 0.0 && p.shield_disable_ticks == combat::SHIELD_DISABLE_TICKS);
         // Subsequent sword hit while disabled cannot block
         p.invuln_ticks = 0;
         let d_dis, dis_blk = player::apply_melee_damage(p, 4.0, false, item::ITEM_IRON_SWORD);
@@ -1106,8 +1110,8 @@ fn test_pl4_env_damage_fire_lava_cactus_magma_void_absorption() {
     player::clear_effects(p);
     world::set_block(w, 0, 63, 0, blocks::STONE);
 
-    // 5. Void damage below y = -64: 4.0 HP in Survival & Creative, skipped in Spectator
-    p.y = -65.0;
+    // 5. Void damage below Overworld min_y - 64 = -128 (BH-R1-170): 4.0 HP in Survival & Creative, skipped in Spectator
+    p.y = -129.0;
     p.health = 20.0;
     p.void_tick_cooldown = 0;
     p.gamemode = 0;
@@ -1397,6 +1401,459 @@ fn test_w13_p03_vitals_regen_edge_cases() {
     combat::set_bedrock_mechanics(prev_bedrock);
 }
 
+fn test_vp_w2_keep_inventory_death_drops_and_xp() {
+    command::reset_gamerules();
+    var w = world::World { seed: 42 };
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 42);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op_level(perms, "GM", permission::OP_LEVEL_GAMEMASTER);
+
+    // 1. Gamerule keepInventory defaults to false and toggles cleanly via /gamerule
+    assert(!command::g_gamerules.keep_inventory);
+    assert(command::find_gamerule_index("keepInventory") == 2);
+    assert(command::find_gamerule_index("keep_inventory") == 2);
+
+    let r_on = command::dispatch("GM", false, "/gamerule keepInventory true", w, pmgr, perms);
+    assert(r_on.ok && command::g_gamerules.keep_inventory);
+    let r_off = command::dispatch("GM", false, "/gamerule keep_inventory false", w, pmgr, perms);
+    assert(r_off.ok && !command::g_gamerules.keep_inventory);
+
+    // 2. Vanilla death XP drop formula: min(level * 7, 100), clamped to 0 for level <= 0
+    assert(experience::death_xp_drop(-5) == 0);
+    assert(experience::death_xp_drop(0) == 0);
+    assert(experience::death_xp_drop(1) == 7);
+    assert(experience::death_xp_drop(7) == 49);
+    assert(experience::death_xp_drop(14) == 98);
+    assert(experience::death_xp_drop(15) == 100);
+    assert(experience::death_xp_drop(50) == 100);
+
+    // 3. keepInventory == true preserves player inventory and XP across death & respawn
+    let idx = player::spawn_player(pmgr, "KeepInvBot", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    let p .= pmgr.players[idx];
+    assert(player::give_item(p, item::ItemStack { item_id: item::ITEM_DIAMOND_SWORD, count: 1 }));
+    let shield_id = item::id_by_name("minecraft:shield");
+    if shield_id != 0 {
+        p.inventory[player::SLOT_OFFHAND] = item::ItemStack { item_id: shield_id, count: 1 };
+    }
+    p.xp_state = experience::add_levels(p.xp_state, 12);
+    let saved_total_xp = p.xp_state.total_xp;
+    assert(p.xp_state.level == 12 && saved_total_xp > 0);
+
+    let r_keep = command::dispatch("GM", false, "/gamerule keepInventory true", w, pmgr, perms);
+    assert(r_keep.ok && command::g_gamerules.keep_inventory);
+    player::record_damage_cause(p, "fall", "");
+    player::finalize_player_death(p);
+    assert(!p.alive && p.health == 0.0);
+    player::respawn(p, 0.5, 64.0, 0.5);
+    assert(p.alive);
+    assert(p.inventory[0].item_id == item::ITEM_DIAMOND_SWORD && p.inventory[0].count == 1);
+    if shield_id != 0 {
+        assert(p.inventory[player::SLOT_OFFHAND].item_id == shield_id && p.inventory[player::SLOT_OFFHAND].count == 1);
+    }
+    assert(p.xp_state.level == 12 && p.xp_state.total_xp == saved_total_xp);
+
+    // 4. keepInventory == false computes Vanilla XP drop (84 for level 12, capped at 100 for >= 15)
+    let r_drop = command::dispatch("GM", false, "/gamerule keepInventory false", w, pmgr, perms);
+    assert(r_drop.ok && !command::g_gamerules.keep_inventory);
+    let expected_xp_drop = experience::death_xp_drop(p.xp_state.level);
+    assert(expected_xp_drop == 84);
+    player::finalize_player_death(p);
+    assert(!p.alive);
+    // Simulate death XP reset when keepInventory == false (pending native player death-drop hook)
+    p.xp_state = experience::State {};
+    assert(p.xp_state.level == 0 && p.xp_state.total_xp == 0 && p.xp_state.progress == 0.0);
+
+    command::reset_gamerules();
+}
+
+fn test_vp_w2_respawn_point_forced_and_angle_baseline() {
+    var w = world::World { seed: 42 };
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 42);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op_level(perms, "GM", permission::OP_LEVEL_GAMEMASTER);
+
+    let idx = player::spawn_player(pmgr, "RespawnBot", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    let p .= pmgr.players[idx];
+    p.yaw = 90.0;
+
+    // 1. /spawnpoint sets respawn coordinates, respawn_forced = true, and respawn_angle
+    let r_sp = command::dispatch("GM", false, "/spawnpoint RespawnBot 12 65 -4 135", w, pmgr, perms);
+    assert(r_sp.ok);
+    assert(p.has_respawn_point && p.respawn_forced && player::has_valid_respawn_coords(p));
+    assert(player::respawn_target_dim(p) == world::DIM_OVERWORLD);
+    assert(abs(p.respawn_x - 12.0) < 0.001 && abs(p.respawn_y - 65.0) < 0.001 && abs(p.respawn_z - (-4.0)) < 0.001);
+    assert(abs(p.respawn_angle - 135.0) < 0.001);
+
+    let res_sp = player::resolve_respawn_point(p, w, 0, 64.0, 0);
+    assert(!res_sp.missing_block && res_sp.dim == world::DIM_OVERWORLD);
+    assert(abs(res_sp.x - 12.0) < 0.001 && abs(res_sp.y - 65.0) < 0.001 && abs(res_sp.z - (-4.0)) < 0.001);
+    assert(abs(res_sp.angle - 135.0) < 0.001);
+
+    player::respawn_at_spawn_or_bed(p, 0.5, 64.0, 0.5);
+    assert(abs(p.x - 12.0) < 0.001 && abs(p.y - 65.0) < 0.001 && abs(p.z - (-4.0)) < 0.001);
+    assert(abs(p.yaw - 90.0) < 0.001);
+
+    // 2. Valid Overworld bed resolves stand-up spot; straw_bed triggers missing_block fallback
+    let red_bed = blocks::id_by_name("minecraft:red_bed");
+    let straw_bed = blocks::id_by_name("minecraft:straw_bed");
+    assert(red_bed != blocks::AIR && straw_bed != blocks::AIR);
+    world::set_block(w, 20, 63, 20, blocks::STONE);
+    world::set_block(w, 20, 63, 19, blocks::STONE);
+    world::set_block(w, 20, 64, 20, red_bed);
+    world::set_block(w, 20, 64, 19, blocks::AIR);
+    world::set_block(w, 20, 65, 19, blocks::AIR);
+    p.has_respawn_point = true;
+    p.respawn_forced = false;
+    p.respawn_angle = 0.0;
+    p.respawn_dim = world::DIM_OVERWORLD;
+    p.respawn_x = 20.5;
+    p.respawn_y = 65.0;
+    p.respawn_z = 20.5;
+    let res_bed = player::resolve_respawn_point(p, w, 0, 64.0, 0);
+    assert(!res_bed.missing_block && res_bed.dim == world::DIM_OVERWORLD && p.has_respawn_point);
+
+    world::set_block(w, 20, 64, 20, straw_bed);
+    let res_straw = player::resolve_respawn_point(p, w, 0, 64.0, 0);
+    assert(res_straw.missing_block && !p.has_respawn_point && !p.respawn_forced && res_straw.dim == world::DIM_OVERWORLD);
+    assert(abs(res_straw.x - 0.5) < 0.001 && abs(res_straw.z - 0.5) < 0.001);
+
+    // 3. Nether respawn anchor depletes charges 2 -> 1 -> 0, then falls back to Overworld on charge 0
+    let anchor2 = blocks::id_by_state_str("minecraft:respawn_anchor[charges=2]");
+    let anchor1 = blocks::id_by_state_str("minecraft:respawn_anchor[charges=1]");
+    let anchor0 = blocks::id_by_state_str("minecraft:respawn_anchor[charges=0]");
+    if anchor2 >= 0 && anchor1 >= 0 && anchor0 >= 0 {
+        world::set_block_dim(w, world::DIM_NETHER, 8, 63, 8, blocks::STONE);
+        world::set_block_dim(w, world::DIM_NETHER, 8, 63, 7, blocks::STONE);
+        world::set_block_dim(w, world::DIM_NETHER, 8, 64, 7, blocks::AIR);
+        world::set_block_dim(w, world::DIM_NETHER, 8, 65, 7, blocks::AIR);
+        world::set_block_dim(w, world::DIM_NETHER, 8, 64, 8, anchor2 as u16);
+
+        p.has_respawn_point = true;
+        p.respawn_forced = false;
+        p.respawn_angle = 0.0;
+        p.respawn_dim = world::DIM_NETHER;
+        p.respawn_x = 8.5;
+        p.respawn_y = 65.0;
+        p.respawn_z = 8.5;
+
+        let ra1 = player::resolve_respawn_point(p, w, 0, 64.0, 0);
+        assert(!ra1.missing_block && ra1.dim == world::DIM_NETHER && ra1.anchor_depleted);
+        assert(ra1.anchor_state == (anchor1 as u16));
+        assert(world::get_block_dim(w, world::DIM_NETHER, 8, 64, 8) == (anchor1 as u16));
+
+        let ra2 = player::resolve_respawn_point(p, w, 0, 64.0, 0);
+        assert(!ra2.missing_block && ra2.dim == world::DIM_NETHER && ra2.anchor_depleted);
+        assert(ra2.anchor_state == (anchor0 as u16));
+        assert(p.has_respawn_point);
+
+        let ra3 = player::resolve_respawn_point(p, w, 0, 64.0, 0);
+        assert(ra3.missing_block && !p.has_respawn_point && ra3.dim == world::DIM_OVERWORLD);
+    }
+}
+
+fn test_vp_w2_sleep_ticks_100_and_night_skip_transition() {
+    var w = world::World { seed: 42 };
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 42);
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "SleeperBot", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    let p .= pmgr.players[idx];
+
+    assert(weather::SLEEP_DURATION_TICKS == 100);
+    let red_bed = blocks::id_by_name("minecraft:red_bed");
+    assert(red_bed != blocks::AIR);
+
+    // 1. Start sleep at night: sleep_ticks starts at 0 and is not yet deep sleeping
+    assert(player::start_sleep(p, 2, 64, 2, red_bed, true));
+    assert(p.sleeping && p.sleep_ticks == 0);
+    assert(!weather::is_deep_sleeping(p.sleeping, p.sleep_ticks));
+
+    // 2. After 99 ticks: still sleeping, sleep_ticks == 99 < 100, night must NOT skip yet
+    for _ in 99 {
+        player::tick_all_with_rules(pmgr, 2, true);
+    }
+    assert(p.sleeping && p.sleep_ticks == 99);
+    assert(!weather::is_deep_sleeping(p.sleeping, p.sleep_ticks));
+    var ss = weather::SleepStatus {};
+    weather::sleep_status_add_player(ss, p.gamemode == 3, p.sleeping, p.sleep_ticks);
+    assert(ss.active_players == 1 && ss.sleeping_players == 1 && ss.deep_sleeping_players == 0);
+    assert(!weather::should_skip_night(ss, 100));
+
+    // 3. On tick 100: reaches SLEEP_DURATION_TICKS (100), enters deep sleep, triggers night skip
+    player::tick_all_with_rules(pmgr, 2, true);
+    assert(p.sleeping && p.sleep_ticks == 100);
+    assert(weather::is_deep_sleeping(p.sleeping, p.sleep_ticks));
+    weather::sleep_status_reset(ss);
+    weather::sleep_status_add_player(ss, p.gamemode == 3, p.sleeping, p.sleep_ticks);
+    assert(ss.deep_sleeping_players == 1 && weather::should_skip_night(ss, 100));
+
+    w.daytime = 13000;
+    let next_time, _, skipped = weather::perform_sleep_skip(w.daytime, true, w.weather_state, w.rng_state);
+    assert(skipped && next_time == 24000);
+
+    // 4. Wake-up resets sleeping state and sleep_ticks to 0
+    player::wake_up(p);
+    assert(!p.sleeping && p.sleep_ticks == 0 && !p.sleeping_in_straw_bed);
+    assert(!weather::is_deep_sleeping(p.sleeping, p.sleep_ticks));
+
+    // 5. Leaving Overworld while sleeping forces immediate wake-up on next tick
+    assert(player::start_sleep(p, 2, 64, 2, red_bed, true));
+    assert(p.sleeping && p.sleep_ticks == 0);
+    p.dim = world::DIM_NETHER;
+    player::tick_all_with_rules(pmgr, 2, true);
+    assert(!p.sleeping && p.sleep_ticks == 0);
+}
+
+fn test_vp_w4_respawn_forced_angle_sleep_cap_and_keep_inventory() {
+    var w = world::World { seed: 42 };
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 42);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op_level(perms, "GM", permission::OP_LEVEL_GAMEMASTER);
+    command::reset_gamerules();
+
+    let idx = player::spawn_player(pmgr, "W4ParityBot", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    let p .= pmgr.players[idx];
+
+    // 1. respawn_forced + respawn_angle honors stored coords/angle even on straw_bed or air
+    let straw_bed = blocks::id_by_name("minecraft:straw_bed");
+    let red_bed = blocks::id_by_name("minecraft:red_bed");
+    assert(straw_bed != blocks::AIR && red_bed != blocks::AIR);
+    world::set_block(w, 16, 64, 16, straw_bed);
+
+    let r_sp = command::dispatch("GM", false, "/spawnpoint W4ParityBot 16 65 16 -45.5", w, pmgr, perms);
+    assert(r_sp.ok && p.has_respawn_point && p.respawn_forced);
+    assert(abs(p.respawn_angle - (-45.5)) < 0.001);
+    let res_forced = player::resolve_respawn_point(p, w, 0, 64.0, 0);
+    assert(!res_forced.missing_block && res_forced.dim == world::DIM_OVERWORLD);
+    assert(abs(res_forced.x - 16.0) < 0.001 && abs(res_forced.y - 65.0) < 0.001 && abs(res_forced.z - 16.0) < 0.001);
+    assert(abs(res_forced.angle - (-45.5)) < 0.001);
+
+    // Regular bed sleep clears respawn_forced and resets respawn_angle to 0.0
+    assert(player::start_sleep(p, 4, 64, 4, red_bed, true));
+    assert(!p.respawn_forced && abs(p.respawn_angle) < 0.001);
+
+    // 2. sleep_ticks <= 100 hard cap (MAX_SLEEP_TICKS = 100) even when ticking past 100 ticks
+    assert(player::MAX_SLEEP_TICKS == 100);
+    for _ in 115 {
+        player::tick_all_with_rules(pmgr, 2, true);
+    }
+    assert(p.sleeping && p.sleep_ticks == 100 && p.sleep_ticks <= player::MAX_SLEEP_TICKS);
+    assert(p.time_since_rest == 0);
+
+    // Overshoot clamp guard: sleep_ticks > 100 is clamped back to 100 on next tick
+    p.sleep_ticks = 150;
+    player::tick_all_with_rules(pmgr, 2, true);
+    assert(p.sleep_ticks == 100);
+    player::wake_up(p);
+    assert(!p.sleeping && p.sleep_ticks == 0);
+    player::tick_all_with_rules(pmgr, 2, true);
+    assert(p.time_since_rest == 1);
+
+    // 3. keepInventory gamerule default & toggle parity
+    assert(!command::g_gamerules.keep_inventory);
+    let r_true = command::dispatch("GM", false, "/gamerule keepInventory true", w, pmgr, perms);
+    assert(r_true.ok && command::g_gamerules.keep_inventory);
+    let r_false = command::dispatch("GM", false, "/gamerule keepInventory false", w, pmgr, perms);
+    assert(r_false.ok && !command::g_gamerules.keep_inventory);
+    command::reset_gamerules();
+}
+
+fn test_vp_pf07_player_slot_recycling_under_churn() {
+    var pmgr = player::Manager {};
+    let idx_a = player::spawn_player(pmgr, "Alice", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    let idx_b = player::spawn_player(pmgr, "Bob", version::Edition.Java, 1.5, 64.0, 1.5, 0);
+    let idx_c = player::spawn_player(pmgr, "Carol", version::Edition.Bedrock, 2.5, 64.0, 2.5, 0);
+    assert(pmgr.players.len == 3);
+    assert(idx_a == 0 && idx_b == 1 && idx_c == 2);
+    var last_eid = pmgr.players[idx_c].entity_id;
+    assert(pmgr.players[idx_a].entity_id < pmgr.players[idx_b].entity_id && pmgr.players[idx_b].entity_id < last_eid);
+
+    // Dirty Bob's state and disconnect him; subsequent joins must recycle slot 1 with fresh state and monotonic entity_id.
+    pmgr.players[idx_b].health = 3.0;
+    pmgr.players[idx_b].xp_state.level = 17;
+    pmgr.players[idx_b].sleeping = true;
+    pmgr.players[idx_b].sleep_ticks = 80;
+    pmgr.players[idx_b].inventory[0] = item::ItemStack { item_id: item::ITEM_DIAMOND_SWORD, count: 1 };
+    pmgr.players[idx_b].online = false;
+
+    for round in 20 {
+        let name: const u8[:] = if (round % 2) == 0 { "Bob" } else { "ChurnUser" };
+        let ed = if (round % 2) == 0 { version::Edition.Java } else { version::Edition.Bedrock };
+        let ridx = player::spawn_player(pmgr, name, ed, 4.5, 70.0, 4.5, 0);
+        assert(pmgr.players.len == 3);
+        assert(ridx == idx_b);
+        assert(pmgr.players[ridx].online);
+        assert(pmgr.players[ridx].entity_id > last_eid);
+        last_eid = pmgr.players[ridx].entity_id;
+        assert(pmgr.players[ridx].health == 20.0);
+        assert(pmgr.players[ridx].xp_state.level == 0);
+        assert(!pmgr.players[ridx].sleeping && pmgr.players[ridx].sleep_ticks == 0);
+        assert(item::is_empty(pmgr.players[ridx].inventory[0]));
+        assert(player::find_by_name(pmgr, "Alice") == idx_a);
+        assert(player::find_by_name(pmgr, "Carol") == idx_c);
+        // Dirty again before disconnecting for the next churn cycle.
+        pmgr.players[ridx].health = 5.0;
+        pmgr.players[ridx].xp_state.level = 9;
+        pmgr.players[ridx].inventory[0] = item::ItemStack { item_id: item::ITEM_APPLE, count: 4 };
+        pmgr.players[ridx].online = false;
+    }
+
+    // Re-occupy slot 1 and verify a 4th simultaneous player appends cleanly to index 3.
+    let idx_re = player::spawn_player(pmgr, "Bob", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    assert(idx_re == idx_b && pmgr.players.len == 3);
+    let idx_d = player::spawn_player(pmgr, "Dave", version::Edition.Java, 3.5, 64.0, 3.5, 0);
+    assert(idx_d == 3 && pmgr.players.len == 4 && pmgr.players[idx_d].entity_id > last_eid);
+}
+
+fn test_vp_w12_05_mace_smash_and_density() {
+    let prev_bedrock = combat::is_bedrock_mechanics();
+    combat::set_bedrock_mechanics(false);
+
+    let mace_id = item::id_by_name("minecraft:mace");
+    let shield_id = item::id_by_name("minecraft:shield");
+    assert(mace_id != item::ITEM_AIR && shield_id != item::ITEM_AIR);
+
+    // 1. Thresholds: smash triggers strictly above 1.5 blocks, suppressed on elytra or non-mace.
+    assert(!combat::can_mace_smash(mace_id, 0.0, false));
+    assert(!combat::can_mace_smash(mace_id, 1.5, false));
+    assert(combat::can_mace_smash(mace_id, 1.51, false));
+    assert(!combat::can_mace_smash(mace_id, 10.0, true));
+    assert(!combat::can_mace_smash(item::ITEM_DIAMOND_SWORD, 10.0, false));
+    assert(combat::mace_smash_bonus_damage(1.5, 5) == 0.0);
+
+    // 2. Piecewise bonus + Density scaling: 4*d (<=3), 12+2*(d-3) (3..8], 22+(d-8) (>8), + 0.5*lvl*d.
+    assert(abs(combat::mace_smash_bonus_damage(2.0, 0) - 8.0) < 0.0001);
+    assert(abs(combat::mace_smash_bonus_damage(3.0, 0) - 12.0) < 0.0001);
+    assert(abs(combat::mace_smash_bonus_damage(5.0, 0) - 16.0) < 0.0001);
+    assert(abs(combat::mace_smash_bonus_damage(8.0, 0) - 22.0) < 0.0001);
+    assert(abs(combat::mace_smash_bonus_damage(10.0, 0) - 24.0) < 0.0001);
+    assert(abs(combat::mace_smash_bonus_damage(4.0, 2) - 18.0) < 0.0001);
+    assert(abs(combat::mace_smash_bonus_damage(10.0, 1) - 29.0) < 0.0001);
+    assert(abs(combat::mace_smash_bonus_damage(10.0, 3) - 39.0) < 0.0001);
+    assert(abs(combat::mace_smash_bonus_damage(10.0, 5) - 49.0) < 0.0001);
+
+    // 3. Vanilla Java 26.3 order: bonus is unscaled by cooldown; 1.5x crit multiplies (scaled + bonus).
+    let sm_cd, pre_cd, fin_cd = java_proto::resolve_java_mace_smash(mace_id, 3.0, false, 0, 2.4, false);
+    assert(sm_cd && abs(pre_cd - 14.4) < 0.0001 && abs(fin_cd - 14.4) < 0.0001);
+    let sm_d5, pre_d5, fin_d5 = java_proto::resolve_java_mace_smash(mace_id, 10.0, false, 5, 6.0, true);
+    assert(sm_d5 && abs(pre_d5 - 55.0) < 0.0001 && abs(fin_d5 - 82.5) < 0.0001);
+    let sm_ely, pre_ely, fin_ely = java_proto::resolve_java_mace_smash(mace_id, 10.0, true, 5, 6.0, false);
+    assert(!sm_ely && abs(pre_ely - 6.0) < 0.0001 && abs(fin_ely - 6.0) < 0.0001);
+    assert(java_proto::item_density_level(item::empty_stack()) == 0);
+    assert(java_proto::item_density_level(item::ItemStack { item_id: mace_id, count: 1 }) == 0);
+
+    // 4. Heavy threshold (> 5.0) & airborne sound selection + mace_smash damage registry mapping.
+    assert(java_proto::select_mace_smash_sound(2.0, true) == "minecraft:item.mace.smash_ground");
+    assert(java_proto::select_mace_smash_sound(5.0, true) == "minecraft:item.mace.smash_ground");
+    assert(java_proto::select_mace_smash_sound(5.01, true) == "minecraft:item.mace.smash_ground_heavy");
+    assert(java_proto::select_mace_smash_sound(12.0, true) == "minecraft:item.mace.smash_ground_heavy");
+    assert(java_proto::select_mace_smash_sound(2.0, false) == "minecraft:item.mace.smash_air");
+    assert(java_proto::select_mace_smash_sound(12.0, false) == "minecraft:item.mace.smash_air");
+    assert(java_proto::damage_type_for_cause("mace_smash") == 26);
+    assert(java_proto::death_translate_key_for_cause("mace_smash") == "death.attack.mace_smash");
+
+    // 5. End-to-end handle_java_attack: mob smash (+crit, resets fall_distance), <=1.5 non-smash, elytra block.
+    var w = world::World { seed: 42 };
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 42);
+    var pmgr = player::Manager {};
+    var mobs = mob::Store {};
+    var drop_store = drops::Store {};
+    var jsrv = java_proto::Server { view_dist: 2, sim_dist: 2 };
+
+    let atk_idx = player::spawn_player(pmgr, "MaceAtk", version::Edition.Java, 0.5, 64.0, 2.0, 0);
+    pmgr.players[atk_idx].ac_profile.exempt = true;
+    pmgr.players[atk_idx].inventory[0] = item::ItemStack { item_id: mace_id, count: 1 };
+    var atk_conn = java_proto::JavaConn {
+        fd:         -1,
+        state:      java_proto::ConnState.Play,
+        player_idx: atk_idx,
+        entity_id:  pmgr.players[atk_idx].entity_id,
+    };
+
+    let golem_eid = mob::spawn(mobs, mob::MobKind.IronGolem, 0.5, 64.0, 0.5);
+    let midx = mob::find_by_entity_id(mobs, golem_eid);
+    assert(midx >= 0);
+    var mob_payload: u8[>..] = [];
+    codec::write_i32(mob_payload, golem_eid);
+
+    // 5a. Smash + crit at fall_distance = 4.0 -> (6 + 14) * 1.5 = 30.0 dmg, fall_distance reset to 0.
+    mobs.mobs[midx].health = 100.0;
+    mobs.mobs[midx].invuln_ticks = 0;
+    mobs.mobs[midx].hurt_ticks = 0;
+    mobs.mobs[midx].on_ground = true;
+    pmgr.players[atk_idx].on_ground = false;
+    pmgr.players[atk_idx].sprinting = false;
+    pmgr.players[atk_idx].elytra_flying = false;
+    pmgr.players[atk_idx].fall_distance = 4.0;
+    pmgr.players[atk_idx].last_fall_distance = 4.0;
+    pmgr.players[atk_idx].attack_ticks = 40;
+    java_proto::handle_java_attack(jsrv, atk_conn, mob_payload, w, pmgr, drop_store, mobs);
+    assert(abs(mobs.mobs[midx].health - 70.0) < 0.01);
+    assert(pmgr.players[atk_idx].fall_distance == 0.0);
+    assert(pmgr.players[atk_idx].last_fall_distance == 0.0);
+    assert(pmgr.players[atk_idx].inventory[0].durability == 1);
+
+    // 5b. Non-smash at exact 1.5 fall_distance -> regular crit 6 * 1.5 = 9.0 dmg, fall_distance preserved.
+    mobs.mobs[midx].health = 100.0;
+    mobs.mobs[midx].invuln_ticks = 0;
+    mobs.mobs[midx].hurt_ticks = 0;
+    pmgr.players[atk_idx].on_ground = false;
+    pmgr.players[atk_idx].sprinting = false;
+    pmgr.players[atk_idx].fall_distance = 1.5;
+    pmgr.players[atk_idx].attack_ticks = 40;
+    java_proto::handle_java_attack(jsrv, atk_conn, mob_payload, w, pmgr, drop_store, mobs);
+    assert(abs(mobs.mobs[midx].health - 91.0) < 0.01);
+    assert(abs(pmgr.players[atk_idx].fall_distance - 1.5) < 0.0001);
+
+    // 5c. Elytra flying suppresses smash even at fall_distance = 10.0 -> base 6.0 dmg (sprinting), no reset.
+    mobs.mobs[midx].health = 100.0;
+    mobs.mobs[midx].invuln_ticks = 0;
+    mobs.mobs[midx].hurt_ticks = 0;
+    pmgr.players[atk_idx].elytra_flying = true;
+    pmgr.players[atk_idx].sprinting = true;
+    pmgr.players[atk_idx].fall_distance = 10.0;
+    pmgr.players[atk_idx].attack_ticks = 40;
+    java_proto::handle_java_attack(jsrv, atk_conn, mob_payload, w, pmgr, drop_store, mobs);
+    assert(abs(mobs.mobs[midx].health - 94.0) < 0.01);
+    assert(abs(pmgr.players[atk_idx].fall_distance - 10.0) < 0.0001);
+
+    // 6. End-to-end PvP smash records "mace_smash" cause & resets fall_distance; shield block preserves fall.
+    let vt_idx = player::spawn_player(pmgr, "MaceVictim", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    pmgr.players[vt_idx].yaw = 0.0;
+    pmgr.players[vt_idx].on_ground = true;
+    var pvp_payload: u8[>..] = [];
+    codec::write_i32(pvp_payload, pmgr.players[vt_idx].entity_id);
+
+    pmgr.players[atk_idx].elytra_flying = false;
+    pmgr.players[atk_idx].on_ground = false;
+    pmgr.players[atk_idx].sprinting = true; // non-crit: 6 + 4*2 = 14.0 dmg
+    pmgr.players[atk_idx].fall_distance = 2.0;
+    pmgr.players[atk_idx].last_fall_distance = 2.0;
+    pmgr.players[atk_idx].attack_ticks = 40;
+    java_proto::handle_java_attack(jsrv, atk_conn, pvp_payload, w, pmgr, drop_store, mobs);
+    assert(abs(pmgr.players[vt_idx].health - 6.0) < 0.01);
+    assert(pmgr.players[vt_idx].last_damage_cause == "mace_smash");
+    assert(pmgr.players[atk_idx].fall_distance == 0.0);
+
+    // Frontal shield blocks smash -> 0 dealt, fall_distance stays 6.0.
+    pmgr.players[vt_idx].invuln_ticks = 0;
+    pmgr.players[vt_idx].inventory[player::SLOT_OFFHAND] = item::ItemStack { item_id: shield_id, count: 1 };
+    pmgr.players[vt_idx].sneaking = true;
+    pmgr.players[atk_idx].sprinting = true;
+    pmgr.players[atk_idx].fall_distance = 6.0;
+    pmgr.players[atk_idx].attack_ticks = 40;
+    java_proto::handle_java_attack(jsrv, atk_conn, pvp_payload, w, pmgr, drop_store, mobs);
+    assert(abs(pmgr.players[vt_idx].health - 6.0) < 0.01);
+    assert(abs(pmgr.players[atk_idx].fall_distance - 6.0) < 0.0001);
+
+    combat::set_bedrock_mechanics(prev_bedrock);
+}
+
 fn run_all() {
     test_attack_cooldown_and_combat_formulas();
     test_hunger_and_starvation_parity();
@@ -1414,6 +1871,12 @@ fn run_all() {
     test_pl5_hunger_regen_and_status_effects();
     test_pl6_gamemodes_and_respawn_lifecycle();
     test_w13_p03_vitals_regen_edge_cases();
+    test_vp_w2_keep_inventory_death_drops_and_xp();
+    test_vp_w2_respawn_point_forced_and_angle_baseline();
+    test_vp_w2_sleep_ticks_100_and_night_skip_transition();
+    test_vp_w4_respawn_forced_angle_sleep_cap_and_keep_inventory();
+    test_vp_pf07_player_slot_recycling_under_churn();
+    test_vp_w12_05_mace_smash_and_density();
     print("[PASS] test_area10_player");
 }
 

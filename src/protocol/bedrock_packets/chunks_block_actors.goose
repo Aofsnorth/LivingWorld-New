@@ -177,3 +177,21 @@ fn encode_update_block(out: u8[>..]&, x: i32, y: i32, z: i32, canonical_state: u
     codec::write_u32(g_ba_body, 0);
     wrap_game_batch(out, PK_UPDATE_BLOCK, g_ba_body);
 }
+
+// Encode Bedrock UpdateBlock (0x15) on storage layer 1 (liquid/waterlogging layer).
+// Emits still water RID when `canonical_state` is waterlogged, or air RID otherwise.
+fn encode_update_block_layer1(out: u8[>..]&, x: i32, y: i32, z: i32, canonical_state: u16) {
+    let layer1_rid = if blockconv::bedrock_is_waterlogged(canonical_state) {
+        blockconv::still_water_rid()
+    } else {
+        blockconv::air_rid()
+    };
+    g_ba_body.clear();
+    codec::write_zigzag32(g_ba_body, x);
+    codec::write_zigzag32(g_ba_body, y);
+    codec::write_zigzag32(g_ba_body, z);
+    codec::write_u32(g_ba_body, layer1_rid);
+    codec::write_u32(g_ba_body, UPDATE_BLOCK_FLAGS_NEIGHBORS_NET);
+    codec::write_u32(g_ba_body, 1);
+    wrap_game_batch(out, PK_UPDATE_BLOCK, g_ba_body);
+}

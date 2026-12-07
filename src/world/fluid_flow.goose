@@ -46,7 +46,7 @@ fn try_react_lava(w: world::World&, dim: i32, x: i32, y: i32, z: i32, cur: u16) 
             return true;
         }
     }
-    if y > chunk::MIN_Y {
+    if y > dim_min_y(dim) {
         let below, bok = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
         if bok && below != blocks::AIR {
             ensure_lava_react_ids();
@@ -141,7 +141,7 @@ fn slope_distance_bfs(
         let dist = qdist[head];
         head++;
 
-        if y > chunk::MIN_Y {
+        if y > dim_min_y(dim) {
             let below, bok = world::get_block_if_loaded_dim(w, dim, cx, y - 1, cz);
             if bok && is_slope_drop_hole(below, is_lava) {
                 return dist;
@@ -193,7 +193,7 @@ fn compute_target_level(w: world::World&, dim: i32, x: i32, y: i32, z: i32, is_l
     // Infinite water source formation (Vanilla FlowingFluid.getNewLiquid):
     // >=2 adjacent horizontal water sources over solid ground or water source converts to source
     // even when water is also falling from above.
-    if !is_lava && adj_sources >= 2 && y > chunk::MIN_Y {
+    if !is_lava && adj_sources >= 2 && y > dim_min_y(dim) {
         let below, bok = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
         if bok && (blocks::is_solid(below) || is_source_of_same(below, false)) {
             return FLUID_LEVEL_SOURCE;
@@ -314,7 +314,7 @@ fn tick_fluid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     //   out mid-air, while source blocks (cur_lvl == 0) DO spread horizontally once below is wet.
     var flowed_down_freely = false;
     var below_is_water_hole = false;
-    if y > chunk::MIN_Y {
+    if y > dim_min_y(dim) {
         let below, bok = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
         if bok {
             if try_mix_fluids(w, dim, x, y - 1, z, is_lava, true, below) {
@@ -401,7 +401,11 @@ fn raycast_source_dim(
     let dx = -cos(pr) * sin(yr);
     let dy = -sin(pr);
     let dz = cos(pr) * cos(yr);
-    var t: f64 = 0.25;
+    var has_prev = false;
+    var prev_bx: i32 = 0;
+    var prev_by: i32 = 0;
+    var prev_bz: i32 = 0;
+    var t:       f64 = 0.25;
     while t <= capped_dist {
         let fx = floor(eye_x + dx * t);
         let fy = floor(eye_y + dy * t);
@@ -415,13 +419,19 @@ fn raycast_source_dim(
         let bx = fx as i32;
         let by = fy as i32;
         let bz = fz as i32;
-        let blk, ok = world::get_block_if_loaded_dim(w, dim, bx, by, bz);
-        if ok {
-            if blk == blocks::WATER || blk == blocks::LAVA {
-                return bx, by, bz, blk, true;
-            }
-            if blocks::is_solid(blk) {
-                return 0, 0, 0, blocks::AIR, false;
+        if !has_prev || bx != prev_bx || by != prev_by || bz != prev_bz {
+            has_prev = true;
+            prev_bx = bx;
+            prev_by = by;
+            prev_bz = bz;
+            let blk, ok = world::get_block_if_loaded_dim(w, dim, bx, by, bz);
+            if ok {
+                if blk == blocks::WATER || blk == blocks::LAVA {
+                    return bx, by, bz, blk, true;
+                }
+                if blocks::is_solid(blk) {
+                    return 0, 0, 0, blocks::AIR, false;
+                }
             }
         }
         t += 0.25;

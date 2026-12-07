@@ -253,10 +253,11 @@ fn test_day_night_cycle_and_sleep_skip() {
     var w = world::World {};
     world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 202);
 
-    // 1. 24000-tick day wraparound
+    // 1. 24000-tick monotonic daytime advance (Vanilla Java 26.3 parity; time_of_day wraps at 24000)
     world::set_daytime(w, 23998);
     for _ in 4 { world::tick(w); }
-    assert(w.daytime == 2);
+    assert(w.daytime == 24002);
+    assert(weather::time_of_day(w.daytime) == 2);
 
     // 2. doDaylightCycle = false freezes daytime
     world::set_do_daylight_cycle(w, false);

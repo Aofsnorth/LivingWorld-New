@@ -20,6 +20,8 @@ from difftest import (
     Java263Bot, JavaOracleServer, _prepare_lw_workdir, _wait_for_tcp_port,
     decode_varint_from_buf, encode_varint,
 )
+import difftest_core
+import math
 import struct
 
 
@@ -175,20 +177,122 @@ def probe(port, packet_names, oracle=None, host="127.0.0.1", damage_types=None,
             observer.close()
 
 
-def check_contact_feedback(trace, damage_id, sound_id):
+_HAZARD_DAMAGE_TYPES = {
+    "cactus": "cactus",
+    "magma": "hot_floor",
+    "lava": "lava",
+    "fire": "in_fire",
+    "water": "drown",
+}
+
+_HAZARD_HURT_SOUNDS = {
+    "cactus": "minecraft:entity.player.hurt",
+    "magma": "minecraft:entity.player.hurt_on_fire",
+    "lava": "minecraft:entity.player.hurt_on_fire",
+    "fire": "minecraft:entity.player.hurt_on_fire",
+    "water": "minecraft:entity.player.hurt_drown",
+}
+
+
+def _resolve_reports_dir(reports_dir: Path | None = None) -> Path:
+    if reports_dir is not None:
+        return Path(reports_dir)
+    return Path(__file__).resolve().parents[2] / ".cache/mc-26.3/generated/reports"
+
+
+def _decode_set_health_packet(body: bytes) -> tuple[float | None, int | None, float | None, str | None]:
+    """Decode `minecraft:set_health` (f32 health, VarInt food, f32 saturation) with exact length check."""
+    if len(body) < 9:
+        return None, None, None, f"truncated SetHealth ({len(body)}B)"
+    health_val = struct.unpack_from(">f", body, 0)[0]
+    try:
+        food_val, off = decode_varint_from_buf(body, 4)
+    except Exception as exc:
+        return None, None, None, f"invalid SetHealth food varint: {exc}"
+    if len(body) - off != 4:
+        return None, None, None, f"invalid SetHealth trailing/missing bytes (rem={len(body) - off})"
+    sat_val = struct.unpack_from(">f", body, off)[0]
+    if math.isnan(health_val) or math.isnan(sat_val):
+        return health_val, food_val, sat_val, "NaN in SetHealth"
+    if not (0 <= food_val <= 20):
+        return health_val, food_val, sat_val, f"SetHealth food out of range: {food_val}"
+    if not (0.0 <= sat_val <= 20.0):
+        return health_val, food_val, sat_val, f"SetHealth saturation out of range: {sat_val}"
+    return health_val, food_val, sat_val, None
+
+
+def _extract_metadata_health(body: bytes, victim_eid: int) -> tuple[bool, float | None, str | None]:
+    """Parse multi-field Java 26.3 `set_entity_data` TLV stream for `victim_eid`.
+
+    Returns `(matches_victim, health_float_or_None, error_or_None)`.
+    Supports bundled multi-field packets (e.g. health index 0x09 + effect particle list 0x0a).
+    """
+    try:
+        entity, off = decode_varint_from_buf(body, 0)
+    except Exception as exc:
+        return False, None, f"invalid metadata entity varint: {exc}"
+    if entity != victim_eid:
+        return False, None, None
+    health_val: float | None = None
+    while off < len(body):
+        index = body[off]
+        off += 1
+        if index == 255:
+            if off != len(body):
+                return True, health_val, "trailing metadata bytes"
+            return True, health_val, None
+        try:
+            serializer, off = decode_varint_from_buf(body, off)
+            if serializer == 0:
+                if off + 1 > len(body):
+                    return True, health_val, "truncated byte metadata"
+                off += 1
+            elif serializer in (1, 2, 20, 42):
+                _, off = decode_varint_from_buf(body, off)
+            elif serializer == 3:
+                if off + 4 > len(body):
+                    return True, health_val, "truncated float metadata"
+                val = struct.unpack_from(">f", body, off)[0]
+                off += 4
+                if index == 9:
+                    health_val = val
+            elif serializer == 8:
+                if off + 1 > len(body):
+                    return True, health_val, "truncated bool metadata"
+                off += 1
+            elif serializer == 17:
+                count, off = decode_varint_from_buf(body, off)
+                if count < 0 or count > (len(body) - off) // 5:
+                    return True, health_val, "invalid particle metadata list length"
+                for _ in range(count):
+                    _, off = decode_varint_from_buf(body, off)
+                    if off + 4 > len(body):
+                        return True, health_val, "truncated particle metadata color"
+                    off += 4
+            else:
+                return True, health_val, f"unsupported metadata serializer {serializer}"
+        except Exception as exc:
+            return True, health_val, f"metadata decode error: {exc}"
+    return True, health_val, "missing metadata terminator"
+
+
+def check_contact_feedback(trace, damage_id, sound_id, reports_dir: Path | None = None):
     """Check the oracle-observed feedback contract, not complete wire parity.
 
     Raw traces retain all packet fields, including entity IDs and sound seeds.
     The assertions address the actual victim ID in each independent session.
     """
     failures = []
-    lava = trace.get("hazard") == "lava"
-    damage_per_hit = 4.0 if lava else 1.0
+    hazard = trace.get("hazard")
+    lava = hazard == "lava"
+    damage_per_hit = 4.0 if lava else 2.0 if hazard == "water" else 1.0
     burn_id = None
     if lava:
-        registries = json.loads(Path(".cache/mc-26.3/generated/reports/registries.json").read_text(encoding="utf-8"))
+        reports = _resolve_reports_dir(reports_dir)
+        registries = json.loads((reports / "registries.json").read_text(encoding="utf-8"))
         burn_id = registries["minecraft:sound_event"]["entries"]["minecraft:entity.generic.burn"]["protocol_id"] + 1
-    eid = encode_varint(trace["victim_eid"])
+    victim_eid = trace["victim_eid"]
+    eid = encode_varint(victim_eid)
     damage_payload = eid + encode_varint(damage_id) + b"\0\0\0"
     for role in ("victim", "observer"):
         packets = [(p["packet"], bytes.fromhex(p["payload"]))
@@ -208,38 +312,82 @@ def check_contact_feedback(trace, damage_id, sound_id):
         burns = []
         for i, (name, body) in enumerate(packets):
             if name == "minecraft:sound":
-                holder, _ = decode_varint_from_buf(body)
+                try:
+                    holder, off = decode_varint_from_buf(body)
+                except Exception:
+                    failures.append(f"{role}: malformed sound holder varint")
+                    continue
+                if holder == 0:
+                    failures.append(f"{role}: unexpected inline direct sound")
+                    continue
                 if holder == sound_id + 1:
                     sounds.append(i)
-                if lava and holder == burn_id:
+                    try:
+                        category, off = decode_varint_from_buf(body, off)
+                    except Exception:
+                        failures.append(f"{role}: malformed hurt sound category")
+                        continue
+                    if len(body) - off != 28:
+                        failures.append(f"{role}: invalid hurt sound size")
+                    else:
+                        sx, sy, sz, volume, pitch, _seed = struct.unpack_from(">iiiffq", body, off)
+                        if category != 7 or abs(volume - 1.0) > 1e-6 or not (0.8 <= pitch <= 1.2):
+                            failures.append(f"{role}: incorrect hurt sound fields")
+                        if not (abs(sx - 4) <= 12 and abs(sy - 800) <= 16 and abs(sz - 4) <= 12):
+                            failures.append(f"{role}: hurt sound position out of bounds ({sx},{sy},{sz})")
+                elif lava and holder == burn_id:
                     burns.append(i)
-                    _, off = decode_varint_from_buf(body)
-                    category, off = decode_varint_from_buf(body, off)
+                    try:
+                        category, off = decode_varint_from_buf(body, off)
+                    except Exception:
+                        failures.append(f"{role}: malformed generic burn sound category")
+                        continue
                     if len(body) - off != 28:
                         failures.append(f"{role}: invalid generic burn sound size")
                     else:
-                        _, _, _, volume, pitch, _ = struct.unpack_from(">iiiffq", body, off)
+                        sx, sy, sz, volume, pitch, _seed = struct.unpack_from(">iiiffq", body, off)
                         if category != 7 or abs(volume - 0.4) > 1e-6 or not 2.0 <= pitch <= 2.4:
                             failures.append(f"{role}: incorrect generic burn sound fields")
+                        if not (abs(sx - 4) <= 12 and abs(sy - 800) <= 16 and abs(sz - 4) <= 12):
+                            failures.append(f"{role}: generic burn sound position out of bounds ({sx},{sy},{sz})")
         expected = 0 if role == "victim" else len(events)
         if len(sounds) != expected:
             failures.append(f"{role}: {len(sounds)} explicit hurt sounds, expected {expected}")
         # Every accepted nonlethal hit must have the corresponding
         # health update and metadata. Ignore unrelated entities.
         for hit, (first, end) in enumerate(zip(events, events[1:] + [len(packets)]), 1):
-            feedback = [(name, body) for name, body in packets[first+1:end]
-                        if name == "minecraft:set_health" or
-                        (name == "minecraft:set_entity_data" and body.startswith(eid + b"\x09\x03"))]
-            health = struct.pack(">f", 20.0 - hit * damage_per_hit)
-            health_meta = eid + b"\x09\x03" + health + b"\xff"
-            matching_meta = [body for name, body in feedback if name == "minecraft:set_entity_data" and body == health_meta]
+            expected_hp = max(0.0, 20.0 - hit * damage_per_hit)
+            matching_meta = []
+            matching_set_health = []
+            for idx in range(first + 1, end):
+                name, body = packets[idx]
+                if name == "minecraft:set_entity_data":
+                    matches, hp_val, err = _extract_metadata_health(body, victim_eid)
+                    if matches and err:
+                        failures.append(f"{role}: hit {hit} malformed metadata: {err}")
+                    elif matches and hp_val is not None:
+                        if abs(hp_val - expected_hp) <= 1e-6:
+                            matching_meta.append(body)
+                        else:
+                            failures.append(
+                                f"{role}: hit {hit} unexpected metadata health {hp_val}, expected {expected_hp}"
+                            )
+                elif name == "minecraft:set_health" and role == "victim":
+                    hp_val, food_val, sat_val, err = _decode_set_health_packet(body)
+                    if err:
+                        failures.append(f"{role}: hit {hit} invalid SetHealth: {err}")
+                    elif hp_val is not None:
+                        if abs(hp_val - expected_hp) <= 1e-6:
+                            matching_set_health.append((idx, hp_val, food_val, sat_val))
+                        else:
+                            failures.append(
+                                f"{role}: hit {hit} unexpected SetHealth {hp_val}, expected {expected_hp}"
+                            )
             if len(matching_meta) != 1:
                 failures.append(f"{role}: hit {hit} health metadata count {len(matching_meta)}, expected 1")
             if role == "victim":
-                matching = [body for name, body in feedback
-                            if name == "minecraft:set_health" and body[:4] == health]
-                if len(matching) != 1:
-                    failures.append(f"{role}: hit {hit} SetHealth count {len(matching)}, expected 1")
+                if len(matching_set_health) != 1:
+                    failures.append(f"{role}: hit {hit} SetHealth count {len(matching_set_health)}, expected 1")
             elif sum(first < i < end for i in sounds) != 1:
                 failures.append(f"{role}: hit {hit} sound order/count differs")
             if lava:
@@ -248,7 +396,7 @@ def check_contact_feedback(trace, damage_id, sound_id):
                     failures.append(f"{role}: hit {hit} generic burn count {len(hit_burns)}, expected 1")
                 elif role == "observer" and not any(first < i < hit_burns[0] for i in sounds):
                     failures.append(f"{role}: hit {hit} generic burn precedes hurt sound")
-                elif role == "victim" and not any(i > hit_burns[0] and name == "minecraft:set_health" and body[:4] == health for i, (name, body) in enumerate(packets[first+1:end], first+1)):
+                elif role == "victim" and not any(idx > hit_burns[0] for idx, _, _, _ in matching_set_health):
                     failures.append(f"{role}: hit {hit} generic burn must precede health")
     return failures
 
@@ -289,23 +437,73 @@ def _load_damage_type_names(reports):
 
 
 def load_feedback_registry(hazard="cactus", reports_dir: Path | None = None):
-    reports = (
-        Path(reports_dir)
-        if reports_dir is not None
-        else Path(__file__).resolve().parents[2] / ".cache/mc-26.3/generated/reports"
-    )
+    if hazard not in _HAZARD_DAMAGE_TYPES:
+        raise ValueError(f"Unsupported hazard {hazard!r}; expected one of {sorted(_HAZARD_DAMAGE_TYPES)}")
+    reports = _resolve_reports_dir(reports_dir)
     packets = json.loads((reports / "packets.json").read_text(encoding="utf-8"))
     names = {v["protocol_id"]: k for k, v in packets["play"]["clientbound"].items()}
     registries = json.loads((reports / "registries.json").read_text(encoding="utf-8"))
-    sound = "minecraft:entity.player.hurt_on_fire" if hazard in ("magma", "lava") else "minecraft:entity.player.hurt"
+    sound = _HAZARD_HURT_SOUNDS[hazard]
     sound_id = registries["minecraft:sound_event"]["entries"][sound]["protocol_id"]
     damage_types = _load_damage_type_names(reports)
-    damage_id = damage_types.index({"magma": "hot_floor", "lava": "lava"}.get(hazard, "cactus"))
+    damage_id = damage_types.index(_HAZARD_DAMAGE_TYPES[hazard])
     return names, damage_id, sound_id
 
 
-def compare_contact_traces(reference, candidate):
-    """Fail closed: the focused contract alone does not establish strict parity."""
+def check_damage_types_trace(trace) -> list[str]:
+    """Validate a `--damage-types` command-probe trace (victim/observer damage_event, SetHealth, metadata)."""
+    failures: list[str] = []
+    victim_eid = trace["victim_eid"]
+    eid = encode_varint(victim_eid)
+    windows = trace.get("windows") or []
+    if not windows:
+        return ["damage_types trace has no windows"]
+    for win in windows:
+        label = win.get("window", "?")
+        expected_hp = win.get("victim_health")
+        for role in ("victim", "observer"):
+            packets = [(p["packet"], bytes.fromhex(p["payload"])) for p in win.get(role, [])]
+            dmg_events = [b for n, b in packets if n == "minecraft:damage_event" and b.startswith(eid)]
+            if not dmg_events:
+                failures.append(f"{label}/{role}: missing damage_event for victim")
+            meta_hps = []
+            for n, b in packets:
+                if n == "minecraft:set_entity_data":
+                    matches, hp_val, err = _extract_metadata_health(b, victim_eid)
+                    if matches and err:
+                        failures.append(f"{label}/{role}: malformed metadata: {err}")
+                    elif matches and hp_val is not None:
+                        meta_hps.append(hp_val)
+            if not meta_hps:
+                failures.append(f"{label}/{role}: missing health metadata")
+            elif expected_hp is not None and any(abs(h - expected_hp) > 1e-6 for h in meta_hps):
+                failures.append(f"{label}/{role}: metadata health {meta_hps} mismatches expected {expected_hp}")
+            if role == "victim":
+                sh_hps = []
+                for n, b in packets:
+                    if n == "minecraft:set_health":
+                        hp_val, _, _, err = _decode_set_health_packet(b)
+                        if err:
+                            failures.append(f"{label}/victim: invalid SetHealth: {err}")
+                        elif hp_val is not None:
+                            sh_hps.append(hp_val)
+                if not sh_hps:
+                    failures.append(f"{label}/victim: missing SetHealth")
+                elif expected_hp is not None and any(abs(h - expected_hp) > 1e-6 for h in sh_hps):
+                    failures.append(f"{label}/victim: SetHealth {sh_hps} mismatches expected {expected_hp}")
+    return failures
+
+
+def compare_contact_traces(reference, candidate, *, normalize_session: bool = False):
+    """Fail closed: the focused contract alone does not establish strict parity.
+
+    When `normalize_session=True`, applies `difftest_core` whitelist-only
+    session normalization (keep_alive_id, server_brand, entity_uuid) before
+    comparing raw packet payloads while preserving all gameplay/sound/FX bytes.
+    """
+    if normalize_session:
+        reference = difftest_core.normalize_trace_whitelist_only(reference)
+        candidate = difftest_core.normalize_trace_whitelist_only(candidate)
     diffs = []
     if reference["clock"] != candidate["clock"]:
         diffs.append({"field": "clock", "reference": reference["clock"], "candidate": candidate["clock"]})
@@ -314,16 +512,18 @@ def compare_contact_traces(reference, candidate):
                       "candidate": len(candidate["windows"])})
     for left, right in zip(reference["windows"], candidate["windows"]):
         for key in ("window", "victim_health", "victim", "observer"):
-            if left[key] != right[key]:
+            lval = difftest_core.normalize_raw_packets(left[key]) if (normalize_session and key in ("victim", "observer")) else left[key]
+            rval = difftest_core.normalize_raw_packets(right[key]) if (normalize_session and key in ("victim", "observer")) else right[key]
+            if lval != rval:
                 if key in ("victim", "observer"):
                     # The original ordered payloads remain in the report. Do not
                     # silently discard entity IDs, sound seeds, or any other field.
-                    first = next((i for i, pair in enumerate(zip(left[key], right[key]))
-                                  if pair[0] != pair[1]), min(len(left[key]), len(right[key])))
+                    first = next((i for i, pair in enumerate(zip(lval, rval))
+                                  if pair[0] != pair[1]), min(len(lval), len(rval)))
                     diffs.append({"field": f"{left['window']}.{key}", "first_difference": first,
-                                  "reference_count": len(left[key]), "candidate_count": len(right[key])})
+                                  "reference_count": len(lval), "candidate_count": len(rval)})
                 else:
-                    diffs.append({"field": f"{left['window']}.{key}", "reference": left[key], "candidate": right[key]})
+                    diffs.append({"field": f"{left['window']}.{key}", "reference": lval, "candidate": rval})
     return diffs
 
 
@@ -332,7 +532,8 @@ def main():
     parser.add_argument("--binary", help="LivingWorld binary; omit to start vanilla")
     parser.add_argument("--port", type=int, default=39667)
     parser.add_argument("--out")
-    parser.add_argument("--damage-types", nargs="+", help="Vanilla-only command probe; not physical-contact parity")
+    parser.add_argument("--damage-types", nargs="+",
+                        help="Command-triggered damage type probe (supported on both vanilla oracle and LivingWorld binary)")
     parser.add_argument("--hazard", choices=["cactus", "magma", "lava", "water", "fire"], default="cactus")
     parser.add_argument("--samples", type=int, default=21)
     parser.add_argument("--stop-health", type=float, help="Required nonlethal endpoint before creative settlement")
@@ -344,16 +545,21 @@ def main():
     names, damage_id, sound_id = load_feedback_registry(args.hazard)
     if args.check_feedback:
         failed = False
-        for label, path in zip(("oracle", "candidate"), args.check_feedback):
-            trace = json.loads(Path(path).read_text(encoding="utf-8"))
-            failures = check_contact_feedback(trace, damage_id, sound_id)
+        oracle_trace = json.loads(Path(args.check_feedback[0]).read_text(encoding="utf-8"))
+        candidate_trace = json.loads(Path(args.check_feedback[1]).read_text(encoding="utf-8"))
+        for label, trace in (("oracle", oracle_trace), ("candidate", candidate_trace)):
+            if trace.get("clock") == "wall_clock_command_probe":
+                failures = check_damage_types_trace(trace)
+            else:
+                failures = check_contact_feedback(trace, damage_id, sound_id)
             print(label, "PASS" if not failures else "\n  " + "\n  ".join(failures))
             failed |= bool(failures)
+        diffs = compare_contact_traces(oracle_trace, candidate_trace, normalize_session=True)
+        print("comparison", "PASS" if not diffs else "\n  " + "\n  ".join(json.dumps(d) for d in diffs))
+        failed |= bool(diffs)
         return int(failed)
     if not args.out:
         parser.error("--out is required when capturing")
-    if args.binary and args.damage_types:
-        parser.error("--damage-types currently requires the official Java oracle")
     if args.binary:
         directory = _prepare_lw_workdir(12345, "127.0.0.1", args.port, args.port + 1)
         trace_file = open(args.tick_trace, "w", encoding="utf-8") if args.tick_trace else None
@@ -364,7 +570,8 @@ def main():
         try:
             if not _wait_for_tcp_port("127.0.0.1", args.port):
                 raise RuntimeError("LivingWorld did not listen")
-            result = probe(args.port, names, hazard=args.hazard, samples=args.samples, wall_clock=args.wall_clock,
+            result = probe(args.port, names, damage_types=args.damage_types,
+                           hazard=args.hazard, samples=args.samples, wall_clock=args.wall_clock,
                            stop_health=args.stop_health)
         finally:
             proc.terminate()

@@ -18,29 +18,48 @@ import world.redstone.power;
 // Vanilla Java 26.3 TickPriority ordering (lower value executes earlier on the same tick)
 import world.redstone.components_diodes;
 
-fn comparator_blockstate_signal(id: u16) -> u8 {
+// Module-level reusable scratch buffers for zero-allocation component queries (VP-PF03).
+var _rscomp_name_buf: u8[>..] = [];
+var _rscomp_st_buf:   u8[>..] = [];
+var _rscomp_val_buf:  u8[>..] = [];
+
+fn comparator_blockstate_signal_checked(id: u16) -> u8, bool {
     let idx = id as i64;
     if idx < g_comp_sig_cache.len && (g_comp_sig_cache[idx] & COMP_SIG_CACHED) != 0 {
-        return g_comp_sig_cache[idx] & 0x0F;
+        let entry = g_comp_sig_cache[idx];
+        return entry & 0x0F, (entry & COMP_SIG_HAS_ANALOG) != 0;
     }
-    var sig:  u8      = 0;
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    if name == "minecraft:composter" {
+    var sig: u8 = 0;
+    var has_analog = false;
+    _rscomp_name_buf.clear();
+    blocks::append_name(id, _rscomp_name_buf);
+    if _rscomp_name_buf == "minecraft:composter" {
+        has_analog = true;
         let lvl = get_prop_int(id, "level", 0);
         sig = if lvl < 0 { 0 } else if lvl > 8 { 8 } else { lvl as u8 };
-    } else if name == "minecraft:water_cauldron" || name == "minecraft:powder_snow_cauldron" {
+    } else if _rscomp_name_buf == "minecraft:cauldron" {
+        has_analog = true;
+        sig = 0;
+    } else if _rscomp_name_buf == "minecraft:water_cauldron" || _rscomp_name_buf == "minecraft:powder_snow_cauldron" {
+        has_analog = true;
         let lvl = get_prop_int(id, "level", 0);
         sig = if lvl < 0 { 0 } else if lvl > 3 { 3 } else { lvl as u8 };
-    } else if name == "minecraft:lava_cauldron" {
+    } else if _rscomp_name_buf == "minecraft:lava_cauldron" {
+        has_analog = true;
         sig = 3;
-    } else if name == "minecraft:cake" {
+    } else if _rscomp_name_buf == "minecraft:cake" {
+        has_analog = true;
         let rem = 7 - get_prop_int(id, "bites", 0);
         sig = if rem <= 0 { 0 } else { (rem * 2) as u8 };
-    } else if name == "minecraft:beehive" || name == "minecraft:bee_nest" {
+    } else if has_sub(_rscomp_name_buf, "candle_cake") {
+        has_analog = true;
+        sig = 14;
+    } else if _rscomp_name_buf == "minecraft:beehive" || _rscomp_name_buf == "minecraft:bee_nest" {
+        has_analog = true;
         let honey = get_prop_int(id, "honey_level", 0);
         sig = if honey < 0 { 0 } else if honey > 5 { 5 } else { honey as u8 };
-    } else if name == "minecraft:respawn_anchor" {
+    } else if _rscomp_name_buf == "minecraft:respawn_anchor" {
+        has_analog = true;
         sig = match get_prop_int(id, "charges", 0) {
             1 => 3,
             2 => 7,
@@ -48,18 +67,49 @@ fn comparator_blockstate_signal(id: u16) -> u8 {
             4 => 15,
             _ => 0,
         };
-    } else if name == "minecraft:end_portal_frame" {
+    } else if _rscomp_name_buf == "minecraft:end_portal_frame" {
+        has_analog = true;
         sig = if get_prop_bool(id, "eye") { 15 } else { 0 };
-    } else if name == "minecraft:jukebox" {
+    } else if _rscomp_name_buf == "minecraft:jukebox" {
+        has_analog = true;
         sig = if get_prop_bool(id, "has_record") { 15 } else { 0 };
-    } else if has_sub(name, "copper_bulb") {
+    } else if has_sub(_rscomp_name_buf, "copper_bulb") {
+        has_analog = true;
         sig = if get_prop_bool(id, "lit") { 15 } else { 0 };
+    } else if _rscomp_name_buf == "minecraft:sculk_sensor" || _rscomp_name_buf == "minecraft:calibrated_sculk_sensor" {
+        has_analog = true;
+        let p = get_prop_int(id, "power", 0);
+        sig = if p < 0 { 0 } else if p > 15 { 15 } else { p as u8 };
     }
     while g_comp_sig_cache.len <= idx { g_comp_sig_cache.push(0); }
     if idx < g_comp_sig_cache.len {
-        g_comp_sig_cache[idx] = COMP_SIG_CACHED | (sig & 0x0F);
+        var flags: u8 = COMP_SIG_CACHED;
+        if has_analog { flags = flags | COMP_SIG_HAS_ANALOG; }
+        g_comp_sig_cache[idx] = flags | (sig & 0x0F);
     }
+    return sig, has_analog;
+}
+
+fn comparator_blockstate_signal(id: u16) -> u8 {
+    let sig, _ = comparator_blockstate_signal_checked(id);
     return sig;
+}
+
+// Vanilla Java 26.3 BlockBehaviour.hasAnalogOutputSignal (blockstate + block-entity analog blocks).
+fn block_has_analog_signal(id: u16) -> bool {
+    let _, has_bs = comparator_blockstate_signal_checked(id);
+    if has_bs { return true; }
+    _rscomp_name_buf.clear();
+    blocks::append_name(id, _rscomp_name_buf);
+    return _rscomp_name_buf == "minecraft:chest" || _rscomp_name_buf == "minecraft:trapped_chest" ||
+           _rscomp_name_buf == "minecraft:barrel" || _rscomp_name_buf == "minecraft:hopper" ||
+           _rscomp_name_buf == "minecraft:dispenser" || _rscomp_name_buf == "minecraft:dropper" ||
+           _rscomp_name_buf == "minecraft:furnace" || _rscomp_name_buf == "minecraft:blast_furnace" ||
+           _rscomp_name_buf == "minecraft:smoker" || _rscomp_name_buf == "minecraft:brewing_stand" ||
+           _rscomp_name_buf == "minecraft:crafter" || _rscomp_name_buf == "minecraft:lectern" ||
+           _rscomp_name_buf == "minecraft:chiseled_bookshelf" || _rscomp_name_buf == "minecraft:decorated_pot" ||
+           has_sub(_rscomp_name_buf, "copper_chest") || has_sub(_rscomp_name_buf, "shulker_box") ||
+           has_sub(_rscomp_name_buf, "command_block");
 }
 
 // Vanilla Java 26.3 container fullness formula:
@@ -72,9 +122,10 @@ fn comparator_fullness_signal(fill_sum: f64, total_slots: i32, has_any: bool) ->
     return sig as u8;
 }
 
-// Vanilla Java 26.3 container fullness formula:
-//   empty -> 0; otherwise floor((sum(count / max_stack) / total_slots) * 14) + 1  (1..15).
-fn comparator_container_signal_dim(cstore: container::Store&, w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
+// Vanilla Java 26.3 container fullness formula returning `0..15` when a readable container or
+// analog-output block exists at `(dim, x, y, z)`, or `-1` when no analog source is present.
+// Preserves `0` for empty containers so MC-64394 weak-signal (<15) overrides work (BH-R1-040).
+fn comparator_container_signal_opt_dim(cstore: container::Store&, w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> i32 {
     let cid = container::find_chest_dim(cstore, dim, x, y, z);
     if cid >= 0 {
         let partner = container::find_adjacent_chest_dim(cstore, dim, x, y, z);
@@ -101,7 +152,8 @@ fn comparator_container_signal_dim(cstore: container::Store&, w: world::World&, 
                 }
             }
         }
-        return comparator_fullness_signal(sum, total_slots, has_any);
+        let out: i32 = comparator_fullness_signal(sum, total_slots, has_any);
+        return out;
     }
 
     let fid = container::find_furnace_dim(cstore, dim, x, y, z);
@@ -121,54 +173,68 @@ fn comparator_container_signal_dim(cstore: container::Store&, w: world::World&, 
                 sum += st.count / denom;
             }
         }
-        return comparator_fullness_signal(sum, 3, has_any);
+        let out: i32 = comparator_fullness_signal(sum, 3, has_any);
+        return out;
     }
 
     let hid = container::find_hopper_dim(cstore, dim, x, y, z);
     if hid >= 0 {
         let sig = container::container_comparator_signal(cstore.hoppers[hid].slots);
-        return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
+        return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig };
     }
 
     let did = container::find_dispenser_dim(cstore, dim, x, y, z);
     if did >= 0 {
         let sig = container::container_comparator_signal(cstore.dispensers[did].slots);
-        return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
+        return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig };
     }
 
     let sid = container::find_shulker_box_dim(cstore, dim, x, y, z);
     if sid >= 0 {
         let sig = container::container_comparator_signal(cstore.shulker_boxes[sid].slots);
-        return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
+        return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig };
     }
 
     let jid = container::find_jukebox_dim(cstore, dim, x, y, z);
     if jid >= 0 {
         let sig = container::jukebox_disc_comparator_signal(cstore.jukeboxes[jid].disc_item_id);
-        return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
+        return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig };
     }
 
     let lid = container::find_lectern_dim(cstore, dim, x, y, z);
     if lid >= 0 {
         let lt = cstore.lecterns[lid];
         let sig = container::lectern_comparator_signal(lt.has_book, lt.page, lt.total_pages);
-        return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
+        return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig };
     }
 
     let bid = container::find_bookshelf_dim(cstore, dim, x, y, z);
     if bid >= 0 {
         let sig = container::chiseled_bookshelf_comparator(cstore.bookshelves[bid].last_interacted_slot);
-        return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
+        return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig };
     }
 
     let pid = container::find_decorated_pot_dim(cstore, dim, x, y, z);
     if pid >= 0 {
         let sig = container::decorated_pot_comparator_signal(cstore.pots[pid].item);
-        return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
+        return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig };
     }
 
     let blk = world::get_block_dim(w, dim, x, y, z);
-    return comparator_blockstate_signal(blk);
+    let bs, has_bs = comparator_blockstate_signal_checked(blk);
+    if has_bs {
+        let out: i32 = bs;
+        return out;
+    }
+    if block_has_analog_signal(blk) { return 0; }
+    return -1;
+}
+
+// Vanilla Java 26.3 container fullness formula:
+//   empty -> 0; otherwise floor((sum(count / max_stack) / total_slots) * 14) + 1  (1..15).
+fn comparator_container_signal_dim(cstore: container::Store&, w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
+    let sig = comparator_container_signal_opt_dim(cstore, w, dim, x, y, z);
+    return if sig <= 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
 }
 
 fn comparator_container_signal(cstore: container::Store&, w: world::World&, x: i32, y: i32, z: i32) -> u8 {
@@ -206,28 +272,41 @@ fn comparator_side_input(w: world::World&, x: i32, y: i32, z: i32, f: u8) -> u8 
 fn compute_comparator_output_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, id: u16, container_rear: i32) -> u8 {
     let f = get_facing(id);
     var rear = diode_back_input_power_dim(w, dim, x, y, z, f);
+    // Vanilla Java 26.3 ComparatorBlock.getInputSignal: analog output directly behind overrides
+    // redstone signal; through 1 opaque conductor, overrides only when rear < 15 (MC-64394).
+    let bx = x + dir_dx(f);
+    let bz = z + dir_dz(f);
+    let back = world::get_block_dim(w, dim, bx, y, bz);
     if container_rear >= 0 {
         let cr: u8 = if container_rear > 15 { 15 } else { container_rear as u8 };
-        if cr > rear { rear = cr; }
-    } else {
-        let bx = x + dir_dx(f);
-        let bz = z + dir_dz(f);
-        let back = world::get_block_dim(w, dim, bx, y, bz);
-        let bs = comparator_blockstate_signal(back);
-        if bs > rear { rear = bs; }
-        // Vanilla: comparator also reads a container through 1 opaque block behind it
-        if is_opaque_conductor(back) && rear < 15 {
+        if block_has_analog_signal(back) {
+            rear = cr;
+        } else if is_opaque_conductor(back) {
             let b2 = world::get_block_dim(w, dim, bx + dir_dx(f), y, bz + dir_dz(f));
-            let bs2 = comparator_blockstate_signal(b2);
-            if bs2 > rear { rear = bs2; }
+            if block_has_analog_signal(b2) {
+                if rear < 15 { rear = cr; }
+            } else if cr > rear {
+                rear = cr;
+            }
+        } else if cr > rear {
+            rear = cr;
+        }
+    } else {
+        let bs, has_bs = comparator_blockstate_signal_checked(back);
+        if has_bs {
+            rear = bs;
+        } else if rear < 15 && is_opaque_conductor(back) {
+            let b2 = world::get_block_dim(w, dim, bx + dir_dx(f), y, bz + dir_dz(f));
+            let bs2, has_bs2 = comparator_blockstate_signal_checked(b2);
+            if has_bs2 { rear = bs2; }
         }
     }
 
     let side = comparator_side_input_dim(w, dim, x, y, z, f);
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    var mode_val: u8[>..] = [];
-    let is_sub = get_prop_value(st, "mode", mode_val) && mode_val == "subtract";
+    _rscomp_st_buf.clear();
+    blocks::append_canonical_state(id, _rscomp_st_buf);
+    _rscomp_val_buf.clear();
+    let is_sub = get_prop_value(_rscomp_st_buf, "mode", _rscomp_val_buf) && _rscomp_val_buf == "subtract";
 
     if is_sub {
         return if rear > side { rear - side } else { 0 };
@@ -240,14 +319,51 @@ fn compute_comparator_output(w: world::World&, x: i32, y: i32, z: i32, id: u16, 
     return compute_comparator_output_dim(w, world::DIM_OVERWORLD, x, y, z, id, container_rear);
 }
 
+// Returns true when `id` is a block-entity analog container without a self-sufficient blockstate
+// analog signal (so its comparator output lives in `container::Store`).
+fn block_is_entity_analog_container(id: u16) -> bool {
+    let _, has_bs = comparator_blockstate_signal_checked(id);
+    if has_bs { return false; }
+    return block_has_analog_signal(id);
+}
+
+// Returns true when a comparator at `(dim, x, y, z)` facing `f` reads a block-entity analog
+// container directly behind it or behind 1 opaque conductor (unless `back` itself has a
+// blockstate analog signal, which takes precedence in Vanilla getInputSignal).
+fn comparator_has_entity_container_rear_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, f: u8) -> bool {
+    if f == DIR_NONE { return false; }
+    let bx = x + dir_dx(f);
+    let bz = z + dir_dz(f);
+    let back = world::get_block_dim(w, dim, bx, y, bz);
+    let _, back_has_bs = comparator_blockstate_signal_checked(back);
+    if back_has_bs { return false; }
+    if block_has_analog_signal(back) { return true; }
+    if is_opaque_conductor(back) {
+        let b2 = world::get_block_dim(w, dim, bx + dir_dx(f), y, bz + dir_dz(f));
+        return block_is_entity_analog_container(b2);
+    }
+    return false;
+}
+
 fn schedule_comparator_check_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) {
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_comparator(cur) { return; }
+    let f = get_facing(cur);
     let want_out = compute_comparator_output_dim(w, dim, x, y, z, cur, -1);
     let cur_out = get_comparator_output(dim, x, y, z);
     let cur_powered = get_prop_bool(cur, "powered");
-    if want_out != cur_out || (want_out > 0) != cur_powered {
-        let prio = diode_tick_priority_dim(w, dim, x, y, z, cur);
+    // BH-R1-039: Without container::Store here, `want_out` reads 0 for block-entity analog
+    // containers. Always schedule a 2-tick refresh on neighbor update so
+    // `tick_comparator_with_containers` evaluates real fullness; `tick_comparator_core`
+    // exits without propagating when unchanged, preventing any infinite tick loop.
+    let needs_container_refresh = comparator_has_entity_container_rear_dim(w, dim, x, y, z, f);
+    if want_out != cur_out || (want_out > 0) != cur_powered || needs_container_refresh {
+        // Vanilla Java 26.3 ComparatorBlock.checkTickOnNeighbor: HIGH (-1) into diode, else NORMAL (0).
+        let prio: i8 = if diode_should_prioritize_dim(w, dim, x, y, z, cur) {
+            TICK_PRIORITY_HIGH
+        } else {
+            TICK_PRIORITY_NORMAL
+        };
         world::schedule_tick(w, dim, x, y, z, 2, world::TICK_KIND_REDSTONE, prio);
     }
 }
@@ -286,9 +402,9 @@ fn notify_observers(w: world::World&, bx: i32, by: i32, bz: i32) -> i32 {
 
 // Vanilla Java 26.3 button pulse durations: 20 ticks for stone/polished blackstone, 30 ticks for wood.
 fn button_pulse_ticks(id: u16) -> i64 {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    if has_sub(name, "stone_button") || has_sub(name, "blackstone_button") {
+    _rscomp_name_buf.clear();
+    blocks::append_name(id, _rscomp_name_buf);
+    if has_sub(_rscomp_name_buf, "stone_button") || has_sub(_rscomp_name_buf, "blackstone_button") {
         return 20;
     }
     return 30;
@@ -301,17 +417,17 @@ fn button_pulse_ticks(id: u16) -> i64 {
 // - wooden plates: 15 iff entity_count > 0
 fn pressure_plate_signal(id: u16, entity_count: i32, has_living: bool) -> u8 {
     if !is_pressure_plate(id) || entity_count <= 0 { return 0; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    if name == "minecraft:light_weighted_pressure_plate" {
+    _rscomp_name_buf.clear();
+    blocks::append_name(id, _rscomp_name_buf);
+    if _rscomp_name_buf == "minecraft:light_weighted_pressure_plate" {
         return if entity_count > 15 { 15 } else { entity_count as u8 };
     }
-    if name == "minecraft:heavy_weighted_pressure_plate" {
+    if _rscomp_name_buf == "minecraft:heavy_weighted_pressure_plate" {
         if entity_count >= 150 { return 15; }
         let p = (entity_count + 9) / 10;
         return if p > 15 { 15 } else { p as u8 };
     }
-    if name == "minecraft:stone_pressure_plate" || name == "minecraft:polished_blackstone_pressure_plate" {
+    if _rscomp_name_buf == "minecraft:stone_pressure_plate" || _rscomp_name_buf == "minecraft:polished_blackstone_pressure_plate" {
         return if has_living { 15 } else { 0 };
     }
     return 15;
@@ -319,9 +435,9 @@ fn pressure_plate_signal(id: u16, entity_count: i32, has_living: bool) -> u8 {
 
 // Vanilla Java 26.3 pressure plate release delay: 10 ticks for weighted plates, 20 ticks for wood/stone.
 fn pressure_plate_release_delay(id: u16) -> i64 {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    if has_sub(name, "weighted_pressure_plate") { return 10; }
+    _rscomp_name_buf.clear();
+    blocks::append_name(id, _rscomp_name_buf);
+    if has_sub(_rscomp_name_buf, "weighted_pressure_plate") { return 10; }
     return 20;
 }
 
@@ -329,7 +445,7 @@ fn pressure_plate_release_delay(id: u16) -> i64 {
 
 const PI_F64:                          f64 = 3.141592653589793;
 const TWO_PI_F64:                      f64 = 6.283185307179586;
-const DAYLIGHT_DETECTOR_TICK_INTERVAL: i64 = 10;
+const DAYLIGHT_DETECTOR_TICK_INTERVAL: i64 = 20;
 
 // Vanilla Java 26.3 DaylightDetectorBlock.updateSignalStrength formula:
 // - raw = sky_light - sky_darken

@@ -984,6 +984,343 @@ fn test_normalize_allowed_skin_url() {
     assert(!auth::normalize_allowed_skin_url("https://textures.minecraft.net/a\r\nb", out));
 }
 
+fn test_bedrock_mob_effect_modify_operation() {
+    // Verify Bedrock Protocol 2225 MobEffect (0x1C) wire format for Operation = 2 (MODIFY).
+    var bmod: u8[>..] = [];
+    bedrock_packets::encode_mob_effect(bmod, 55, 2, 10, 2, true, 400, 120);
+    var body: u8[>..] = [];
+    xt2_unwrap_bedrock_body(bmod, bedrock_packets::PK_MOB_EFFECT, body);
+    let rid, n0, ok0 = codec::read_i64(body, 0);
+    assert(ok0 && rid == 55 && n0 < body.len && body[n0] == 2); // Operation = 2 (Modify)
+    let beff, n1, ok1 = codec::read_zigzag32(body, n0 + 1);
+    let bamp, n2, ok2 = codec::read_zigzag32(body, n0 + 1 + n1);
+    let po = n0 + 1 + n1 + n2;
+    assert(ok1 && ok2 && beff == 10 && bamp == 2 && po < body.len && body[po] == 1);
+    let bdur, n3, ok3 = codec::read_zigzag32(body, po + 1);
+    let btick, n4, ok4 = codec::read_i64(body, po + 1 + n3);
+    let ao = po + 1 + n3 + n4;
+    assert(ok3 && ok4 && bdur == 400 && btick == 120 && ao + 1 == body.len && body[ao] == 0);
+
+    // Verify MODIFY with particles disabled (particles=false, amplifier=0) encodes distinct op=2.
+    var bmod_quiet: u8[>..] = [];
+    bedrock_packets::encode_mob_effect(bmod_quiet, 55, 2, 22, 0, false, 2400, 121);
+    var qbody: u8[>..] = [];
+    xt2_unwrap_bedrock_body(bmod_quiet, bedrock_packets::PK_MOB_EFFECT, qbody);
+    let qrid, qn0, qok0 = codec::read_i64(qbody, 0);
+    assert(qok0 && qrid == 55 && qn0 < qbody.len && qbody[qn0] == 2);
+    let qeff, qn1, qok1 = codec::read_zigzag32(qbody, qn0 + 1);
+    let qamp, qn2, qok2 = codec::read_zigzag32(qbody, qn0 + 1 + qn1);
+    let qpo = qn0 + 1 + qn1 + qn2;
+    assert(qok1 && qok2 && qeff == 22 && qamp == 0 && qpo < qbody.len && qbody[qpo] == 0);
+    let qdur, qn3, qok3 = codec::read_zigzag32(qbody, qpo + 1);
+    let qtick, qn4, qok4 = codec::read_i64(qbody, qpo + 1 + qn3);
+    let qao = qpo + 1 + qn3 + qn4;
+    assert(qok3 && qok4 && qdur == 2400 && qtick == 121 && qao + 1 == qbody.len && qbody[qao] == 0);
+}
+
+fn test_crossplay_status_effect_ids_33_to_39() {
+    // 1. Verify internal status effect IDs 33..39 (Darkness..Infested) registry & Java protocol IDs (32..38).
+    assert(player::EFFECT_DARKNESS == 33);
+    assert(player::EFFECT_TRIAL_OMEN == 34);
+    assert(player::EFFECT_RAID_OMEN == 35);
+    assert(player::EFFECT_WIND_CHARGED == 36);
+    assert(player::EFFECT_WEAVING == 37);
+    assert(player::EFFECT_OOZING == 38);
+    assert(player::EFFECT_INFESTED == 39);
+
+    var eff_id: u8 = player::EFFECT_DARKNESS;
+    while eff_id <= player::EFFECT_INFESTED {
+        let proto_id = player::effect_protocol_id(eff_id);
+        assert(proto_id == (eff_id as i32) - 1);
+        let ename = player::effect_name_by_id(eff_id);
+        assert(ename.len > 0 && player::effect_id_by_name(ename) == eff_id);
+        eff_id++;
+    }
+
+    // 2. Darkness (internal 33 -> Java protocol 32 -> Bedrock 30) full Java + Bedrock wire encoding.
+    let dark_proto = player::effect_protocol_id(player::EFFECT_DARKNESS);
+    assert(dark_proto == 32 && crossplay::java_effect_to_bedrock(dark_proto) == 30);
+    var jd_add: u8[>..] = [];
+    var bd_add: u8[>..] = [];
+    crossplay::encode_mob_effect_crossplay(jd_add, bd_add, 61, dark_proto, 0, 200, 0x02, 50);
+    let jdpid, _, jdend, jdok = xt2_read_java_packet_id(jd_add, 0);
+    assert(jdok && jdpid == java_packets::CB_PLAY_UPDATE_MOB_EFFECT && jdend == jd_add.len);
+    var bd_body: u8[>..] = [];
+    xt2_unwrap_bedrock_body(bd_add, bedrock_packets::PK_MOB_EFFECT, bd_body);
+    let bdrid, bdn0, bdok0 = codec::read_i64(bd_body, 0);
+    let bdeff, _, bdok1 = codec::read_zigzag32(bd_body, bdn0 + 1);
+    assert(bdok0 && bdok1 && bdrid == 61 && bd_body[bdn0] == 1 && bdeff == 30);
+
+    // 3. Java protocol IDs 33..39 (Trial Omen, Raid Omen, Wind Charged, Weaving, Oozing, Infested, Breath of the Nautilus):
+    //    Java wire always emits Update/RemoveMobEffect; Bedrock emits valid PK_MOB_EFFECT when mapped (>0)
+    //    or fails closed (empty buffer) when unmapped (==0) so invalid EffectType=0 is never sent.
+    var jpid_eff: i32 = 33;
+    while jpid_eff <= 39 {
+        let beff = crossplay::java_effect_to_bedrock(jpid_eff);
+        assert(beff >= 0);
+
+        var jadd: u8[>..] = [];
+        var badd: u8[>..] = [];
+        crossplay::encode_mob_effect_crossplay(jadd, badd, 62, jpid_eff, 0, 120, 0x02, 51);
+        let apid, _, aend, aok = xt2_read_java_packet_id(jadd, 0);
+        assert(aok && apid == java_packets::CB_PLAY_UPDATE_MOB_EFFECT && aend == jadd.len);
+
+        var jrem: u8[>..] = [];
+        var brem: u8[>..] = [];
+        crossplay::encode_remove_mob_effect_crossplay(jrem, brem, 62, jpid_eff, 52);
+        let rpid, _, rend, rok = xt2_read_java_packet_id(jrem, 0);
+        assert(rok && rpid == java_packets::CB_PLAY_REMOVE_MOB_EFFECT && rend == jrem.len);
+
+        if beff > 0 {
+            var abody: u8[>..] = [];
+            xt2_unwrap_bedrock_body(badd, bedrock_packets::PK_MOB_EFFECT, abody);
+            let arid, an0, aok0 = codec::read_i64(abody, 0);
+            let aeff, _, aok1 = codec::read_zigzag32(abody, an0 + 1);
+            assert(aok0 && aok1 && arid == 62 && abody[an0] == 1 && aeff == beff);
+
+            var rbody: u8[>..] = [];
+            xt2_unwrap_bedrock_body(brem, bedrock_packets::PK_MOB_EFFECT, rbody);
+            let rrid, rn0, rok0 = codec::read_i64(rbody, 0);
+            let reff, _, rok1 = codec::read_zigzag32(rbody, rn0 + 1);
+            assert(rok0 && rok1 && rrid == 62 && rbody[rn0] == 3 && reff == beff);
+        } else {
+            assert(badd.len == 0 && brem.len == 0);
+        }
+        jpid_eff++;
+    }
+}
+
+fn test_crossplay_absorption_effect_and_attributes() {
+    // 1. Verify Absorption ID mapping across player registry, Java protocol, and Bedrock MobEffect.
+    assert(player::EFFECT_ABSORPTION == 22);
+    assert(player::effect_protocol_id(player::EFFECT_ABSORPTION) == java_packets::MOB_EFFECT_ABSORPTION);
+    assert(crossplay::java_effect_to_bedrock(java_packets::MOB_EFFECT_ABSORPTION) == 22);
+
+    // 2. Set up loopback Java TCP + Bedrock UDP sessions to verify crossplay::sync_player_effects.
+    let jport: i32 = 27413;
+    let lfd = net::tcp_listen("127.0.0.1", jport);
+    assert(lfd >= 0);
+    let jcli = net::tcp_connect("127.0.0.1", jport);
+    assert(jcli >= 0);
+    var jsrv_fd: i64 = -1;
+    var tries:   i32 = 0;
+    while jsrv_fd < 0 && tries < 200 {
+        jsrv_fd = net::tcp_accept(lfd);
+        if jsrv_fd < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(jsrv_fd >= 0);
+
+    let srv_udp = net::udp_bind("127.0.0.1", 0);
+    let b_port: i32 = 39478;
+    let b_rx = net::udp_bind("127.0.0.1", b_port);
+    assert(srv_udp >= 0 && b_rx >= 0);
+
+    var pmgr = player::Manager {};
+    let jidx = player::spawn_player(pmgr, "JavaAbsorber", version::Edition.Java, 4.5, 64.0, 4.5, 0);
+    let bidx = player::spawn_player(pmgr, "BedAbsorber", version::Edition.Bedrock, 6.5, 64.0, 4.5, 0);
+    let jeid = pmgr.players[jidx].entity_id;
+    let beid = pmgr.players[bidx].entity_id;
+
+    var jsrv = java_proto::Server {};
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    jsrv_fd,
+        state:                 java_proto::ConnState.Play,
+        username:              "JavaAbsorber",
+        player_idx:            jidx,
+        entity_id:             jeid,
+        compression_threshold: -1,
+    });
+
+    var bsrv = bedrock_proto::Server {};
+    bsrv.udp_fd = srv_udp;
+    bsrv.peers.push(bedrock_proto::BedrockPeer {
+        host:        "127.0.0.1",
+        port:        b_port as u16,
+        mtu:         1400,
+        spawned:     true,
+        player_idx:  bidx,
+        entity_id:   beid,
+        active:      true,
+        current_dim: world::DIM_OVERWORLD,
+    });
+
+    let one_u64: u64 = 1;
+    let abs_bit = one_u64 << player::EFFECT_ABSORPTION;
+
+    // 3. Grant Absorption I (4.0 shield HP) on both editions and sync via crossplay::sync_player_effects.
+    assert(player::apply_effect(pmgr.players[jidx], player::EFFECT_ABSORPTION, 0, 2400));
+    assert(player::apply_effect(pmgr.players[bidx], player::EFFECT_ABSORPTION, 0, 2400));
+    assert(pmgr.players[jidx].absorption == 4.0 && pmgr.players[jidx].max_absorption == 4.0);
+    assert(pmgr.players[bidx].absorption == 4.0 && pmgr.players[bidx].max_absorption == 4.0);
+
+    let bseq0 = bsrv.peers[0].send_seq;
+    crossplay::sync_player_effects(jsrv, bsrv, pmgr, 10);
+    assert((pmgr.players[jidx].synced_effect_mask & abs_bit) != 0);
+    assert((pmgr.players[bidx].synced_effect_mask & abs_bit) != 0);
+    assert(pmgr.players[jidx].synced_absorption == 4.0 && pmgr.players[jidx].synced_max_absorption == 4.0);
+    assert(bsrv.peers[0].send_seq >= bseq0 + 1);
+
+    // Read Java grant packets: UpdateMobEffect + SetEntityData (absorption) + UpdateAttributes (max_absorption).
+    var jrx: u8[>..] = [];
+    tries = 0;
+    while jrx.len == 0 && tries < 200 {
+        let _ = net::tcp_recv(jcli, jrx, 4096);
+        if jrx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(jcli, jrx, 4096);
+    var saw_add_eff = false;
+    var saw_meta = false;
+    var saw_attr = false;
+    var pos: i64 = 0;
+    while pos < jrx.len {
+        let pid, _, next_pos, okp = xt2_read_java_packet_id(jrx, pos);
+        assert(okp);
+        if pid == java_packets::CB_PLAY_UPDATE_MOB_EFFECT { saw_add_eff = true; }
+        if pid == java_packets::CB_PLAY_ENTITY_META { saw_meta = true; }
+        if pid == java_packets::CB_PLAY_UPDATE_ATTRIBUTES { saw_attr = true; }
+        pos = next_pos;
+    }
+    assert(saw_add_eff && saw_meta && saw_attr);
+
+    // 4. Partially deplete Java absorption shield -> sync_player_effects emits updated absorption metadata.
+    let spill = player::apply_absorbed_health_loss(pmgr.players[jidx], 2.0);
+    assert(spill == 0.0 && pmgr.players[jidx].absorption == 2.0);
+    jrx.clear();
+    crossplay::sync_player_effects(jsrv, bsrv, pmgr, 11);
+    assert(pmgr.players[jidx].synced_absorption == 2.0);
+    tries = 0;
+    while jrx.len == 0 && tries < 200 {
+        let _ = net::tcp_recv(jcli, jrx, 4096);
+        if jrx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(jcli, jrx, 4096);
+    var saw_deplete_meta = false;
+    pos = 0;
+    while pos < jrx.len {
+        let pid, _, next_pos, okp = xt2_read_java_packet_id(jrx, pos);
+        assert(okp);
+        if pid == java_packets::CB_PLAY_ENTITY_META { saw_deplete_meta = true; }
+        pos = next_pos;
+    }
+    assert(saw_deplete_meta);
+
+    // 5. Remove Absorption on both editions -> Java emits RemoveMobEffect + UpdateAttributes clear; Bedrock emits Remove.
+    assert(player::remove_effect(pmgr.players[jidx], player::EFFECT_ABSORPTION));
+    assert(player::remove_effect(pmgr.players[bidx], player::EFFECT_ABSORPTION));
+    jrx.clear();
+    let bseq1 = bsrv.peers[0].send_seq;
+    crossplay::sync_player_effects(jsrv, bsrv, pmgr, 12);
+    assert((pmgr.players[jidx].synced_effect_mask & abs_bit) == 0);
+    assert((pmgr.players[bidx].synced_effect_mask & abs_bit) == 0);
+    assert(pmgr.players[jidx].synced_absorption == 0.0 && pmgr.players[jidx].synced_max_absorption == 0.0);
+    assert(bsrv.peers[0].send_seq >= bseq1 + 1);
+
+    tries = 0;
+    while jrx.len == 0 && tries < 200 {
+        let _ = net::tcp_recv(jcli, jrx, 4096);
+        if jrx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(jcli, jrx, 4096);
+    var saw_rem_eff = false;
+    var saw_clear_attr = false;
+    pos = 0;
+    while pos < jrx.len {
+        let pid, _, next_pos, okp = xt2_read_java_packet_id(jrx, pos);
+        assert(okp);
+        if pid == java_packets::CB_PLAY_REMOVE_MOB_EFFECT { saw_rem_eff = true; }
+        if pid == java_packets::CB_PLAY_UPDATE_ATTRIBUTES { saw_clear_attr = true; }
+        pos = next_pos;
+    }
+    assert(saw_rem_eff && saw_clear_attr);
+
+    net::close(b_rx);
+    net::close(srv_udp);
+    net::close(jcli);
+    net::close(jsrv_fd);
+    net::close(lfd);
+}
+
+fn test_crossplay_layer1_waterlogged_block_translation() {
+    // 1. Verify waterlogged predicate and layer-0 Bedrock RID parity between dry and waterlogged Java states.
+    let slab_dry = blocks::id_by_state_str("minecraft:stone_slab[type=bottom,waterlogged=false]") as u16;
+    let slab_wet = blocks::id_by_state_str("minecraft:stone_slab[type=bottom,waterlogged=true]") as u16;
+    let stairs_dry = blocks::id_by_state_str("minecraft:cobblestone_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]") as u16;
+    let stairs_wet = blocks::id_by_state_str("minecraft:cobblestone_stairs[facing=north,half=bottom,shape=straight,waterlogged=true]") as u16;
+
+    assert(!blockconv::bedrock_is_waterlogged(slab_dry));
+    assert(blockconv::bedrock_is_waterlogged(slab_wet));
+    assert(!blockconv::bedrock_is_waterlogged(stairs_dry));
+    assert(blockconv::bedrock_is_waterlogged(stairs_wet));
+    assert(!blockconv::bedrock_is_waterlogged(blocks::STONE));
+    assert(!blockconv::bedrock_is_waterlogged(blocks::AIR));
+
+    // Layer-0 Bedrock runtime ID must match between dry and waterlogged variants (water lives on Layer 1).
+    let slab_rid = blockconv::canonical_to_bedrock(slab_dry);
+    assert(blockconv::canonical_to_bedrock(slab_wet) == slab_rid);
+    let stairs_rid = blockconv::canonical_to_bedrock(stairs_dry);
+    assert(blockconv::canonical_to_bedrock(stairs_wet) == stairs_rid);
+
+    // 2. Verify Bedrock UpdateBlock (0x15) Layer-0 vs Layer-1 encoding for waterlogged block.
+    var pkt_l0: u8[>..] = [];
+    bedrock_packets::encode_update_block(pkt_l0, 12, 64, -7, slab_wet);
+    var body0: u8[>..] = [];
+    xt2_unwrap_bedrock_body(pkt_l0, bedrock_packets::PK_UPDATE_BLOCK, body0);
+    let x0, nx0, okx0 = codec::read_zigzag32(body0, 0);
+    let y0, ny0, oky0 = codec::read_zigzag32(body0, nx0);
+    let z0, nz0, okz0 = codec::read_zigzag32(body0, nx0 + ny0);
+    let o0 = nx0 + ny0 + nz0;
+    let r0, nr0, okr0 = codec::read_i32(body0, o0);
+    let f0, nf0, okf0 = codec::read_i32(body0, o0 + nr0);
+    let l0, nl0, okl0 = codec::read_i32(body0, o0 + nr0 + nf0);
+    assert(okx0 && oky0 && okz0 && okr0 && okf0 && okl0);
+    assert(x0 == 12 && y0 == 64 && z0 == -7);
+    assert((r0 as u32) == slab_rid);
+    assert((f0 as u32) == bedrock_packets::UPDATE_BLOCK_FLAGS_NEIGHBORS_NET);
+    assert(l0 == 0 && o0 + nr0 + nf0 + nl0 == body0.len);
+
+    var pkt_l1_wet: u8[>..] = [];
+    bedrock_packets::encode_update_block_layer1(pkt_l1_wet, 12, 64, -7, slab_wet);
+    var body1: u8[>..] = [];
+    xt2_unwrap_bedrock_body(pkt_l1_wet, bedrock_packets::PK_UPDATE_BLOCK, body1);
+    let x1, nx1, okx1 = codec::read_zigzag32(body1, 0);
+    let y1, ny1, oky1 = codec::read_zigzag32(body1, nx1);
+    let z1, nz1, okz1 = codec::read_zigzag32(body1, nx1 + ny1);
+    let o1 = nx1 + ny1 + nz1;
+    let r1, nr1, okr1 = codec::read_i32(body1, o1);
+    let f1, nf1, okf1 = codec::read_i32(body1, o1 + nr1);
+    let l1, nl1, okl1 = codec::read_i32(body1, o1 + nr1 + nf1);
+    assert(okx1 && oky1 && okz1 && okr1 && okf1 && okl1);
+    assert(x1 == 12 && y1 == 64 && z1 == -7);
+    assert((r1 as u32) == blockconv::still_water_rid());
+    assert((f1 as u32) == bedrock_packets::UPDATE_BLOCK_FLAGS_NEIGHBORS_NET);
+    assert(l1 == 1 && o1 + nr1 + nf1 + nl1 == body1.len);
+
+    // 3. Non-waterlogged state on Layer-1 must clear liquid with Bedrock air RID.
+    var pkt_l1_dry: u8[>..] = [];
+    bedrock_packets::encode_update_block_layer1(pkt_l1_dry, 12, 64, -7, slab_dry);
+    var body2: u8[>..] = [];
+    xt2_unwrap_bedrock_body(pkt_l1_dry, bedrock_packets::PK_UPDATE_BLOCK, body2);
+    let x2, nx2, okx2 = codec::read_zigzag32(body2, 0);
+    let y2, ny2, oky2 = codec::read_zigzag32(body2, nx2);
+    let z2, nz2, okz2 = codec::read_zigzag32(body2, nx2 + ny2);
+    let o2 = nx2 + ny2 + nz2;
+    let r2, nr2, okr2 = codec::read_i32(body2, o2);
+    let f2, nf2, okf2 = codec::read_i32(body2, o2 + nr2);
+    let l2, nl2, okl2 = codec::read_i32(body2, o2 + nr2 + nf2);
+    assert(okx2 && oky2 && okz2 && okr2 && okf2 && okl2);
+    assert(x2 == 12 && y2 == 64 && z2 == -7);
+    assert((r2 as u32) == blockconv::air_rid());
+    assert((f2 as u32) == bedrock_packets::UPDATE_BLOCK_FLAGS_NEIGHBORS_NET);
+    assert(l2 == 1 && o2 + nr2 + nf2 + nl2 == body2.len);
+}
+
 fn main() {
     test_version_matrix_26_3_and_26_66();
     test_blockconv_2225_rids_and_assets();
@@ -998,5 +1335,9 @@ fn main() {
     test_java_drop_pickup_vanilla_packet_order();
     test_async_java_skin_applies_and_broadcasts_to_bedrock();
     test_crossplay_hurt_and_fall_damage_relay();
+    test_bedrock_mob_effect_modify_operation();
+    test_crossplay_status_effect_ids_33_to_39();
+    test_crossplay_absorption_effect_and_attributes();
+    test_crossplay_layer1_waterlogged_block_translation();
     print("[PASS] test_area14_crossplay");
 }

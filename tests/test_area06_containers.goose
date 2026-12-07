@@ -5,11 +5,18 @@
 import std;
 import math;
 import lw from "../src";
+import lw.core.config;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.enchant;
 import lw.gameplay.container;
 import lw.gameplay.crafting;
+import lw.world.world;
+import lw.world.interact;
+import lw.entity.player;
+import lw.protocol.codec;
+import lw.protocol.java_packets;
+import lw.protocol.java;
 
 fn test_furnaces_burn_cook_xp_and_lit() {
     // Exact vanilla fuel burn durations (Regular furnace)
@@ -569,6 +576,265 @@ fn test_brewing_beacon_and_hopper() {
     assert(bot_hop.slots[0].item_id == item::ITEM_IRON_INGOT && item::is_empty(store.furnaces[fidx].output));
 }
 
+struct DecodedSetContent {
+    win_id:       i32      = 0,
+    state_id:     i32      = 0,
+    slot_count:   i32      = 0,
+    slot_items:   i32[128] = [0; 128],
+    slot_counts:  i32[128] = [0; 128],
+    carried_item: i32      = 0,
+    carried_cnt:  i32      = 0,
+}
+
+fn decode_plain_set_content(buf: const u8[:]) -> DecodedSetContent {
+    var out = DecodedSetContent {};
+    let plen, vn, ok_len = codec::read_i32(buf, 0);
+    assert(ok_len && plen > 0 && vn + plen == buf.len);
+    var pos = vn;
+    let body_end = vn + plen;
+    let pid, pvn, ok_pid = codec::read_i32(buf, pos);
+    assert(ok_pid && pid == java_packets::CB_PLAY_SET_CONTENT);
+    pos += pvn;
+    let wid, wvn, ok_wid = codec::read_i32(buf, pos);
+    assert(ok_wid);
+    out.win_id = wid;
+    pos += wvn;
+    let sid, svn, ok_sid = codec::read_i32(buf, pos);
+    assert(ok_sid);
+    out.state_id = sid;
+    pos += svn;
+    let scnt, cvn, ok_scnt = codec::read_i32(buf, pos);
+    assert(ok_scnt && scnt >= 0 && scnt <= 128);
+    out.slot_count = scnt;
+    pos += cvn;
+    var si: i64 = 0;
+    while si < scnt {
+        let cnt, n1, ok1 = codec::read_i32(buf, pos);
+        assert(ok1 && cnt >= 0);
+        pos += n1;
+        if cnt > 0 {
+            let iid, n2, ok2 = codec::read_i32(buf, pos);
+            assert(ok2);
+            pos += n2;
+            let add_c, n3, ok3 = codec::read_i32(buf, pos);
+            let rem_c, n4, ok4 = codec::read_i32(buf, pos + n3);
+            assert(ok3 && ok4 && add_c == 0 && rem_c == 0);
+            pos += n3 + n4;
+            out.slot_items[si] = iid;
+            out.slot_counts[si] = cnt;
+        }
+        si++;
+    }
+    let ccnt, cn1, cok1 = codec::read_i32(buf, pos);
+    assert(cok1 && ccnt >= 0);
+    pos += cn1;
+    if ccnt > 0 {
+        let ciid, cn2, cok2 = codec::read_i32(buf, pos);
+        assert(cok2);
+        pos += cn2;
+        let cadd, cn3, cok3 = codec::read_i32(buf, pos);
+        let crem, cn4, cok4 = codec::read_i32(buf, pos + cn3);
+        assert(cok3 && cok4 && cadd == 0 && crem == 0);
+        pos += cn3 + cn4;
+        out.carried_item = ciid;
+        out.carried_cnt = ccnt;
+    }
+    assert(pos == body_end);
+    return out;
+}
+
+fn assert_workstation_set_content(
+    bname:            const u8[:],
+    expected_total:   i32,
+    expected_main0:   i64,
+    expected_hotbar0: i64,
+    p:                player::Player&,
+    carried:          item::ItemStack,
+) {
+    let jtype, _, _, is_ws = interact::workstation_menu_info(bname);
+    assert(is_ws);
+    var pkt: u8[>..] = [];
+    java_proto::encode_workstation_container_content(pkt, 1, 7, jtype, p, carried);
+    let dec = decode_plain_set_content(pkt);
+    assert(dec.win_id == 1 && dec.state_id == 7);
+    assert(dec.slot_count == expected_total);
+    assert(dec.slot_items[expected_main0] == item::ITEM_IRON_INGOT && dec.slot_counts[expected_main0] == 3);
+    assert(dec.slot_items[expected_hotbar0] == item::ITEM_OAK_PLANKS && dec.slot_counts[expected_hotbar0] == 8);
+    assert(dec.carried_item == item::ITEM_COAL && dec.carried_cnt == 2);
+}
+
+fn test_container_set_content_slot_counts() {
+    var p = player::Player {};
+    p.inventory[9] = item::ItemStack { item_id: item::ITEM_IRON_INGOT, count: 3 };
+    p.inventory[0] = item::ItemStack { item_id: item::ITEM_OAK_PLANKS, count: 8 };
+    let carried = item::ItemStack { item_id: item::ITEM_COAL, count: 2 };
+    let lapis = item::id_by_name("minecraft:lapis_lazuli");
+
+    // 1. Enchanting Table (menu 13): 2 enchant slots + 27 main + 9 hotbar = 38 slots
+    var conn = java_proto::JavaConn {};
+    var pkt: u8[>..] = [];
+    java_proto::encode_enchant_content(pkt, 1, 2, conn, p, carried);
+    let enc_empty = decode_plain_set_content(pkt);
+    assert(enc_empty.win_id == 1 && enc_empty.state_id == 2 && enc_empty.slot_count == 38);
+    assert(enc_empty.slot_counts[0] == 0 && enc_empty.slot_counts[1] == 0);
+    assert(enc_empty.slot_items[2] == item::ITEM_IRON_INGOT && enc_empty.slot_counts[2] == 3);
+    assert(enc_empty.slot_items[29] == item::ITEM_OAK_PLANKS && enc_empty.slot_counts[29] == 8);
+    assert(enc_empty.carried_item == item::ITEM_COAL && enc_empty.carried_cnt == 2);
+
+    conn.enchant_slots[0] = item::ItemStack { item_id: item::ITEM_DIAMOND_SWORD, count: 1 };
+    conn.enchant_slots[1] = item::ItemStack { item_id: lapis, count: 3 };
+    pkt.clear();
+    java_proto::encode_enchant_content(pkt, 1, 3, conn, p, carried);
+    let enc_filled = decode_plain_set_content(pkt);
+    assert(enc_filled.slot_count == 38);
+    assert(enc_filled.slot_items[0] == item::ITEM_DIAMOND_SWORD && enc_filled.slot_counts[0] == 1);
+    assert(enc_filled.slot_items[1] == lapis && enc_filled.slot_counts[1] == 3);
+    assert(enc_filled.slot_items[2] == item::ITEM_IRON_INGOT && enc_filled.slot_items[29] == item::ITEM_OAK_PLANKS);
+
+    // 2. Crafting Table (menu 12): 10 top (1 result + 9 grid) + 27 main + 9 hotbar = 46 slots
+    pkt.clear();
+    java_proto::encode_empty_top_container_content(pkt, 1, 4, java_proto::CRAFTING_TOP_SLOT_COUNT, p, carried);
+    let craft_dec = decode_plain_set_content(pkt);
+    assert(craft_dec.slot_count == 46);
+    assert(craft_dec.slot_items[10] == item::ITEM_IRON_INGOT && craft_dec.slot_items[37] == item::ITEM_OAK_PLANKS);
+    assert(craft_dec.carried_item == item::ITEM_COAL && craft_dec.carried_cnt == 2);
+
+    // 3. Every workstation_menu_info block matches Java 26.3 exact slot counts & player inv offsets
+    assert_workstation_set_content("minecraft:anvil", 39, 3, 30, p, carried);
+    assert_workstation_set_content("minecraft:chipped_anvil", 39, 3, 30, p, carried);
+    assert_workstation_set_content("minecraft:damaged_anvil", 39, 3, 30, p, carried);
+    assert_workstation_set_content("minecraft:grindstone", 39, 3, 30, p, carried);
+    assert_workstation_set_content("minecraft:smithing_table", 40, 4, 31, p, carried);
+    assert_workstation_set_content("minecraft:stonecutter", 38, 2, 29, p, carried);
+    assert_workstation_set_content("minecraft:loom", 40, 4, 31, p, carried);
+    assert_workstation_set_content("minecraft:cartography_table", 39, 3, 30, p, carried);
+    assert_workstation_set_content("minecraft:brewing_stand", 41, 5, 32, p, carried);
+    assert_workstation_set_content("minecraft:beacon", 37, 1, 28, p, carried);
+    assert_workstation_set_content("minecraft:hopper", 41, 5, 32, p, carried);
+    assert_workstation_set_content("minecraft:dispenser", 45, 9, 36, p, carried);
+    assert_workstation_set_content("minecraft:dropper", 45, 9, 36, p, carried);
+
+    // Crafter (menu 7): 9 grid (0..8) + 27 main (9..35) + 9 hotbar (36..44) + 1 trailing result (45) = 46
+    assert_workstation_set_content("minecraft:crafter", 46, 9, 36, p, carried);
+    pkt.clear();
+    java_proto::encode_workstation_container_content(pkt, 2, 8, java_proto::MENU_TYPE_CRAFTER_3X3, p, carried);
+    let crafter_dec = decode_plain_set_content(pkt);
+    assert(crafter_dec.slot_count == 46 && crafter_dec.slot_counts[45] == 0);
+
+    // Lectern (menu 17): 1 book slot + 0 player inventory slots = 1
+    pkt.clear();
+    java_proto::encode_workstation_container_content(pkt, 3, 9, java_proto::MENU_TYPE_LECTERN, p, carried);
+    let lectern_dec = decode_plain_set_content(pkt);
+    assert(lectern_dec.slot_count == 1 && lectern_dec.slot_counts[0] == 0);
+    assert(lectern_dec.carried_item == item::ITEM_COAL && lectern_dec.carried_cnt == 2);
+
+    // Unknown menu ID emits zero bytes
+    pkt.clear();
+    java_proto::encode_workstation_container_content(pkt, 4, 10, 999, p, carried);
+    assert(pkt.len == 0);
+}
+
+fn test_enchanting_bookshelf_transmitters() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 12345);
+    let dim = world::DIM_OVERWORLD;
+    let bx: i32 = 15;
+    let by: i32 = 64;
+    let bz: i32 = 14;
+    let shelf = blocks::id_by_name("minecraft:bookshelf");
+    let etable = blocks::id_by_name("minecraft:enchanting_table");
+    let torch = blocks::id_by_name("minecraft:torch");
+    let carpet = blocks::id_by_name("minecraft:white_carpet");
+    let grass = blocks::id_by_name("minecraft:short_grass");
+    let water = blocks::id_by_name("minecraft:water");
+    let crimson_roots = blocks::id_by_name("minecraft:crimson_roots");
+    let pink_petals = blocks::id_by_name("minecraft:pink_petals");
+    let snow4_raw = blocks::id_by_state_str("minecraft:snow[layers=4]");
+    assert(snow4_raw >= 0);
+    let snow4 = snow4_raw as u16;
+
+    // Direct #minecraft:enchantment_power_transmitter predicate checks
+    assert(java_proto::is_enchantment_power_transmitter(blocks::AIR));
+    assert(java_proto::is_enchantment_power_transmitter(grass));
+    assert(java_proto::is_enchantment_power_transmitter(water));
+    assert(java_proto::is_enchantment_power_transmitter(blocks::id_by_name("minecraft:red_shrub")));
+    assert(java_proto::is_enchantment_power_transmitter(crimson_roots));
+    assert(java_proto::is_enchantment_power_transmitter(blocks::id_by_name("minecraft:warped_roots")));
+    assert(java_proto::is_enchantment_power_transmitter(blocks::id_by_name("minecraft:resin_clump")));
+    assert(java_proto::is_enchantment_power_transmitter(snow4));
+    assert(!java_proto::is_enchantment_power_transmitter(torch));
+    assert(!java_proto::is_enchantment_power_transmitter(carpet));
+    assert(!java_proto::is_enchantment_power_transmitter(blocks::STONE));
+    assert(!java_proto::is_enchantment_power_transmitter(pink_petals));
+    assert(!java_proto::is_enchantment_power_transmitter(blocks::id_by_name("minecraft:firefly_bush")));
+    assert(!java_proto::is_enchantment_power_transmitter(blocks::id_by_name("minecraft:sculk_vein")));
+    assert(!java_proto::is_enchantment_power_transmitter(blocks::id_by_name("minecraft:wildflowers")));
+
+    // Clear 5x5x2 test volume and place enchanting table at center (matching core_scenarios.json)
+    var cy: i32 = by;
+    while cy <= by + 1 {
+        var cz: i32 = bz - 2;
+        while cz <= bz + 2 {
+            var cx: i32 = bx - 2;
+            while cx <= bx + 2 {
+                world::set_block_dim(w, dim, cx, cy, cz, blocks::AIR);
+                cx++;
+            }
+            cz++;
+        }
+        cy++;
+    }
+    world::set_block_dim(w, dim, bx, by, bz, etable);
+
+    // Place 15 unblocked bookshelves at y = by (5 north + 5 south + 3 west + 2 east)
+    var sx: i32 = 13;
+    while sx <= 17 {
+        world::set_block_dim(w, dim, sx, by, 12, shelf);
+        world::set_block_dim(w, dim, sx, by, 16, shelf);
+        sx++;
+    }
+    world::set_block_dim(w, dim, 13, by, 13, shelf);
+    world::set_block_dim(w, dim, 13, by, 14, shelf);
+    world::set_block_dim(w, dim, 13, by, 15, shelf);
+    world::set_block_dim(w, dim, 17, by, 13, shelf);
+    world::set_block_dim(w, dim, 17, by, 14, shelf);
+    assert(java_proto::count_enchanting_bookshelves_dim(w, dim, bx, by, bz) == 15);
+
+    // 16th unblocked bookshelf remains capped at 15
+    world::set_block_dim(w, dim, 17, by, 15, shelf);
+    assert(java_proto::count_enchanting_bookshelves_dim(w, dim, bx, by, bz) == 15);
+    world::set_block_dim(w, dim, 17, by, 15, blocks::AIR);
+
+    // Non-transmitter at (15, by, 13) [dx=0, dz=-1] blocks 3 north bookshelves (dx in {-1, 0, 1}, dz=-2)
+    world::set_block_dim(w, dim, 15, by, 13, torch);
+    assert(java_proto::count_enchanting_bookshelves_dim(w, dim, bx, by, bz) == 12);
+    world::set_block_dim(w, dim, 15, by, 13, carpet);
+    assert(java_proto::count_enchanting_bookshelves_dim(w, dim, bx, by, bz) == 12);
+    world::set_block_dim(w, dim, 15, by, 13, blocks::STONE);
+    assert(java_proto::count_enchanting_bookshelves_dim(w, dim, bx, by, bz) == 12);
+    world::set_block_dim(w, dim, 15, by, 13, pink_petals);
+    assert(java_proto::count_enchanting_bookshelves_dim(w, dim, bx, by, bz) == 12);
+
+    // Transmitters in #minecraft:enchantment_power_transmitter restore all 15 bookshelves
+    world::set_block_dim(w, dim, 15, by, 13, grass);
+    assert(java_proto::count_enchanting_bookshelves_dim(w, dim, bx, by, bz) == 15);
+    world::set_block_dim(w, dim, 15, by, 13, water);
+    assert(java_proto::count_enchanting_bookshelves_dim(w, dim, bx, by, bz) == 15);
+    world::set_block_dim(w, dim, 15, by, 13, crimson_roots);
+    assert(java_proto::count_enchanting_bookshelves_dim(w, dim, bx, by, bz) == 15);
+    world::set_block_dim(w, dim, 15, by, 13, snow4);
+    assert(java_proto::count_enchanting_bookshelves_dim(w, dim, bx, by, bz) == 15);
+    world::set_block_dim(w, dim, 15, by, 13, blocks::AIR);
+
+    // Corner intermediate (14, by, 13) blocks only corner (13, by, 12), independent of dy=1 layer
+    world::set_block_dim(w, dim, 14, by, 13, torch);
+    assert(java_proto::count_enchanting_bookshelves_dim(w, dim, bx, by, bz) == 14);
+    world::set_block_dim(w, dim, 13, by + 1, 12, shelf);
+    assert(java_proto::count_enchanting_bookshelves_dim(w, dim, bx, by, bz) == 15);
+    world::set_block_dim(w, dim, 14, by + 1, 13, torch);
+    assert(java_proto::count_enchanting_bookshelves_dim(w, dim, bx, by, bz) == 14);
+}
+
 fn main() {
     test_furnaces_burn_cook_xp_and_lit();
     test_crafting_wilderness_bound_and_crafter();
@@ -576,5 +842,7 @@ fn main() {
     test_anvil_mechanics();
     test_grindstone_and_smithing();
     test_brewing_beacon_and_hopper();
+    test_container_set_content_slot_counts();
+    test_enchanting_bookshelf_transmitters();
     print("[PASS] test_area06_containers\n");
 }

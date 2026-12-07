@@ -184,7 +184,11 @@ fn tick_torch(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     } else if !cur_lit && !want_unlit {
         let rem = torch_burnout_remaining_dim(w, dim, x, y, z);
         if rem > 0 {
-            world::schedule_tick(w, dim, x, y, z, rem, world::TICK_KIND_REDSTONE, 0);
+            // BH-R1-042: Torch still has >= 8 toggles within the 60-tick sliding window; stay unlit
+            // and preserve the 160-tick Vanilla auto-restart tick (scheduler keeps 1 tick per pos).
+            let restart = torch_restart_remaining_dim(w, dim, x, y, z);
+            let delay = if restart > rem { restart } else { rem };
+            world::schedule_tick(w, dim, x, y, z, delay, world::TICK_KIND_REDSTONE, 0);
             return false;
         }
         let next, ok = set_bool_prop(cur, "lit", true);
@@ -280,14 +284,17 @@ fn tick_comparator_with_containers(
     let f = get_facing(cur);
     let bx = x + dir_dx(f);
     let bz = z + dir_dz(f);
-    var csig = comparator_container_signal_dim(cstore, w, dim, bx, y, bz);
-    let back = world::get_block_dim(w, dim, bx, y, bz);
-    if csig == 0 && is_opaque_conductor(back) {
-        let bx2 = bx + dir_dx(f);
-        let bz2 = bz + dir_dz(f);
-        csig = comparator_container_signal_dim(cstore, w, dim, bx2, y, bz2);
+    // BH-R1-040: Preserve 0 for empty containers vs -1 for absent containers so
+    // `compute_comparator_output_dim` applies the MC-64394 weak-signal (<15) override.
+    var cre = comparator_container_signal_opt_dim(cstore, w, dim, bx, y, bz);
+    if cre < 0 {
+        let back = world::get_block_dim(w, dim, bx, y, bz);
+        if is_opaque_conductor(back) {
+            let bx2 = bx + dir_dx(f);
+            let bz2 = bz + dir_dz(f);
+            cre = comparator_container_signal_opt_dim(cstore, w, dim, bx2, y, bz2);
+        }
     }
-    let cre: i32 = if csig > 0 { csig } else { -1 };
     return tick_comparator_core(w, dim, x, y, z, cre);
 }
 

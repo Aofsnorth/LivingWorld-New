@@ -2,6 +2,7 @@
 namespace bedrock_proto;
 
 import std;
+import gameplay.anticheat;
 import gameplay.blocks;
 import gameplay.combat;
 import gameplay.item;
@@ -22,19 +23,27 @@ var g_cd_pkt:   u8[>..] = [];
 fn cooldown_hud_progress(attack_ticks: i32, held_id: u16) -> f32 {
     if combat::is_bedrock_mechanics() { return 1.0; }
     let period = combat::attack_cooldown_period(held_id) as f32;
-    if period <= 0.0 { return 0.0; }
-    return min(1.0, max(0.0, attack_ticks / period));
+    if !is_finite(period) || period <= 0.0 { return 0.0; }
+    let ratio = attack_ticks / period;
+    if !is_finite(ratio) { return if attack_ticks > 0 { 1.0 } else { 0.0 }; }
+    return min(1.0, max(0.0, ratio));
 }
 
 fn cooldown_hud_progress_for_player(p: player::Player&, held_id: u16) -> f32 {
     if combat::is_bedrock_mechanics() { return 1.0; }
     let period = player::attack_cooldown_period_for_item(p, held_id) as f32;
-    if period <= 0.0 { return 0.0; }
-    return min(1.0, max(0.0, p.attack_ticks / period));
+    if !is_finite(period) || period <= 0.0 { return 0.0; }
+    let ratio = p.attack_ticks / period;
+    if !is_finite(ratio) { return if p.attack_ticks > 0 { 1.0 } else { 0.0 }; }
+    return min(1.0, max(0.0, ratio));
 }
 
 fn cooldown_hud_width(progress: f32) -> i32 {
-    return min(COOLDOWN_HUD_STEPS, max(0, (progress * (COOLDOWN_HUD_STEPS + 1)) as i32));
+    if !is_finite(progress) || progress <= 0.0 { return 0; }
+    if progress >= 1.0 { return COOLDOWN_HUD_STEPS; }
+    let scaled = progress * (COOLDOWN_HUD_STEPS + 1);
+    if !is_finite(scaled) { return COOLDOWN_HUD_STEPS; }
+    return min(COOLDOWN_HUD_STEPS, max(0, scaled as i32));
 }
 
 fn ray_hits_aabb_dist(
@@ -185,7 +194,7 @@ fn crosshair_nearest_living_dist(
 // (3.0 blocks Survival/Adventure, 5.0 blocks Creative) intersects an alive mob or another alive player.
 fn crosshair_aiming_living_entity(p: player::Player&, pidx: i64, pmgr: player::Manager&, mobs: mob::Store&) -> bool {
     if mobs.mobs.len == 0 && pmgr.players.len <= 1 { return false; }
-    let eye_h:     f64 = if p.sneaking { 1.27 } else { 1.62 };
+    let eye_h:     f64 = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
     let ox:        f64 = p.x;
     let oy:        f64 = p.y + eye_h;
     let oz:        f64 = p.z;
@@ -203,7 +212,7 @@ fn crosshair_aiming_living_entity_in_world(
     p: player::Player&, pidx: i64, pmgr: player::Manager&, mobs: mob::Store&, w: world::World&,
 ) -> bool {
     if mobs.mobs.len == 0 && pmgr.players.len <= 1 { return false; }
-    let eye_h:     f64 = if p.sneaking { 1.27 } else { 1.62 };
+    let eye_h:     f64 = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
     let ox:        f64 = p.x;
     let oy:        f64 = p.y + eye_h;
     let oz:        f64 = p.z;
@@ -281,7 +290,7 @@ fn sync_cooldown_hud(s: Server&, pmgr: player::Manager&, mobs: mob::Store&, w: w
         if pidx < 0 || pidx >= pmgr.players.len { continue; }
         let want = desired_cooldown_hud_step_in_world(pmgr.players[pidx], pidx, pmgr, mobs, w);
         if want == s.peers[pi].cooldown_hud_step { continue; }
-        let boss_uid = s.peers[pi].entity_id as i64;
+        let boss_uid: i64 = s.peers[pi].entity_id;
         if want < 0 {
             if s.peers[pi].cooldown_hud_active {
                 g_cd_pkt.clear();

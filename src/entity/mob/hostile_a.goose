@@ -27,11 +27,15 @@ fn tick_underwater_conversion(st: DrownConvertState&, in_water: bool) -> bool, u
     if st.species != MOB_ZOMBIE && st.species != MOB_HUSK {
         return false, st.species;
     }
+    if !in_water {
+        // Java 26.3 Zombie delegates to ConversionTracker.tick() (isAfflicted = isEyeInFluid(WATER)):
+        // leaving water resets afflictionTime and cancels active conversion.
+        st.submerged_ticks = 0;
+        st.converting_ticks = 0;
+        st.is_converting = false;
+        return false, st.species;
+    }
     if !st.is_converting {
-        if !in_water {
-            st.submerged_ticks = 0;
-            return false, st.species;
-        }
         st.submerged_ticks++;
         if st.submerged_ticks >= ZOMBIE_DROWN_SUBMERGE_TICKS {
             st.is_converting = true;
@@ -39,7 +43,6 @@ fn tick_underwater_conversion(st: DrownConvertState&, in_water: bool) -> bool, u
         }
         return false, st.species;
     }
-    // Vanilla Zombie.tick(): once underwater shaking starts, conversion completes even if the mob leaves water.
     st.converting_ticks++;
     if st.converting_ticks >= ZOMBIE_DROWN_CONVERT_TICKS {
         let next_sp = if st.species == MOB_HUSK { MOB_ZOMBIE } else { MOB_DROWNED };
@@ -65,7 +68,8 @@ fn skeleton_attack_interval(species_id: u8, difficulty: i32) -> i32 {
 // Vanilla 26.3 Creeper swell/cancel tick.
 // Returns (exploded, explosion_power).
 fn tick_creeper_fuse(fuse: i32&, dist_sq: f64, has_los: bool, charged: bool) -> bool, f32 {
-    if has_los && (dist_sq <= CREEPER_IGNITE_RANGE_SQ || (fuse > 0 && dist_sq <= CREEPER_CANCEL_RANGE_SQ)) {
+    // Java 26.3 SwellGoal: canUse() requires dist_sq < 9.0; tick() cancels when dist_sq > 49.0 or no LOS.
+    if has_los && (dist_sq < CREEPER_IGNITE_RANGE_SQ || (fuse > 0 && dist_sq <= CREEPER_CANCEL_RANGE_SQ)) {
         fuse++;
         if fuse >= CREEPER_FUSE_TICKS {
             fuse = 0;
@@ -95,12 +99,14 @@ fn cave_spider_poison_ticks(difficulty: i32) -> i32 {
 // Tiny slime (size 1) deals 0 damage; medium (2) deals 2; large (4) deals 4.
 // Magma Cube deals size + 2 (tiny=3, medium=4, large=6).
 fn slime_max_health(size: u8) -> f32 {
-    let s = if size == 0 { 1 } else { size as i32 };
+    var s: i32 = size;
+    if s == 0 { s = 1; } else if s > 127 { s = 127; }
     return s * s;
 }
 
 fn slime_attack_damage(species_id: u8, size: u8) -> f32 {
-    let s = if size == 0 { 1 } else { size as i32 };
+    var s: i32 = size;
+    if s == 0 { s = 1; } else if s > 127 { s = 127; }
     if species_id == MOB_MAGMA_CUBE {
         return s + 2;
     }

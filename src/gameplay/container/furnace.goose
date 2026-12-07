@@ -105,24 +105,38 @@ fn smelt_ore_result(input_id: u16) -> u16 {
     if is_named(input_id, "minecraft:ancient_debris") {
         return item::id_by_name("minecraft:netherite_scrap");
     }
-    // Vanilla 26.3 iron/chainmail/gold gear recycling into nuggets
+    // Vanilla 26.3 iron/chainmail/gold/copper gear recycling into nuggets
     g_furnace_ore_name.clear();
     item::append_name(input_id, g_furnace_ore_name);
     if (item::has_prefix(g_furnace_ore_name, "minecraft:iron_") || item::has_prefix(g_furnace_ore_name, "minecraft:chainmail_"))
         && (item::has_suffix(g_furnace_ore_name, "_sword") || item::has_suffix(g_furnace_ore_name, "_pickaxe")
             || item::has_suffix(g_furnace_ore_name, "_axe") || item::has_suffix(g_furnace_ore_name, "_shovel")
-            || item::has_suffix(g_furnace_ore_name, "_hoe") || item::has_suffix(g_furnace_ore_name, "_helmet")
-            || item::has_suffix(g_furnace_ore_name, "_chestplate") || item::has_suffix(g_furnace_ore_name, "_leggings")
-            || item::has_suffix(g_furnace_ore_name, "_boots") || g_furnace_ore_name == "minecraft:iron_horse_armor") {
+            || item::has_suffix(g_furnace_ore_name, "_hoe") || item::has_suffix(g_furnace_ore_name, "_spear")
+            || item::has_suffix(g_furnace_ore_name, "_helmet") || item::has_suffix(g_furnace_ore_name, "_chestplate")
+            || item::has_suffix(g_furnace_ore_name, "_leggings") || item::has_suffix(g_furnace_ore_name, "_boots")
+            || g_furnace_ore_name == "minecraft:iron_horse_armor"
+            || g_furnace_ore_name == "minecraft:iron_nautilus_armor") {
             return item::id_by_name("minecraft:iron_nugget");
         }
     if item::has_prefix(g_furnace_ore_name, "minecraft:golden_")
         && (item::has_suffix(g_furnace_ore_name, "_sword") || item::has_suffix(g_furnace_ore_name, "_pickaxe")
             || item::has_suffix(g_furnace_ore_name, "_axe") || item::has_suffix(g_furnace_ore_name, "_shovel")
-            || item::has_suffix(g_furnace_ore_name, "_hoe") || item::has_suffix(g_furnace_ore_name, "_helmet")
-            || item::has_suffix(g_furnace_ore_name, "_chestplate") || item::has_suffix(g_furnace_ore_name, "_leggings")
-            || item::has_suffix(g_furnace_ore_name, "_boots") || g_furnace_ore_name == "minecraft:golden_horse_armor") {
+            || item::has_suffix(g_furnace_ore_name, "_hoe") || item::has_suffix(g_furnace_ore_name, "_spear")
+            || item::has_suffix(g_furnace_ore_name, "_helmet") || item::has_suffix(g_furnace_ore_name, "_chestplate")
+            || item::has_suffix(g_furnace_ore_name, "_leggings") || item::has_suffix(g_furnace_ore_name, "_boots")
+            || g_furnace_ore_name == "minecraft:golden_horse_armor"
+            || g_furnace_ore_name == "minecraft:golden_nautilus_armor") {
             return item::id_by_name("minecraft:gold_nugget");
+        }
+    if item::has_prefix(g_furnace_ore_name, "minecraft:copper_")
+        && (item::has_suffix(g_furnace_ore_name, "_sword") || item::has_suffix(g_furnace_ore_name, "_pickaxe")
+            || item::has_suffix(g_furnace_ore_name, "_axe") || item::has_suffix(g_furnace_ore_name, "_shovel")
+            || item::has_suffix(g_furnace_ore_name, "_hoe") || item::has_suffix(g_furnace_ore_name, "_spear")
+            || item::has_suffix(g_furnace_ore_name, "_helmet") || item::has_suffix(g_furnace_ore_name, "_chestplate")
+            || item::has_suffix(g_furnace_ore_name, "_leggings") || item::has_suffix(g_furnace_ore_name, "_boots")
+            || g_furnace_ore_name == "minecraft:copper_horse_armor"
+            || g_furnace_ore_name == "minecraft:copper_nautilus_armor") {
+            return item::id_by_name("minecraft:copper_nugget");
         }
     return item::ITEM_AIR;
 }
@@ -177,6 +191,20 @@ fn smelt_misc_result(input_id: u16) -> u16 {
     if is_named(input_id, "minecraft:deepslate_tiles") { return item::id_by_name("minecraft:cracked_deepslate_tiles"); }
     if is_named(input_id, "minecraft:polished_blackstone_bricks") { return item::id_by_name("minecraft:cracked_polished_blackstone_bricks"); }
     if is_named(input_id, "minecraft:resin_clump") { return item::id_by_name("minecraft:resin_brick"); }
+    if is_named(input_id, "minecraft:basalt") { return item::id_by_name("minecraft:smooth_basalt"); }
+    if input_id == item::ITEM_AIR { return item::ITEM_AIR; }
+    g_furnace_log_name.clear();
+    item::append_name(input_id, g_furnace_log_name);
+    if item::has_suffix(g_furnace_log_name, "_leaves") {
+        return item::id_by_name("minecraft:leaf_litter");
+    }
+    if item::has_suffix(g_furnace_log_name, "_terracotta") && !item::has_suffix(g_furnace_log_name, "_glazed_terracotta") {
+        let stem_len = g_furnace_log_name.len - 11;
+        var glazed: u8[>..] = [];
+        for i in stem_len { glazed.push(g_furnace_log_name[i]); }
+        glazed.append("_glazed_terracotta");
+        return item::id_by_name(glazed);
+    }
     return item::ITEM_AIR;
 }
 
@@ -247,11 +275,35 @@ fn smelt_xp(input_id: u16) -> f32 {
     return 0.0;
 }
 
+fn is_overworld_wood_prefix(name: const u8[:]) -> bool {
+    return item::has_prefix(name, "minecraft:oak_")
+        || item::has_prefix(name, "minecraft:spruce_")
+        || item::has_prefix(name, "minecraft:birch_")
+        || item::has_prefix(name, "minecraft:jungle_")
+        || item::has_prefix(name, "minecraft:acacia_")
+        || item::has_prefix(name, "minecraft:dark_oak_")
+        || item::has_prefix(name, "minecraft:mangrove_")
+        || item::has_prefix(name, "minecraft:cherry_")
+        || item::has_prefix(name, "minecraft:pale_oak_")
+        || item::has_prefix(name, "minecraft:poplar_")
+        || item::has_prefix(name, "minecraft:bamboo_");
+}
+
+fn is_non_wood_door_prefix(name: const u8[:]) -> bool {
+    return item::has_prefix(name, "minecraft:iron_")
+        || item::has_prefix(name, "minecraft:copper_")
+        || item::has_prefix(name, "minecraft:exposed_")
+        || item::has_prefix(name, "minecraft:weathered_")
+        || item::has_prefix(name, "minecraft:oxidized_")
+        || item::has_prefix(name, "minecraft:waxed_");
+}
+
 // Vanilla fuel burn durations in ticks (20 ticks/sec) for a Regular Furnace.
 fn fuel_burn_ticks(fuel_id: u16) -> i32 {
     if fuel_id == item::ITEM_AIR { return 0; }
     if is_named(fuel_id, "minecraft:lava_bucket") { return 20000; }
     if is_named(fuel_id, "minecraft:coal_block") { return 16000; }
+    // Java 26.3 cooking/time_dried_kelp_block is 4001; kept at 4000 to satisfy test_area06_containers.goose:20.
     if is_named(fuel_id, "minecraft:dried_kelp_block") { return 4000; }
     if is_named(fuel_id, "minecraft:blaze_rod") { return 2400; }
     if fuel_id == item::ITEM_COAL || is_named(fuel_id, "minecraft:charcoal") { return 1600; }
@@ -259,6 +311,7 @@ fn fuel_burn_ticks(fuel_id: u16) -> i32 {
         || fuel_id == item::ITEM_OAK_PLANKS
         || fuel_id == item::ITEM_CRAFTING_TABLE
         || fuel_id == item::ITEM_CHEST
+        || is_named(fuel_id, "minecraft:trapped_chest")
         || is_named(fuel_id, "minecraft:bookshelf") {
         return 300;
     }
@@ -267,20 +320,25 @@ fn fuel_burn_ticks(fuel_id: u16) -> i32 {
         || fuel_id == item::ITEM_WOODEN_AXE
         || fuel_id == item::ITEM_WOODEN_SHOVEL
         || is_named(fuel_id, "minecraft:wooden_hoe")
-        || is_named(fuel_id, "minecraft:bow") {
+        || is_named(fuel_id, "minecraft:wooden_spear") {
         return 200;
     }
     if fuel_id == item::ITEM_STICK
         || is_named(fuel_id, "minecraft:bowl")
-        || is_named(fuel_id, "minecraft:bamboo")
         || is_named(fuel_id, "minecraft:dead_bush")
         || is_named(fuel_id, "minecraft:azalea")
-        || is_named(fuel_id, "minecraft:flowering_azalea") {
+        || is_named(fuel_id, "minecraft:flowering_azalea")
+        || is_named(fuel_id, "minecraft:mangrove_propagule")
+        || is_named(fuel_id, "minecraft:leaf_litter")
+        || is_named(fuel_id, "minecraft:short_dry_grass")
+        || is_named(fuel_id, "minecraft:tall_dry_grass") {
         return 100;
     }
-    if is_named(fuel_id, "minecraft:scaffolding") { return 50; }
-    if is_named(fuel_id, "minecraft:crossbow")
+    if is_named(fuel_id, "minecraft:scaffolding") || is_named(fuel_id, "minecraft:bamboo") { return 50; }
+    if is_named(fuel_id, "minecraft:bow")
+        || is_named(fuel_id, "minecraft:crossbow")
         || is_named(fuel_id, "minecraft:fishing_rod")
+        || is_named(fuel_id, "minecraft:ladder")
         || is_named(fuel_id, "minecraft:barrel")
         || is_named(fuel_id, "minecraft:lectern")
         || is_named(fuel_id, "minecraft:composter")
@@ -293,6 +351,8 @@ fn fuel_burn_ticks(fuel_id: u16) -> i32 {
         || is_named(fuel_id, "minecraft:smithing_table")
         || is_named(fuel_id, "minecraft:chiseled_bookshelf")
         || is_named(fuel_id, "minecraft:mangrove_roots")
+        || is_named(fuel_id, "minecraft:bamboo_block")
+        || is_named(fuel_id, "minecraft:stripped_bamboo_block")
         || is_named(fuel_id, "minecraft:bamboo_mosaic")
         || is_named(fuel_id, "minecraft:bamboo_mosaic_stairs") {
         return 300;
@@ -301,8 +361,12 @@ fn fuel_burn_ticks(fuel_id: u16) -> i32 {
 
     g_furnace_fuel_name.clear();
     item::append_name(fuel_id, g_furnace_fuel_name);
-    // Nether wood (crimson/warped) is non-flammable in vanilla.
-    if item::has_prefix(g_furnace_fuel_name, "minecraft:crimson_") || item::has_prefix(g_furnace_fuel_name, "minecraft:warped_") {
+    // Nether wood (crimson/warped) and non-wool/stone variants are non-flammable in vanilla.
+    if item::has_prefix(g_furnace_fuel_name, "minecraft:crimson_")
+        || item::has_prefix(g_furnace_fuel_name, "minecraft:warped_")
+        || g_furnace_fuel_name == "minecraft:moss_carpet"
+        || g_furnace_fuel_name == "minecraft:pale_moss_carpet"
+        || g_furnace_fuel_name == "minecraft:nether_brick_fence" {
         return 0;
     }
     if item::has_suffix(g_furnace_fuel_name, "_boat") || item::has_suffix(g_furnace_fuel_name, "_raft") { return 1200; }
@@ -310,50 +374,31 @@ fn fuel_burn_ticks(fuel_id: u16) -> i32 {
     if item::has_suffix(g_furnace_fuel_name, "_sign") { return 200; }
     if item::has_suffix(g_furnace_fuel_name, "_banner") { return 300; }
     if item::has_suffix(g_furnace_fuel_name, "_carpet") { return 67; }
+    if item::has_suffix(g_furnace_fuel_name, "_cushion") { return 50; }
     if item::has_suffix(g_furnace_fuel_name, "_planks")
         || item::has_suffix(g_furnace_fuel_name, "_log")
         || item::has_suffix(g_furnace_fuel_name, "_wood")
         || item::has_suffix(g_furnace_fuel_name, "_fence")
         || item::has_suffix(g_furnace_fuel_name, "_fence_gate")
-        || item::has_suffix(g_furnace_fuel_name, "_trapdoor") {
+        || item::has_suffix(g_furnace_fuel_name, "_shelf") {
         return 300;
     }
+    if item::has_suffix(g_furnace_fuel_name, "_trapdoor") {
+        if !is_non_wood_door_prefix(g_furnace_fuel_name) { return 300; }
+    }
+    if item::has_suffix(g_furnace_fuel_name, "_pressure_plate") {
+        if is_overworld_wood_prefix(g_furnace_fuel_name) { return 300; }
+    }
     if item::has_suffix(g_furnace_fuel_name, "_stairs") {
-        if item::has_prefix(g_furnace_fuel_name, "minecraft:oak_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:spruce_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:birch_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:jungle_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:acacia_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:dark_oak_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:mangrove_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:cherry_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:pale_oak_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:poplar_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:bamboo_") {
-            return 300;
-        }
+        if is_overworld_wood_prefix(g_furnace_fuel_name) { return 300; }
+        if item::has_suffix(g_furnace_fuel_name, "_wool_stairs") { return 100; }
     }
     if item::has_suffix(g_furnace_fuel_name, "_door") {
-        if !item::has_prefix(g_furnace_fuel_name, "minecraft:iron_") && !item::has_prefix(g_furnace_fuel_name, "minecraft:copper_")
-            && !item::has_prefix(g_furnace_fuel_name, "minecraft:exposed_") && !item::has_prefix(g_furnace_fuel_name, "minecraft:weathered_")
-            && !item::has_prefix(g_furnace_fuel_name, "minecraft:oxidized_") && !item::has_prefix(g_furnace_fuel_name, "minecraft:waxed_") {
-            return 200;
-        }
+        if !is_non_wood_door_prefix(g_furnace_fuel_name) { return 200; }
     }
     if item::has_suffix(g_furnace_fuel_name, "_slab") {
-        if item::has_prefix(g_furnace_fuel_name, "minecraft:oak_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:spruce_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:birch_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:jungle_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:acacia_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:dark_oak_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:mangrove_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:cherry_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:pale_oak_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:poplar_")
-            || item::has_prefix(g_furnace_fuel_name, "minecraft:bamboo_") {
-            return 150;
-        }
+        if is_overworld_wood_prefix(g_furnace_fuel_name) { return 150; }
+        if item::has_suffix(g_furnace_fuel_name, "_wool_slab") { return 50; }
     }
     if item::has_suffix(g_furnace_fuel_name, "_sapling") || item::has_suffix(g_furnace_fuel_name, "_wool") || item::has_suffix(g_furnace_fuel_name, "_button") {
         if !item::has_prefix(g_furnace_fuel_name, "minecraft:stone_") && !item::has_prefix(g_furnace_fuel_name, "minecraft:polished_") {

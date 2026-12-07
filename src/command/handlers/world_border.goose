@@ -8,6 +8,13 @@ import gameplay.permission;
 import world.world;
 import entity.player;
 import command.parser.parser;
+import command.selector.selector;
+
+const MAX_DATA_STORAGE_ENTRIES: i64 = 256;
+const MAX_BLOCK_DATA_ENTRIES:   i64 = 256;
+const MAX_DATA_KEY_LEN:         i64 = 64;
+const MAX_DATA_VAL_LEN:         i64 = 128;
+const MAX_DATA_COMPOUND_PAIRS:  i64 = 64;
 
 struct WorldBorderState {
     center_x:      f64 = 0.0,
@@ -29,12 +36,32 @@ root struct DataStorageStore {
     entries: DataStorageEntry[>..] = [],
 }
 
+struct BlockDataEntry {
+    dim:        i32       = 0,
+    x:          i32       = 0,
+    y:          i32       = 0,
+    z:          i32       = 0,
+    key_path:   u8[..64]  = "",
+    value_snbt: u8[..128] = "",
+}
+
+root struct BlockDataStore {
+    entries: BlockDataEntry[>..] = [],
+}
+
+struct DataKvPair {
+    key: u8[..64]  = "",
+    val: u8[..128] = "",
+}
+
 var g_worldborder = WorldBorderState {};
 var g_data_storage = DataStorageStore {};
+var g_block_data = BlockDataStore {};
 
 fn reset_world_cmd_state() {
     g_worldborder = WorldBorderState {};
     g_data_storage.entries.clear();
+    g_block_data.entries.clear();
 }
 
 fn copy_wb_64(dst: u8[..64]&, src: const u8[:]) {
@@ -246,7 +273,7 @@ fn dispatch_world_border_data(
         if sub == "damage" && nargs >= 3 {
             let dsub = lower_copy32(args.tokens[2]);
             let v, ok = parse_f64(args.tokens[3]);
-            if !ok || v < 0.0 { return fail_cmd(res, "Invalid damage value"); }
+            if !ok || !(v >= 0.0 && (v - v) == 0.0) { return fail_cmd(res, "Invalid damage value"); }
             if dsub == "amount" {
                 g_worldborder.damage_amount = v;
                 set_out(res, "Set world border damage amount");
@@ -308,70 +335,603 @@ fn dispatch_world_border_data(
         return true;
     }
 
-    // --- /data <get|merge|remove> storage <id> [path] [value] -----------------------
+    // --- /data <get|merge|remove|modify> <block|entity|storage> ... -----------------
     if cmd == "data" {
-        if !check_perm_level(sender, is_console, perms, "data", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "data"); return true; }
-        if nargs < 3 {
-            return fail_cmd(res, "Usage: /data <get|merge|remove> storage <id> [path] [value]");
-        }
-        let op = lower_copy32(args.tokens[1]);
-        let kind = lower_copy32(args.tokens[2]);
-        if kind != "storage" {
-            return fail_cmd(res, "Only 'storage' target is supported in /data");
-        }
-        let sid = args.tokens[3];
-        if sid.len == 0 || sid.len > 64 {
-            return fail_cmd(res, "Storage ID must be 1..64 bytes");
-        }
-        if op == "merge" && nargs >= 5 {
-            let key = args.tokens[4];
-            if key.len == 0 || key.len > 64 {
-                return fail_cmd(res, "Storage key path must be 1..64 bytes");
-            }
-            let val = args.tokens[5];
-            let idx = data_storage_find(sid, key);
-            if idx >= 0 {
-                copy_wb_128(g_data_storage.entries[idx].value_snbt, val);
-            } else {
-                var rec = DataStorageEntry {};
-                copy_wb_64(rec.storage_id, sid);
-                copy_wb_64(rec.key_path, key);
-                copy_wb_128(rec.value_snbt, val);
-                g_data_storage.entries.push(rec);
-            }
-            set_out(res, "Modified storage data");
-            return true;
-        }
-        if op == "get" && nargs >= 4 {
-            let key = args.tokens[4];
-            if key.len == 0 || key.len > 64 {
-                return fail_cmd(res, "Storage key path must be 1..64 bytes");
-            }
-            let idx = data_storage_find(sid, key);
-            if idx < 0 { return fail_cmd(res, "Found no elements matching path"); }
-            set_extra(res, g_data_storage.entries[idx].value_snbt);
-            var buf: u8[>..] = [];
-            format(buf, "Storage ", sid, " ", key, " = ", g_data_storage.entries[idx].value_snbt);
-            set_out(res, buf);
-            return true;
-        }
-        if op == "remove" && nargs >= 4 {
-            let key = args.tokens[4];
-            if key.len == 0 || key.len > 64 {
-                return fail_cmd(res, "Storage key path must be 1..64 bytes");
-            }
-            let idx = data_storage_find(sid, key);
-            if idx < 0 { return fail_cmd(res, "Nothing changed. The specified properties already have these values"); }
-            let last = g_data_storage.entries.len - 1;
-            if idx != last { g_data_storage.entries[idx] = g_data_storage.entries[last]; }
-            let _ = g_data_storage.entries.pop();
-            set_out(res, "Removed storage data");
-            return true;
-        }
-        return fail_cmd(res, "Usage: /data <get|merge|remove> storage <id> [path] [value]");
+        return dispatch_data(args, nargs, sender, is_console, w, pmgr, perms, res);
     }
 
     return false;
+}
+
+fn data_err(res: CommandResult&, msg: const u8[:]) -> bool {
+    res.ok = false;
+    set_out(res, msg);
+    return false;
+}
+
+fn data_block_find(dim: i32, x: i32, y: i32, z: i32, path: const u8[:]) -> i64 {
+    if path.len == 0 || path.len > MAX_DATA_KEY_LEN { return -1; }
+    for i in g_block_data.entries.len {
+        if g_block_data.entries[i].dim == dim && g_block_data.entries[i].x == x && g_block_data.entries[i].y == y && g_block_data.entries[i].z == z && g_block_data.entries[i].key_path == path {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn data_f64_to_i32(v: f64) -> i32 {
+    let fl = floor(v);
+    if fl <= -2147483648.0 { return -2147483648; }
+    if fl >= 2147483647.0 { return 2147483647; }
+    return fl as i32;
+}
+
+fn data_dim_id(dim: i32) -> const u8[:] {
+    if dim == world::DIM_NETHER { return "minecraft:the_nether"; }
+    if dim == world::DIM_END { return "minecraft:the_end"; }
+    return "minecraft:overworld";
+}
+
+fn data_is_builtin_block_key(k: const u8[:]) -> bool {
+    return k == "id" || k == "x" || k == "y" || k == "z";
+}
+
+fn data_parse_block_pos(args: ArgList&, start: i64, sender: const u8[:], pmgr: player::Manager&, res: CommandResult&) -> i32, i32, i32, i32, bool {
+    let bx, by, bz = sender_pos(pmgr, sender);
+    let x, ox = parse_coord_int(args.tokens[start], bx);
+    let y, oy = parse_coord_int(args.tokens[start + 1], by);
+    let z, oz = parse_coord_int(args.tokens[start + 2], bz);
+    if !ox || !oy || !oz { return 0, 0, 0, 0, data_err(res, "Coordinates must be numbers or ~"); }
+    let dim = sender_dim(pmgr, sender);
+    let min_y: i32 = if dim == world::DIM_OVERWORLD { -64 } else { 0 };
+    let max_y: i32 = if dim == world::DIM_NETHER { 127 } else if dim == world::DIM_END { 255 } else { 319 };
+    if x < -30000000 || x >= 30000000 || z < -30000000 || z >= 30000000 || y < min_y || y > max_y {
+        return 0, 0, 0, 0, data_err(res, "That position is out of this world!");
+    }
+    return dim, x, y, z, true;
+}
+
+fn data_parse_snbt_number(tok: const u8[:]) -> f64, bool {
+    if tok.len == 0 { return 0.0, false; }
+    let last = ascii_lower(tok[tok.len - 1]);
+    if tok.len > 1 && (last == 'b' || last == 's' || last == 'l' || last == 'f' || last == 'd') {
+        let body = tok[..tok.len - 1];
+        if last == 'b' || last == 's' {
+            let v, ok = parse_strict_i64(body);
+            let lim: i64 = if last == 'b' { 127 } else { 32767 };
+            if !ok || v < -lim - 1 || v > lim { return 0.0, false; }
+            return parse_f64(body);
+        }
+        if last == 'l' {
+            let v, ok = parse_strict_i64(body);
+            return if ok { v } else { 0.0 }, ok;
+        }
+        let fv, ok_f = parse_f64(body);
+        return fv, ok_f && fv == fv && (fv - fv) == 0.0;
+    }
+    let fv, ok_f = parse_f64(tok);
+    if ok_f && fv == fv && (fv - fv) == 0.0 { return fv, true; }
+    let iv, ok_i = parse_strict_i64(tok);
+    return if ok_i { iv } else { 0.0 }, ok_i;
+}
+
+fn data_finish_get(label: const u8[:], path: const u8[:], vbuf: const u8[:], is_num: bool, nv: f64, has_scale: bool, scale_tok: const u8[:], is_entity: bool, res: CommandResult&) -> bool {
+    var buf: u8[>..] = [];
+    if has_scale {
+        let scale, ok_sc = parse_f64(scale_tok);
+        if !ok_sc || !(scale == scale && (scale - scale) == 0.0) { return fail_cmd(res, "Invalid scale factor"); }
+        if !is_num { return fail_cmd(res, "Can't get scaled value of non-numeric tag"); }
+        let scaled = nv * scale;
+        if !(scaled == scaled && (scaled - scaled) == 0.0) { return fail_cmd(res, "Scaled value overflow"); }
+        res.arg_i32 = data_f64_to_i32(scaled);
+        res.fx = scaled;
+        var sbuf: u8[>..] = [];
+        let fl = floor(scaled);
+        if scaled >= -2147483647.0 && scaled <= 2147483646.0 && abs(scaled - fl) < 0.000001 {
+            format(sbuf, fl as i64);
+        } else if scaled >= -2147483647.0 && scaled <= 2147483646.0 && abs(scaled - (fl + 1.0)) < 0.000001 {
+            format(sbuf, (fl + 1.0) as i64);
+        } else {
+            format(sbuf, scaled);
+        }
+        set_extra(res, sbuf);
+        format(buf, label, " ", path, " = ", sbuf, " (scale ", scale, ")");
+        set_out(res, buf);
+        return true;
+    }
+    if is_num { res.arg_i32 = data_f64_to_i32(nv); res.fx = nv; }
+    set_extra(res, vbuf);
+    if is_entity { format(buf, label, " has the following entity data: ", vbuf); } else { format(buf, label, " ", path, " = ", vbuf); }
+    set_out(res, buf);
+    return true;
+}
+
+fn data_append_snbt_key(out: u8[>..]&, key: const u8[:]) {
+    var quote = key.len == 0;
+    for i in key.len { if !is_brigadier_unquoted_char(key[i]) { quote = true; break; } }
+    if !quote { out.append(key); return; }
+    out.push('"');
+    for i in key.len {
+        if key[i] == '\\' || key[i] == '"' { out.push('\\'); }
+        out.push(key[i]);
+    }
+    out.push('"');
+}
+
+fn data_extract_snbt_key(s: const u8[:], pos: i64&, out_key: u8[..64]&) -> bool {
+    out_key.clear();
+    skip_snbt_ws(s, pos);
+    if pos >= s.len { return false; }
+    if s[pos] == '"' || s[pos] == '\'' {
+        let q = s[pos];
+        pos++;
+        while pos < s.len {
+            let c = s[pos];
+            if c == '\\' {
+                if pos + 1 >= s.len || out_key.len >= MAX_DATA_KEY_LEN { return false; }
+                out_key.push(s[pos + 1]);
+                pos += 2;
+                continue;
+            }
+            if c == q { pos++; return out_key.len > 0; }
+            if out_key.len >= MAX_DATA_KEY_LEN { return false; }
+            out_key.push(c);
+            pos++;
+        }
+        return false;
+    }
+    let ks, ke = parse_snbt_unquoted_token(s, pos);
+    if ke <= ks || ke - ks > MAX_DATA_KEY_LEN { return false; }
+    for i in ks..ke { out_key.push(s[i]); }
+    return true;
+}
+
+fn data_upsert_pair(pairs: DataKvPair[>..]&, key: const u8[:], val: const u8[:]) -> bool {
+    for i in pairs.len { if pairs[i].key == key { copy_wb_128(pairs[i].val, val); return true; } }
+    if pairs.len >= MAX_DATA_COMPOUND_PAIRS { return false; }
+    var kv = DataKvPair {};
+    copy_wb_64(kv.key, key);
+    copy_wb_128(kv.val, val);
+    pairs.push(kv);
+    return true;
+}
+
+fn data_parse_compound_pairs(raw: const u8[:], pairs: DataKvPair[>..]&) -> bool {
+    pairs.clear();
+    let sk, ok_s = parse_snbt(raw);
+    let is_cmp = match sk { Compound => true, _ => false };
+    if !ok_s || !is_cmp { return false; }
+    var pos: i64 = 0;
+    skip_snbt_ws(raw, pos);
+    if pos >= raw.len || raw[pos] != '{' { return false; }
+    pos++;
+    skip_snbt_ws(raw, pos);
+    if pos < raw.len && raw[pos] == '}' { return true; }
+    loop {
+        var key: u8[..64] = "";
+        if !data_extract_snbt_key(raw, pos, key) { return false; }
+        skip_snbt_ws(raw, pos);
+        if pos >= raw.len || raw[pos] != ':' { return false; }
+        pos++;
+        skip_snbt_ws(raw, pos);
+        let vs = pos;
+        let _, ok_v = parse_snbt_value(raw, pos, 1);
+        if !ok_v || pos <= vs || pos - vs > MAX_DATA_VAL_LEN { return false; }
+        if !data_upsert_pair(pairs, key, raw[vs..pos]) { return false; }
+        skip_snbt_ws(raw, pos);
+        if pos >= raw.len { return false; }
+        if raw[pos] == ',' {
+            pos++;
+            skip_snbt_ws(raw, pos);
+            if pos < raw.len && raw[pos] == '}' { return true; }
+            continue;
+        }
+        return raw[pos] == '}';
+    }
+}
+
+fn data_is_balanced_list(s: const u8[:]) -> bool {
+    if s.len < 2 || s[0] != '[' || s[s.len - 1] != ']' { return false; }
+    var depth: i32 = 0;
+    var q:     u8  = 0;
+    var esc = false;
+    for i in s.len {
+        let c = s[i];
+        if esc { esc = false; continue; }
+        if q != 0 { if c == '\\' { esc = true; } else if c == q { q = 0; } continue; }
+        if c == '"' || c == '\'' { q = c; } else if c == '[' { depth++; } else if c == ']' {
+            depth--;
+            if depth < 0 || (depth == 0 && i != s.len - 1) { return false; }
+        }
+    }
+    return depth == 0 && q == 0 && !esc;
+}
+
+fn data_format_storage_compound(sid: const u8[:], out: u8[>..]&) -> i32 {
+    out.clear();
+    out.push('{');
+    var count: i32 = 0;
+    for i in g_data_storage.entries.len {
+        if eq_ci(g_data_storage.entries[i].storage_id, sid) {
+            if count > 0 { out.push(','); }
+            data_append_snbt_key(out, g_data_storage.entries[i].key_path);
+            out.push(':');
+            out.append(g_data_storage.entries[i].value_snbt);
+            count++;
+        }
+    }
+    out.push('}');
+    return count;
+}
+
+fn data_format_block_compound(w: world::World&, dim: i32, x: i32, y: i32, z: i32, out: u8[>..]&) -> u16, i32 {
+    let bid = world::get_block_dim(w, dim, x, y, z);
+    var bname: u8[>..] = [];
+    blocks::append_name(bid, bname);
+    out.clear();
+    format(out, "{id:\"", bname, "\",x:", x, ",y:", y, ",z:", z);
+    var count: i32 = 4;
+    for i in g_block_data.entries.len {
+        if g_block_data.entries[i].dim == dim && g_block_data.entries[i].x == x && g_block_data.entries[i].y == y && g_block_data.entries[i].z == z && !data_is_builtin_block_key(g_block_data.entries[i].key_path) {
+            out.push(',');
+            data_append_snbt_key(out, g_block_data.entries[i].key_path);
+            out.push(':');
+            out.append(g_block_data.entries[i].value_snbt);
+            count++;
+        }
+    }
+    out.push('}');
+    return bid, count;
+}
+
+fn data_read_block_field(w: world::World&, dim: i32, x: i32, y: i32, z: i32, path: const u8[:], out: u8[>..]&) -> u16, bool, bool, f64 {
+    let bid = world::get_block_dim(w, dim, x, y, z);
+    out.clear();
+    if path == "id" { var bname: u8[>..] = []; blocks::append_name(bid, bname); format(out, "\"", bname, "\""); return bid, true, false, 0.0; }
+    if path == "x" { format(out, x); let v: f64 = x; return bid, true, true, v; }
+    if path == "y" { format(out, y); let v: f64 = y; return bid, true, true, v; }
+    if path == "z" { format(out, z); let v: f64 = z; return bid, true, true, v; }
+    let idx = data_block_find(dim, x, y, z, path);
+    if idx < 0 { return bid, false, false, 0.0; }
+    out.append(g_block_data.entries[idx].value_snbt);
+    let nv, is_num = data_parse_snbt_number(out);
+    return bid, true, is_num, nv;
+}
+
+fn data_format_player_compound(pmgr: player::Manager&, pidx: i64, out: u8[>..]&) {
+    let slot_i: i32         = pmgr.players[pidx].selected_slot;
+    let air_i:  i32         = pmgr.players[pidx].air_supply;
+    let og:     const u8[:] = if pmgr.players[pidx].on_ground { "1b" } else { "0b" };
+    var p1: u8[>..] = [];
+    var p2: u8[>..] = [];
+    var p3: u8[>..] = [];
+    format(p1, "{Pos:[", pmgr.players[pidx].x, "d,", pmgr.players[pidx].y, "d,", pmgr.players[pidx].z, "d],Health:", pmgr.players[pidx].health, "f");
+    format(p2, ",foodLevel:", pmgr.players[pidx].hunger_state.food, ",playerGameType:", pmgr.players[pidx].gamemode, ",SelectedItemSlot:", slot_i, ",XpLevel:", pmgr.players[pidx].xp_state.level);
+    format(p3, ",Air:", air_i, "s,Fire:", pmgr.players[pidx].fire_ticks, "s,OnGround:", og, ",Dimension:\"", data_dim_id(pmgr.players[pidx].dim), "\"}");
+    out.clear();
+    out.append(p1);
+    out.append(p2);
+    out.append(p3);
+}
+
+fn data_read_player_field(pmgr: player::Manager&, pidx: i64, path: const u8[:], out: u8[>..]&) -> bool, bool, f64 {
+    out.clear();
+    if path == "Pos" { format(out, "[", pmgr.players[pidx].x, "d,", pmgr.players[pidx].y, "d,", pmgr.players[pidx].z, "d]"); return true, false, 0.0; }
+    if path == "Pos[0]" { format(out, pmgr.players[pidx].x, "d"); return true, true, pmgr.players[pidx].x; }
+    if path == "Pos[1]" { format(out, pmgr.players[pidx].y, "d"); return true, true, pmgr.players[pidx].y; }
+    if path == "Pos[2]" { format(out, pmgr.players[pidx].z, "d"); return true, true, pmgr.players[pidx].z; }
+    if path == "Health" { format(out, pmgr.players[pidx].health, "f"); let v: f64 = pmgr.players[pidx].health; return true, true, v; }
+    if path == "foodLevel" { format(out, pmgr.players[pidx].hunger_state.food); let v: f64 = pmgr.players[pidx].hunger_state.food; return true, true, v; }
+    if path == "playerGameType" { format(out, pmgr.players[pidx].gamemode); let v: f64 = pmgr.players[pidx].gamemode; return true, true, v; }
+    if path == "SelectedItemSlot" { let si: i32 = pmgr.players[pidx].selected_slot; format(out, si); let v: f64 = si; return true, true, v; }
+    if path == "XpLevel" { format(out, pmgr.players[pidx].xp_state.level); let v: f64 = pmgr.players[pidx].xp_state.level; return true, true, v; }
+    if path == "Air" { let ai: i32 = pmgr.players[pidx].air_supply; format(out, ai, "s"); let v: f64 = ai; return true, true, v; }
+    if path == "Fire" { format(out, pmgr.players[pidx].fire_ticks, "s"); let v: f64 = pmgr.players[pidx].fire_ticks; return true, true, v; }
+    if path == "OnGround" { let og = pmgr.players[pidx].on_ground; out.append(if og { "1b" } else { "0b" }); return true, true, if og { 1.0 } else { 0.0 }; }
+    if path == "Dimension" { format(out, "\"", data_dim_id(pmgr.players[pidx].dim), "\""); return true, false, 0.0; }
+    return false, false, 0.0;
+}
+
+fn data_resolve_single_player(pmgr: player::Manager&, sender: const u8[:], token: const u8[:], res: CommandResult&) -> i64 {
+    let targets, ok_sel = resolve_targets(pmgr, sender, token);
+    if !ok_sel { let _ = data_err(res, "Invalid entity selector"); return -1; }
+    if targets.indices.len == 0 { let _ = data_err(res, "No entity was found"); return -1; }
+    if targets.indices.len > 1 { let _ = data_err(res, "Only one entity is allowed, but the provided selector allows more than one"); return -1; }
+    return targets.indices[0];
+}
+
+fn data_kv_set(is_block: bool, sid: const u8[:], dim: i32, x: i32, y: i32, z: i32, key: const u8[:], val: const u8[:], res: CommandResult&) -> bool {
+    if key.len == 0 || key.len > MAX_DATA_KEY_LEN { return data_err(res, if is_block { "Block key path must be 1..64 bytes" } else { "Storage key path must be 1..64 bytes" }); }
+    if is_block && data_is_builtin_block_key(key) { return data_err(res, "Cannot modify read-only block metadata field"); }
+    if val.len == 0 || val.len > MAX_DATA_VAL_LEN { return data_err(res, "Data value must be 1..128 bytes"); }
+    if is_block {
+        let idx = data_block_find(dim, x, y, z, key);
+        if idx >= 0 { copy_wb_128(g_block_data.entries[idx].value_snbt, val); return true; }
+        if g_block_data.entries.len >= MAX_BLOCK_DATA_ENTRIES { return data_err(res, "Block data limit reached (256 entries)"); }
+        var rec = BlockDataEntry { dim: dim, x: x, y: y, z: z };
+        copy_wb_64(rec.key_path, key);
+        copy_wb_128(rec.value_snbt, val);
+        g_block_data.entries.push(rec);
+        return true;
+    }
+    let idx = data_storage_find(sid, key);
+    if idx >= 0 { copy_wb_128(g_data_storage.entries[idx].value_snbt, val); return true; }
+    if g_data_storage.entries.len >= MAX_DATA_STORAGE_ENTRIES { return data_err(res, "Storage data limit reached (256 entries)"); }
+    var rec = DataStorageEntry {};
+    copy_wb_64(rec.storage_id, sid);
+    copy_wb_64(rec.key_path, key);
+    copy_wb_128(rec.value_snbt, val);
+    g_data_storage.entries.push(rec);
+    return true;
+}
+
+fn data_kv_merge_snbt(is_block: bool, sid: const u8[:], dim: i32, x: i32, y: i32, z: i32, raw: const u8[:], res: CommandResult&) -> bool {
+    var pairs: DataKvPair[>..] = [];
+    if !data_parse_compound_pairs(raw, pairs) { return data_err(res, "Invalid SNBT compound for /data merge"); }
+    if pairs.len == 0 { return data_err(res, "Nothing changed. The specified properties already have these values"); }
+    var mut_cnt: i64 = 0;
+    var needed:  i64 = 0;
+    for i in pairs.len {
+        if is_block && data_is_builtin_block_key(pairs[i].key) { continue; }
+        mut_cnt++;
+        let found = if is_block { data_block_find(dim, x, y, z, pairs[i].key) } else { data_storage_find(sid, pairs[i].key) };
+        if found < 0 { needed++; }
+    }
+    if is_block && mut_cnt == 0 { return data_err(res, "Cannot modify read-only block metadata field"); }
+    if is_block && g_block_data.entries.len + needed > MAX_BLOCK_DATA_ENTRIES { return data_err(res, "Block data limit reached (256 entries)"); }
+    if !is_block && g_data_storage.entries.len + needed > MAX_DATA_STORAGE_ENTRIES { return data_err(res, "Storage data limit reached (256 entries)"); }
+    for i in pairs.len {
+        if is_block && data_is_builtin_block_key(pairs[i].key) { continue; }
+        if !data_kv_set(is_block, sid, dim, x, y, z, pairs[i].key, pairs[i].val, res) { return false; }
+    }
+    return true;
+}
+
+fn data_kv_remove(is_block: bool, sid: const u8[:], dim: i32, x: i32, y: i32, z: i32, key: const u8[:], res: CommandResult&) -> bool {
+    if key.len == 0 || key.len > MAX_DATA_KEY_LEN { return data_err(res, if is_block { "Block key path must be 1..64 bytes" } else { "Storage key path must be 1..64 bytes" }); }
+    if is_block {
+        let idx = data_block_find(dim, x, y, z, key);
+        if idx < 0 { return data_err(res, "Nothing changed. The specified properties already have these values"); }
+        let last = g_block_data.entries.len - 1;
+        if idx != last { g_block_data.entries[idx] = g_block_data.entries[last]; }
+        let _ = g_block_data.entries.pop();
+        return true;
+    }
+    let idx = data_storage_find(sid, key);
+    if idx < 0 { return data_err(res, "Nothing changed. The specified properties already have these values"); }
+    let last = g_data_storage.entries.len - 1;
+    if idx != last { g_data_storage.entries[idx] = g_data_storage.entries[last]; }
+    let _ = g_data_storage.entries.pop();
+    return true;
+}
+
+fn data_resolve_modify_value(args: ArgList&, nargs: i64, mi: i64, sender: const u8[:], w: world::World&, pmgr: player::Manager&, out: u8[>..]&, res: CommandResult&) -> bool {
+    out.clear();
+    if mi > nargs { return data_err(res, "Expected 'value' or 'from' in /data modify"); }
+    let mode = lower_copy32(args.tokens[mi]);
+    if mode == "value" {
+        if nargs != mi + 1 { return data_err(res, "Usage: /data modify ... <set|append|prepend|merge> value <val>"); }
+        let raw = args.tokens[mi + 1];
+        if raw.len == 0 || raw.len > MAX_DATA_VAL_LEN { return data_err(res, "Data value must be 1..128 bytes"); }
+        out.append(raw);
+        return true;
+    }
+    if mode != "from" || mi + 1 > nargs { return data_err(res, "Expected 'value' or 'from <storage|block|entity>' in /data modify"); }
+    let si = mi + 1;
+    let skind = lower_copy32(args.tokens[si]);
+    if skind == "storage" && (nargs == si + 1 || nargs == si + 2) {
+        let sid = args.tokens[si + 1];
+        if sid.len == 0 || sid.len > MAX_DATA_KEY_LEN { return data_err(res, "Storage ID must be 1..64 bytes"); }
+        if nargs == si + 1 { let _ = data_format_storage_compound(sid, out); } else {
+            let idx = data_storage_find(sid, args.tokens[si + 2]);
+            if idx < 0 { return data_err(res, "Found no elements matching path"); }
+            out.append(g_data_storage.entries[idx].value_snbt);
+        }
+    } else if skind == "block" && (nargs == si + 3 || nargs == si + 4) {
+        let sdim, sx, sy, sz, ok_p = data_parse_block_pos(args, si + 1, sender, pmgr, res);
+        if !ok_p { return false; }
+        if nargs == si + 3 { let _, _ = data_format_block_compound(w, sdim, sx, sy, sz, out); } else {
+            let _, found, _, _ = data_read_block_field(w, sdim, sx, sy, sz, args.tokens[si + 4], out);
+            if !found { return data_err(res, "Found no elements matching path"); }
+        }
+    } else if skind == "entity" && (nargs == si + 1 || nargs == si + 2) {
+        let pidx = data_resolve_single_player(pmgr, sender, args.tokens[si + 1], res);
+        if pidx < 0 { return false; }
+        if nargs == si + 1 { data_format_player_compound(pmgr, pidx, out); } else {
+            let found, _, _ = data_read_player_field(pmgr, pidx, args.tokens[si + 2], out);
+            if !found { return data_err(res, "Found no elements matching path"); }
+        }
+    } else {
+        return data_err(res, "Usage: /data modify ... from <storage|block|entity> ...");
+    }
+    if out.len > MAX_DATA_VAL_LEN { return data_err(res, "Data value exceeds 128-byte limit"); }
+    return true;
+}
+
+fn data_apply_modify_op(action: const u8[:], has_cur: bool, cur: const u8[:], src: const u8[:], out: u8[>..]&, res: CommandResult&) -> bool {
+    out.clear();
+    if action == "set" {
+        if src.len == 0 || src.len > MAX_DATA_VAL_LEN { return data_err(res, "Data value must be 1..128 bytes"); }
+        out.append(src);
+        return true;
+    }
+    if action == "append" || action == "prepend" {
+        if !has_cur {
+            if src.len + 2 > MAX_DATA_VAL_LEN { return data_err(res, "Data value exceeds 128-byte limit"); }
+            out.push('['); out.append(src); out.push(']');
+            return true;
+        }
+        if !data_is_balanced_list(cur) { return data_err(res, "Target path is not a list"); }
+        var pfx: i64 = 1;
+        skip_snbt_ws(cur, pfx);
+        if pfx + 1 < cur.len - 1 && cur[pfx + 1] == ';' && (cur[pfx] == 'B' || cur[pfx] == 'I' || cur[pfx] == 'L') { pfx += 2; } else { pfx = 1; }
+        var is_pos = pfx;
+        skip_snbt_ws(cur, is_pos);
+        var ie_pos = cur.len - 1;
+        while ie_pos > is_pos && (cur[ie_pos - 1] == ' ' || cur[ie_pos - 1] == '\t') { ie_pos--; }
+        let ilen = ie_pos - is_pos;
+        let sep: i64 = if ilen > 0 { 1 } else { 0 };
+        if pfx + ilen + sep + src.len + 1 > MAX_DATA_VAL_LEN { return data_err(res, "Data value exceeds 128-byte limit"); }
+        out.append(cur[..pfx]);
+        if ilen == 0 { out.append(src); } else if action == "append" { out.append(cur[is_pos..ie_pos]); out.push(','); out.append(src); } else { out.append(src); out.push(','); out.append(cur[is_pos..ie_pos]); }
+        out.push(']');
+        return true;
+    }
+    if action == "merge" {
+        var sp: DataKvPair[>..] = [];
+        if !data_parse_compound_pairs(src, sp) { return data_err(res, "Expected SNBT compound for merge"); }
+        var dp: DataKvPair[>..] = [];
+        if has_cur && !data_parse_compound_pairs(cur, dp) { return data_err(res, "Target path is not a compound"); }
+        for i in sp.len { if !data_upsert_pair(dp, sp[i].key, sp[i].val) { return data_err(res, "Compound merge exceeded key limit"); } }
+        out.push('{');
+        for i in dp.len {
+            if i > 0 { out.push(','); }
+            data_append_snbt_key(out, dp[i].key);
+            out.push(':');
+            out.append(dp[i].val);
+            if out.len >= MAX_DATA_VAL_LEN { return data_err(res, "Data value exceeds 128-byte limit"); }
+        }
+        out.push('}');
+        return true;
+    }
+    return data_err(res, "Expected 'set', 'append', 'prepend', or 'merge' in /data modify");
+}
+
+fn data_kv_modify(is_block: bool, sid: const u8[:], dim: i32, x: i32, y: i32, z: i32, key_idx: i64, args: ArgList&, nargs: i64, sender: const u8[:], w: world::World&, pmgr: player::Manager&, res: CommandResult&) -> bool {
+    let key = args.tokens[key_idx];
+    if key.len == 0 || key.len > MAX_DATA_KEY_LEN { return data_err(res, if is_block { "Block key path must be 1..64 bytes" } else { "Storage key path must be 1..64 bytes" }); }
+    if is_block && data_is_builtin_block_key(key) { return data_err(res, "Cannot modify read-only block metadata field"); }
+    var src_val: u8[>..] = [];
+    if !data_resolve_modify_value(args, nargs, key_idx + 2, sender, w, pmgr, src_val, res) { return false; }
+    let idx = if is_block { data_block_find(dim, x, y, z, key) } else { data_storage_find(sid, key) };
+    var cur: u8[>..] = [];
+    if idx >= 0 {
+        if is_block { cur.append(g_block_data.entries[idx].value_snbt); } else { cur.append(g_data_storage.entries[idx].value_snbt); }
+    }
+    let action = lower_copy32(args.tokens[key_idx + 1]);
+    var next_val: u8[>..] = [];
+    if !data_apply_modify_op(action, idx >= 0, cur, src_val, next_val, res) { return false; }
+    if !data_kv_set(is_block, sid, dim, x, y, z, key, next_val, res) { return false; }
+    set_extra(res, next_val);
+    return true;
+}
+
+fn dispatch_data_kv(is_block: bool, op: const u8[:], args: ArgList&, nargs: i64, sender: const u8[:], w: world::World&, pmgr: player::Manager&, res: CommandResult&) -> bool {
+    let base: i64 = if is_block { 5 } else { 3 };
+    if nargs < base { return fail_cmd(res, "Usage: /data <get|merge|remove|modify> <block|storage> ..."); }
+    let sid: const u8[:] = args.tokens[3];
+    var dim: i32     = 0;
+    var x:   i32     = 0;
+    var y:   i32     = 0;
+    var z:   i32     = 0;
+    var lbl: u8[>..] = [];
+    if is_block {
+        let pd, px, py, pz, ok_p = data_parse_block_pos(args, 3, sender, pmgr, res);
+        if !ok_p { return true; }
+        dim = pd; x = px; y = py; z = pz;
+        res.x1 = x; res.y1 = y; res.z1 = z; res.dim = dim;
+        format(lbl, x, ", ", y, ", ", z);
+    } else {
+        if sid.len == 0 || sid.len > MAX_DATA_KEY_LEN { return fail_cmd(res, "Storage ID must be 1..64 bytes"); }
+        format(lbl, "Storage ", sid);
+    }
+    var buf: u8[>..] = [];
+    if op == "get" && nargs == base {
+        var snbt: u8[>..] = [];
+        if is_block {
+            let bid, cnt = data_format_block_compound(w, dim, x, y, z, snbt);
+            res.block_id = bid; res.arg_i32 = cnt;
+            format(buf, lbl, " has the following block data: ", snbt);
+        } else {
+            res.arg_i32 = data_format_storage_compound(sid, snbt);
+            format(buf, lbl, " has the following contents: ", snbt);
+        }
+        set_extra(res, snbt);
+        set_out(res, buf);
+        return true;
+    }
+    if op == "get" && (nargs == base + 1 || nargs == base + 2) {
+        let path = args.tokens[base + 1];
+        if path.len == 0 || path.len > MAX_DATA_KEY_LEN { return fail_cmd(res, if is_block { "Block key path must be 1..64 bytes" } else { "Storage key path must be 1..64 bytes" }); }
+        var vbuf: u8[>..] = [];
+        var is_num = false;
+        var nv: f64 = 0.0;
+        if is_block {
+            let bid, found, b_num, b_nv = data_read_block_field(w, dim, x, y, z, path, vbuf);
+            res.block_id = bid;
+            if !found { return fail_cmd(res, "Found no elements matching path"); }
+            is_num = b_num; nv = b_nv;
+        } else {
+            let idx = data_storage_find(sid, path);
+            if idx < 0 { return fail_cmd(res, "Found no elements matching path"); }
+            vbuf.append(g_data_storage.entries[idx].value_snbt);
+            let s_nv, s_num = data_parse_snbt_number(vbuf);
+            is_num = s_num; nv = s_nv;
+        }
+        if nargs == base + 2 { return data_finish_get(lbl, path, vbuf, is_num, nv, true, args.tokens[base + 2], false, res); }
+        return data_finish_get(lbl, path, vbuf, is_num, nv, false, "", false, res);
+    }
+    if is_block { res.block_id = world::get_block_dim(w, dim, x, y, z); }
+    var ok_mut = false;
+    var is_rem = false;
+    if op == "merge" && nargs == base + 1 {
+        if !data_kv_merge_snbt(is_block, sid, dim, x, y, z, args.tokens[base + 1], res) { return true; }
+        ok_mut = true;
+    } else if op == "merge" && nargs == base + 2 {
+        if !data_kv_set(is_block, sid, dim, x, y, z, args.tokens[base + 1], args.tokens[base + 2], res) { return true; }
+        ok_mut = true;
+    } else if op == "remove" && nargs == base + 1 {
+        if !data_kv_remove(is_block, sid, dim, x, y, z, args.tokens[base + 1], res) { return true; }
+        ok_mut = true; is_rem = true;
+    } else if op == "modify" && nargs >= base + 4 {
+        if !data_kv_modify(is_block, sid, dim, x, y, z, base + 1, args, nargs, sender, w, pmgr, res) { return true; }
+        ok_mut = true;
+    }
+    if !ok_mut { return fail_cmd(res, "Usage: /data <get|merge|remove|modify> <block|storage> ..."); }
+    if is_block { format(buf, "Modified block data of ", lbl); set_out(res, buf); } else { set_out(res, if is_rem { "Removed storage data" } else { "Modified storage data" }); }
+    return true;
+}
+
+fn dispatch_data_entity(op: const u8[:], args: ArgList&, nargs: i64, sender: const u8[:], pmgr: player::Manager&, res: CommandResult&) -> bool {
+    let pidx = data_resolve_single_player(pmgr, sender, args.tokens[3], res);
+    if pidx < 0 { return true; }
+    set_target(res, pmgr.players[pidx].username);
+    if op == "merge" || op == "remove" || op == "modify" {
+        if nargs < 4 { return fail_cmd(res, "Usage: /data <get|merge|remove|modify> entity <target> ..."); }
+        return fail_cmd(res, "Cannot modify player data");
+    }
+    if op == "get" && nargs == 3 {
+        var snbt: u8[>..] = [];
+        data_format_player_compound(pmgr, pidx, snbt);
+        res.arg_i32 = 10;
+        set_extra(res, snbt);
+        var buf: u8[>..] = [];
+        format(buf, pmgr.players[pidx].username, " has the following entity data: ", snbt);
+        set_out(res, buf);
+        return true;
+    }
+    if op == "get" && (nargs == 4 || nargs == 5) {
+        let path = args.tokens[4];
+        if path.len == 0 || path.len > MAX_DATA_KEY_LEN { return fail_cmd(res, "Entity NBT path must be 1..64 bytes"); }
+        var vbuf: u8[>..] = [];
+        let found, is_num, nv = data_read_player_field(pmgr, pidx, path, vbuf);
+        if !found { return fail_cmd(res, "Found no elements matching path"); }
+        if nargs == 5 { return data_finish_get(pmgr.players[pidx].username, path, vbuf, is_num, nv, true, args.tokens[5], true, res); }
+        return data_finish_get(pmgr.players[pidx].username, path, vbuf, is_num, nv, false, "", true, res);
+    }
+    return fail_cmd(res, "Usage: /data <get|merge|remove|modify> entity <target> [path] [scale]");
+}
+
+fn dispatch_data(args: ArgList&, nargs: i64, sender: const u8[:], is_console: bool, w: world::World&, pmgr: player::Manager&, perms: permission::Engine&, res: CommandResult&) -> bool {
+    if !check_perm_level(sender, is_console, perms, "data", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "data"); return true; }
+    if nargs < 3 { return fail_cmd(res, "Usage: /data <get|merge|remove|modify> <block|entity|storage> ..."); }
+    let op = lower_copy32(args.tokens[1]);
+    if op != "get" && op != "merge" && op != "remove" && op != "modify" { return fail_cmd(res, "Usage: /data <get|merge|remove|modify> <block|entity|storage> ..."); }
+    let kind = lower_copy32(args.tokens[2]);
+    if kind == "storage" { return dispatch_data_kv(false, op, args, nargs, sender, w, pmgr, res); }
+    if kind == "block" { return dispatch_data_kv(true, op, args, nargs, sender, w, pmgr, res); }
+    if kind == "entity" { return dispatch_data_entity(op, args, nargs, sender, pmgr, res); }
+    return fail_cmd(res, "Expected 'block', 'entity', or 'storage' target in /data");
 }
 
 // Parse Vanilla 26.3 tick duration token: plain integer, <n>t (ticks), <n>s (seconds * 20), <n>d (days * 24000).

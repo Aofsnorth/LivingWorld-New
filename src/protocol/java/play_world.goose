@@ -26,7 +26,7 @@ const PLAYER_CMD_STOP_SLEEPING:     i32 = 0;
 const PLAYER_CMD_STOP_RIDING_JUMP:  i32 = 4;
 const PLAYER_CMD_OPEN_INVENTORY:    i32 = 5;
 const PLAYER_CMD_START_FALL_FLYING: i32 = 6;
-const JAVA_ANIM_WAKE_UP:            u8  = 2;
+const JAVA_ANIM_WAKE_UP:            u8  = 0; // Protocol 777 java_packets::ANIMATE_ACTION_WAKE_UP
 
 // Vanilla ServerGamePacketListenerImpl.containsInvalidValues coordinate bounds.
 const MAX_ACCEPT_TP_XZ:     f64 = 30000000.0;
@@ -119,7 +119,7 @@ fn handle_play_world(
                 p.on_ground = on_ground;
             }
             if rot_changed {
-                broadcast_move_rot_fast(s, c.fd, eid, yaw, pitch, on_ground);
+                broadcast_move_rot_fast(s, pmgr, p.dim, c.fd, eid, yaw, pitch, on_ground);
             }
         }
     } else if pid == java_packets::SB_PLAY_ACCEPT_TELEPORT {

@@ -228,7 +228,9 @@ fn dismount(bidx: i64, player_eid: i32, origin: u8) -> bool {
         return true;
     }
     if g_boats[bidx].passenger_id != player_eid { return false; }
-    g_boats[bidx].passenger_id = -1;
+    // Vanilla Entity.removePassenger compacts the passenger list so seat 1 promotes to driver (seat 0).
+    g_boats[bidx].passenger_id = g_boats[bidx].second_passenger_id;
+    g_boats[bidx].second_passenger_id = -1;
     push_event(SyncEvent {
         kind:         EV_DISMOUNT,
         origin:       origin,
@@ -253,6 +255,7 @@ fn dismount_player(player_eid: i32, origin: u8) -> i32 {
 
 fn move_to(bidx: i64, x: f64, y: f64, z: f64, yaw: f32, origin: u8) {
     if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive { return; }
+    if (x - x) != 0.0 || (y - y) != 0.0 || (z - z) != 0.0 || (yaw - yaw) != 0.0 { return; }
     g_boats[bidx].x = x;
     g_boats[bidx].y = y;
     g_boats[bidx].z = z;
@@ -342,13 +345,37 @@ fn damage_boat_dim(bidx: i64, dim: i32, amount: f32, instant_break: bool, origin
     return damage_boat(bidx, amount, instant_break, origin);
 }
 
-// --- MB13: 2-Passenger Boats, Surface Friction (Ice/Blue Ice/Water/Land) & Bubble Column Sink ---
+// --- MB13 / VP-MB10: 2-Passenger Boats, Vanilla Surface Friction, Buoyancy & Bubble Column Sink ---
 
-const BOAT_FRICTION_LAND:     f64 = 0.45;
-const BOAT_FRICTION_WATER:    f64 = 0.90;
-const BOAT_FRICTION_ICE:      f64 = 0.98;
-const BOAT_FRICTION_BLUE_ICE: f64 = 0.989;
-const BOAT_BUBBLE_SINK_TICKS: i32 = 60;
+const BOAT_WIDTH:                 f64 = 1.375;
+const BOAT_HEIGHT:                f64 = 0.5625;
+const BOAT_GRAVITY:               f64 = 0.04;
+const BOAT_UNDER_FLOWING_GRAVITY: f64 = 0.0007;
+const BOAT_UNDER_WATER_BUOYANCY:  f64 = 0.01;
+const BOAT_MAX_PASSENGERS:        i32 = 2;
+const BOAT_MAX_PASSENGERS_CHEST:  i32 = 1;
+
+// Vanilla AbstractBoat.floatBoat() / BlockBehaviour.Properties friction values.
+const BOAT_FRICTION_UNDERWATER: f64 = 0.45;
+const BOAT_FRICTION_LAND:       f64 = 0.60;
+const BOAT_FRICTION_SLIME:      f64 = 0.80;
+const BOAT_FRICTION_WATER:      f64 = 0.90;
+const BOAT_FRICTION_AIR:        f64 = 0.90;
+const BOAT_FRICTION_ICE:        f64 = 0.98;
+const BOAT_FRICTION_BLUE_ICE:   f64 = 0.989;
+const BOAT_BUBBLE_SINK_TICKS:   i32 = 60;
+
+enum BoatStatus {
+    InWater,
+    UnderWater,
+    UnderFlowingWater,
+    OnLand,
+    InAir,
+}
+
+fn max_passengers(is_chest_boat: bool) -> i32 {
+    return if is_chest_boat { BOAT_MAX_PASSENGERS_CHEST } else { BOAT_MAX_PASSENGERS };
+}
 
 fn boat_surface_friction(block_name: const u8[:]) -> f64 {
     if block_name == "minecraft:blue_ice" || block_name == "blue_ice" { return BOAT_FRICTION_BLUE_ICE; }
@@ -357,8 +384,59 @@ fn boat_surface_friction(block_name: const u8[:]) -> f64 {
         || block_name == "minecraft:frosted_ice" || block_name == "frosted_ice" {
         return BOAT_FRICTION_ICE;
     }
+    if block_name == "minecraft:slime_block" || block_name == "slime_block" { return BOAT_FRICTION_SLIME; }
     if block_name == "minecraft:water" || block_name == "water" { return BOAT_FRICTION_WATER; }
+    if block_name == "minecraft:air" || block_name == "air"
+        || block_name == "minecraft:cave_air" || block_name == "cave_air"
+        || block_name == "minecraft:void_air" || block_name == "void_air" {
+        return BOAT_FRICTION_AIR;
+    }
     return BOAT_FRICTION_LAND;
+}
+
+// Vanilla AbstractBoat.floatBoat() invFriction by immersion status.
+fn boat_status_friction(status: BoatStatus, land_friction: f64) -> f64 {
+    return match status {
+        InWater => BOAT_FRICTION_WATER,
+        UnderFlowingWater => BOAT_FRICTION_WATER,
+        UnderWater => BOAT_FRICTION_UNDERWATER,
+        InAir => BOAT_FRICTION_AIR,
+        OnLand => land_friction,
+    };
+}
+
+// Vanilla AbstractBoat.floatBoat() vertical velocity step (gravity + buoyancy).
+fn boat_step_vy(status: BoatStatus, cur_vy: f64, boat_y: f64, water_level: f64) -> f64 {
+    var vspeed:   f64 = -BOAT_GRAVITY;
+    var buoyancy: f64 = 0.0;
+    match status {
+        InWater => {
+            buoyancy = (water_level - boat_y) / BOAT_HEIGHT;
+        },
+        UnderFlowingWater => {
+            vspeed = -BOAT_UNDER_FLOWING_GRAVITY;
+        },
+        UnderWater => {
+            buoyancy = BOAT_UNDER_WATER_BUOYANCY;
+        },
+        _ => {},
+    }
+    var vy = cur_vy + vspeed;
+    if buoyancy > 0.0 {
+        vy = (vy + buoyancy * (BOAT_GRAVITY / 0.65)) * 0.75;
+    }
+    return vy;
+}
+
+// Vanilla AbstractBoat.tick() damage decay (-1.0 per tick).
+fn tick_damage(bidx: i64) {
+    if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive { return; }
+    if g_boats[bidx].damage > 0.0 {
+        g_boats[bidx].damage -= 1.0;
+        if g_boats[bidx].damage < 0.0 {
+            g_boats[bidx].damage = 0.0;
+        }
+    }
 }
 
 fn passenger_count(bidx: i64) -> i32 {

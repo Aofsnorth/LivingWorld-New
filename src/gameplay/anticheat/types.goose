@@ -18,8 +18,8 @@ const CHECK_AUTOCLICKER: i32 = 3;
 const CHECK_KILLAURA:    i32 = 4;
 const NUM_CHECKS:        i64 = 5;
 
-const WALK_SPEED:        f64 = 4.3;  // blocks/sec
-const SPRINT_SPEED:      f64 = 5.6;  // blocks/sec
+const WALK_SPEED:        f64 = 4.317; // Vanilla Java 26.3 blocks/sec
+const SPRINT_SPEED:      f64 = 5.612; // Vanilla Java 26.3 blocks/sec (1.3x walk)
 const SPEED_TOL:         f64 = 1.3;  // jump/ice/slime headroom
 const REACH_MAX:         f64 = 3.0;  // survival attack reach
 const REACH_TOL:         f64 = 1.0;  // hitbox radius + cross-edition/network tolerance
@@ -35,6 +35,27 @@ const MAX_REACH_SURVIVAL:  f64 = 6.0;
 const MAX_SPEED_PER_TICK:  f64 = 0.85;
 const MAX_AIR_TICKS:       i32 = 80;
 const MAX_PACKETS_PER_SEC: i32 = 200;
+
+// Vanilla Java 26.3 ServerGamePacketListenerImpl movement validation thresholds.
+const MOVED_TOO_QUICKLY_MAX_SQ:      f64 = 100.0;    // handleMovePlayer standard cap (blocks^2 / packet)
+const MOVED_TOO_QUICKLY_ELYTRA_SQ:   f64 = 300.0;    // handleMovePlayer isFallFlying() cap (blocks^2 / packet)
+const MOVED_TOO_QUICKLY_VEHICLE_SQ:  f64 = 100.0;    // handleMoveVehicle cap (blocks^2 / tick)
+const MOVED_TOO_QUICKLY_MAX_PACKETS: i32 = 5;        // deltaPackets clamp upper bound
+const MOVED_WRONGLY_THRESHOLD_SQ:    f64 = 0.0625;   // 0.25^2 blocks^2 post-collision discrepancy
+const FLOATING_DY_THRESHOLD:         f64 = -0.03125; // -1/32 blocks/tick; dy >= threshold counts as floating
+const MAX_VEHICLE_AIR_TICKS:         i32 = 80;       // aboveGroundVehicleTickCount kick threshold (4.0s)
+
+// Vanilla Java 26.3 Player.POSES hitbox widths, heights, and eye heights.
+const PLAYER_WIDTH:           f64 = 0.6;
+const PLAYER_WIDTH_SLEEPING:  f64 = 0.2;
+const PLAYER_HEIGHT_STANDING: f64 = 1.8;
+const PLAYER_HEIGHT_SNEAKING: f64 = 1.5;
+const PLAYER_HEIGHT_SWIMMING: f64 = 0.6; // swimming, crawling, fall-flying, spin-attack
+const PLAYER_HEIGHT_SLEEPING: f64 = 0.2;
+const PLAYER_EYE_STANDING:    f64 = 1.62;
+const PLAYER_EYE_SNEAKING:    f64 = 1.27;
+const PLAYER_EYE_SWIMMING:    f64 = 0.4;
+const PLAYER_EYE_SLEEPING:    f64 = 0.2;
 
 enum Mitigation {
     None,
@@ -104,18 +125,19 @@ struct Config {
 }
 
 struct PlayerCtx {
-    key:        u8[..40] = "",
-    name:       u8[..32] = "",
-    pos:        Vec3     = Vec3 {},
-    eye_height: f64      = 1.62,
-    yaw:        f64      = 0.0,
-    pitch:      f64      = 0.0,
-    sprinting:  bool     = false,
-    on_ground:  bool     = true,
-    latency_ms: i32      = 0,
-    tps:        f64      = 20.0,
-    exempt:     bool     = false,
-    dim:        i32      = 0,
+    key:           u8[..40] = "",
+    name:          u8[..32] = "",
+    pos:           Vec3     = Vec3 {},
+    eye_height:    f64      = 1.62,
+    yaw:           f64      = 0.0,
+    pitch:         f64      = 0.0,
+    sprinting:     bool     = false,
+    on_ground:     bool     = true,
+    elytra_flying: bool     = false,
+    latency_ms:    i32      = 0,
+    tps:           f64      = 20.0,
+    exempt:        bool     = false,
+    dim:           i32      = 0,
 }
 
 struct MoveEvent {
@@ -241,6 +263,22 @@ fn profile_decay(prof: Profile&) -> bool {
         }
     }
     return !any_nonzero;
+}
+
+// Returns Vanilla Java 26.3 player hitbox (width, height) for the given pose flags.
+fn player_hitbox_dims(sneaking: bool, swimming: bool, elytra_flying: bool, sleeping: bool) -> f64, f64 {
+    if sleeping { return PLAYER_WIDTH_SLEEPING, PLAYER_HEIGHT_SLEEPING; }
+    if swimming || elytra_flying { return PLAYER_WIDTH, PLAYER_HEIGHT_SWIMMING; }
+    if sneaking { return PLAYER_WIDTH, PLAYER_HEIGHT_SNEAKING; }
+    return PLAYER_WIDTH, PLAYER_HEIGHT_STANDING;
+}
+
+// Returns Vanilla Java 26.3 player eye height for the given pose flags.
+fn player_eye_height(sneaking: bool, swimming: bool, elytra_flying: bool, sleeping: bool) -> f64 {
+    if sleeping { return PLAYER_EYE_SLEEPING; }
+    if swimming || elytra_flying { return PLAYER_EYE_SWIMMING; }
+    if sneaking { return PLAYER_EYE_SNEAKING; }
+    return PLAYER_EYE_STANDING;
 }
 
 // --- Pure detection checks (matching Go checks.go) ---------------------------------

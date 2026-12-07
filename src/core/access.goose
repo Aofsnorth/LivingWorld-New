@@ -95,6 +95,7 @@ fn load_file(list: AccessList&, path: const u8[:]) -> bool {
     copy_path(list.path, path);
     var raw: u8[>..] = [];
     if !read_file(path, raw) { return false; }
+    list.entries.clear();
     var pos: i64 = 0;
     while pos < raw.len {
         var end = pos;

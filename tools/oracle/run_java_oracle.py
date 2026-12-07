@@ -42,7 +42,12 @@ _THIS_DIR = str(Path(__file__).resolve().parent)
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
-from java_pool import PortAllocator, is_tcp_port_free, kill_process_tree  # noqa: E402
+from java_pool import (  # noqa: E402
+    PortAllocator,
+    is_tcp_port_free,
+    kill_process_tree,
+    normalize_level_type,
+)
 from java_version import (  # noqa: E402
     EXPECTED_DATA_VERSION,
     EXPECTED_JAVA_VERSION,
@@ -166,7 +171,28 @@ class RconClient:
 
 
 def _escape_properties_value(val: str) -> str:
-    return val.replace("\\", "\\\\").replace(":", "\\:").replace("=", "\\=")
+    return (
+        val.replace("\\", "\\\\")
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+        .replace(":", "\\:")
+        .replace("=", "\\=")
+    )
+
+
+def _remove_dir_reliable(path: str, retries: int = 5, delay: float = 0.1) -> bool:
+    """Remove a temp directory reliably on Windows/POSIX, retrying transient handle locks."""
+    if not path or not os.path.isdir(path):
+        return True
+    for attempt in range(retries):
+        try:
+            shutil.rmtree(path)
+            return True
+        except OSError:
+            if attempt + 1 < retries:
+                time.sleep(delay)
+    shutil.rmtree(path, ignore_errors=True)
+    return not os.path.isdir(path)
 
 
 class JavaOracleServer:
@@ -191,12 +217,13 @@ class JavaOracleServer:
         jvm_args: list[str] | None = None,
         verify_version: bool = True,
         verify_status_ping: bool = True,
+        extra_properties: dict[str, str] | None = None,
     ):
         resolved_jar = jar_path if jar_path is not None else resolve_default_jar()
         self.jar_path = os.path.abspath(resolved_jar)
         self.seed = str(seed)
         self.port = int(port)
-        self.level_type = level_type
+        self.level_type = normalize_level_type(level_type)
         self.gamemode = gamemode
         self.difficulty = difficulty
         self.rcon_port = int(rcon_port)
@@ -209,11 +236,15 @@ class JavaOracleServer:
         self.jvm_args = list(jvm_args or [])
         self.verify_version = bool(verify_version)
         self.verify_status_ping = bool(verify_status_ping)
+        self.extra_properties: dict[str, str] = (
+            {str(k): str(v) for k, v in extra_properties.items()} if extra_properties else {}
+        )
 
         self._owns_dir = work_dir is None
         self.work_dir = os.path.abspath(work_dir) if work_dir else ""
         self.proc: subprocess.Popen[str] | None = None
         self._rcon: RconClient | None = None
+        self._stop_lock = threading.Lock()
         self._log_queue: queue.Queue[str] = queue.Queue()
         self.logs: list[str] = []
         self._reader_thread: threading.Thread | None = None
@@ -224,6 +255,7 @@ class JavaOracleServer:
         self.status_response: dict[str, Any] | None = None
 
         with _LIVE_SERVERS_LOCK:
+            _LIVE_SERVERS[:] = [ref for ref in _LIVE_SERVERS if ref() is not None]
             _LIVE_SERVERS.append(weakref.ref(self))
 
     def __enter__(self) -> "JavaOracleServer":
@@ -237,9 +269,14 @@ class JavaOracleServer:
         """Return True if the managed Java server process is currently running."""
         return self.proc is not None and self.proc.poll() is None
 
+    @property
+    def expected_spawn_y(self) -> int:
+        """Nominal spawn Y for the configured world preset (-60 for Classic Flat, 64 baseline for Overworld)."""
+        return -60 if "flat" in self.level_type.lower() else 64
+
     def oracle_config_dict(self) -> dict[str, Any]:
         """Return a canonical config dictionary suitable for trace cache keying."""
-        return {
+        cfg: dict[str, Any] = {
             "level_type": self.level_type,
             "gamemode": self.gamemode,
             "difficulty": self.difficulty,
@@ -249,6 +286,9 @@ class JavaOracleServer:
             "expected_protocol": EXPECTED_PROTOCOL_VERSION,
             "expected_data_version": EXPECTED_DATA_VERSION,
         }
+        if self.extra_properties:
+            cfg["extra_properties"] = dict(sorted(self.extra_properties.items()))
+        return cfg
 
     def _prepare_dir(self) -> None:
         if not os.path.isfile(self.jar_path):
@@ -299,10 +339,10 @@ class JavaOracleServer:
             "force-gamemode": "true",
             "function-permission-level": "4",
             "gamemode": self.gamemode,
-            "generate-structures": "false" if "flat" in self.level_type else "true",
+            "generate-structures": "false" if "flat" in self.level_type.lower() else "true",
             "hardcore": "false",
             "level-name": "world",
-            "level-seed": self.seed,
+            "level-seed": _escape_properties_value(self.seed),
             "level-type": _escape_properties_value(self.level_type),
             "max-players": "16",
             "max-tick-time": "-1",
@@ -312,7 +352,7 @@ class JavaOracleServer:
             "op-permission-level": "4",
             "pause-when-empty-seconds": "-1",
             "pvp": "true",
-            "rcon.password": self.rcon_password,
+            "rcon.password": _escape_properties_value(self.rcon_password),
             "rcon.port": str(self.rcon_port if self.rcon_port > 0 else 25575),
             "server-ip": "127.0.0.1",
             "server-port": str(self.port),
@@ -322,6 +362,8 @@ class JavaOracleServer:
             "view-distance": "6",
             "white-list": "false",
         }
+        for k, v in self.extra_properties.items():
+            props[k] = _escape_properties_value(v)
         props_path = os.path.join(self.work_dir, "server.properties")
         with open(props_path, "w", encoding="utf-8", newline="\n") as f:
             f.write("# Generated by LivingWorld tools/oracle/run_java_oracle.py\n")
@@ -512,60 +554,64 @@ class JavaOracleServer:
         return results
 
     def stop(self, timeout: float = 20.0) -> int | None:
-        if self._rcon is not None:
-            try:
-                self._rcon.command("stop")
-            except Exception:
-                pass
-            self._rcon.close()
-            self._rcon = None
-
-        rc: int | None = None
-        proc = self.proc
-        if proc is not None:
-            pid = proc.pid
-            if proc.poll() is None:
+        with self._stop_lock:
+            rcon_stopped = False
+            if self._rcon is not None:
                 try:
-                    if proc.stdin is not None and not proc.stdin.closed:
-                        proc.stdin.write("stop\n")
-                        proc.stdin.flush()
+                    self._rcon.command("stop")
+                    rcon_stopped = True
                 except Exception:
                     pass
-                try:
-                    rc = proc.wait(timeout=timeout)
-                except subprocess.TimeoutExpired:
-                    try:
-                        proc.terminate()
-                        rc = proc.wait(timeout=5.0)
-                    except subprocess.TimeoutExpired:
-                        kill_process_tree(pid)
+                self._rcon.close()
+                self._rcon = None
+
+            rc: int | None = None
+            proc = self.proc
+            if proc is not None:
+                pid = proc.pid
+                if proc.poll() is None:
+                    if not rcon_stopped:
                         try:
-                            proc.kill()
+                            if proc.stdin is not None and not proc.stdin.closed:
+                                proc.stdin.write("stop\n")
+                                proc.stdin.flush()
                         except Exception:
                             pass
+                    try:
+                        rc = proc.wait(timeout=timeout)
+                    except subprocess.TimeoutExpired:
                         try:
+                            proc.terminate()
                             rc = proc.wait(timeout=5.0)
                         except subprocess.TimeoutExpired:
-                            rc = -1
-            else:
-                rc = proc.returncode
+                            kill_process_tree(pid)
+                            try:
+                                proc.kill()
+                            except Exception:
+                                pass
+                            try:
+                                rc = proc.wait(timeout=5.0)
+                            except subprocess.TimeoutExpired:
+                                rc = -1
+                else:
+                    rc = proc.returncode
 
-            for pipe in (proc.stdin, proc.stdout, proc.stderr):
-                if pipe is not None:
-                    try:
-                        pipe.close()
-                    except Exception:
-                        pass
-            self.proc = None
+                for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        try:
+                            pipe.close()
+                        except Exception:
+                            pass
+                self.proc = None
 
-        if self._reader_thread is not None and self._reader_thread.is_alive():
-            self._reader_thread.join(timeout=2.0)
-        self._reader_thread = None
+            if self._reader_thread is not None and self._reader_thread.is_alive():
+                self._reader_thread.join(timeout=2.0)
+            self._reader_thread = None
 
-        if self._owns_dir and not self.keep_dir and self.work_dir and os.path.isdir(self.work_dir):
-            shutil.rmtree(self.work_dir, ignore_errors=True)
-            self.work_dir = ""
-        return rc
+            if self._owns_dir and not self.keep_dir and self.work_dir and os.path.isdir(self.work_dir):
+                if _remove_dir_reliable(self.work_dir):
+                    self.work_dir = ""
+            return rc
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -637,10 +683,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.port_range:
         try:
             lo, hi = parse_port_range(args.port_range)
-            alloc = PortAllocator(lo, hi)
             if rcon_port == -1:
+                alloc = PortAllocator(lo, hi)
                 port, rcon_port = alloc.allocate(2)
+            elif rcon_port > 0:
+                alloc = PortAllocator(
+                    lo,
+                    hi,
+                    probe_fn=lambda p, h: p != rcon_port and is_tcp_port_free(p, h),
+                )
+                port = alloc.allocate_one()
             else:
+                alloc = PortAllocator(lo, hi)
                 port = alloc.allocate_one()
         except Exception as exc:
             print(json.dumps({"ok": False, "error": str(exc), "jar": jar_path}, indent=2))

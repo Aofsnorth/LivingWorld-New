@@ -35,7 +35,10 @@ fn raid_boss_bar(r: Raid&) -> RaidBossBar {
     }
     if r.status == RaidStatus.OmenCountdown {
         let elapsed = RAID_OMEN_TICKS - r.omen_ticks_left;
-        bb.progress = (elapsed as f32) / RAID_OMEN_TICKS;
+        var p = (elapsed as f32) / RAID_OMEN_TICKS;
+        if p < 0.0 { p = 0.0; }
+        if p > 1.0 { p = 1.0; }
+        bb.progress = p;
         bb.title_key = "event.minecraft.raid";
         bb.raiders_remaining = 0;
         return bb;
@@ -43,10 +46,17 @@ fn raid_boss_bar(r: Raid&) -> RaidBossBar {
     if r.status == RaidStatus.Ongoing {
         let alive = alive_raiders_count(r);
         bb.raiders_remaining = alive;
-        bb.title_key = "event.minecraft.raid";
+        if alive > 0 && alive <= 2 {
+            bb.title_key = "event.minecraft.raid.raiders_remaining";
+        } else {
+            bb.title_key = "event.minecraft.raid";
+        }
         if alive == 0 && r.wave_prep_ticks > 0 {
             let elapsed = WAVE_PREP_TICKS - r.wave_prep_ticks;
-            bb.progress = (elapsed as f32) / WAVE_PREP_TICKS;
+            var p = (elapsed as f32) / WAVE_PREP_TICKS;
+            if p < 0.0 { p = 0.0; }
+            if p > 1.0 { p = 1.0; }
+            bb.progress = p;
         } else {
             bb.progress = boss_bar_progress(r);
         }

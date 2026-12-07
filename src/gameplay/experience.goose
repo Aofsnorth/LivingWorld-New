@@ -142,13 +142,17 @@ fn add_levels(s: State, delta_levels: i32) -> State {
 }
 
 // Vanilla XP orb pickup with optional Mending gear repair (2 durability per 1 XP).
+// Matches Vanilla ExperienceOrb.repairPlayerItems: floor division (repaired / 2) for XP consumed,
+// so odd durability repair (e.g. 1 damage from 1 XP) leaves 1 - (1 / 2) = 1 leftover XP.
 // Returns (updated_xp_state, durability_repaired).
 fn pickup_xp(s: State, orb_xp: i32, mending_damage: i32) -> State, i32 {
     if orb_xp <= 0 { return s, 0; }
     if mending_damage > 0 {
-        let max_repair = orb_xp * 2;
-        let repaired = if max_repair < mending_damage { max_repair } else { mending_damage };
-        let xp_used = (repaired + 1) / 2;
+        let orb64: i64 = orb_xp;
+        let max_repair64 = orb64 * 2;
+        let dmg64: i64 = mending_damage;
+        let repaired = if max_repair64 < dmg64 { max_repair64 as i32 } else { mending_damage };
+        let xp_used = repaired / 2;
         let leftover = orb_xp - xp_used;
         if leftover > 0 {
             return add_points(s, leftover), repaired;
@@ -158,12 +162,58 @@ fn pickup_xp(s: State, orb_xp: i32, mending_damage: i32) -> State, i32 {
     return add_points(s, orb_xp), 0;
 }
 
+// Vanilla ExperienceOrb.repairPlayerItems multi-slot Mending repair:
+// Repeatedly selects a random damaged Mending slot (slot_damages[i] > 0), repairs
+// min(rem_xp * 2, damage), consumes (repaired / 2) XP (floor division), and continues
+// with any leftover XP until XP is exhausted or all Mending slots are fully repaired.
+// Remaining XP is awarded to the player via add_points. Returns (updated_state, total_repaired).
+fn pickup_xp_mending_slots(s: State, orb_xp: i32, slot_damages: i32[>..]&, seed: u64) -> State, i32 {
+    if orb_xp <= 0 { return s, 0; }
+    var rem = orb_xp;
+    var total_repaired: i32 = 0;
+    var rng = seed;
+    while rem > 0 {
+        var cand_count: u64 = 0;
+        for i in slot_damages.len {
+            if slot_damages[i] > 0 { cand_count++; }
+        }
+        if cand_count == 0 { break; }
+        rng = rng * 6364136223846793005 + 1442695040888963407;
+        let target_ord = (rng >> 33) % cand_count;
+        var seen: u64 = 0;
+        var pick: i64 = -1;
+        for i in slot_damages.len {
+            if slot_damages[i] > 0 {
+                if seen == target_ord {
+                    pick = i;
+                    break;
+                }
+                seen++;
+            }
+        }
+        if pick < 0 { break; }
+        let rem64: i64 = rem;
+        let max_repair64 = rem64 * 2;
+        let dmg64: i64 = slot_damages[pick];
+        let repaired = if max_repair64 < dmg64 { max_repair64 as i32 } else { slot_damages[pick] };
+        slot_damages[pick] -= repaired;
+        total_repaired += repaired;
+        if repaired <= 0 { break; }
+        let xp_used = repaired / 2;
+        rem -= xp_used;
+    }
+    if rem > 0 {
+        return add_points(s, rem), total_repaired;
+    }
+    return s, total_repaired;
+}
+
 // Restore persisted XP state across player reconnects without clobbering exact Java 26.3
 // f32 (level, progress) pairs when total_xp alone would round across a level boundary
 // (e.g. total_xp=550 -> level=19, progress=0.99999988f from add_points).
 fn restore_state(total_xp: i32, level: i32, progress: f32) -> State {
     var clamped_total = if total_xp < 0 { 0 } else { total_xp };
-    var clamped_level = if level < 0 { 0 } else if level > 100000 { 100000 } else { level };
+    var clamped_level = if level < 0 { 0 } else if level > MAX_LEVEL_I32 { MAX_LEVEL_I32 } else { level };
     var clamped_prog = progress;
     if clamped_prog < 0.0 { clamped_prog = 0.0; }
     if clamped_prog >= 1.0 { clamped_prog = 0.9999999; }

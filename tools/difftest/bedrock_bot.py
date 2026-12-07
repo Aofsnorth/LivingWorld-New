@@ -70,8 +70,11 @@ PK_REMOVE_ACTOR = 0x0E
 PK_TAKE_ITEM_ACTOR = 0x11
 PK_MOVE_PLAYER = 0x13
 PK_UPDATE_BLOCK = 0x15
+PK_LEVEL_EVENT = 0x19
+PK_ACTOR_EVENT = 0x1B
 PK_UPDATE_ATTRIBUTES = 0x1D
 PK_INVENTORY_TRANSACTION = 0x1E
+PK_SET_ACTOR_DATA = 0x27
 PK_ANIMATE = 0x2C
 PK_CONTAINER_OPEN = 0x2E
 PK_CONTAINER_CLOSE = 0x2F
@@ -83,6 +86,8 @@ PK_BOSS_EVENT = 0x4A
 PK_COMMAND_REQUEST = 0x4D
 PK_PLAY_SOUND = 0x56
 PK_SET_LOCAL_PLAYER_INIT = 0x71
+PK_SPAWN_PARTICLE_EFFECT = 0x76
+PK_LEVEL_SOUND_EVENT = 0x7B
 PK_NETWORK_SETTINGS = 0x8F
 PK_PLAYER_AUTH_INPUT = 0x90
 PK_ITEM_REGISTRY = 0xA2
@@ -292,9 +297,17 @@ class Bedrock2666Bot:
         self.pos = [0.0, 64.0, 0.0]
         self.health = 20.0
         self.food = 20
+        self.saturation = 5.0
+        self.attributes: dict[str, float] = {}
         self.chunks_received = 0
         self.block_updates: dict[str, int] = {}
         self.entities: dict[str, dict] = {}
+        self.sounds: list[dict] = []
+        self.level_sound_events: list[dict] = []
+        self.level_events: list[dict] = []
+        self.actor_events: list[dict] = []
+        self.particle_effects: list[dict] = []
+        self.actor_data_packets: list[dict] = []
         self.animate_packets: list[dict] = []
         self.animate_decode_errors: list[str] = []
         self.cereal_decode_errors: list[str] = []
@@ -644,32 +657,147 @@ class Bedrock2666Bot:
                     self.cereal_decode_errors.append(f"TakeItemActor trailing bytes: {len(body) - pos}B")
             except Exception as exc:
                 self.cereal_decode_errors.append(f"TakeItemActor: {exc}")
+        elif pid == PK_UPDATE_ATTRIBUTES:
+            try:
+                rid, pos = decode_varuint64(body, 0)
+                count, pos = decode_varuint32(body, pos)
+                if count > 64:
+                    raise ValueError(f"UpdateAttributes excessive attribute count: {count}")
+                for _ in range(count):
+                    if pos + 24 > len(body):
+                        raise ValueError("UpdateAttributes truncated attribute floats")
+                    _min_v, _max_v, cur_v, _def_min, _def_max, _def_v = struct.unpack_from("<ffffff", body, pos)
+                    pos += 24
+                    attr_name, pos = decode_string(body, pos)
+                    mod_count, pos = decode_varuint32(body, pos)
+                    if mod_count > 64:
+                        raise ValueError(f"UpdateAttributes excessive modifier count: {mod_count}")
+                    for _ in range(mod_count):
+                        _mod_id, pos = decode_string(body, pos)
+                        _mod_name, pos = decode_string(body, pos)
+                        if pos + 13 > len(body):
+                            raise ValueError("UpdateAttributes truncated attribute modifier")
+                        pos += 13  # amount(f32le) + operation(i32le) + operand(i32le) + serializable(u8)
+                    if rid == self.runtime_id or self.runtime_id <= 1:
+                        self.attributes[attr_name] = round(cur_v, 4)
+                        if attr_name == "minecraft:health":
+                            self.health = round(cur_v, 2)
+                        elif attr_name == "minecraft:player.hunger":
+                            self.food = int(round(cur_v))
+                        elif attr_name == "minecraft:player.saturation":
+                            self.saturation = round(cur_v, 4)
+                if pos < len(body):
+                    _tick, pos = decode_varuint64(body, pos)
+                if pos != len(body):
+                    self.cereal_decode_errors.append(f"UpdateAttributes trailing bytes: {len(body) - pos}B")
+            except Exception as exc:
+                self.cereal_decode_errors.append(f"UpdateAttributes: {exc}")
         elif pid == PK_PLAY_SOUND:
             try:
-                _name, pos = decode_string(body, 0)
-                _x, pos = decode_zigzag32(body, pos)
-                _y, pos = decode_zigzag32(body, pos)
-                _z, pos = decode_zigzag32(body, pos)
-                pos += 8  # Volume(f32le) + Pitch(f32le)
-                _loop_cnt, pos = decode_zigzag32(body, pos)
-                _bypass = body[pos]
+                name, pos = decode_string(body, 0)
+                x, pos = decode_zigzag32(body, pos)
+                y, pos = decode_zigzag32(body, pos)
+                z, pos = decode_zigzag32(body, pos)
+                if pos + 8 > len(body):
+                    raise ValueError("PlaySound truncated volume/pitch")
+                volume, pitch = struct.unpack_from("<ff", body, pos)
+                pos += 8
+                loop_cnt, pos = decode_zigzag32(body, pos)
+                if pos + 2 > len(body):
+                    raise ValueError("PlaySound truncated bypass/handle flags")
+                bypass = body[pos]
                 pos += 1
                 has_handle = body[pos]
                 pos += 1
                 if has_handle == 1:
+                    if pos + 8 > len(body):
+                        raise ValueError("PlaySound truncated Opt<Handle> payload")
                     pos += 8
                 elif has_handle != 0:
                     raise ValueError(f"invalid Opt<Handle> bool: {has_handle}")
+                if pos >= len(body):
+                    raise ValueError("PlaySound missing Opt<PlaybackPos> bool")
                 has_play_pos = body[pos]
                 pos += 1
                 if has_play_pos == 1:
+                    if pos + 4 > len(body):
+                        raise ValueError("PlaySound truncated Opt<PlaybackPos> payload")
                     pos += 4
                 elif has_play_pos != 0:
                     raise ValueError(f"invalid Opt<PlaybackPos> bool: {has_play_pos}")
                 if pos != len(body):
                     self.cereal_decode_errors.append(f"PlaySound trailing bytes: {len(body) - pos}B")
+                self.sounds.append({
+                    "name": name,
+                    "x": x,
+                    "y": y,
+                    "z": z,
+                    "volume": round(volume, 4),
+                    "pitch": round(pitch, 4),
+                    "loop_count": loop_cnt,
+                    "bypass": bool(bypass),
+                })
             except Exception as exc:
                 self.cereal_decode_errors.append(f"PlaySound: {exc}")
+        elif pid == PK_LEVEL_SOUND_EVENT:
+            try:
+                sound_id, pos = decode_varuint32(body, 0)
+                if pos + 12 <= len(body):
+                    x, y, z = struct.unpack_from("<fff", body, pos)
+                    self.level_sound_events.append({
+                        "sound_id": sound_id,
+                        "pos": [round(x, 2), round(y, 2), round(z, 2)],
+                    })
+            except Exception as exc:
+                self.cereal_decode_errors.append(f"LevelSoundEvent: {exc}")
+        elif pid == PK_LEVEL_EVENT:
+            try:
+                event_id, pos = decode_zigzag32(body, 0)
+                if pos + 12 <= len(body):
+                    x, y, z = struct.unpack_from("<fff", body, pos)
+                    pos += 12
+                    ev_data, _ = decode_zigzag32(body, pos)
+                    self.level_events.append({
+                        "event_id": event_id,
+                        "pos": [round(x, 2), round(y, 2), round(z, 2)],
+                        "data": ev_data,
+                    })
+            except Exception as exc:
+                self.cereal_decode_errors.append(f"LevelEvent: {exc}")
+        elif pid == PK_ACTOR_EVENT:
+            try:
+                rid, pos = decode_varuint64(body, 0)
+                ev_id = body[pos]
+                pos += 1
+                ev_data, _ = decode_zigzag32(body, pos)
+                self.actor_events.append({
+                    "runtime_id": rid,
+                    "event_id": ev_id,
+                    "data": ev_data,
+                })
+            except Exception as exc:
+                self.cereal_decode_errors.append(f"ActorEvent: {exc}")
+        elif pid == PK_SPAWN_PARTICLE_EFFECT:
+            try:
+                dim = body[0]
+                actor_uid, pos = decode_zigzag64(body, 1)
+                x, y, z = struct.unpack_from("<fff", body, pos)
+                pos += 12
+                eff_name, _ = decode_string(body, pos)
+                self.particle_effects.append({
+                    "dimension": dim,
+                    "actor_uid": actor_uid,
+                    "pos": [round(x, 2), round(y, 2), round(z, 2)],
+                    "effect": eff_name,
+                })
+            except Exception as exc:
+                self.cereal_decode_errors.append(f"SpawnParticleEffect: {exc}")
+        elif pid == PK_SET_ACTOR_DATA:
+            try:
+                rid, _ = decode_varuint64(body, 0)
+                self.actor_data_packets.append({"runtime_id": rid, "bytes": len(body)})
+            except Exception as exc:
+                self.cereal_decode_errors.append(f"SetActorData: {exc}")
         elif pid == PK_CONTAINER_OPEN and len(body) >= 2:
             wid = body[0]
             wtype = body[1]
@@ -697,6 +825,8 @@ class Bedrock2666Bot:
                     raise ValueError(f"AnimatePacket truncated: {len(body)}B")
                 action = body[0]
                 rid, pos = decode_varuint64(body, 1)
+                if pos + 5 > len(body):
+                    raise ValueError(f"AnimatePacket truncated after runtime_id: {len(body)}B")
                 data = struct.unpack_from("<f", body, pos)[0]
                 pos += 4
                 has_src = body[pos]
@@ -799,11 +929,21 @@ class Bedrock2666Bot:
             "pos": self.pos,
             "health": self.health,
             "food": self.food,
+            "saturation": self.saturation,
+            "attributes": dict(self.attributes),
             "chunks_received_gt0": self.chunks_received > 0,
             "block_updates": self.block_updates,
             "entities": self.entities,
             "open_windows": self.open_windows,
             "containers": self.containers,
+            "sounds": self.sounds,
+            "animate_packets": self.animate_packets,
+            "animate_decode_errors": self.animate_decode_errors,
+            "cereal_decode_errors": self.cereal_decode_errors,
+            "level_sound_events": self.level_sound_events,
+            "level_events": self.level_events,
+            "actor_events": self.actor_events,
+            "particle_effects": self.particle_effects,
         }
 
 

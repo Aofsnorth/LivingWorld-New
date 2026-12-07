@@ -36,6 +36,19 @@ var g_rs_released_plates: redstone::ReleasedPlate[>..]     = [];
 var g_rs_plate_name_buf:  u8[>..]                          = [];
 var g_campfire_drops:     container::CampfireCookDrop[>..] = [];
 
+// Generation-stamped O(1) dedup table for unique random-tick player chunks (VP-PF02 PF-03).
+const RT_SEEN_SLOTS: i64 = 256;
+
+struct RtSeenEntry {
+    gen: u32 = 0,
+    cx:  i32 = 0,
+    cz:  i32 = 0,
+    dim: i32 = 0,
+}
+
+var g_rt_seen_table: RtSeenEntry[256] = [RtSeenEntry {}; 256];
+var g_rt_seen_gen:   u32              = 0;
+
 fn has_online_player_in_dim(players: player::Manager&, dim: i32) -> bool {
     for &p in players.players {
         if p.online && p.dim == dim { return true; }
@@ -257,7 +270,9 @@ fn tick_world_phase(
         let _ = container::tick_furnaces(containers);
     }
     if containers.hoppers.len > 0 {
-        let _ = redstone::tick_all_hoppers_with_redstone(w, containers);
+        let _ = redstone::tick_all_hoppers_with_redstone_dim(w, world::DIM_OVERWORLD, containers);
+        let _ = redstone::tick_all_hoppers_with_redstone_dim(w, world::DIM_NETHER, containers);
+        let _ = redstone::tick_all_hoppers_with_redstone_dim(w, world::DIM_END, containers);
     }
     if containers.campfires.len > 0 {
         let _ = container::tick_campfires(containers, g_campfire_drops);
@@ -278,15 +293,57 @@ fn tick_random_ticks_phase(
     }
     g_rt_drops.clear();
     g_rt_centers.clear();
-    for &p in players.players {
-        if p.online {
+    if players.players.len <= 1 {
+        for &p in players.players {
+            if p.online {
+                g_rt_centers.push(randomticks::PlayerChunk {
+                    cx:  world::floor_div16(floor(p.x) as i32),
+                    cz:  world::floor_div16(floor(p.z) as i32),
+                    dim: p.dim,
+                });
+            }
+        }
+    } else {
+        g_rt_seen_gen++;
+        if g_rt_seen_gen == 0 {
+            for i in RT_SEEN_SLOTS {
+                g_rt_seen_table[i].gen = 0;
+            }
+            g_rt_seen_gen = 1;
+        }
+        for &p in players.players {
+            if !p.online { continue; }
             let pcx = world::floor_div16(floor(p.x) as i32);
             let pcz = world::floor_div16(floor(p.z) as i32);
+            let hx:  u64 = pcx as! u32;
+            let hz:  u64 = pcz as! u32;
+            let hd:  u64 = p.dim as! u32;
+            let h_u: u64 = (hx * 73856093) ^ (hz * 19349663) ^ (hd * 83492791);
+            var slot = (h_u & 255) as i64;
             var dup = false;
-            for &c in g_rt_centers {
-                if c.cx == pcx && c.cz == pcz && c.dim == p.dim {
+            var inserted = false;
+            for _ in RT_SEEN_SLOTS {
+                let e .= g_rt_seen_table[slot];
+                if e.gen != g_rt_seen_gen {
+                    e.gen = g_rt_seen_gen;
+                    e.cx = pcx;
+                    e.cz = pcz;
+                    e.dim = p.dim;
+                    inserted = true;
+                    break;
+                }
+                if e.cx == pcx && e.cz == pcz && e.dim == p.dim {
                     dup = true;
                     break;
+                }
+                slot = (slot + 1) & 255;
+            }
+            if !dup && !inserted {
+                for &c in g_rt_centers {
+                    if c.cx == pcx && c.cz == pcz && c.dim == p.dim {
+                        dup = true;
+                        break;
+                    }
                 }
             }
             if !dup {
@@ -416,6 +473,121 @@ fn snow_golem_biome_temp(w: world::World&, dim: i32, bx: i32, by: i32, bz: i32) 
     return 0.5;
 }
 
+// Drains per-tick `combat_sim::g_projectiles.hits`, resolving server-side effects for
+// `PROJ_ENDER_PEARL` (teleport, fall reset, 5.0 HP self-damage, 5% Endermite roll) and
+// `PROJ_WIND_CHARGE` (attacker upward-boost fall reset & burst sound; direct 1.0 HP hit
+// damage and radial 1.2m / 1.22x knockback are already applied by `tick_projectiles_full`).
+fn drain_projectile_hits(
+    rt:       Runtime&,
+    w:        world::World&,
+    players:  player::Manager&,
+    mobs:     mob::Store&,
+    java_srv: java_proto::Server&,
+) {
+    if combat_sim::g_projectiles.hits.len == 0 { return; }
+    for hi in combat_sim::g_projectiles.hits.len {
+        let hit = combat_sim::g_projectiles.hits[hi];
+        if hit.proj_kind == combat_sim::PROJ_ENDER_PEARL && hit.teleport_shooter {
+            let pidx = player::find_by_entity_id(players, hit.shooter_id);
+            if pidx < 0 || pidx >= players.players.len { continue; }
+            if !players.players[pidx].online || !players.players[pidx].alive { continue; }
+            if players.players[pidx].dim != hit.dim { continue; }
+            let tx = if is_finite(hit.teleport_x) { hit.teleport_x } else { hit.x };
+            let ty = if is_finite(hit.teleport_y) { hit.teleport_y } else { hit.y };
+            let tz = if is_finite(hit.teleport_z) { hit.teleport_z } else { hit.z };
+            if !is_finite(tx) || !is_finite(ty) || !is_finite(tz) { continue; }
+
+            // Vanilla Java 26.3 ThrownEnderpearl.onHit(): 5% Endermite spawn at owner origin
+            // when monster spawning is enabled (doMobSpawning && non-Peaceful).
+            // No dedicated `mob::MOB_ENDERMITE` species exists yet; spawns via vanilla entity
+            // ID 43 ("endermite", MOB_VANILLA_GENERIC) matching tick_boss_raid.goose.
+            let origin_x = players.players[pidx].x;
+            let origin_y = players.players[pidx].y;
+            let origin_z = players.players[pidx].z;
+            if command::g_gamerules.do_mob_spawning && w.difficulty > 0
+                && combat_sim::ender_pearl_spawns_endermite(w.rng_state) {
+                let _ = mob::spawn_by_name_dim(mobs, "endermite", origin_x, origin_y, origin_z, hit.dim);
+            }
+
+            let old_dim = players.players[pidx].dim;
+            players.players[pidx].x = tx;
+            players.players[pidx].y = ty;
+            players.players[pidx].z = tz;
+            players.players[pidx].motion_x = 0.0;
+            players.players[pidx].motion_y = 0.0;
+            players.players[pidx].motion_z = 0.0;
+            players.players[pidx].fall_distance = 0.0;
+            players.players[pidx].last_fall_distance = 0.0;
+            var tp_name: u8[..32] = "";
+            player::copy_name(tp_name, players.players[pidx].username);
+            crossplay::sync_player_teleport_dim(java_srv, rt.bedrock_srv, w, players, tp_name, old_dim);
+            crossplay::broadcast_named_sound_dim(
+                java_srv,
+                rt.bedrock_srv,
+                players,
+                hit.dim,
+                "minecraft:entity.player.teleport",
+                "mob.endermen.portal",
+                tx,
+                ty,
+                tz,
+                1.0,
+                1.0,
+            );
+
+            if players.players[pidx].gamemode != 1 && players.players[pidx].gamemode != 3 {
+                let raw_self = if is_finite(hit.shooter_self_damage) && hit.shooter_self_damage > 0.0 {
+                    hit.shooter_self_damage
+                } else {
+                    combat_sim::ENDER_PEARL_TELEPORT_DAMAGE
+                };
+                let died = player::apply_env_damage(players.players[pidx], raw_self as f32, "ender_pearl", false);
+                if players.players[pidx].edition == version::Edition.Java {
+                    if died {
+                        java_proto::sync_player_env_fatal_damage(java_srv, players, pidx, "ender_pearl");
+                    } else {
+                        java_proto::sync_player_contact_damage(java_srv, players, pidx, "ender_pearl");
+                    }
+                    crossplay::broadcast_bedrock_player_hurt(rt.bedrock_srv, players.players[pidx], died, "ender_pearl");
+                } else if died {
+                    crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pidx, rt.ticks_executed as! u64, "ender_pearl");
+                } else {
+                    players.players[pidx].pending_hurt = true;
+                }
+            }
+        } else if hit.proj_kind == combat_sim::PROJ_WIND_CHARGE && hit.wind_burst {
+            // Direct 1.0 HP hit damage and radial burst knockback (radius 1.2, mult 1.22) are
+            // already applied in `combat_sim::tick_projectiles_full`. Reset attacker's fall
+            // distance when propelled upward (Java 26.3 AbstractWindCharge parity).
+            let pidx = player::find_by_entity_id(players, hit.shooter_id);
+            if pidx >= 0 && pidx < players.players.len {
+                let sp .= players.players[pidx];
+                if sp.online && sp.alive && sp.dim == hit.dim
+                    && (sp.push_vy > 0.0 || (sp.pending_kb && sp.pending_kb_y > 0.0)) {
+                    sp.fall_distance = 0.0;
+                    sp.last_fall_distance = 0.0;
+                }
+            }
+            if is_finite(hit.x) && is_finite(hit.y) && is_finite(hit.z) {
+                crossplay::broadcast_named_sound_dim(
+                    java_srv,
+                    rt.bedrock_srv,
+                    players,
+                    hit.dim,
+                    "minecraft:entity.wind_charge.wind_burst",
+                    "wind_charge.burst",
+                    hit.x,
+                    hit.y,
+                    hit.z,
+                    1.0,
+                    1.0,
+                );
+            }
+        }
+    }
+    combat_sim::g_projectiles.hits.clear();
+}
+
 fn tick_entities_phase(
     rt:            Runtime&,
     w:             world::World&,
@@ -430,25 +602,29 @@ fn tick_entities_phase(
     flush_pending_campfire_drops(drop_store);
     if mobs.mobs.len > 0 {
         mob::tick_all(mobs, w, players, w.rng_state);
-        for &m in mobs.mobs {
-            if m.alive && m.species == mob::MOB_SNOW_GOLEM {
-                let bx = floor(m.x) as i32;
-                let by = floor(m.y) as i32;
-                let bz = floor(m.z) as i32;
-                let btemp = snow_golem_biome_temp(w, m.dim, bx, by, bz);
-                var sg = mob::make_snow_golem_dim(m.entity_id, m.dim, m.x, m.y, m.z);
-                sg.health = m.health;
-                sg.alive = m.alive;
-                if command::g_gamerules.mob_griefing {
-                    let _ = mob::tick_snow_golem_trail(sg, w, btemp, true);
-                }
-                if (w.age % mob::SNOW_GOLEM_MELT_INTERVAL) == 0 {
-                    sg.melt_ticks = mob::SNOW_GOLEM_MELT_INTERVAL - 1;
-                    let in_rain = m.dim == world::DIM_OVERWORLD && fire::is_raining_at(w, m.dim, bx, by + 1, bz);
-                    let in_water = blocks::is_water(world::get_block_or_air_dim(w, m.dim, bx, by, bz));
-                    mob::tick_snow_golem_environment(sg, btemp, in_rain, in_water);
-                    m.health = sg.health;
-                    m.alive = sg.alive;
+        let sg_grief = command::g_gamerules.mob_griefing;
+        let sg_melt_due = (w.age % mob::SNOW_GOLEM_MELT_INTERVAL) == 0;
+        if sg_grief || sg_melt_due {
+            for &m in mobs.mobs {
+                if m.alive && m.species == mob::MOB_SNOW_GOLEM {
+                    let bx = floor(m.x) as i32;
+                    let by = floor(m.y) as i32;
+                    let bz = floor(m.z) as i32;
+                    let btemp = snow_golem_biome_temp(w, m.dim, bx, by, bz);
+                    var sg = mob::make_snow_golem_dim(m.entity_id, m.dim, m.x, m.y, m.z);
+                    sg.health = m.health;
+                    sg.alive = m.alive;
+                    if sg_grief {
+                        let _ = mob::tick_snow_golem_trail(sg, w, btemp, true);
+                    }
+                    if sg_melt_due {
+                        sg.melt_ticks = mob::SNOW_GOLEM_MELT_INTERVAL - 1;
+                        let in_rain = m.dim == world::DIM_OVERWORLD && fire::is_raining_at(w, m.dim, bx, by + 1, bz);
+                        let in_water = blocks::is_water(world::get_block_or_air_dim(w, m.dim, bx, by, bz));
+                        mob::tick_snow_golem_environment(sg, btemp, in_rain, in_water);
+                        m.health = sg.health;
+                        m.alive = sg.alive;
+                    }
                 }
             }
         }
@@ -461,6 +637,9 @@ fn tick_entities_phase(
     }
     if combat_sim::g_projectiles.items.len > 0 {
         let _ = combat_sim::tick_projectiles_full(combat_sim::g_projectiles, w, players, mobs);
+    }
+    if combat_sim::g_projectiles.hits.len > 0 {
+        drain_projectile_hits(rt, w, players, mobs, java_srv);
     }
     if mobs.pending_explosions.len > 0 {
         g_detonated.clear();
@@ -504,7 +683,7 @@ fn tick_entities_phase(
             crossplay::sync_player_combat(java_srv, rt.bedrock_srv, players, w.age as! u64);
         }
     }
-    if has_online && rt.cfg.world.spawn_mobs && (rt.ticks_executed % MOB_SPAWN_PERIOD_TICKS) == MOB_SPAWN_PHASE && (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {
+    if has_online && rt.cfg.world.spawn_mobs && command::g_gamerules.do_mob_spawning && (rt.ticks_executed % MOB_SPAWN_PERIOD_TICKS) == MOB_SPAWN_PHASE && (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {
         let bedrock_spawn = config::eq_ignore_case(rt.cfg.world.spawn_mode, "bedrock");
         let _ = mobspawn::spawn_tick(w, players, mobs, w.rng_state, bedrock_spawn);
     }

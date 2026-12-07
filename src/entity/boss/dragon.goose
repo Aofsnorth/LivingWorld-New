@@ -28,7 +28,14 @@ const DRAGON_RESPAWN_CRYSTALS:       i32 = 4;
 const EXIT_PORTAL_X:                 i32 = 0;
 const EXIT_PORTAL_Y:                 i32 = 64;
 const EXIT_PORTAL_Z:                 i32 = 0;
-const DRAGON_EGG_Y:                  i32 = 68; // EXIT_PORTAL_Y + 4 (top of podium pillar)
+const EXIT_PORTAL_Y_MIN:             i32 = 1;
+const EXIT_PORTAL_Y_MAX:             i32 = 222;
+const DRAGON_EGG_Y_OFFSET:           i32 = 4;  // top of dy = 0..3 podium pillar
+const DRAGON_EGG_Y:                  i32 = 68; // EXIT_PORTAL_Y + 4 (default top of podium pillar)
+const DRAGON_CIRCLE_Y_OFFSET:        i32 = 21; // default EXIT_PORTAL_Y + 21 = 85
+const DRAGON_SPAWN_Y_OFFSET:         i32 = 26; // default EXIT_PORTAL_Y + 26 = 90
+const DRAGON_SPIKE_PI:               f64 = 3.141592653589793;
+const DRAGON_SPIKE_ANGLE_STEP:       f64 = 0.3141592653589793; // PI / 10.0
 const TWO_PI:                        f64 = 6.283185307179586;
 
 // --- Wither Constants ---
@@ -41,6 +48,7 @@ const WITHER_SKULL_COOLDOWN:        i32 = 40;
 const WITHER_REGEN_INTERVAL:        i32 = 20;
 const WITHER_XP:                    i32 = 50;
 const WITHER_SKULL_DAMAGE:          f32 = 8.0;
+const WITHER_MAIN_HEAD_Y_OFFSET:    f64 = 3.0; // Java 26.3 WitherBoss.getHeadY(0); side heads use 2.2
 
 enum DragonPhase {
     Circling,
@@ -82,6 +90,7 @@ struct EnderDragon {
     alive:               bool           = true,
     xp_dropped:          i32            = 0,
     exit_portal_open:    bool           = false,
+    exit_portal_y:       i32            = EXIT_PORTAL_Y,
     dragon_egg_spawned:  bool           = false,
     dragon_egg_x:        i32            = EXIT_PORTAL_X,
     dragon_egg_y:        i32            = DRAGON_EGG_Y,
@@ -146,10 +155,12 @@ fn resolve_item(bare_name: const u8[:]) -> u16 {
 
 fn init_end_crystals(d: EnderDragon&) {
     for i in DRAGON_CRYSTAL_COUNT {
-        let angle = i * TWO_PI / DRAGON_CRYSTAL_COUNT;
-        let cx = floor(cos(angle) * DRAGON_CRYSTAL_RING_RADIUS) + 0.5;
-        let cz = floor(sin(angle) * DRAGON_CRYSTAL_RING_RADIUS) + 0.5;
-        let cy = 77.0 + (i * 3) as f64;
+        // Matches Java 26.3 EndSpikeFeature.SpikeCacheLoader.load & worldgen::end_spikes_for_seed
+        // (notably pillar i=5 floors z to -1, not 0).
+        let angle = 2.0 * (-DRAGON_SPIKE_PI + DRAGON_SPIKE_ANGLE_STEP * i);
+        let cx = floor(DRAGON_CRYSTAL_RING_RADIUS * cos(angle)) + 0.5;
+        let cz = floor(DRAGON_CRYSTAL_RING_RADIUS * sin(angle)) + 0.5;
+        let cy = 77.0 + i * 3; // height (76 + i*3) + 1.0, matches end_spike_crystal_pos
         let caged = (i == 1 || i == 2);
         d.crystals[i] = EndCrystal {
             index: i as u8,
@@ -163,19 +174,42 @@ fn init_end_crystals(d: EnderDragon&) {
     }
 }
 
+fn clamp_exit_portal_y(y: i32) -> i32 {
+    if y < EXIT_PORTAL_Y_MIN { return EXIT_PORTAL_Y_MIN; }
+    if y > EXIT_PORTAL_Y_MAX { return EXIT_PORTAL_Y_MAX; }
+    return y;
+}
+
+fn dragon_egg_y(fight: EnderDragon&) -> i32 {
+    return fight.exit_portal_y + DRAGON_EGG_Y_OFFSET;
+}
+
+fn set_exit_portal_y(fight: EnderDragon&, y: i32) {
+    let py = clamp_exit_portal_y(y);
+    fight.exit_portal_y = py;
+    fight.dragon_egg_x = EXIT_PORTAL_X;
+    fight.dragon_egg_y = py + DRAGON_EGG_Y_OFFSET;
+    fight.dragon_egg_z = EXIT_PORTAL_Z;
+}
+
 fn spawn_ender_dragon_dim(previously_killed: bool, dim: i32) -> EnderDragon {
+    let spawn_y: f64 = EXIT_PORTAL_Y + DRAGON_SPAWN_Y_OFFSET;
     var d = EnderDragon {
         health:             DRAGON_MAX_HP,
         max_health:         DRAGON_MAX_HP,
         x:                  DRAGON_CRYSTAL_RING_RADIUS,
-        y:                  90.0,
+        y:                  spawn_y,
         z:                  0.0,
         orbit_angle:        0.0,
         phase:              DragonPhase.Circling,
         previously_killed:  previously_killed,
         alive:              true,
         exit_portal_open:   false,
+        exit_portal_y:      EXIT_PORTAL_Y,
         dragon_egg_spawned: false,
+        dragon_egg_x:       EXIT_PORTAL_X,
+        dragon_egg_y:       EXIT_PORTAL_Y + DRAGON_EGG_Y_OFFSET,
+        dragon_egg_z:       EXIT_PORTAL_Z,
         dim:                dim,
     };
     if dim == 1 {
@@ -251,7 +285,8 @@ fn damage_dragon(d: EnderDragon&, amount: f32, is_projectile: bool) -> f32 {
     d.health -= applied;
     if d.phase == DragonPhase.Perching || d.phase == DragonPhase.BreathAttack {
         d.perch_damage_taken += applied;
-        if d.perch_damage_taken >= DRAGON_PERCH_DAMAGE_CAP && d.health > 0.0 {
+        let perch_cap: f32 = if is_finite(d.max_health) && d.max_health > 0.0 { d.max_health * 0.25 } else { DRAGON_PERCH_DAMAGE_CAP };
+        if d.perch_damage_taken >= perch_cap && d.health > 0.0 {
             d.phase = DragonPhase.Takeoff;
             d.phase_ticks = 0;
             d.perch_damage_taken = 0.0;
@@ -275,6 +310,7 @@ fn destroy_crystal(d: EnderDragon&, crystal_idx: i32) -> f32 {
     d.crystals[crystal_idx].alive = false;
     if d.healing_crystal_idx == crystal_idx {
         d.healing_crystal_idx = -1;
+        d.heal_timer = 0;
         let _ = damage_dragon(d, DRAGON_CRYSTAL_DESTROY_DAMAGE, false);
     }
     return DRAGON_CRYSTAL_EXPLOSION;
@@ -297,7 +333,8 @@ fn respawn_ender_dragon_dim(d: EnderDragon&, portal_crystals: i32, dim: i32) -> 
     d.health = DRAGON_MAX_HP;
     d.max_health = DRAGON_MAX_HP;
     d.x = DRAGON_CRYSTAL_RING_RADIUS;
-    d.y = 90.0;
+    let spawn_y: f64 = d.exit_portal_y + DRAGON_SPAWN_Y_OFFSET;
+    d.y = spawn_y;
     d.z = 0.0;
     d.orbit_angle = 0.0;
     d.phase = DragonPhase.Circling;
@@ -312,6 +349,9 @@ fn respawn_ender_dragon_dim(d: EnderDragon&, portal_crystals: i32, dim: i32) -> 
     d.xp_dropped = 0;
     d.exit_portal_open = false;
     d.dragon_egg_spawned = false;
+    d.dragon_egg_x = EXIT_PORTAL_X;
+    d.dragon_egg_y = dragon_egg_y(d);
+    d.dragon_egg_z = EXIT_PORTAL_Z;
     init_end_crystals(d);
     return true;
 }
@@ -327,13 +367,22 @@ fn tick_dragon(d: EnderDragon&, target_x: f64, target_y: f64, target_z: f64, has
         return false;
     }
     if d.phase == DragonPhase.Dying {
+        if d.death_ticks < 0 { d.death_ticks = 0; }
         d.death_ticks++;
+        if is_finite(d.y) { d.y += 0.1; }
         if d.death_ticks >= DRAGON_DEATH_TICKS {
             d.phase = DragonPhase.Dead;
             d.alive = false;
-            d.xp_dropped = dragon_xp_reward(d.previously_killed);
+            // Java 26.3 EnderDragon.tickDeath: 12000 XP only on first End fight kill; 500 otherwise.
+            d.xp_dropped = if d.dim == 1 { dragon_xp_reward(d.previously_killed) } else { DRAGON_XP_SUBSEQUENT_KILL };
             d.exit_portal_open = (d.dim == 1);
             d.dragon_egg_spawned = (d.dim == 1) && !d.previously_killed;
+            d.dragon_egg_x = EXIT_PORTAL_X;
+            d.dragon_egg_y = dragon_egg_y(d);
+            d.dragon_egg_z = EXIT_PORTAL_Z;
+            if d.dim == 1 {
+                d.previously_killed = true;
+            }
         }
         return false;
     }
@@ -369,8 +418,9 @@ fn tick_dragon(d: EnderDragon&, target_x: f64, target_y: f64, target_z: f64, has
             d.orbit_angle += 0.04;
             if d.orbit_angle >= TWO_PI { d.orbit_angle -= TWO_PI; }
             if d.orbit_angle < 0.0 { d.orbit_angle = 0.0; }
+            let circle_y: f64 = d.exit_portal_y + DRAGON_CIRCLE_Y_OFFSET;
             d.x = cos(d.orbit_angle) * DRAGON_CRYSTAL_RING_RADIUS;
-            d.y = 85.0;
+            d.y = circle_y;
             d.z = sin(d.orbit_angle) * DRAGON_CRYSTAL_RING_RADIUS;
             if d.phase_ticks >= DRAGON_CIRCLE_TICKS {
                 d.phase_ticks = 0;
@@ -392,17 +442,20 @@ fn tick_dragon(d: EnderDragon&, target_x: f64, target_y: f64, target_z: f64, has
             }
         },
         LandingApproach => {
-            // Move smoothly toward top of exit portal podium at (0, 68, 0).
-            if !is_finite(d.x) { d.x = 0.0; }
-            if !is_finite(d.y) { d.y = 68.0; }
-            if !is_finite(d.z) { d.z = 0.0; }
-            d.x *= 0.85;
-            d.z *= 0.85;
-            d.y = 68.0 + (d.y - 68.0) * 0.85;
+            // Move smoothly toward top of exit portal podium at (0, exit_portal_y + 4, 0).
+            let perch_x: f64 = EXIT_PORTAL_X;
+            let perch_y: f64 = dragon_egg_y(d);
+            let perch_z: f64 = EXIT_PORTAL_Z;
+            if !is_finite(d.x) { d.x = perch_x; }
+            if !is_finite(d.y) { d.y = perch_y; }
+            if !is_finite(d.z) { d.z = perch_z; }
+            d.x = perch_x + (d.x - perch_x) * 0.85;
+            d.z = perch_z + (d.z - perch_z) * 0.85;
+            d.y = perch_y + (d.y - perch_y) * 0.85;
             if d.phase_ticks >= 40 {
-                d.x = 0.0;
-                d.y = 68.0;
-                d.z = 0.0;
+                d.x = perch_x;
+                d.y = perch_y;
+                d.z = perch_z;
                 d.phase = DragonPhase.Perching;
                 d.phase_ticks = 0;
                 d.perch_damage_taken = 0.0;
@@ -411,6 +464,7 @@ fn tick_dragon(d: EnderDragon&, target_x: f64, target_y: f64, target_z: f64, has
         Perching => {
             if d.phase_ticks == 60 {
                 d.phase = DragonPhase.BreathAttack;
+                d.phase_ticks = 0;
             } else if d.phase_ticks >= DRAGON_PERCH_MAX_TICKS {
                 d.phase = DragonPhase.Takeoff;
                 d.phase_ticks = 0;
@@ -425,10 +479,13 @@ fn tick_dragon(d: EnderDragon&, target_x: f64, target_y: f64, target_z: f64, has
             }
         },
         Takeoff => {
+            let perch_x: f64 = EXIT_PORTAL_X;
+            let perch_y: f64 = dragon_egg_y(d);
+            let perch_z: f64 = EXIT_PORTAL_Z;
             if !is_finite(d.orbit_angle) { d.orbit_angle = 0.0; }
-            if !is_finite(d.x) { d.x = 0.0; }
-            if !is_finite(d.y) { d.y = 68.0; }
-            if !is_finite(d.z) { d.z = 0.0; }
+            if !is_finite(d.x) { d.x = perch_x; }
+            if !is_finite(d.y) { d.y = perch_y; }
+            if !is_finite(d.z) { d.z = perch_z; }
             let ring_x = cos(d.orbit_angle) * DRAGON_CRYSTAL_RING_RADIUS;
             let ring_z = sin(d.orbit_angle) * DRAGON_CRYSTAL_RING_RADIUS;
             d.x += (ring_x - d.x) * 0.15;
@@ -449,7 +506,3 @@ fn tick_dragon(d: EnderDragon&, target_x: f64, target_y: f64, target_z: f64, has
 fn tick_dragon_dim(d: EnderDragon&, target_x: f64, target_y: f64, target_z: f64, has_target: bool, r: rng&, target_dim: i32) -> bool {
     return tick_dragon(d, target_x, target_y, target_z, has_target && target_dim == d.dim, r);
 }
-
-// ============================================================================
-// Wither
-// ============================================================================

@@ -1,4 +1,4 @@
-// Bedrock Edition RakNet connected payload dispatcher, 4-slot split reassembler, and UDP poll loop.
+// Bedrock Edition RakNet connected payload dispatcher, 2-slot split reassembler, and UDP poll loop.
 namespace bedrock_proto;
 
 import std;
@@ -11,6 +11,7 @@ import entity.drops;
 import gameplay.container;
 import gameplay.permission;
 import gameplay.anticheat;
+import command.command;
 import plugin.plugin;
 import world.world;
 import entity.player;
@@ -22,14 +23,21 @@ import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
 import protocol.bedrock.nethernet;
+import protocol.bedrock.handshake_packs;
 import protocol.bedrock.session;
 import protocol.bedrock.play;
 
 const MAX_UDP_DATAGRAMS_PER_TICK:    i32 = 128; // cap per-tick UDP recv loop so bursts cannot starve 20 Hz tick
+const POLL_UDP_RECV_BUDGET_NS:       i64 = 10000000; // 10ms cap for inbound UDP recv loop
+const POLL_TOTAL_BUDGET_NS:          i64 = 20000000; // 20ms total poll() budget across HTTP, UDP, retx, and pumps
 const UNCONNECTED_PING_WINDOW_NS:    i64 = 1000000000;
 const UNCONNECTED_PING_HOST_LIMIT:   i32 = 8;
 const UNCONNECTED_PING_GLOBAL_LIMIT: i32 = 64;
 const UNCONNECTED_PING_RATE_SLOTS:   i64 = 16;
+const POLL_ACK_BATCH_CAP:            i64 = 128;
+const PENDING_DISCONNECT_FLUSH_NS:   i64 = 750000000; // 750ms window for reliable Disconnect ACK/retx before slot drop
+const PREAUTH_IDLE_TIMEOUT_NS:       i64 = 5000000000; // 5s idle timeout for unauthenticated pre-handshake peers
+const CONNECTED_IDLE_TIMEOUT_NS:     i64 = 20000000000; // 20s idle timeout for connected/authenticated peers
 
 struct PingRateSlot {
     host:      u8[..64] = "",
@@ -45,6 +53,11 @@ struct PeerRecvWinOwner {
     peer_host:   u8[..64] = "",
 }
 
+struct PeerAckBatch {
+    count: i64      = 0,
+    seqs:  u32[128] = [0; 128],
+}
+
 var g_poll_peer:        u8[>..]              = [];
 var g_poll_data:        u8[>..]              = [];
 var g_poll_nn_msg:      u8[>..]              = [];
@@ -54,6 +67,8 @@ var g_poll_full:        u8[>..]              = [];
 var g_poll_pkt:         u8[>..]              = [];
 var g_peer_recv_win:    RakRecvWindow[32]    = [RakRecvWindow {}; 32];
 var g_peer_recv_owner:  PeerRecvWinOwner[32] = [PeerRecvWinOwner {}; 32];
+var g_poll_ack_batches: PeerAckBatch[32]     = [PeerAckBatch {}; 32];
+var g_peer_dc_since_ns: i64[32]              = [0; 32];
 var g_ping_rate_slots:  PingRateSlot[16]     = [PingRateSlot {}; 16];
 var g_ping_rate_evict:  i64                  = 0;
 var g_ping_global_init: bool                 = false;
@@ -73,6 +88,52 @@ fn reset_peer_recv_win(peer_idx: i64) {
     if peer_idx < 0 || peer_idx >= RAKNET_MAX_PEERS { return; }
     rak_recv_window_reset(g_peer_recv_win[peer_idx]);
     g_peer_recv_owner[peer_idx].valid = false;
+    g_poll_ack_batches[peer_idx].count = 0;
+    g_peer_dc_since_ns[peer_idx] = 0;
+}
+
+fn flush_peer_ack_batch(s: Server&, peer_idx: i64) {
+    if peer_idx < 0 || peer_idx >= RAKNET_MAX_PEERS { return; }
+    let cnt = g_poll_ack_batches[peer_idx].count;
+    if cnt <= 0 { return; }
+    g_poll_ack_batches[peer_idx].count = 0;
+    if s.udp_fd < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].is_nethernet || s.peers[peer_idx].port <= 0 {
+        return;
+    }
+    let mtu = s.peers[peer_idx].mtu as i64;
+    let max_bytes: i64 = if mtu > 540 { mtu - 28 } else { 512 };
+    var rem: i64 = cnt;
+    while rem > 0 {
+        let chunk_n = if rem > 512 { 512 } else { rem };
+        g_poll_ack.clear();
+        let rec_cnt, consumed = encode_ack_nack_merged_consumed(g_poll_ack, false, g_poll_ack_batches[peer_idx].seqs[0..chunk_n], max_bytes);
+        if rec_cnt <= 0 || consumed <= 0 { break; }
+        let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, g_poll_ack);
+        let tail_sorted = chunk_n - consumed;
+        for ti in tail_sorted {
+            g_poll_ack_batches[peer_idx].seqs[ti] = g_ack_sort[consumed + ti];
+        }
+        let extra = rem - chunk_n;
+        for ei in extra {
+            g_poll_ack_batches[peer_idx].seqs[tail_sorted + ei] = g_poll_ack_batches[peer_idx].seqs[chunk_n + ei];
+        }
+        rem = tail_sorted + extra;
+    }
+}
+
+fn queue_peer_ack(s: Server&, peer_idx: i64, host: const u8[:], rport: i32, seq: u32) {
+    if peer_idx < 0 || peer_idx >= RAKNET_MAX_PEERS {
+        g_poll_ack.clear();
+        bedrock_packets::encode_ack_single(g_poll_ack, false, seq);
+        let _ = net::udp_sendto(s.udp_fd, host, rport, g_poll_ack);
+        return;
+    }
+    if g_poll_ack_batches[peer_idx].count >= POLL_ACK_BATCH_CAP {
+        flush_peer_ack_batch(s, peer_idx);
+    }
+    let idx = g_poll_ack_batches[peer_idx].count;
+    g_poll_ack_batches[peer_idx].seqs[idx] = seq;
+    g_poll_ack_batches[peer_idx].count = idx + 1;
 }
 
 fn ensure_peer_recv_win_owner(peer_idx: i64, s: Server&, host: const u8[:], port: i32) {
@@ -195,6 +256,7 @@ fn disconnect_bedrock_peer(
     reason:   const u8[:],
 ) {
     if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return; }
+    flush_peer_ack_batch(s, peer_idx);
     let was_nn = s.peers[peer_idx].is_nethernet;
     let nn_slot = s.peers[peer_idx].nn_slot;
     let pidx = s.peers[peer_idx].player_idx;
@@ -262,6 +324,8 @@ fn disconnect_bedrock_peer(
     reset_peer_retx(peer_idx);
     reset_retx_window(peer_idx);
     reset_peer_recv_win(peer_idx);
+    reset_peer_pack_state(peer_idx);
+    shrink_idle_peer_buffers(s);
     if was_nn && nn_slot >= 0 {
         nethernet_release_slot(nn_slot);
     }
@@ -325,6 +389,33 @@ fn disconnect_bedrock_peer(
     }
 }
 
+fn peer_item_has_vanishing_curse(stack: item::ItemStack) -> bool {
+    if item::is_empty(stack) { return false; }
+    return false;
+}
+
+fn drop_peer_transient_items_on_death(peer: BedrockPeer&, p: player::Player&, drop_store: drops::Store&) {
+    if command::g_gamerules.keep_inventory { return; }
+    let drop_y = p.y + 0.5;
+    if !item::is_empty(peer.cursor_item) {
+        let cur = peer.cursor_item;
+        peer.cursor_item = item::empty_stack();
+        if !peer_item_has_vanishing_curse(cur) {
+            let _ = drops::spawn_dim(drop_store, p.dim, p.x, drop_y, p.z, cur);
+        }
+    }
+    for gi in 9 {
+        if !item::is_empty(peer.craft_grid[gi]) {
+            let gst = peer.craft_grid[gi];
+            peer.craft_grid[gi] = item::empty_stack();
+            if !peer_item_has_vanishing_curse(gst) {
+                let _ = drops::spawn_dim(drop_store, p.dim, p.x, drop_y, p.z, gst);
+            }
+        }
+    }
+    peer.created_output = item::empty_stack();
+}
+
 fn handle_connected_payload(
     s:          Server&,
     peer_idx:   i64,
@@ -341,11 +432,13 @@ fn handle_connected_payload(
     if pid == bedrock_packets::RAK_CONN_REQUEST && payload.len >= 17 {
         let req_time, ok_t = binary::read_i64be(payload, 9);
         if ok_t {
+            ensure_peer_retx(peer_idx);
             g_poll_pkt.clear();
             bedrock_packets::encode_conn_request_accepted_host(g_poll_pkt, s.peers[peer_idx].host, s.peers[peer_idx].port as u16, req_time, time_ns() / 1000000);
             send_reliable(s, peer_idx, g_poll_pkt);
         }
     } else if pid == bedrock_packets::RAK_NEW_INCOMING_CONN {
+        ensure_peer_retx(peer_idx);
         s.peers[peer_idx].connected = true;
         g_poll_pkt.clear();
         format(g_poll_pkt, "RakNet session established with ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port);
@@ -353,6 +446,7 @@ fn handle_connected_payload(
     } else if pid == bedrock_packets::RAK_CONNECTED_PING && payload.len >= 9 {
         let ptime, ok_p = binary::read_i64be(payload, 1);
         if ok_p {
+            ensure_peer_retx(peer_idx);
             g_poll_pkt.clear();
             bedrock_packets::encode_connected_pong(g_poll_pkt, ptime, time_ns() / 1000000);
             send_reliable(s, peer_idx, g_poll_pkt);
@@ -360,6 +454,7 @@ fn handle_connected_payload(
     } else if pid == bedrock_packets::RAK_DISCONNECT {
         disconnect_bedrock_peer_with_world(s, peer_idx, w, pmgr, drop_store, mobs, "client disconnect");
     } else if pid == bedrock_packets::RAK_GAME_BATCH {
+        ensure_peer_retx(peer_idx);
         handle_game_packet(s, peer_idx, payload, w, pmgr, perms, drop_store, mobs, containers);
     }
 }
@@ -401,9 +496,11 @@ fn feed_split_fragment(
     mobs:        mob::Store&,
     containers:  container::Store&,
 ) {
-    if peer_idx < 0 || peer_idx >= g_reasm.len || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return; }
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return; }
     if split_count == 0 || split_count > (MAX_SPLIT_PARTS as u32) || split_index >= split_count { return; }
     if frag.len > SPLIT_PART_CAP { return; }
+    ensure_peer_reasm(peer_idx);
+    if peer_idx >= g_reasm.len { return; }
 
     let si = find_or_alloc_reasm_slot(peer_idx, split_id, split_count);
     let word_idx = (split_index >> 6) as i64;
@@ -455,11 +552,13 @@ fn poll(
     containers: container::Store&,
 ) {
     if s.udp_fd < 0 { return; }
-    nethernet_poll_http(s, pmgr);
     let poll_t0 = clock_ns();
+    nethernet_poll_http(s, pmgr);
     var count: i32 = 0;
     while count < MAX_UDP_DATAGRAMS_PER_TICK {
-        if count > 0 && (clock_ns() - poll_t0) >= 15000000 { break; }
+        let elapsed_ns = clock_ns() - poll_t0;
+        if count > 0 && elapsed_ns >= POLL_UDP_RECV_BUDGET_NS { break; }
+        if count == 0 && elapsed_ns >= POLL_TOTAL_BUDGET_NS { break; }
         g_poll_peer.clear();
         g_poll_data.clear();
         let n = net::udp_recvfrom(s.udp_fd, g_poll_peer, g_poll_data);
@@ -468,9 +567,15 @@ fn poll(
 
         let host, rport = split_peer(g_poll_peer);
         if rport <= 0 { continue; }
+        if command::is_ip_banned(host) { continue; }
         g_poll_nn_msg.clear();
         let nn_handled, nn_peer_idx = nethernet_try_handle_udp(s, host, rport, g_poll_data, g_poll_nn_msg);
         if nn_handled {
+            // Refresh idle timer on every authenticated SCTP packet (including SACK/HEARTBEAT
+            // with g_poll_nn_msg.len == 0) so long 29+ MB pack transfers never trip the 20s idle timeout.
+            if nn_peer_idx >= 0 && nn_peer_idx < s.peers.len && s.peers[nn_peer_idx].active {
+                s.peers[nn_peer_idx].last_recv_ns = time_ns();
+            }
             if g_poll_nn_msg.len > 0 && nn_peer_idx >= 0 {
                 handle_game_packet(s, nn_peer_idx, g_poll_nn_msg, w, pmgr, perms, drop_store, mobs, containers);
             }
@@ -533,7 +638,7 @@ fn poll(
             ) {
                 continue;
             }
-            let pidx = if existing >= 0 { existing } else { ensure_peer(s, host, rport) };
+            let pidx = if existing >= 0 { existing } else { ensure_peer_preauth(s, host, rport) };
             if pidx < 0 { continue; }
             let addr_len: i64 = if g_poll_data[17] == 6 { 29 } else { 7 };
             let req_mtu, ok_m = binary::read_u16be(g_poll_data, 17 + addr_len);
@@ -565,6 +670,7 @@ fn poll(
             reset_peer_retx(pidx);
             reset_retx_window(pidx);
             reset_peer_recv_win(pidx);
+            reset_peer_pack_state(pidx);
             g_poll_resp.clear();
             g_poll_resp.push(ID_OPEN_CONN_REPLY_2);
             for b in RAKNET_MAGIC { g_poll_resp.push(b); }
@@ -578,13 +684,18 @@ fn poll(
             if existing >= 0 && s.peers[existing].is_nethernet {
                 continue;
             }
+            if existing < 0 && !s.auth_disabled {
+                continue;
+            }
             // Headless tests (tests/test_crossplay.goose:814-832, tests/test_server.goose:366-376)
-            // send raw FrameSet PK_LOGIN without ID_OPEN_CONN_REQ_2, so keep ensure_peer allocation.
-            let peer_idx = if existing >= 0 { existing } else { ensure_peer(s, host, rport) };
+            // send raw FrameSet PK_LOGIN without ID_OPEN_CONN_REQ_2 when auth_disabled is true;
+            // allocate only a lightweight pre-auth slot until a valid RakNet/GamePacket payload arrives.
+            let peer_idx = if existing >= 0 { existing } else { ensure_peer_preauth(s, host, rport) };
             if peer_idx < 0 { continue; }
             if existing < 0 {
                 reset_retx_window(peer_idx);
                 reset_peer_recv_win(peer_idx);
+                reset_peer_pack_state(peer_idx);
             }
             let seq, ok_seq = bedrock_packets::read_u24le(g_poll_data, 1);
             if !ok_seq { continue; }
@@ -600,10 +711,8 @@ fn poll(
                 continue;
             }
             s.peers[peer_idx].last_recv_ns = time_ns();
-            g_poll_ack.clear();
-            bedrock_packets::encode_ack_single(g_poll_ack, false, seq);
-            let _ = net::udp_sendto(s.udp_fd, host, rport, g_poll_ack);
-            if win_res == RAK_SEQ_DUPLICATE {
+            queue_peer_ack(s, peer_idx, host, rport, seq);
+            if win_res == RAK_SEQ_DUPLICATE || s.peers[peer_idx].pending_disconnect {
                 continue;
             }
             var foff: i64 = 4;
@@ -624,20 +733,55 @@ fn poll(
             }
         }
     }
+    for pi in s.peers.len {
+        if pi >= RAKNET_MAX_PEERS { break; }
+        if g_poll_ack_batches[pi].count > 0 {
+            flush_peer_ack_batch(s, pi);
+        }
+    }
     if !has_active_peers(s) { return; }
     // Retransmit any un-ACKed RakNet frames (prevents ReliableOrdered stalls on pause/packet loss),
     // disconnect closed/timed-out peers (DTLS close_notify/fatal, SCTP shutdown/abort, or 20s idle),
     // initiate Bedrock death -> Respawn handshake on player death, and pace queued chunk delivery.
-    tick_retx(s);
-    dtls_tick_sctp_retx(s);
+    if (clock_ns() - poll_t0) < POLL_TOTAL_BUDGET_NS {
+        tick_retx(s);
+    }
+    if (clock_ns() - poll_t0) < POLL_TOTAL_BUDGET_NS {
+        dtls_tick_sctp_retx(s);
+    }
+    if (clock_ns() - poll_t0) < POLL_TOTAL_BUDGET_NS {
+        pump_pack_chunks(s);
+    }
     let now_ns = time_ns();
     for pi in s.peers.len {
         if !s.peers[pi].active { continue; }
         if s.peers[pi].pending_disconnect {
-            disconnect_bedrock_peer_with_world(s, pi, w, pmgr, drop_store, mobs, "transport closed");
+            if pi >= RAKNET_MAX_PEERS {
+                disconnect_bedrock_peer_with_world(s, pi, w, pmgr, drop_store, mobs, "transport closed");
+                continue;
+            }
+            if g_peer_dc_since_ns[pi] == 0 {
+                g_peer_dc_since_ns[pi] = now_ns;
+            }
+            // ICR-W11-06-01: Hold both RakNet and live NetherNet pending_disconnect slots until
+            // in-flight bytes (retx_in_flight / sctp.cc.flight_size) drain or 750ms expires.
+            let acked = if s.peers[pi].is_nethernet {
+                dtls_sctp_flight_size(s.peers[pi].nn_slot) <= 0
+            } else {
+                retx_in_flight(pi) <= 0
+            };
+            let expired = now_ns < g_peer_dc_since_ns[pi] || (now_ns - g_peer_dc_since_ns[pi]) >= PENDING_DISCONNECT_FLUSH_NS;
+            if acked || expired {
+                disconnect_bedrock_peer_with_world(s, pi, w, pmgr, drop_store, mobs, "transport closed");
+            }
             continue;
         }
-        if s.peers[pi].last_recv_ns > 0 && (now_ns - s.peers[pi].last_recv_ns) > 20000000000 {
+        let idle_limit_ns = if s.peers[pi].connected || s.peers[pi].logged_in || s.peers[pi].is_nethernet {
+            CONNECTED_IDLE_TIMEOUT_NS
+        } else {
+            PREAUTH_IDLE_TIMEOUT_NS
+        };
+        if s.peers[pi].last_recv_ns > 0 && (now_ns - s.peers[pi].last_recv_ns) > idle_limit_ns {
             disconnect_bedrock_peer_with_world(s, pi, w, pmgr, drop_store, mobs, "timed out");
             continue;
         }
@@ -647,6 +791,7 @@ fn poll(
                 let dp = pmgr.players[pidx];
                 if (!dp.alive || dp.health <= 0.0) && !s.peers[pi].death_sent {
                     s.peers[pi].death_sent = true;
+                    drop_peer_transient_items_on_death(s.peers[pi], pmgr.players[pidx], drop_store);
                     sync_player_vitals(s, pmgr.players[pidx], w.age as! u64, false, true);
                     g_poll_pkt.clear();
                     bedrock_packets::encode_actor_event(g_poll_pkt, dp.entity_id as! u64, 3, 0);
@@ -674,5 +819,8 @@ fn poll(
             }
         }
     }
-    pump_queued_chunks(s, w);
+    shrink_idle_peers(s);
+    if (clock_ns() - poll_t0) < POLL_TOTAL_BUDGET_NS {
+        pump_queued_chunks(s, w);
+    }
 }

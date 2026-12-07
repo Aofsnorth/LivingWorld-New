@@ -10,11 +10,17 @@ import lw.core.config;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.world.world;
+import lw.world.terrain;
+import lw.world.worldgen.end;
+import lw.entity.player;
 import lw.entity.mob;
 import lw.entity.villager;
 import lw.entity.raid;
 import lw.entity.piglin;
 import lw.entity.boss;
+import lw.protocol.java;
+import lw.server.tick_state;
+import lw.server.tick_boss_raid;
 
 fn run_all() {
     test_villager_professions_and_workstations();
@@ -27,6 +33,7 @@ fn run_all() {
     test_snow_golem_trail_melt_snowball_and_shear();
     test_piglin_barter_gold_armor_and_aggro();
     test_ender_dragon_crystals_phases_and_rewards();
+    test_ender_dragon_dynamic_exit_podium_and_portal_ignition();
     test_wither_invuln_skulls_armor_and_nether_star();
     test_mb7_nether_mobs_brute_zombify_and_repellents();
     test_mb8_end_mobs_elder_guardian_shulker_endermite();
@@ -804,4 +811,211 @@ fn test_mb9_villager_schedule_gossip_decay_breeding_and_curing() {
     }
     assert(done && cured_v.profession == villager::Profession.Librarian && cured_v.tier == 3);
     assert(villager::reputation_for(cured_v, 7) == 125);
+}
+
+fn count_end_podium_layer(w: world::World&, podium_y: i32, blk_end_portal: u16) -> i32, i32, i32 {
+    var lit_portal:     i32 = 0;
+    var center_bedrock: i32 = 0;
+    var rim_bedrock:    i32 = 0;
+    var dz:             i32 = -4;
+    while dz <= 4 {
+        var dx: i32 = -4;
+        while dx <= 4 {
+            let r2 = dx * dx + dz * dz;
+            if r2 <= 12 {
+                let got = world::get_block_dim(w, world::DIM_END, boss::EXIT_PORTAL_X + dx, podium_y, boss::EXIT_PORTAL_Z + dz);
+                if dx == 0 && dz == 0 {
+                    if got == blocks::BEDROCK { center_bedrock++; }
+                } else if r2 <= 6 {
+                    if got == blk_end_portal { lit_portal++; }
+                } else {
+                    if got == blocks::BEDROCK { rim_bedrock++; }
+                }
+            }
+            dx++;
+        }
+        dz++;
+    }
+    return lit_portal, center_bedrock, rim_bedrock;
+}
+
+fn test_ender_dragon_dynamic_exit_podium_and_portal_ignition() {
+    // 1. Default backwards compatibility: exported constants & default EnderDragon exit_portal_y == 64.
+    assert(boss::EXIT_PORTAL_X == 0 && boss::EXIT_PORTAL_Y == 64 && boss::EXIT_PORTAL_Z == 0);
+    assert(boss::DRAGON_EGG_Y == 68);
+    var def_d = boss::EnderDragon {};
+    assert(def_d.exit_portal_y == 64 && def_d.dragon_egg_y == 68 && boss::dragon_egg_y(def_d) == 68);
+    var d = boss::spawn_ender_dragon(false);
+    assert(d.exit_portal_y == 64 && d.dragon_egg_y == 68 && boss::dragon_egg_y(d) == 68);
+    assert(d.y == 90.0);
+
+    // 2. Dynamic set_exit_portal_y updates dragon_egg_y, Circling, LandingApproach/Perching, death & respawn.
+    boss::set_exit_portal_y(d, 72);
+    assert(d.exit_portal_y == 72 && d.dragon_egg_y == 76 && boss::dragon_egg_y(d) == 76);
+    var r = rng { 1406 };
+    let _ = boss::tick_dragon(d, 0.0, 72.0, 0.0, false, r);
+    assert(d.y == 93.0); // 72 + 21
+
+    d.phase = boss::DragonPhase.LandingApproach;
+    d.phase_ticks = 0;
+    for _ in 40 {
+        let _ = boss::tick_dragon(d, 0.0, 72.0, 0.0, false, r);
+    }
+    assert(d.phase == boss::DragonPhase.Perching && d.x == 0.0 && d.y == 76.0 && d.z == 0.0);
+
+    // Direct exit_portal_y write is also honored by dragon_egg_y() and death sync.
+    d.exit_portal_y = 70;
+    assert(boss::dragon_egg_y(d) == 74);
+    let _ = boss::damage_dragon(d, 500.0, false);
+    for _ in boss::DRAGON_DEATH_TICKS {
+        let _ = boss::tick_dragon(d, 0.0, 70.0, 0.0, false, r);
+    }
+    assert(!d.alive && d.exit_portal_open && d.dragon_egg_spawned && d.dragon_egg_y == 74);
+    assert(boss::respawn_ender_dragon(d, 4));
+    assert(d.exit_portal_y == 70 && d.dragon_egg_y == 74 && d.y == 96.0); // 70 + 26
+
+    // Clamping bounds match EndPodiumFeature vertical headroom [1..222].
+    boss::set_exit_portal_y(d, 0);
+    assert(d.exit_portal_y == 1 && boss::dragon_egg_y(d) == 5);
+    boss::set_exit_portal_y(d, 300);
+    assert(d.exit_portal_y == 222 && boss::dragon_egg_y(d) == 226);
+
+    // 3. Vanilla EndPodiumFeature basin count: 21 inner r2 <= 6 cells = 20 end_portal + 1 center bedrock pillar.
+    let blk_end_portal = blocks::id_by_name("minecraft:end_portal");
+    assert(blk_end_portal != blocks::AIR);
+    let ep_i32: i32 = blk_end_portal;
+    var active_portal:   i32 = 0;
+    var inactive_portal: i32 = 0;
+    var inner_cells:     i32 = 0;
+    var gdz:             i32 = -4;
+    while gdz <= 4 {
+        var gdx: i32 = -4;
+        while gdx <= 4 {
+            let r2 = gdx * gdx + gdz * gdz;
+            if r2 <= 6 { inner_cells++; }
+            let a_blk = worldgen::end_podium_block_at(gdx, 0, gdz, true, blk_end_portal);
+            let i_blk = worldgen::end_podium_block_at(gdx, 0, gdz, false, blk_end_portal);
+            if a_blk == ep_i32 { active_portal++; }
+            if i_blk == ep_i32 { inactive_portal++; }
+            gdx++;
+        }
+        gdz++;
+    }
+    assert(inner_cells == 21 && active_portal == 20 && inactive_portal == 0);
+
+    // 4. Multi-seed server integration (including non-64 podium Y): death ignites 20 end_portal blocks +
+    //    places DRAGON_EGG at (0, podium_y + 4, 0) on first kill only, records w.block_changes,
+    //    and 4-crystal respawn extinguishes basin back to 0 lit blocks.
+    let py_42 = terrain::end_exit_podium_y(42);
+    let py_12345 = terrain::end_exit_podium_y(12345);
+    assert(py_42 >= 64 && py_42 <= 68 && py_12345 >= 64 && py_12345 <= 68);
+    assert(py_42 != py_12345);
+    assert(py_42 != boss::EXIT_PORTAL_Y || py_12345 != boss::EXIT_PORTAL_Y);
+
+    let seeds: i64[2] = [42, 12345];
+    for si in 2 {
+        let seed = seeds[si];
+        let expected_y = terrain::end_exit_podium_y(seed);
+        var rt = server::Runtime {};
+        rt.cfg = config::default_config();
+        rt.cfg.world.persistence = false;
+        rt.cfg.world.spawn_mobs = false;
+        var w = world::World {};
+        world::init(w, rt.cfg.world, seed);
+        var pmgr = player::Manager {};
+        var mobs = mob::Store {};
+        var jsrv = java_proto::Server {};
+        var st = server::BossRaidState {};
+
+        // Immediate sync via start_ender_dragon_for_world.
+        server::start_ender_dragon_for_world(st, w, false, world::DIM_END);
+        assert(st.dragon.exit_portal_y == expected_y);
+        assert(boss::dragon_egg_y(st.dragon) == expected_y + 4);
+        let exp_spawn_y: f64 = expected_y + boss::DRAGON_SPAWN_Y_OFFSET;
+        assert(st.dragon.y == exp_spawn_y);
+
+        // Also confirm lazy seed sync from start_ender_dragon_dim on first server tick.
+        server::start_ender_dragon_dim(st, false, world::DIM_END);
+        assert(st.dragon.exit_portal_y == boss::EXIT_PORTAL_Y);
+        server::tick_boss_raid_and_spawners(st, rt, w, pmgr, mobs, jsrv, false);
+        assert(st.dragon.exit_portal_y == expected_y && st.dragon.dragon_egg_y == expected_y + 4);
+
+        // Initial generated End podium is inactive (0 lit end_portal blocks, 1 center bedrock, 16 rim bedrock).
+        let init_lit, init_center, init_rim = count_end_podium_layer(w, expected_y, blk_end_portal);
+        assert(init_lit == 0 && init_center == 1 && init_rim == 16);
+        assert(world::get_block_dim(w, world::DIM_END, 0, expected_y + 4, 0) == blocks::AIR);
+
+        // First kill: ignite all 20 end_portal basin blocks + spawn DRAGON_EGG at (0, expected_y + 4, 0).
+        w.block_changes.clear();
+        let _ = boss::damage_dragon(st.dragon, 500.0, false);
+        for _ in boss::DRAGON_DEATH_TICKS {
+            server::tick_boss_raid_and_spawners(st, rt, w, pmgr, mobs, jsrv, false);
+        }
+        assert(!st.dragon.alive && st.dragon.exit_portal_open && st.dragon.dragon_egg_spawned && st.exit_portal_ignited);
+        assert(st.dragon.xp_dropped == 12000 && st.dragon.dragon_egg_y == expected_y + 4);
+
+        let lit1, center1, rim1 = count_end_podium_layer(w, expected_y, blk_end_portal);
+        assert(lit1 == 20 && center1 == 1 && rim1 == 16);
+        var py_off: i32 = 0;
+        while py_off < 4 {
+            assert(world::get_block_dim(w, world::DIM_END, 0, expected_y + py_off, 0) == blocks::BEDROCK);
+            py_off++;
+        }
+        assert(world::get_block_dim(w, world::DIM_END, 0, expected_y + 4, 0) == blocks::DRAGON_EGG);
+        assert(world::get_block_dim(w, world::DIM_END, 1, expected_y + 2, 0) != blocks::AIR);
+        assert(world::get_block_dim(w, world::DIM_END, -1, expected_y + 2, 0) != blocks::AIR);
+        assert(world::get_block_dim(w, world::DIM_END, 0, expected_y + 2, 1) != blocks::AIR);
+        assert(world::get_block_dim(w, world::DIM_END, 0, expected_y + 2, -1) != blocks::AIR);
+
+        var portal_change_cnt: i32 = 0;
+        var egg_change_cnt:    i32 = 0;
+        for bc in w.block_changes {
+            if bc.dim == world::DIM_END && bc.y == expected_y && bc.new_state == blk_end_portal {
+                portal_change_cnt++;
+            }
+            if bc.dim == world::DIM_END && bc.x == 0 && bc.y == expected_y + 4 && bc.z == 0 && bc.new_state == blocks::DRAGON_EGG {
+                egg_change_cnt++;
+            }
+        }
+        assert(portal_change_cnt == 20 && egg_change_cnt == 1);
+
+        // Respawn requires 4 end crystals: 3 fails with portal still lit.
+        assert(!server::try_respawn_ender_dragon(st, w, 3));
+        let lit_fail, _, _ = count_end_podium_layer(w, expected_y, blk_end_portal);
+        assert(lit_fail == 20);
+
+        // Respawn with 4 crystals extinguishes all 20 end_portal blocks back to AIR.
+        w.block_changes.clear();
+        assert(server::try_respawn_ender_dragon(st, w, 4));
+        assert(st.dragon.alive && !st.dragon.exit_portal_open && !st.exit_portal_ignited);
+        assert(st.dragon.exit_portal_y == expected_y && boss::dragon_egg_y(st.dragon) == expected_y + 4);
+        let lit_ext, center_ext, rim_ext = count_end_podium_layer(w, expected_y, blk_end_portal);
+        assert(lit_ext == 0 && center_ext == 1 && rim_ext == 16);
+        var ext_change_cnt: i32 = 0;
+        for bc in w.block_changes {
+            if bc.dim == world::DIM_END && bc.y == expected_y && bc.old_state == blk_end_portal && bc.new_state == blocks::AIR {
+                ext_change_cnt++;
+            }
+        }
+        assert(ext_change_cnt == 20);
+
+        // Second kill re-ignites all 20 end_portal blocks without spawning a second DRAGON_EGG.
+        w.block_changes.clear();
+        let _ = boss::damage_dragon(st.dragon, 500.0, false);
+        for _ in boss::DRAGON_DEATH_TICKS {
+            server::tick_boss_raid_and_spawners(st, rt, w, pmgr, mobs, jsrv, false);
+        }
+        assert(!st.dragon.alive && st.dragon.xp_dropped == 500 && st.dragon.exit_portal_open && !st.dragon.dragon_egg_spawned);
+        let lit2, center2, rim2 = count_end_podium_layer(w, expected_y, blk_end_portal);
+        assert(lit2 == 20 && center2 == 1 && rim2 == 16);
+        assert(world::get_block_dim(w, world::DIM_END, 0, expected_y + 4, 0) == blocks::AIR);
+
+        // Direct boss::respawn_ender_dragon transition also extinguishes on the next server tick.
+        assert(boss::respawn_ender_dragon(st.dragon, 4));
+        st.has_dragon = true;
+        server::tick_boss_raid_and_spawners(st, rt, w, pmgr, mobs, jsrv, false);
+        assert(!st.exit_portal_ignited);
+        let lit3, _, _ = count_end_podium_layer(w, expected_y, blk_end_portal);
+        assert(lit3 == 0);
+    }
 }

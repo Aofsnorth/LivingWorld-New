@@ -15,6 +15,103 @@ import entity.combat_sim.types;
 
 import entity.combat_sim.projectiles_spawn;
 
+// Extended property resolvers covering PROJ_ENDER_PEARL & PROJ_WIND_CHARGE while
+// `projectiles_spawn.goose` retains the legacy 7-kind match tables (see ICR W14-05).
+fn resolved_projectile_kind_name(kind: u8) -> const u8[:] {
+    if kind == PROJ_ENDER_PEARL { return "ender_pearl"; }
+    if kind == PROJ_WIND_CHARGE { return "wind_charge"; }
+    return projectile_kind_name(kind);
+}
+
+fn resolved_projectile_kind_from_name(name: const u8[:]) -> u8 {
+    if name == "ender_pearl" { return PROJ_ENDER_PEARL; }
+    if name == "wind_charge" || name == "breeze_wind_charge" { return PROJ_WIND_CHARGE; }
+    return projectile_kind_from_name(name);
+}
+
+fn resolved_gravity_for_kind(kind: u8) -> f64 {
+    if kind == PROJ_ENDER_PEARL { return ENDER_PEARL_GRAVITY; }
+    if kind == PROJ_WIND_CHARGE { return WIND_CHARGE_GRAVITY; }
+    return gravity_for_kind(kind);
+}
+
+fn resolved_drag_for_kind(kind: u8) -> f64 {
+    if kind == PROJ_ENDER_PEARL { return PROJ_AIR_DRAG; }
+    if kind == PROJ_WIND_CHARGE { return WIND_CHARGE_AIR_DRAG; }
+    return drag_for_kind(kind);
+}
+
+fn resolved_water_drag_for_kind(kind: u8) -> f64 {
+    if kind == PROJ_ENDER_PEARL { return THROWABLE_WATER_DRAG; }
+    if kind == PROJ_WIND_CHARGE { return WIND_CHARGE_WATER_DRAG; }
+    return water_drag_for_kind(kind);
+}
+
+fn resolved_default_speed_for_kind(kind: u8, blast_power: f32) -> f64 {
+    if kind == PROJ_ENDER_PEARL { return ENDER_PEARL_THROW_SPEED; }
+    if kind == PROJ_WIND_CHARGE { return WIND_CHARGE_THROW_SPEED; }
+    return default_speed_for_kind(kind, blast_power);
+}
+
+fn resolved_default_damage_for_kind(kind: u8) -> f64 {
+    if kind == PROJ_ENDER_PEARL { return 0.0; }
+    if kind == PROJ_WIND_CHARGE { return WIND_CHARGE_DIRECT_DAMAGE; }
+    return default_damage_for_kind(kind);
+}
+
+fn spawn_aimed_throwable_dim(
+    s:     ProjectileStore&, shooter: i32, shooter_is_mob: bool, kind: u8,
+    x:     f64, y: f64, z: f64, yaw_deg: f64, pitch_deg: f64,
+    speed: f64, damage: f64, blast_power: f32, dim: i32,
+) -> i32 {
+    if !is_finite(x) || !is_finite(y) || !is_finite(z)
+        || !is_finite(yaw_deg) || !is_finite(pitch_deg) || !is_finite(speed) {
+        return -1;
+    }
+    let yr = yaw_deg * DEG_TO_RAD;
+    let pr = pitch_deg * DEG_TO_RAD;
+    let vx = -sin(yr) * cos(pr) * speed;
+    let vy = -sin(pr) * speed;
+    let vz = cos(yr) * cos(pr) * speed;
+    if !is_finite(vx) || !is_finite(vy) || !is_finite(vz) { return -1; }
+    if !has_projectile_slot(s) { return -1; }
+    let id = alloc_proj_id(s);
+    let slot = store_projectile_slot(s, Projectile {
+        id:     id, shooter: shooter, shooter_is_mob: shooter_is_mob, kind: kind,
+        x:      x, y: y, z: z, vx: vx, vy: vy, vz: vz,
+        yaw:    yaw_deg as f32, pitch: pitch_deg as f32,
+        damage: sanitize_proj_damage(damage), blast_power: sanitize_proj_blast(blast_power), dim: dim,
+    });
+    return if slot >= 0 { id } else { -1 };
+}
+
+fn spawn_ender_pearl_dim(s: ProjectileStore&, shooter: i32, x: f64, y: f64, z: f64, yaw_deg: f64, pitch_deg: f64, dim: i32) -> i32 {
+    return spawn_aimed_throwable_dim(s, shooter, false, PROJ_ENDER_PEARL, x, y, z, yaw_deg, pitch_deg, ENDER_PEARL_THROW_SPEED, 0.0, 0.0, dim);
+}
+
+fn spawn_ender_pearl(s: ProjectileStore&, shooter: i32, x: f64, y: f64, z: f64, yaw_deg: f64, pitch_deg: f64) -> i32 {
+    return spawn_ender_pearl_dim(s, shooter, x, y, z, yaw_deg, pitch_deg, 0);
+}
+
+fn spawn_wind_charge_dim(s: ProjectileStore&, shooter: i32, shooter_is_mob: bool, x: f64, y: f64, z: f64, yaw_deg: f64, pitch_deg: f64, dim: i32) -> i32 {
+    let spd = if shooter_is_mob { BREEZE_WIND_CHARGE_SPEED } else { WIND_CHARGE_THROW_SPEED };
+    return spawn_aimed_throwable_dim(s, shooter, shooter_is_mob, PROJ_WIND_CHARGE, x, y, z, yaw_deg, pitch_deg, spd, WIND_CHARGE_DIRECT_DAMAGE, 0.0, dim);
+}
+
+fn spawn_wind_charge(s: ProjectileStore&, shooter: i32, x: f64, y: f64, z: f64, yaw_deg: f64, pitch_deg: f64) -> i32 {
+    return spawn_wind_charge_dim(s, shooter, false, x, y, z, yaw_deg, pitch_deg, 0);
+}
+
+// Module-level reusable candidate index buffers for full-tick swept AABB pre-filtering (VP-PF06 §2.5).
+var g_proj_cand_players: i64[>..] = [];
+var g_proj_cand_mobs:    i64[>..] = [];
+
+const PROJ_PLAYER_BROAD_XZ:   f64 = 0.7;
+const PROJ_PLAYER_BROAD_Y_UP: f64 = 2.2;
+const PROJ_PLAYER_BROAD_Y_DN: f64 = 0.4;
+const PROJ_MOB_COARSE_PAD:    f64 = 8.5;
+const PROJ_MOB_COARSE_Y_DN:   f64 = 0.5;
+
 fn slab_axis(d_origin: f64, origin_delta: f64, half_extent: f64, t_min: f64&, t_max: f64&) -> bool {
     if abs(d_origin) < 0.000000001 {
         return abs(origin_delta) <= half_extent;
@@ -53,6 +150,13 @@ fn segment_hits_aabb(
     if !slab_axis(y1 - y0, y0 - cy, ey, t_min, t_max) { return false; }
     if !slab_axis(z1 - z0, z0 - cz, ez, t_min, t_max) { return false; }
     return true;
+}
+
+fn player_pose_height(p: const player::Player&) -> f64 {
+    if p.sleeping { return PLAYER_SLEEP_HEIGHT; }
+    if p.swimming || p.elytra_flying { return PLAYER_SWIM_HEIGHT; }
+    if p.sneaking { return PLAYER_SNEAK_HEIGHT; }
+    return PLAYER_HEIGHT;
 }
 
 fn apply_splash_instant_effect(p: player::Player&, eff_id: u8, amp: u8, scale: f64) {
@@ -101,7 +205,7 @@ fn apply_splash_potion_dim(
     for &p in pmgr.players {
         if !p.online || !p.alive || p.gamemode == 3 || p.dim != dim { continue; }
         if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) { continue; }
-        let half_h = if p.sneaking { PLAYER_SNEAK_HEIGHT * 0.5 } else { PLAYER_HEIGHT * 0.5 };
+        let half_h = player_pose_height(p) * 0.5;
         let dx = p.x - cx;
         let dy = (p.y + half_h) - cy;
         let dz = p.z - cz;
@@ -172,7 +276,7 @@ fn apply_splash_potion_by_id_dim(
     for &p in pmgr.players {
         if !p.online || !p.alive || p.gamemode == 3 || p.dim != dim { continue; }
         if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) { continue; }
-        let half_h = if p.sneaking { PLAYER_SNEAK_HEIGHT * 0.5 } else { PLAYER_HEIGHT * 0.5 };
+        let half_h = player_pose_height(p) * 0.5;
         let dx = p.x - cx;
         let dy = (p.y + half_h) - cy;
         let dz = p.z - cz;
@@ -274,6 +378,107 @@ fn push_projectile_hit(s: ProjectileStore&, hit: ProjectileHit) {
     s.hits.push(hit);
 }
 
+fn add_player_pending_kb(p: player::Player&, kx: f64, ky: f64, kz: f64) {
+    if p.pending_kb {
+        p.pending_kb_x = (if is_finite(p.pending_kb_x) { p.pending_kb_x } else { 0.0 }) + kx;
+        p.pending_kb_y = (if is_finite(p.pending_kb_y) { p.pending_kb_y } else { 0.0 }) + ky;
+        p.pending_kb_z = (if is_finite(p.pending_kb_z) { p.pending_kb_z } else { 0.0 }) + kz;
+    } else {
+        p.pending_kb = true;
+        p.pending_kb_x = kx;
+        p.pending_kb_y = ky;
+        p.pending_kb_z = kz;
+    }
+}
+
+fn wind_burst_radius_for(pr: const Projectile&) -> f64 {
+    let bp = pr.blast_power as f64;
+    return if is_finite(bp) && bp > 0.0 { bp } else { WIND_CHARGE_BURST_RADIUS };
+}
+
+fn wind_burst_impulse(cx: f64, cy: f64, cz: f64, ex: f64, ey: f64, ez: f64, eh: f64, radius: f64) -> bool, f64, f64, f64 {
+    let near_y = if cy < ey { ey } else if cy > ey + eh { ey + eh } else { cy };
+    let dx = ex - cx;
+    let dy = near_y - cy;
+    let dz = ez - cz;
+    let dist = sqrt(dx * dx + dy * dy + dz * dz);
+    if !is_finite(dist) || !(dist < radius) { return false, 0.0, 0.0, 0.0; }
+    let impact = (1.0 - (dist / radius)) * WIND_CHARGE_KB_SCALE;
+    if !is_finite(impact) || !(impact > 0.0) { return false, 0.0, 0.0, 0.0; }
+    let vdy = (ey + eh * 0.5) - cy;
+    let vlen = sqrt(dx * dx + vdy * vdy + dz * dz);
+    let has_dir = is_finite(vlen) && vlen > 0.0001;
+    let kx = (if has_dir { dx / vlen } else { 0.0 }) * impact;
+    let ky = (if has_dir { vdy / vlen } else { 1.0 }) * impact;
+    let kz = (if has_dir { dz / vlen } else { 0.0 }) * impact;
+    if !is_finite(kx) || !is_finite(ky) || !is_finite(kz) { return false, 0.0, 0.0, 0.0; }
+    return true, kx, ky, kz;
+}
+
+// Non-lethal radial wind burst knockback without breaking blocks (includes shooter for wind-charge jumps).
+fn apply_wind_charge_burst_dim(
+    pmgr: player::Manager&, mstore: mob::Store&, dim: i32,
+    cx:   f64, cy: f64, cz: f64, radius: f64, check_mobs: bool,
+) -> i32 {
+    if !is_finite(cx) || !is_finite(cy) || !is_finite(cz) || !is_finite(radius) || !(radius > 0.0) {
+        return 0;
+    }
+    var affected: i32 = 0;
+    for &p in pmgr.players {
+        if !p.online || !p.alive || p.gamemode == 3 || p.dim != dim || (p.gamemode == 1 && p.flying) { continue; }
+        if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) { continue; }
+        let ok, kx, ky, kz = wind_burst_impulse(cx, cy, cz, p.x, p.y, p.z, player_pose_height(p), radius);
+        if !ok { continue; }
+        p.push_vx = (if is_finite(p.push_vx) { p.push_vx } else { 0.0 }) + kx;
+        p.push_vy = (if is_finite(p.push_vy) { p.push_vy } else { 0.0 }) + ky;
+        p.push_vz = (if is_finite(p.push_vz) { p.push_vz } else { 0.0 }) + kz;
+        add_player_pending_kb(p, kx, ky, kz);
+        affected++;
+    }
+    if check_mobs {
+        for mi in mstore.mobs.len {
+            let m .= mstore.mobs[mi];
+            if !m.alive || m.dim != dim || !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z) { continue; }
+            let def = mob::def_by_id(m.species);
+            if def.no_knockback { continue; }
+            let mw, mh = mob::mob_hitbox_size(m, def);
+            if !is_finite(mw) || !is_finite(mh) { continue; }
+            let ok, kx, ky, kz = wind_burst_impulse(cx, cy, cz, m.x, m.y, m.z, mh, radius);
+            if !ok { continue; }
+            m.kb_vx = (if is_finite(m.kb_vx) { m.kb_vx } else { 0.0 }) + kx;
+            m.kb_vy = (if is_finite(m.kb_vy) { m.kb_vy } else { 0.0 }) + ky;
+            m.kb_vz = (if is_finite(m.kb_vz) { m.kb_vz } else { 0.0 }) + kz;
+            m.vx = (if is_finite(m.vx) { m.vx } else { 0.0 }) + kx;
+            m.vy = (if is_finite(m.vy) { m.vy } else { 0.0 }) + ky;
+            m.vz = (if is_finite(m.vz) { m.vz } else { 0.0 }) + kz;
+            affected++;
+        }
+    }
+    return affected;
+}
+
+fn record_projectile_hit(
+    s:      ProjectileStore&, pr: const Projectile&, target_kind: HitTargetKind, target_id: i32,
+    hx:     f64, hy: f64, hz: f64, tp_x: f64, tp_y: f64, tp_z: f64,
+    damage: f64, dim: i32, burst_radius: f64, burst_count: i32,
+) {
+    let is_pearl = pr.kind == PROJ_ENDER_PEARL && !pr.shooter_is_mob;
+    let is_wind = pr.kind == PROJ_WIND_CHARGE;
+    push_projectile_hit(s, ProjectileHit {
+        proj_id:              pr.id, proj_kind: pr.kind, shooter_id: pr.shooter,
+        target_kind:          target_kind, target_id: target_id,
+        x:                    hx, y: hy, z: hz, damage: damage, dim: dim,
+        teleport_shooter:     is_pearl,
+        teleport_x:           if is_pearl { tp_x } else { 0.0 },
+        teleport_y:           if is_pearl { tp_y } else { 0.0 },
+        teleport_z:           if is_pearl { tp_z } else { 0.0 },
+        shooter_self_damage:  if is_pearl { ENDER_PEARL_TELEPORT_DAMAGE } else { 0.0 },
+        wind_burst:           is_wind,
+        burst_radius:         if is_wind { burst_radius } else { 0.0 },
+        burst_affected_count: if is_wind { burst_count } else { 0 },
+    });
+}
+
 fn fireball_explode_dim(
     w:           world::World&,
     dim:         i32,
@@ -331,10 +536,63 @@ fn tick_projectiles_internal(
         let d_max_y = combat_dim_max_y(pr_dim);
         let d_min_yf = d_min_y as f64;
         let d_max_yf = (d_max_y as f64) + 1.0;
-        let grav = gravity_for_kind(pr.kind);
+        let grav = resolved_gravity_for_kind(pr.kind);
         let sub_dx = pr.vx / PROJ_SUBSTEPS;
         let sub_dy = pr.vy / PROJ_SUBSTEPS;
         let sub_dz = pr.vz / PROJ_SUBSTEPS;
+
+        // Pre-filter candidate players & mobs against the full-tick swept bounding box once
+        // before the 4-substep loop, avoiding 4x redundant scans and mob::def_by_id lookups.
+        let end_x = pr.x + pr.vx;
+        let end_y = pr.y + pr.vy;
+        let end_z = pr.z + pr.vz;
+        let tick_min_x = if pr.x < end_x { pr.x } else { end_x };
+        let tick_max_x = if pr.x > end_x { pr.x } else { end_x };
+        let tick_min_y = if pr.y < end_y { pr.y } else { end_y };
+        let tick_max_y = if pr.y > end_y { pr.y } else { end_y };
+        let tick_min_z = if pr.z < end_z { pr.z } else { end_z };
+        let tick_max_z = if pr.z > end_z { pr.z } else { end_z };
+
+        g_proj_cand_players.clear();
+        for pi in pmgr.players.len {
+            let p .= pmgr.players[pi];
+            if !p.online || !p.alive || p.gamemode == 3 || p.dim != pr_dim { continue; }
+            if !pr.shooter_is_mob && p.entity_id == pr.shooter && pr.age_ticks < PROJ_SELF_HIT_TICKS { continue; }
+            if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) { continue; }
+            if p.x + PROJ_PLAYER_BROAD_XZ < tick_min_x || p.x - PROJ_PLAYER_BROAD_XZ > tick_max_x
+                || p.z + PROJ_PLAYER_BROAD_XZ < tick_min_z || p.z - PROJ_PLAYER_BROAD_XZ > tick_max_z
+                || p.y + PROJ_PLAYER_BROAD_Y_UP < tick_min_y || p.y - PROJ_PLAYER_BROAD_Y_DN > tick_max_y {
+                continue;
+            }
+            if projectile_already_pierced(pr, p.entity_id) { continue; }
+            g_proj_cand_players.push(pi);
+        }
+
+        g_proj_cand_mobs.clear();
+        if check_mobs {
+            for mi in mstore.mobs.len {
+                let m .= mstore.mobs[mi];
+                if !m.alive || m.dim != pr_dim { continue; }
+                if pr.shooter_is_mob && m.entity_id == pr.shooter && pr.age_ticks < PROJ_SELF_HIT_TICKS { continue; }
+                if !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z) { continue; }
+                if m.x + PROJ_MOB_COARSE_PAD < tick_min_x || m.x - PROJ_MOB_COARSE_PAD > tick_max_x
+                    || m.z + PROJ_MOB_COARSE_PAD < tick_min_z || m.z - PROJ_MOB_COARSE_PAD > tick_max_z
+                    || m.y + PROJ_MOB_COARSE_PAD < tick_min_y || m.y - PROJ_MOB_COARSE_Y_DN > tick_max_y {
+                    continue;
+                }
+                if projectile_already_pierced(pr, m.entity_id) { continue; }
+                let def = mob::def_by_id(m.species);
+                let mw, mh = mob::mob_hitbox_size(m, def);
+                if !is_finite(mw) || !is_finite(mh) { continue; }
+                let ex = mw * 0.5 + 0.3;
+                if m.x + ex < tick_min_x || m.x - ex > tick_max_x
+                    || m.z + ex < tick_min_z || m.z - ex > tick_max_z
+                    || m.y + mh + 0.3 < tick_min_y || m.y - 0.3 > tick_max_y {
+                    continue;
+                }
+                g_proj_cand_mobs.push(mi);
+            }
+        }
 
         var impacted = false;
         for _ in PROJ_SUBSTEPS {
@@ -360,23 +618,16 @@ fn tick_projectiles_internal(
                 blocks::AIR
             };
             if blocks::is_solid(blk) {
+                let tp_x = pr.x;
+                let tp_y = pr.y;
+                let tp_z = pr.z;
                 pr.x = nx;
                 pr.y = ny;
                 pr.z = nz;
                 pr.alive = false;
                 impacted = true;
-                push_projectile_hit(s, ProjectileHit {
-                    proj_id:     pr.id,
-                    proj_kind:   pr.kind,
-                    shooter_id:  pr.shooter,
-                    target_kind: HitTargetKind.Block,
-                    target_id:   -1,
-                    x:           nx,
-                    y:           ny,
-                    z:           nz,
-                    damage:      0.0,
-                    dim:         pr_dim,
-                });
+                var burst_r: f64 = 0.0;
+                var burst_n: i32 = 0;
                 if pr.kind == PROJ_FIREBALL && is_finite(pr.blast_power as f64) && pr.blast_power > 0.0 {
                     fireball_explode_dim(w, pr_dim, pmgr, mstore, nx, ny, nz, pr.blast_power, check_mobs);
                 } else if pr.kind == PROJ_SPLASH_POTION {
@@ -385,33 +636,53 @@ fn tick_projectiles_internal(
                     } else {
                         apply_splash_potion_dim(pmgr, pr_dim, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, pr.damage, -1);
                     }
+                } else if pr.kind == PROJ_WIND_CHARGE {
+                    burst_r = wind_burst_radius_for(pr);
+                    burst_n = apply_wind_charge_burst_dim(pmgr, mstore, pr_dim, tp_x, tp_y, tp_z, burst_r, check_mobs);
                 }
+                record_projectile_hit(s, pr, HitTargetKind.Block, -1, nx, ny, nz, tp_x, tp_y, tp_z, 0.0, pr_dim, burst_r, burst_n);
                 break;
             }
 
-            // 3. Swept AABB Player collision
+            let sub_min_x = if pr.x < nx { pr.x } else { nx };
+            let sub_max_x = if pr.x > nx { pr.x } else { nx };
+            let sub_min_y = if pr.y < ny { pr.y } else { ny };
+            let sub_max_y = if pr.y > ny { pr.y } else { ny };
+            let sub_min_z = if pr.z < nz { pr.z } else { nz };
+            let sub_max_z = if pr.z > nz { pr.z } else { nz };
+
+            // 3. Swept AABB Player collision (pre-filtered candidates)
             var stopped_on_player = false;
-            for &p in pmgr.players {
+            for pi in g_proj_cand_players {
+                if pi >= pmgr.players.len { continue; }
+                let p .= pmgr.players[pi];
                 if !p.online || !p.alive || p.gamemode == 3 || p.dim != pr_dim { continue; }
                 if !pr.shooter_is_mob && p.entity_id == pr.shooter && pr.age_ticks < PROJ_SELF_HIT_TICKS { continue; }
                 if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) { continue; }
                 if projectile_already_pierced(pr, p.entity_id) { continue; }
-                let p_h = if p.sneaking { PLAYER_SNEAK_HEIGHT } else { PLAYER_HEIGHT };
+                let p_h = player_pose_height(p);
+                let p_hw = (if p.sleeping { PLAYER_HALF_W_SLEEP } else { PLAYER_HALF_W_STAND }) + PLAYER_INFLATE_Y;
+                if p.x + p_hw < sub_min_x || p.x - p_hw > sub_max_x
+                    || p.z + p_hw < sub_min_z || p.z - p_hw > sub_max_z
+                    || p.y + p_h + PLAYER_INFLATE_Y < sub_min_y || p.y - PLAYER_INFLATE_Y > sub_max_y {
+                    continue;
+                }
                 let hit = segment_hits_aabb(
                     pr.x, pr.y, pr.z, nx, ny, nz,
                     p.x, p.y + p_h * 0.5, p.z,
-                    PLAYER_HALF_WIDTH, p_h * 0.5 + PLAYER_INFLATE_Y, PLAYER_HALF_WIDTH,
+                    p_hw, p_h * 0.5 + PLAYER_INFLATE_Y, p_hw,
                 );
                 if hit {
+                    let target_eid = p.entity_id;
                     let base_d = if is_finite(pr.damage) && pr.damage > 0.0 { pr.damage } else { 0.0 };
                     let crit_d = if pr.is_crit && is_finite(pr.crit_bonus) && pr.crit_bonus > 0.0 { pr.crit_bonus } else { 0.0 };
-                    var eff_dmg = base_d + crit_d;
+                    var eff_dmg = if pr.kind == PROJ_ENDER_PEARL { 0.0 } else { base_d + crit_d };
                     if !is_finite(eff_dmg) { eff_dmg = 0.0; }
                     if pr.kind == PROJ_SPLASH_POTION {
                         if pr.potion_id >= 0 {
-                            apply_splash_potion_by_id_dim(pmgr, pr_dim, nx, ny, nz, pr.potion_id, pr.is_lingering, p.entity_id);
+                            apply_splash_potion_by_id_dim(pmgr, pr_dim, nx, ny, nz, pr.potion_id, pr.is_lingering, target_eid);
                         } else {
-                            apply_splash_potion_dim(pmgr, pr_dim, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, eff_dmg, p.entity_id);
+                            apply_splash_potion_dim(pmgr, pr_dim, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, eff_dmg, target_eid);
                         }
                     } else if p.gamemode != 1 {
                         // Vanilla Java 26.3: Piercing (>0) bypasses shields; axe-disabled shields cannot block.
@@ -435,22 +706,26 @@ fn tick_projectiles_internal(
                             let kbx = if has_dir { (pr.vx / hlen) * kb_h } else { 0.0 };
                             let kbz = if has_dir { (pr.vz / hlen) * kb_h } else { 0.0 };
                             if eff_dmg > 0.0 {
-                                let dealt = player::apply_damage_with_epf_cause(p, eff_dmg, false, false, p.projectile_protection_epf, "projectile");
+                                let was_in_iframe = p.invuln_ticks > 0 && p.hurt_time > 0;
+                                let proj_epf = if p.projectile_protection_epf > 0 { p.projectile_protection_epf } else { 0 };
+                                let dmg_cause = if pr.kind == PROJ_WIND_CHARGE { "wind_charge" } else { "projectile" };
+                                let dealt = player::apply_damage_with_epf_cause(p, eff_dmg, false, false, proj_epf, dmg_cause);
                                 if is_finite(dealt) && dealt > 0.0 {
+                                    if !was_in_iframe {
+                                        p.pending_hurt = true;
+                                        p.pending_hurt_yaw = 0.0;
+                                    }
+                                    if has_dir && is_finite(kbx) && is_finite(kbz) {
+                                        add_player_pending_kb(p, kbx, kb_y, kbz);
+                                    }
+                                }
+                            } else if pr.kind == PROJ_ENDER_PEARL {
+                                if !(p.invuln_ticks > 0 && p.hurt_time > 0) {
                                     p.pending_hurt = true;
                                     p.pending_hurt_yaw = 0.0;
-                                    if has_dir && is_finite(kbx) && is_finite(kbz) {
-                                        if p.pending_kb {
-                                            p.pending_kb_x = (if is_finite(p.pending_kb_x) { p.pending_kb_x } else { 0.0 }) + kbx;
-                                            p.pending_kb_y = (if is_finite(p.pending_kb_y) { p.pending_kb_y } else { 0.0 }) + kb_y;
-                                            p.pending_kb_z = (if is_finite(p.pending_kb_z) { p.pending_kb_z } else { 0.0 }) + kbz;
-                                        } else {
-                                            p.pending_kb = true;
-                                            p.pending_kb_x = kbx;
-                                            p.pending_kb_y = kb_y;
-                                            p.pending_kb_z = kbz;
-                                        }
-                                    }
+                                }
+                                if has_dir && is_finite(kbx) && is_finite(kbz) {
+                                    add_player_pending_kb(p, kbx, kb_y, kbz);
                                 }
                             }
                             if pr.kind == PROJ_SPECTRAL_ARROW {
@@ -484,21 +759,16 @@ fn tick_projectiles_internal(
                     } else {
                         eff_dmg = 0.0;
                     }
+                    var burst_r: f64 = 0.0;
+                    var burst_n: i32 = 0;
+                    if pr.kind == PROJ_WIND_CHARGE {
+                        burst_r = wind_burst_radius_for(pr);
+                        burst_n = apply_wind_charge_burst_dim(pmgr, mstore, pr_dim, nx, ny, nz, burst_r, check_mobs);
+                    }
                     entity_hits++;
-                    push_projectile_hit(s, ProjectileHit {
-                        proj_id:     pr.id,
-                        proj_kind:   pr.kind,
-                        shooter_id:  pr.shooter,
-                        target_kind: HitTargetKind.Player,
-                        target_id:   p.entity_id,
-                        x:           nx,
-                        y:           ny,
-                        z:           nz,
-                        damage:      eff_dmg,
-                        dim:         pr_dim,
-                    });
+                    record_projectile_hit(s, pr, HitTargetKind.Player, target_eid, nx, ny, nz, nx, ny, nz, eff_dmg, pr_dim, burst_r, burst_n);
                     let keep_piercing = (pr.kind == PROJ_ARROW || pr.kind == PROJ_SPECTRAL_ARROW)
-                        && projectile_record_pierce(pr, p.entity_id);
+                        && projectile_record_pierce(pr, target_eid);
                     if !keep_piercing {
                         pr.x = nx;
                         pr.y = ny;
@@ -512,11 +782,11 @@ fn tick_projectiles_internal(
             }
             if stopped_on_player { break; }
 
-            // 4. Swept AABB Mob collision (when tick_projectiles_full is used)
-            if check_mobs {
+            // 4. Swept AABB Mob collision (pre-filtered candidates when tick_projectiles_full is used)
+            if check_mobs && g_proj_cand_mobs.len > 0 {
                 var stopped_on_mob = false;
-                for mi in mstore.mobs.len {
-                    if mi >= mstore.mobs.len { break; }
+                for mi in g_proj_cand_mobs {
+                    if mi >= mstore.mobs.len { continue; }
                     let m .= mstore.mobs[mi];
                     if !m.alive || m.dim != pr_dim { continue; }
                     if pr.shooter_is_mob && m.entity_id == pr.shooter && pr.age_ticks < PROJ_SELF_HIT_TICKS { continue; }
@@ -527,10 +797,16 @@ fn tick_projectiles_internal(
                         || !is_finite(mw) || !is_finite(mh) {
                         continue;
                     }
+                    let m_hw = mw * 0.5 + 0.3;
+                    if m.x + m_hw < sub_min_x || m.x - m_hw > sub_max_x
+                        || m.z + m_hw < sub_min_z || m.z - m_hw > sub_max_z
+                        || m.y + mh + 0.3 < sub_min_y || m.y - 0.3 > sub_max_y {
+                        continue;
+                    }
                     let hit = segment_hits_aabb(
                         pr.x, pr.y, pr.z, nx, ny, nz,
                         m.x, m.y + mh * 0.5, m.z,
-                        mw * 0.5 + 0.3, mh * 0.5 + 0.3, mw * 0.5 + 0.3,
+                        m_hw, mh * 0.5 + 0.3, m_hw,
                     );
                     if hit {
                         let mob_eid = m.entity_id;
@@ -549,7 +825,7 @@ fn tick_projectiles_internal(
                         }
                         let base_d = if is_finite(pr.damage) && pr.damage > 0.0 { pr.damage } else { 0.0 };
                         let crit_d = if pr.is_crit && is_finite(pr.crit_bonus) && pr.crit_bonus > 0.0 { pr.crit_bonus } else { 0.0 };
-                        var dmg = base_d + crit_d;
+                        var dmg = if pr.kind == PROJ_ENDER_PEARL { 0.0 } else { base_d + crit_d };
                         if !is_finite(dmg) { dmg = 0.0; }
                         // Vanilla: snowballs deal 3.0 damage to Blazes!
                         if pr.kind == PROJ_SNOWBALL && m.species == mob::MOB_BLAZE {
@@ -574,22 +850,16 @@ fn tick_projectiles_internal(
                                 }
                             }
                         }
+                        var burst_r: f64 = 0.0;
+                        var burst_n: i32 = 0;
                         if pr.kind == PROJ_FIREBALL && is_finite(pr.blast_power as f64) && pr.blast_power > 0.0 {
                             fireball_explode_dim(w, pr_dim, pmgr, mstore, nx, ny, nz, pr.blast_power, check_mobs);
+                        } else if pr.kind == PROJ_WIND_CHARGE {
+                            burst_r = wind_burst_radius_for(pr);
+                            burst_n = apply_wind_charge_burst_dim(pmgr, mstore, pr_dim, nx, ny, nz, burst_r, check_mobs);
                         }
                         entity_hits++;
-                        push_projectile_hit(s, ProjectileHit {
-                            proj_id:     pr.id,
-                            proj_kind:   pr.kind,
-                            shooter_id:  pr.shooter,
-                            target_kind: HitTargetKind.Mob,
-                            target_id:   mob_eid,
-                            x:           nx,
-                            y:           ny,
-                            z:           nz,
-                            damage:      dmg,
-                            dim:         pr_dim,
-                        });
+                        record_projectile_hit(s, pr, HitTargetKind.Mob, mob_eid, nx, ny, nz, nx, ny, nz, dmg, pr_dim, burst_r, burst_n);
                         let keep_piercing = (pr.kind == PROJ_ARROW || pr.kind == PROJ_SPECTRAL_ARROW)
                             && projectile_record_pierce(pr, mob_eid);
                         if !keep_piercing {
@@ -614,9 +884,13 @@ fn tick_projectiles_internal(
         if !impacted {
             // Vanilla Java 26.3 order: scale all 3 axes by air/water drag, THEN apply gravity.
             let wy = safe_floor_i32(pr.y);
-            let in_water = wy >= d_min_y && wy <= d_max_y
-                && world::get_block_dim(w, pr_dim, safe_floor_i32(pr.x), wy, safe_floor_i32(pr.z)) == blocks::WATER;
-            let drag = if in_water { water_drag_for_kind(pr.kind) } else { drag_for_kind(pr.kind) };
+            let wblk = if wy >= d_min_y && wy <= d_max_y {
+                world::get_block_dim(w, pr_dim, safe_floor_i32(pr.x), wy, safe_floor_i32(pr.z))
+            } else {
+                blocks::AIR
+            };
+            let in_water = blocks::is_water(wblk) || blocks::is_waterlogged(wblk);
+            let drag = if in_water { resolved_water_drag_for_kind(pr.kind) } else { resolved_drag_for_kind(pr.kind) };
             pr.vx *= drag;
             pr.vy *= drag;
             pr.vz *= drag;
@@ -714,9 +988,7 @@ fn fishing_wait_bounds(lure_level: i32) -> i32, i32 {
     return lo, hi;
 }
 
-// Vanilla Java 26.3 ender pearl teleport damage (5.0 HP fall damage) & 5% endermite spawn roll.
-const ENDER_PEARL_TELEPORT_DAMAGE: f64 = 5.0;
-
+// Vanilla Java 26.3 ender pearl 5% endermite spawn roll (`ENDER_PEARL_TELEPORT_DAMAGE` in types.goose).
 fn ender_pearl_spawns_endermite(r: rng&) -> bool {
     return r.rand_int(100) < 5;
 }

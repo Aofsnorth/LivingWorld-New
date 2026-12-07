@@ -7,6 +7,7 @@ import gameplay.item;
 import entity.drops;
 import gameplay.permission;
 import gameplay.container;
+import gameplay.anticheat;
 import world.world;
 import entity.player;
 import entity.mob;
@@ -112,7 +113,7 @@ fn block_name_to_pick_item_id(bname: const u8[:]) -> u16 {
 }
 
 fn pick_block_in_reach(p: player::Player&, bx: i32, by: i32, bz: i32) -> bool {
-    let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    let eye_off = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
     let ex = p.x;
     let ey = p.y + eye_off;
     let ez = p.z;

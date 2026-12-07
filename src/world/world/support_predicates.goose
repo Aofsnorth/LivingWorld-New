@@ -118,7 +118,7 @@ fn neighbor_dir_from_state(st: const u8[:]) -> u8, bool {
 
 // Non-loading multi-dimension block read: never triggers chunk generation.
 fn get_block_if_loaded_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) -> u16, bool {
-    if y < chunk::MIN_Y || y > chunk::MAX_Y { return blocks::AIR, false; }
+    if y < chunk::dim_min_y(dim) || y > chunk::dim_max_y(dim) { return blocks::AIR, false; }
     let cx = floor_div16(x);
     let cz = floor_div16(z);
     let idx = find_chunk_dim(w, dim, cx, cz);
@@ -133,7 +133,7 @@ fn get_block_or_air_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) -> u16 {
 }
 
 fn get_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) -> u16 {
-    if y < chunk::MIN_Y || y > chunk::MAX_Y { return blocks::AIR; }
+    if y < chunk::dim_min_y(dim) || y > chunk::dim_max_y(dim) { return blocks::AIR; }
     let cx = floor_div16(x);
     let cz = floor_div16(z);
     let idx = ensure_chunk_dim(w, dim, cx, cz);
@@ -154,7 +154,7 @@ fn get_sky_light_if_loaded_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) -> u
 }
 
 fn get_block_light_if_loaded_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
-    if y < chunk::MIN_Y || y > chunk::MAX_Y { return 0; }
+    if y < chunk::dim_min_y(dim) || y > chunk::dim_max_y(dim) { return 0; }
     let cx = floor_div16(x);
     let cz = floor_div16(z);
     let idx = find_chunk_dim(w, dim, cx, cz);
@@ -162,17 +162,22 @@ fn get_block_light_if_loaded_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) ->
     return chunk::get_block_light_idx(w.chunks[idx], chunk::block_index(x - cx * 16, y, z - cz * 16));
 }
 
+var g_sp_name_buf:  u8[>..] = [];
+var g_sp_state_buf: u8[>..] = [];
+
 fn is_normal_fire_state(state: u16) -> bool {
     if blocks::is_air_like(state) || blocks::is_solid(state) || blocks::is_fluid(state) {
         return false;
     }
-    var name: u8[>..] = [];
-    blocks::append_name(state, name);
-    return name == "minecraft:fire";
+    g_sp_name_buf.clear();
+    blocks::append_name(state, g_sp_name_buf);
+    return g_sp_name_buf == "minecraft:fire";
 }
 
+const MAX_PENDING_LIGHT_EDITS: i64 = 65536;
+
 fn set_block_dim_raw(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) -> bool {
-    if y < chunk::MIN_Y || y > chunk::MAX_Y { return false; }
+    if y < chunk::dim_min_y(dim) || y > chunk::dim_max_y(dim) { return false; }
     let cx = floor_div16(x);
     let cz = floor_div16(z);
     let idx = ensure_chunk_dim(w, dim, cx, cz);
@@ -185,16 +190,22 @@ fn set_block_dim_raw(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) ->
     let bc = BlockChange { dim: dim, x: x, y: y, z: z, old_state: old_state, new_state: state };
     w.block_changes.push(bc);
 
-    // Queue incremental cross-chunk darkness-BFS + propagation-BFS light edit
+    // Queue incremental cross-chunk darkness-BFS + propagation-BFS light edit.
+    // Cap queue growth under block-edit storms; fall back to full-chunk dirty_light recompute on overflow.
     if blocks::light_opacity(old_state) != blocks::light_opacity(state)
         || blocks::light_emission(old_state) != blocks::light_emission(state) {
-        w.pending_light_edits.push(bc);
+        if w.pending_light_edits.len < MAX_PENDING_LIGHT_EDITS {
+            w.pending_light_edits.push(bc);
+        } else {
+            w.chunks[idx].light_dirty = true;
+            queue_dirty_light(w, dim, cx, cz);
+        }
     }
 
     if blocks::has_gravity(state) {
         schedule_tick(w, dim, x, y, z, 2, TICK_KIND_GRAVITY, 0);
     } else if (blocks::is_air_like(state) || blocks::is_fluid(state) || blocks::is_replaceable(state) || !blocks::is_solid(state))
-        && y + 1 <= chunk::MAX_Y {
+        && y + 1 <= chunk::dim_max_y(dim) {
         let above = get_block_dim(w, dim, x, y + 1, z);
         if blocks::has_gravity(above) {
             schedule_tick(w, dim, x, y + 1, z, 2, TICK_KIND_GRAVITY, 0);
@@ -253,18 +264,18 @@ fn is_valid_soil_block(id: u16) -> bool {
         return true;
     }
     if blocks::is_air_like(id) || !blocks::is_solid(id) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:dirt"
-        || name == "minecraft:grass_block"
-        || name == "minecraft:podzol"
-        || name == "minecraft:coarse_dirt"
-        || name == "minecraft:rooted_dirt"
-        || name == "minecraft:moss_block"
-        || name == "minecraft:pale_moss_block"
-        || name == "minecraft:mud"
-        || name == "minecraft:muddy_mangrove_roots"
-        || name == "minecraft:farmland";
+    g_sp_name_buf.clear();
+    blocks::append_name(id, g_sp_name_buf);
+    return g_sp_name_buf == "minecraft:dirt"
+        || g_sp_name_buf == "minecraft:grass_block"
+        || g_sp_name_buf == "minecraft:podzol"
+        || g_sp_name_buf == "minecraft:coarse_dirt"
+        || g_sp_name_buf == "minecraft:rooted_dirt"
+        || g_sp_name_buf == "minecraft:moss_block"
+        || g_sp_name_buf == "minecraft:pale_moss_block"
+        || g_sp_name_buf == "minecraft:mud"
+        || g_sp_name_buf == "minecraft:muddy_mangrove_roots"
+        || g_sp_name_buf == "minecraft:farmland";
 }
 
 fn is_terracotta_name(name: const u8[:]) -> bool {
@@ -346,99 +357,99 @@ fn is_full_solid_block(id: u16) -> bool {
         || id == blocks::MAGMA_BLOCK {
         return true;
     }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    if name == "minecraft:sea_lantern" || name == "minecraft:jack_o_lantern" {
+    g_sp_name_buf.clear();
+    blocks::append_name(id, g_sp_name_buf);
+    if g_sp_name_buf == "minecraft:sea_lantern" || g_sp_name_buf == "minecraft:jack_o_lantern" {
         return true;
     }
-    if sup_str_ends_with(name, "_slab") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(id, st);
-        return sup_str_has_sub(st, "type=double");
+    if sup_str_ends_with(g_sp_name_buf, "_slab") {
+        g_sp_state_buf.clear();
+        blocks::append_canonical_state(id, g_sp_state_buf);
+        return sup_str_has_sub(g_sp_state_buf, "type=double");
     }
-    if name == "minecraft:snow" {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(id, st);
-        return sup_str_has_sub(st, "layers=8");
+    if g_sp_name_buf == "minecraft:snow" {
+        g_sp_state_buf.clear();
+        blocks::append_canonical_state(id, g_sp_state_buf);
+        return sup_str_has_sub(g_sp_state_buf, "layers=8");
     }
-    if sup_str_ends_with(name, "_stairs")
-        || sup_str_ends_with(name, "_fence")
-        || sup_str_ends_with(name, "_fence_gate")
-        || sup_str_ends_with(name, "_wall")
-        || sup_str_ends_with(name, "_door")
-        || sup_str_ends_with(name, "_trapdoor")
-        || sup_str_ends_with(name, "_pane")
-        || sup_str_ends_with(name, "_bed")
-        || sup_str_ends_with(name, "_carpet")
-        || sup_str_ends_with(name, "_pressure_plate")
-        || sup_str_ends_with(name, "_button")
-        || sup_str_ends_with(name, "_sign")
-        || sup_str_ends_with(name, "_banner")
-        || sup_str_ends_with(name, "_head")
-        || sup_str_ends_with(name, "_skull")
-        || sup_str_ends_with(name, "_glass")
-        || sup_str_ends_with(name, "_candle")
-        || sup_str_ends_with(name, "_anvil")
-        || sup_str_ends_with(name, "_chest")
-        || sup_str_ends_with(name, "_campfire")
-        || sup_str_ends_with(name, "_lantern")
-        || sup_str_ends_with(name, "_torch")
-        || sup_str_ends_with(name, "_rail")
-        || sup_str_ends_with(name, "_cauldron")
-        || sup_str_ends_with(name, "_bars")
-        || sup_str_ends_with(name, "_chain") {
+    if sup_str_ends_with(g_sp_name_buf, "_stairs")
+        || sup_str_ends_with(g_sp_name_buf, "_fence")
+        || sup_str_ends_with(g_sp_name_buf, "_fence_gate")
+        || sup_str_ends_with(g_sp_name_buf, "_wall")
+        || sup_str_ends_with(g_sp_name_buf, "_door")
+        || sup_str_ends_with(g_sp_name_buf, "_trapdoor")
+        || sup_str_ends_with(g_sp_name_buf, "_pane")
+        || sup_str_ends_with(g_sp_name_buf, "_bed")
+        || sup_str_ends_with(g_sp_name_buf, "_carpet")
+        || sup_str_ends_with(g_sp_name_buf, "_pressure_plate")
+        || sup_str_ends_with(g_sp_name_buf, "_button")
+        || sup_str_ends_with(g_sp_name_buf, "_sign")
+        || sup_str_ends_with(g_sp_name_buf, "_banner")
+        || sup_str_ends_with(g_sp_name_buf, "_head")
+        || sup_str_ends_with(g_sp_name_buf, "_skull")
+        || sup_str_ends_with(g_sp_name_buf, "_glass")
+        || sup_str_ends_with(g_sp_name_buf, "_candle")
+        || sup_str_ends_with(g_sp_name_buf, "_anvil")
+        || sup_str_ends_with(g_sp_name_buf, "_chest")
+        || sup_str_ends_with(g_sp_name_buf, "_campfire")
+        || sup_str_ends_with(g_sp_name_buf, "_lantern")
+        || sup_str_ends_with(g_sp_name_buf, "_torch")
+        || sup_str_ends_with(g_sp_name_buf, "_rail")
+        || sup_str_ends_with(g_sp_name_buf, "_cauldron")
+        || sup_str_ends_with(g_sp_name_buf, "_bars")
+        || sup_str_ends_with(g_sp_name_buf, "_chain") {
         return false;
     }
-    if name == "minecraft:glass"
-        || name == "minecraft:tinted_glass"
-        || name == "minecraft:ice"
-        || name == "minecraft:frosted_ice"
-        || name == "minecraft:cactus"
-        || name == "minecraft:farmland"
-        || name == "minecraft:dirt_path"
-        || name == "minecraft:chest"
-        || name == "minecraft:ender_chest"
-        || name == "minecraft:trapped_chest"
-        || name == "minecraft:enchanting_table"
-        || name == "minecraft:anvil"
-        || name == "minecraft:brewing_stand"
-        || name == "minecraft:cauldron"
-        || name == "minecraft:hopper"
-        || name == "minecraft:composter"
-        || name == "minecraft:lectern"
-        || name == "minecraft:grindstone"
-        || name == "minecraft:stonecutter"
-        || name == "minecraft:bell"
-        || name == "minecraft:campfire"
-        || name == "minecraft:cake"
-        || name == "minecraft:flower_pot"
-        || name == "minecraft:iron_bars"
-        || name == "minecraft:chain"
-        || name == "minecraft:scaffolding"
-        || name == "minecraft:end_rod"
-        || name == "minecraft:lightning_rod"
-        || name == "minecraft:pointed_dripstone"
-        || name == "minecraft:amethyst_cluster"
-        || name == "minecraft:large_amethyst_bud"
-        || name == "minecraft:medium_amethyst_bud"
-        || name == "minecraft:small_amethyst_bud"
-        || name == "minecraft:dragon_egg"
-        || name == "minecraft:beacon"
-        || name == "minecraft:conduit"
-        || name == "minecraft:daylight_detector"
-        || name == "minecraft:decorated_pot"
-        || name == "minecraft:bamboo"
-        || name == "minecraft:azalea"
-        || name == "minecraft:flowering_azalea"
-        || name == "minecraft:big_dripleaf"
-        || name == "minecraft:sniffer_egg"
-        || name == "minecraft:turtle_egg"
-        || name == "minecraft:sea_pickle"
-        || name == "minecraft:chorus_plant"
-        || name == "minecraft:chorus_flower"
-        || name == "minecraft:end_portal_frame"
-        || name == "minecraft:honey_block"
-        || name == "minecraft:barrier" {
+    if g_sp_name_buf == "minecraft:glass"
+        || g_sp_name_buf == "minecraft:tinted_glass"
+        || g_sp_name_buf == "minecraft:ice"
+        || g_sp_name_buf == "minecraft:frosted_ice"
+        || g_sp_name_buf == "minecraft:cactus"
+        || g_sp_name_buf == "minecraft:farmland"
+        || g_sp_name_buf == "minecraft:dirt_path"
+        || g_sp_name_buf == "minecraft:chest"
+        || g_sp_name_buf == "minecraft:ender_chest"
+        || g_sp_name_buf == "minecraft:trapped_chest"
+        || g_sp_name_buf == "minecraft:enchanting_table"
+        || g_sp_name_buf == "minecraft:anvil"
+        || g_sp_name_buf == "minecraft:brewing_stand"
+        || g_sp_name_buf == "minecraft:cauldron"
+        || g_sp_name_buf == "minecraft:hopper"
+        || g_sp_name_buf == "minecraft:composter"
+        || g_sp_name_buf == "minecraft:lectern"
+        || g_sp_name_buf == "minecraft:grindstone"
+        || g_sp_name_buf == "minecraft:stonecutter"
+        || g_sp_name_buf == "minecraft:bell"
+        || g_sp_name_buf == "minecraft:campfire"
+        || g_sp_name_buf == "minecraft:cake"
+        || g_sp_name_buf == "minecraft:flower_pot"
+        || g_sp_name_buf == "minecraft:iron_bars"
+        || g_sp_name_buf == "minecraft:chain"
+        || g_sp_name_buf == "minecraft:scaffolding"
+        || g_sp_name_buf == "minecraft:end_rod"
+        || g_sp_name_buf == "minecraft:lightning_rod"
+        || g_sp_name_buf == "minecraft:pointed_dripstone"
+        || g_sp_name_buf == "minecraft:amethyst_cluster"
+        || g_sp_name_buf == "minecraft:large_amethyst_bud"
+        || g_sp_name_buf == "minecraft:medium_amethyst_bud"
+        || g_sp_name_buf == "minecraft:small_amethyst_bud"
+        || g_sp_name_buf == "minecraft:dragon_egg"
+        || g_sp_name_buf == "minecraft:beacon"
+        || g_sp_name_buf == "minecraft:conduit"
+        || g_sp_name_buf == "minecraft:daylight_detector"
+        || g_sp_name_buf == "minecraft:decorated_pot"
+        || g_sp_name_buf == "minecraft:bamboo"
+        || g_sp_name_buf == "minecraft:azalea"
+        || g_sp_name_buf == "minecraft:flowering_azalea"
+        || g_sp_name_buf == "minecraft:big_dripleaf"
+        || g_sp_name_buf == "minecraft:sniffer_egg"
+        || g_sp_name_buf == "minecraft:turtle_egg"
+        || g_sp_name_buf == "minecraft:sea_pickle"
+        || g_sp_name_buf == "minecraft:chorus_plant"
+        || g_sp_name_buf == "minecraft:chorus_flower"
+        || g_sp_name_buf == "minecraft:end_portal_frame"
+        || g_sp_name_buf == "minecraft:honey_block"
+        || g_sp_name_buf == "minecraft:barrier" {
         return false;
     }
     return true;
@@ -452,17 +463,17 @@ fn is_full_solid_block(id: u16) -> bool {
 // Identical for half=bottom and half=top (INVERT_Y preserves full vertical faces).
 fn is_stair_sturdy_side_face(id: u16, face_dir: u8) -> bool {
     if face_dir == NEIGHBOR_DIR_UP || face_dir == NEIGHBOR_DIR_DOWN { return false; }
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    let facing, ok = neighbor_dir_from_state(st);
+    g_sp_state_buf.clear();
+    blocks::append_canonical_state(id, g_sp_state_buf);
+    let facing, ok = neighbor_dir_from_state(g_sp_state_buf);
     if !ok { return false; }
-    if sup_str_has_sub(st, "shape=straight") {
+    if sup_str_has_sub(g_sp_state_buf, "shape=straight") {
         return face_dir == facing;
     }
-    if sup_str_has_sub(st, "shape=inner_right") {
+    if sup_str_has_sub(g_sp_state_buf, "shape=inner_right") {
         return face_dir == facing || face_dir == neighbor_dir_cw(facing);
     }
-    if sup_str_has_sub(st, "shape=inner_left") {
+    if sup_str_has_sub(g_sp_state_buf, "shape=inner_left") {
         return face_dir == facing || face_dir == neighbor_dir_ccw(facing);
     }
     return false;
@@ -471,23 +482,23 @@ fn is_stair_sturdy_side_face(id: u16, face_dir: u8) -> bool {
 fn is_sturdy_top_support(id: u16) -> bool {
     if is_full_solid_block(id) { return true; }
     if blocks::is_air_like(id) || blocks::is_fluid(id) || !blocks::is_solid(id) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    if name == "minecraft:hopper" || name == "minecraft:scaffolding" { return true; }
-    if sup_str_ends_with(name, "_slab") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(id, st);
-        return sup_str_has_sub(st, "type=top") || sup_str_has_sub(st, "type=double");
+    g_sp_name_buf.clear();
+    blocks::append_name(id, g_sp_name_buf);
+    if g_sp_name_buf == "minecraft:hopper" || g_sp_name_buf == "minecraft:scaffolding" { return true; }
+    if sup_str_ends_with(g_sp_name_buf, "_slab") {
+        g_sp_state_buf.clear();
+        blocks::append_canonical_state(id, g_sp_state_buf);
+        return sup_str_has_sub(g_sp_state_buf, "type=top") || sup_str_has_sub(g_sp_state_buf, "type=double");
     }
-    if sup_str_ends_with(name, "_stairs") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(id, st);
-        return sup_str_has_sub(st, "half=top");
+    if sup_str_ends_with(g_sp_name_buf, "_stairs") {
+        g_sp_state_buf.clear();
+        blocks::append_canonical_state(id, g_sp_state_buf);
+        return sup_str_has_sub(g_sp_state_buf, "half=top");
     }
-    if sup_str_ends_with(name, "_trapdoor") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(id, st);
-        return sup_str_has_sub(st, "half=top") && sup_str_has_sub(st, "open=false");
+    if sup_str_ends_with(g_sp_name_buf, "_trapdoor") {
+        g_sp_state_buf.clear();
+        blocks::append_canonical_state(id, g_sp_state_buf);
+        return sup_str_has_sub(g_sp_state_buf, "half=top") && sup_str_has_sub(g_sp_state_buf, "open=false");
     }
     return false;
 }
@@ -495,22 +506,22 @@ fn is_sturdy_top_support(id: u16) -> bool {
 fn is_sturdy_bottom_support(id: u16) -> bool {
     if is_full_solid_block(id) { return true; }
     if blocks::is_air_like(id) || blocks::is_fluid(id) || !blocks::is_solid(id) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    if sup_str_ends_with(name, "_slab") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(id, st);
-        return sup_str_has_sub(st, "type=bottom") || sup_str_has_sub(st, "type=double");
+    g_sp_name_buf.clear();
+    blocks::append_name(id, g_sp_name_buf);
+    if sup_str_ends_with(g_sp_name_buf, "_slab") {
+        g_sp_state_buf.clear();
+        blocks::append_canonical_state(id, g_sp_state_buf);
+        return sup_str_has_sub(g_sp_state_buf, "type=bottom") || sup_str_has_sub(g_sp_state_buf, "type=double");
     }
-    if sup_str_ends_with(name, "_stairs") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(id, st);
-        return sup_str_has_sub(st, "half=bottom");
+    if sup_str_ends_with(g_sp_name_buf, "_stairs") {
+        g_sp_state_buf.clear();
+        blocks::append_canonical_state(id, g_sp_state_buf);
+        return sup_str_has_sub(g_sp_state_buf, "half=bottom");
     }
-    if sup_str_ends_with(name, "_trapdoor") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(id, st);
-        return sup_str_has_sub(st, "half=bottom") && sup_str_has_sub(st, "open=false");
+    if sup_str_ends_with(g_sp_name_buf, "_trapdoor") {
+        g_sp_state_buf.clear();
+        blocks::append_canonical_state(id, g_sp_state_buf);
+        return sup_str_has_sub(g_sp_state_buf, "half=bottom") && sup_str_has_sub(g_sp_state_buf, "open=false");
     }
     return false;
 }
@@ -518,33 +529,33 @@ fn is_sturdy_bottom_support(id: u16) -> bool {
 fn is_center_top_support(id: u16) -> bool {
     if is_sturdy_top_support(id) { return true; }
     if blocks::is_air_like(id) || blocks::is_fluid(id) || !blocks::is_solid(id) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return sup_str_ends_with(name, "_fence")
-        || sup_str_ends_with(name, "_wall")
-        || sup_str_ends_with(name, "_anvil")
-        || name == "minecraft:anvil"
-        || sup_str_ends_with(name, "_glass")
-        || name == "minecraft:glass"
-        || name == "minecraft:tinted_glass"
-        || name == "minecraft:iron_bars"
-        || name == "minecraft:chain"
-        || name == "minecraft:end_rod"
-        || name == "minecraft:lightning_rod";
+    g_sp_name_buf.clear();
+    blocks::append_name(id, g_sp_name_buf);
+    return sup_str_ends_with(g_sp_name_buf, "_fence")
+        || sup_str_ends_with(g_sp_name_buf, "_wall")
+        || sup_str_ends_with(g_sp_name_buf, "_anvil")
+        || g_sp_name_buf == "minecraft:anvil"
+        || sup_str_ends_with(g_sp_name_buf, "_glass")
+        || g_sp_name_buf == "minecraft:glass"
+        || g_sp_name_buf == "minecraft:tinted_glass"
+        || g_sp_name_buf == "minecraft:iron_bars"
+        || g_sp_name_buf == "minecraft:chain"
+        || g_sp_name_buf == "minecraft:end_rod"
+        || g_sp_name_buf == "minecraft:lightning_rod";
 }
 
 fn is_center_bottom_support(id: u16) -> bool {
     if is_sturdy_bottom_support(id) { return true; }
     if blocks::is_air_like(id) || blocks::is_fluid(id) || !blocks::is_solid(id) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return sup_str_ends_with(name, "_fence")
-        || sup_str_ends_with(name, "_wall")
-        || sup_str_ends_with(name, "_glass")
-        || name == "minecraft:glass"
-        || name == "minecraft:tinted_glass"
-        || name == "minecraft:iron_bars"
-        || name == "minecraft:chain"
-        || name == "minecraft:end_rod"
-        || name == "minecraft:lightning_rod";
+    g_sp_name_buf.clear();
+    blocks::append_name(id, g_sp_name_buf);
+    return sup_str_ends_with(g_sp_name_buf, "_fence")
+        || sup_str_ends_with(g_sp_name_buf, "_wall")
+        || sup_str_ends_with(g_sp_name_buf, "_glass")
+        || g_sp_name_buf == "minecraft:glass"
+        || g_sp_name_buf == "minecraft:tinted_glass"
+        || g_sp_name_buf == "minecraft:iron_bars"
+        || g_sp_name_buf == "minecraft:chain"
+        || g_sp_name_buf == "minecraft:end_rod"
+        || g_sp_name_buf == "minecraft:lightning_rod";
 }

@@ -117,6 +117,32 @@ fn decode_chunk_v5_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
         err_out.append("invalid chunk v5 section bitmask (reserved bits 24..31 set)");
         return false;
     }
+    var vpos: i64 = 5;
+    for s in chunk::SECTIONS {
+        if (sec_mask & ((1 as u32) << (s as u32))) == 0 { continue; }
+        if vpos + 4096 * 4 > raw.len {
+            err_out.append("truncated chunk v5 block section");
+            return false;
+        }
+        vpos += 4096 * 4;
+    }
+    if vpos + 4 <= raw.len {
+        let vbiome_mask, _ = binary::read_u32le(raw, vpos);
+        if (vbiome_mask >> 24) != 0 {
+            err_out.append("invalid chunk v5 biome bitmask (reserved bits 24..31 set)");
+            return false;
+        }
+        vpos += 4;
+        for s in chunk::SECTIONS {
+            if (vbiome_mask & ((1 as u32) << (s as u32))) == 0 { continue; }
+            if vpos + 64 * 2 > raw.len {
+                err_out.append("truncated chunk v5 biome section");
+                return false;
+            }
+            vpos += 64 * 2;
+        }
+    }
+
     var pos: i64 = 5;
 
     chunk::clear_blocks(c);
@@ -315,6 +341,85 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
         err_out.append("invalid chunk v6 section bitmask (reserved bits 24..31 set)");
         return false;
     }
+    var vpos: i64 = 5;
+    for s in chunk::SECTIONS {
+        if (sec_mask & ((1 as u32) << (s as u32))) == 0 { continue; }
+        if vpos >= raw.len {
+            err_out.append("truncated chunk v6 block section mode");
+            return false;
+        }
+        let vmode = raw[vpos];
+        vpos += 1;
+        if vmode == CHUNK_SEC_MODE_UNIFORM {
+            if vpos + 2 > raw.len {
+                err_out.append("truncated chunk v6 uniform block section");
+                return false;
+            }
+            vpos += 2;
+        } else if vmode == CHUNK_SEC_MODE_PALETTED {
+            if vpos >= raw.len {
+                err_out.append("truncated chunk v6 paletted header");
+                return false;
+            }
+            let vpal_len: i64 = (raw[vpos] as i64) + 1;
+            vpos += 1;
+            if vpos + vpal_len * 2 + 4096 > raw.len {
+                err_out.append("truncated chunk v6 paletted block section");
+                return false;
+            }
+            vpos += vpal_len * 2;
+            for j in 4096 {
+                if raw[vpos + j] >= vpal_len {
+                    err_out.append("chunk v6 palette index out of bounds");
+                    return false;
+                }
+            }
+            vpos += 4096;
+        } else if vmode == CHUNK_SEC_MODE_DIRECT {
+            if vpos + 4096 * 2 > raw.len {
+                err_out.append("truncated chunk v6 direct block section");
+                return false;
+            }
+            vpos += 4096 * 2;
+        } else {
+            format(err_out, "unknown chunk v6 section mode ", vmode);
+            return false;
+        }
+    }
+    if vpos + 4 <= raw.len {
+        let vbiome_mask, _ = binary::read_u32le(raw, vpos);
+        if (vbiome_mask >> 24) != 0 {
+            err_out.append("invalid chunk v6 biome bitmask (reserved bits 24..31 set)");
+            return false;
+        }
+        vpos += 4;
+        for s in chunk::SECTIONS {
+            if (vbiome_mask & ((1 as u32) << (s as u32))) == 0 { continue; }
+            if vpos >= raw.len {
+                err_out.append("truncated chunk v6 biome mode");
+                return false;
+            }
+            let vbmode = raw[vpos];
+            vpos += 1;
+            if vbmode == CHUNK_BIOME_MODE_UNIFORM {
+                if vpos + 2 > raw.len {
+                    err_out.append("truncated chunk v6 uniform biome section");
+                    return false;
+                }
+                vpos += 2;
+            } else if vbmode == CHUNK_BIOME_MODE_MIXED {
+                if vpos + 64 * 2 > raw.len {
+                    err_out.append("truncated chunk v6 mixed biome section");
+                    return false;
+                }
+                vpos += 64 * 2;
+            } else {
+                format(err_out, "unknown chunk v6 biome mode ", vbmode);
+                return false;
+            }
+        }
+    }
+
     var pos: i64      = 5;
     var pal: u16[256] = [0; 256];
 
@@ -480,6 +585,10 @@ fn decode_chunk_lwr2_checked(blob: const u8[:], cx: i32, cz: i32, c: chunk::Chun
         }
         return decode_chunk_checked(g_pchk_dec_raw, cx, cz, c, err_out);
     }
+    if blob.len > LWR2_MAX_CHUNK_DECOMPRESS_BYTES {
+        err_out.append("uncompressed LWR2 chunk blob exceeds max size");
+        return false;
+    }
     return decode_chunk_checked(blob, cx, cz, c, err_out);
 }
 
@@ -500,19 +609,24 @@ fn region_file_path(dim_dir: const u8[:], rx: i32, rz: i32, out: u8[>..]&) {
     format(out, dim_dir, "/region/r.", rx, ".", rz, ".lwr");
 }
 
-fn quarantine_region(dim_dir: const u8[:], rx: i32, rz: i32) {
+var g_region_quarantine_seq: u64 = 0;
+
+fn quarantine_region(dim_dir: const u8[:], rx: i32, rz: i32) -> bool {
     g_pchk_q_rdir.clear();
     region_dir_path(dim_dir, g_pchk_q_rdir);
     g_pchk_q_orig.clear();
     region_file_path(dim_dir, rx, rz, g_pchk_q_orig);
-    if !file_exists(g_pchk_q_orig) { return; }
+    if !file_exists(g_pchk_q_orig) { return true; }
     g_pchk_q_dir.clear();
     format(g_pchk_q_dir, g_pchk_q_rdir, "/quarantine");
-    let _ = make_dir(g_pchk_q_dir);
+    if !is_dir(g_pchk_q_dir) && !make_dir(g_pchk_q_dir) && !is_dir(g_pchk_q_dir) {
+        return false;
+    }
+    g_region_quarantine_seq++;
     let stamp = time_ns();
     g_pchk_q_path.clear();
-    format(g_pchk_q_path, g_pchk_q_dir, "/", stamp, ".r.", rx, ".", rz, ".lwr.bad");
-    let _ = rename_file(g_pchk_q_orig, g_pchk_q_path);
+    format(g_pchk_q_path, g_pchk_q_dir, "/", stamp, ".", g_region_quarantine_seq, ".r.", rx, ".", rz, ".lwr.bad");
+    return rename_file(g_pchk_q_orig, g_pchk_q_path);
 }
 
 struct RegionEntry {
@@ -550,7 +664,7 @@ fn parse_lwr2_index(raw: const u8[:], entries: RegionEntry[>..]&) -> bool {
         }
         prev_li = li32;
         let bl = blen as i64;
-        if bl > raw.len - data_pos {
+        if bl > LWR2_MAX_CHUNK_DECOMPRESS_BYTES || bl > raw.len - data_pos {
             entries.clear();
             return false;
         }
@@ -581,7 +695,7 @@ fn save_region_chunk(dim_dir: const u8[:], c: chunk::Chunk&) -> bool {
     if read_file(g_pchk_path, g_pchk_existing) {
         if !parse_lwr2_index(g_pchk_existing, g_pchk_entries) {
             g_pchk_entries.clear();
-            quarantine_region(dim_dir, rx, rz);
+            if !quarantine_region(dim_dir, rx, rz) { return false; }
         }
     } else if had_existing || file_exists(g_pchk_path) {
         // Fail closed on transient I/O errors reading an existing region file so up to 1,023 chunks are never wiped.
@@ -674,7 +788,7 @@ fn save_region_chunks_batch(dim_dir: const u8[:], chunks: chunk::Chunk[>..]&, in
     if read_file(g_pchk_path, g_pchk_existing) {
         if !parse_lwr2_index(g_pchk_existing, g_pchk_entries) {
             g_pchk_entries.clear();
-            quarantine_region(dim_dir, rx, rz);
+            if !quarantine_region(dim_dir, rx, rz) { return 0; }
         }
     } else if had_existing || file_exists(g_pchk_path) {
         return 0;

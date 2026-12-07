@@ -40,7 +40,7 @@ fn test_block_registry_35723() {
     assert(blocks::is_fluid(blocks::WATER) && blocks::is_water(blocks::WATER) && blocks::is_liquid(blocks::WATER));
     assert(!blocks::is_waterlogged(blocks::WATER) && blocks::is_replaceable(blocks::WATER) && blocks::is_fall_reset(blocks::WATER));
     assert(blocks::is_fluid(blocks::SEAGRASS) && blocks::is_water(blocks::SEAGRASS) && blocks::is_waterlogged(blocks::SEAGRASS));
-    assert(!blocks::is_liquid(blocks::SEAGRASS) && blocks::light_opacity(blocks::SEAGRASS) == 0 && !blocks::is_solid(blocks::SEAGRASS));
+    assert(!blocks::is_liquid(blocks::SEAGRASS) && blocks::light_opacity(blocks::SEAGRASS) == 1 && !blocks::is_solid(blocks::SEAGRASS));
     assert(blocks::light_emission(blocks::TORCH) == 14 && blocks::light_opacity(blocks::TORCH) == 0 && !blocks::is_solid(blocks::TORCH));
 
     let dandelion = blocks::id_by_name("minecraft:dandelion");

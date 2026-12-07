@@ -77,7 +77,7 @@ fn anvil_ench_multiplier(ench_id: u8, from_book: bool) -> i32 {
         enchant::ENCH_FEATHER_FALLING => 2,
         enchant::ENCH_FIRE_PROTECTION => 2,
         enchant::ENCH_PROJECTILE_PROTECTION => 2,
-        enchant::ENCH_LOYALTY => 1,
+        enchant::ENCH_LOYALTY => 2,
         enchant::ENCH_QUICK_CHARGE => 2,
         enchant::ENCH_DENSITY => 2,
         enchant::ENCH_LUNGE => 2,
@@ -89,7 +89,7 @@ fn anvil_ench_multiplier(ench_id: u8, from_book: bool) -> i32 {
         enchant::ENCH_CHANNELING => 8,
         enchant::ENCH_SOUL_SPEED => 8,
         enchant::ENCH_SWIFT_SNEAK => 8,
-        enchant::ENCH_WIND_BURST => 8,
+        enchant::ENCH_WIND_BURST => 4,
         _ => 4,
     };
     if from_book {

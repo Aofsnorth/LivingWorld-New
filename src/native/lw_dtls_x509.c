@@ -20,6 +20,7 @@ typedef struct {
 
 extern void lw_sha384_bytes(const uint8_t *data, int64_t len, uint8_t out[48]);
 extern int lw_p384_sign_es384_raw(const uint8_t priv48[48], const uint8_t *msg, int64_t msg_len, uint8_t sig96[96]);
+extern bool lw_p384_verify_es384(lw_csl_u8 pub, lw_csl_u8 msg, lw_csl_u8 sig96);
 
 /* ==================== ASN.1 DER ECDSA P-384 Signature ==================== */
 
@@ -137,8 +138,18 @@ bool lw_p384_self_signed_cert_der(lw_csl_u8 priv48, lw_csl_u8 pub96, gs_rref out
     uint8_t raw_sig[96];
     if (!lw_p384_sign_es384_raw(priv48.data, tbs, (int64_t)tbs_len, raw_sig)) return false;
 
+    /* PF08-12: Validate pub96 is on secp384r1 and matches priv48 (self-signature check)
+     * before embedding into the X.509 certificate. */
+    lw_csl_u8 tbs_sl = { tbs, (int64_t)tbs_len };
+    lw_csl_u8 sig_sl = { raw_sig, 96 };
+    if (!lw_p384_verify_es384(pub96, tbs_sl, sig_sl)) {
+        lw_secure_zero(raw_sig, sizeof(raw_sig));
+        return false;
+    }
+
     uint8_t sig_der[112];
     size_t sig_der_len = dtls_raw96_to_der_buf(raw_sig, sig_der);
+    lw_secure_zero(raw_sig, sizeof(raw_sig));
 
     /* BIT STRING wrapping sig_der: 0x03 <len> 0x00 <sig_der> */
     uint8_t sig_bitstr[120];

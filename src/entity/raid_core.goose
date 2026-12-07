@@ -17,9 +17,9 @@ const MAX_RAIDS:                  i32 = 8;
 const MAX_RAIDERS_PER_WAVE:       i32 = 32;
 const MAX_HERO_PLAYERS:           i32 = 16;
 
-// Java BossEvent constants for Raid Boss Bar (Red, Notched 10).
+// Java BossEvent constants for Raid Boss Bar (Red=2, Notched 10=2).
 const BOSS_BAR_COLOR_RED:          u8 = 2;
-const BOSS_BAR_OVERLAY_NOTCHED_10: u8 = 3;
+const BOSS_BAR_OVERLAY_NOTCHED_10: u8 = 2;
 
 // Vanilla Pillager Patrol constants (5 in-game days initial cooldown = 120000 ticks).
 const PATROL_INITIAL_DELAY_TICKS: i64 = 120000;
@@ -133,13 +133,14 @@ fn raider_kind_name(kind: RaiderKind) -> const u8[:] {
 // Vanilla Java wave composition across waves 1..7 plus optional bonus wave.
 fn wave_composition(wave: u8, is_bonus: bool, difficulty: u8) -> WaveCounts {
     if is_bonus {
+        // Vanilla Raid.getDefaultNumSpawns repeats final base wave (Easy=3, Normal=5, Hard=7) + bonus spawns.
         if difficulty == DIFFICULTY_EASY {
-            return WaveCounts { pillagers: 3, vindicators: 1, witches: 1, ravagers: 0, evokers: 0 };
+            return WaveCounts { pillagers: 3, vindicators: 1, witches: 0, ravagers: 1, evokers: 0 };
         }
         if difficulty == DIFFICULTY_NORMAL {
-            return WaveCounts { pillagers: 4, vindicators: 2, witches: 1, ravagers: 1, evokers: 1 };
+            return WaveCounts { pillagers: 4, vindicators: 4, witches: 1, ravagers: 1, evokers: 1 };
         }
-        return WaveCounts { pillagers: 4, vindicators: 3, witches: 2, ravagers: 2, evokers: 2 };
+        return WaveCounts { pillagers: 3, vindicators: 5, witches: 1, ravagers: 2, evokers: 2 };
     }
     if wave == 1 {
         let p: u8 = if difficulty == DIFFICULTY_EASY { 3 } else { 4 };
@@ -230,7 +231,10 @@ fn boss_bar_progress(r: Raid&) -> f32 {
         }
     }
     if max_sum <= 0.0 { return 0.0; }
-    return cur / max_sum;
+    let ratio = cur / max_sum;
+    if ratio < 0.0 { return 0.0; }
+    if ratio > 1.0 { return 1.0; }
+    return ratio;
 }
 
 fn try_trigger_raid_omen_dim(
@@ -248,6 +252,7 @@ fn try_trigger_raid_omen_dim(
     player_dim:      i32,
     village_dim:     i32,
 ) -> i32 {
+    let _ = player_id;
     if difficulty < DIFFICULTY_EASY || difficulty > DIFFICULTY_HARD || bad_omen_level == 0 || villagers_alive <= 0 {
         return -1;
     }
@@ -281,14 +286,15 @@ fn try_trigger_raid_omen_dim(
         let rdz = mgr.raids[i].center_z - village_z;
         let rd2 = rdx * rdx + rdy * rdy + rdz * rdz;
         if rd2 <= VILLAGE_RAID_RADIUS_SQ {
-            if clamped_omen > mgr.raids[i].omen_level {
-                mgr.raids[i].omen_level = clamped_omen;
-                let upgraded_total = total_waves_for(mgr.raids[i].difficulty, clamped_omen);
+            let combined:  u8 = mgr.raids[i].omen_level + clamped_omen;
+            let next_omen: u8 = if combined > 5 { 5 } else { combined };
+            if next_omen > mgr.raids[i].omen_level {
+                mgr.raids[i].omen_level = next_omen;
+                let upgraded_total = total_waves_for(mgr.raids[i].difficulty, next_omen);
                 if upgraded_total > mgr.raids[i].total_waves {
                     mgr.raids[i].total_waves = upgraded_total;
                 }
             }
-            add_hero_participant(mgr.raids[i], player_id);
             return i as i32;
         }
     }
@@ -307,7 +313,6 @@ fn try_trigger_raid_omen_dim(
         total_waves:     total_w,
         dim:             village_dim,
     };
-    add_hero_participant(raid_obj, player_id);
 
     // Reuse an inactive slot if available.
     for i in mgr.raids.len {
@@ -364,11 +369,11 @@ fn damage_raider(r: Raid&, raider_idx: i32, attacker_player_id: i64, amount: f32
     if !r.raiders[raider_idx].alive {
         return false;
     }
-    add_hero_participant(r, attacker_player_id);
     r.raiders[raider_idx].hp -= amount;
     if !(r.raiders[raider_idx].hp > 0.0) {
         r.raiders[raider_idx].hp = 0.0;
         r.raiders[raider_idx].alive = false;
+        add_hero_participant(r, attacker_player_id);
         return true;
     }
     return false;

@@ -40,8 +40,9 @@ fn try_place_java_minecart(
     item::append_name(held.item_id, iname);
     if !minecart::is_minecart_item(iname) { return false; }
 
-    let reach_ok = anticheat::check_player_block_reach_dim(
-        p.dim, p.x, p.y, p.z, p.dim, bx, by, bz, p.gamemode == GM_CREATIVE, p.ac_profile,
+    let eye_h = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
+    let reach_ok = anticheat::check_player_block_reach_dim_eye(
+        p.dim, p.x, p.y, p.z, eye_h, p.dim, bx, by, bz, p.gamemode == GM_CREATIVE, p.ac_profile,
     );
     if !reach_ok {
         sync_hotbar(c, p);
@@ -94,7 +95,7 @@ fn try_place_java_boat(
     let held = p.inventory[slot];
     if item::is_empty(held) || !item::is_boat_item(held.item_id) { return false; }
 
-    let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    let eye_off = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
     var sx:  f64 = 0.0;
     var sy:  f64 = 0.0;
     var sz:  f64 = 0.0;
@@ -143,8 +144,8 @@ fn try_place_java_boat(
     }
     if !placed { return false; }
 
-    let reach_ok = anticheat::check_player_block_reach_dim(
-        p.dim, p.x, p.y, p.z, p.dim, rbx, rby, rbz, p.gamemode == GM_CREATIVE, pmgr.players[c.player_idx].ac_profile,
+    let reach_ok = anticheat::check_player_block_reach_dim_eye(
+        p.dim, p.x, p.y, p.z, eye_off, p.dim, rbx, rby, rbz, p.gamemode == GM_CREATIVE, pmgr.players[c.player_idx].ac_profile,
     );
     if !reach_ok {
         sync_hotbar(c, pmgr.players[c.player_idx]);
@@ -227,8 +228,9 @@ fn try_use_java_spawn_egg(
         pz = oz;
     }
 
-    let reach_ok = anticheat::check_player_block_reach_dim(
-        p.dim, p.x, p.y, p.z, p.dim, px, py, pz, p.gamemode == GM_CREATIVE, p.ac_profile,
+    let eye_h = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
+    let reach_ok = anticheat::check_player_block_reach_dim_eye(
+        p.dim, p.x, p.y, p.z, eye_h, p.dim, px, py, pz, p.gamemode == GM_CREATIVE, p.ac_profile,
     );
     if !reach_ok {
         sync_hotbar(c, p);
@@ -307,11 +309,13 @@ fn try_use_java_bucket(
             return true;
         }
         let place_blk = if is_lava_b { blocks::LAVA } else { blocks::WATER };
-        let reach_ok = anticheat::check_player_block_reach_dim(
+        let eye_h = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
+        let reach_ok = anticheat::check_player_block_reach_dim_eye(
             p.dim,
             p.x,
             p.y,
             p.z,
+            eye_h,
             pdim,
             px,
             py,
@@ -356,7 +360,7 @@ fn try_use_java_bucket(
         return true;
     }
 
-    let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    let eye_off = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
     let pdim = p.dim;
     var fx, fy, fz, fblk, found = fluid::raycast_source_dim(w, pdim, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
     if !found && has_block {
@@ -372,8 +376,8 @@ fn try_use_java_bucket(
         }
     }
     if !found { return false; }
-    let reach_ok = anticheat::check_player_block_reach_dim(
-        p.dim, p.x, p.y, p.z, pdim, fx, fy, fz, p.gamemode == GM_CREATIVE, p.ac_profile,
+    let reach_ok = anticheat::check_player_block_reach_dim_eye(
+        p.dim, p.x, p.y, p.z, eye_off, pdim, fx, fy, fz, p.gamemode == GM_CREATIVE, p.ac_profile,
     );
     if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, p.username, fx, fy, fz, fblk) {
         var rb: u8[>..] = [];

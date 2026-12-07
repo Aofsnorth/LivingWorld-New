@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include "lw_outbuf.h"
 
 typedef struct {
     const uint8_t *data;
@@ -24,6 +25,7 @@ typedef struct {
 
 /* Adler-32 checksum (RFC 1950) for zlib framing. */
 static uint32_t lw_adler32_raw(const uint8_t *data, int64_t len) {
+    if (len <= 0 || !data) return 1u;
     uint32_t a = 1, b = 0;
     int64_t i = 0;
     while (i < len) {
@@ -41,6 +43,7 @@ static uint32_t lw_adler32_raw(const uint8_t *data, int64_t len) {
 }
 
 uint32_t lw_adler32(lw_sl_u8 data) {
+    if (data.len < 0 || (data.len > 0 && !data.data)) return 1u;
     return lw_adler32_raw(data.data, data.len);
 }
 
@@ -235,18 +238,15 @@ static bool lw_huff_decode_sym(lw_bitreader *br, const lw_huff_dec *h, uint16_t 
     return false;
 }
 
-typedef struct {
-    uint8_t *data;
-    int64_t len;
-    int64_t cap;
-    int64_t max_out;
-} lw_outbuf;
+/* lw_outbuf struct and lw_inflate_raw_buf prototype live in lw_outbuf.h. */
 
 static bool lw_ob_reserve(lw_outbuf *ob, int64_t extra) {
-    if (extra < 0 || ob->len > ob->max_out - extra) return false;
+    if (!ob || extra < 0 || ob->len < 0 || ob->cap < 0 || ob->max_out < 0) return false;
+    if (extra > ob->max_out || ob->len > ob->max_out - extra) return false;
     int64_t need = ob->len + extra;
     if (need <= ob->cap) return true;
     int64_t ncap = ob->cap > 0 ? ob->cap : 4096;
+    if (ncap > ob->max_out) ncap = ob->max_out;
     while (ncap < need) {
         if (ncap > ob->max_out / 2) {
             ncap = ob->max_out;
@@ -255,6 +255,7 @@ static bool lw_ob_reserve(lw_outbuf *ob, int64_t extra) {
         ncap *= 2;
     }
     if (ncap < need) ncap = need;
+    if (ncap <= 0 || (uint64_t)ncap > (uint64_t)((size_t)-1)) return false;
     uint8_t *p = (uint8_t *)realloc(ob->data, (size_t)ncap);
     if (!p) return false;
     ob->data = p;
@@ -263,12 +264,17 @@ static bool lw_ob_reserve(lw_outbuf *ob, int64_t extra) {
 }
 
 bool lw_inflate_raw_buf(const uint8_t *src, int64_t src_len, int64_t max_out,
-                               lw_outbuf *ob, int64_t *out_consumed) {
+                        lw_outbuf *ob, int64_t *out_consumed) {
+    if (out_consumed) *out_consumed = 0;
+    if (ob) {
+        ob->data = NULL;
+        ob->len = 0;
+        ob->cap = 0;
+        ob->max_out = 0;
+    }
+    if (!ob) return false;
     if (src_len < 0 || (src_len > 0 && !src)) return false;
     if (max_out <= 0 || max_out > LW_FLATE_MAX_OUT) max_out = LW_FLATE_MAX_OUT;
-    ob->data = NULL;
-    ob->len = 0;
-    ob->cap = 0;
     ob->max_out = max_out;
 
     lw_bitreader br;
@@ -293,7 +299,7 @@ bool lw_inflate_raw_buf(const uint8_t *src, int64_t src_len, int64_t max_out,
             if (!lw_br_read(&br, 16, &bnlen)) return false;
             if ((blen ^ 0xFFFFu) != bnlen) return false;
             int64_t cur_pos = lw_br_bytes_consumed(&br);
-            if (cur_pos < 0 || cur_pos + (int64_t)blen > src_len) return false;
+            if (cur_pos < 0 || cur_pos > src_len || (int64_t)blen > src_len - cur_pos) return false;
             if (!lw_ob_reserve(ob, (int64_t)blen)) return false;
             if (blen > 0) {
                 memcpy(ob->data + ob->len, src + cur_pos, (size_t)blen);
@@ -442,11 +448,12 @@ static void lw_bw_flush(lw_bitwriter *bw) {
 }
 
 static void lw_bw_write_stored(lw_bitwriter *bw, const uint8_t *data, int64_t len, bool final_blk) {
+    if (len < 0 || (len > 0 && !data)) { bw->err = true; return; }
     int64_t pos = 0;
     do {
         int64_t rem = len - pos;
         uint16_t chunk = (rem > 65535) ? 65535u : (uint16_t)rem;
-        bool is_last = final_blk && (pos + chunk >= len);
+        bool is_last = final_blk && ((int64_t)chunk >= rem);
         lw_bw_put(bw, is_last ? 1u : 0u, 3); /* bfinal | (BTYPE=00 << 1) */
         lw_bw_flush(bw);
         if (bw->err || !lw_ob_reserve(bw->ob, 4 + (int64_t)chunk)) { bw->err = true; return; }
@@ -840,12 +847,17 @@ typedef struct {
 static LW_THREAD_LOCAL lw_deflate_scratch g_lw_deflate_scratch;
 
 static bool lw_deflate_raw_buf(const uint8_t *src, int64_t src_len, int32_t level, lw_outbuf *ob) {
+    if (ob) {
+        ob->data = NULL;
+        ob->len = 0;
+        ob->cap = 0;
+        ob->max_out = 0;
+    }
+    if (!ob) return false;
     if (src_len < 0 || (src_len > 0 && !src)) return false;
+    if (src_len > LW_FLATE_MAX_OUT) return false;
     int64_t max_out = src_len + (src_len / 16) + 1024;
-    if (max_out > LW_FLATE_MAX_OUT + 65536) max_out = LW_FLATE_MAX_OUT + 65536;
-    ob->data = NULL;
-    ob->len = 0;
-    ob->cap = 0;
+    if (max_out > (int64_t)LW_FLATE_MAX_OUT + 65536) max_out = (int64_t)LW_FLATE_MAX_OUT + 65536;
     ob->max_out = max_out;
 
     lw_bitwriter bw;
@@ -983,7 +995,8 @@ static bool lw_deflate_raw_buf(const uint8_t *src, int64_t src_len, int32_t leve
 }
 
 bool lw_flate_compress(lw_sl_u8 src, int32_t level, gs_rref out) {
-    lw_outbuf ob;
+    if (src.len < 0 || (src.len > 0 && !src.data)) return false;
+    lw_outbuf ob = { NULL, 0, 0, 0 };
     bool ok = lw_deflate_raw_buf(src.data, src.len, level, &ob);
     if (ok && ob.len > 0) {
         gs_bld_append(out, ob.data, (size_t)ob.len);
@@ -993,7 +1006,8 @@ bool lw_flate_compress(lw_sl_u8 src, int32_t level, gs_rref out) {
 }
 
 bool lw_flate_decompress(lw_sl_u8 src, int64_t max_out, gs_rref out) {
-    lw_outbuf ob;
+    if (src.len < 0 || (src.len > 0 && !src.data)) return false;
+    lw_outbuf ob = { NULL, 0, 0, 0 };
     int64_t consumed = 0;
     bool ok = lw_inflate_raw_buf(src.data, src.len, max_out, &ob, &consumed);
     if (ok && ob.len > 0) {
@@ -1004,7 +1018,8 @@ bool lw_flate_decompress(lw_sl_u8 src, int64_t max_out, gs_rref out) {
 }
 
 bool lw_zlib_compress(lw_sl_u8 src, int32_t level, gs_rref out) {
-    lw_outbuf ob;
+    if (src.len < 0 || (src.len > 0 && !src.data)) return false;
+    lw_outbuf ob = { NULL, 0, 0, 0 };
     bool ok = lw_deflate_raw_buf(src.data, src.len, level, &ob);
     if (!ok) {
         free(ob.data);
@@ -1040,7 +1055,7 @@ bool lw_zlib_decompress(lw_sl_u8 src, int64_t max_out, gs_rref out) {
     if (((((uint32_t)cmf) << 8) | (uint32_t)flg) % 31u != 0u) return false;
     if ((flg & 0x20u) != 0u) return false; /* FDICT preset dictionary unsupported */
 
-    lw_outbuf ob;
+    lw_outbuf ob = { NULL, 0, 0, 0 };
     int64_t consumed = 0;
     int64_t deflate_avail = src.len - 6;
     bool ok = lw_inflate_raw_buf(src.data + 2, deflate_avail, max_out, &ob, &consumed);
@@ -1067,13 +1082,14 @@ bool lw_zlib_decompress(lw_sl_u8 src, int64_t max_out, gs_rref out) {
 
 /* RFC 1950 zlib stream using valid stored DEFLATE blocks (preserved for backwards compat). */
 static void lw_zlib_store_raw(const uint8_t *src, int64_t len, gs_rref out) {
+    if (len < 0 || (len > 0 && !src)) return;
     uint8_t hdr[2] = { 0x78, 0x01 };
     gs_bld_append(out, hdr, 2);
     int64_t pos = 0;
     do {
         int64_t rem = len - pos;
         uint16_t blk = (rem > 65535) ? 65535u : (uint16_t)rem;
-        uint8_t bfinal = (pos + blk >= len) ? 1u : 0u;
+        uint8_t bfinal = ((int64_t)blk >= rem) ? 1u : 0u;
         uint16_t nlen = (uint16_t)(~blk);
         uint8_t bhdr[5];
         bhdr[0] = bfinal;
@@ -1083,7 +1099,7 @@ static void lw_zlib_store_raw(const uint8_t *src, int64_t len, gs_rref out) {
         bhdr[4] = (uint8_t)((nlen >> 8) & 0xFFu);
         gs_bld_append(out, bhdr, 5);
         if (blk > 0) gs_bld_append(out, src + pos, blk);
-        pos += blk;
+        pos += (int64_t)blk;
     } while (pos < len);
     lw_sl_u8 sl = { src, len };
     uint32_t adler = lw_adler32(sl);
@@ -1097,5 +1113,6 @@ static void lw_zlib_store_raw(const uint8_t *src, int64_t len, gs_rref out) {
 }
 
 void lw_zlib_wrap(lw_sl_u8 data, gs_rref out) {
+    if (data.len < 0 || (data.len > 0 && !data.data)) return;
     lw_zlib_store_raw(data.data, data.len, out);
 }

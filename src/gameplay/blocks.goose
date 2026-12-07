@@ -366,19 +366,26 @@ fn is_redstone_solid(id: u16) -> bool {
     if is_26_3_non_solid_plant(id) { return false; }
     return (c_flags(id) & FLAG_REDSTONE_SOLID) != 0;
 }
+// Reused module-level scratch buffers for hot main-thread block property lookups
+// (VP-PF03 / VP-W12-04). Separate buffers avoid aliasing across light_opacity() and
+// hardness(); both functions are non-reentrant leaf queries (single-threaded tick loop).
+var g_op_name:   u8[>..] = [];
+var g_op_state:  u8[>..] = [];
+var g_hard_name: u8[>..] = [];
+
 fn light_emission(id: u16) -> u8 { return c_emission(id); }
 fn light_opacity(id: u16) -> u8 {
     if is_26_3_non_solid_plant(id) { return 0; }
     let op = c_opacity(id);
     if op == 2 {
-        var name: u8[>..] = [];
-        c_append_name(id, name);
-        if str_ends_with(name, "_concrete_slab") || str_ends_with(name, "_wool_slab") || name == "minecraft:poplar_slab" {
-            var st: u8[>..] = [];
-            c_append_canonical_state(id, st);
-            return if str_has_sub(st, "type=double") { 15 } else { 0 };
+        g_op_name.clear();
+        c_append_name(id, g_op_name);
+        if str_ends_with(g_op_name, "_concrete_slab") || str_ends_with(g_op_name, "_wool_slab") || g_op_name == "minecraft:poplar_slab" {
+            g_op_state.clear();
+            c_append_canonical_state(id, g_op_state);
+            return if str_has_sub(g_op_state, "type=double") { 15 } else { 0 };
         }
-        if str_ends_with(name, "_concrete_stairs") || str_ends_with(name, "_wool_stairs") || name == "minecraft:poplar_stairs" {
+        if str_ends_with(g_op_name, "_concrete_stairs") || str_ends_with(g_op_name, "_wool_stairs") || g_op_name == "minecraft:poplar_stairs" {
             return 0;
         }
     }
@@ -390,12 +397,12 @@ fn hardness(id: u16) -> f32 {
     if is_poplar_shelf_state(id) { return 2.0; }
     let h = c_hardness(id);
     if h == 2.0 {
-        var name: u8[>..] = [];
-        c_append_name(id, name);
-        if str_ends_with(name, "_concrete_stairs") || str_ends_with(name, "_concrete_slab") {
+        g_hard_name.clear();
+        c_append_name(id, g_hard_name);
+        if str_ends_with(g_hard_name, "_concrete_stairs") || str_ends_with(g_hard_name, "_concrete_slab") {
             return 1.8;
         }
-        if str_ends_with(name, "_wool_stairs") || str_ends_with(name, "_wool_slab") || str_ends_with(name, "_cushion") {
+        if str_ends_with(g_hard_name, "_wool_stairs") || str_ends_with(g_hard_name, "_wool_slab") || str_ends_with(g_hard_name, "_cushion") {
             return 0.8;
         }
     }

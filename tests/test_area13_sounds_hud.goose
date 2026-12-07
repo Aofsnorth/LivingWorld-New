@@ -872,6 +872,132 @@ fn test_boss_cooldown_event_and_pack() {
     assert(resourcepack::has_boss_cooldown_pack(reg));
 }
 
+fn test_bedrock_sweep_particle_and_eye_height() {
+    // 1. SpawnParticleEffect (0x76) framing for `livingworld:sweep_attack` across all 3 Bedrock dimensions
+    assert(bedrock_proto::BEDROCK_SWEEP_PARTICLE_ID == "livingworld:sweep_attack");
+    let dims: u8[] = [
+        bedrock_packets::BEDROCK_DIM_OVERWORLD as u8,
+        bedrock_packets::BEDROCK_DIM_NETHER as u8,
+        bedrock_packets::BEDROCK_DIM_END as u8,
+    ];
+    for d in dims {
+        var pkt: u8[>..] = [];
+        bedrock_packets::encode_spawn_particle_effect(pkt, d, -1, 10.5, 64.891, -4.25, "livingworld:sweep_attack");
+        var inner: u8[>..] = [];
+        assert(bedrock_packets::decompress_game_batch(pkt, inner));
+        let pk_id, off, blen, _, ok_u = bedrock_packets::unwrap_game_batch_at(inner, 0);
+        assert(ok_u && pk_id == bedrock_packets::PK_SPAWN_PARTICLE_EFFECT && pk_id == 0x76 && blen > 0);
+        let body = inner[off..off + blen];
+        assert(body[0] == d);
+        let uid, n1, ok1 = codec::read_zigzag64(body, 1);
+        assert(ok1 && uid == -1);
+        let px, okx = binary::read_f32le(body, 1 + n1);
+        let py, oky = binary::read_f32le(body, 1 + n1 + 4);
+        let pz, okz = binary::read_f32le(body, 1 + n1 + 8);
+        assert(okx && oky && okz);
+        assert(abs(px - 10.5) < 0.001 && abs(py - 64.891) < 0.001 && abs(pz - (-4.25)) < 0.001);
+        let pname, n2, ok2 = codec::read_string(body, 1 + n1 + 12, 64);
+        assert(ok2 && pname == "livingworld:sweep_attack");
+        // Optional[MoLangVariables] absent byte = 0 at exact packet end
+        assert(1 + n1 + 12 + n2 + 1 == body.len && body[body.len - 1] == 0);
+    }
+
+    // 2. Java 26.3 Player.sweepAttack() yaw sign convention and pose eye_height * 0.55 offset
+    var p = player::Player {
+        entity_id: 10,
+        x:         10.0,
+        y:         64.0,
+        z:         20.0,
+        yaw:       0.0,
+        pitch:     0.0,
+    };
+    let sx0, sy0, sz0 = bedrock_proto::bedrock_sweep_particle_pos(p);
+    assert(abs(sx0 - 10.0) < 0.0001 && abs(sy0 - 64.891) < 0.0001 && abs(sz0 - 21.0) < 0.0001);
+    p.yaw = 90.0; // west (-X)
+    let sx90, sy90, sz90 = bedrock_proto::bedrock_sweep_particle_pos(p);
+    assert(abs(sx90 - 9.0) < 0.0001 && abs(sy90 - 64.891) < 0.0001 && abs(sz90 - 20.0) < 0.0001);
+    p.yaw = 180.0; // north (-Z)
+    let sx180, _, sz180 = bedrock_proto::bedrock_sweep_particle_pos(p);
+    assert(abs(sx180 - 10.0) < 0.0001 && abs(sz180 - 19.0) < 0.0001);
+    p.yaw = -90.0; // east (+X)
+    let sxm90, _, szm90 = bedrock_proto::bedrock_sweep_particle_pos(p);
+    assert(abs(sxm90 - 11.0) < 0.0001 && abs(szm90 - 20.0) < 0.0001);
+
+    p.yaw = 0.0;
+    p.sneaking = true; // 1.27 * 0.55 = 0.6985
+    let _, sy_sneak, _ = bedrock_proto::bedrock_sweep_particle_pos(p);
+    assert(abs(sy_sneak - 64.6985) < 0.0001);
+    p.swimming = true; // 0.4 * 0.55 = 0.22 (overrides sneaking)
+    let _, sy_swim, _ = bedrock_proto::bedrock_sweep_particle_pos(p);
+    assert(abs(sy_swim - 64.22) < 0.0001);
+    p.swimming = false;
+    p.elytra_flying = true; // 0.4 * 0.55 = 0.22
+    let _, sy_elytra, _ = bedrock_proto::bedrock_sweep_particle_pos(p);
+    assert(abs(sy_elytra - 64.22) < 0.0001);
+    p.sleeping = true; // 0.2 * 0.55 = 0.11 (overrides all poses)
+    let _, sy_sleep, _ = bedrock_proto::bedrock_sweep_particle_pos(p);
+    assert(abs(sy_sleep - 64.11) < 0.0001);
+
+    // 3. Headless server guard (udp_fd == -1) and out-of-bounds pidx safely no-op
+    var srv = bedrock_proto::Server {};
+    var pmgr = player::Manager {};
+    pmgr.players.push(player::Player {
+        entity_id: 300,
+        x:         0.0,
+        y:         64.0,
+        z:         0.0,
+        yaw:       0.0,
+        pitch:     0.0,
+        gamemode:  0,
+        health:    20.0,
+        alive:     true,
+        online:    true,
+    });
+    bedrock_proto::emit_bedrock_sweep_fx(srv, 0, 0, pmgr);
+    bedrock_proto::emit_bedrock_sweep_fx(srv, 0, -1, pmgr);
+
+    // 4. cooldown_hud unified anticheat::player_eye_height (ICR-PL02-02C)
+    // Target player at y=65.0 has pick AABB Y=[64.9, 66.9]: standing (65.62) & sneaking (65.27) hit,
+    // while swimming/elytra (64.4) and sleeping (64.2) aim below the AABB.
+    pmgr.players.push(player::Player {
+        entity_id: 301,
+        x:         0.0,
+        y:         65.0,
+        z:         2.0,
+        gamemode:  0,
+        health:    20.0,
+        alive:     true,
+        online:    true,
+    });
+    var mobs = mob::Store {};
+    assert(bedrock_proto::crosshair_aiming_living_entity(pmgr.players[0], 0, pmgr, mobs));
+    pmgr.players[0].sneaking = true;
+    assert(bedrock_proto::crosshair_aiming_living_entity(pmgr.players[0], 0, pmgr, mobs));
+    pmgr.players[0].swimming = true;
+    assert(!bedrock_proto::crosshair_aiming_living_entity(pmgr.players[0], 0, pmgr, mobs));
+    pmgr.players[0].swimming = false;
+    pmgr.players[0].elytra_flying = true;
+    assert(!bedrock_proto::crosshair_aiming_living_entity(pmgr.players[0], 0, pmgr, mobs));
+    pmgr.players[0].elytra_flying = false;
+    pmgr.players[0].sleeping = true;
+    assert(!bedrock_proto::crosshair_aiming_living_entity(pmgr.players[0], 0, pmgr, mobs));
+    pmgr.players[0].sleeping = false;
+    pmgr.players[0].sneaking = false;
+
+    // World occlusion variant: solid block at y=65 blocks standing ray (65.62), not swimming/elytra ray (64.4)
+    pmgr.players[1].y = 64.0;
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 1);
+    world::set_block(w, 0, 64, 1, blocks::AIR);
+    world::set_block(w, 0, 65, 1, 1);
+    assert(!bedrock_proto::crosshair_aiming_living_entity_in_world(pmgr.players[0], 0, pmgr, mobs, w));
+    pmgr.players[0].swimming = true;
+    assert(bedrock_proto::crosshair_aiming_living_entity_in_world(pmgr.players[0], 0, pmgr, mobs, w));
+    pmgr.players[0].swimming = false;
+    pmgr.players[0].elytra_flying = true;
+    assert(bedrock_proto::crosshair_aiming_living_entity_in_world(pmgr.players[0], 0, pmgr, mobs, w));
+}
+
 fn run_all() {
     test_sound_categories_and_events();
     test_block_sound_groups_26_3();
@@ -882,6 +1008,7 @@ fn run_all() {
     test_live_resource_pack_serving();
     test_bedrock_attack_cooldown_hud_and_pack();
     test_boss_cooldown_event_and_pack();
+    test_bedrock_sweep_particle_and_eye_height();
     print("[PASS] test_area13_sounds_hud");
 }
 

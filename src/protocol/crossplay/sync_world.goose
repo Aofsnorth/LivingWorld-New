@@ -21,9 +21,10 @@ const DAYTIME_CYCLE_TICKS:       i64 = 24000;
 const DEFAULT_TICK_RATE:         f32 = 20.0;
 const SYNC_F32_MAX_F64:          f64 = 3.4028234e38;
 
-var g_sync_jpkt:  u8[>..] = [];
-var g_sync_bpkt:  u8[>..] = [];
-var g_sync_iname: u8[>..] = [];
+var g_sync_jpkt:    u8[>..] = [];
+var g_sync_bpkt:    u8[>..] = [];
+var g_sync_l1_bpkt: u8[>..] = [];
+var g_sync_iname:   u8[>..] = [];
 
 // Batched Overworld block-change broadcast: encodes all Java block updates into a single
 // wire buffer (one TCP flush per player) and skips editions with zero active viewers.
@@ -54,6 +55,9 @@ fn broadcast_block_changes(
                 g_sync_bpkt.clear();
                 bedrock_packets::encode_update_block(g_sync_bpkt, bc.x, bc.y, bc.z, bc.new_state);
                 bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
+                g_sync_l1_bpkt.clear();
+                bedrock_packets::encode_update_block_layer1(g_sync_l1_bpkt, bc.x, bc.y, bc.z, bc.new_state);
+                bedrock_proto::broadcast_game_packet(bsrv, g_sync_l1_bpkt);
             }
         }
     }
@@ -90,6 +94,9 @@ fn broadcast_block_changes_dim(
             g_sync_bpkt.clear();
             bedrock_packets::encode_update_block(g_sync_bpkt, bc.x, bc.y, bc.z, bc.new_state);
             bedrock_proto::broadcast_game_packet_dim(bsrv, bc.dim, g_sync_bpkt);
+            g_sync_l1_bpkt.clear();
+            bedrock_packets::encode_update_block_layer1(g_sync_l1_bpkt, bc.x, bc.y, bc.z, bc.new_state);
+            bedrock_proto::broadcast_game_packet_dim(bsrv, bc.dim, g_sync_l1_bpkt);
         }
     }
 }
@@ -220,7 +227,7 @@ fn broadcast_weather_levels_dim(
     }
 }
 
-// Dimension-scoped wake-up animation broadcast (Java Leave Bed action=2, Bedrock Animate action=3).
+// Dimension-scoped wake-up animation broadcast (Java 26.3 Leave Bed action=0, Bedrock Animate action=3).
 fn broadcast_wake_up_dim(
     jsrv:      java_proto::Server&,
     bsrv:      bedrock_proto::Server&,
@@ -230,7 +237,7 @@ fn broadcast_wake_up_dim(
 ) {
     if has_active_java(jsrv) {
         g_sync_jpkt.clear();
-        java_packets::encode_animate_effect(g_sync_jpkt, entity_id, sound::ANIM_WAKE_UP);
+        java_packets::encode_animate_effect(g_sync_jpkt, entity_id, java_packets::ANIMATE_ACTION_WAKE_UP);
         java_proto::broadcast_play_dim(jsrv, pmgr, dim, g_sync_jpkt);
     }
     if has_active_bedrock(bsrv) {

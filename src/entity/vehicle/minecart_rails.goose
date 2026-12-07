@@ -11,19 +11,30 @@ import entity.drops;
 import entity.player;
 import entity.vehicle.mount;
 
-const MINECART_GRAVITY:         f64 = 0.04;
-const MINECART_MAX_SPEED:       f64 = 0.4;
-const MINECART_SLOPE_ACCEL:     f64 = 0.0078125;
-const MINECART_POWERED_ACCEL:   f64 = 0.06;
-const MINECART_BRAKE_FACTOR:    f64 = 0.5;
-const MINECART_RAIL_DRAG_EMPTY: f64 = 0.96;
-const MINECART_RAIL_DRAG_RIDER: f64 = 0.997;
-const MINECART_GROUND_DRAG:     f64 = 0.5;
-const MINECART_AIR_DRAG:        f64 = 0.95;
-const MINECART_BREAK_DAMAGE:    f32 = 40.0;
-const MINECART_FLAT_Y_OFFSET:   f64 = 0.0625;
-const MINECART_SLOPE_Y_OFFSET:  f64 = 0.5;
-const VOID_Y:                   f64 = -64.0;
+const MINECART_GRAVITY:            f64 = 0.04;
+const MINECART_GRAVITY_WATER:      f64 = 0.005;
+const MINECART_MAX_SPEED:          f64 = 0.4; // 8.0 m/s default (OldMinecartBehavior.getMaxSpeed)
+const MINECART_MAX_SPEED_WATER:    f64 = 0.2; // 4.0 m/s in water / waterlogged rail
+const MINECART_SLOPE_ACCEL:        f64 = 0.0078125;
+const MINECART_SLOPE_ACCEL_WATER:  f64 = 0.005;
+const MINECART_POWERED_ACCEL:      f64 = 0.06;
+const MINECART_BRAKE_FACTOR:       f64 = 0.5;
+const MINECART_RAIL_DRAG_EMPTY:    f64 = 0.96;
+const MINECART_RAIL_DRAG_RIDER:    f64 = 0.997;
+const MINECART_GROUND_DRAG:        f64 = 0.5;
+const MINECART_AIR_DRAG:           f64 = 0.95;
+const MINECART_BREAK_DAMAGE:       f32 = 40.0;
+const MINECART_FLAT_Y_OFFSET:      f64 = 0.0625;
+const MINECART_SLOPE_Y_OFFSET:     f64 = 0.5;
+const MINECART_TNT_FUSE_TICKS:     i32 = 80;
+const DETECTOR_RAIL_RELEASE_TICKS: i32 = 20;
+const VOID_Y:                      f64 = -64.0;
+
+// Vanilla Entity.checkBelowWorld(): discard at minY - 64 (-128 Overworld, -64 Nether/End).
+fn void_y_for_dim(dim: i32) -> f64 {
+    if dim == world::DIM_OVERWORLD { return -128.0; }
+    return VOID_Y;
+}
 
 enum MinecartKind {
     Regular,
@@ -70,6 +81,14 @@ struct Minecart {
     spawned_net:          bool         = false,
     despawn_notified:     bool         = false,
     dim:                  i32          = 0,
+    hopper_enabled:       bool         = true,
+    tnt_primed:           bool         = false,
+    tnt_fuse_ticks:       i32          = -1,
+    on_detector_rail:     bool         = false,
+    detector_dim:         i32          = 0,
+    detector_x:           i32          = 0,
+    detector_y:           i32          = 0,
+    detector_z:           i32          = 0,
 }
 
 root struct Store {
@@ -167,6 +186,16 @@ fn is_rail_state(block_state: u16) -> bool {
     return is_rail_block(g_mc_name_buf);
 }
 
+fn str_find_sub(hay: const u8[:], needle: const u8[:]) -> i64 {
+    if needle.len == 0 || hay.len < needle.len { return -1; }
+    var i: i64 = 0;
+    while i + needle.len <= hay.len {
+        if hay[i..i + needle.len] == needle { return i; }
+        i++;
+    }
+    return -1;
+}
+
 fn is_powered_rail_state(block_state: u16) -> bool {
     if blocks::is_air_like(block_state) { return false; }
     g_mc_name_buf.clear();
@@ -174,10 +203,51 @@ fn is_powered_rail_state(block_state: u16) -> bool {
     return g_mc_name_buf == "minecraft:powered_rail";
 }
 
-fn is_powered_rail_powered(block_state: u16) -> bool {
+fn is_detector_rail_state(block_state: u16) -> bool {
+    if blocks::is_air_like(block_state) { return false; }
+    g_mc_name_buf.clear();
+    blocks::append_name(block_state, g_mc_name_buf);
+    return g_mc_name_buf == "minecraft:detector_rail";
+}
+
+fn is_activator_rail_state(block_state: u16) -> bool {
+    if blocks::is_air_like(block_state) { return false; }
+    g_mc_name_buf.clear();
+    blocks::append_name(block_state, g_mc_name_buf);
+    return g_mc_name_buf == "minecraft:activator_rail";
+}
+
+fn is_rail_powered(block_state: u16) -> bool {
     g_mc_state_buf.clear();
     blocks::append_canonical_state(block_state, g_mc_state_buf);
     return str_has_sub(g_mc_state_buf, "powered=true");
+}
+
+fn is_powered_rail_powered(block_state: u16) -> bool {
+    return is_rail_powered(block_state);
+}
+
+fn set_rail_powered_state(block_state: u16, powered: bool) -> u16, bool {
+    var st: u8[>..] = [];
+    blocks::append_canonical_state(block_state, st);
+    let from_pat: const u8[:] = if powered { "powered=false" } else { "powered=true" };
+    let to_pat:   const u8[:] = if powered { "powered=true" } else { "powered=false" };
+    if str_has_sub(st, to_pat) {
+        return block_state, true;
+    }
+    let pos = str_find_sub(st, from_pat);
+    if pos < 0 { return block_state, false; }
+    var out: u8[>..] = [];
+    for i in pos { out.push(st[i]); }
+    for ch in to_pat { out.push(ch); }
+    var k = pos + from_pat.len;
+    while k < st.len {
+        out.push(st[k]);
+        k++;
+    }
+    let nid = blocks::id_by_state_str(out);
+    if nid < 0 { return block_state, false; }
+    return nid as u16, true;
 }
 
 fn rail_shape_from_state(block_state: u16) -> RailShape {
@@ -308,20 +378,105 @@ fn place_on_rail(
     return place_on_rail_dim(store, w, world::DIM_OVERWORLD, bx, by, bz, item_name);
 }
 
+fn is_hazard_dismount_block(blk: u16) -> bool {
+    if blocks::is_lava(blk) { return true; }
+    if blocks::is_air_like(blk) { return false; }
+    g_mc_name_buf.clear();
+    blocks::append_name(blk, g_mc_name_buf);
+    return g_mc_name_buf == "minecraft:fire"
+        || g_mc_name_buf == "minecraft:soul_fire"
+        || g_mc_name_buf == "minecraft:campfire"
+        || g_mc_name_buf == "minecraft:soul_campfire"
+        || g_mc_name_buf == "minecraft:magma_block"
+        || g_mc_name_buf == "minecraft:cactus"
+        || g_mc_name_buf == "minecraft:sweet_berry_bush"
+        || g_mc_name_buf == "minecraft:wither_rose"
+        || g_mc_name_buf == "minecraft:powder_snow";
+}
+
+fn is_safe_dismount_column(w: world::World&, dim: i32, bx: i32, by: i32, bz: i32) -> bool {
+    let floor_blk = world::get_block_dim(w, dim, bx, by - 1, bz);
+    if !blocks::is_solid(floor_blk) || is_hazard_dismount_block(floor_blk) { return false; }
+    let feet_blk = world::get_block_dim(w, dim, bx, by, bz);
+    if blocks::is_solid(feet_blk) || is_hazard_dismount_block(feet_blk) { return false; }
+    let head_blk = world::get_block_dim(w, dim, bx, by + 1, bz);
+    if blocks::is_solid(head_blk) || is_hazard_dismount_block(head_blk) { return false; }
+    return true;
+}
+
+// Vanilla DismountHelper-style safe dismount search: checks cardinal then diagonal adjacent
+// columns across dy = {0, +1, -1}, then the vehicle column at dy = {0, +1, +2}.
+fn find_safe_dismount_pos(w: world::World&, dim: i32, vx: f64, vy: f64, vz: f64) -> f64, f64, f64 {
+    let cx = floor(vx) as i32;
+    let cy = floor(vy) as i32;
+    let cz = floor(vz) as i32;
+    for d in 3 {
+        let dy: i32 = match d {
+            0 => 0,
+            1 => 1,
+            _ => -1,
+        };
+        let ty = cy + dy;
+        for dir in 8 {
+            let ox: i32 = match dir {
+                0 => 1,
+                1 => -1,
+                2 => 0,
+                3 => 0,
+                4 => 1,
+                5 => 1,
+                6 => -1,
+                _ => -1,
+            };
+            let oz: i32 = match dir {
+                0 => 0,
+                1 => 0,
+                2 => 1,
+                3 => -1,
+                4 => 1,
+                5 => -1,
+                6 => 1,
+                _ => -1,
+            };
+            let tx = cx + ox;
+            let tz = cz + oz;
+            if is_safe_dismount_column(w, dim, tx, ty, tz) {
+                return tx + 0.5, ty, tz + 0.5;
+            }
+        }
+    }
+    for cdy in 3 {
+        let ty = cy + (cdy as i32);
+        if is_safe_dismount_column(w, dim, cx, ty, cz) {
+            return cx + 0.5, ty, cz + 0.5;
+        }
+    }
+    if blocks::is_solid(world::get_block_dim(w, dim, cx, cy, cz)) {
+        return vx, cy + 1.0, vz;
+    }
+    return vx, vy + 0.5, vz;
+}
+
 // Mount a player into a regular minecart in the same dimension. Returns true on success.
 fn mount_player(store: Store&, cart_id: i32, p: player::Player&) -> bool {
-    if !p.alive || p.health <= 0.0 || p.gamemode == 3 { return false; }
+    if p.entity_id <= 0 || !p.alive || p.health <= 0.0 || p.gamemode == 3 || p.sneaking { return false; }
     let idx = find_by_id(store, cart_id);
     if idx < 0 || idx >= store.items.len { return false; }
-    let cart .= store.items[idx];
-    if cart.dim != p.dim { return false; }
-    let is_regular = match cart.kind {
+    if store.items[idx].dim != p.dim { return false; }
+    let is_regular = match store.items[idx].kind {
         Regular => true,
         _ => false,
     };
-    if !is_regular { return false; }
-    if cart.rider_entity_id > 0 { return false; }
+    if !is_regular || store.items[idx].rider_entity_id > 0 { return false; }
 
+    // Prevent ghost double-mounting: release prior minecart in this store, or reject if riding another vehicle type.
+    if p.riding_entity_id > 0 && p.riding_entity_id != cart_id {
+        if dismount_player(store, p) < 0 {
+            return false;
+        }
+    }
+
+    let cart .= store.items[idx];
     cart.rider_entity_id = p.entity_id;
     cart.rider_dirty = true;
     p.riding_entity_id = cart_id;
@@ -351,6 +506,32 @@ fn dismount_player(store: Store&, p: player::Player&) -> i32 {
     return vid;
 }
 
+// World-aware safe dismount placing the rider at a non-suffocating, non-hazardous column.
+fn dismount_player_safe(store: Store&, w: world::World&, p: player::Player&) -> i32 {
+    let vid = p.riding_entity_id;
+    if vid <= 0 { return -1; }
+    let idx = find_by_id(store, vid);
+    if idx < 0 || idx >= store.items.len { return -1; }
+    let cx = store.items[idx].x;
+    let cy = store.items[idx].y;
+    let cz = store.items[idx].z;
+    let cdim = store.items[idx].dim;
+    let cart .= store.items[idx];
+    if cart.rider_entity_id == p.entity_id {
+        cart.rider_entity_id = -1;
+        cart.rider_dirty = true;
+    }
+    p.riding_entity_id = -1;
+    if cdim == p.dim {
+        let sx, sy, sz = find_safe_dismount_pos(w, cdim, cx, cy, cz);
+        p.x = sx;
+        p.y = sy;
+        p.z = sz;
+        p.fall_distance = 0.0;
+    }
+    return vid;
+}
+
 // Apply player forward/backward propulsion nudge while riding a minecart.
 fn nudge_from_rider(store: Store&, cart_id: i32, yaw_deg: f32, forward: bool, backward: bool) {
     if forward == backward || !is_finite(yaw_deg) { return; }
@@ -358,7 +539,7 @@ fn nudge_from_rider(store: Store&, cart_id: i32, yaw_deg: f32, forward: bool, ba
     if idx < 0 || idx >= store.items.len { return; }
     let cart .= store.items[idx];
     if cart.rider_entity_id <= 0 { return; }
-    let rad = (yaw_deg as f64) * 0.017453292519943295;
+    let rad = yaw_deg * 0.017453292519943295;
     let dir: f64 = if forward { 1.0 } else { -1.0 };
     let ax = -sin(rad) * 0.015 * dir;
     let az = cos(rad) * 0.015 * dir;
@@ -398,6 +579,7 @@ fn attack_minecart(
                     p.riding_entity_id = -1;
                     if p.dim == cart.dim {
                         p.y = cart.y + 0.5;
+                        p.fall_distance = 0.0;
                     }
                 }
             }

@@ -11,6 +11,9 @@ import binary;
 import protocol.codec;
 import protocol.java_packets.constants;
 
+// Serverbound ContainerClick (win_id, state_id, slot, button, mode 0..6).
+// Intentionally ignores trailing Java 26.3 `changedSlots` (HashedStack map) and `carriedItem`;
+// authoritative server inventory state drives clicks and resyncs, and unit tests omit the tail.
 fn decode_container_click(payload: const u8[:]) -> i32, i32, i16, i8, i32, bool {
     let win_id, n1, ok1 = codec::read_i32(payload, 0);
     if !ok1 { return 0, 0, 0, 0, 0, false; }
@@ -21,19 +24,23 @@ fn decode_container_click(payload: const u8[:]) -> i32, i32, i16, i8, i32, bool 
     if !ok3 || off + 3 > payload.len { return 0, 0, 0, 0, 0, false; }
     let button = payload[off + 2] as! i8;
     let mode, _, ok4 = codec::read_i32(payload, off + 3);
-    if !ok4 { return 0, 0, 0, 0, 0, false; }
+    if !ok4 || mode < 0 || mode > 6 { return 0, 0, 0, 0, 0, false; }
     return win_id, state_id, slot, button, mode, true;
 }
 
 const MAX_CREATIVE_SLOT_COUNT: i32 = 99; // Java 26.3 DataComponent max_stack_size ceiling
 
-// Decode Serverbound SetCreativeModeSlot (slot: i16be, count: VarInt, [item_id: VarInt])
+// Decode Serverbound SetCreativeModeSlot (slot: i16be, count: VarInt, [item_id: VarInt, DataComponent patches]).
+// Empty stacks (`count == 0`) require exact length; trailing DataComponent patches when `count > 0` are discarded.
 fn decode_set_creative_slot(payload: const u8[:]) -> i16, i32, i32, bool {
     let slot, ok1 = binary::read_i16be(payload, 0);
     if !ok1 { return 0, 0, 0, false; }
     let count, n1, ok2 = codec::read_i32(payload, 2);
     if !ok2 || count < 0 || count > MAX_CREATIVE_SLOT_COUNT { return 0, 0, 0, false; }
-    if count == 0 { return slot, 0, 0, true; }
+    if count == 0 {
+        if 2 + n1 != payload.len { return 0, 0, 0, false; }
+        return slot, 0, 0, true;
+    }
     let item_id, _, ok3 = codec::read_i32(payload, 2 + n1);
     if !ok3 || item_id <= 0 { return 0, 0, 0, false; }
     return slot, item_id, count, true;
@@ -42,7 +49,7 @@ fn decode_set_creative_slot(payload: const u8[:]) -> i16, i32, i32, bool {
 // --- Serverbound Play Decoders ---
 
 fn decode_move_pos(payload: const u8[:]) -> f64, f64, f64, bool, bool {
-    if payload.len < 25 { return 0.0, 0.0, 0.0, false, false; }
+    if payload.len != 25 { return 0.0, 0.0, 0.0, false, false; }
     let x, ok1 = binary::read_f64be(payload, 0);
     let y, ok2 = binary::read_f64be(payload, 8);
     let z, ok3 = binary::read_f64be(payload, 16);
@@ -54,7 +61,7 @@ fn decode_move_pos(payload: const u8[:]) -> f64, f64, f64, bool, bool {
 }
 
 fn decode_move_pos_rot(payload: const u8[:]) -> f64, f64, f64, f32, f32, bool, bool {
-    if payload.len < 33 { return 0.0, 0.0, 0.0, 0.0, 0.0, false, false; }
+    if payload.len != 33 { return 0.0, 0.0, 0.0, 0.0, 0.0, false, false; }
     let x, ok1 = binary::read_f64be(payload, 0);
     let y, ok2 = binary::read_f64be(payload, 8);
     let z, ok3 = binary::read_f64be(payload, 16);
@@ -70,7 +77,7 @@ fn decode_move_pos_rot(payload: const u8[:]) -> f64, f64, f64, f32, f32, bool, b
 }
 
 fn decode_move_rot(payload: const u8[:]) -> f32, f32, bool, bool {
-    if payload.len < 9 { return 0.0, 0.0, false, false; }
+    if payload.len != 9 { return 0.0, 0.0, false, false; }
     let yaw, ok1 = binary::read_f32be(payload, 0);
     let pitch, ok2 = binary::read_f32be(payload, 4);
     if !ok1 || !ok2 || !is_finite(yaw) || !is_finite(pitch) {
@@ -87,8 +94,8 @@ fn decode_player_action(payload: const u8[:]) -> i32, i32, i32, i32, u8, i32, bo
     let packed, ok2 = binary::read_u64be(payload, n1);
     if !ok2 || n1 + 9 > payload.len { return 0, 0, 0, 0, 0, 0, false; }
     let face = payload[n1 + 8];
-    let seq, _, ok3 = codec::read_i32(payload, n1 + 9);
-    if !ok3 { return 0, 0, 0, 0, 0, 0, false; }
+    let seq, n3, ok3 = codec::read_i32(payload, n1 + 9);
+    if !ok3 || n1 + 9 + n3 != payload.len { return 0, 0, 0, 0, 0, 0, false; }
     let x, y, z = codec::unpack_pos(packed);
     return status, x, y, z, face, seq, true;
 }
@@ -109,8 +116,8 @@ fn decode_use_item_on_full(payload: const u8[:]) -> i32, i32, i32, i32, i32, f32
     if !cx_ok || !cy_ok || !cz_ok || !is_finite(cx) || !is_finite(cy) || !is_finite(cz) {
         return 0, 0, 0, 0, 0, 0.5, 0, false;
     }
-    let seq, _, ok4 = codec::read_i32(payload, foff + 14);
-    if !ok4 { return 0, 0, 0, 0, 0, 0.5, 0, false; }
+    let seq, n3, ok4 = codec::read_i32(payload, foff + 14);
+    if !ok4 || foff + 14 + n3 != payload.len { return 0, 0, 0, 0, 0, 0.5, 0, false; }
     let x, y, z = codec::unpack_pos(packed);
     return hand, x, y, z, face, cy, seq, true;
 }
@@ -120,18 +127,18 @@ fn decode_player_command(payload: const u8[:]) -> i32, i32, i32, bool {
     if !ok1 { return 0, 0, 0, false; }
     let action, n2, ok2 = codec::read_i32(payload, n1);
     if !ok2 { return 0, 0, 0, false; }
-    let boost, _, ok3 = codec::read_i32(payload, n1 + n2);
-    if !ok3 { return 0, 0, 0, false; }
+    let boost, n3, ok3 = codec::read_i32(payload, n1 + n2);
+    if !ok3 || n1 + n2 + n3 != payload.len { return 0, 0, 0, false; }
     return eid, action, boost, true;
 }
 
 fn decode_player_input(payload: const u8[:]) -> u8, bool {
-    if payload.len < 1 { return 0, false; }
+    if payload.len != 1 { return 0, false; }
     return payload[0], true;
 }
 
 fn decode_move_status(payload: const u8[:]) -> bool, bool {
-    if payload.len < 1 { return false, false; }
+    if payload.len != 1 { return false, false; }
     return (payload[0] & 0x01) != 0, true;
 }
 
@@ -152,6 +159,7 @@ fn decode_known_packs(payload: const u8[:]) -> i32, bool {
         if !ok3 { return 0, false; }
         off += n3;
     }
+    if off != payload.len { return 0, false; }
     return count, true;
 }
 
@@ -160,16 +168,16 @@ fn decode_config_resource_pack_response(payload: const u8[:]) -> u8[16], i32, bo
     var uuid: u8[16] = [0; 16];
     if payload.len < 17 { return uuid, 0, false; }
     for i in 16 { uuid[i] = payload[i]; }
-    let status, _, ok = codec::read_i32(payload, 16);
-    if !ok || status < 0 || status > 7 { return uuid, 0, false; }
+    let status, sn, ok = codec::read_i32(payload, 16);
+    if !ok || status < 0 || status > 7 || 16 + sn != payload.len { return uuid, 0, false; }
     return uuid, status, true;
 }
 
-// Serverbound Handshake Intention (ID 0): protocol_version, server_address(255), server_port(u16be), intent(VarInt).
+// Serverbound Handshake Intention (ID 0): protocol_version, server_address(255 UTF-16 chars / <=765 UTF-8 bytes), server_port(u16be), intent(VarInt).
 fn decode_handshake_intention(payload: const u8[:]) -> i32, i32, bool {
     let proto, n1, ok1 = codec::read_i32(payload, 0);
     if !ok1 { return 0, 0, false; }
-    let _, n2, ok2 = codec::read_string(payload, n1, 255);
+    let _, n2, ok2 = codec::read_utf8_string(payload, n1, 255);
     if !ok2 { return 0, 0, false; }
     let _, ok3 = binary::read_u16be(payload, n1 + n2);
     if !ok3 { return 0, 0, false; }
@@ -188,10 +196,14 @@ fn is_valid_java_username(name: const u8[:]) -> bool {
     return true;
 }
 
-// Serverbound Configuration CustomPayload (ID 2): channel(32767) + raw payload bytes.
+const MAX_CUSTOM_PAYLOAD_BYTES: i64 = 32767; // Vanilla ServerboundCustomPayloadPacket.MAX_PAYLOAD_SIZE
+
+// Serverbound Configuration CustomPayload (ID 2): channel(256, DoS-capped from Vanilla 32767) + raw payload bytes (<= 32767).
 fn decode_config_custom_payload(payload: const u8[:]) -> const u8[:], bool {
     let channel, n1, ok = codec::read_string(payload, 0, 256);
-    if !ok || channel.len == 0 || n1 > payload.len { return "", false; }
+    if !ok || channel.len == 0 || n1 > payload.len || payload.len - n1 > MAX_CUSTOM_PAYLOAD_BYTES {
+        return "", false;
+    }
     return channel, true;
 }
 

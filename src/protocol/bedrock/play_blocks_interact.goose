@@ -81,11 +81,17 @@ fn bint_can_interact_block(pmgr: player::Manager&, pidx: i64, bx: i32, by: i32, 
     if !bint_y_in_bounds(pdim, by) {
         return false;
     }
-    return anticheat::check_player_block_reach_dim(
+    return anticheat::check_player_block_reach_dim_eye(
         pdim,
         pmgr.players[pidx].x,
         pmgr.players[pidx].y,
         pmgr.players[pidx].z,
+        anticheat::player_eye_height(
+            pmgr.players[pidx].sneaking,
+            pmgr.players[pidx].swimming,
+            pmgr.players[pidx].elytra_flying,
+            pmgr.players[pidx].sleeping,
+        ),
         pdim,
         bx,
         by,

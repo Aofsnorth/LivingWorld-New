@@ -94,5 +94,210 @@ class TestDifftestCore(unittest.TestCase):
                 os.environ.pop('LW_JAVA_REPORTS_DIR', None) if old_env is None else os.environ.__setitem__('LW_JAVA_REPORTS_DIR', old_env)
 
 
+class TestDifftestNegativeControls(unittest.TestCase):
+    @staticmethod
+    def _base_snapshot(**overrides) -> dict:
+        snap = {
+            "logged_in": True,
+            "disconnected_reason": None,
+            "health": 20.0,
+            "food": 20,
+            "saturation": 5.0,
+            "xp_level": 0,
+            "xp_total": 0,
+            "chunks_received_gt0": True,
+            "block_updates": {},
+            "entities": {},
+            "open_windows": [],
+            "containers": {},
+            "chat_messages": [],
+        }
+        snap.update(overrides)
+        return snap
+
+    def test_diff_snapshots_fails_closed_on_mutual_login_and_ok_failure(self) -> None:
+        import difftest as dt
+
+        ref = {"ok": False, "error": "login timeout", "snapshot": self._base_snapshot(logged_in=False)}
+        cand = {"ok": False, "error": "login timeout", "snapshot": self._base_snapshot(logged_in=False)}
+        diffs = dt.diff_snapshots(ref, cand)
+        fields = {d["field"] for d in diffs}
+        self.assertIn("reference.ok", fields)
+        self.assertIn("candidate.ok", fields)
+        self.assertIn("logged_in", fields)
+        self.assertTrue(any(d.get("reason") == "mutual_login_failure" for d in diffs))
+
+        # Identical non-empty disconnected_reason must still fail closed.
+        disc_ref = {"ok": True, "snapshot": self._base_snapshot(disconnected_reason="Kicked by server")}
+        disc_cand = {"ok": True, "snapshot": self._base_snapshot(disconnected_reason="Kicked by server")}
+        disc_diffs = dt.diff_snapshots(disc_ref, disc_cand)
+        self.assertTrue(any(d["field"] == "disconnected_reason" and d.get("reason") == "mutual_disconnect" for d in disc_diffs))
+
+    def test_diff_snapshots_compares_saturation_xp_total_and_disconnected_reason(self) -> None:
+        import difftest as dt
+
+        base_ref = {"ok": True, "snapshot": self._base_snapshot(saturation=5.0, xp_total=42)}
+        base_cand = {"ok": True, "snapshot": self._base_snapshot(saturation=5.00001, xp_total=42)}
+        self.assertEqual(dt.diff_snapshots(base_ref, base_cand), [])
+
+        sat_diff = dt.diff_snapshots(
+            base_ref,
+            {"ok": True, "snapshot": self._base_snapshot(saturation=3.5, xp_total=42)},
+        )
+        self.assertEqual([d["field"] for d in sat_diff], ["saturation"])
+
+        xp_diff = dt.diff_snapshots(
+            base_ref,
+            {"ok": True, "snapshot": self._base_snapshot(saturation=5.0, xp_total=99)},
+        )
+        self.assertEqual([d["field"] for d in xp_diff], ["xp_total"])
+        # Cross-edition skips xp_total
+        self.assertEqual(
+            dt.diff_snapshots(
+                base_ref,
+                {"ok": True, "snapshot": self._base_snapshot(saturation=5.0, xp_total=99)},
+                cross_edition=True,
+            ),
+            [],
+        )
+
+        disc_diff = dt.diff_snapshots(
+            base_ref,
+            {"ok": True, "snapshot": self._base_snapshot(saturation=5.0, xp_total=42, disconnected_reason="Timed out")},
+        )
+        self.assertEqual([d["field"] for d in disc_diff], ["disconnected_reason"])
+
+    def test_diff_snapshots_compares_entities_containers_chat_messages(self) -> None:
+        import difftest as dt
+
+        # Different session EIDs for identical entities must normalize to 0 diffs.
+        ref = {
+            "ok": True,
+            "snapshot": self._base_snapshot(
+                entities={"12": {"type": 95, "pos": [1.0, 64.0, 2.0]}},
+                containers={"1": 27},
+                chat_messages=["Welcome"],
+            ),
+        }
+        cand_same = {
+            "ok": True,
+            "snapshot": self._base_snapshot(
+                entities={"77": {"type": 95, "pos": [1.0, 64.0, 2.0]}},
+                containers={"1": 27},
+                chat_messages=["Welcome"],
+            ),
+        }
+        self.assertEqual(dt.diff_snapshots(ref, cand_same), [])
+
+        # Entity mismatch, container mismatch, and chat_messages mismatch must all be caught.
+        cand_bad = {
+            "ok": True,
+            "snapshot": self._base_snapshot(
+                entities={"77": {"type": 96, "pos": [1.0, 64.0, 2.0]}},
+                containers={"1": 54},
+                chat_messages=["Different"],
+            ),
+        }
+        diffs = dt.diff_snapshots(ref, cand_bad)
+        self.assertEqual({d["field"] for d in diffs}, {"entities", "containers", "chat_messages"})
+
+    def test_check_expectations_fails_closed_on_ok_false_and_disconnect(self) -> None:
+        import difftest as dt
+
+        # No expect block at all, yet ok=False must fail.
+        failures = dt.check_expectations(
+            {"name": "no_expect"},
+            {"ok": False, "error": "EOF", "snapshot": {"logged_in": False, "disconnected_reason": "EOF"}},
+        )
+        fields = {f["field"] for f in failures}
+        self.assertIn("ok", fields)
+        self.assertIn("logged_in", fields)
+        self.assertIn("disconnected_reason", fields)
+
+        # Explicit allow_disconnect permits a disconnected snapshot when ok=True and logged_in=False is expected.
+        allowed = dt.check_expectations(
+            {"name": "expected_kick", "expect": {"logged_in": False, "allow_disconnect": True}},
+            {"ok": True, "snapshot": {"logged_in": False, "disconnected_reason": "Banned"}},
+        )
+        self.assertEqual(allowed, [])
+
+    def test_cli_exit_code_fails_closed_on_empty_skipped_mutual_and_vanilla_only_failure(self) -> None:
+        import difftest as dt
+
+        # Empty suite -> exit 1
+        self.assertEqual(dt.compute_cli_exit_code({"results": [], "total_diffs": 0}), 1)
+        # All scenarios skipped -> exit 1
+        self.assertEqual(
+            dt.compute_cli_exit_code({
+                "results": [{"name": "drown", "skipped": "requires Java two-client driver"}],
+                "total_diffs": 0,
+            }),
+            1,
+        )
+        # Target ok=False even if total_diffs was mistakenly 0 -> exit 1
+        self.assertEqual(
+            dt.compute_cli_exit_code({
+                "results": [{"name": "s1", "vanilla": {"ok": False}, "livingworld": {"ok": False}}],
+                "total_diffs": 0,
+            }),
+            1,
+        )
+        # Vanilla-only failure -> exit 1
+        self.assertEqual(
+            dt.compute_cli_exit_code({
+                "results": [{"name": "s1", "vanilla": {"ok": True}, "oracle_expect_failures": [{"field": "logged_in"}]}],
+                "total_diffs": 0,
+            }),
+            1,
+        )
+        # Clean passing run -> exit 0
+        self.assertEqual(
+            dt.compute_cli_exit_code({
+                "results": [{"name": "s1", "vanilla": {"ok": True}, "livingworld": {"ok": True}, "diffs": [], "expect_failures": []}],
+                "suite_errors": [],
+                "total_diffs": 0,
+            }),
+            0,
+        )
+
+    def test_main_exits_nonzero_on_empty_suite_and_vanilla_only_failure(self) -> None:
+        import io
+        import json
+        import tempfile
+        from unittest import mock
+        import difftest as dt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_path = Path(tmp) / "empty.json"
+            empty_path.write_text("[]", encoding="utf-8")
+            buf = io.StringIO()
+            with mock.patch.object(sys, "argv", ["difftest.py", "--scenario", str(empty_path), "--mode", "livingworld-only"]):
+                with mock.patch("sys.stdout", buf):
+                    with self.assertRaises(SystemExit) as cm:
+                        dt.main()
+            self.assertEqual(cm.exception.code, 1)
+            rep = json.loads(buf.getvalue())
+            self.assertTrue(rep["suite_errors"])
+            self.assertGreaterEqual(rep["total_diffs"], 1)
+
+            sc_path = Path(tmp) / "one.json"
+            sc_path.write_text(json.dumps([{"name": "van_fail", "steps": []}]), encoding="utf-8")
+            buf2 = io.StringIO()
+            failed_run = {
+                "ok": False,
+                "error": "Login failed: connection refused",
+                "snapshot": {"logged_in": False, "disconnected_reason": "connection refused"},
+            }
+            with mock.patch.object(sys, "argv", ["difftest.py", "--scenario", str(sc_path), "--mode", "vanilla-only"]):
+                with mock.patch.object(dt, "run_scenario_on_port", return_value=failed_run):
+                    with mock.patch("sys.stdout", buf2):
+                        with self.assertRaises(SystemExit) as cm2:
+                            dt.main()
+            self.assertEqual(cm2.exception.code, 1)
+            rep2 = json.loads(buf2.getvalue())
+            self.assertGreaterEqual(rep2["total_diffs"], 1)
+            self.assertTrue(rep2["results"][0]["oracle_expect_failures"])
+
+
 if __name__ == "__main__":
     unittest.main()

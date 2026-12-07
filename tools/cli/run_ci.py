@@ -18,6 +18,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 OLD_VERSION_PATTERN = re.compile(
     r"(?:2193|26\.50|26\.51|26\.52|26_50|1\.26\.40|1\.26\.50|lw_br2193|v26-B)"
+    r"|\b(?:26\.2|1\.26\.20|775|776|944|924)\b"
+)
+# TinyCC (`goose run`) crash exit codes eligible for native `goose build` fallback:
+# negative POSIX signals, SIGABRT (134), SIGBUS (138), SIGSEGV (139),
+# and Windows STATUS_ACCESS_VIOLATION (0xC0000005 unsigned / signed).
+TINYCC_CRASH_EXIT_CODES: frozenset[int] = frozenset(
+    {
+        134,
+        138,
+        139,
+        3221225477,
+        -1073741819,
+    }
 )
 LINE_CAP_MAX: int = 2000
 LINE_CAP_EXTENSIONS: tuple[str, ...] = (".goose", ".c", ".h")
@@ -226,14 +239,11 @@ def assemble_ci_steps(
             "dag_check",
             [py, str(check_deps_script), "--root", str(cwd)],
         ),
+        StepSpec(
+            "governance_check",
+            [py, str(check_governance_script), "--root", str(cwd)],
+        ),
     ]
-    if check_governance_script.is_file():
-        steps.append(
-            StepSpec(
-                "governance_check",
-                [py, str(check_governance_script), "--root", str(cwd)],
-            )
-        )
     steps.extend(
         [
             StepSpec("goose_test_suite", ["goose", "run", "tests/run_tests.goose"], timeout=240),
@@ -270,8 +280,14 @@ def assemble_ci_steps(
     return steps
 
 
+def is_tinycc_crash_returncode(returncode: int) -> bool:
+    """Return True if returncode indicates a TinyCC signal/access-violation crash."""
+    return returncode < 0 or returncode in TINYCC_CRASH_EXIT_CODES
+
+
 def run_step(name: str, cmd: list[str], cwd: Path, env: dict[str, str], timeout: int = 300) -> dict:
     t0 = time.perf_counter()
+    tinycc_fallback = False
     try:
         proc = subprocess.run(
             cmd,
@@ -285,16 +301,17 @@ def run_step(name: str, cmd: list[str], cwd: Path, env: dict[str, str], timeout:
         )
         ok = proc.returncode == 0
         out = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
-        # TinyCC (`goose run`) occasionally segfaults on large test files on Unix (Linux x64 / macOS ARM64).
-        # On a POSIX signal crash, compile and execute the exact same test natively via `goose build`
-        # so real code bugs still fail while TinyCC JIT miscompilations are verified natively.
+        # TinyCC (`goose run`) occasionally crashes on large test files (SIGSEGV/SIGABRT/SIGBUS or
+        # Windows access violation). Compile and execute the exact same test natively via `goose build`
+        # so real code bugs still fail while TinyCC JIT crashes are verified natively.
         if (
             not ok
             and len(cmd) == 3
             and cmd[0] == "goose"
             and cmd[1] == "run"
-            and (proc.returncode < 0 or proc.returncode == 139)
+            and is_tinycc_crash_returncode(proc.returncode)
         ):
+            tinycc_fallback = True
             with tempfile.TemporaryDirectory(prefix="lw_ci_native_") as tmp_dir:
                 ext = ".exe" if os.name == "nt" else ""
                 native_bin = Path(tmp_dir) / f"test_bin{ext}"
@@ -332,29 +349,38 @@ def run_step(name: str, cmd: list[str], cwd: Path, env: dict[str, str], timeout:
                     )
     except subprocess.TimeoutExpired as exc:
         out = f"TIMEOUT after {timeout}s: {exc}"
-        return {
+        res = {
             "name": name,
             "ok": False,
             "returncode": -1,
             "duration_s": round(time.perf_counter() - t0, 3),
             "output_tail": out[-2000:],
         }
+        if tinycc_fallback:
+            res["tinycc_fallback"] = True
+        return res
     except OSError as exc:
         out = f"OSERROR launching {cmd[0] if cmd else ''}: {exc}"
-        return {
+        res = {
             "name": name,
             "ok": False,
             "returncode": -1,
             "duration_s": round(time.perf_counter() - t0, 3),
             "output_tail": out[-2000:],
         }
-    return {
+        if tinycc_fallback:
+            res["tinycc_fallback"] = True
+        return res
+    res = {
         "name": name,
         "ok": ok,
         "returncode": proc.returncode,
         "duration_s": round(time.perf_counter() - t0, 3),
         "output_tail": out.strip()[-2000:],
     }
+    if tinycc_fallback:
+        res["tinycc_fallback"] = True
+    return res
 
 
 def check_old_versions(cwd: Path) -> dict:
@@ -541,6 +567,31 @@ def check_compatibility_matrix_drift(cwd: Path) -> dict:
     }
 
 
+def run_static_checks(
+    cwd: Path,
+    max_lines: int = LINE_CAP_MAX,
+    allow_line_cap: bool = False,
+    allow_old_versions: bool = False,
+) -> list[dict]:
+    """Run all static repository checks (line caps, stale versions, test registration, provenance, compatibility matrix)."""
+    static_steps: list[dict] = []
+
+    line_cap = check_line_caps(cwd, max_lines=max_lines)
+    if allow_line_cap:
+        line_cap["advisory_only"] = True
+    static_steps.append(line_cap)
+
+    old_ver = check_old_versions(cwd)
+    if allow_old_versions:
+        old_ver["advisory_only"] = True
+    static_steps.append(old_ver)
+
+    static_steps.append(check_test_registration(cwd))
+    static_steps.append(check_generated_provenance(cwd))
+    static_steps.append(check_compatibility_matrix_drift(cwd))
+    return static_steps
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run LivingWorld-New CI verification gate.")
     parser.add_argument("--cwd", default=str(ROOT), help="Repo or worktree directory")
@@ -593,6 +644,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run only Python unittest discovery across tools/{cli,codegen,difftest,oracle}",
     )
+    only_group.add_argument(
+        "--only-static-checks",
+        action="store_true",
+        help="Run only static repository checks (line-cap, stale-version, test-registration, generated-provenance, compatibility-matrix-drift)",
+    )
     parser.add_argument("--json", action="store_true", help="Print JSON summary")
     args = parser.parse_args(argv)
 
@@ -610,6 +666,7 @@ def main(argv: list[str] | None = None) -> int:
         args.only_standalone_tests
         or args.only_check_standalone_tests
         or args.only_py_tests
+        or args.only_static_checks
     )
 
     with contextlib.ExitStack() as stack:
@@ -621,6 +678,8 @@ def main(argv: list[str] | None = None) -> int:
             step_specs = assemble_standalone_goose_steps(cwd, check_only=True)
         elif args.only_py_tests:
             step_specs = assemble_py_test_steps(cwd, python_exe=sys.executable)
+        elif args.only_static_checks:
+            step_specs = []
         else:
             temp_dir: Path | None = None
             if not args.out_bin:
@@ -641,20 +700,15 @@ def main(argv: list[str] | None = None) -> int:
             for spec in step_specs
         ]
 
-        if not subset_mode:
-            line_cap = check_line_caps(cwd, max_lines=args.max_lines)
-            if args.allow_line_cap:
-                line_cap["advisory_only"] = True
-            steps.append(line_cap)
-
-            old_ver = check_old_versions(cwd)
-            if args.allow_old_versions:
-                old_ver["advisory_only"] = True
-            steps.append(old_ver)
-
-            steps.append(check_test_registration(cwd))
-            steps.append(check_generated_provenance(cwd))
-            steps.append(check_compatibility_matrix_drift(cwd))
+        if args.only_static_checks or not subset_mode:
+            steps.extend(
+                run_static_checks(
+                    cwd,
+                    max_lines=args.max_lines,
+                    allow_line_cap=args.allow_line_cap,
+                    allow_old_versions=args.allow_old_versions,
+                )
+            )
 
     all_ok = bool(steps) and all(s["ok"] or s.get("advisory_only") for s in steps)
     summary = {

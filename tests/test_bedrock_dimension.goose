@@ -2,10 +2,14 @@
 namespace test_bedrock_dimension;
 
 import std;
+import os;
 import binary;
 import lw from "../src";
 import lw.core.config;
 import lw.core.version;
+import lw.plugin.types;
+import lw.plugin.registry;
+import lw.plugin.datapack_loader;
 import lw.gameplay.blocks;
 import lw.gameplay.permission;
 import lw.world.world;
@@ -228,9 +232,9 @@ fn test_nether_and_end_portal_scaling_and_arrival() {
     let nx, ny, nz, ok_on = bedrock_proto::compute_portal_destination(world::DIM_OVERWORLD, world::DIM_NETHER, 800.0, 20.0, -400.0);
     assert(ok_on && nx == 100.0 && ny == 34.0 && nz == -50.0);
 
-    // 8:1 Nether -> Overworld scaling + Y clamping
+    // 8:1 Nether -> Overworld scaling + Y clamping (Overworld [-63..318] preserves Y=40.0)
     let ox, oy, oz, ok_no = bedrock_proto::compute_portal_destination(world::DIM_NETHER, world::DIM_OVERWORLD, 100.0, 40.0, -50.0);
-    assert(ok_no && ox == 800.0 && oy == 64.0 && oz == -400.0);
+    assert(ok_no && ox == 800.0 && oy == 40.0 && oz == -400.0);
 
     // World-border clamping for extreme Nether coordinates
     let bx, _, bz, ok_cl = bedrock_proto::compute_portal_destination(world::DIM_NETHER, world::DIM_OVERWORLD, 5000000.0, 70.0, -5000000.0);
@@ -349,11 +353,254 @@ fn test_peer_portal_tick_and_dimension_handlers() {
     assert(!bedrock_proto::handle_bedrock_serverbound_loading_screen(s, p_init, init_body));
 }
 
+fn i32_abs(v: i32) -> i32 {
+    return if v < 0 { -v } else { v };
+}
+
+fn test_bedrock_28_sector_mapping_and_roundtrip() {
+    // 1. Vanilla 3 dimensions stay completely unchanged at offset (0, 0).
+    let vd0, vx0, vz0 = bedrock_proto::bedrock_sector_for_dim(world::DIM_OVERWORLD, 0, 5);
+    let vd1, vx1, vz1 = bedrock_proto::bedrock_sector_for_dim(world::DIM_NETHER, -1, 3);
+    let vd2, vx2, vz2 = bedrock_proto::bedrock_sector_for_dim(world::DIM_END, 1, 7);
+    assert(vd0 == 0 && vx0 == 0 && vz0 == 0);
+    assert(vd1 == 1 && vx1 == 0 && vz1 == 0);
+    assert(vd2 == 2 && vx2 == 0 && vz2 == 0);
+
+    // 2. Register all 28 oldalpha custom dimensions: 12 OW + 9 Nether + 7 End.
+    var tbl = bedrock_proto::BedrockSectorTable {};
+    bedrock_proto::reset_bedrock_sector_table(tbl);
+
+    var next_dim: i32 = 100;
+    for i in 12 {
+        let amb = bedrock_proto::default_ambience_for_proxy(world::DIM_OVERWORLD, "oldalpha:fog_ow", true, 6000, 0.1);
+        let slot, ok = bedrock_proto::register_bedrock_sector(tbl, next_dim, world::DIM_OVERWORLD, amb);
+        assert(ok && slot == (i as i32));
+        let bd, ox, oz = bedrock_proto::bedrock_sector_for_dim(next_dim, world::DIM_OVERWORLD, slot);
+        assert(bd == 0 && oz == 10000 && ox == slot * 4096);
+        next_dim += 1;
+    }
+    for i in 9 {
+        let amb = bedrock_proto::default_ambience_for_proxy(world::DIM_NETHER, "oldalpha:fog_nether", true, 18000, 0.08);
+        let slot, ok = bedrock_proto::register_bedrock_sector(tbl, next_dim, world::DIM_NETHER, amb);
+        assert(ok && slot == (i as i32));
+        let bd, ox, oz = bedrock_proto::bedrock_sector_for_dim(next_dim, world::DIM_NETHER, slot);
+        assert(bd == 1 && oz == 14096 && ox == slot * 4096);
+        next_dim += 1;
+    }
+    for i in 7 {
+        let amb = bedrock_proto::default_ambience_for_proxy(world::DIM_END, "oldalpha:fog_end", true, 18000, 0.0);
+        let slot, ok = bedrock_proto::register_bedrock_sector(tbl, next_dim, world::DIM_END, amb);
+        assert(ok && slot == (i as i32));
+        let bd, ox, oz = bedrock_proto::bedrock_sector_for_dim(next_dim, world::DIM_END, slot);
+        assert(bd == 2 && oz == 18192 && ox == slot * 4096);
+        next_dim += 1;
+    }
+    assert(tbl.entries.len == 28 && tbl.ow_count == 12 && tbl.nether_count == 9 && tbl.end_count == 7);
+
+    // 3. Pairwise Chebyshev distance >= 4096 blocks across all 28 sectors & >= 10000 from vanilla origin.
+    for i in tbl.entries.len {
+        let a = tbl.entries[i];
+        let d_orig = if i32_abs(a.offset_x) > i32_abs(a.offset_z) { i32_abs(a.offset_x) } else { i32_abs(a.offset_z) };
+        assert(d_orig >= 10000);
+        var j = i + 1;
+        while j < tbl.entries.len {
+            let b = tbl.entries[j];
+            let dx = i32_abs(a.offset_x - b.offset_x);
+            let dz = i32_abs(a.offset_z - b.offset_z);
+            let cheb = if dx > dz { dx } else { dz };
+            assert(cheb >= 4096);
+            j += 1;
+        }
+    }
+
+    // 4. Exact lossless bidirectional coordinate round-trip across all 28 sectors + reverse lookup.
+    let xs: f64[4] = [0.0, -512.25, 640.5, 0.125];
+    let ys: f64[4] = [64.0, 12.5, 191.0, -60.0];
+    let zs: f64[4] = [0.0, 767.75, -640.5, -0.875];
+    for i in tbl.entries.len {
+        let e = tbl.entries[i];
+        assert(bedrock_proto::find_bedrock_sector_by_dim(tbl, e.dim_id) == i);
+        for k in 4 {
+            let bd, bx, by, bz = bedrock_proto::logical_to_bedrock_sector_pos(e.dim_id, e.proxy_dim, e.slot_idx, xs[k], ys[k], zs[k]);
+            assert(bd == e.bedrock_dim && by == ys[k]);
+            assert(bedrock_proto::detect_bedrock_sector_at(tbl, bd, bx, bz) == i);
+            let rx, ry, rz = bedrock_proto::bedrock_sector_to_logical_pos(e.dim_id, e.proxy_dim, e.slot_idx, bx, by, bz);
+            assert(rx == xs[k] && ry == ys[k] && rz == zs[k]);
+        }
+        // Midpoint void buffer between adjacent sectors must not match any sector.
+        assert(bedrock_proto::detect_bedrock_sector_at(tbl, e.bedrock_dim, e.offset_x + 2048.0, e.offset_z) == -1);
+    }
+
+    // 5. Reject duplicates, vanilla dims, invalid proxy dims, and verify capacity ceilings (16/12/12).
+    let def_amb = bedrock_proto::BedrockDimensionAmbience {};
+    let _, dup_ok = bedrock_proto::register_bedrock_sector(tbl, 100, world::DIM_OVERWORLD, def_amb);
+    let _, van_ok = bedrock_proto::register_bedrock_sector(tbl, world::DIM_OVERWORLD, world::DIM_OVERWORLD, def_amb);
+    let _, bad_p = bedrock_proto::register_bedrock_sector(tbl, 200, 99, def_amb);
+    assert(!dup_ok && !van_ok && !bad_p);
+
+    for _ in 4 {
+        let _, ok = bedrock_proto::register_bedrock_sector(tbl, next_dim, world::DIM_OVERWORLD, def_amb);
+        assert(ok);
+        next_dim += 1;
+    }
+    let _, ow_over = bedrock_proto::register_bedrock_sector(tbl, next_dim, world::DIM_OVERWORLD, def_amb);
+    assert(!ow_over && tbl.ow_count == 16);
+
+    for _ in 3 {
+        let _, ok = bedrock_proto::register_bedrock_sector(tbl, next_dim, world::DIM_NETHER, def_amb);
+        assert(ok);
+        next_dim += 1;
+    }
+    let _, ne_over = bedrock_proto::register_bedrock_sector(tbl, next_dim, world::DIM_NETHER, def_amb);
+    assert(!ne_over && tbl.nether_count == 12);
+
+    for _ in 5 {
+        let _, ok = bedrock_proto::register_bedrock_sector(tbl, next_dim, world::DIM_END, def_amb);
+        assert(ok);
+        next_dim += 1;
+    }
+    let _, en_over = bedrock_proto::register_bedrock_sector(tbl, next_dim, world::DIM_END, def_amb);
+    assert(!en_over && tbl.end_count == 12);
+
+    // 6. Per-player ambience metadata lifecycle & packet sync.
+    var s = bedrock_proto::Server {};
+    var w = world::World {};
+    world::init(w, config::WorldConfig {}, 4242);
+    var pmgr = player::Manager {};
+    let p_idx, _ = make_test_peer(s, pmgr, "SectorPeer", 0, 0.5, 64.0, 0.5);
+    bedrock_proto::reset_peer_dim_ambience(p_idx);
+    let _, had_before = bedrock_proto::get_peer_dim_ambience(p_idx);
+    assert(!had_before);
+    assert(!bedrock_proto::set_peer_dim_ambience(-1, tbl.entries[12]));
+    assert(!bedrock_proto::set_peer_dim_ambience(32, tbl.entries[12]));
+    assert(bedrock_proto::set_peer_dim_ambience(p_idx, tbl.entries[12]));
+    let st_set, has_set = bedrock_proto::get_peer_dim_ambience(p_idx);
+    assert(has_set && st_set.dirty && st_set.logical_dim == 112 && st_set.bedrock_dim == 1 && st_set.offset_z == 14096);
+    assert(plugin::bytes_eq(st_set.ambience.fog_id, "oldalpha:fog_nether"));
+    assert(st_set.ambience.has_fixed_time && st_set.ambience.fixed_time == 18000);
+    assert(bedrock_proto::sync_peer_dim_ambience(s, p_idx, w));
+    let st_synced, _ = bedrock_proto::get_peer_dim_ambience(p_idx);
+    assert(!st_synced.dirty);
+    bedrock_proto::reset_peer_dim_ambience(p_idx);
+}
+
+fn test_custom_dimension_registry_json_parsing() {
+    var reg = plugin::CustomDimensionRegistry {};
+    plugin::reset_custom_dimension_registry(reg);
+
+    // 1. Java 26.3 dimension_type with has_fixed_time=true and NO `timelines` (skybox="none") -> #minecraft:in_nether fallback.
+    let archive_json = "{\"ambient_light\":0.08,\"attributes\":{\"minecraft:gameplay/bed_rule\":{\"can_sleep\":\"never\"}},\"coordinate_scale\":1.0,\"default_clock\":\"minecraft:overworld\",\"has_ceiling\":true,\"has_fixed_time\":true,\"has_skylight\":false,\"height\":128,\"logical_height\":128,\"min_y\":0,\"skybox\":\"none\"}";
+    var dt_arch = plugin::CustomDimensionType {};
+    assert(plugin::parse_dimension_type_json("oldalpha:archive", archive_json, dt_arch));
+    assert(plugin::bytes_eq(dt_arch.id, "oldalpha:archive"));
+    assert(dt_arch.min_y == 0 && dt_arch.height == 128 && dt_arch.logical_height == 128);
+    assert(!dt_arch.has_skylight && dt_arch.has_ceiling && dt_arch.has_fixed_time);
+    assert(dt_arch.coordinate_scale == 1.0);
+    assert(dt_arch.ambient_light > 0.079 && dt_arch.ambient_light < 0.081);
+    assert(plugin::bytes_eq(dt_arch.effects, "minecraft:the_nether"));
+    assert(plugin::bytes_eq(dt_arch.timelines_default, "#minecraft:in_nether"));
+    assert(dt_arch.timelines_fallback_applied);
+    assert(plugin::infer_vanilla_proxy_dim(dt_arch) == plugin::PROXY_DIM_NETHER);
+
+    // 2. Overworld skybox without `timelines` -> #minecraft:in_overworld fallback.
+    let lvl10_json = "{\"ambient_light\":0.6,\"coordinate_scale\":1.0,\"has_ceiling\":false,\"has_fixed_time\":true,\"has_skylight\":true,\"height\":128,\"logical_height\":128,\"min_y\":0,\"skybox\":\"overworld\"}";
+    var dt_l10 = plugin::CustomDimensionType {};
+    assert(plugin::parse_dimension_type_json("oldalpha:level_10", lvl10_json, dt_l10));
+    assert(plugin::bytes_eq(dt_l10.effects, "minecraft:overworld"));
+    assert(plugin::bytes_eq(dt_l10.timelines_default, "#minecraft:in_overworld"));
+    assert(dt_l10.timelines_fallback_applied);
+    assert(plugin::infer_vanilla_proxy_dim(dt_l10) == plugin::PROXY_DIM_OVERWORLD);
+
+    // 3. End skybox without `timelines` -> #minecraft:in_end fallback.
+    let end_json = "{\"ambient_light\":0.0,\"has_ceiling\":false,\"has_fixed_time\":true,\"has_skylight\":false,\"height\":256,\"min_y\":0,\"skybox\":\"end\"}";
+    var dt_end = plugin::CustomDimensionType {};
+    assert(plugin::parse_dimension_type_json("oldalpha:void_end", end_json, dt_end));
+    assert(dt_end.logical_height == 256);
+    assert(plugin::bytes_eq(dt_end.effects, "minecraft:the_end"));
+    assert(plugin::bytes_eq(dt_end.timelines_default, "#minecraft:in_end"));
+    assert(dt_end.timelines_fallback_applied);
+    assert(plugin::infer_vanilla_proxy_dim(dt_end) == plugin::PROXY_DIM_END);
+
+    // 4. Explicit `timelines`, `fixed_time`, `ultrawarm`, `natural`, `coordinate_scale`, `effects`.
+    let custom_json = "{\"min_y\":-64,\"height\":384,\"logical_height\":384,\"has_skylight\":false,\"has_ceiling\":true,\"ultrawarm\":true,\"natural\":false,\"coordinate_scale\":8.0,\"ambient_light\":0.25,\"fixed_time\":18000,\"effects\":\"minecraft:the_nether\",\"timelines\":\"#custom:abyss\"}";
+    var dt_cust = plugin::CustomDimensionType {};
+    assert(plugin::parse_dimension_type_json("custom:abyss", custom_json, dt_cust));
+    assert(dt_cust.min_y == -64 && dt_cust.height == 384 && dt_cust.logical_height == 384);
+    assert(dt_cust.ultrawarm && !dt_cust.natural && dt_cust.coordinate_scale == 8.0);
+    assert(dt_cust.has_fixed_time && dt_cust.fixed_time == 18000);
+    assert(plugin::bytes_eq(dt_cust.timelines_default, "#custom:abyss"));
+    assert(!dt_cust.timelines_fallback_applied);
+
+    // 5. Reject malformed dimension_type payloads cleanly.
+    var bad_dt = plugin::CustomDimensionType {};
+    assert(!plugin::parse_dimension_type_json("", archive_json, bad_dt));
+    assert(!plugin::parse_dimension_type_json("a:b", "{\"height\":128,}", bad_dt));
+    assert(!plugin::parse_dimension_type_json("a:b", "{\"height\":128} junk", bad_dt));
+    assert(!plugin::parse_dimension_type_json("a:b", "{\"height\":0}", bad_dt));
+    assert(!plugin::parse_dimension_type_json("a:b", "{\"height\":128,\"logical_height\":256}", bad_dt));
+    assert(!plugin::parse_dimension_type_json("a:b", "{\"coordinate_scale\":-1.0}", bad_dt));
+
+    // 6. Parse & register dimension entries and portal edges.
+    let dim_json = "{\"type\":\"oldalpha:archive\",\"generator\":{\"type\":\"minecraft:flat\",\"settings\":{\"biome\":\"oldalpha:archive\",\"layers\":[{\"block\":\"minecraft:bedrock\",\"height\":1}]}}}";
+    var dim_entry = plugin::CustomDimensionEntry {};
+    assert(plugin::parse_dimension_json("oldalpha:archive", dim_json, dim_entry));
+    assert(plugin::bytes_eq(dim_entry.id, "oldalpha:archive"));
+    assert(plugin::bytes_eq(dim_entry.dim_type_id, "oldalpha:archive"));
+    assert(!plugin::parse_dimension_json("oldalpha:bad", "{\"generator\":{}}", dim_entry));
+    assert(!plugin::parse_dimension_json("oldalpha:bad", "{\"type\":\"oldalpha:archive\",}", dim_entry));
+
+    assert(plugin::register_custom_dim_type(reg, dt_arch) == 0);
+    assert(plugin::register_custom_dim_type(reg, dt_arch) == plugin::REG_ERR_DUPLICATE);
+    assert(plugin::register_custom_dim_type(reg, dt_l10) == 1);
+
+    let nid0 = plugin::register_custom_dimension(reg, "oldalpha:archive", "oldalpha:archive", plugin::PROXY_DIM_NETHER);
+    let nid1 = plugin::register_custom_dimension(reg, "oldalpha:level_10", "oldalpha:level_10", plugin::PROXY_DIM_OVERWORLD);
+    assert(nid0 == 100 && nid1 == 101);
+    assert(plugin::register_custom_dimension(reg, "oldalpha:archive", "oldalpha:archive", 0) == plugin::REG_ERR_DUPLICATE);
+    assert(plugin::register_custom_dimension(reg, "oldalpha:bad", "oldalpha:archive", 42) == plugin::REG_ERR_INVALID_ARG);
+    assert(plugin::find_custom_dimension_by_numeric_id(reg, 101) == 1);
+
+    var edge = plugin::CustomPortalEdge {};
+    plugin::copy_ext_128(edge.src_dim, "minecraft:overworld");
+    plugin::copy_ext_128(edge.dst_dim, "oldalpha:archive");
+    plugin::copy_ext_64(edge.frame_block, "minecraft:deepslate_bricks");
+    plugin::copy_ext_64(edge.igniter_item, "minecraft:flint_and_steel");
+    edge.spawn_x = 0.5;
+    edge.spawn_y = 64.0;
+    edge.spawn_z = 0.5;
+    assert(plugin::register_custom_portal_edge(reg, edge) == 0);
+    assert(plugin::find_custom_portal_edge(reg, "minecraft:overworld", "minecraft:deepslate_bricks", "minecraft:flint_and_steel") == 0);
+    assert(plugin::find_custom_portal_edge(reg, "minecraft:overworld", "minecraft:obsidian", "minecraft:flint_and_steel") == -1);
+
+    // 7. Invalid / missing pack root returns REG_ERR_INVALID_ARG.
+    var disk_reg = plugin::CustomDimensionRegistry {};
+    assert(plugin::scan_datapack_dimensions_dir("", disk_reg) == plugin::REG_ERR_INVALID_ARG);
+    assert(plugin::scan_datapack_dimensions_dir("nonexistent_pack_root_w13_05", disk_reg) == plugin::REG_ERR_INVALID_ARG);
+
+    // 8. When external oldalpha datapack is present locally, verify all 29 dimension_types + 28 dimensions load cleanly.
+    let oa_root = "D:/Lost-In-Craft-Experimental/extensions/oldalpha_java_datapack";
+    if is_dir(oa_root) {
+        let total_loaded = plugin::scan_datapack_dimensions_dir(oa_root, disk_reg);
+        assert(disk_reg.dim_types.len == 29);
+        assert(disk_reg.dimensions.len == 28);
+        assert(total_loaded == 57);
+        assert(plugin::find_custom_dim_type(disk_reg, "oldalpha:alpha_overworld") >= 0);
+        let retro_idx = plugin::find_custom_dim_type(disk_reg, "oldalpha:retro");
+        assert(retro_idx >= 0 && disk_reg.dim_types[retro_idx].min_y == -64 && disk_reg.dim_types[retro_idx].height == 384);
+        let l2_idx = plugin::find_custom_dim_type(disk_reg, "oldalpha:level_2");
+        assert(l2_idx >= 0 && disk_reg.dim_types[l2_idx].height == 512 && disk_reg.dim_types[l2_idx].ambient_light == 1.0);
+        let arch_idx = plugin::find_custom_dim_type(disk_reg, "oldalpha:archive");
+        assert(arch_idx >= 0 && disk_reg.dim_types[arch_idx].has_fixed_time && disk_reg.dim_types[arch_idx].timelines_fallback_applied);
+    }
+}
+
 fn run_all() {
     test_dimension_id_mapping_and_validation();
     test_change_dimension_wire_codec_and_malformed_safety();
     test_loading_screen_and_ack_protocol_safety();
     test_nether_and_end_portal_scaling_and_arrival();
     test_peer_portal_tick_and_dimension_handlers();
-    print("[PASS] test_bedrock_dimension (5 suites)\n");
+    test_bedrock_28_sector_mapping_and_roundtrip();
+    test_custom_dimension_registry_json_parsing();
+    print("[PASS] test_bedrock_dimension (7 suites)\n");
 }

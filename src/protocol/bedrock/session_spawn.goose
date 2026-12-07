@@ -2,6 +2,7 @@
 namespace bedrock_proto;
 
 import std;
+import core.access;
 import core.logging;
 import gameplay.item;
 import world.world;
@@ -34,6 +35,12 @@ fn spawn_wire_bedrock_dim(world_dim: i32) -> i32 {
     return bedrock_packets::BEDROCK_DIM_OVERWORLD;
 }
 
+// Maps World.is_superflat to Bedrock 26.66 LevelSettings GeneratorType (2=Flat, 1=Overworld).
+fn spawn_wire_bedrock_generator(is_superflat: bool) -> i32 {
+    if is_superflat { return bedrock_packets::BEDROCK_GEN_FLAT; }
+    return bedrock_packets::BEDROCK_GEN_OVERWORLD;
+}
+
 // Phase 1 of Bedrock 26.66 (Protocol 2225) startGame sequence (v1.26.66):
 // sends JigsawStructureData -> VoxelShapes -> StartGame -> ItemRegistry, then waits for
 // the client's RequestChunkRadius before sending ChunkRadiusUpdated + PlayerSpawn + chunks.
@@ -60,8 +67,25 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
 
     let sg_rain:    f32 = if join_dim == world::DIM_OVERWORLD { w.weather_state.rain_level } else { 0.0 };
     let sg_thunder: f32 = if join_dim == world::DIM_OVERWORLD { w.weather_state.thunder_level } else { 0.0 };
+    let sg_is_op = access::is_op(access::g_ops, p.username);
+    let sg_generator = spawn_wire_bedrock_generator(w.is_superflat);
     g_spawn_pkt.clear();
-    bedrock_packets::encode_start_game_with_weather_dim(g_spawn_pkt, p.entity_id, spawn_wire_gamemode(p.gamemode), p.x as f32, eye_y, p.z as f32, w.seed, s.world_name, sg_rain, sg_thunder, spawn_wire_bedrock_dim(join_dim));
+    bedrock_packets::encode_start_game_full(
+        g_spawn_pkt,
+        p.entity_id,
+        spawn_wire_gamemode(p.gamemode),
+        p.x as f32,
+        eye_y,
+        p.z as f32,
+        w.seed,
+        s.world_name,
+        sg_rain,
+        sg_thunder,
+        spawn_wire_bedrock_dim(join_dim),
+        sg_is_op,
+        w.difficulty,
+        sg_generator,
+    );
     send_reliable(s, peer_idx, g_spawn_pkt);
 
     g_spawn_pkt.clear();

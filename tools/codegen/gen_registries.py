@@ -210,6 +210,38 @@ def fmt_c_array(values, per_line=16):
 # ---------------------------------------------------------------------------
 # Step 1: Verify & patch Java 26.3 tables in lw_block_table_26_3.c
 # ---------------------------------------------------------------------------
+COPPER_OXIDATION_PREFIXES = (
+    "",
+    "exposed_",
+    "weathered_",
+    "oxidized_",
+    "waxed_",
+    "waxed_exposed_",
+    "waxed_weathered_",
+    "waxed_oxidized_",
+)
+
+# VP-W12-04 (VP-WS04): Canonical Vanilla Java 26.3 block light LUT overrides
+# for k_bstate_light[35723] (low nibble = opacity, high nibble = emission).
+# Covers 28 blocks / 104 states total.
+JAVA_26_3_LIGHT_OVERRIDES: dict[str, tuple[int, int]] = {
+    "minecraft:lava": (1, 15),
+    "minecraft:kelp": (1, 0),
+    "minecraft:kelp_plant": (1, 0),
+    "minecraft:seagrass": (1, 0),
+    "minecraft:tall_seagrass": (1, 0),
+    "minecraft:glowstone": (15, 15),
+    "minecraft:sea_lantern": (15, 15),
+    "minecraft:jack_o_lantern": (15, 15),
+    **{f"minecraft:{p}copper_grate": (0, 0) for p in COPPER_OXIDATION_PREFIXES},
+    "minecraft:lava_cauldron": (0, 15),
+    "minecraft:end_portal": (0, 15),
+    "minecraft:end_gateway": (0, 15),
+    **{f"minecraft:{p}copper_lantern": (0, 15) for p in COPPER_OXIDATION_PREFIXES},
+    "minecraft:firefly_bush": (0, 2),
+}
+
+
 def _extract_c_ints(src: str, array_name: str) -> list[int]:
     m = re.search(rf"static const \w+ {re.escape(array_name)}\[[^\]]*\] = \{{\n(.*?)\n\}};", src, re.S)
     assert m, f"Could not locate {array_name} in C source"
@@ -345,19 +377,51 @@ def patch_java_block_table(reports_dir: str, block_table_path: str, check: bool 
     assert m_light, "Could not locate k_bstate_light[35723] in lw_block_table_26_3.c"
     light_vals = [int(x) for x in re.findall(r"\d+", m_light.group(2))]
     assert len(light_vals) == total_states
-    light_mismatches = 0
+    piston_light_mismatches = 0
     for sid in transparent_piston_sids:
         if (light_vals[sid] & 0x0F) != 0:
             light_vals[sid] &= 0xF0
-            light_mismatches += 1
-    if light_mismatches > 0:
+            piston_light_mismatches += 1
+
+    # VP-W12-04 (VP-WS04): Enforce Vanilla Java 26.3 (opacity, emission) nibbles for
+    # lava (16), kelp/kelp_plant/seagrass/tall_seagrass (30), glowstone/sea_lantern/
+    # jack_o_lantern (6), 8x *_copper_grate (16), lava_cauldron/end_portal/end_gateway (3),
+    # 8x *_copper_lantern (32), and firefly_bush (1) — 104 states total.
+    missing_light_blocks = [b for b in JAVA_26_3_LIGHT_OVERRIDES if b not in blocks_json]
+    assert not missing_light_blocks, f"Missing blocks for JAVA_26_3_LIGHT_OVERRIDES: {missing_light_blocks}"
+    override_state_count = 0
+    override_light_mismatches = 0
+    for bname, (exp_op, exp_em) in JAVA_26_3_LIGHT_OVERRIDES.items():
+        assert 0 <= exp_op <= 15 and 0 <= exp_em <= 15, f"Invalid light nibble for {bname}: {(exp_op, exp_em)}"
+        exp_byte = (exp_em << 4) | exp_op
+        for st in blocks_json[bname]["states"]:
+            sid = st["id"]
+            override_state_count += 1
+            if light_vals[sid] != exp_byte:
+                light_vals[sid] = exp_byte
+                override_light_mismatches += 1
+    assert override_state_count == 104, f"Expected 104 VP-W12-04 light override states, got {override_state_count}"
+
+    if piston_light_mismatches > 0 or override_light_mismatches > 0:
         if check:
+            parts = []
+            if piston_light_mismatches > 0:
+                parts.append(f"{piston_light_mismatches} moving_piston/piston_head opacity")
+            if override_light_mismatches > 0:
+                parts.append(f"{override_light_mismatches} Vanilla 26.3 light override")
             raise ValueError(
-                f"k_bstate_light has {light_mismatches} moving_piston/piston_head opacity mismatches in {block_table_path}"
+                f"k_bstate_light has {' and '.join(parts)} mismatches in {block_table_path}"
             )
         src = src[:m_light.start(2)] + fmt_c_array(light_vals, per_line=24) + src[m_light.end(2):]
         modified = True
-        print(f"[Java 26.3] Patched {light_mismatches} moving_piston/piston_head opacity entries (15->0) in {block_table_path}")
+        if piston_light_mismatches > 0:
+            print(
+                f"[Java 26.3] Patched {piston_light_mismatches} moving_piston/piston_head opacity entries (15->0) in {block_table_path}"
+            )
+        if override_light_mismatches > 0:
+            print(
+                f"[Java 26.3] Patched {override_light_mismatches} k_bstate_light Vanilla 26.3 override entries in {block_table_path}"
+            )
 
     m_flags = re.search(r"(static const uint16_t k_bstate_flags\[35723\] = \{\n)(.*?)(\n\};)", src, re.S)
     assert m_flags, "Could not locate k_bstate_flags[35723] in lw_block_table_26_3.c"

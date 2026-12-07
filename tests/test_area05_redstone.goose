@@ -11,6 +11,7 @@ import lw.core.config;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.container;
+import lw.gameplay.crafting;
 import lw.world.world;
 import lw.world.redstone;
 
@@ -810,7 +811,513 @@ fn test_bp8_pistons_slime_honey_destroy_qc_spit_b36() {
     assert(world::get_block(w, 5, 6, 190) == slime);
 }
 
-fn main() {
+// 11. Step-up wire guard: solid opaque block above lower wire cuts step-up; transparent block preserves it.
+fn test_step_up_wire_guard() {
+    var w = world::World {};
+    make_flat_world(w);
+    place_support_floor(w, 0, 5, 4, 10, 20);
+
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+    assert(rb != blocks::AIR);
+
+    // 11a. Baseline: air above lower wire at (1, 5, 10) allows step-up to (2, 6, 10) and step-down to (3, 5, 10)
+    world::set_block(w, 0, 5, 10, rb);
+    world::set_block(w, 1, 5, 10, blocks::REDSTONE_WIRE);
+    world::set_block(w, 2, 5, 10, blocks::STONE);
+    world::set_block(w, 2, 6, 10, blocks::REDSTONE_WIRE);
+    world::set_block(w, 3, 5, 10, blocks::REDSTONE_WIRE);
+    assert(redstone::wire_can_propagate_up(w, 1, 5, 10, redstone::DIR_EAST));
+    let _ = redstone::propagate_from(w, 0, 5, 10);
+    assert(redstone::wire_side_prop(world::get_block(w, 1, 5, 10), redstone::DIR_EAST) == redstone::WIRE_UP);
+    assert(redstone::wire_power_of(world::get_block(w, 1, 5, 10)) == 15);
+    assert(redstone::wire_power_of(world::get_block(w, 2, 6, 10)) == 14);
+    assert(redstone::wire_power_of(world::get_block(w, 3, 5, 10)) == 13);
+
+    // 11b. Solid opaque block (STONE) directly above lower wire at (1, 6, 10) guards & cuts step-up
+    world::set_block(w, 1, 6, 10, blocks::STONE);
+    assert(!redstone::wire_can_propagate_up(w, 1, 5, 10, redstone::DIR_EAST));
+    let _, east_guarded, _, _ = redstone::compute_wire_connections(w, 1, 5, 10);
+    assert(east_guarded != redstone::WIRE_UP);
+    let _ = redstone::propagate_from(w, 1, 5, 10);
+    assert(redstone::wire_side_prop(world::get_block(w, 1, 5, 10), redstone::DIR_EAST) != redstone::WIRE_UP);
+    assert(redstone::wire_power_of(world::get_block(w, 2, 6, 10)) == 0);
+    assert(redstone::wire_power_of(world::get_block(w, 3, 5, 10)) == 0);
+
+    // 11c. Replacing ceiling with transparent GLASS restores step-up connection and power
+    world::set_block(w, 1, 6, 10, blocks::GLASS);
+    assert(redstone::wire_can_propagate_up(w, 1, 5, 10, redstone::DIR_EAST));
+    let _ = redstone::propagate_from(w, 0, 5, 10);
+    assert(redstone::wire_side_prop(world::get_block(w, 1, 5, 10), redstone::DIR_EAST) == redstone::WIRE_UP);
+    assert(redstone::wire_power_of(world::get_block(w, 2, 6, 10)) == 14);
+    assert(redstone::wire_power_of(world::get_block(w, 3, 5, 10)) == 13);
+
+    // 11d. Transparent diode block (GLASS) under upper wire allows upward propagation, blocks downward
+    world::set_block(w, 0, 5, 20, rb);
+    world::set_block(w, 1, 5, 20, blocks::REDSTONE_WIRE);
+    world::set_block(w, 2, 5, 20, blocks::GLASS);
+    world::set_block(w, 2, 6, 20, blocks::REDSTONE_WIRE);
+    assert(redstone::wire_can_propagate_up(w, 1, 5, 20, redstone::DIR_EAST));
+    assert(!redstone::wire_can_propagate_down(w, 2, 6, 20, redstone::DIR_WEST));
+}
+
+// 12. Quasi-connectivity (QC) air-gap: pistons, dispensers, and droppers vs non-QC crafter.
+fn test_quasi_connectivity_air_gap() {
+    var w = world::World {};
+    make_flat_world(w);
+    redstone::reset_piston_runtime_state();
+
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+    let piston_e = state_id("minecraft:piston[extended=false,facing=east]");
+    let disp_e = state_id("minecraft:dispenser[facing=east,triggered=false]");
+    let drop_e = state_id("minecraft:dropper[facing=east,triggered=false]");
+    let crafter = blocks::id_by_name("minecraft:crafter");
+    assert(rb != blocks::AIR && crafter != blocks::AIR);
+
+    // 12a. Piston QC across vertical air-gap: (2, 6, 10) is AIR, power at (2, 7, 10)
+    world::set_block(w, 2, 5, 10, piston_e);
+    world::set_block(w, 3, 5, 10, blocks::STONE);
+    world::set_block(w, 2, 6, 10, blocks::AIR);
+    world::set_block(w, 2, 7, 10, rb);
+    assert(world::get_block(w, 2, 6, 10) == blocks::AIR);
+    assert(redstone::is_piston_powered(w, 2, 5, 10, redstone::DIR_EAST));
+    // Adjacent block update wakes piston -> extends and pushes STONE
+    world::set_block(w, 2, 5, 11, blocks::STONE);
+    let _ = redstone::propagate_from(w, 2, 5, 11);
+    advance_ticks(w, 2);
+    assert(redstone::get_prop_bool(world::get_block(w, 2, 5, 10), "extended"));
+    assert(redstone::is_piston_head(world::get_block(w, 3, 5, 10)));
+    assert(world::get_block(w, 4, 5, 10) == blocks::STONE);
+
+    // Removing power above air-gap + neighbor update retracts piston
+    world::set_block(w, 2, 7, 10, blocks::AIR);
+    assert(!redstone::is_piston_powered(w, 2, 5, 10, redstone::DIR_EAST));
+    world::set_block(w, 2, 5, 11, blocks::AIR);
+    let _ = redstone::propagate_from(w, 2, 5, 11);
+    advance_ticks(w, 2);
+    assert(!redstone::get_prop_bool(world::get_block(w, 2, 5, 10), "extended"));
+
+    // 12b. Piston QC across diagonal air-gap: (2, 6, 20) is AIR, power at (1, 6, 20)
+    world::set_block(w, 2, 5, 20, piston_e);
+    world::set_block(w, 2, 6, 20, blocks::AIR);
+    world::set_block(w, 1, 6, 20, rb);
+    assert(redstone::is_piston_powered(w, 2, 5, 20, redstone::DIR_EAST));
+    world::set_block(w, 2, 5, 21, blocks::STONE);
+    let _ = redstone::propagate_from(w, 2, 5, 21);
+    advance_ticks(w, 2);
+    assert(redstone::get_prop_bool(world::get_block(w, 2, 5, 20), "extended"));
+
+    // 12c. Dispenser QC across vertical air-gap: (2, 6, 30) is AIR, power at (2, 7, 30)
+    world::set_block(w, 2, 5, 30, disp_e);
+    world::set_block(w, 2, 6, 30, blocks::AIR);
+    world::set_block(w, 2, 7, 30, rb);
+    assert(redstone::is_qc_powered(w, 2, 5, 30));
+    assert(redstone::update_dispenser_or_dropper(w, 2, 5, 30));
+    assert(redstone::get_prop_bool(world::get_block(w, 2, 5, 30), "triggered"));
+
+    // Falling edge clears dispenser triggered state
+    world::set_block(w, 2, 7, 30, blocks::AIR);
+    assert(!redstone::is_qc_powered(w, 2, 5, 30));
+    let _ = redstone::update_dispenser_or_dropper(w, 2, 5, 30);
+    assert(!redstone::get_prop_bool(world::get_block(w, 2, 5, 30), "triggered"));
+
+    // 12d. Dropper QC across diagonal air-gap: (2, 6, 40) is AIR, power at (1, 6, 40)
+    world::set_block(w, 2, 5, 40, drop_e);
+    world::set_block(w, 2, 6, 40, blocks::AIR);
+    world::set_block(w, 1, 6, 40, rb);
+    assert(redstone::is_qc_powered(w, 2, 5, 40));
+    assert(redstone::update_dispenser_or_dropper(w, 2, 5, 40));
+    assert(redstone::get_prop_bool(world::get_block(w, 2, 5, 40), "triggered"));
+
+    // 12e. Vanilla non-QC contrast: Crafter does NOT trigger via air-gap QC
+    world::set_block(w, 2, 5, 50, crafter);
+    world::set_block(w, 2, 6, 50, blocks::AIR);
+    world::set_block(w, 2, 7, 50, rb);
+    assert(!redstone::update_crafter_redstone(w, 2, 5, 50));
+    assert(!redstone::get_prop_bool(world::get_block(w, 2, 5, 50), "triggered"));
+}
+
+// 13. Redstone dust dot <-> cross behavior: state classification, directional power, and preservation.
+fn test_redstone_dust_dot_cross_behavior() {
+    var w = world::World {};
+    make_flat_world(w);
+    place_support_floor(w, 4, 7, 4, 9, 11);
+
+    // 13a. Dot vs Cross state classification & directional power routing
+    let dot15, ok_dot = redstone::build_wire_state(
+        redstone::WIRE_NONE,
+        redstone::WIRE_NONE,
+        redstone::WIRE_NONE,
+        redstone::WIRE_NONE,
+        15,
+    );
+    let cross15, ok_cross = redstone::build_wire_state(
+        redstone::WIRE_SIDE,
+        redstone::WIRE_SIDE,
+        redstone::WIRE_SIDE,
+        redstone::WIRE_SIDE,
+        15,
+    );
+    assert(ok_dot && ok_cross);
+    assert(redstone::is_wire_dot(dot15));
+    assert(!redstone::is_wire_dot(cross15));
+
+    // Dot powers ONLY DIR_DOWN, never horizontal sides; Cross powers DIR_DOWN + all 4 horizontal sides
+    assert(redstone::wire_points_to(dot15, redstone::DIR_DOWN));
+    assert(!redstone::wire_points_to(dot15, redstone::DIR_NORTH));
+    assert(!redstone::wire_points_to(dot15, redstone::DIR_EAST));
+    assert(!redstone::wire_points_to(dot15, redstone::DIR_SOUTH));
+    assert(!redstone::wire_points_to(dot15, redstone::DIR_WEST));
+
+    assert(redstone::wire_points_to(cross15, redstone::DIR_DOWN));
+    assert(redstone::wire_points_to(cross15, redstone::DIR_NORTH));
+    assert(redstone::wire_points_to(cross15, redstone::DIR_EAST));
+    assert(redstone::wire_points_to(cross15, redstone::DIR_SOUTH));
+    assert(redstone::wire_points_to(cross15, redstone::DIR_WEST));
+
+    // 13b. Isolated wire powered from below via strongly-powered STONE:
+    //      Dot stays a dot and does NOT light adjacent east lamp; Cross lights adjacent east lamp.
+    world::set_block(w, 5, 3, 10, blocks::REDSTONE_TORCH);
+    world::set_block(w, 5, 4, 10, blocks::STONE);
+    world::set_block(w, 6, 5, 10, blocks::REDSTONE_LAMP);
+
+    // Start as dot
+    world::set_block(w, 5, 5, 10, dot15);
+    let dn, de, ds, dw = redstone::compute_wire_connections(w, 5, 5, 10);
+    assert(dn == redstone::WIRE_NONE && de == redstone::WIRE_NONE && ds == redstone::WIRE_NONE && dw == redstone::WIRE_NONE);
+    let _ = redstone::propagate_from(w, 5, 3, 10);
+    assert(redstone::is_wire_dot(world::get_block(w, 5, 5, 10)));
+    assert(redstone::wire_power_of(world::get_block(w, 5, 5, 10)) == 15);
+    assert(world::get_block(w, 6, 5, 10) == blocks::REDSTONE_LAMP);
+
+    // Toggle to cross -> stays cross and lights adjacent east lamp
+    world::set_block(w, 5, 5, 10, cross15);
+    let cn, ce, cs, cw = redstone::compute_wire_connections(w, 5, 5, 10);
+    assert(cn == redstone::WIRE_SIDE && ce == redstone::WIRE_SIDE && cs == redstone::WIRE_SIDE && cw == redstone::WIRE_SIDE);
+    let _ = redstone::propagate_from(w, 5, 5, 10);
+    assert(!redstone::is_wire_dot(world::get_block(w, 5, 5, 10)));
+    assert(redstone::wire_power_of(world::get_block(w, 5, 5, 10)) == 15);
+    assert(world::get_block(w, 6, 5, 10) == blocks::REDSTONE_LAMP_LIT);
+
+    // Toggle back to dot -> lamp turns off after 4-tick delay
+    world::set_block(w, 5, 5, 10, dot15);
+    let _ = redstone::propagate_from(w, 5, 5, 10);
+    assert(redstone::is_wire_dot(world::get_block(w, 5, 5, 10)));
+    advance_ticks(w, 4);
+    assert(world::get_block(w, 6, 5, 10) == blocks::REDSTONE_LAMP);
+}
+
+// 14. Sculk sensor / calibrated sculk sensor & crafter comparator output signal strength.
+fn test_sculk_and_crafter_comparator_signal() {
+    var w = world::World {};
+    make_flat_world(w);
+    place_support_floor(w, 0, 5, 4, 10, 22);
+
+    let comp_cmp = state_id("minecraft:comparator[facing=west,mode=compare,powered=false]");
+    let comp_sub = state_id("minecraft:comparator[facing=west,mode=subtract,powered=false]");
+    let wire5 = state_id("minecraft:redstone_wire[east=none,north=side,power=5,south=side,west=none]");
+    let wire12 = state_id("minecraft:redstone_wire[east=none,north=side,power=12,south=side,west=none]");
+
+    // 14a. Crafter comparator signal (0..9 = occupied + disabled slots) routed through comparator
+    var cr = crafting::CrafterData {};
+    assert(crafting::crafter_comparator_signal(cr) == 0);
+
+    // Disable 3 slots -> signal 3
+    assert(crafting::crafter_toggle_slot(cr, 0));
+    assert(crafting::crafter_toggle_slot(cr, 4));
+    assert(crafting::crafter_toggle_slot(cr, 8));
+    assert(crafting::crafter_comparator_signal(cr) == 3);
+
+    // Insert 2 items into enabled empty slots (1 and 2) -> signal 5
+    assert(crafting::crafter_insert_one(cr, item::ITEM_STONE));
+    assert(crafting::crafter_insert_one(cr, item::ITEM_STONE));
+    assert(crafting::crafter_comparator_signal(cr) == 5);
+
+    // Disable remaining 4 empty slots (3, 5, 6, 7) -> full signal 9
+    assert(crafting::crafter_toggle_slot(cr, 3));
+    assert(crafting::crafter_toggle_slot(cr, 5));
+    assert(crafting::crafter_toggle_slot(cr, 6));
+    assert(crafting::crafter_toggle_slot(cr, 7));
+    let cr_sig = crafting::crafter_comparator_signal(cr);
+    assert(cr_sig == 9);
+
+    world::set_block(w, 1, 5, 10, comp_cmp);
+    world::set_block(w, 1, 5, 11, wire5);
+    assert(redstone::compute_comparator_output(w, 1, 5, 10, comp_cmp, cr_sig) == 9);
+    world::set_block(w, 1, 5, 10, comp_sub);
+    assert(redstone::compute_comparator_output(w, 1, 5, 10, comp_sub, cr_sig) == 4);
+    world::set_block(w, 1, 5, 11, wire12);
+    assert(redstone::compute_comparator_output(w, 1, 5, 10, comp_cmp, cr_sig) == 0);
+    assert(redstone::compute_comparator_output(w, 1, 5, 10, comp_sub, cr_sig) == 0);
+
+    // 14b. Sculk Sensor & Calibrated Sculk Sensor blockstate power & comparator output signal
+    let sculk_base = blocks::id_by_name("minecraft:sculk_sensor");
+    let cal_sculk_base = blocks::id_by_name("minecraft:calibrated_sculk_sensor");
+    assert(sculk_base != blocks::AIR);
+    assert(cal_sculk_base != blocks::AIR);
+
+    let sculk_8, ok_s8 = redstone::set_prop_int(sculk_base, "power", 8);
+    let cal_11, ok_c11 = redstone::set_prop_int(cal_sculk_base, "power", 11);
+    assert(ok_s8 && ok_c11);
+    let sculk_sig = redstone::get_prop_int(sculk_8, "power", 0);
+    let cal_sig = redstone::get_prop_int(cal_11, "power", 0);
+    assert(sculk_sig == 8);
+    assert(cal_sig == 11);
+
+    world::set_block(w, 0, 5, 20, sculk_8);
+    world::set_block(w, 1, 5, 20, comp_cmp);
+    world::set_block(w, 1, 5, 21, wire5);
+    assert(redstone::compute_comparator_output(w, 1, 5, 20, comp_cmp, sculk_sig) == 8);
+    assert(redstone::compute_comparator_output(w, 1, 5, 20, comp_sub, sculk_sig) == 3);
+
+    world::set_block(w, 0, 5, 20, cal_11);
+    assert(redstone::compute_comparator_output(w, 1, 5, 20, comp_cmp, cal_sig) == 11);
+    assert(redstone::compute_comparator_output(w, 1, 5, 20, comp_sub, cal_sig) == 6);
+    world::set_block(w, 1, 5, 21, wire12);
+    assert(redstone::compute_comparator_output(w, 1, 5, 20, comp_cmp, cal_sig) == 0);
+    assert(redstone::compute_comparator_output(w, 1, 5, 20, comp_sub, cal_sig) == 0);
+}
+
+// 15. Vanilla right-click dot <-> cross toggle via interact_block and 20-tick daylight detector interval.
+fn test_interact_dot_cross_toggle_and_daylight_interval() {
+    assert(redstone::DAYLIGHT_DETECTOR_TICK_INTERVAL == 20);
+
+    var w = world::World {};
+    make_flat_world(w);
+    place_support_floor(w, 3, 7, 4, 9, 11);
+
+    let dot15, ok_dot = redstone::build_wire_state(
+        redstone::WIRE_NONE,
+        redstone::WIRE_NONE,
+        redstone::WIRE_NONE,
+        redstone::WIRE_NONE,
+        15,
+    );
+    assert(ok_dot);
+
+    // Strongly-powered STONE beneath isolated wire at (5,5,10) with adjacent east lamp at (6,5,10)
+    world::set_block(w, 5, 3, 10, blocks::REDSTONE_TORCH);
+    world::set_block(w, 5, 4, 10, blocks::STONE);
+    world::set_block(w, 5, 5, 10, dot15);
+    world::set_block(w, 6, 5, 10, blocks::REDSTONE_LAMP);
+    let _ = redstone::propagate_from(w, 5, 3, 10);
+    assert(redstone::is_wire_dot(world::get_block(w, 5, 5, 10)));
+    assert(world::get_block(w, 6, 5, 10) == blocks::REDSTONE_LAMP);
+
+    // Right-click isolated dot -> toggles to 4-way cross, preserves power 15, lights east lamp
+    assert(redstone::interact_block(w, 5, 5, 10));
+    let toggled_cross = world::get_block(w, 5, 5, 10);
+    assert(!redstone::is_wire_dot(toggled_cross));
+    assert(redstone::wire_side_prop(toggled_cross, redstone::DIR_NORTH) == redstone::WIRE_SIDE);
+    assert(redstone::wire_side_prop(toggled_cross, redstone::DIR_EAST) == redstone::WIRE_SIDE);
+    assert(redstone::wire_side_prop(toggled_cross, redstone::DIR_SOUTH) == redstone::WIRE_SIDE);
+    assert(redstone::wire_side_prop(toggled_cross, redstone::DIR_WEST) == redstone::WIRE_SIDE);
+    assert(redstone::wire_power_of(toggled_cross) == 15);
+    assert(world::get_block(w, 6, 5, 10) == blocks::REDSTONE_LAMP_LIT);
+
+    // Right-click isolated cross -> toggles back to dot, preserves power 15, lamp turns off after 4t
+    assert(redstone::interact_block(w, 5, 5, 10));
+    let toggled_dot = world::get_block(w, 5, 5, 10);
+    assert(redstone::is_wire_dot(toggled_dot));
+    assert(redstone::wire_power_of(toggled_dot) == 15);
+    advance_ticks(w, 4);
+    assert(world::get_block(w, 6, 5, 10) == blocks::REDSTONE_LAMP);
+
+    // Non-isolated wire (adjacent wire on west) rejects dot/cross toggle
+    world::set_block(w, 4, 5, 10, blocks::REDSTONE_WIRE);
+    let _ = redstone::propagate_from(w, 5, 5, 10);
+    assert(!redstone::interact_block(w, 5, 5, 10));
+}
+
+// 16. BH-R1-036: Opposing & orthogonal pistons cannot destroy piston_head or moving_piston.
+fn test_bh_r1_036_piston_head_immovable() {
+    let phead_e = state_id("minecraft:piston_head[facing=east,short=false,type=normal]");
+    let mpiston_e = state_id("minecraft:moving_piston[facing=east,type=normal]");
+    let ext_piston_e = state_id("minecraft:piston[extended=true,facing=east]");
+    assert(redstone::is_immovable_by_piston(phead_e));
+    assert(!redstone::is_destroyable_by_piston(phead_e));
+    assert(redstone::is_immovable_by_piston(mpiston_e));
+    assert(!redstone::is_destroyable_by_piston(mpiston_e));
+    assert(redstone::is_immovable_by_piston(ext_piston_e));
+    assert(!redstone::is_destroyable_by_piston(ext_piston_e));
+
+    // Legitimate mob heads, skulls, and beds remain destroyable.
+    let zhead = blocks::id_by_name("minecraft:zombie_head");
+    let sskull = blocks::id_by_name("minecraft:skeleton_skull");
+    let rbed = blocks::id_by_name("minecraft:red_bed");
+    assert(zhead != blocks::AIR && sskull != blocks::AIR && rbed != blocks::AIR);
+    assert(redstone::is_destroyable_by_piston(zhead));
+    assert(redstone::is_destroyable_by_piston(sskull));
+    assert(redstone::is_destroyable_by_piston(rbed));
+
+    var w = world::World {};
+    make_flat_world(w);
+    redstone::reset_piston_runtime_state();
+
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+    let piston_e = state_id("minecraft:piston[extended=false,facing=east]");
+    let piston_w = state_id("minecraft:piston[extended=false,facing=west]");
+    let piston_n = state_id("minecraft:piston[extended=false,facing=north]");
+
+    // 16a. Direct opposing piston blocked by in-flight B36 moving_piston and settled piston_head.
+    world::set_block(w, 2, 5, 200, piston_e);
+    world::set_block(w, 4, 5, 200, piston_w);
+    world::set_block(w, 1, 5, 200, rb);
+    let _ = redstone::propagate_from(w, 1, 5, 200);
+    assert(redstone::is_moving_piston(world::get_block(w, 3, 5, 200)));
+
+    world::set_block(w, 5, 5, 200, rb);
+    let _ = redstone::propagate_from(w, 5, 5, 200);
+    assert(!redstone::get_prop_bool(world::get_block(w, 4, 5, 200), "extended"));
+
+    advance_ticks(w, 2);
+    assert(world::get_block(w, 3, 5, 200) == phead_e);
+    assert(!redstone::get_prop_bool(world::get_block(w, 4, 5, 200), "extended"));
+
+    let _ = redstone::propagate_from(w, 5, 5, 200);
+    advance_ticks(w, 2);
+    assert(redstone::get_prop_bool(world::get_block(w, 2, 5, 200), "extended"));
+    assert(world::get_block(w, 3, 5, 200) == phead_e);
+    assert(!redstone::get_prop_bool(world::get_block(w, 4, 5, 200), "extended"));
+
+    // 16b. Indirect orthogonal push (stone into piston_head) blocked in add_block_line_dim.
+    world::set_block(w, 10, 5, 200, piston_e);
+    world::set_block(w, 9, 5, 200, rb);
+    let _ = redstone::propagate_from(w, 9, 5, 200);
+    advance_ticks(w, 2);
+    assert(world::get_block(w, 11, 5, 200) == phead_e);
+
+    world::set_block(w, 11, 5, 201, blocks::STONE);
+    world::set_block(w, 11, 5, 202, piston_n);
+    world::set_block(w, 11, 5, 203, rb);
+    let _ = redstone::propagate_from(w, 11, 5, 203);
+    advance_ticks(w, 2);
+    assert(!redstone::get_prop_bool(world::get_block(w, 11, 5, 202), "extended"));
+    assert(world::get_block(w, 11, 5, 201) == blocks::STONE);
+    assert(world::get_block(w, 11, 5, 200) == phead_e);
+    assert(redstone::get_prop_bool(world::get_block(w, 10, 5, 200), "extended"));
+}
+
+// 17. BH-R1-037: minecraft:budding_amethyst has PushReaction.DESTROY (broken on push, ignored on sticky retract).
+fn test_bh_r1_037_budding_amethyst_destroyable() {
+    let budding = blocks::id_by_name("minecraft:budding_amethyst");
+    let amethyst_blk = blocks::id_by_name("minecraft:amethyst_block");
+    assert(budding != blocks::AIR && amethyst_blk != blocks::AIR);
+    assert(redstone::is_destroyable_by_piston(budding));
+    assert(!redstone::is_immovable_by_piston(budding));
+    assert(!redstone::is_destroyable_by_piston(amethyst_blk));
+    assert(!redstone::is_immovable_by_piston(amethyst_blk));
+
+    var w = world::World {};
+    make_flat_world(w);
+    redstone::reset_piston_runtime_state();
+
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+    let piston_e = state_id("minecraft:piston[extended=false,facing=east]");
+    let sticky_e = state_id("minecraft:sticky_piston[extended=false,facing=east]");
+
+    // 17a. Direct push destroys budding_amethyst to air instead of pushing it.
+    world::set_block(w, 2, 5, 10, piston_e);
+    world::set_block(w, 3, 5, 10, budding);
+    world::set_block(w, 1, 5, 10, rb);
+    let _ = redstone::propagate_from(w, 1, 5, 10);
+    advance_ticks(w, 2);
+    assert(redstone::get_prop_bool(world::get_block(w, 2, 5, 10), "extended"));
+    assert(redstone::is_piston_head(world::get_block(w, 3, 5, 10)));
+    assert(world::get_block(w, 4, 5, 10) == blocks::AIR);
+
+    // 17b. Indirect push (piston -> stone -> budding_amethyst) destroys budding_amethyst.
+    world::set_block(w, 2, 5, 16, piston_e);
+    world::set_block(w, 3, 5, 16, blocks::STONE);
+    world::set_block(w, 4, 5, 16, budding);
+    world::set_block(w, 1, 5, 16, rb);
+    let _ = redstone::propagate_from(w, 1, 5, 16);
+    advance_ticks(w, 2);
+    assert(redstone::is_piston_head(world::get_block(w, 3, 5, 16)));
+    assert(world::get_block(w, 4, 5, 16) == blocks::STONE);
+    assert(world::get_block(w, 5, 5, 16) == blocks::AIR);
+
+    // 17c. Sticky piston retract neither pulls nor destroys budding_amethyst.
+    world::set_block(w, 2, 5, 22, sticky_e);
+    world::set_block(w, 1, 5, 22, rb);
+    let _ = redstone::propagate_from(w, 1, 5, 22);
+    advance_ticks(w, 2);
+    assert(redstone::is_piston_head(world::get_block(w, 3, 5, 22)));
+
+    world::set_block(w, 4, 5, 22, budding);
+    world::set_block(w, 1, 5, 22, blocks::AIR);
+    let _ = redstone::propagate_from(w, 1, 5, 22);
+    advance_ticks(w, 2);
+    assert(!redstone::get_prop_bool(world::get_block(w, 2, 5, 22), "extended"));
+    assert(world::get_block(w, 3, 5, 22) == blocks::AIR);
+    assert(world::get_block(w, 4, 5, 22) == budding);
+}
+
+// 18. BH-R1-038: Nether piston Y-bounds span full dimension build height 0..255 (above roof y>=128).
+fn test_bh_r1_038_nether_piston_y_bounds() {
+    assert(!redstone::piston_y_in_bounds(world::DIM_NETHER, -1));
+    assert(redstone::piston_y_in_bounds(world::DIM_NETHER, 0));
+    assert(redstone::piston_y_in_bounds(world::DIM_NETHER, 127));
+    assert(redstone::piston_y_in_bounds(world::DIM_NETHER, 128));
+    assert(redstone::piston_y_in_bounds(world::DIM_NETHER, 255));
+    assert(!redstone::piston_y_in_bounds(world::DIM_NETHER, 256));
+
+    assert(!redstone::piston_y_in_bounds(world::DIM_END, -1));
+    assert(redstone::piston_y_in_bounds(world::DIM_END, 0));
+    assert(redstone::piston_y_in_bounds(world::DIM_END, 255));
+    assert(!redstone::piston_y_in_bounds(world::DIM_END, 256));
+
+    assert(!redstone::piston_y_in_bounds(world::DIM_OVERWORLD, -65));
+    assert(redstone::piston_y_in_bounds(world::DIM_OVERWORLD, -64));
+    assert(redstone::piston_y_in_bounds(world::DIM_OVERWORLD, 319));
+    assert(!redstone::piston_y_in_bounds(world::DIM_OVERWORLD, 320));
+
+    var w = world::World {};
+    make_flat_world(w);
+    redstone::reset_piston_runtime_state();
+
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+    let piston_e = state_id("minecraft:piston[extended=false,facing=east]");
+    let piston_u = state_id("minecraft:piston[extended=false,facing=up]");
+
+    // 18a. Horizontal push above Nether bedrock roof at y=128 succeeds.
+    world::set_block_dim(w, world::DIM_NETHER, 4, 128, 2, blocks::AIR);
+    world::set_block_dim(w, world::DIM_NETHER, 2, 128, 2, piston_e);
+    world::set_block_dim(w, world::DIM_NETHER, 3, 128, 2, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 1, 128, 2, rb);
+    let _ = redstone::propagate_from_dim(w, world::DIM_NETHER, 1, 128, 2);
+    advance_ticks(w, 2);
+    assert(redstone::get_prop_bool(world::get_block_dim(w, world::DIM_NETHER, 2, 128, 2), "extended"));
+    assert(redstone::is_piston_head(world::get_block_dim(w, world::DIM_NETHER, 3, 128, 2)));
+    assert(world::get_block_dim(w, world::DIM_NETHER, 4, 128, 2) == blocks::STONE);
+
+    // 18b. Upward push into y=255 succeeds in Nether.
+    world::set_block_dim(w, world::DIM_NETHER, 2, 255, 8, blocks::AIR);
+    world::set_block_dim(w, world::DIM_NETHER, 2, 253, 8, piston_u);
+    world::set_block_dim(w, world::DIM_NETHER, 2, 254, 8, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 1, 253, 8, rb);
+    let _ = redstone::propagate_from_dim(w, world::DIM_NETHER, 1, 253, 8);
+    advance_ticks(w, 2);
+    assert(redstone::get_prop_bool(world::get_block_dim(w, world::DIM_NETHER, 2, 253, 8), "extended"));
+    assert(redstone::is_piston_head(world::get_block_dim(w, world::DIM_NETHER, 2, 254, 8)));
+    assert(world::get_block_dim(w, world::DIM_NETHER, 2, 255, 8) == blocks::STONE);
+
+    // 18c. Upward push past y=255 (into y=256) and head extension into y=256 are blocked.
+    world::set_block_dim(w, world::DIM_NETHER, 6, 254, 8, piston_u);
+    world::set_block_dim(w, world::DIM_NETHER, 6, 255, 8, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 5, 254, 8, rb);
+    let _ = redstone::propagate_from_dim(w, world::DIM_NETHER, 5, 254, 8);
+    advance_ticks(w, 2);
+    assert(!redstone::get_prop_bool(world::get_block_dim(w, world::DIM_NETHER, 6, 254, 8), "extended"));
+    assert(world::get_block_dim(w, world::DIM_NETHER, 6, 255, 8) == blocks::STONE);
+
+    world::set_block_dim(w, world::DIM_NETHER, 10, 255, 8, piston_u);
+    world::set_block_dim(w, world::DIM_NETHER, 9, 255, 8, rb);
+    let _ = redstone::propagate_from_dim(w, world::DIM_NETHER, 9, 255, 8);
+    advance_ticks(w, 2);
+    assert(!redstone::get_prop_bool(world::get_block_dim(w, world::DIM_NETHER, 10, 255, 8), "extended"));
+}
+
+fn run_all() {
     print("=== Area 05 Redstone & Pistons Tests ===");
     test_wire_power_connections_strong_weak_and_redirection();
     test_torch_inversion_and_burnout();
@@ -822,5 +1329,17 @@ fn main() {
     test_piston_facing_state_ids();
     test_unsupported_wire_and_repeater_cansurvive();
     test_bp8_pistons_slime_honey_destroy_qc_spit_b36();
+    test_step_up_wire_guard();
+    test_quasi_connectivity_air_gap();
+    test_redstone_dust_dot_cross_behavior();
+    test_sculk_and_crafter_comparator_signal();
+    test_interact_dot_cross_toggle_and_daylight_interval();
+    test_bh_r1_036_piston_head_immovable();
+    test_bh_r1_037_budding_amethyst_destroyable();
+    test_bh_r1_038_nether_piston_y_bounds();
     print("=== AREA 05 TESTS PASSED ===");
+}
+
+fn main() {
+    run_all();
 }

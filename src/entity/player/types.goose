@@ -91,10 +91,24 @@ const ITEM_GOLD_BOOTS:      u16 = 1091;
 // Critical hit & environment constants.
 const MIN_CRIT_FALL_DISTANCE:      f64 = 0.08;
 const CRIT_GRACE_NS:               i64 = 150000000; // 150 ms
+const MIN_AIR_SUPPLY:              i16 = -20;
 const MAX_AIR_SUPPLY:              i16 = 300;
 const VOID_DAMAGE_Y:               f64 = -64.0;
 const VOID_DAMAGE_Y_NON_OVERWORLD: f64 = 0.0;
 const STEP_DISTANCE_THRESHOLD:     f64 = 1.67;
+
+// Vanilla Java 26.3 PlayerModelPart bitmask (Avatar.DATA_PLAYER_MODE_CUSTOMISATION index 16)
+// and HumanoidArm wire values (Avatar.DATA_PLAYER_MAIN_HAND index 15).
+const SKIN_PART_CAPE:            u8 = 0x01;
+const SKIN_PART_JACKET:          u8 = 0x02;
+const SKIN_PART_LEFT_SLEEVE:     u8 = 0x04;
+const SKIN_PART_RIGHT_SLEEVE:    u8 = 0x08;
+const SKIN_PART_LEFT_PANTS_LEG:  u8 = 0x10;
+const SKIN_PART_RIGHT_PANTS_LEG: u8 = 0x20;
+const SKIN_PART_HAT:             u8 = 0x40;
+const SKIN_PARTS_MASK:           u8 = 0x7F;
+const MAIN_HAND_LEFT:            u8 = 0;
+const MAIN_HAND_RIGHT:           u8 = 1;
 
 const EFFECT_DURATION_INFINITE: i32 = -1;
 
@@ -218,23 +232,19 @@ struct Player {
     last_sync_armor_sig:       u64              = 0,
     pending_swing:             bool             = false,
     skin_slot:                 i32              = -1, // Index into Manager.skins (-1 = unallocated; W6-MEM-01 / ICR-02)
-    // Legacy inline skin/cape fields retained temporarily for unowned protocol callsites
-    // (see docs/work/W6-MEM-01.md for exact ICR-02 migration callsites).
-    skin_tex_val:              u8[..1024]          = "",
-    skin_tex_sig:              u8[..1024]          = "",
-    skin_rgba:                 u8[..16384]         = [],
+    // Legacy scalar skin/cape fields retained temporarily (large inline arrays removed per VP-PF03;
+    // payloads live exclusively in Manager.skins[skin_slot]).
     skin_width:                u32                 = 0,
     skin_height:               u32                 = 0,
     skin_slim:                 bool                = false,
     skin_java_pending:         bool                = false,
     skin_java_retries:         u8                  = 0,
     skin_java_next_tick:       u64                 = 0,
-    cape_rgba:                 u8[..8192]          = [],
     cape_width:                u32                 = 0,
     cape_height:               u32                 = 0,
     cape_id:                   u8[..64]            = "",
-    skin_parts:                u8                  = 0x7F,
-    main_hand:                 u8                  = 1,
+    skin_parts:                u8                  = SKIN_PARTS_MASK,
+    main_hand:                 u8                  = MAIN_HAND_RIGHT,
     xuid:                      u8[..32]            = "",
     playfab_id:                u8[..32]            = "",
     adv_mask_lo:               u64                 = 0,
@@ -303,6 +313,9 @@ struct Player {
     last_move_vz:              f64                 = 0.0,
     last_move_tick:            u64                 = 0,
     respawn_dim:               i32                 = 0,
+    respawn_forced:            bool                = false,
+    respawn_angle:             f32                 = 0.0,
+    time_since_rest:           i32                 = 0,
     last_death_dim:            i32                 = 0,
 }
 

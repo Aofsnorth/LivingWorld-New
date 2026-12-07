@@ -1,5 +1,20 @@
 # Performance change log
 
+## 2026-12-06 — VP-Wave-1 (`100/100` WPs) & VP-Wave-2 Audit Checkpoint (No New Runtime Benchmarks)
+
+- **Audit & Ledger Restoration (`VP-PF01`, `VP-PF10`, `VP-W3-10`)**:
+  - Completed `100/100` `VP-Wave-1` audit WPs (`docs/work/VP-MASTER-ROSTER.md`), including performance methodology (`docs/work/VP-PF01.md`), memory/stack layout (`docs/work/VP-PF03.md`), network throughput (`docs/work/VP-PF05.md`), native C/FFI security (`docs/work/VP-PF08.md`), CI reliability (`docs/work/VP-PF09.md`), docs/governance sync (`docs/work/VP-PF10.md`), and Wave-2 pre-check QA addendum (`docs/work/VP-QA10-W2-ADDENDUM.md`).
+  - Restored canonical results ledger [`bench/RESULTS.md`](../bench/RESULTS.md) and corrected reverse-chronological ordering below (moving the `2026-12-04` Wave 19 entry above `2026-12-03`).
+- **Honest Freshness & `G7` Gate Status**:
+  - **Zero new exclusive-slot MSPT, RSS, or soak runs** have been executed since Wave 19 (`ebf8909`, `2026-12-04`). All active Wave-2/Wave-3 fixes (including `VP-PF03` stack-frame elimination and `VP-PF05` TX/compression/SCTP fixes) await exclusive-slot A/B/B/A verification on the immutable post-Wave-2/3 release commit.
+  - `RSK-04` (`bots20` mean `0.7276 ms` vs `0.50 ms` Vanilla Java `26.3` target) and Gate **`G7`** remain **OPEN / FAIL**.
+
+## 2026-12-04 — Wave 19 Integrated Exclusive Benchmark (`staging/w19-integration` `2d1e118` → `main` `ebf8909`)
+
+Exclusive-slot `tools/bench/bench_mspt.py` (`--execution-slot exclusive`, 250 measured ticks after 200 warmup ticks, zero competing worker tabs):
+- `idle`: mean `0.0568 ms`, p50 `0.0549 ms`, p95 `0.0737 ms`, p99 `0.0895 ms`, max `0.1005 ms`, `20.0005` effective TPS, `0` ticks > 50 ms (`-18.8%` vs `21cac60` `0.0700 ms`).
+- `bots20`: mean `0.7276 ms`, p50 `0.7563 ms`, p95 `0.9115 ms`, p99 `0.9781 ms`, max `1.0606 ms`, `20.0000` effective TPS, `0` ticks > 50 ms (`-4.1%` vs `21cac60` `0.7591 ms`; p99 beats Vanilla Java `26.3` `1.20 ms`, mean remains above `0.50 ms` target).
+
 ## 2026-12-03 — Wave 15–16 Exclusive-Slot Breakthroughs (`bots300` & `chunkgen` FIRST PASS, `staging/w8-batch1` @ `30d9805..34a3503`)
 
 - **Wave 15 Exclusive-Slot `bench_mspt.py` Suite (`30d9805`, `livingworld.exe` SHA-256 `a7c8d4fc...`, `bench/RESULTS.md`)**:
@@ -99,9 +114,3 @@ Seven 32-tick fresh-server trials per binary compare pre-lava and fire-flag buil
 The adapter now builds reusable packet batches for owner, nearby observers and other connections. The previous duplicate hurt animations are removed for accepted nonlethal cactus hits. Simulation RNG is not consumed by audio seed generation; the exact vanilla sound RNG remains unresolved.
 
 Existing idle benchmark, fixed seed 12345, superflat, 200 ticks and two batches: before p50/p95/p99 49.4626/49.4656/49.4659 ms; after 49.4366/49.4512/49.4525 ms. Both measured 20.06 effective TPS. These are wall-clock tick intervals, not actual tick work MSPT; they provide only a limited idle smoke check. No throughput, load, RSS or vanilla performance budget is established by these numbers. See `bench/RESULTS.md`.
-
-## 2026-12-04 — Wave 19 Integrated Exclusive Benchmark (staging/w19-integration `2d1e118` -> `main` `ebf8909`)
-
-Exclusive-slot `tools/bench/bench_mspt.py` (`--execution-slot exclusive`, 250 measured ticks after 200 warmup ticks, zero competing worker tabs):
-- `idle`: mean `0.0568 ms`, p50 `0.0549 ms`, p95 `0.0737 ms`, p99 `0.0895 ms`, max `0.1005 ms`, `20.0005` effective TPS, `0` ticks > 50 ms (`-18.8%` vs `21cac60` `0.0700 ms`).
-- `bots20`: mean `0.7276 ms`, p50 `0.7563 ms`, p95 `0.9115 ms`, p99 `0.9781 ms`, max `1.0606 ms`, `20.0000` effective TPS, `0` ticks > 50 ms (`-4.1%` vs `21cac60` `0.7591 ms`; p99 beats Vanilla Java 26.3 `1.20 ms`, mean remains above `0.50 ms` target).

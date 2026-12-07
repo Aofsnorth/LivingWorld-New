@@ -100,14 +100,21 @@ fn resolve_single_entity_with_mobs(
 }
 
 fn apply_damage_to_player(
-    p:             player::Player&,
-    parsed:        ParsedDamageCmd&,
-    attacker_name: const u8[:],
-    cause_eid:     i32,
-    direct_eid:    i32,
-    res:           CommandResult&,
+    p:                           player::Player&,
+    parsed:                      ParsedDamageCmd&,
+    attacker_name:               const u8[:],
+    cause_eid:                   i32,
+    direct_eid:                  i32,
+    difficulty:                  i32,
+    caused_by_living_non_player: bool,
+    res:                         CommandResult&,
 ) -> bool {
-    if !p.alive || !dmg_is_finite(parsed.amount) || parsed.amount <= 0.0 {
+    let eff_amount = if damage_type_scales_with_difficulty(parsed.dtype, caused_by_living_non_player) {
+        scale_damage_for_difficulty(parsed.amount, difficulty)
+    } else {
+        parsed.amount
+    };
+    if !p.alive || !dmg_is_finite(eff_amount) || eff_amount <= 0.0 {
         return fail_cmd(res, "Unable to apply damage");
     }
 
@@ -118,7 +125,7 @@ fn apply_damage_to_player(
         // Allow strictly stronger hits during active hurt I-frames (delta damage handled by apply_damage_with_epf).
         if p.gamemode == 1
             || p.gamemode == 3
-            || (p.invuln_ticks > 0 && !player::can_override_iframe(p, parsed.amount)) {
+            || (p.invuln_ticks > 0 && !player::can_override_iframe(p, eff_amount)) {
             return fail_cmd(res, "Unable to apply damage");
         }
         if damage_type_is_fire(parsed.dtype) && player::has_effect(p, player::EFFECT_FIRE_RESISTANCE) {
@@ -127,7 +134,7 @@ fn apply_damage_to_player(
     }
 
     if bypass_invuln {
-        let amt_clamped = if parsed.amount > 1.0e30 { 1.0e30 } else { parsed.amount };
+        let amt_clamped = if eff_amount > 1.0e30 { 1.0e30 } else { eff_amount };
         if p.gamemode == 3 {
             // #minecraft:bypasses_invulnerability (out_of_world, generic_kill) damages spectators in Java 26.3.
             p.gamemode = 1;
@@ -141,7 +148,7 @@ fn apply_damage_to_player(
         }
     } else {
         player::record_damage_cause(p, parsed.dtype, attacker_name);
-        let dealt = player::apply_damage_with_epf(p, parsed.amount, false, bypass_armor, 0);
+        let dealt = player::apply_damage_with_epf(p, eff_amount, false, bypass_armor, 0);
         if dealt <= 0.0 {
             return fail_cmd(res, "Unable to apply damage");
         }
@@ -196,7 +203,7 @@ fn apply_damage_to_mob(
 
     var kb_x: f64 = 0.0;
     var kb_z: f64 = 0.0;
-    if has_src_pos {
+    if has_src_pos && !damage_type_no_knockback(parsed.dtype) {
         let dx = mobs.mobs[midx].x - src_x;
         let dz = mobs.mobs[midx].z - src_z;
         let dist = sqrt(dx * dx + dz * dz);
@@ -292,7 +299,7 @@ fn dispatch_damage(
         }
     }
 
-    return apply_damage_to_player(pmgr.players[pidx], parsed, attacker_name, cause_eid, direct_eid, res);
+    return apply_damage_to_player(pmgr.players[pidx], parsed, attacker_name, cause_eid, direct_eid, w.difficulty, false, res);
 }
 
 // Full /damage dispatcher supporting both players and living mobs in mob::Store.
@@ -328,6 +335,7 @@ fn dispatch_damage_with_mobs(
     var has_src_pos = parsed.has_at;
     var src_x = parsed.at_x;
     var src_z = parsed.at_z;
+    var caused_by_living_non_player = false;
 
     if parsed.has_by {
         let by_is_player, bi, ok_by = resolve_single_entity_with_mobs(pmgr, mobs, sender, parsed.by_tok, res);
@@ -340,6 +348,7 @@ fn dispatch_damage_with_mobs(
             has_src_pos = true;
             src_x = pmgr.players[bi].x;
             src_z = pmgr.players[bi].z;
+            caused_by_living_non_player = false;
         } else {
             attacker_name = lower_copy32(mob::canonical_short_name(mobs.mobs[bi].species));
             attacker_eid = mobs.mobs[bi].entity_id;
@@ -348,6 +357,7 @@ fn dispatch_damage_with_mobs(
             has_src_pos = true;
             src_x = mobs.mobs[bi].x;
             src_z = mobs.mobs[bi].z;
+            caused_by_living_non_player = true;
         }
         if parsed.has_from {
             let fr_is_player, fi, ok_fr = resolve_single_entity_with_mobs(pmgr, mobs, sender, parsed.from_tok, res);
@@ -356,16 +366,18 @@ fn dispatch_damage_with_mobs(
                 attacker_name = pmgr.players[fi].username;
                 attacker_eid = pmgr.players[fi].entity_id;
                 cause_eid = pmgr.players[fi].entity_id;
+                caused_by_living_non_player = false;
             } else {
                 attacker_name = lower_copy32(mob::canonical_short_name(mobs.mobs[fi].species));
                 attacker_eid = mobs.mobs[fi].entity_id;
                 cause_eid = mobs.mobs[fi].entity_id;
+                caused_by_living_non_player = true;
             }
         }
     }
 
     if tgt_is_player {
-        return apply_damage_to_player(pmgr.players[tgt_idx], parsed, attacker_name, cause_eid, direct_eid, res);
+        return apply_damage_to_player(pmgr.players[tgt_idx], parsed, attacker_name, cause_eid, direct_eid, w.difficulty, caused_by_living_non_player, res);
     }
     return apply_damage_to_mob(mobs, tgt_idx, parsed, attacker_eid, cause_eid, direct_eid, has_src_pos, src_x, src_z, res);
 }

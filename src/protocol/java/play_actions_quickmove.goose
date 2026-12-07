@@ -101,7 +101,8 @@ fn armor_slot_for_item(item_id: u16) -> i64 {
 
 fn can_place_in_armor_slot(inv_idx: i64, item_id: u16) -> bool {
     if item_id == item::ITEM_AIR { return true; }
-    return armor_slot_for_item(item_id) == inv_idx;
+    let slot = armor_slot_for_item(item_id);
+    return slot >= 0 && slot == inv_idx;
 }
 
 fn merge_into_slot(dst: item::ItemStack&, src: item::ItemStack&) -> bool {
@@ -270,14 +271,17 @@ fn sync_open_window_player_inv(
 }
 
 // Mode 6 (PICKUP_ALL / double-click): gather matching stacks from player inventory onto cursor up to max_stack.
+// Vanilla Java 26.3 AbstractContainerMenu.doClick(PICKUP_ALL, button=0) scans ascending menu-slot order:
+// main inventory (inv[9..35]) before hotbar (inv[0..8]), partial stacks (pass 0) before full stacks (pass 1).
 fn apply_double_click_player_inv(c: JavaConn&, p: player::Player&) {
     if item::is_empty(c.cursor) { return; }
     let max_st = item::props(c.cursor.item_id).max_stack as i32;
     if c.cursor.count >= max_st { return; }
-    // Pass 1: partial stacks first (matching vanilla AbstractContainerMenu.doClick PICKUP_ALL)
+    let main_cnt: i64 = player::MAIN_INVENTORY_SIZE - player::HOTBAR_SIZE;
     for pass in 2 {
-        for i in player::MAIN_INVENTORY_SIZE {
+        for off in player::MAIN_INVENTORY_SIZE {
             if c.cursor.count >= max_st { return; }
+            let i: i64 = if off < main_cnt { player::HOTBAR_SIZE + off } else { off - main_cnt };
             let st = p.inventory[i];
             if item::is_empty(st) || st.item_id != c.cursor.item_id || st.durability != c.cursor.durability || st.potion_id != c.cursor.potion_id { continue; }
             if pass == 0 && st.count >= max_st { continue; }

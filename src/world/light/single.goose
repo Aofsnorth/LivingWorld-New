@@ -18,7 +18,20 @@ fn compute_skylight(c: chunk::Chunk&) {
         let h = c.heightmap[i] as i32;
         if h > max_surface { max_surface = h; }
     }
-    let seed_top = if max_surface + 1 < chunk::MAX_Y { max_surface + 1 } else { chunk::MAX_Y };
+    var seed_top = if max_surface + 1 < chunk::MAX_Y { max_surface + 1 } else { chunk::MAX_Y };
+    // Cover non-uniform / attenuating sections even when `heightmap` is stale after `set_block`.
+    var hs: i32 = chunk::SECTIONS - 1;
+    while hs >= 0 {
+        let uni, ublk = chunk::is_section_uniform_block(c, hs);
+        if !uni || blocks::light_opacity(ublk) > 0 {
+            let sec_top = chunk::MIN_Y + hs * 16 + 15;
+            if sec_top > seed_top && (chunk::is_heightmap_dirty(c) || hs > ((seed_top - chunk::MIN_Y) >> 4)) {
+                seed_top = if sec_top < chunk::MAX_Y { sec_top } else { chunk::MAX_Y };
+            }
+            break;
+        }
+        hs--;
+    }
 
     for lz in 16 {
         for lx in 16 {

@@ -146,14 +146,14 @@ fn test_melee_shield_block_and_unblocked_exhaustion() {
     let d_blk, was_blk = player::apply_melee_damage(p, 6.0, false, item::ITEM_IRON_SWORD);
     assert(was_blk && d_blk == 0.0 && approx_f32(p.hunger_state.exhaustion, 0.0));
 
-    // Axe disables shield and deals damage -> +0.1 exhaustion
+    // Axe disables shield; Vanilla still blocks the disabling hit itself -> 0 damage, 0 exhaustion (BH-R1-161)
     let d_axe, axe_blk = player::apply_melee_damage(p, 6.0, false, item::ITEM_DIAMOND_AXE);
-    assert(!axe_blk && d_axe > 0.0 && approx_f32(p.hunger_state.exhaustion, 0.1));
+    assert(axe_blk && d_axe == 0.0 && approx_f32(p.hunger_state.exhaustion, 0.0));
 
     // Subsequent sword hit while shield disabled deals damage -> +0.1 exhaustion
     p.invuln_ticks = 0;
     let d_sw, sw_blk = player::apply_melee_damage(p, 4.0, false, item::ITEM_IRON_SWORD);
-    assert(!sw_blk && d_sw > 0.0 && approx_f32(p.hunger_state.exhaustion, 0.2));
+    assert(!sw_blk && d_sw > 0.0 && approx_f32(p.hunger_state.exhaustion, 0.1));
 }
 
 fn test_env_damage_and_fall_exhaustion() {

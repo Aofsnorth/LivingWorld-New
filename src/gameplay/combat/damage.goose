@@ -32,11 +32,13 @@ fn after_protection(damage: f64, epf: i32) -> f64 {
     return damage * (1.0 - capped / PROTECTION_EPF_DIVISOR);
 }
 
-// Vanilla Resistance effect: each level cuts damage by 20%; level >= 5 = immune.
+// Vanilla Resistance effect: each level cuts damage by 20% ((25 - level*5) / 25); level >= 5 = immune.
 fn after_resistance(damage: f64, level: i32) -> f64 {
     if !is_finite(damage) || !(damage > 0.0) { return 0.0; }
     if level <= 0 { return damage; }
-    let factor = 1.0 - RESISTANCE_REDUCTION_PER_LEVEL * level;
+    if level >= 5 { return 0.0; }
+    let step = RESISTANCE_REDUCTION_PER_LEVEL * PROTECTION_EPF_DIVISOR;
+    let factor = (PROTECTION_EPF_DIVISOR - level * step) / PROTECTION_EPF_DIVISOR;
     if factor > 0.0 { return damage * factor; }
     return 0.0;
 }
@@ -61,7 +63,7 @@ fn sweep_damage(base: f64) -> f64 {
 fn sweep_damage_enchanted(base: f64, sweeping_edge_level: i32) -> f64 {
     if !is_finite(base) || !(base > 0.0) { return 0.0; }
     if sweeping_edge_level <= 0 { return sweep_damage(base); }
-    let lvl = sweeping_edge_level as f64;
+    let lvl: f64 = sweeping_edge_level;
     return 1.0 + base * (lvl / (lvl + 1.0));
 }
 
@@ -69,7 +71,7 @@ fn sweep_damage_enchanted(base: f64, sweeping_edge_level: i32) -> f64 {
 fn vanilla_sweep_damage(base: f64, sweeping_edge_level: i32) -> f64 {
     if !is_finite(base) || !(base > 0.0) { return 0.0; }
     if sweeping_edge_level <= 0 { return 1.0; }
-    let lvl = sweeping_edge_level as f64;
+    let lvl: f64 = sweeping_edge_level;
     return 1.0 + base * (lvl / (lvl + 1.0));
 }
 
@@ -167,7 +169,7 @@ fn knockback_vector(attacker_yaw_deg: f64, sprinting: bool, knockback_level: i32
     if !is_finite(attacker_yaw_deg) { return Vec3 {}; }
     let rad = attacker_yaw_deg * DEG_TO_RAD_F64;
     let kb_lvl = if knockback_level > 0 { knockback_level } else { 0 };
-    let bonus = (if sprinting { 1.0 } else { 0.0 }) + (kb_lvl as f64);
+    let bonus = (if sprinting { 1.0 } else { 0.0 }) + kb_lvl;
     let horiz = BASE_KNOCKBACK_STRENGTH + bonus * EXTRA_KNOCKBACK_PER_LEVEL;
     let vx = -sin(rad) * horiz;
     let vz = cos(rad) * horiz;
@@ -222,14 +224,16 @@ fn pvp_knockback(
     let cz: f64 = java_cos_f32(rad);
     // Base hit knockback (strength 0.4, dir from victim to attacker = (sin, -cos))
     var out = knockback(vel, BASE_KNOCKBACK_STRENGTH, sx, -cz, kb_resistance, victim_on_ground);
-    let extra = (if sprinting { 1 } else { 0 }) + (if knockback_level > 0 { knockback_level } else { 0 });
-    if extra > 0 {
+    let extra: f64 = (if sprinting { 1.0 } else { 0.0 }) + (if knockback_level > 0 { knockback_level } else { 0 });
+    if extra > 0.0 {
         var resist = if is_finite(kb_resistance) { kb_resistance } else { 0.0 };
         if resist < 0.0 { resist = 0.0; }
         if resist > 1.0 { resist = 1.0; }
         let push = extra * EXTRA_KNOCKBACK_PER_LEVEL * (1.0 - resist);
-        out.x += -sx * push;
-        out.z += cz * push;
+        if is_finite(push) {
+            out.x += -sx * push;
+            out.z += cz * push;
+        }
     }
     return out;
 }

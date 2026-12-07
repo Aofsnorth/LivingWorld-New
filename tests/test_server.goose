@@ -11,6 +11,7 @@ import lw.core.version;
 import lw.core.access;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
+import lw.gameplay.anticheat;
 import lw.gameplay.permission;
 import lw.entity.drops;
 import lw.entity.falling;
@@ -33,6 +34,7 @@ import lw.server.server;
 import lw.server.tick_state;
 import lw.server.tick_boss_raid;
 import lw.server.tick_world;
+import lw.server.tick_players;
 
 fn run_all() {
     test_plugin_bus();
@@ -42,6 +44,9 @@ fn run_all() {
     test_fire_tick_wiring_icrs();
     test_w13b_09_mob_attrs_boss_raid_and_wire();
     test_anvil_impact_helmet_mobs_dims_and_level_event();
+    test_ban_online_kick_routing();
+    test_save_off_and_incremental_player_autosave();
+    test_java_pose_reach_and_spawn_protection();
     test_headless_cross_edition_smoke();
     print("[PASS] test_server");
 }
@@ -216,6 +221,7 @@ fn test_headless_cross_edition_smoke() {
     var jsrv = java_proto::Server {};
     var bsrv = bedrock_proto::Server {};
     assert(java_proto::start(jsrv, cfg));
+    jsrv.spawn_protection = 0; // isolate smoke test from global access::g_ops left by earlier suites
     assert(bedrock_proto::start(bsrv, cfg));
 
     // --- 1. Java 26.3 (Protocol 777) headless client ---
@@ -698,4 +704,379 @@ fn test_anvil_impact_helmet_mobs_dims_and_level_event() {
     net::close(cfd);
     net::close(sfd);
     net::close(lfd);
+}
+
+fn accept_loopback_pair(lfd: i64, port: i32) -> i64, i64 {
+    let cfd = net::tcp_connect("127.0.0.1", port);
+    assert(cfd >= 0);
+    var sfd: i64 = -1;
+    for _ in 50 {
+        let afd = net::tcp_accept(lfd);
+        if afd >= 0 {
+            sfd = afd;
+            break;
+        }
+        sleep_ms(1);
+    }
+    assert(sfd >= 0);
+    return cfd, sfd;
+}
+
+fn test_ban_online_kick_routing() {
+    command::reset_bans();
+    command::reset_ip_bans();
+
+    var cfg = config::default_config();
+    cfg.world.world_type = "superflat";
+    cfg.world.persistence = false;
+    var rt = server::Runtime {};
+    var w = world::World {};
+    var perms = permission::Engine {};
+    server::init_server(rt, cfg, w, perms);
+    permission::set_op_level(perms, "JavaAdmin", permission::OP_LEVEL_OWNER);
+    permission::set_op_level(perms, "BedrockAdmin", permission::OP_LEVEL_OWNER);
+
+    var players = player::Manager {};
+    var mobs = mob::Store {};
+    let j_admin = player::spawn_player(players, "JavaAdmin", version::Edition.Java, 0.0, 64.0, 0.0, 1);
+    let j_con_v = player::spawn_player(players, "JavaVictim", version::Edition.Java, 1.0, 64.0, 0.0, 0);
+    let j_cmd_v = player::spawn_player(players, "JavaRouterVictim", version::Edition.Java, 2.0, 64.0, 0.0, 0);
+    let b_admin = player::spawn_player(players, "BedrockAdmin", version::Edition.Bedrock, 3.0, 64.0, 0.0, 1);
+    let b_con_v = player::spawn_player(players, "BedrockVictim", version::Edition.Bedrock, 4.0, 64.0, 0.0, 0);
+    let b_ip_a = player::spawn_player(players, "IpPeerA", version::Edition.Bedrock, 5.0, 64.0, 0.0, 0);
+    let b_ip_b = player::spawn_player(players, "IpPeerB", version::Edition.Bedrock, 6.0, 64.0, 0.0, 0);
+    let b_safe = player::spawn_player(players, "SafePeer", version::Edition.Bedrock, 7.0, 64.0, 0.0, 0);
+    let b_cmd_v = player::spawn_player(players, "BedrockRouterVictim", version::Edition.Bedrock, 8.0, 64.0, 0.0, 0);
+
+    var java_srv = java_proto::Server {};
+    let lfd = net::tcp_listen("127.0.0.1", 26612);
+    assert(lfd >= 0);
+    let c0, s0 = accept_loopback_pair(lfd, 26612);
+    let c1, s1 = accept_loopback_pair(lfd, 26612);
+    let c2, s2 = accept_loopback_pair(lfd, 26612);
+    java_srv.conns.push(java_proto::JavaConn { fd: s0, state: java_proto::ConnState.Play, username: "JavaAdmin", player_idx: j_admin, entity_id: players.players[j_admin].entity_id });
+    java_srv.conns.push(java_proto::JavaConn { fd: s1, state: java_proto::ConnState.Play, username: "JavaVictim", player_idx: j_con_v, entity_id: players.players[j_con_v].entity_id });
+    java_srv.conns.push(java_proto::JavaConn { fd: s2, state: java_proto::ConnState.Play, username: "JavaRouterVictim", player_idx: j_cmd_v, entity_id: players.players[j_cmd_v].entity_id });
+
+    rt.bedrock_srv.peers.push(bedrock_proto::BedrockPeer { host: "192.0.2.30", connected: true, logged_in: true, spawned: true, player_idx: b_admin, entity_id: players.players[b_admin].entity_id, active: true });
+    rt.bedrock_srv.peers.push(bedrock_proto::BedrockPeer { host: "192.0.2.40", connected: true, logged_in: true, spawned: true, player_idx: b_con_v, entity_id: players.players[b_con_v].entity_id, active: true });
+    rt.bedrock_srv.peers.push(bedrock_proto::BedrockPeer { host: "192.0.2.10", connected: true, logged_in: true, spawned: true, player_idx: b_ip_a, entity_id: players.players[b_ip_a].entity_id, active: true });
+    rt.bedrock_srv.peers.push(bedrock_proto::BedrockPeer { host: "192.0.2.10", connected: true, logged_in: true, spawned: true, player_idx: b_ip_b, entity_id: players.players[b_ip_b].entity_id, active: true });
+    rt.bedrock_srv.peers.push(bedrock_proto::BedrockPeer { host: "192.0.2.20", connected: true, logged_in: true, spawned: true, player_idx: b_safe, entity_id: players.players[b_safe].entity_id, active: true });
+    rt.bedrock_srv.peers.push(bedrock_proto::BedrockPeer { host: "192.0.2.50", connected: true, logged_in: true, spawned: true, player_idx: b_cmd_v, entity_id: players.players[b_cmd_v].entity_id, active: true });
+
+    // Console /ban disconnects online Java and Bedrock targets.
+    let r_bj = command::dispatch("console", true, "/ban JavaVictim griefing", w, players, perms);
+    assert(r_bj.ok && r_bj.action == command::CommandActionKind.BanPlayer);
+    server::apply_console_command_result(r_bj, rt, w, players, mobs, perms, java_srv);
+    assert(java_srv.conns[1].state == java_proto::ConnState.Closed && java_srv.conns[1].tx_error);
+    assert(java_srv.conns[0].state == java_proto::ConnState.Play && !java_srv.conns[0].tx_error);
+
+    let r_bb = command::dispatch("console", true, "/ban BedrockVictim griefing", w, players, perms);
+    assert(r_bb.ok && r_bb.action == command::CommandActionKind.BanPlayer);
+    server::apply_console_command_result(r_bb, rt, w, players, mobs, perms, java_srv);
+    assert(!rt.bedrock_srv.peers[1].active && !players.players[b_con_v].online);
+
+    // Console /ban-ip kicks all Bedrock peers whose host matches target_name, sparing others.
+    let r_bip = command::dispatch("console", true, "/ban-ip 192.0.2.10 spam", w, players, perms);
+    assert(r_bip.ok && r_bip.action == command::CommandActionKind.BanPlayer);
+    server::apply_console_command_result(r_bip, rt, w, players, mobs, perms, java_srv);
+    assert(!rt.bedrock_srv.peers[2].active && !players.players[b_ip_a].online);
+    assert(!rt.bedrock_srv.peers[3].active && !players.players[b_ip_b].online);
+    assert(rt.bedrock_srv.peers[4].active && players.players[b_safe].online);
+
+    // Java chat command router handles BanPlayer.
+    var jcmd: u8[>..] = [];
+    codec::write_string(jcmd, "ban JavaRouterVictim rule");
+    java_proto::handle_java_chat_cmd(java_srv, java_srv.conns[0], jcmd, w, players, perms, mobs);
+    assert(java_srv.conns[2].state == java_proto::ConnState.Closed && java_srv.conns[2].tx_error);
+    assert(java_srv.conns[0].state == java_proto::ConnState.Play && !java_srv.conns[0].tx_error);
+
+    // Bedrock command router handles both /ban and /ban-ip.
+    var bcmd_u: u8[>..] = [];
+    codec::write_string(bcmd_u, "/ban BedrockRouterVictim rule");
+    bedrock_proto::handle_bedrock_command_request(rt.bedrock_srv, 0, bcmd_u, w, players, perms, mobs);
+    assert(!rt.bedrock_srv.peers[5].active && !players.players[b_cmd_v].online);
+
+    var bcmd_ip: u8[>..] = [];
+    codec::write_string(bcmd_ip, "/ban-ip 192.0.2.20 flood");
+    bedrock_proto::handle_bedrock_command_request(rt.bedrock_srv, 0, bcmd_ip, w, players, perms, mobs);
+    assert(!rt.bedrock_srv.peers[4].active && !players.players[b_safe].online);
+    assert(rt.bedrock_srv.peers[0].active && players.players[b_admin].online);
+
+    net::close(c0);
+    net::close(s0);
+    net::close(c1);
+    net::close(s1);
+    net::close(c2);
+    net::close(s2);
+    net::close(lfd);
+    command::reset_bans();
+    command::reset_ip_bans();
+}
+
+fn delete_saved_player_file(pdir: const u8[:], p: player::Player&) {
+    var uuid_buf: u8[>..] = [];
+    player::format_uuid(p.uuid, uuid_buf);
+    var path: u8[>..] = [];
+    format(path, pdir, "/", uuid_buf, ".json");
+    let _ = delete_file(path);
+}
+
+fn test_save_off_and_incremental_player_autosave() {
+    command::reset_admin_state();
+    let wdir = "worlds_test_w12_autosave_tmp";
+    let pdir = "worlds_test_w12_autosave_tmp/playerdata";
+
+    var cfg = config::default_config();
+    cfg.world.world_type = "superflat";
+    cfg.world.persistence = true;
+    cfg.world.directory = "worlds_test_w12_autosave_tmp";
+    cfg.world.autosave_seconds = 1;
+    cfg.extensions.enabled = false;
+
+    var rt = server::Runtime {};
+    var w = world::World {};
+    var perms = permission::Engine {};
+    var players = player::Manager {};
+    var mobs = mob::Store {};
+    var containers = container::Store {};
+    var java_srv = java_proto::Server {};
+    server::init_server(rt, cfg, w, perms);
+
+    world::set_block(w, 1, 4, 1, blocks::SNOW_BLOCK);
+    let cidx = world::find_chunk(w, 0, 0);
+    assert(cidx >= 0 && w.chunks[cidx].dirty);
+
+    let p0 = player::spawn_player(players, "AutoP0", version::Edition.Java, 1.0, 64.0, 0.0, 0);
+    let p_off = player::spawn_player(players, "AutoOff", version::Edition.Java, 2.0, 64.0, 0.0, 0);
+    let _ = player::spawn_player(players, "AutoP1", version::Edition.Java, 3.0, 64.0, 0.0, 0);
+    let _ = player::spawn_player(players, "AutoP2", version::Edition.Java, 4.0, 64.0, 0.0, 0);
+    let _ = player::spawn_player(players, "AutoP3", version::Edition.Java, 5.0, 64.0, 0.0, 0);
+    let _ = player::spawn_player(players, "AutoP4", version::Edition.Java, 6.0, 64.0, 0.0, 0);
+    let p5 = player::spawn_player(players, "AutoP5", version::Edition.Java, 7.0, 64.0, 0.0, 0);
+    // Mark AutoOff offline after spawning all slots so VP-PF07 slot recycling does not reuse p_off for AutoP1.
+    players.players[p_off].online = false;
+
+    // 1. /save-off gates periodic autosave while preserving manual /save-all.
+    let r_off = command::dispatch("console", true, "/save-off", w, players, perms);
+    assert(r_off.ok && !command::g_autosave_enabled);
+    rt.ticks_executed = 20;
+    server::tick_maintenance_phase(rt, w, players, mobs, containers, perms, java_srv, true, 6, clock_ns());
+    assert(!rt.autosave_pending && rt.autosave_player_cursor == 0 && w.chunks[cidx].dirty);
+
+    let r_all = command::dispatch("console", true, "/save-all", w, players, perms);
+    assert(r_all.ok && !w.chunks[cidx].dirty);
+
+    // 2. /save-on resumes incremental player autosave (<= 4 online players per tick).
+    let r_on = command::dispatch("console", true, "/save-on", w, players, perms);
+    assert(r_on.ok && command::g_autosave_enabled);
+    rt.ticks_executed = 20;
+    server::tick_maintenance_phase(rt, w, players, mobs, containers, perms, java_srv, true, 6, clock_ns());
+    assert(rt.autosave_pending && rt.autosave_player_cursor > 0 && rt.autosave_player_cursor <= 5);
+
+    var probe0 = player::Player { uuid: players.players[p0].uuid };
+    var probe_off = player::Player { uuid: players.players[p_off].uuid };
+    var probe5 = player::Player { uuid: players.players[p5].uuid };
+    assert(player_persistence::load_player_by_uuid(pdir, probe0) && probe0.x == 1.0);
+    assert(!player_persistence::load_player_by_uuid(pdir, probe_off));
+    assert(!player_persistence::load_player_by_uuid(pdir, probe5));
+
+    var ticks_needed: i32 = 1;
+    while rt.autosave_pending && ticks_needed < 8 {
+        rt.ticks_executed++;
+        server::tick_maintenance_phase(rt, w, players, mobs, containers, perms, java_srv, true, 6, clock_ns());
+        ticks_needed++;
+    }
+    assert(!rt.autosave_pending && rt.autosave_player_cursor == 0 && ticks_needed >= 2);
+    assert(player_persistence::load_player_by_uuid(pdir, probe5) && probe5.x == 7.0);
+    assert(!player_persistence::load_player_by_uuid(pdir, probe_off));
+
+    // 3. Deterministic cursor progression: 4-player batch skips offline slot, then resets to 0.
+    let b1, m1 = server::save_players_budgeted(rt, players, 4, 60000000000);
+    assert(b1 == 4 && m1 && rt.autosave_player_cursor == 5);
+    let b2, m2 = server::save_players_budgeted(rt, players, 4, 60000000000);
+    assert(b2 == 2 && !m2 && rt.autosave_player_cursor == 0);
+
+    // 4. Exhausted budget stops after first online player and keeps forward progress.
+    let bz, mz = server::save_players_budgeted(rt, players, 4, 0);
+    assert(bz == 1 && mz && rt.autosave_player_cursor == 2);
+
+    // 5. Mid-cycle /save-off pauses an active autosave without advancing cursor.
+    rt.autosave_pending = true;
+    assert(command::dispatch("console", true, "/save-off", w, players, perms).ok);
+    rt.ticks_executed = 40;
+    server::tick_maintenance_phase(rt, w, players, mobs, containers, perms, java_srv, true, 6, clock_ns());
+    assert(rt.autosave_pending && rt.autosave_player_cursor == 2);
+
+    command::reset_admin_state();
+    for &p in players.players {
+        delete_saved_player_file(pdir, p);
+    }
+    let _ = delete_dir(pdir);
+    let _ = delete_file("worlds_test_w12_autosave_tmp/dimensions/region/r.0.0.lwr");
+    let _ = delete_dir("worlds_test_w12_autosave_tmp/dimensions/region");
+    let _ = delete_file("worlds_test_w12_autosave_tmp/dimensions/level.json");
+    let _ = delete_dir("worlds_test_w12_autosave_tmp/dimensions");
+    let _ = delete_dir(wdir);
+}
+
+fn test_java_pose_reach_and_spawn_protection() {
+    // 1. Pose eye-height values and precedence (sleeping > swim/elytra > sneak > stand).
+    assert(anticheat::player_eye_height(false, false, false, false) == 1.62);
+    assert(anticheat::player_eye_height(true, false, false, false) == 1.27);
+    assert(anticheat::player_eye_height(false, true, false, false) == 0.4);
+    assert(anticheat::player_eye_height(false, false, true, false) == 0.4);
+    assert(anticheat::player_eye_height(false, false, false, true) == 0.2);
+    assert(anticheat::player_eye_height(true, true, true, true) == 0.2);
+    assert(anticheat::player_eye_height(true, false, true, false) == 0.4);
+
+    let prev_ac_enabled = anticheat::g_engine.cfg.enabled;
+    anticheat::g_engine.cfg.enabled = true;
+
+    // 2. Direct pose-aware reach discrimination (player feet at y=10.0, overhead block center y=17.5,
+    //    underfoot block center y=4.5, survival MAX_REACH_SURVIVAL=6.0).
+    var prof = anticheat::Profile {};
+    assert(anticheat::check_player_block_reach_dim_eye(0, 0.5, 10.0, 0.5, 1.62, 0, 0, 17, 0, false, prof));
+    assert(!anticheat::check_player_block_reach_dim_eye(0, 0.5, 10.0, 0.5, 1.27, 0, 0, 17, 0, false, prof));
+    assert(!anticheat::check_player_block_reach_dim_eye(0, 0.5, 10.0, 0.5, 0.4, 0, 0, 17, 0, false, prof));
+    assert(!anticheat::check_player_block_reach_dim_eye(0, 0.5, 10.0, 0.5, 0.2, 0, 0, 17, 0, false, prof));
+    // Underfoot: standing (dy=7.12) rejected, swimming (dy=5.90) & sleeping (dy=5.70) accepted.
+    assert(!anticheat::check_player_block_reach_dim_eye(0, 0.5, 10.0, 0.5, 1.62, 0, 0, 4, 0, false, prof));
+    assert(anticheat::check_player_block_reach_dim_eye(0, 0.5, 10.0, 0.5, 0.4, 0, 0, 4, 0, false, prof));
+    assert(anticheat::check_player_block_reach_dim_eye(0, 0.5, 10.0, 0.5, 0.2, 0, 0, 4, 0, false, prof));
+    // Cross-dimension always rejected.
+    assert(!anticheat::check_player_block_reach_dim_eye(0, 0.5, 10.0, 0.5, 1.62, world::DIM_NETHER, 0, 11, 0, false, prof));
+
+    // 3. End-to-end Java break, place, and interact reach honor pose flags.
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 404);
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "PoseTester", version::Edition.Java, 0.5, 10.0, 0.5, 0);
+    var drop_store = drops::Store {};
+    var containers = container::Store {};
+    var jsrv = java_proto::Server {};
+    jsrv.spawn_protection = 0;
+    var conn = java_proto::JavaConn {
+        fd:         -1,
+        state:      java_proto::ConnState.Play,
+        player_idx: pidx,
+        entity_id:  pmgr.players[pidx].entity_id,
+    };
+
+    // within_block_interact_reach: AABB nearest y=17.0, survival range < 5.5.
+    assert(java_proto::within_block_interact_reach(pmgr.players[pidx], 0, 17, 0));
+    pmgr.players[pidx].sneaking = true;
+    assert(!java_proto::within_block_interact_reach(pmgr.players[pidx], 0, 17, 0));
+    pmgr.players[pidx].sneaking = false;
+    pmgr.players[pidx].elytra_flying = true;
+    assert(!java_proto::within_block_interact_reach(pmgr.players[pidx], 0, 17, 0));
+    pmgr.players[pidx].elytra_flying = false;
+    pmgr.players[pidx].sleeping = true;
+    assert(!java_proto::within_block_interact_reach(pmgr.players[pidx], 0, 17, 0));
+    pmgr.players[pidx].sleeping = false;
+
+    // Break overhead stone at (0, 17, 0): rejected when sneaking/elytra/sleeping, allowed standing.
+    var stop_dig: u8[>..] = [];
+    codec::write_i32(stop_dig, 3); // STOP_DESTROY
+    binary::write_u64be(stop_dig, codec::pack_pos(0, 17, 0));
+    stop_dig.push(0);
+    codec::write_i32(stop_dig, 1);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 0, 17, 0, blocks::STONE);
+
+    pmgr.players[pidx].sneaking = true;
+    java_proto::handle_play_player_action(jsrv, conn, stop_dig, w, pmgr, drop_store, containers);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 17, 0) == blocks::STONE);
+    pmgr.players[pidx].sneaking = false;
+
+    pmgr.players[pidx].elytra_flying = true;
+    java_proto::handle_play_player_action(jsrv, conn, stop_dig, w, pmgr, drop_store, containers);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 17, 0) == blocks::STONE);
+    pmgr.players[pidx].elytra_flying = false;
+
+    pmgr.players[pidx].sleeping = true;
+    java_proto::handle_play_player_action(jsrv, conn, stop_dig, w, pmgr, drop_store, containers);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 17, 0) == blocks::STONE);
+    pmgr.players[pidx].sleeping = false;
+
+    java_proto::handle_play_player_action(jsrv, conn, stop_dig, w, pmgr, drop_store, containers);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 17, 0) == blocks::AIR);
+
+    // Place cobblestone at (0, 17, 0) on top of (0, 16, 0): rejected while swimming, allowed standing.
+    world::set_block_dim(w, world::DIM_OVERWORLD, 0, 16, 0, blocks::STONE);
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 2 };
+    pmgr.players[pidx].swimming = true;
+    java_proto::place_java_block(jsrv, conn, 0, 0, 16, 0, 1, 1.0, blocks::STONE, w, pmgr, containers);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 17, 0) == blocks::AIR);
+    assert(pmgr.players[pidx].inventory[0].count == 2);
+
+    pmgr.players[pidx].swimming = false;
+    java_proto::place_java_block(jsrv, conn, 0, 0, 16, 0, 1, 1.0, blocks::STONE, w, pmgr, containers);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 0, 17, 0) == blocks::COBBLESTONE);
+    assert(pmgr.players[pidx].inventory[0].count == 1);
+
+    // 4. Unified spawn protection SSoT via permission::Engine.
+    w.spawn_x = 10;
+    w.spawn_z = -20;
+    jsrv.spawn_protection = 16;
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+
+    // No ops exist -> protection disabled.
+    assert(!java_proto::is_java_spawn_protected_with_perms(jsrv, w, perms, world::DIM_OVERWORLD, "Guest", 10, -20));
+
+    // Level-1 op enables protection and bypasses (case-insensitive); level-0 user does not bypass.
+    permission::set_op_level(perms, "BypassOp", permission::OP_LEVEL_BYPASS);
+    permission::set_op_level(perms, "ZeroUser", permission::OP_LEVEL_NONE);
+    assert(java_proto::is_java_spawn_protected_with_perms(jsrv, w, perms, world::DIM_OVERWORLD, "Guest", 10, -20));
+    assert(java_proto::is_java_spawn_protected_with_perms(jsrv, w, perms, world::DIM_OVERWORLD, "ZeroUser", 10, -20));
+    assert(java_proto::is_java_spawn_protected_with_perms(jsrv, w, perms, world::DIM_OVERWORLD, "Guest", 26, -4));
+    assert(!java_proto::is_java_spawn_protected_with_perms(jsrv, w, perms, world::DIM_OVERWORLD, "Guest", 27, -20));
+    assert(!java_proto::is_java_spawn_protected_with_perms(jsrv, w, perms, world::DIM_OVERWORLD, "Guest", 10, -37));
+    assert(!java_proto::is_java_spawn_protected_with_perms(jsrv, w, perms, world::DIM_OVERWORLD, "Guest", 2147483647, -20));
+    assert(!java_proto::is_java_spawn_protected_with_perms(jsrv, w, perms, world::DIM_NETHER, "Guest", 10, -20));
+    assert(!java_proto::is_java_spawn_protected_with_perms(jsrv, w, perms, world::DIM_END, "Guest", 10, -20));
+    assert(!java_proto::is_java_spawn_protected_with_perms(jsrv, w, perms, world::DIM_OVERWORLD, "BypassOp", 10, -20));
+    assert(!java_proto::is_java_spawn_protected_with_perms(jsrv, w, perms, world::DIM_OVERWORLD, "bypassop", 10, -20));
+
+    jsrv.spawn_protection = 0;
+    assert(!java_proto::is_java_spawn_protected_with_perms(jsrv, w, perms, world::DIM_OVERWORLD, "Guest", 10, -20));
+    jsrv.spawn_protection = -4;
+    assert(!java_proto::is_java_spawn_protected_with_perms(jsrv, w, perms, world::DIM_OVERWORLD, "Guest", 10, -20));
+    jsrv.spawn_protection = 16;
+
+    // 5. Preserved 6-arg is_java_spawn_protected wrapper delegates via permission::Engine SSoT.
+    // Uses access::add (in-memory only, never touches disk/path).
+    var saved_ops: u8[..32][>..] = [];
+    for e in access::g_ops.entries { saved_ops.push(e); }
+    access::g_ops.entries.clear();
+
+    assert(!java_proto::is_java_spawn_protected(jsrv, w, world::DIM_OVERWORLD, "Guest", 10, -20));
+    access::add(access::g_ops, "ServerOp");
+    assert(java_proto::is_java_spawn_protected(jsrv, w, world::DIM_OVERWORLD, "Guest", 10, -20));
+    assert(java_proto::is_java_spawn_protected(jsrv, w, world::DIM_OVERWORLD, "Guest", 26, -36));
+    assert(!java_proto::is_java_spawn_protected(jsrv, w, world::DIM_OVERWORLD, "Guest", 27, -36));
+    assert(!java_proto::is_java_spawn_protected(jsrv, w, world::DIM_NETHER, "Guest", 10, -20));
+    assert(!java_proto::is_java_spawn_protected(jsrv, w, world::DIM_OVERWORLD, "ServerOp", 10, -20));
+    assert(!java_proto::is_java_spawn_protected(jsrv, w, world::DIM_OVERWORLD, "serverop", 10, -20));
+
+    // End-to-end placement blocked for non-op and allowed for op inside spawn radius.
+    let gidx = player::spawn_player(pmgr, "Guest", version::Edition.Java, 10.5, 4.0, -20.5, 0);
+    let oidx = player::spawn_player(pmgr, "ServerOp", version::Edition.Java, 10.5, 4.0, -20.5, 0);
+    pmgr.players[gidx].inventory[0] = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 2 };
+    pmgr.players[oidx].inventory[0] = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 2 };
+    world::set_block_dim(w, world::DIM_OVERWORLD, 12, 4, -20, blocks::STONE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 12, 5, -20, blocks::AIR);
+    var gconn = java_proto::JavaConn { fd: -1, state: java_proto::ConnState.Play, player_idx: gidx, entity_id: pmgr.players[gidx].entity_id };
+    var oconn = java_proto::JavaConn { fd: -1, state: java_proto::ConnState.Play, player_idx: oidx, entity_id: pmgr.players[oidx].entity_id };
+    java_proto::place_java_block(jsrv, gconn, 0, 12, 4, -20, 1, 1.0, blocks::STONE, w, pmgr, containers);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 12, 5, -20) == blocks::AIR);
+    assert(pmgr.players[gidx].inventory[0].count == 2);
+    java_proto::place_java_block(jsrv, oconn, 0, 12, 4, -20, 1, 1.0, blocks::STONE, w, pmgr, containers);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 12, 5, -20) == blocks::COBBLESTONE);
+    assert(pmgr.players[oidx].inventory[0].count == 1);
+
+    access::g_ops.entries.clear();
+    for e in saved_ops { access::g_ops.entries.push(e); }
+    anticheat::g_engine.cfg.enabled = prev_ac_enabled;
 }

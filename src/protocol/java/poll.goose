@@ -14,6 +14,7 @@ import entity.player;
 import entity.player.persistence;
 import entity.mob;
 import entity.boat;
+import command.command;
 import protocol.codec;
 import protocol.java_packets;
 import protocol.java.types;
@@ -25,16 +26,54 @@ import protocol.java.play_actions_containers;
 import protocol.java.respawn;
 
 // Cap packets drained per connection per 50ms tick so a client burst cannot stall the server loop.
+// `RX_BUF_CAP` (32773 = 32 KiB payload + 5-byte VarInt length prefix) is declared alongside `JavaConn.rx_buf` in `types.goose`.
 const MAX_PACKETS_PER_TICK:        i32 = 256;
 const MAX_RX_PACKET_LEN:           i32 = 32768;
-const RX_BUF_CAP:                  i64 = 32768 + 5; // 32 KiB payload + up to 5-byte VarInt length prefix
 const MAXIMUM_UNCOMPRESSED_LENGTH: i32 = 8388608;
+const MAX_PRE_AUTH_CONNS:          i32 = 64;
+const PRE_AUTH_CONNS_MARGIN:       i32 = 32;
+const MAX_PRE_AUTH_CONNS_HARD:     i32 = 512;
+const MAX_PRE_AUTH_CONNS_PER_IP:   i32 = 16;
+const MAX_TOTAL_CONNS_HARD:        i32 = 1024;
+const CONN_REUSE_THRESHOLD:        i64 = 32;
+const PRE_AUTH_IDLE_TIMEOUT_TICKS: i64 = 200; // 10s at 20 Hz for Handshake/Status/Login
+
+// Module-level static zero template so `poll()` never materializes >176 KiB `JavaConn`
+// struct literals on the call stack when growing `s.conns` (BH-R1-229 / VP-PF03).
+var g_zero_java_conn: JavaConn = JavaConn {};
 
 // Module-level scratch buffers reused across ticks/connections to avoid per-tick allocations.
-var g_poll_pkt:  u8[>..] = [];
-var g_ka_pkt:    u8[>..] = [];
-var g_rx_tmp:    u8[>..] = [];
-var g_rx_decomp: u8[>..] = [];
+var g_poll_pkt:               u8[>..] = [];
+var g_ka_pkt:                 u8[>..] = [];
+var g_rx_tmp:                 u8[>..] = [];
+var g_rx_tail_dec:            u8[>..] = [];
+var g_rx_decomp:              u8[>..] = [];
+var g_immediate_respawn_init: bool    = false;
+var g_last_immediate_respawn: bool    = false;
+
+fn reset_immediate_respawn_sync() {
+    g_immediate_respawn_init = false;
+    g_last_immediate_respawn = false;
+}
+
+// Detect per-tick flips of `command::g_gamerules.immediate_respawn` (initialized silently on first tick)
+// and broadcast Java 26.3 GameEvent(11, 1.0/0.0) to all online Play clients (ICR-VP-PL06-02).
+fn sync_immediate_respawn_gamerule(s: Server&) -> bool {
+    let cur = command::g_gamerules.immediate_respawn;
+    if !g_immediate_respawn_init {
+        g_immediate_respawn_init = true;
+        g_last_immediate_respawn = cur;
+        return false;
+    }
+    if cur == g_last_immediate_respawn {
+        return false;
+    }
+    g_last_immediate_respawn = cur;
+    g_poll_pkt.clear();
+    java_packets::encode_immediate_respawn_event(g_poll_pkt, cur);
+    broadcast_play(s, g_poll_pkt);
+    return true;
+}
 
 fn sync_open_furnaces(s: Server&, containers: container::Store&) {
     for &c in s.conns {
@@ -61,6 +100,221 @@ fn sync_open_furnaces(s: Server&, containers: container::Store&) {
     }
 }
 
+fn clear_conn_fd_state(fd: i64) {
+    if fd < 0 { return; }
+    jhs_clear_pending_mandatory_packs(fd);
+    jhs_clear_online_auth(fd);
+    var i: i64 = 0;
+    while i < g_chunk_paces.len {
+        if g_chunk_paces[i].fd == fd {
+            let last = g_chunk_paces.len - 1;
+            if i != last {
+                g_chunk_paces[i] = g_chunk_paces[last];
+            }
+            g_chunk_paces.pop();
+        } else {
+            i++;
+        }
+    }
+}
+
+fn stop(s: Server&) {
+    for &c in s.conns {
+        if c.fd >= 0 {
+            clear_conn_fd_state(c.fd);
+            net::close(c.fd);
+            c.fd = -1;
+            c.state = ConnState.Closed;
+        }
+        c.compression_threshold = -1;
+        c.tx_error = false;
+        c.tx_buf.clear();
+        c.tx_head = 0;
+        c.rx_buf.clear();
+        c.rx_head = 0;
+        c.chunk_queue.clear();
+        c.chunk_q_head = 0;
+    }
+    if s.listen_fd >= 0 {
+        net::close(s.listen_fd);
+        s.listen_fd = -1;
+    }
+}
+
+fn is_conn_rx_encrypted(fd: i64) -> bool {
+    if g_jhs_online_auth.len == 0 || fd < 0 { return false; }
+    let idx = jhs_find_online_auth(fd);
+    return idx >= 0 && g_jhs_online_auth[idx].rx_encrypted;
+}
+
+// Decrypt unconsumed pipelined bytes in place right after a packet handler enables RX encryption (e.g. SB_LOGIN_KEY).
+fn decrypt_rx_tail(fd: i64, use_tmp: bool, c: JavaConn&, start: i64) -> bool {
+    g_rx_tail_dec.clear();
+    if use_tmp {
+        if start < 0 || start >= g_rx_tmp.len { return true; }
+        g_rx_tail_dec.append(g_rx_tmp[start..]);
+        if !jhs_decrypt_rx_in_place(fd, g_rx_tail_dec) {
+            g_rx_tail_dec.clear();
+            return false;
+        }
+        for i in g_rx_tail_dec.len {
+            if start + i < g_rx_tmp.len {
+                g_rx_tmp[start + i] = g_rx_tail_dec[i];
+            }
+        }
+    } else {
+        if start < 0 || start >= c.rx_buf.len { return true; }
+        g_rx_tail_dec.append(c.rx_buf[start..]);
+        if !jhs_decrypt_rx_in_place(fd, g_rx_tail_dec) {
+            g_rx_tail_dec.clear();
+            return false;
+        }
+        for i in g_rx_tail_dec.len {
+            if start + i < c.rx_buf.len {
+                c.rx_buf[start + i] = g_rx_tail_dec[i];
+            }
+        }
+    }
+    g_rx_tail_dec.clear();
+    return true;
+}
+
+fn is_pre_auth_state(st: ConnState) -> bool {
+    return st == ConnState.Handshake || st == ConnState.Status || st == ConnState.Login;
+}
+
+fn pre_auth_conn_limit(s: Server&) -> i32 {
+    if s.max_p >= MAX_PRE_AUTH_CONNS_HARD - PRE_AUTH_CONNS_MARGIN {
+        return MAX_PRE_AUTH_CONNS_HARD;
+    }
+    if s.max_p > MAX_PRE_AUTH_CONNS - PRE_AUTH_CONNS_MARGIN {
+        return s.max_p + PRE_AUTH_CONNS_MARGIN;
+    }
+    return MAX_PRE_AUTH_CONNS;
+}
+
+fn count_pre_auth_conns(s: Server&) -> i32 {
+    var cnt: i32 = 0;
+    for &c in s.conns {
+        if c.fd >= 0 && is_pre_auth_state(c.state) {
+            cnt++;
+        }
+    }
+    return cnt;
+}
+
+fn total_conn_limit(s: Server&, pre_auth_limit: i32) -> i32 {
+    let mp = if s.max_p > 0 { s.max_p } else { 0 };
+    if mp >= MAX_TOTAL_CONNS_HARD - pre_auth_limit {
+        return MAX_TOTAL_CONNS_HARD;
+    }
+    return mp + pre_auth_limit;
+}
+
+fn count_active_conns(s: Server&) -> i32 {
+    var cnt: i32 = 0;
+    for &c in s.conns {
+        if c.fd >= 0 && c.state != ConnState.Closed {
+            cnt++;
+        }
+    }
+    return cnt;
+}
+
+fn peer_ip_eq(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+fn count_pre_auth_conns_for_ip(s: Server&, ip: const u8[:]) -> i32 {
+    if ip.len == 0 { return 0; }
+    var cnt: i32 = 0;
+    for &c in s.conns {
+        if c.fd >= 0 && is_pre_auth_state(c.state) && peer_ip_eq(c.peer_ip, ip) {
+            cnt++;
+        }
+    }
+    return cnt;
+}
+
+// Reset a closed `JavaConn` slot in place without constructing a >176 KiB stack literal
+// or zero-filling unused tails of `rx_buf`/`tx_buf`/`loaded_chunks`/`chunk_queue` (BH-R1-229).
+fn reset_java_conn_in_place(c: JavaConn&, cfd: i64, tick: i64, peer_ip: const u8[:]) {
+    c.fd = cfd;
+    c.peer_ip.clear();
+    for pi in peer_ip.len {
+        if pi < 46 { c.peer_ip.push(peer_ip[pi]); }
+    }
+    c.state = ConnState.Handshake;
+    c.protocol_version = 0;
+    c.username.clear();
+    c.player_idx = -1;
+    c.entity_id = 0;
+    c.last_cx = 0;
+    c.last_cz = 0;
+    c.client_view_dist = 0;
+    c.pending_teleport_id = 0;
+    c.compression_threshold = -1;
+    c.keep_alive_tick = tick;
+    c.last_keep_alive_id = -1;
+    c.tx_error = false;
+    c.death_sent = false;
+    c.pending_death_health = false;
+    c.respawn_tick = -1;
+    c.receives_waypoints = false;
+    for i in 3 { c.tracked_motion[i] = 0.0; }
+    c.login_finished_sent = false;
+    c.cfg_known_packs_ack = false;
+    c.cfg_registries_sent = false;
+    c.cfg_wait_polls = 0;
+    c.open_window_id = 0;
+    c.next_window_id = 1;
+    c.open_window_type = 0;
+    c.open_is_ender_chest = false;
+    c.open_bx = 0;
+    c.open_by = 0;
+    c.open_bz = 0;
+    c.open_dim = 0;
+    c.state_id = 1;
+    c.cursor = item::empty_stack();
+    c.drag_active = false;
+    c.drag_mode = 0;
+    c.drag_win_id = 0;
+    c.drag_slots.clear();
+    for i in 9 { c.craft_grid[i] = item::empty_stack(); }
+    for i in 2 { c.enchant_slots[i] = item::empty_stack(); }
+    for i in 3 {
+        c.enchant_costs[i] = 0;
+        c.enchant_ids[i] = 0;
+        c.enchant_lvls[i] = 0;
+    }
+    c.enchant_bookshelves = 0;
+    c.loaded_chunks.clear();
+    c.chunk_queue.clear();
+    c.chunk_q_head = 0;
+    c.initial_chunk_sent = false;
+    c.rx_buf.clear();
+    c.rx_head = 0;
+    c.tx_buf.clear();
+    c.tx_head = 0;
+}
+
+// Trim trailing closed slots above CONN_REUSE_THRESHOLD so burst allocations do not stay pinned,
+// while preserving index stability below 32 slots expected by protocol tests.
+fn trim_trailing_closed_conns(s: Server&) {
+    while s.conns.len > CONN_REUSE_THRESHOLD {
+        let last = s.conns.len - 1;
+        if s.conns[last].fd < 0 && s.conns[last].state == ConnState.Closed {
+            s.conns.pop();
+        } else {
+            break;
+        }
+    }
+}
+
 fn disconnect_java_conn(
     s:          Server&,
     c:          JavaConn&,
@@ -70,10 +324,12 @@ fn disconnect_java_conn(
     reason:     const u8[:],
 ) {
     if c.fd >= 0 {
+        clear_conn_fd_state(c.fd);
         net::close(c.fd);
     }
     c.fd = -1;
     c.state = ConnState.Closed;
+    c.compression_threshold = -1;
     close_open_barrel_for_conn(s, c, w, pmgr);
     c.open_window_id = 0;
     c.open_window_type = 0;
@@ -204,23 +460,50 @@ fn poll(
     s.tick_count++;
     begin_chunk_tick();
 
+    let pre_auth_limit = pre_auth_conn_limit(s);
+    let total_limit = total_conn_limit(s, pre_auth_limit);
+    var pre_auth_cnt = count_pre_auth_conns(s);
+    var active_cnt = count_active_conns(s);
     var accepted = 0;
     while accepted < 16 {
         let cfd = net::tcp_accept(s.listen_fd);
         if cfd < 0 { break; }
+        if pre_auth_cnt >= pre_auth_limit || active_cnt >= total_limit {
+            net::close(cfd);
+            accepted++;
+            continue;
+        }
+        g_poll_pkt.clear();
+        var pip_len: i64 = 0;
+        if net::tcp_peer_ip(cfd, g_poll_pkt) {
+            pip_len = if g_poll_pkt.len < 46 { g_poll_pkt.len } else { 46 };
+        }
+        if pip_len > 0 && count_pre_auth_conns_for_ip(s, g_poll_pkt[..pip_len]) >= MAX_PRE_AUTH_CONNS_PER_IP {
+            g_poll_pkt.clear();
+            net::close(cfd);
+            accepted++;
+            continue;
+        }
         var reused = false;
-        if s.conns.len >= 32 {
+        if s.conns.len >= CONN_REUSE_THRESHOLD {
             for &slot in s.conns {
                 if slot.fd < 0 && slot.state == ConnState.Closed {
-                    slot = JavaConn { fd: cfd, keep_alive_tick: s.tick_count };
+                    reset_java_conn_in_place(slot, cfd, s.tick_count, g_poll_pkt[..pip_len]);
                     reused = true;
                     break;
                 }
             }
         }
         if !reused {
-            s.conns.push(JavaConn { fd: cfd, keep_alive_tick: s.tick_count });
+            s.conns.push(g_zero_java_conn);
+            let nidx = s.conns.len - 1;
+            s.conns[nidx].fd = cfd;
+            s.conns[nidx].keep_alive_tick = s.tick_count;
+            for pi in pip_len { s.conns[nidx].peer_ip.push(g_poll_pkt[pi]); }
         }
+        g_poll_pkt.clear();
+        pre_auth_cnt++;
+        active_cnt++;
         accepted++;
     }
 
@@ -256,6 +539,7 @@ fn poll(
         }
     }
 
+    let _ = sync_immediate_respawn_gamerule(s);
     begin_move_batch(s);
     for &c in s.conns {
         if c.fd < 0 { continue; }
@@ -282,24 +566,38 @@ fn poll(
                         sync_player_respawn(s, c, pmgr, mobs, drop_store);
                     }
                     let p .= pmgr.players[pidx];
-                    if c.pending_death_health {
+                    let is_dead = !p.alive || p.health <= 0.0;
+                    if !is_dead {
+                        // Clear stale death flags if the player revived outside begin_player_respawn.
                         c.pending_death_health = false;
-                        g_poll_pkt.clear();
-                        java_packets::encode_set_health(g_poll_pkt, 0.0, p.hunger_state.food, p.hunger_state.saturation);
-                        send_conn(c, g_poll_pkt);
-                    }
-                    if (!p.alive || p.health <= 0.0) && !c.death_sent {
-                        c.death_sent = true;
-                        g_poll_pkt.clear();
-                        java_packets::encode_set_health(g_poll_pkt, 0.0, p.hunger_state.food, p.hunger_state.saturation);
-                        let kill_msg: const u8[:] = if p.pending_death_msg.len > 0 { p.pending_death_msg } else { "You died!" };
-                        java_packets::encode_player_combat_kill(g_poll_pkt, p.entity_id, kill_msg);
-                        send_conn(c, g_poll_pkt);
-                        g_poll_pkt.clear();
-                        java_packets::encode_entity_event(g_poll_pkt, p.entity_id, java_packets::ENTITY_EVENT_DEATH);
-                        let death_dim = p.dim;
-                        let death_eid = p.entity_id;
-                        send_observers_then_owner_dim(s, pmgr, death_dim, death_eid, g_poll_pkt);
+                        c.death_sent = false;
+                    } else {
+                        if c.pending_death_health {
+                            c.pending_death_health = false;
+                            g_poll_pkt.clear();
+                            java_packets::encode_set_health(g_poll_pkt, 0.0, p.hunger_state.food, p.hunger_state.saturation);
+                            send_conn(c, g_poll_pkt);
+                        }
+                        if !c.death_sent {
+                            c.death_sent = true;
+                            apply_player_death_drops(p);
+                            if !command::g_gamerules.keep_inventory {
+                                drop_conn_transient_items(c, p);
+                            }
+                            g_poll_pkt.clear();
+                            if command::g_gamerules.immediate_respawn {
+                                java_packets::encode_immediate_respawn_event(g_poll_pkt, true);
+                            }
+                            java_packets::encode_set_health(g_poll_pkt, 0.0, p.hunger_state.food, p.hunger_state.saturation);
+                            let kill_msg: const u8[:] = if p.pending_death_msg.len > 0 { p.pending_death_msg } else { "You died!" };
+                            java_packets::encode_player_combat_kill(g_poll_pkt, p.entity_id, kill_msg);
+                            send_conn(c, g_poll_pkt);
+                            g_poll_pkt.clear();
+                            java_packets::encode_entity_event(g_poll_pkt, p.entity_id, java_packets::ENTITY_EVENT_DEATH);
+                            let death_dim = p.dim;
+                            let death_eid = p.entity_id;
+                            send_observers_then_owner_dim(s, pmgr, death_dim, death_eid, g_poll_pkt);
+                        }
                     }
                 }
                 if send_ka {
@@ -316,16 +614,16 @@ fn poll(
         let ka_timed_out = match c.state {
             Play => (s.tick_count - c.keep_alive_tick) > 400,
             Configuration => (s.tick_count - c.keep_alive_tick) > 600,
-            _ => (s.tick_count - c.keep_alive_tick) > 600,
+            _ => (s.tick_count - c.keep_alive_tick) > PRE_AUTH_IDLE_TIMEOUT_TICKS,
         };
         if c.tx_error || ka_timed_out {
             disconnect_java_conn(s, c, w, pmgr, drop_store, if c.tx_error { "connection reset" } else { "timed out" });
             continue;
         }
-        if c.rx_head > 0 && c.rx_buf.len >= RX_BUF_CAP {
+        if c.rx_head > 0 && (RX_BUF_CAP - c.rx_buf.len) < 16384 {
             compact_rx_buf(c);
         }
-        let avail = RX_BUF_CAP - c.rx_buf.len;
+        let avail = if c.rx_buf.len < RX_BUF_CAP { RX_BUF_CAP - c.rx_buf.len } else { 0 };
         var use_tmp = false;
         if avail > 0 {
             g_rx_tmp.clear();
@@ -336,6 +634,14 @@ fn poll(
                 continue;
             }
             if n > 0 {
+                if !jhs_decrypt_rx_in_place(c.fd, g_rx_tmp) {
+                    disconnect_java_conn(s, c, w, pmgr, drop_store, "decryption failed");
+                    continue;
+                }
+                if g_rx_tmp.len > avail {
+                    disconnect_java_conn(s, c, w, pmgr, drop_store, "rx buffer overflow");
+                    continue;
+                }
                 if c.rx_buf.len == 0 {
                     use_tmp = true;
                 } else {
@@ -343,10 +649,11 @@ fn poll(
                 }
             }
         }
-        let rx_src: const u8[:] = if use_tmp { g_rx_tmp } else { c.rx_buf };
+        let rx_len: i64 = if use_tmp { g_rx_tmp.len } else { c.rx_buf.len };
         var consumed:     i64 = if use_tmp || c.rx_head < 0 { 0 } else { c.rx_head };
         var pkts_handled: i32 = 0;
-        while consumed < rx_src.len && pkts_handled < MAX_PACKETS_PER_TICK {
+        while consumed < rx_len && pkts_handled < MAX_PACKETS_PER_TICK {
+            let rx_src: const u8[:] = if use_tmp { g_rx_tmp } else { c.rx_buf };
             var plen: i32  = 0;
             var vn:   i64  = 0;
             var ok:   bool = false;
@@ -359,21 +666,22 @@ fn poll(
                 plen, vn, ok = codec::read_i32(rx_src, consumed);
             }
             if !ok {
-                if rx_src.len - consumed >= 5 {
+                if rx_len - consumed >= 5 {
                     disconnect_java_conn(s, c, w, pmgr, drop_store, "malformed packet length");
-                    consumed = rx_src.len;
+                    consumed = rx_len;
                 }
                 break;
             }
             if plen <= 0 || plen > MAX_RX_PACKET_LEN || vn <= 0 || (vn + plen) > RX_BUF_CAP {
                 disconnect_java_conn(s, c, w, pmgr, drop_store, "invalid packet length");
-                consumed = rx_src.len;
+                consumed = rx_len;
                 break;
             }
             let frame_start = consumed + vn;
             let frame_end = frame_start + plen;
-            if frame_start < 0 || frame_end < frame_start || frame_end > rx_src.len { break; }
+            if frame_start < 0 || frame_end < frame_start || frame_end > rx_len { break; }
             let raw_frame = rx_src[frame_start..frame_end];
+            let was_rx_encrypted = is_conn_rx_encrypted(c.fd);
             if c.compression_threshold >= 0 {
                 if raw_frame.len >= 2 && raw_frame[0] == 0 && raw_frame[1] < 0x80 {
                     handle_packet(s, c, raw_frame[1], raw_frame[2..], w, pmgr, perms, drop_store, mobs, containers);
@@ -381,12 +689,12 @@ fn poll(
                     let data_len, dvn, dok = codec::read_i32(raw_frame, 0);
                     if !dok || dvn <= 0 || dvn > raw_frame.len {
                         disconnect_java_conn(s, c, w, pmgr, drop_store, "malformed compressed frame");
-                        consumed = rx_src.len;
+                        consumed = rx_len;
                         break;
                     }
                     if data_len < 0 || data_len > MAXIMUM_UNCOMPRESSED_LENGTH {
                         disconnect_java_conn(s, c, w, pmgr, drop_store, "oversized compressed frame");
-                        consumed = rx_src.len;
+                        consumed = rx_len;
                         break;
                     }
                     if data_len == 0 {
@@ -394,26 +702,26 @@ fn poll(
                         let pid, idn, idok = codec::read_i32(inner, 0);
                         if !idok || idn <= 0 || idn > inner.len {
                             disconnect_java_conn(s, c, w, pmgr, drop_store, "malformed packet id");
-                            consumed = rx_src.len;
+                            consumed = rx_len;
                             break;
                         }
                         handle_packet(s, c, pid, inner[idn..], w, pmgr, perms, drop_store, mobs, containers);
                     } else {
                         if data_len < c.compression_threshold {
                             disconnect_java_conn(s, c, w, pmgr, drop_store, "compressed frame below threshold");
-                            consumed = rx_src.len;
+                            consumed = rx_len;
                             break;
                         }
                         g_rx_decomp.clear();
                         if !net::zlib_decompress_limit(raw_frame[dvn..], data_len, g_rx_decomp) || g_rx_decomp.len != data_len {
                             disconnect_java_conn(s, c, w, pmgr, drop_store, "invalid compressed frame");
-                            consumed = rx_src.len;
+                            consumed = rx_len;
                             break;
                         }
                         let pid, idn, idok = codec::read_i32(g_rx_decomp, 0);
                         if !idok || idn <= 0 || idn > g_rx_decomp.len {
                             disconnect_java_conn(s, c, w, pmgr, drop_store, "malformed compressed packet id");
-                            consumed = rx_src.len;
+                            consumed = rx_len;
                             break;
                         }
                         handle_packet(s, c, pid, g_rx_decomp[idn..], w, pmgr, perms, drop_store, mobs, containers);
@@ -428,15 +736,27 @@ fn poll(
                 }
             }
             if c.fd < 0 || c.state == ConnState.Closed {
-                consumed = rx_src.len;
+                consumed = rx_len;
                 break;
             }
             consumed = frame_end;
+            if !was_rx_encrypted && is_conn_rx_encrypted(c.fd) && consumed < rx_len {
+                if !decrypt_rx_tail(c.fd, use_tmp, c, consumed) {
+                    disconnect_java_conn(s, c, w, pmgr, drop_store, "decryption failed");
+                    consumed = rx_len;
+                    break;
+                }
+            }
             pkts_handled++;
         }
         if use_tmp {
             if c.fd >= 0 && c.state != ConnState.Closed && consumed < g_rx_tmp.len {
-                c.rx_buf.append(g_rx_tmp[consumed..]);
+                let tail_len = g_rx_tmp.len - consumed;
+                if c.rx_buf.len > RX_BUF_CAP || tail_len > (RX_BUF_CAP - c.rx_buf.len) {
+                    disconnect_java_conn(s, c, w, pmgr, drop_store, "rx buffer overflow");
+                } else {
+                    c.rx_buf.append(g_rx_tmp[consumed..]);
+                }
             }
             c.rx_head = 0;
         } else {
@@ -457,5 +777,7 @@ fn poll(
         }
     }
     end_move_batch(s);
+    let _ = sync_immediate_respawn_gamerule(s);
     flush_all_tx(s);
+    trim_trailing_closed_conns(s);
 }

@@ -5,7 +5,10 @@
 //
 // Public invariants:
 // - Fixed-capacity inline octave stacks (`MAX_NOISE_OCTAVES = 32`, `NoiseLayer[..32]`) with zero dynamic allocation.
-// - Coordinates wrap modulo `WRAP_PERIOD = 2^25` (`33554432.0`) before lattice sampling for Java 26.3 float parity.
+// - Coordinates wrap modulo `WRAP_PERIOD = 2^25` (`33554432.0`) before lattice sampling.
+// - Internal fade/lerp/grad_dot and octave accumulation execute in `f64` (VP-WG02.md:20) while preserving
+//   all exported `f32` signatures. Note: Java 26.3 `PerlinNoise.sampleAndLerp` / `NoiseStack$Perlin.get`
+//   evaluate in `f32` after `f64` coordinate wrapping; `f64` evaluation remains within `4.7e-7` (`<< 1e-5`).
 namespace worldgen;
 
 import std;
@@ -32,7 +35,7 @@ struct ImprovedNoise {
 struct NoiseLayer {
     noise: ImprovedNoise = ImprovedNoise {},
     freq:  f64           = 0.0,
-    amp:   f32           = 0.0,
+    amp:   f64           = 0.0,
 }
 
 struct PerlinNoise {
@@ -48,15 +51,15 @@ fn noise_wrap(v: f64) -> f64 {
     return v - floor(v / WRAP_PERIOD + 0.5) * WRAP_PERIOD;
 }
 
-fn fade_f32(t: f32) -> f32 {
+fn fade_f64(t: f64) -> f64 {
     return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
 
-fn lerp_f32(t: f32, a: f32, b: f32) -> f32 {
+fn lerp_f64(t: f64, a: f64, b: f64) -> f64 {
     return a + t * (b - a);
 }
 
-fn grad_dot(hash: i32, x: f32, y: f32, z: f32) -> f32 {
+fn grad_dot_f64(hash: i32, x: f64, y: f64, z: f64) -> f64 {
     let h = hash & 15;
     if h == 0 { return x + y; }
     if h == 1 { return -x + y; }
@@ -74,6 +77,25 @@ fn grad_dot(hash: i32, x: f32, y: f32, z: f32) -> f32 {
     if h == 13 { return -y + z; }
     if h == 14 { return -x + y; }
     return -y - z;
+}
+
+fn fade_f32(t: f32) -> f32 {
+    let td: f64 = t;
+    return fade_f64(td) as f32;
+}
+
+fn lerp_f32(t: f32, a: f32, b: f32) -> f32 {
+    let td: f64 = t;
+    let ad: f64 = a;
+    let bd: f64 = b;
+    return lerp_f64(td, ad, bd) as f32;
+}
+
+fn grad_dot(hash: i32, x: f32, y: f32, z: f32) -> f32 {
+    let xd: f64 = x;
+    let yd: f64 = y;
+    let zd: f64 = z;
+    return grad_dot_f64(hash, xd, yd, zd) as f32;
 }
 
 fn improved_noise_from_xoroshiro(r: XoroshiroRandom&) -> ImprovedNoise {
@@ -114,7 +136,7 @@ fn permute(n: const ImprovedNoise&, i: i32) -> i32 {
     return n.p[(i & 255) as i64];
 }
 
-fn sample_and_lerp(n: const ImprovedNoise&, ix: i32, iy: i32, iz: i32, fx: f32, fy: f32, fz: f32) -> f32 {
+fn sample_and_lerp_f64(n: const ImprovedNoise&, ix: i32, iy: i32, iz: i32, fx: f64, fy: f64, fz: f64) -> f64 {
     let a = permute(n, ix);
     let b = permute(n, ix + 1);
     let aa = permute(n, a + iy);
@@ -122,29 +144,36 @@ fn sample_and_lerp(n: const ImprovedNoise&, ix: i32, iy: i32, iz: i32, fx: f32, 
     let ba = permute(n, b + iy);
     let bb = permute(n, b + iy + 1);
 
-    let g000 = grad_dot(permute(n, aa + iz), fx, fy, fz);
-    let g100 = grad_dot(permute(n, ba + iz), fx - 1.0, fy, fz);
-    let g010 = grad_dot(permute(n, ab + iz), fx, fy - 1.0, fz);
-    let g110 = grad_dot(permute(n, bb + iz), fx - 1.0, fy - 1.0, fz);
-    let g001 = grad_dot(permute(n, aa + iz + 1), fx, fy, fz - 1.0);
-    let g101 = grad_dot(permute(n, ba + iz + 1), fx - 1.0, fy, fz - 1.0);
-    let g011 = grad_dot(permute(n, ab + iz + 1), fx, fy - 1.0, fz - 1.0);
-    let g111 = grad_dot(permute(n, bb + iz + 1), fx - 1.0, fy - 1.0, fz - 1.0);
+    let g000 = grad_dot_f64(permute(n, aa + iz), fx, fy, fz);
+    let g100 = grad_dot_f64(permute(n, ba + iz), fx - 1.0, fy, fz);
+    let g010 = grad_dot_f64(permute(n, ab + iz), fx, fy - 1.0, fz);
+    let g110 = grad_dot_f64(permute(n, bb + iz), fx - 1.0, fy - 1.0, fz);
+    let g001 = grad_dot_f64(permute(n, aa + iz + 1), fx, fy, fz - 1.0);
+    let g101 = grad_dot_f64(permute(n, ba + iz + 1), fx - 1.0, fy, fz - 1.0);
+    let g011 = grad_dot_f64(permute(n, ab + iz + 1), fx, fy - 1.0, fz - 1.0);
+    let g111 = grad_dot_f64(permute(n, bb + iz + 1), fx - 1.0, fy - 1.0, fz - 1.0);
 
-    let u = fade_f32(fx);
-    let v = fade_f32(fy);
-    let w = fade_f32(fz);
+    let u = fade_f64(fx);
+    let v = fade_f64(fy);
+    let w = fade_f64(fz);
 
-    let x00 = lerp_f32(u, g000, g100);
-    let x10 = lerp_f32(u, g010, g110);
-    let x01 = lerp_f32(u, g001, g101);
-    let x11 = lerp_f32(u, g011, g111);
-    let y0 = lerp_f32(v, x00, x10);
-    let y1 = lerp_f32(v, x01, x11);
-    return lerp_f32(w, y0, y1);
+    let x00 = lerp_f64(u, g000, g100);
+    let x10 = lerp_f64(u, g010, g110);
+    let x01 = lerp_f64(u, g001, g101);
+    let x11 = lerp_f64(u, g011, g111);
+    let y0 = lerp_f64(v, x00, x10);
+    let y1 = lerp_f64(v, x01, x11);
+    return lerp_f64(w, y0, y1);
 }
 
-fn improved_noise_sample(n: const ImprovedNoise&, x: f64, y: f64, z: f64) -> f32 {
+fn sample_and_lerp(n: const ImprovedNoise&, ix: i32, iy: i32, iz: i32, fx: f32, fy: f32, fz: f32) -> f32 {
+    let fxd: f64 = fx;
+    let fyd: f64 = fy;
+    let fzd: f64 = fz;
+    return sample_and_lerp_f64(n, ix, iy, iz, fxd, fyd, fzd) as f32;
+}
+
+fn improved_noise_sample_f64(n: const ImprovedNoise&, x: f64, y: f64, z: f64) -> f64 {
     let dx = noise_wrap(x) + n.xo;
     let dy = noise_wrap(y) + n.yo;
     let dz = noise_wrap(z) + n.zo;
@@ -161,10 +190,11 @@ fn improved_noise_sample(n: const ImprovedNoise&, x: f64, y: f64, z: f64) -> f32
     let ix = flx as i32;
     let iy = fly as i32;
     let iz = flz as i32;
-    let fx = (dx - flx) as f32;
-    let fy = (dy - fly) as f32;
-    let fz = (dz - flz) as f32;
-    return sample_and_lerp(n, ix, iy, iz, fx, fy, fz);
+    return sample_and_lerp_f64(n, ix, iy, iz, dx - flx, dy - fly, dz - flz);
+}
+
+fn improved_noise_sample(n: const ImprovedNoise&, x: f64, y: f64, z: f64) -> f32 {
+    return improved_noise_sample_f64(n, x, y, z) as f32;
 }
 
 fn improved_noise_sample_2d(n: const ImprovedNoise&, x: f64, z: f64) -> f32 {
@@ -177,19 +207,28 @@ fn perlin_noise_empty() -> PerlinNoise {
     return PerlinNoise {};
 }
 
-fn perlin_noise_add_layer(p: PerlinNoise&, n: ImprovedNoise, freq: f64, amp: f32) {
+fn perlin_noise_add_layer_f64(p: PerlinNoise&, n: ImprovedNoise, freq: f64, amp: f64) {
     assert(p.layers.len < 32);
     p.layers.push(NoiseLayer { noise: n, freq: freq, amp: amp });
 }
 
-fn perlin_noise_sample(p: const PerlinNoise&, x: f64, y: f64, z: f64) -> f32 {
-    var acc: f32 = 0.0;
+fn perlin_noise_add_layer(p: PerlinNoise&, n: ImprovedNoise, freq: f64, amp: f32) {
+    let amp_d: f64 = amp;
+    perlin_noise_add_layer_f64(p, n, freq, amp_d);
+}
+
+fn perlin_noise_sample_f64(p: const PerlinNoise&, x: f64, y: f64, z: f64) -> f64 {
+    var acc: f64 = 0.0;
     for i in p.layers.len {
         let freq = p.layers[i].freq;
-        let v = improved_noise_sample(p.layers[i].noise, x * freq, y * freq, z * freq);
+        let v = improved_noise_sample_f64(p.layers[i].noise, x * freq, y * freq, z * freq);
         acc += v * p.layers[i].amp;
     }
     return acc;
+}
+
+fn perlin_noise_sample(p: const PerlinNoise&, x: f64, y: f64, z: f64) -> f32 {
+    return perlin_noise_sample_f64(p, x, y, z) as f32;
 }
 
 // --- NormalNoise (Double-Perlin Parity & Java 26.3 Builder) ---
@@ -218,8 +257,8 @@ fn build_parity_perlin(r: XoroshiroRandom&, first_octave: i32, amplitudes: const
             let oct_name = str("octave_", first_octave + (i as i32));
             var oct_rng = xoroshiro_pos_from_hash(pos, oct_name);
             let pn = improved_noise_from_xoroshiro(oct_rng);
-            let amp = (a * val_factor * value_scale) as f32;
-            perlin_noise_add_layer(stack, pn, freq, amp);
+            let amp = a * val_factor * value_scale;
+            perlin_noise_add_layer_f64(stack, pn, freq, amp);
         }
         freq *= 2.0;
         val_factor *= 0.5;
@@ -259,9 +298,15 @@ fn normal_noise_create_263(
     var amps:   f64[..32] = [];
     var sum_w:  f64       = 0.0;
     var sum_sq: f64       = 0.0;
+    var min_nz: i32       = 2147483647;
+    var max_nz: i32       = -2147483647;
     var i:      i32       = 0;
     while i < octave_count {
         let mod_val = if i < amp_modifiers.len { amp_modifiers[i as i64] } else { 1.0 };
+        if mod_val != 0.0 {
+            if i < min_nz { min_nz = i; }
+            if i > max_nz { max_nz = i; }
+        }
         let w = mod_val * pow(2.0, (octave_count - 1 - i) as f64);
         amps.push(w);
         sum_w += w;
@@ -279,7 +324,8 @@ fn normal_noise_create_263(
         let combined_std = sqrt(2.0 * sum_sq) * PERLIN_STD_DEV;
         scale = base_amplitude * (TARGET_DEVIATION / combined_std) * (sum_w / top_pow);
     } else if normalize_mode == NORM_LEGACY && denom > 0.0 {
-        let vf = (TARGET_DEVIATION * 0.5) / expected_deviation_legacy(octave_count - 1);
+        let span = if max_nz >= min_nz { max_nz - min_nz } else { 0 };
+        let vf = (TARGET_DEVIATION * 0.5) / expected_deviation_legacy(span);
         scale = base_amplitude * vf / denom;
     }
 
@@ -293,7 +339,7 @@ fn normal_noise_create_263(
             let oct_name = str("octave_", base_octave + k);
             var oct_rng = xoroshiro_pos_from_hash(pos1, oct_name);
             let pn = improved_noise_from_xoroshiro(oct_rng);
-            perlin_noise_add_layer(first, pn, freq, (w * scale) as f32);
+            perlin_noise_add_layer_f64(first, pn, freq, w * scale);
         }
         freq *= 2.0;
         k++;
@@ -309,7 +355,7 @@ fn normal_noise_create_263(
             let oct_name = str("octave_", base_octave + k);
             var oct_rng = xoroshiro_pos_from_hash(pos2, oct_name);
             let pn = improved_noise_from_xoroshiro(oct_rng);
-            perlin_noise_add_layer(second, pn, freq, (w * scale) as f32);
+            perlin_noise_add_layer_f64(second, pn, freq, w * scale);
         }
         freq *= 2.0;
         k++;
@@ -318,9 +364,13 @@ fn normal_noise_create_263(
     return NormalNoise { first: first, second: second };
 }
 
-fn normal_noise_sample(n: const NormalNoise&, x: f64, y: f64, z: f64) -> f32 {
+fn normal_noise_sample_f64(n: const NormalNoise&, x: f64, y: f64, z: f64) -> f64 {
     let x2 = x * INPUT_FACTOR;
     let y2 = y * INPUT_FACTOR;
     let z2 = z * INPUT_FACTOR;
-    return perlin_noise_sample(n.first, x, y, z) + perlin_noise_sample(n.second, x2, y2, z2);
+    return perlin_noise_sample_f64(n.first, x, y, z) + perlin_noise_sample_f64(n.second, x2, y2, z2);
+}
+
+fn normal_noise_sample(n: const NormalNoise&, x: f64, y: f64, z: f64) -> f32 {
+    return normal_noise_sample_f64(n, x, y, z) as f32;
 }

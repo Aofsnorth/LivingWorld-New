@@ -22,6 +22,7 @@ import protocol.java.play_actions_quickmove;
 const TP_GRACE_NS_SNAPBACK:    i64 = 600000000;
 const TP_ID_SNAPBACK:          i32 = 999;
 const EFFECT_RELAY_STEP_SOUND: u8  = 3;
+const JUMP_DEG2RAD_F32:        f32 = 0.017453292; // (float)(Math.PI / 180.0) in LivingEntity.jumpFromGround
 
 // Module-level reusable scratch buffers for 20 Hz Java movement hot paths.
 var g_pw_pkt:          u8[>..]                      = [];
@@ -104,10 +105,23 @@ fn append_move_entity_rot_frame(
     out.push(java_packets::deg_to_angle(pitch));
 }
 
+fn all_play_conns_in_dim(s: Server&, pmgr: player::Manager&, dim: i32) -> bool {
+    for i in s.conns.len {
+        let oc .= s.conns[i];
+        if oc.fd < 0 || oc.state != ConnState.Play { continue; }
+        if oc.player_idx < 0 || oc.player_idx >= pmgr.players.len || pmgr.players[oc.player_idx].dim != dim {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Single-pass, zero-allocation movement broadcast that frames directly into g_pw_framed / g_pw_pkt
 // once on the first Play observer instead of double-scanning s.conns and re-parsing VarInt headers.
 fn broadcast_move_pos_sync_fast(
     s:          Server&,
+    pmgr:       player::Manager&,
+    src_dim:    i32,
     exclude_fd: i64,
     entity_id:  i32,
     nx:         f64,
@@ -121,7 +135,8 @@ fn broadcast_move_pos_sync_fast(
     let max_plen: i32 = (codec::varint_len_u32(java_packets::CB_PLAY_ENTITY_POS_SYNC as! u32)
         + codec::varint_len_u32(entity_id as! u32)
         + 34) as i32;
-    if g_move_batch_active && !g_damage_trace_enabled && (g_move_batch_thresh < 0 || g_move_batch_thresh > max_plen) {
+    if g_move_batch_active && !g_damage_trace_enabled && (g_move_batch_thresh < 0 || g_move_batch_thresh > max_plen)
+        && all_play_conns_in_dim(s, pmgr, src_dim) {
         for k in g_move_batch_fds.len {
             if g_move_batch_fds[k] == exclude_fd {
                 flush_move_batch(s);
@@ -147,6 +162,7 @@ fn broadcast_move_pos_sync_fast(
     for i in s.conns.len {
         let c .= s.conns[i];
         if c.fd < 0 || c.fd == exclude_fd || c.state != ConnState.Play { continue; }
+        if c.player_idx < 0 || c.player_idx >= pmgr.players.len || pmgr.players[c.player_idx].dim != src_dim { continue; }
         let thresh = c.compression_threshold;
         if thresh < 0 {
             if !raw_ready {
@@ -205,6 +221,8 @@ fn broadcast_move_pos_sync_fast(
 
 fn broadcast_move_rot_fast(
     s:          Server&,
+    pmgr:       player::Manager&,
+    src_dim:    i32,
     exclude_fd: i64,
     entity_id:  i32,
     yaw:        f32,
@@ -214,7 +232,8 @@ fn broadcast_move_rot_fast(
     let max_plen: i32 = (codec::varint_len_u32(java_packets::CB_PLAY_MOVE_ENTITY_ROT as! u32)
         + codec::varint_len_u32(entity_id as! u32)
         + 3) as i32;
-    if g_move_batch_active && !g_damage_trace_enabled && (g_move_batch_thresh < 0 || g_move_batch_thresh > max_plen) {
+    if g_move_batch_active && !g_damage_trace_enabled && (g_move_batch_thresh < 0 || g_move_batch_thresh > max_plen)
+        && all_play_conns_in_dim(s, pmgr, src_dim) {
         for k in g_move_batch_fds.len {
             if g_move_batch_fds[k] == exclude_fd {
                 flush_move_batch(s);
@@ -238,6 +257,7 @@ fn broadcast_move_rot_fast(
     for i in s.conns.len {
         let c .= s.conns[i];
         if c.fd < 0 || c.fd == exclude_fd || c.state != ConnState.Play { continue; }
+        if c.player_idx < 0 || c.player_idx >= pmgr.players.len || pmgr.players[c.player_idx].dim != src_dim { continue; }
         let thresh = c.compression_threshold;
         if thresh < 0 {
             if !raw_ready {
@@ -299,6 +319,13 @@ fn validate_java_move(
 ) -> bool {
     let pidx = c.player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return false; }
+    // Self-defending Vanilla containsInvalidValues guard (NaN/Inf/out-of-bounds).
+    if !(nx >= -30000000.0 && nx <= 30000000.0
+        && ny >= -20000000.0 && ny <= 20000000.0
+        && nz >= -30000000.0 && nz <= 30000000.0
+        && (yaw - yaw) == 0.0 && (pitch - pitch) == 0.0) {
+        return false;
+    }
     let p .= pmgr.players[pidx];
     let now_ns = clock_ns();
     var just_acked_tp = false;
@@ -307,9 +334,7 @@ fn validate_java_move(
         let tdy = ny - p.tp_y;
         let tdz = nz - p.tp_z;
         let near_tp = (tdx * tdx + tdy * tdy + tdz * tdz) <= 4.0;
-        let ac_ex_tp = p.gamemode == GM_CREATIVE
-            || p.gamemode == GM_SPECTATOR
-            || p.ac_profile.exempt;
+        let ac_ex_tp = p.ac_profile.exempt;
         if near_tp || ac_ex_tp {
             p.tp_pending = false;
             c.pending_teleport_id = 0;
@@ -322,15 +347,36 @@ fn validate_java_move(
             c.pending_teleport_id = 0;
         }
     }
-    // Vanilla Java 26.3 ServerGamePacketListenerImpl.handleMovePlayer "moved too quickly!"
-    // snap-back: reject single-packet survival/adventure moves > 100 block^2/tick (> 300 when elytra flying).
-    if !just_acked_tp && !p.ac_profile.exempt && (p.gamemode == GM_SURVIVAL || p.gamemode == GM_ADVENTURE) && !p.flying {
+    // Vanilla Java 26.3 ServerGamePacketListenerImpl.handlePlayerPositionChange:
+    // sleeping players cannot move; displacements > 1.0 block^2 snap back to bed coordinates.
+    if !just_acked_tp && p.sleeping {
+        let sdx = nx - p.x;
+        let sdy = ny - p.y;
+        let sdz = nz - p.z;
+        let sdist_sq = sdx * sdx + sdy * sdy + sdz * sdz;
+        if !(sdist_sq <= 1.0) {
+            player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_SNAPBACK);
+            g_pw_pkt.clear();
+            java_packets::encode_sync_player_pos(g_pw_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_SNAPBACK);
+            c.pending_teleport_id = TP_ID_SNAPBACK;
+            send_conn(c, g_pw_pkt);
+        }
+        p.last_move_ns = now_ns;
+        return false;
+    }
+    // Vanilla Java 26.3 ServerGamePacketListenerImpl.handlePlayerPositionChange "moved too quickly!"
+    // snap-back: on dedicated servers, applies across all gamemodes (including Creative/Spectator/flying)
+    // whenever (dist_sq - deltaMovement.lengthSqr()) exceeds 100.0 block^2/packet (300.0 when elytra flying).
+    if !just_acked_tp && !p.ac_profile.exempt {
         let mdx = nx - p.x;
         let mdy = ny - p.y;
         let mdz = nz - p.z;
         let dist_sq = mdx * mdx + mdy * mdy + mdz * mdz;
-        let max_dist_sq: f64 = if p.elytra_flying { 300.0 } else { 100.0 };
-        if !(dist_sq <= max_dist_sq) {
+        let motion_sq = p.motion_x * p.motion_x + p.motion_y * p.motion_y + p.motion_z * p.motion_z;
+        let exp_sq: f64 = if motion_sq > 0.0 && motion_sq <= 1000000.0 { motion_sq } else { 0.0 };
+        let diff_sq = dist_sq - exp_sq;
+        let max_dist_sq: f64 = if p.elytra_flying { anticheat::MOVED_TOO_QUICKLY_ELYTRA_SQ } else { anticheat::MOVED_TOO_QUICKLY_MAX_SQ };
+        if !(diff_sq <= max_dist_sq) {
             player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_SNAPBACK);
             g_pw_pkt.clear();
             java_packets::encode_sync_player_pos(g_pw_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_SNAPBACK);
@@ -339,7 +385,13 @@ fn validate_java_move(
             return false;
         }
     }
-    let ac_exempt = p.gamemode == GM_CREATIVE || p.gamemode == GM_SPECTATOR || p.ac_profile.exempt;
+    // Exempt creative/spectator/ability-flying and active elytra flight from the ground 13.5 b/s
+    // horizontal speed gate (elytra is bounded by the Vanilla 300.0 block^2/packet cap above).
+    let ac_exempt = p.gamemode == GM_CREATIVE
+        || p.gamemode == GM_SPECTATOR
+        || p.ac_profile.exempt
+        || p.flying
+        || p.elytra_flying;
     if !just_acked_tp && !ac_exempt {
         var move_dt: f64 = 0.05;
         if p.last_move_ns > 0 && now_ns > p.last_move_ns {
@@ -359,7 +411,17 @@ fn validate_java_move(
         let base_limit = if p.sprinting || !ac_on_ground || ady > 0.05 { 13.5 } else { 8.5 };
         let base_dist = base_limit * eff_dt;
         if !(adx * adx + adz * adz < base_dist * base_dist) {
-            let ac_mult = player::movement_anticheat_mult(p, w);
+            var ac_mult = player::movement_anticheat_mult(p, w);
+            // Dolphin's Grace sets water drag to 0.96f in Vanilla (reaching ~9.8-25+ b/s with Depth Strider III).
+            if player::has_effect(p, player::EFFECT_DOLPHINS_GRACE) {
+                let in_water_swim = p.swimming
+                    || blocks::is_water(world::get_block_or_air_dim(w, p.dim, floor(nx) as i32, floor(ny) as i32, floor(nz) as i32))
+                    || blocks::is_water(world::get_block_or_air_dim(w, p.dim, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32));
+                if in_water_swim {
+                    ac_mult *= 2.0;
+                    if ac_mult < 2.5 { ac_mult = 2.5; }
+                }
+            }
             if !anticheat::check_player_move_dt_dim(p.username, p.dim, p.x, p.y, p.z, p.dim, nx, ny, nz, yaw, pitch, p.sprinting, ac_on_ground, false, move_dt, ac_mult) {
                 player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_SNAPBACK);
                 g_pw_pkt.clear();
@@ -516,6 +578,26 @@ fn check_java_big_dripleaf(
     }
 }
 
+// Vanilla Java 26.3 Entity.getBlockJumpFactor(): checks blockPosition(), then
+// getBlockPosBelowThatAffectsMyMovement() (y - 0.500001). Honey block returns 0.5f.
+fn java_block_jump_factor(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> f32 {
+    let bx = floor(x) as i32;
+    let by = floor(y) as i32;
+    let bz = floor(z) as i32;
+    let at_blk = world::get_block_or_air_dim(w, dim, bx, by, bz);
+    if at_blk != blocks::AIR && blocks::props(at_blk).name == "minecraft:honey_block" {
+        return player::VANILLA_HONEY_JUMP_FACTOR;
+    }
+    let below_y = floor(y - 0.500001) as i32;
+    if below_y != by {
+        let below_blk = world::get_block_or_air_dim(w, dim, bx, below_y, bz);
+        if below_blk != blocks::AIR && blocks::props(below_blk).name == "minecraft:honey_block" {
+            return player::VANILLA_HONEY_JUMP_FACTOR;
+        }
+    }
+    return 1.0;
+}
+
 fn finish_java_move(
     s:         Server&,
     c:         JavaConn&,
@@ -537,11 +619,26 @@ fn finish_java_move(
     let was_on_ground = p.on_ground;
     let pos_changed = nx != old_x || ny != old_y || nz != old_z;
     let fdmg = player::update_movement_in_world(p, w, nx, ny, nz, on_ground);
-    // A positive vertical position delta from the grounded state produces the
-    // measured Java jump velocity even when the PlayerInput jump bit is clear.
-    if p.edition == version::Edition.Java && was_on_ground && !on_ground && ny > old_y && !p.flying {
-        let jump_velocity: f32 = 0.42;
-        p.motion_y = jump_velocity;
+    if p.elytra_flying && on_ground {
+        p.elytra_flying = false;
+        p.meta_dirty = true;
+    }
+    // Vanilla Java 26.3 ServerGamePacketListenerImpl.handlePlayerPositionChange / LivingEntity.jumpFromGround:
+    // grounded -> airborne with positive dy applies max(jumpPower, vy), honey block 0.5f jumpFactor,
+    // Jump Boost +0.1f*(amp+1), sprint-jump horizontal boost (-sin(yaw)*0.2, +cos(yaw)*0.2), and jump exhaustion.
+    if p.edition == version::Edition.Java && was_on_ground && !on_ground && ny > old_y && !p.flying && p.gamemode != GM_SPECTATOR {
+        let jump_factor = java_block_jump_factor(w, p.dim, old_x, old_y, old_z);
+        let jump_velocity: f64 = player::jump_velocity_for_player(p, jump_factor);
+        if jump_velocity > p.motion_y {
+            p.motion_y = jump_velocity;
+        }
+        if p.sprinting {
+            let yaw_rad_f32: f32 = p.yaw * JUMP_DEG2RAD_F32;
+            let yaw_rad:     f64 = yaw_rad_f32;
+            p.motion_x += -sin(yaw_rad) * player::VANILLA_SPRINT_JUMP_BOOST;
+            p.motion_z += cos(yaw_rad) * player::VANILLA_SPRINT_JUMP_BOOST;
+        }
+        player::exhaust_player_jump(p);
         queue_player_motion(s, p.entity_id, p.motion_x, p.motion_y, p.motion_z, false);
     }
     let px = floor(nx) as i32;
@@ -611,5 +708,5 @@ fn finish_java_move(
         }
     }
     if !pos_changed && on_ground == was_on_ground && !with_head { return; }
-    broadcast_move_pos_sync_fast(s, c.fd, p.entity_id, nx, ny, nz, p.yaw, p.pitch, on_ground, with_head);
+    broadcast_move_pos_sync_fast(s, pmgr, p.dim, c.fd, p.entity_id, nx, ny, nz, p.yaw, p.pitch, on_ground, with_head);
 }

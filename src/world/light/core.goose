@@ -63,14 +63,15 @@ fn verify_border_pair(a_chunk: chunk::Chunk&, b_chunk: chunk::Chunk&, ax: i32, a
 fn verify_border_integrity(chunks: chunk::Chunk[>..]&, grid: i64[9]) -> bool {
     let ci = grid[4];
     if ci < 0 || ci >= chunks.len { return true; }
+    let cdim = chunks[ci].dim;
     let e = grid[7];
-    if e >= 0 && e < chunks.len && !verify_border_pair(chunks[ci], chunks[e], 15, 0, 0, 0, true) { return false; }
+    if e >= 0 && e < chunks.len && chunks[e].dim == cdim && !verify_border_pair(chunks[ci], chunks[e], 15, 0, 0, 0, true) { return false; }
     let w = grid[1];
-    if w >= 0 && w < chunks.len && !verify_border_pair(chunks[ci], chunks[w], 0, 0, 15, 0, true) { return false; }
+    if w >= 0 && w < chunks.len && chunks[w].dim == cdim && !verify_border_pair(chunks[ci], chunks[w], 0, 0, 15, 0, true) { return false; }
     let s = grid[5];
-    if s >= 0 && s < chunks.len && !verify_border_pair(chunks[ci], chunks[s], 0, 15, 0, 0, false) { return false; }
+    if s >= 0 && s < chunks.len && chunks[s].dim == cdim && !verify_border_pair(chunks[ci], chunks[s], 0, 15, 0, 0, false) { return false; }
     let n = grid[3];
-    if n >= 0 && n < chunks.len && !verify_border_pair(chunks[ci], chunks[n], 0, 0, 0, 15, false) { return false; }
+    if n >= 0 && n < chunks.len && chunks[n].dim == cdim && !verify_border_pair(chunks[ci], chunks[n], 0, 0, 0, 15, false) { return false; }
     return true;
 }
 

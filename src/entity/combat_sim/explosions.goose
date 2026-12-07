@@ -194,7 +194,7 @@ fn spawn_primed_tnt_default(store: PrimedTntStore&, w: world::World&, bx: i32, b
     return spawn_primed_tnt_default_dim(store, w, world::DIM_OVERWORLD, bx, by, bz);
 }
 
-// Primed TNT chain-ignited by another explosion in `dim`: random 10..30 tick fuse (vanilla).
+// Primed TNT chain-ignited by another explosion in `dim`: random 10..29 tick fuse (vanilla: nextInt(20) + 10).
 fn spawn_primed_tnt_chain_dim(
     store: PrimedTntStore&,
     w:     world::World&,
@@ -209,7 +209,7 @@ fn spawn_primed_tnt_chain_dim(
     return spawn_primed_tnt_dim(store, w, dim, bx, by, bz, fuse);
 }
 
-// Primed TNT chain-ignited by another explosion: random 10..30 tick fuse (vanilla).
+// Primed TNT chain-ignited by another explosion: random 10..29 tick fuse (vanilla: nextInt(20) + 10).
 fn spawn_primed_tnt_chain(store: PrimedTntStore&, w: world::World&, bx: i32, by: i32, bz: i32) -> i32 {
     return spawn_primed_tnt_chain_dim(store, w, world::DIM_OVERWORLD, bx, by, bz);
 }
@@ -310,7 +310,7 @@ fn tnt_aabb_hits_solid(w: world::World&, x: f64, y: f64, z: f64) -> bool {
 }
 
 // Advances all live Primed TNT entities by 1 tick (gravity, block collision, drag, fuse countdown).
-// Detonated TNT executes a power=4.0 explosion, chain-ignites any hit TNT blocks with 10..30t fuses,
+// Detonated TNT executes a power=4.0 explosion, chain-ignites any hit TNT blocks with 10..29t fuses,
 // and appends each ExplosionResult to `out_explosions`. Returns number of detonations this tick.
 fn tick_primed_tnt(
     store:          PrimedTntStore&,
@@ -353,6 +353,8 @@ fn tick_primed_tnt(
                     t.y = landed_y;
                 }
                 t.on_ground = true;
+            } else {
+                t.on_ground = false;
             }
             t.vy = 0.0;
         } else {

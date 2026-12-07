@@ -12,10 +12,14 @@ import std;
 import math;
 import os;
 import json;
+import core.logging;
 import gameplay.item;
 import gameplay.combat;
 import gameplay.experience;
 import entity.player;
+
+const PLAYER_DATA_VERSION_26_3: i64 = 5023;
+const PLAYER_MIN_DATA_VERSION:  i64 = 1451; // Java 1.13 "The Flattening"
 
 // Writes exact LivingWorld PersistedPlayer JSON schema:
 // {"X":..,"Y":..,"Z":..,"Yaw":..,"Pitch":..,"Health":..,"Food":..,"Saturation":..,"Creative":..,
@@ -238,15 +242,30 @@ fn is_safe_player_filename(name: const u8[:]) -> bool {
     return true;
 }
 
-fn quarantine_player_file(dir: const u8[:], path: const u8[:], filename: const u8[:]) {
-    if !is_safe_player_filename(filename) { return; }
+var g_quarantine_seq: u64 = 0;
+
+fn quarantine_player_file(dir: const u8[:], path: const u8[:], filename: const u8[:]) -> bool {
+    if !is_safe_player_filename(filename) { return false; }
     var qdir: u8[>..] = [];
     format(qdir, dir, "/quarantine");
-    let _ = make_dir(qdir);
+    if !make_dir(qdir) {
+        var msg: u8[>..] = [];
+        format(msg, "failed to create player quarantine directory: ", qdir);
+        logging::warn("player_persistence", msg);
+        return false;
+    }
+    g_quarantine_seq += 1;
+    let seq = g_quarantine_seq;
     let stamp = time_ns();
     var dst: u8[>..] = [];
-    format(dst, qdir, "/", stamp, ".", filename, ".bad");
-    let _ = rename_file(path, dst);
+    format(dst, qdir, "/", stamp, ".", seq, ".", filename, ".bad");
+    if !rename_file(path, dst) {
+        var msg: u8[>..] = [];
+        format(msg, "failed to quarantine corrupt player file ", path, " -> ", dst);
+        logging::warn("player_persistence", msg);
+        return false;
+    }
+    return true;
 }
 
 fn read_f64_field(root: json::Node?, key: u8[:], fallback: f64) -> f64 {
@@ -313,6 +332,31 @@ fn clamp_potion_id(v: i64) -> i16 {
     return -1;
 }
 
+fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if !is_finite(v) { return lo; }
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+fn validate_optional_player_data_version(root: json::Node?) -> bool {
+    let dv_upper = json::member(root, "DataVersion");
+    if dv_upper {
+        let dv, ok = json::as_i64(dv_upper);
+        if !ok || dv < PLAYER_MIN_DATA_VERSION || dv > PLAYER_DATA_VERSION_26_3 {
+            return false;
+        }
+    }
+    let dv_lower = json::member(root, "dataVersion");
+    if dv_lower {
+        let dv, ok = json::as_i64(dv_lower);
+        if !ok || dv < PLAYER_MIN_DATA_VERSION || dv > PLAYER_DATA_VERSION_26_3 {
+            return false;
+        }
+    }
+    return true;
+}
+
 fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
     var doc:     json::Node[>..] = [];
     var decoded: u8[>..]         = [];
@@ -325,15 +369,19 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
     };
     if !is_obj { return false; }
 
+    // Fail-closed DataVersion 5023 guard: reject future (> 5023), ancient (< 1451), or malformed DataVersion
+    // before mutating any field of `p`.
+    if !validate_optional_player_data_version(root) { return false; }
+
     p.dim = 0;
     let dim_val, dim_ok = json::as_i64(json::member(root, "Dimension"));
     if dim_ok && (dim_val == -1 || dim_val == 0 || dim_val == 1) {
         p.dim = dim_val as i32;
     }
 
-    p.x = read_f64_pair(root, "X", "x", p.x);
-    p.y = read_f64_pair(root, "Y", "y", p.y);
-    p.z = read_f64_pair(root, "Z", "z", p.z);
+    p.x = clamp_f64(read_f64_pair(root, "X", "x", p.x), -30000000.0, 30000000.0);
+    p.y = clamp_f64(read_f64_pair(root, "Y", "y", p.y), -2048.0, 2048.0);
+    p.z = clamp_f64(read_f64_pair(root, "Z", "z", p.z), -30000000.0, 30000000.0);
     p.yaw = clamp_f32(read_f64_pair(root, "Yaw", "yaw", p.yaw), -3.0e38, 3.0e38);
     p.pitch = clamp_f32(read_f64_pair(root, "Pitch", "pitch", p.pitch), -90.0, 90.0);
 
@@ -617,7 +665,7 @@ fn load_player_file(dir: const u8[:], filename: const u8[:], p: player::Player&)
     var raw: u8[>..] = [];
     if !read_file(path, raw) { return false; }
     if !apply_player_json(raw, p) {
-        quarantine_player_file(dir, path, filename);
+        let _ = quarantine_player_file(dir, path, filename);
         return false;
     }
     return true;

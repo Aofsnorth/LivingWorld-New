@@ -59,11 +59,39 @@ const VANILLA_ENTITY_COUNT:          i32 = 161;
 const VANILLA_ENTITY_PLAYER:         i32 = 159;
 const VANILLA_ENTITY_FISHING_BOBBER: i32 = 160;
 
-// Vanilla spawn categories for mob caps (70 hostile / 10 creature / 15 ambient / 5 water).
-const SPAWN_CAT_HOSTILE:  u8 = 0;
-const SPAWN_CAT_CREATURE: u8 = 1;
-const SPAWN_CAT_AMBIENT:  u8 = 2;
-const SPAWN_CAT_WATER:    u8 = 3;
+// Vanilla spawn categories for mob caps (70 hostile / 10 creature / 15 ambient / 5 water / 5 axolotls / 5 underground_water / 20 water_ambient / 0 misc).
+const SPAWN_CAT_HOSTILE:                    u8 = 0;
+const SPAWN_CAT_CREATURE:                   u8 = 1;
+const SPAWN_CAT_AMBIENT:                    u8 = 2;
+const SPAWN_CAT_WATER:                      u8 = 3;
+const SPAWN_CAT_AXOLOTLS:                   u8 = 4;
+const SPAWN_CAT_UNDERGROUND_WATER_CREATURE: u8 = 5;
+const SPAWN_CAT_UNDERGROUND_WATER:          u8 = 5;
+const SPAWN_CAT_WATER_AMBIENT:              u8 = 6;
+const SPAWN_CAT_MISC:                       u8 = 7;
+
+// Canonical Java 26.3 base mob caps per category (per 289 spawnable chunks = 17x17 area).
+const SPAWN_CAT_CAP_HOSTILE:                    i32 = 70;
+const SPAWN_CAT_CAP_CREATURE:                   i32 = 10;
+const SPAWN_CAT_CAP_AMBIENT:                    i32 = 15;
+const SPAWN_CAT_CAP_WATER:                      i32 = 5;
+const SPAWN_CAT_CAP_AXOLOTLS:                   i32 = 5;
+const SPAWN_CAT_CAP_UNDERGROUND_WATER_CREATURE: i32 = 5;
+const SPAWN_CAT_CAP_UNDERGROUND_WATER:          i32 = 5;
+const SPAWN_CAT_CAP_WATER_AMBIENT:              i32 = 20;
+const SPAWN_CAT_CAP_MISC:                       i32 = 0;
+
+fn spawn_category_base_cap(spawn_cat: u8) -> i32 {
+    if spawn_cat == SPAWN_CAT_HOSTILE { return SPAWN_CAT_CAP_HOSTILE; }
+    if spawn_cat == SPAWN_CAT_CREATURE { return SPAWN_CAT_CAP_CREATURE; }
+    if spawn_cat == SPAWN_CAT_AMBIENT { return SPAWN_CAT_CAP_AMBIENT; }
+    if spawn_cat == SPAWN_CAT_WATER { return SPAWN_CAT_CAP_WATER; }
+    if spawn_cat == SPAWN_CAT_AXOLOTLS { return SPAWN_CAT_CAP_AXOLOTLS; }
+    if spawn_cat == SPAWN_CAT_UNDERGROUND_WATER_CREATURE { return SPAWN_CAT_CAP_UNDERGROUND_WATER_CREATURE; }
+    if spawn_cat == SPAWN_CAT_WATER_AMBIENT { return SPAWN_CAT_CAP_WATER_AMBIENT; }
+    if spawn_cat == SPAWN_CAT_MISC { return SPAWN_CAT_CAP_MISC; }
+    return SPAWN_CAT_CAP_CREATURE;
+}
 
 // Movement locomotion modes (mirrors Go MobDef.Movement).
 const MOVE_WALK:  u8 = 0;
@@ -90,48 +118,49 @@ const FLAG_JUMP:   u8 = 4;
 const FLAG_TARGET: u8 = 8;
 
 // Movement / AI constants (mirrors internal/mobs/ai/movement & goals).
-const SPEED_TO_BLOCKS_PER_TICK: f64 = 0.62;
-const MOB_HALF_WIDTH:           f64 = 0.28;
-const MAX_HEAD_YAW_TURN:        f64 = 10.0;
-const MAX_HEAD_PITCH_TURN:      f64 = 40.0;
-const MAX_HEAD_BODY_YAW:        f64 = 75.0;
-const BODY_FOLLOW_DELAY:        i32 = 10;
-const PLAYER_EYE_HEIGHT:        f64 = 1.62;
-const PANIC_DURATION_TICKS:     i32 = 100;
-const PANIC_SPEED_MUL:          f64 = 1.35;
-const HURT_BY_FORGET_TICKS:     i64 = 100;
-const TARGET_UNSEEN_TICKS:      i64 = 60;
-const GAZE_ANGER_TICKS:         i64 = 600;
-const GAZE_CONE_COS:            f64 = 0.985;
-const GAZE_MAX_DIST:            f64 = 64.0;
-const TEMPT_RANGE_SQ:           f64 = 64.0;
-const LOVE_DURATION_TICKS:      i32 = 600;
-const BABY_GROWTH_TICKS:        i32 = 24000;
-const BREEDING_COOLDOWN_TICKS:  i32 = 6000;
-const BREED_SEARCH_RANGE_SQ:    f64 = 64.0;
-const BREED_MATE_RANGE_SQ:      f64 = 4.0;
-const NEUTRAL_ANGER_TICKS:      i64 = 600;
-const PACK_ANGER_RADIUS_SQ:     f64 = 1024.0;
-const DESPAWN_IMMEDIATE_DIST:   f64 = 128.0;
-const DESPAWN_RANDOM_DIST:      f64 = 32.0;
-const DESPAWN_IDLE_TICKS:       i32 = 600;
-const MAX_QUEUE_LEN:            i64 = 1024;
-const RAD_TO_DEG:               f64 = 57.29577951308232;
-const DEG_TO_RAD:               f64 = 0.017453292519943295;
-const AIR_GRAVITY:              f64 = 0.08;
-const AIR_DRAG_Y:               f64 = 0.98;
-const WATER_GRAVITY:            f64 = 0.02;
-const WATER_DRAG:               f64 = 0.8;
-const WATER_SWIM_IMPULSE:       f64 = 0.04;
-const WATER_SWIM_MAX_VY:        f64 = 0.16;
-const WATER_DAMAGE_TICKS:       i32 = 10;
-const LAVA_GRAVITY:             f64 = 0.02;
-const LAVA_DRAG:                f64 = 0.5;
-const LAVA_DAMAGE:              f32 = 4.0;
-const LAVA_FIRE_TICKS:          i32 = 300;
-const MOB_STEP_HEIGHT:          f64 = 0.6;
-const MOUNT_STEP_HEIGHT:        f64 = 1.0;
-const DEATH_ANIM_TICKS:         i32 = 20;
+const SPEED_TO_BLOCKS_PER_TICK:             f64 = 0.62;
+const MOB_HALF_WIDTH:                       f64 = 0.28;
+const MAX_HEAD_YAW_TURN:                    f64 = 10.0;
+const MAX_HEAD_PITCH_TURN:                  f64 = 40.0;
+const MAX_HEAD_BODY_YAW:                    f64 = 75.0;
+const BODY_FOLLOW_DELAY:                    i32 = 10;
+const PLAYER_EYE_HEIGHT:                    f64 = 1.62;
+const PANIC_DURATION_TICKS:                 i32 = 100;
+const PANIC_SPEED_MUL:                      f64 = 1.35;
+const HURT_BY_FORGET_TICKS:                 i64 = 100;
+const TARGET_UNSEEN_TICKS:                  i64 = 60;
+const GAZE_ANGER_TICKS:                     i64 = 600;
+const GAZE_CONE_COS:                        f64 = 0.985;
+const GAZE_MAX_DIST:                        f64 = 64.0;
+const TEMPT_RANGE_SQ:                       f64 = 64.0;
+const LOVE_DURATION_TICKS:                  i32 = 600;
+const BABY_GROWTH_TICKS:                    i32 = 24000;
+const BREEDING_COOLDOWN_TICKS:              i32 = 6000;
+const BREED_SEARCH_RANGE_SQ:                f64 = 64.0;
+const BREED_MATE_RANGE_SQ:                  f64 = 4.0;
+const NEUTRAL_ANGER_TICKS:                  i64 = 600;
+const PACK_ANGER_RADIUS_SQ:                 f64 = 1024.0;
+const DESPAWN_IMMEDIATE_DIST:               f64 = 128.0;
+const DESPAWN_WATER_AMBIENT_IMMEDIATE_DIST: f64 = 64.0;
+const DESPAWN_RANDOM_DIST:                  f64 = 32.0;
+const DESPAWN_IDLE_TICKS:                   i32 = 600;
+const MAX_QUEUE_LEN:                        i64 = 1024;
+const RAD_TO_DEG:                           f64 = 57.29577951308232;
+const DEG_TO_RAD:                           f64 = 0.017453292519943295;
+const AIR_GRAVITY:                          f64 = 0.08;
+const AIR_DRAG_Y:                           f64 = 0.98;
+const WATER_GRAVITY:                        f64 = 0.02;
+const WATER_DRAG:                           f64 = 0.8;
+const WATER_SWIM_IMPULSE:                   f64 = 0.04;
+const WATER_SWIM_MAX_VY:                    f64 = 0.16;
+const WATER_DAMAGE_TICKS:                   i32 = 10;
+const LAVA_GRAVITY:                         f64 = 0.02;
+const LAVA_DRAG:                            f64 = 0.5;
+const LAVA_DAMAGE:                          f32 = 4.0;
+const LAVA_FIRE_TICKS:                      i32 = 300;
+const MOB_STEP_HEIGHT:                      f64 = 0.6;
+const MOUNT_STEP_HEIGHT:                    f64 = 1.0;
+const DEATH_ANIM_TICKS:                     i32 = 20;
 
 // Legacy 18-variant MobKind preserved verbatim so protocol/java_packets.goose compiles unchanged.
 enum MobKind {

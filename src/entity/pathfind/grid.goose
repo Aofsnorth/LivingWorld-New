@@ -4,6 +4,7 @@ namespace pathfind;
 import std;
 import math;
 import gameplay.blocks;
+import world.chunk;
 import world.world;
 import entity.pathfind.types;
 
@@ -27,7 +28,8 @@ fn str_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
     return false;
 }
 
-// Fast-path for the most common non-special terrain blocks so A* avoids C string lookups on >95% of world cells.
+// Fast-path for common non-special terrain blocks so A* avoids C string lookups on >98% of world cells.
+// Strictly excludes doors, fences, walls, fence gates, lava, fire/campfire/magma, and cactus/berry/wither_rose.
 fn is_plain_terrain_block(id: u16) -> bool {
     return id == blocks::AIR
         || id == blocks::STONE
@@ -37,7 +39,38 @@ fn is_plain_terrain_block(id: u16) -> bool {
         || id == blocks::BEDROCK
         || id == blocks::DEEPSLATE
         || id == blocks::SAND
-        || id == blocks::GRAVEL;
+        || id == blocks::RED_SAND
+        || id == blocks::GRAVEL
+        || id == blocks::GRANITE
+        || id == blocks::DIORITE
+        || id == blocks::ANDESITE
+        || id == blocks::OAK_PLANKS
+        || id == blocks::OAK_LOG
+        || id == blocks::GLASS
+        || id == blocks::OBSIDIAN
+        || id == blocks::SHORT_GRASS
+        || id == blocks::SEAGRASS
+        || id == blocks::SNOW
+        || id == blocks::ICE
+        || id == blocks::SNOW_BLOCK
+        || id == blocks::NETHERRACK
+        || id == blocks::SOUL_SAND
+        || id == blocks::GLOWSTONE
+        || id == blocks::MYCELIUM
+        || id == blocks::END_STONE
+        || id == blocks::CAVE_AIR
+        || id == blocks::VOID_AIR
+        || id == blocks::TORCH
+        || id == blocks::REDSTONE_TORCH
+        || id == blocks::REDSTONE_WIRE
+        || id == blocks::WHEAT
+        || id == blocks::SUGAR_CANE
+        || id == blocks::COAL_ORE
+        || id == blocks::IRON_ORE
+        || id == blocks::GOLD_ORE
+        || id == blocks::DIAMOND_ORE
+        || blocks::is_water(id)
+        || blocks::is_leaves(id);
 }
 
 fn is_state_open(id: u16) -> bool {
@@ -170,17 +203,103 @@ fn adjacent_danger_malus_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32,
     if prof.danger_fire_malus <= 0.0 && prof.danger_other_malus <= 0.0 {
         return 0.0;
     }
-    let dx4: i32[4] = [1, -1, 0, 0];
-    let dz4: i32[4] = [0, 0, 1, -1];
+    let max_possible = if prof.danger_fire_malus > prof.danger_other_malus {
+        prof.danger_fire_malus
+    } else {
+        prof.danger_other_malus
+    };
     var best: f32 = 0.0;
-    for d in 4 {
-        let nb = world::get_block_dim(w, dim, x + dx4[d], y, z + dz4[d]);
-        if nb == blocks::AIR || is_plain_terrain_block(nb) { continue; }
-        if blocks::is_lava(nb) || is_fire_hazard_block(nb) {
-            if prof.danger_fire_malus > best { best = prof.danger_fire_malus; }
-        } else if is_damage_other_block(nb) {
-            if prof.danger_other_malus > best { best = prof.danger_other_malus; }
+    let cx = world::floor_div16(x);
+    let cz = world::floor_div16(z);
+    let lx = x - cx * 16;
+    let lz = z - cz * 16;
+
+    // Fast path (~76.5% of cells): all 16 neighbors live in the same loaded chunk -> 1 chunk lookup instead of 16.
+    if lx >= 1 && lx <= 14 && lz >= 1 && lz <= 14 && y > chunk::MIN_Y && y <= chunk::MAX_Y {
+        let cidx = world::find_chunk_dim(w, dim, cx, cz);
+        if cidx < 0 { return 0.0; }
+        let c .= w.chunks[cidx];
+        var dx: i32 = -1;
+        while dx <= 1 {
+            var dz: i32 = -1;
+            while dz <= 1 {
+                if dx != 0 || dz != 0 {
+                    let nlx = lx + dx;
+                    let nlz = lz + dz;
+                    var dy: i32 = 0;
+                    while dy < 2 {
+                        let nb = chunk::get_block(c, nlx, y - dy, nlz);
+                        if !is_plain_terrain_block(nb) {
+                            if blocks::is_lava(nb) || is_fire_hazard_block(nb) {
+                                if prof.danger_fire_malus > best {
+                                    best = prof.danger_fire_malus;
+                                    if best >= max_possible { return best; }
+                                }
+                            } else if is_damage_other_block(nb) {
+                                if prof.danger_other_malus > best {
+                                    best = prof.danger_other_malus;
+                                    if best >= max_possible { return best; }
+                                }
+                            }
+                        }
+                        dy++;
+                    }
+                }
+                dz++;
+            }
+            dx++;
         }
+        return best;
+    }
+
+    // Chunk-boundary / Y-edge path: loaded-only reads with last-chunk caching (never triggers chunk generation).
+    var cache_cx:   i32 = cx;
+    var cache_cz:   i32 = cz;
+    var cache_cidx: i64 = world::find_chunk_dim(w, dim, cx, cz);
+    var dx:         i32 = -1;
+    while dx <= 1 {
+        let nx = x + dx;
+        let ncx = world::floor_div16(nx);
+        let nlx = nx - ncx * 16;
+        var dz: i32 = -1;
+        while dz <= 1 {
+            if dx != 0 || dz != 0 {
+                let nz = z + dz;
+                let ncz = world::floor_div16(nz);
+                let nlz = nz - ncz * 16;
+                if ncx != cache_cx || ncz != cache_cz {
+                    cache_cx = ncx;
+                    cache_cz = ncz;
+                    cache_cidx = world::find_chunk_dim(w, dim, ncx, ncz);
+                }
+                if cache_cidx >= 0 {
+                    let c .= w.chunks[cache_cidx];
+                    var dy: i32 = 0;
+                    while dy < 2 {
+                        let ny = y - dy;
+                        if ny >= chunk::MIN_Y && ny <= chunk::MAX_Y {
+                            let nb = chunk::get_block(c, nlx, ny, nlz);
+                            if !is_plain_terrain_block(nb) {
+                                if blocks::is_lava(nb) || is_fire_hazard_block(nb) {
+                                    if prof.danger_fire_malus > best {
+                                        best = prof.danger_fire_malus;
+                                        if best >= max_possible { return best; }
+                                    }
+                                } else if is_damage_other_block(nb) {
+                                    if prof.danger_other_malus > best {
+                                        best = prof.danger_other_malus;
+                                        if best >= max_possible { return best; }
+                                    }
+                                }
+                            }
+                        }
+                        dy++;
+                    }
+                }
+            }
+            dz++;
+        }
+        dx++;
     }
     return best;
 }
@@ -190,11 +309,27 @@ fn adjacent_danger_malus(w: world::World&, x: i32, y: i32, z: i32, prof: NavProf
 }
 
 fn cell_cost_and_walkable_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, prof: NavProfile, is_goal: bool) -> f32, bool {
-    let feet = world::get_block_dim(w, dim, x, y, z);
-    let head = world::get_block_dim(w, dim, x, y + 1, z);
-    let below = world::get_block_dim(w, dim, x, y - 1, z);
+    var feet:  u16 = blocks::AIR;
+    var head:  u16 = blocks::AIR;
+    var below: u16 = blocks::AIR;
+    let cx = world::floor_div16(x);
+    let cz = world::floor_div16(z);
+    let cidx = world::find_chunk_dim(w, dim, cx, cz);
+    if cidx >= 0 && y > chunk::MIN_Y && y < chunk::MAX_Y {
+        let c .= w.chunks[cidx];
+        let lx = x - cx * 16;
+        let lz = z - cz * 16;
+        feet = chunk::get_block(c, lx, y, lz);
+        head = chunk::get_block(c, lx, y + 1, lz);
+        below = chunk::get_block(c, lx, y - 1, lz);
+    } else {
+        feet = world::get_block_dim(w, dim, x, y, z);
+        head = world::get_block_dim(w, dim, x, y + 1, z);
+        below = world::get_block_dim(w, dim, x, y - 1, z);
+    }
 
-    if !is_passable_for_profile(feet, prof) || !is_passable_for_profile(head, prof) {
+    if (feet != blocks::AIR && !is_passable_for_profile(feet, prof))
+        || (head != blocks::AIR && !is_passable_for_profile(head, prof)) {
         return 0.0, false;
     }
     if !prof.can_fly {
@@ -202,7 +337,7 @@ fn cell_cost_and_walkable_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32
         if is_fence_or_wall_block(below) {
             return 0.0, false;
         }
-        let climb_supported = blocks::is_climbable(feet)
+        let climb_supported = (feet != blocks::AIR && blocks::is_climbable(feet))
             || blocks::is_climbable(below)
             || (prof.can_climb && has_adjacent_solid_wall_dim(w, dim, x, y, z));
         if !blocks::is_solid(below)
@@ -215,8 +350,8 @@ fn cell_cost_and_walkable_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32
         }
     }
 
-    let mf = block_malus(feet, prof);
-    let mh = block_malus(head, prof);
+    let mf: f32 = if feet == blocks::AIR { 0.0 } else { block_malus(feet, prof) };
+    let mh: f32 = if head == blocks::AIR { 0.0 } else { block_malus(head, prof) };
     let mb = block_malus(below, prof);
     var m = if mf > mb { mf } else { mb };
     if mh > m { m = mh; }
@@ -225,6 +360,7 @@ fn cell_cost_and_walkable_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32
     var malus: f32 = 0.0;
     if !is_goal {
         let adj = adjacent_danger_malus_dim(w, dim, x, y, z, prof);
+        if adj >= MALUS_BLOCKED { return 0.0, false; }
         if adj > m { m = adj; }
         malus = m;
     }
@@ -385,45 +521,67 @@ fn smooth_path_collinear(in_path: const Waypoint[:]) -> Waypoint[>..] {
     return out;
 }
 
+const LOS_MAX_LOOKAHEAD: i64 = 16;
+
 // Walks the horizontal segment between a and b (same Y) to verify every cell along the
 // bounding corridor is walkable without hazards, so line-of-sight pruning never cuts into walls.
+// Deduplicates consecutive (bx, bz) and margin cells to avoid 3x redundant evaluations per block.
 fn has_walkable_los_dim(w: world::World&, dim: i32, a: Waypoint, b: Waypoint, prof: NavProfile) -> bool {
     if a.y != b.y { return false; }
-    let dx = (b.x - a.x) as f64;
-    let dz = (b.z - a.z) as f64;
+    let dx: f64 = b.x - a.x;
+    let dz: f64 = b.z - a.z;
     let dist = sqrt(dx * dx + dz * dz);
     if dist < 0.001 { return true; }
     let steps = (ceil(dist * 3.0) as i32) + 1;
     let y = a.y;
-    for s in 1..steps {
-        let t = (s as f64) / steps;
+    var has_last = false;
+    var last_bx:   i32 = 0;
+    var last_bz:   i32 = 0;
+    var last_lo_x: i32 = 0;
+    var last_hi_x: i32 = 0;
+    var last_lo_z: i32 = 0;
+    var last_hi_z: i32 = 0;
+    var s:         i32 = 1;
+    while s < steps {
+        let sf: f64 = s;
+        let t = sf / steps;
         let fx = a.x + 0.5 + dx * t;
         let fz = a.z + 0.5 + dz * t;
         let bx = floor(fx) as i32;
         let bz = floor(fz) as i32;
-        let c0, ok = cell_cost_and_walkable_dim(w, dim, bx, y, bz, prof, false);
-        if !ok || c0 > 1.01 { return false; }
+        if !has_last || bx != last_bx || bz != last_bz {
+            let c0, ok = cell_cost_and_walkable_dim(w, dim, bx, y, bz, prof, false);
+            if !ok || c0 > 1.01 { return false; }
+        }
         // Check a small +/-0.28 mob half-width margin so corners are never clipped.
         let bx_lo = floor(fx - 0.28) as i32;
         let bx_hi = floor(fx + 0.28) as i32;
         let bz_lo = floor(fz - 0.28) as i32;
         let bz_hi = floor(fz + 0.28) as i32;
-        if bx_lo != bx {
+        if bx_lo != bx && (!has_last || bx_lo != last_lo_x || bz != last_bz) {
             let c2, ok2 = cell_cost_and_walkable_dim(w, dim, bx_lo, y, bz, prof, false);
             if !ok2 || c2 > 1.01 { return false; }
         }
-        if bx_hi != bx {
+        if bx_hi != bx && (!has_last || bx_hi != last_hi_x || bz != last_bz) {
             let c2, ok2 = cell_cost_and_walkable_dim(w, dim, bx_hi, y, bz, prof, false);
             if !ok2 || c2 > 1.01 { return false; }
         }
-        if bz_lo != bz {
+        if bz_lo != bz && (!has_last || bx != last_bx || bz_lo != last_lo_z) {
             let c2, ok2 = cell_cost_and_walkable_dim(w, dim, bx, y, bz_lo, prof, false);
             if !ok2 || c2 > 1.01 { return false; }
         }
-        if bz_hi != bz {
+        if bz_hi != bz && (!has_last || bx != last_bx || bz_hi != last_hi_z) {
             let c2, ok2 = cell_cost_and_walkable_dim(w, dim, bx, y, bz_hi, prof, false);
             if !ok2 || c2 > 1.01 { return false; }
         }
+        has_last = true;
+        last_bx = bx;
+        last_bz = bz;
+        last_lo_x = bx_lo;
+        last_hi_x = bx_hi;
+        last_lo_z = bz_lo;
+        last_hi_z = bz_hi;
+        s++;
     }
     return true;
 }
@@ -433,6 +591,8 @@ fn has_walkable_los(w: world::World&, a: Waypoint, b: Waypoint, prof: NavProfile
 }
 
 // Allocation-free line-of-sight string-pulling path smoothing into caller-provided scratch buffers.
+// Bounded lookahead (LOS_MAX_LOOKAHEAD) prevents O(L^3) worst-case probes on long obstructed paths
+// while subsequent collinear pruning still collapses arbitrary-length straight segments.
 fn smooth_path_los_into_dim(
     w:       world::World&,
     dim:     i32,
@@ -451,9 +611,11 @@ fn smooth_path_los_into_dim(
     los_buf.push(in_path[0]);
     while anchor >= 0 && anchor < in_path.len - 1 {
         var furthest = anchor + 1;
-        var probe = in_path.len - 1;
+        let anchor_y = in_path[anchor].y;
+        let cap_probe = anchor + LOS_MAX_LOOKAHEAD;
+        var probe = if cap_probe < in_path.len - 1 { cap_probe } else { in_path.len - 1 };
         while probe > anchor + 1 && probe < in_path.len {
-            if has_walkable_los_dim(w, dim, in_path[anchor], in_path[probe], prof) {
+            if in_path[probe].y == anchor_y && has_walkable_los_dim(w, dim, in_path[anchor], in_path[probe], prof) {
                 furthest = probe;
                 break;
             }
@@ -489,9 +651,11 @@ fn smooth_path_los_dim(w: world::World&, dim: i32, in_path: const Waypoint[:], p
     los.push(in_path[0]);
     while anchor >= 0 && anchor < in_path.len - 1 {
         var furthest = anchor + 1;
-        var probe = in_path.len - 1;
+        let anchor_y = in_path[anchor].y;
+        let cap_probe = anchor + LOS_MAX_LOOKAHEAD;
+        var probe = if cap_probe < in_path.len - 1 { cap_probe } else { in_path.len - 1 };
         while probe > anchor + 1 && probe < in_path.len {
-            if has_walkable_los_dim(w, dim, in_path[anchor], in_path[probe], prof) {
+            if in_path[probe].y == anchor_y && has_walkable_los_dim(w, dim, in_path[anchor], in_path[probe], prof) {
                 furthest = probe;
                 break;
             }

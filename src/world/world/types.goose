@@ -3,7 +3,7 @@
 // Public invariants:
 // - `World` is a `root struct` owning all reusable per-tick queues (`scheduled` min-heap, `due_*`, `block_changes`,
 //   `pending_light_edits`, `dirty_light`) cleared each tick to keep 20 Hz simulation allocation-free.
-// - Dimension IDs are fixed (`DIM_OVERWORLD = 0`, `DIM_NETHER = -1`, `DIM_END = 1`); `last_chunk_idx == -1` invalidates the 1-entry cache.
+// - Dimension IDs are fixed (`DIM_OVERWORLD = 0`, `DIM_NETHER = -1`, `DIM_END = 1`); `last_chunk_idx == -1` invalidates the 4-entry chunk lookup cache.
 namespace world;
 
 import std;
@@ -75,6 +75,10 @@ root struct World {
     last_chunk_cx:               i32                   = 0,
     last_chunk_cz:               i32                   = 0,
     last_chunk_idx:              i64                   = -1,
+    chunk_cache_dim:             i32[4]                = [0; 4],
+    chunk_cache_cx:              i32[4]                = [0; 4],
+    chunk_cache_cz:              i32[4]                = [0; 4],
+    chunk_cache_idx:             i64[4]                = [-1; 4],
     scheduled:                   ScheduledTick[>..<]   = [], // binary min-heap by due_tick
     due_gravity:                 ScheduledTick[>..<]   = [],
     due_redstone:                ScheduledTick[>..<]   = [],
@@ -140,6 +144,7 @@ fn init(w: World&, cfg: config::WorldConfig, seed_override: i64) {
     w.autosave_chunk_cursor = 0;
     w.eviction_chunk_cursor = 0;
     w.last_chunk_idx = -1;
+    w.chunk_cache_idx = [-1; 4];
 }
 
 fn set_java_rng_seed(w: World&, seed: i64) {
@@ -155,22 +160,34 @@ checkfree inline fn abs_i32(v: i32) -> i32 {
 }
 
 fn find_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
-    let cached = w.last_chunk_idx;
-    if cached >= 0
-        && cached < w.chunks.len
-        && w.last_chunk_dim == dim
-        && w.last_chunk_cx == cx
-        && w.last_chunk_cz == cz
-        && w.chunks[cached].dim == dim
-        && w.chunks[cached].cx == cx
-        && w.chunks[cached].cz == cz {
-        return cached;
+    // 4-entry direct-mapped cache indexed by 2x2 chunk parity XOR dim so 2x2 chunk-corner
+    // neighborhoods never thrash. Setting `w.last_chunk_idx = -1` (used by chunks.goose on
+    // load/unload) invalidates all 4 entries safely.
+    let cache_slot: i64 = (((cx & 1) << 1) | (cz & 1)) ^ (dim & 3);
+    if w.last_chunk_idx >= 0 {
+        let cached = w.chunk_cache_idx[cache_slot];
+        if cached >= 0
+            && cached < w.chunks.len
+            && w.chunk_cache_dim[cache_slot] == dim
+            && w.chunk_cache_cx[cache_slot] == cx
+            && w.chunk_cache_cz[cache_slot] == cz
+            && w.chunks[cached].dim == dim
+            && w.chunks[cached].cx == cx
+            && w.chunks[cached].cz == cz {
+            return cached;
+        }
+    } else {
+        w.chunk_cache_idx = [-1; 4];
     }
     let key = pack_chunk_key(dim, cx, cz);
     let slot = dict_probe(w.chunk_index, key);
     if slot >= 0 && slot < w.chunk_index.slots.len {
         let idx = w.chunk_index.slots[slot].val;
         if idx >= 0 && idx < w.chunks.len && w.chunks[idx].dim == dim && w.chunks[idx].cx == cx && w.chunks[idx].cz == cz {
+            w.chunk_cache_dim[cache_slot] = dim;
+            w.chunk_cache_cx[cache_slot] = cx;
+            w.chunk_cache_cz[cache_slot] = cz;
+            w.chunk_cache_idx[cache_slot] = idx;
             w.last_chunk_dim = dim;
             w.last_chunk_cx = cx;
             w.last_chunk_cz = cz;

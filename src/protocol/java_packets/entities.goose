@@ -204,8 +204,19 @@ fn encode_remove_entity(out: u8[>..]&, entity_id: i32) {
     codec::frame_java_packet(out, CB_PLAY_REMOVE_ENTITIES, g_jp_ent_body);
 }
 
-// Java 26.3 (Protocol 777) ClientboundGameAnimate (packet 2):
-//   entityId(VarInt), action(UnsignedByte: 2=leave_bed, 4=crit, 5=magic_crit).
+// Java 26.3 (Protocol 777) ClientboundAnimatePacket action IDs (CB 2 / 0x02).
+// Note: Hand swings moved to ClientboundSwingAnimationPacket (CB 123 / 0x7B),
+// renumbering WAKE_UP=0, CRITICAL_HIT=1, MAGIC_CRITICAL_HIT=2.
+const ANIMATE_ACTION_WAKE_UP:            u8 = 0;
+const ANIMATE_ACTION_CRITICAL_HIT:       u8 = 1;
+const ANIMATE_ACTION_MAGIC_CRITICAL_HIT: u8 = 2;
+
+// Java 26.3 (Protocol 777) SwingAnimationType enum IDs (WHACK=1 is in constants.goose).
+const SWING_TYPE_NONE: i32 = 0;
+const SWING_TYPE_STAB: i32 = 2;
+
+// Java 26.3 (Protocol 777) ClientboundAnimatePacket (CB 2 / 0x02):
+//   entityId(VarInt), action(UnsignedByte: 0=WAKE_UP, 1=CRITICAL_HIT, 2=MAGIC_CRITICAL_HIT).
 fn encode_animate_effect(out: u8[>..]&, entity_id: i32, action: u8) {
     g_jp_ent_body.clear();
     codec::write_i32(g_jp_ent_body, entity_id);
@@ -213,21 +224,26 @@ fn encode_animate_effect(out: u8[>..]&, entity_id: i32, action: u8) {
     codec::frame_java_packet(out, CB_PLAY_ANIMATE, g_jp_ent_body);
 }
 
-// Java 26.3 (Protocol 777) ClientboundGameSwingAnimation (packet 123):
+// Java 26.3 (Protocol 777) ClientboundSwingAnimationPacket (CB 123 / 0x7B):
 //   entityId(VarInt), hand(VarInt: 0=MAIN_HAND, 1=OFF_HAND),
-//   SwingAnimation{type(VarInt: 1=WHACK), duration(VarInt: 6=DEFAULT)}.
-// Non-hand action IDs (e.g. 4=crit particles) route to ClientboundGameAnimate (packet 2).
+//   SwingAnimation{type(VarInt: 0=NONE, 1=WHACK, 2=STAB), duration(VarInt: >=0, default 6)}.
+fn encode_swing_animation(out: u8[>..]&, entity_id: i32, hand: i32, swing_type: i32, duration: i32) {
+    g_jp_ent_body.clear();
+    codec::write_i32(g_jp_ent_body, entity_id);
+    codec::write_i32(g_jp_ent_body, hand);
+    codec::write_i32(g_jp_ent_body, swing_type);
+    codec::write_i32(g_jp_ent_body, duration);
+    codec::frame_java_packet(out, CB_PLAY_SWING_ANIMATION, g_jp_ent_body);
+}
+
+// Default WHACK/6 hand swing encoder for ClientboundSwingAnimationPacket (CB 123 / 0x7B).
+// Non-hand action IDs (> 1) route to ClientboundAnimatePacket (CB 2 / 0x02).
 fn encode_entity_animation(out: u8[>..]&, entity_id: i32, hand: u8) {
     if hand > 1 {
         encode_animate_effect(out, entity_id, hand);
         return;
     }
-    g_jp_ent_body.clear();
-    codec::write_i32(g_jp_ent_body, entity_id);
-    codec::write_i32(g_jp_ent_body, hand);
-    codec::write_i32(g_jp_ent_body, SWING_TYPE_WHACK);
-    codec::write_i32(g_jp_ent_body, SWING_DEFAULT_DURATION);
-    codec::frame_java_packet(out, CB_PLAY_SWING_ANIMATION, g_jp_ent_body);
+    encode_swing_animation(out, entity_id, hand, SWING_TYPE_WHACK, SWING_DEFAULT_DURATION);
 }
 
 fn encode_block_destruction(out: u8[>..]&, breaker_id: i32, x: i32, y: i32, z: i32, stage: u8) {

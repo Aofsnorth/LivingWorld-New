@@ -21,9 +21,9 @@ fn test_leveldb_key_encoding() {
     assert(k_ow_sub[8] == 47);
     assert(k_ow_sub[9] == 0xFC); // -4 as i8
 
-    // Nether (dim=1) SubChunkPrefix key at y=0 = 14 bytes
+    // Nether (LivingWorld dim=-1 -> Bedrock dim=1) SubChunkPrefix key at y=0 = 14 bytes (BH-R1-144)
     var k_ne_sub: u8[>..] = [];
-    worldconvert_bedrock::encode_leveldb_chunk_key(3, 4, 1, worldconvert_bedrock::LDB_TAG_SUBCHUNK_PREFIX, true, 0, k_ne_sub);
+    worldconvert_bedrock::encode_leveldb_chunk_key(3, 4, -1, worldconvert_bedrock::LDB_TAG_SUBCHUNK_PREFIX, true, 0, k_ne_sub);
     assert(k_ne_sub.len == 14);
     assert(k_ne_sub[8] == 1 && k_ne_sub[12] == 47 && k_ne_sub[13] == 0);
 }

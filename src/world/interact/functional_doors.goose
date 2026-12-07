@@ -18,39 +18,52 @@ import world.redstone;
 
 import world.interact.functional_types;
 
+// Module-level reusable scratch buffers (Standards §16.7 / VP-PF03: zero per-block data-stack churn).
+// Disjoint ownership prevents aliasing across predicate and interaction call chains:
+// - g_fd_pred_name:  leaf is_*_block predicates only
+// - g_fd_name:       primary block name in interact_{door,trapdoor,fence_gate}_dim
+// - g_fd_other_name: partner half block name in interact_door_dim
+// - g_fd_state:      canonical block-state string in hinge/door/gate/bed helpers
+// - g_fd_prop:       property value scratch for redstone::get_prop_value
+var g_fd_pred_name:  u8[>..] = [];
+var g_fd_name:       u8[>..] = [];
+var g_fd_other_name: u8[>..] = [];
+var g_fd_state:      u8[>..] = [];
+var g_fd_prop:       u8[>..] = [];
+
 fn is_door_block(id: u16) -> bool {
     if blocks::is_air_like(id) { return false; }
-    var bname: u8[>..] = [];
-    blocks::append_name(id, bname);
-    return str_has_suffix(bname, "_door") && !str_has_suffix(bname, "_trapdoor");
+    g_fd_pred_name.clear();
+    blocks::append_name(id, g_fd_pred_name);
+    return str_has_suffix(g_fd_pred_name, "_door") && !str_has_suffix(g_fd_pred_name, "_trapdoor");
 }
 
 fn is_iron_door(id: u16) -> bool {
     if blocks::is_air_like(id) { return false; }
-    var bname: u8[>..] = [];
-    blocks::append_name(id, bname);
-    return bname == "minecraft:iron_door";
+    g_fd_pred_name.clear();
+    blocks::append_name(id, g_fd_pred_name);
+    return g_fd_pred_name == "minecraft:iron_door";
 }
 
 fn is_trapdoor_block(id: u16) -> bool {
     if blocks::is_air_like(id) { return false; }
-    var bname: u8[>..] = [];
-    blocks::append_name(id, bname);
-    return str_has_suffix(bname, "_trapdoor");
+    g_fd_pred_name.clear();
+    blocks::append_name(id, g_fd_pred_name);
+    return str_has_suffix(g_fd_pred_name, "_trapdoor");
 }
 
 fn is_iron_trapdoor(id: u16) -> bool {
     if blocks::is_air_like(id) { return false; }
-    var bname: u8[>..] = [];
-    blocks::append_name(id, bname);
-    return bname == "minecraft:iron_trapdoor";
+    g_fd_pred_name.clear();
+    blocks::append_name(id, g_fd_pred_name);
+    return g_fd_pred_name == "minecraft:iron_trapdoor";
 }
 
 fn is_fence_gate_block(id: u16) -> bool {
     if blocks::is_air_like(id) { return false; }
-    var bname: u8[>..] = [];
-    blocks::append_name(id, bname);
-    return str_has_suffix(bname, "_fence_gate");
+    g_fd_pred_name.clear();
+    blocks::append_name(id, g_fd_pred_name);
+    return str_has_suffix(g_fd_pred_name, "_fence_gate");
 }
 
 // Vanilla DoorBlock.getHinge() placement hinge resolver ("left" or "right").
@@ -101,15 +114,15 @@ fn compute_door_hinge_dim(
 
     var has_left_door = false;
     if is_door_block(lb_lo) {
-        var lst: u8[>..] = [];
-        blocks::append_canonical_state(lb_lo, lst);
-        if redstone::has_sub(lst, "half=lower") { has_left_door = true; }
+        g_fd_state.clear();
+        blocks::append_canonical_state(lb_lo, g_fd_state);
+        if redstone::has_sub(g_fd_state, "half=lower") { has_left_door = true; }
     }
     var has_right_door = false;
     if is_door_block(rb_lo) {
-        var rst: u8[>..] = [];
-        blocks::append_canonical_state(rb_lo, rst);
-        if redstone::has_sub(rst, "half=lower") { has_right_door = true; }
+        g_fd_state.clear();
+        blocks::append_canonical_state(rb_lo, g_fd_state);
+        if redstone::has_sub(g_fd_state, "half=lower") { has_right_door = true; }
     }
 
     if (!has_left_door || has_right_door) && score <= 0 {
@@ -210,22 +223,22 @@ fn interact_door_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> Inte
     res.new_state = next;
     res.trigger_redstone = true;
 
-    var bname: u8[>..] = [];
-    blocks::append_name(cur, bname);
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(cur, st);
-    let is_lower = redstone::has_sub(st, "half=lower");
-    let is_upper = !is_lower && redstone::has_sub(st, "half=upper");
+    g_fd_name.clear();
+    blocks::append_name(cur, g_fd_name);
+    g_fd_state.clear();
+    blocks::append_canonical_state(cur, g_fd_state);
+    let is_lower = redstone::has_sub(g_fd_state, "half=lower");
+    let is_upper = !is_lower && redstone::has_sub(g_fd_state, "half=upper");
     let other_y = if is_lower { y + 1 } else { y - 1 };
     let want_half: const u8[:] = if is_lower { "half=upper" } else { "half=lower" };
     if (is_lower || is_upper) && other_y >= -64 && other_y <= 319 {
         let other = world::get_block_dim(w, dim, x, other_y, z);
         if is_door_block(other) && !is_iron_door(other) {
-            var obname: u8[>..] = [];
-            blocks::append_name(other, obname);
-            var ost: u8[>..] = [];
-            blocks::append_canonical_state(other, ost);
-            if obname == bname && redstone::has_sub(ost, want_half) {
+            g_fd_other_name.clear();
+            blocks::append_name(other, g_fd_other_name);
+            g_fd_state.clear();
+            blocks::append_canonical_state(other, g_fd_state);
+            if g_fd_other_name == g_fd_name && redstone::has_sub(g_fd_state, want_half) {
                 let onext, ook = redstone::set_bool_prop(other, "open", now_open);
                 if ook {
                     world::set_block_dim(w, dim, x, other_y, z, onext);
@@ -238,7 +251,7 @@ fn interact_door_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> Inte
             }
         }
     }
-    let jsnd, bsnd = door_toggle_sounds(bname, now_open);
+    let jsnd, bsnd = door_toggle_sounds(g_fd_name, now_open);
     set_result_sound(res, jsnd, bsnd, 1.0, 1.0);
     return res;
 }
@@ -260,9 +273,9 @@ fn interact_trapdoor_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> 
     res.block_changed = true;
     res.new_state = next;
     res.trigger_redstone = true;
-    var bname: u8[>..] = [];
-    blocks::append_name(cur, bname);
-    let jsnd, bsnd = trapdoor_toggle_sounds(bname, now_open);
+    g_fd_name.clear();
+    blocks::append_name(cur, g_fd_name);
+    let jsnd, bsnd = trapdoor_toggle_sounds(g_fd_name, now_open);
     set_result_sound(res, jsnd, bsnd, 1.0, 1.0);
     return res;
 }
@@ -287,11 +300,11 @@ fn interact_fence_gate_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, p
     let was_open = redstone::get_prop_bool(cur, "open");
     var updated = cur;
     if !was_open && player_facing.len > 0 {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(cur, st);
-        var cur_facing: u8[>..] = [];
-        if redstone::get_prop_value(st, "facing", cur_facing) {
-            if cur_facing == opposite_cardinal(player_facing) {
+        g_fd_state.clear();
+        blocks::append_canonical_state(cur, g_fd_state);
+        g_fd_prop.clear();
+        if redstone::get_prop_value(g_fd_state, "facing", g_fd_prop) {
+            if g_fd_prop == opposite_cardinal(player_facing) {
                 let fnext, fok = redstone::set_prop_str(updated, "facing", player_facing);
                 if fok { updated = fnext; }
             }
@@ -304,9 +317,9 @@ fn interact_fence_gate_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, p
     res.block_changed = true;
     res.new_state = next;
     res.trigger_redstone = true;
-    var bname: u8[>..] = [];
-    blocks::append_name(cur, bname);
-    let jsnd, bsnd = fence_gate_toggle_sounds(bname, !was_open);
+    g_fd_name.clear();
+    blocks::append_name(cur, g_fd_name);
+    let jsnd, bsnd = fence_gate_toggle_sounds(g_fd_name, !was_open);
     set_result_sound(res, jsnd, bsnd, 1.0, 1.0);
     return res;
 }
@@ -317,9 +330,9 @@ fn interact_fence_gate(w: world::World&, x: i32, y: i32, z: i32, player_facing: 
 
 fn is_bed_block(id: u16) -> bool {
     if blocks::is_air_like(id) { return false; }
-    var bname: u8[>..] = [];
-    blocks::append_name(id, bname);
-    return str_has_suffix(bname, "_bed");
+    g_fd_pred_name.clear();
+    blocks::append_name(id, g_fd_pred_name);
+    return str_has_suffix(g_fd_pred_name, "_bed");
 }
 
 // Exact vanilla Java 26.3 Overworld sleep eligibility window:
@@ -336,20 +349,20 @@ fn can_sleep_in_overworld(daytime: i64, phase: weather::Phase) -> bool {
 }
 
 fn find_bed_other_half(cur: u16, x: i32, y: i32, z: i32) -> i32, i32, i32, bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(cur, st);
+    g_fd_state.clear();
+    blocks::append_canonical_state(cur, g_fd_state);
     var dx: i32 = 0;
     var dz: i32 = 0;
-    if redstone::has_sub(st, "facing=north") { dz = -1; }
-    else if redstone::has_sub(st, "facing=south") { dz = 1; }
-    else if redstone::has_sub(st, "facing=west") { dx = -1; }
-    else if redstone::has_sub(st, "facing=east") { dx = 1; }
+    if redstone::has_sub(g_fd_state, "facing=north") { dz = -1; }
+    else if redstone::has_sub(g_fd_state, "facing=south") { dz = 1; }
+    else if redstone::has_sub(g_fd_state, "facing=west") { dx = -1; }
+    else if redstone::has_sub(g_fd_state, "facing=east") { dx = 1; }
     else { return x, y, z, false; }
 
-    if redstone::has_sub(st, "part=foot") {
+    if redstone::has_sub(g_fd_state, "part=foot") {
         return x + dx, y, z + dz, true;
     }
-    if redstone::has_sub(st, "part=head") {
+    if redstone::has_sub(g_fd_state, "part=head") {
         return x - dx, y, z - dz, true;
     }
     return x, y, z, false;
