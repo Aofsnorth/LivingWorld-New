@@ -473,6 +473,7 @@ fn handle_inventory_transaction(
     mobs:       mob::Store&,
     containers: container::Store&,
 ) {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     if !pmgr.players[pidx].alive || !(pmgr.players[pidx].health > 0.0) || pmgr.players[pidx].gamemode == 3 { return; }
@@ -515,7 +516,7 @@ fn handle_inventory_transaction(
                 && s.peers[peer_idx].break_y == tx.by
                 && s.peers[peer_idx].break_z == tx.bz
                 && s.peers[peer_idx].break_ticks > 0
-                && s.peers[peer_idx].break_elapsed + 1 >= s.peers[peer_idx].break_ticks;
+                && ((s.peers[peer_idx].break_elapsed as i64) + 1) >= s.peers[peer_idx].break_ticks;
             if gm == 1 || pmgr.players[pidx].ac_profile.exempt || is_instant || crack_done {
                 clear_peer_crack(s, peer_idx, pmgr, pidx);
                 break_block_bedrock(s, pidx, tx.bx, tx.by, tx.bz, w, pmgr, drop_store, containers);

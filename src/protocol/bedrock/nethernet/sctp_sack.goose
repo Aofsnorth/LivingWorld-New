@@ -82,7 +82,28 @@ fn sctp_tsn_ge(a: u32, b: u32) -> bool {
 }
 
 fn sctp_tsn_in_range(tsn: u32, start: u32, end: u32) -> bool {
-    return sctp_tsn_ge(tsn, start) && sctp_tsn_le(tsn, end);
+    if !sctp_tsn_le(start, end) { return false; }
+    return sctp_tsn_sub(tsn, start) <= sctp_tsn_sub(end, start);
+}
+
+fn nnsk_clamp_count(n: i64, max_val: i64) -> i64 {
+    if n < 0 { return 0; }
+    if n > max_val { return max_val; }
+    return n;
+}
+
+fn nnsk_reset_sack_chunk(out: SctpSackChunk&) {
+    out.cum_tsn_ack = 0;
+    out.a_rwnd = 0;
+    out.gap_count = 0;
+    for i in SCTP_SACK_MAX_GAPS {
+        out.gaps[i] = SctpGapBlock {};
+    }
+    out.dup_count = 0;
+    for i in SCTP_SACK_MAX_DUPS {
+        out.dups[i] = 0;
+    }
+    out.truncated = false;
 }
 
 // --- Tracker Lifecycle & Internal Helpers ---
@@ -110,7 +131,8 @@ fn sctp_sack_init(t: SctpSackTracker&, initial_peer_tsn: u32) {
 }
 
 fn sctp_sack_clear_dups(t: SctpSackTracker&) {
-    for i in t.dup_count {
+    let limit = nnsk_clamp_count(t.dup_count, SCTP_SACK_MAX_DUPS);
+    for i in limit {
         t.dups[i] = 0;
     }
     t.dup_count = 0;
@@ -285,12 +307,13 @@ fn sctp_sack_append_chunk(
     a_rwnd:           u32  = SCTP_A_RWND,
     clear_dups_after: bool = true,
 ) {
+    let gap_limit = nnsk_clamp_count(t.gap_count, SCTP_SACK_MAX_GAPS);
     var valid_gaps: i64 = 0;
-    for i in t.gap_count {
+    for i in gap_limit {
         let _, ok = sctp_sack_get_gap_block(t, i);
         if ok { valid_gaps += 1; }
     }
-    let num_dups = t.dup_count;
+    let num_dups = nnsk_clamp_count(t.dup_count, SCTP_SACK_MAX_DUPS);
     let chunk_len = SCTP_SACK_LEN + valid_gaps * 4 + num_dups * 4;
 
     out.push(SCTP_CHUNK_SACK);
@@ -301,7 +324,7 @@ fn sctp_sack_append_chunk(
     binary::write_u16be(out, valid_gaps as u16);
     binary::write_u16be(out, num_dups as u16);
 
-    for i in t.gap_count {
+    for i in gap_limit {
         let blk, ok = sctp_sack_get_gap_block(t, i);
         if ok {
             binary::write_u16be(out, blk.start_offset);
@@ -317,11 +340,7 @@ fn sctp_sack_append_chunk(
 }
 
 fn sctp_sack_decode_chunk(chunk: const u8[:], out: SctpSackChunk&) -> bool {
-    out.cum_tsn_ack = 0;
-    out.a_rwnd = 0;
-    out.gap_count = 0;
-    out.dup_count = 0;
-    out.truncated = false;
+    nnsk_reset_sack_chunk(out);
 
     if chunk.len < SCTP_SACK_LEN { return false; }
     if chunk[0] != SCTP_CHUNK_SACK { return false; }
@@ -339,17 +358,16 @@ fn sctp_sack_decode_chunk(chunk: const u8[:], out: SctpSackChunk&) -> bool {
     let expected_len = SCTP_SACK_LEN + num_gaps * 4 + num_dups * 4;
     if chunk_len != expected_len || chunk_len > chunk.len { return false; }
 
-    out.cum_tsn_ack = cum_tsn;
-    out.a_rwnd = a_rwnd;
-
     var off:      i64 = SCTP_SACK_LEN;
     var prev_end: u16 = 0;
     for i in num_gaps {
         let s_off, ok_s = binary::read_u16be(chunk, off);
         let e_off, ok_e = binary::read_u16be(chunk, off + 2);
         // RFC 4960 s3.3.4 / RFC 9260 s3.3.4: start_offset >= 2, end >= start, strictly ascending non-overlapping blocks.
-        if !ok_s || !ok_e || s_off < 2 || e_off < s_off { return false; }
-        if i > 0 && s_off <= prev_end { return false; }
+        if !ok_s || !ok_e || s_off < 2 || e_off < s_off || (i > 0 && s_off <= prev_end) {
+            nnsk_reset_sack_chunk(out);
+            return false;
+        }
         prev_end = e_off;
         if i < SCTP_SACK_MAX_GAPS {
             out.gaps[out.gap_count] = SctpGapBlock { start_offset: s_off, end_offset: e_off };
@@ -362,7 +380,10 @@ fn sctp_sack_decode_chunk(chunk: const u8[:], out: SctpSackChunk&) -> bool {
 
     for i in num_dups {
         let d_tsn, ok_d = binary::read_u32be(chunk, off);
-        if !ok_d { return false; }
+        if !ok_d {
+            nnsk_reset_sack_chunk(out);
+            return false;
+        }
         if i < SCTP_SACK_MAX_DUPS {
             out.dups[out.dup_count] = d_tsn;
             out.dup_count += 1;
@@ -372,5 +393,7 @@ fn sctp_sack_decode_chunk(chunk: const u8[:], out: SctpSackChunk&) -> bool {
         off += 4;
     }
 
+    out.cum_tsn_ack = cum_tsn;
+    out.a_rwnd = a_rwnd;
     return true;
 }

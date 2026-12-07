@@ -163,6 +163,7 @@ fn sctp_ensure_header(out: u8[>..]&, src_port: u16, dst_port: u16, vtag: u32) {
 }
 
 fn sctp_pad_chunk(out: u8[>..]&, chunk_len: i64) {
+    if chunk_len <= 0 { return; }
     let rem = chunk_len % 4;
     if rem != 0 {
         for _ in (4 - rem) { out.push(0); }
@@ -207,7 +208,8 @@ fn sctp_append_data_chunk(
     payload:   const u8[:],
 ) {
     let chunk_len = SCTP_DATA_HDR_LEN + payload.len;
-    if chunk_len > 65535 { return; }
+    // RFC 4960 s3.3.1: A DATA chunk with no user data is invalid.
+    if payload.len <= 0 || chunk_len > 65535 { return; }
     out.push(SCTP_CHUNK_DATA);
     out.push(flags);
     binary::write_u16be(out, chunk_len as u16);

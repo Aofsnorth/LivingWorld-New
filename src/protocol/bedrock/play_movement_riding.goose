@@ -52,11 +52,14 @@ fn handle_bedrock_riding_input(
     pmgr:            player::Manager&,
     mobs:            mob::Store&,
 ) -> bool {
+    if peer_idx < 0 || peer_idx >= s.peers.len || pidx < 0 || pidx >= pmgr.players.len { return false; }
     let pdim = pmgr.players[pidx].dim;
     let in_x = bride_clamp_input(move_x);
     let in_z = bride_clamp_input(move_z);
     let safe_yaw = if bride_is_finite(yaw) { yaw } else { pmgr.players[pidx].yaw };
-    let safe_pitch = if bride_is_finite(pitch) { pitch } else { pmgr.players[pidx].pitch };
+    var safe_pitch = if bride_is_finite(pitch) { pitch } else { pmgr.players[pidx].pitch };
+    if safe_pitch < -90.0 { safe_pitch = -90.0; }
+    else if safe_pitch > 90.0 { safe_pitch = 90.0; }
     let sim_paused = world::is_simulation_paused(w);
 
     let bidx = boat::find_by_entity_id_dim(pdim, riding_vid);

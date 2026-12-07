@@ -170,6 +170,10 @@ fn compute_portal_destination(
     return tx, ty_raw, tz, true;
 }
 
+fn brdm_floor_div16_i64(v: i64) -> i64 {
+    return if v >= 0 { v / 16 } else { (v - 15) / 16 };
+}
+
 // Searches already-loaded chunks in `target_dim` within `radius` blocks of `(center_x, center_z)`
 // for the nearest existing `minecraft:nether_portal` block. Never triggers synchronous chunkgen.
 fn find_existing_nether_portal(
@@ -180,13 +184,16 @@ fn find_existing_nether_portal(
     radius:     i32,
 ) -> i32, i32, i32, bool {
     if !is_valid_world_dim(target_dim) || radius < 0 { return 0, 0, 0, false; }
-    let min_cx = world::floor_div16(center_x - radius);
-    let max_cx = world::floor_div16(center_x + radius);
-    let min_cz = world::floor_div16(center_z - radius);
-    let max_cz = world::floor_div16(center_z + radius);
+    let cx64 = center_x as i64;
+    let cz64 = center_z as i64;
+    let r64 = radius as i64;
+    let min_cx = brdm_floor_div16_i64(cx64 - r64);
+    let max_cx = brdm_floor_div16_i64(cx64 + r64);
+    let min_cz = brdm_floor_div16_i64(cz64 - r64);
+    let max_cz = brdm_floor_div16_i64(cz64 + r64);
     let min_y = if target_dim == world::DIM_NETHER { PORTAL_SEARCH_MIN_Y_NETHER } else { PORTAL_SEARCH_MIN_Y_OVERWORLD };
     let max_y = if target_dim == world::DIM_NETHER { PORTAL_SEARCH_MAX_Y_NETHER } else { PORTAL_SEARCH_MAX_Y_OVERWORLD };
-    let r_sq: i64 = (radius as i64) * radius;
+    let r_sq: i64 = r64 * r64;
 
     var found = false;
     var best_dist_sq: i64 = 0x7FFFFFFFFFFFFFFF;
@@ -196,7 +203,9 @@ fn find_existing_nether_portal(
 
     for &c in w.chunks {
         if c.dim != target_dim { continue; }
-        if c.cx < min_cx || c.cx > max_cx || c.cz < min_cz || c.cz > max_cz { continue; }
+        let ccx = c.cx as i64;
+        let ccz = c.cz as i64;
+        if ccx < min_cx || ccx > max_cx || ccz < min_cz || ccz > max_cz { continue; }
         for sec in chunk::SECTIONS {
             let base_y = chunk::MIN_Y + sec * 16;
             if base_y + 15 < min_y || base_y > max_y { continue; }
@@ -207,13 +216,15 @@ fn find_existing_nether_portal(
                 if wy < min_y || wy > max_y { continue; }
                 for lz in 16 {
                     let wz = c.cz * 16 + (lz as i32);
-                    let dz = (wz - center_z) as i64;
+                    let dz = wz - cz64;
                     if dz * dz > r_sq { continue; }
                     for lx in 16 {
                         let wx = c.cx * 16 + (lx as i32);
-                        let dx = (wx - center_x) as i64;
+                        let dx = wx - cx64;
                         let dist_sq = dx * dx + dz * dz;
-                        if dist_sq > r_sq || (found && dist_sq >= best_dist_sq) { continue; }
+                        if dist_sq > r_sq || (found && (dist_sq > best_dist_sq || (dist_sq == best_dist_sq && wy >= best_y))) {
+                            continue;
+                        }
                         let bid = chunk::get_block(c, lx as i32, wy, lz as i32);
                         if is_nether_portal_block(bid) {
                             found = true;
@@ -282,7 +293,9 @@ fn ensure_end_spawn_platform(w: world::World&) {
 
 // Enqueues and streams chunks around (cx, cz) in the peer's active dimension.
 fn enqueue_dimension_chunks(s: Server&, peer_idx: i64, w: world::World&, cx: i32, cz: i32, y_block: i32, pump_now: i32) {
-    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect {
+        return;
+    }
     s.peers[peer_idx].chunk_q_cx.clear();
     s.peers[peer_idx].chunk_q_cz.clear();
     s.peers[peer_idx].chunk_q_head = 0;
@@ -331,7 +344,10 @@ fn initiate_bedrock_dimension_change_impl(
     tz:               f64,
     respawn:          bool,
 ) -> bool {
-    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return false; }
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect {
+        return false;
+    }
+    if s.peers[peer_idx].dim_change.in_progress && !respawn { return false; }
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return false; }
 
@@ -339,6 +355,7 @@ fn initiate_bedrock_dimension_change_impl(
     if !ok_dim { return false; }
 
     let old_dim = s.peers[peer_idx].current_dim;
+    if old_dim == target_world_dim { return false; }
     let cx_pos = clamp_portal_coord(tx);
     let cy_pos = clamp_dim_dest_y(target_world_dim, ty);
     let cz_pos = clamp_portal_coord(tz);
@@ -442,6 +459,10 @@ fn initiate_bedrock_dimension_change_impl(
     s.peers[peer_idx].current_dim = target_world_dim;
     s.peers[peer_idx].has_auth_tick = false;
     s.peers[peer_idx].last_auth_tick = 0;
+    s.peers[peer_idx].portal_ticks = 0;
+    s.peers[peer_idx].breaking = false;
+    s.peers[peer_idx].break_stage = -1;
+    s.peers[peer_idx].break_elapsed = 0;
 
     pmgr.players[pidx].dim = target_world_dim;
     pmgr.players[pidx].x = cx_pos;
@@ -535,7 +556,10 @@ fn trigger_bedrock_nether_portal_impl(
     drop_store:   drops::Store&,
     has_entities: bool,
 ) -> bool {
-    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return false; }
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect {
+        return false;
+    }
+    if s.peers[peer_idx].dim_change.in_progress { return false; }
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return false; }
 
@@ -564,9 +588,7 @@ fn trigger_bedrock_nether_portal_impl(
         dest_z = az + 0.5;
     }
 
-    s.peers[peer_idx].portal_ticks = 0;
-    s.peers[peer_idx].portal_cooldown = NETHER_PORTAL_COOLDOWN_TICKS;
-    return initiate_bedrock_dimension_change_impl(
+    if !initiate_bedrock_dimension_change_impl(
         s,
         peer_idx,
         w,
@@ -579,7 +601,12 @@ fn trigger_bedrock_nether_portal_impl(
         dest_y,
         dest_z,
         false,
-    );
+    ) {
+        return false;
+    }
+    s.peers[peer_idx].portal_ticks = 0;
+    s.peers[peer_idx].portal_cooldown = NETHER_PORTAL_COOLDOWN_TICKS;
+    return true;
 }
 
 // Executes a Bedrock Nether portal transition with full mob dismount and old-dimension entity cleanup.
@@ -616,7 +643,10 @@ fn trigger_bedrock_end_portal_impl(
     drop_store:   drops::Store&,
     has_entities: bool,
 ) -> bool {
-    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return false; }
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect {
+        return false;
+    }
+    if s.peers[peer_idx].dim_change.in_progress { return false; }
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return false; }
 
@@ -625,6 +655,10 @@ fn trigger_bedrock_end_portal_impl(
     var dest_x: f64 = 0.0;
     var dest_y: f64 = 64.0;
     var dest_z: f64 = 0.0;
+    var set_yaw = false;
+    var new_yaw: f32 = pmgr.players[pidx].yaw;
+    var set_pitch = false;
+    var new_pitch: f32 = pmgr.players[pidx].pitch;
 
     if from_dim == world::DIM_END {
         // Validate bed/respawn anchor via player::resolve_respawn_point without consuming
@@ -659,7 +693,8 @@ fn trigger_bedrock_end_portal_impl(
             dest_x = rinfo.x;
             dest_y = rinfo.y;
             dest_z = rinfo.z;
-            pmgr.players[pidx].yaw = rinfo.angle;
+            set_yaw = true;
+            new_yaw = rinfo.angle;
         }
     } else {
         to_dim = world::DIM_END;
@@ -668,13 +703,13 @@ fn trigger_bedrock_end_portal_impl(
         dest_x = ex;
         dest_y = ey;
         dest_z = ez;
-        pmgr.players[pidx].yaw = 90.0;
-        pmgr.players[pidx].pitch = 0.0;
+        set_yaw = true;
+        new_yaw = 90.0;
+        set_pitch = true;
+        new_pitch = 0.0;
     }
 
-    s.peers[peer_idx].portal_ticks = 0;
-    s.peers[peer_idx].portal_cooldown = NETHER_PORTAL_COOLDOWN_TICKS;
-    return initiate_bedrock_dimension_change_impl(
+    if !initiate_bedrock_dimension_change_impl(
         s,
         peer_idx,
         w,
@@ -687,7 +722,14 @@ fn trigger_bedrock_end_portal_impl(
         dest_y,
         dest_z,
         false,
-    );
+    ) {
+        return false;
+    }
+    if set_yaw { pmgr.players[pidx].yaw = new_yaw; }
+    if set_pitch { pmgr.players[pidx].pitch = new_pitch; }
+    s.peers[peer_idx].portal_ticks = 0;
+    s.peers[peer_idx].portal_cooldown = NETHER_PORTAL_COOLDOWN_TICKS;
+    return true;
 }
 
 // Executes a Bedrock End portal transition with full mob dismount and old-dimension entity cleanup.
@@ -724,12 +766,18 @@ fn tick_bedrock_portal_transition_impl(
     has_entities: bool,
 ) -> bool {
     if peer_idx < 0 || peer_idx >= s.peers.len { return false; }
-    if !s.peers[peer_idx].active || !s.peers[peer_idx].spawned { return false; }
+    if !s.peers[peer_idx].active || !s.peers[peer_idx].spawned || s.peers[peer_idx].pending_disconnect {
+        return false;
+    }
     if s.peers[peer_idx].dim_change.in_progress { return false; }
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len || !pmgr.players[pidx].alive { return false; }
 
     let p = pmgr.players[pidx];
+    if !bdim_is_finite(p.x) || !bdim_is_finite(p.y) || !bdim_is_finite(p.z) { return false; }
+    if p.x < -30000000.0 || p.x > 30000000.0 || p.z < -30000000.0 || p.z > 30000000.0 || p.y < -1024.0 || p.y > 1024.0 {
+        return false;
+    }
     let dim = s.peers[peer_idx].current_dim;
     let bx = floor(p.x) as i32;
     let by = floor(p.y) as i32;
@@ -767,7 +815,9 @@ fn tick_bedrock_portal_transition_impl(
     if delay <= 0 {
         return trigger_bedrock_nether_portal_impl(s, peer_idx, w, pmgr, mobs, drop_store, has_entities);
     }
-    s.peers[peer_idx].portal_ticks++;
+    if s.peers[peer_idx].portal_ticks < delay {
+        s.peers[peer_idx].portal_ticks++;
+    }
     if s.peers[peer_idx].portal_ticks >= delay {
         return trigger_bedrock_nether_portal_impl(s, peer_idx, w, pmgr, mobs, drop_store, has_entities);
     }
@@ -803,7 +853,9 @@ fn tick_bedrock_portal_transition(
 // During initial world spawn (before SetLocalPlayerAsInitialized), Bedrock 26.66 sends
 // START/END ServerboundLoadingScreen packets with no active dimension transition.
 fn handle_bedrock_serverbound_loading_screen(s: Server&, peer_idx: i64, body: const u8[:]) -> bool {
-    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return false; }
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect {
+        return false;
+    }
     if !s.peers[peer_idx].dim_change.in_progress && !is_local_player_initialized(s, peer_idx) {
         let ls, dec_ok = decode_serverbound_loading_screen(body);
         if dec_ok && (ls.packet_type == LOADING_SCREEN_TYPE_START || ls.packet_type == LOADING_SCREEN_TYPE_END) {
@@ -830,8 +882,10 @@ fn handle_bedrock_dimension_change_ack(
     pmgr:     player::Manager&,
     perms:    permission::Engine&,
 ) -> bool {
-    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return false; }
-    if pidx < 0 || pidx >= pmgr.players.len { return false; }
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect {
+        return false;
+    }
+    if pidx < 0 || pidx >= pmgr.players.len || s.peers[peer_idx].player_idx != pidx { return false; }
 
     let eid = pmgr.players[pidx].entity_id as! u64;
     g_bdim_pkt.clear();
@@ -844,6 +898,7 @@ fn handle_bedrock_dimension_change_ack(
     send_reliable(s, peer_idx, g_bdim_ack);
 
     let p = pmgr.players[pidx];
+    player::mark_server_teleport(pmgr.players[pidx], p.x, p.y, p.z, 1000000000);
     let eye_y: f32 = (p.y + 1.62) as f32;
     g_bdim_pkt.clear();
     bedrock_packets::encode_move_player_teleport(g_bdim_pkt, eid, p.x as f32, eye_y, p.z as f32, p.pitch, p.yaw);

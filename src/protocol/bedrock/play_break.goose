@@ -264,7 +264,7 @@ fn bedrock_break_ticks(w: world::World&, p: player::Player&, block_id: u16) -> i
     let h = blocks::hardness(block_id);
     if h < 0.0 { return -1; }
     if h == 0.0 { return 1; }
-    let held = p.inventory[p.selected_slot];
+    let held = if p.selected_slot < 9 { p.inventory[p.selected_slot] } else { item::empty_stack() };
     var tk = blocks::ToolKind.None;
     var tier: u8  = 0;
     var spd:  f32 = 1.0;
@@ -608,7 +608,7 @@ fn break_block_bedrock_with_perms(
     if pmgr.players[pidx].gamemode != 1 {
         hunger::exhaust_break_block(pmgr.players[pidx].hunger_state);
         let hslot: i64 = pmgr.players[pidx].selected_slot;
-        let held = pmgr.players[pidx].inventory[hslot];
+        let held = if hslot >= 0 && hslot < 9 { pmgr.players[pidx].inventory[hslot] } else { item::empty_stack() };
         var tk = blocks::ToolKind.None;
         var tier: u8 = 0;
         var with_shears = false;

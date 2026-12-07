@@ -50,6 +50,21 @@ fn bmv_clamp_view_dist(vd: i32) -> i32 {
     return vd;
 }
 
+fn brmv_clamp_pitch(p: f32) -> f32 {
+    if p < -90.0 { return -90.0; }
+    if p > 90.0 { return 90.0; }
+    return p;
+}
+
+fn brmv_in_water(w: world::World&, dim: i32, x: f64, y: f64, z: f64) -> bool {
+    let bx = floor(x) as i32;
+    let bz = floor(z) as i32;
+    if blocks::is_water(world::get_block_or_air_dim(w, dim, bx, floor(y) as i32, bz)) {
+        return true;
+    }
+    return blocks::is_water(world::get_block_or_air_dim(w, dim, bx, floor(y + 0.8) as i32, bz));
+}
+
 fn handle_player_auth_input(
     s:          Server&,
     peer_idx:   i64,
@@ -75,19 +90,21 @@ fn handle_player_auth_input(
     mobs:       mob::Store&,
     containers: container::Store&,
 ) {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     if !pmgr.players[pidx].alive || pmgr.players[pidx].health <= 0.0 { return; }
     let ai, ok_ai = bedrock_packets::decode_player_auth_input(body);
     if !ok_ai { return; }
     if !bmv_is_finite(ai.x) || !bmv_is_finite(ai.y) || !bmv_is_finite(ai.z)
-        || !bmv_is_finite(ai.yaw) || !bmv_is_finite(ai.pitch)
+        || !bmv_is_finite(ai.yaw) || !bmv_is_finite(ai.pitch) || !bmv_is_finite(ai.head_yaw)
         || !bmv_is_finite(ai.move_x) || !bmv_is_finite(ai.move_z)
         || !(ai.x >= -30000000.0 && ai.x <= 30000000.0
             && ai.y >= -20000000.0 && ai.y <= 20000000.0
             && ai.z >= -30000000.0 && ai.z <= 30000000.0) {
             return;
         }
+    let safe_pitch = brmv_clamp_pitch(ai.pitch);
     // Drop duplicate, zero-tick replay, or out-of-order RakNet retransmissions so stale packets
     // never roll back player coordinates or trigger false anticheat speed spikes.
     let had_auth_tick = s.peers[peer_idx].has_auth_tick;
@@ -134,7 +151,13 @@ fn handle_player_auth_input(
     let flag_jump_input = (ai.flags & (one << 3)) != 0 || (ai.flags & (one << 6)) != 0 || (ai.flags & (one << 31)) != 0;
     let flag_sprint_down = (ai.flags & (one << 4)) != 0;
     let flag_sneak = ((ai.flags & (one << 8)) != 0 || (ai.flags & (one << 27)) != 0) && (ai.flags & (one << 28)) == 0;
-    let flag_sprint = ((ai.flags & (one << 20)) != 0 || (ai.flags & (one << 25)) != 0) && (ai.flags & (one << 26)) == 0 && !flag_sneak;
+    let can_sprint_gm = pmgr.players[pidx].gamemode != 0 && pmgr.players[pidx].gamemode != 2;
+    let can_sprint_now = (can_sprint_gm || pmgr.players[pidx].hunger_state.food > 6)
+        && !player::has_effect(pmgr.players[pidx], player::EFFECT_BLINDNESS);
+    let flag_sprint = ((ai.flags & (one << 20)) != 0 || (ai.flags & (one << 25)) != 0)
+        && (ai.flags & (one << 26)) == 0
+        && !flag_sneak
+        && can_sprint_now;
     let flag_start_swim = (ai.flags & (one << 29)) != 0;
     let flag_stop_swim = (ai.flags & (one << 30)) != 0;
     let flag_start_jump = (ai.flags & (one << 31)) != 0;
@@ -193,7 +216,7 @@ fn handle_player_auth_input(
     let riding_vid = pmgr.players[pidx].riding_entity_id;
     var riding_handled = false;
     if riding_vid > 0 {
-        if handle_bedrock_riding_input(s, peer_idx, pidx, riding_vid, ai.move_x, ai.move_z, ai.yaw, ai.pitch, now_ns, flag_sneak, flag_jump_input, flag_start_jump, w, pmgr, mobs) {
+        if handle_bedrock_riding_input(s, peer_idx, pidx, riding_vid, ai.move_x, ai.move_z, ai.yaw, safe_pitch, now_ns, flag_sneak, flag_jump_input, flag_start_jump, w, pmgr, mobs) {
             riding_handled = true;
             dst_x = pmgr.players[pidx].x;
             dst_y = pmgr.players[pidx].y;
@@ -209,7 +232,7 @@ fn handle_player_auth_input(
         let prev_z = pmgr.players[pidx].z;
         let ac_dim = pmgr.players[pidx].dim;
         // Vanilla sleeping displacement guard: sleeping players cannot move > 1.0 block^2 from bed.
-        if pmgr.players[pidx].sleeping {
+        if !just_acked_tp && pmgr.players[pidx].sleeping {
             let sdx = dst_x - prev_x;
             let sdy = dst_y - prev_y;
             let sdz = dst_z - prev_z;
@@ -282,9 +305,18 @@ fn handle_player_auth_input(
             || pmgr.players[pidx].ac_profile.exempt
             || pmgr.players[pidx].flying
             || pmgr.players[pidx].elytra_flying;
-        let ac_sprinting = flag_sprint || flag_sprint_down || pmgr.players[pidx].sprinting;
+        let ac_sprinting = !flag_sneak && can_sprint_now && (flag_sprint || flag_sprint_down || pmgr.players[pidx].sprinting);
         let ac_grounded = pmgr.players[pidx].on_ground && on_ground && !flag_jump_input;
-        let ac_mult = player::movement_anticheat_mult(pmgr.players[pidx], w);
+        var ac_mult = player::movement_anticheat_mult(pmgr.players[pidx], w);
+        if player::has_effect(pmgr.players[pidx], player::EFFECT_DOLPHINS_GRACE) {
+            let in_water_swim = pmgr.players[pidx].swimming
+                || brmv_in_water(w, ac_dim, dst_x, dst_y, dst_z)
+                || brmv_in_water(w, ac_dim, prev_x, prev_y, prev_z);
+            if in_water_swim {
+                ac_mult *= 2.0;
+                if ac_mult < 2.5 { ac_mult = 2.5; }
+            }
+        }
         if !just_acked_tp && !anticheat::check_player_move_dt_dim(
             pmgr.players[pidx].username,
             ac_dim,
@@ -296,7 +328,7 @@ fn handle_player_auth_input(
             dst_y,
             dst_z,
             ai.yaw,
-            ai.pitch,
+            safe_pitch,
             ac_sprinting,
             ac_grounded,
             ac_exempt,
@@ -336,9 +368,9 @@ fn handle_player_auth_input(
             || pmgr.players[pidx].y != dst_y
             || pmgr.players[pidx].z != dst_z
             || pmgr.players[pidx].yaw != ai.yaw
-            || pmgr.players[pidx].pitch != ai.pitch;
+            || pmgr.players[pidx].pitch != safe_pitch;
         pmgr.players[pidx].yaw = ai.yaw;
-        pmgr.players[pidx].pitch = ai.pitch;
+        pmgr.players[pidx].pitch = safe_pitch;
         let fdmg = player::update_movement_in_world(pmgr.players[pidx], w, dst_x, dst_y, dst_z, on_ground);
         check_bedrock_pressure_plate(s, pidx, prev_x, prev_y, prev_z, dst_x, dst_y, dst_z, w, pmgr);
         check_bedrock_big_dripleaf(s, pidx, prev_x, prev_y, prev_z, dst_x, dst_y, dst_z, w, pmgr);
@@ -372,7 +404,13 @@ fn handle_player_auth_input(
         }
         // Sync sneaking/sprinting/swimming state decoded from PlayerAuthInput flags above.
         var new_swim = pmgr.players[pidx].swimming;
-        if flag_start_swim { new_swim = true; } else if flag_stop_swim { new_swim = false; }
+        if flag_stop_swim {
+            new_swim = false;
+        } else if flag_start_swim
+            && (brmv_in_water(w, ac_dim, dst_x, dst_y, dst_z) || brmv_in_water(w, ac_dim, prev_x, prev_y, prev_z))
+        {
+            new_swim = true;
+        }
         if pmgr.players[pidx].sneaking != flag_sneak || pmgr.players[pidx].sprinting != flag_sprint || pmgr.players[pidx].swimming != new_swim {
             pmgr.players[pidx].sneaking = flag_sneak;
             pmgr.players[pidx].sprinting = flag_sprint;
@@ -415,8 +453,8 @@ fn handle_player_auth_input(
                 }
             }
         }
-        // Sync elytra gliding state from StartGliding (bit 32), StopGliding (bit 33), and landing.
-        if flag_stop_glide || on_ground {
+        // Sync elytra gliding state from StartGliding (bit 32), StopGliding (bit 33), landing, and ongoing validity.
+        if flag_stop_glide || on_ground || (pmgr.players[pidx].elytra_flying && !player::can_start_elytra_glide(pmgr.players[pidx], w)) {
             if pmgr.players[pidx].elytra_flying {
                 pmgr.players[pidx].elytra_flying = false;
                 pmgr.players[pidx].meta_dirty = true;
@@ -432,19 +470,30 @@ fn handle_player_auth_input(
         }
         if flag_start_fly || flag_stop_fly {
             let gm = pmgr.players[pidx].gamemode;
+            let was_flying = pmgr.players[pidx].flying;
             if gm == 1 {
                 if flag_start_fly && !flag_stop_fly {
                     pmgr.players[pidx].flying = true;
                     pmgr.players[pidx].fall_distance = 0.0;
+                    if pmgr.players[pidx].elytra_flying {
+                        pmgr.players[pidx].elytra_flying = false;
+                        pmgr.players[pidx].meta_dirty = true;
+                    }
                 } else if flag_stop_fly {
                     pmgr.players[pidx].flying = false;
                 }
             } else if gm == 3 {
                 pmgr.players[pidx].flying = true;
                 pmgr.players[pidx].fall_distance = 0.0;
+                if pmgr.players[pidx].elytra_flying {
+                    pmgr.players[pidx].elytra_flying = false;
+                    pmgr.players[pidx].meta_dirty = true;
+                }
             } else {
                 pmgr.players[pidx].flying = false;
-                send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
+                if flag_start_fly || was_flying {
+                    send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
+                }
             }
         }
     }
@@ -476,7 +525,7 @@ fn handle_player_auth_input(
     }
     if moved {
         g_bmv_pkt.clear();
-        bedrock_packets::encode_move_player_tick(g_bmv_pkt, pmgr.players[pidx].entity_id as! u64, dst_x as f32, (dst_y + 1.62) as f32, dst_z as f32, ai.pitch, ai.yaw, on_ground, w.age as! u64);
+        bedrock_packets::encode_move_player_tick(g_bmv_pkt, pmgr.players[pidx].entity_id as! u64, dst_x as f32, (dst_y + 1.62) as f32, dst_z as f32, safe_pitch, ai.yaw, on_ground, w.age as! u64);
         let dim = s.peers[peer_idx].current_dim;
         broadcast_game_packet_except_dim(s, dim, peer_idx, g_bmv_pkt);
     }
@@ -542,6 +591,9 @@ fn handle_bedrock_respawn(
 ) {
     // Bedrock clients often send both Respawn(ClientReady) and PlayerAction(Respawn);
     // guard so the second packet is cleanly ignored once already respawned.
+    if peer_idx < 0 || peer_idx >= s.peers.len || pidx < 0 || pidx >= pmgr.players.len {
+        return;
+    }
     if pmgr.players[pidx].alive && pmgr.players[pidx].health > 0.0 && !s.peers[peer_idx].death_sent {
         return;
     }

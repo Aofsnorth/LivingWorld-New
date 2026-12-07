@@ -128,13 +128,15 @@ fn nn_record_seen_addr(slot: i64, host: const u8[:], port: i32) {
 }
 
 fn nn_find_peer_by_seen_addr(host: const u8[:], port: i32) -> i64 {
+    if port <= 0 || port > 65535 { return -1; }
+    let hkey = nn_prefix_64(host);
     for i in NN_MAX_PEERS {
         if !g_nn.peers[i].active { continue; }
-        if g_nn.peers[i].port == port && g_nn.peers[i].host == host {
+        if g_nn.peers[i].port == port && g_nn.peers[i].host == hkey {
             return i;
         }
         for k in g_nn.peers[i].seen_count {
-            if g_nn.peers[i].seen_ports[k] == port && g_nn.peers[i].seen_hosts[k] == host {
+            if g_nn.peers[i].seen_ports[k] == port && g_nn.peers[i].seen_hosts[k] == hkey {
                 return i;
             }
         }
@@ -179,8 +181,9 @@ fn nn_find_or_alloc_peer(net_id: const u8[:]) -> i64 {
 
 fn nn_find_peer_by_ufrag(remote_ufrag: const u8[:]) -> i64 {
     if remote_ufrag.len == 0 { return -1; }
+    let ukey: const u8[:] = if remote_ufrag.len <= 32 { remote_ufrag } else { remote_ufrag[..32] };
     for i in NN_MAX_PEERS {
-        if g_nn.peers[i].active && g_nn.peers[i].remote_ufrag == remote_ufrag {
+        if g_nn.peers[i].active && g_nn.peers[i].remote_ufrag == ukey {
             return i;
         }
     }

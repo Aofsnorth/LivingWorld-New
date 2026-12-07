@@ -49,6 +49,7 @@ fn drain_pending_falling_summons(out: PendingFallingSummon[>..]&) {
 }
 
 fn handle_bedrock_text_packet(s: Server&, peer_idx: i64, body: const u8[:], pmgr: player::Manager&) {
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect { return; }
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len || body.len < 3 { return; }
     let msg, ok_m = bedrock_packets::decode_text(body);
@@ -206,6 +207,7 @@ fn handle_bedrock_command_request(
     perms:    permission::Engine&,
     mobs:     mob::Store&,
 ) {
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect { return; }
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let cmd_str, ok_c = bedrock_packets::decode_command_request(body);
@@ -451,28 +453,36 @@ fn handle_bedrock_command_request(
 }
 
 fn handle_bedrock_player_skin(s: Server&, peer_idx: i64, body: const u8[:], pmgr: player::Manager&) {
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect { return; }
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     _bcmd_skin_rgba_buf.clear();
     _bcmd_cape_rgba_buf.clear();
     let sw, sh, slim, cw, ch, ok_sk = bedrock_packets::decode_player_skin_with_cape(body, _bcmd_skin_rgba_buf, _bcmd_cape_rgba_buf);
-    if ok_sk && sw > 0 && sh > 0 && _bcmd_skin_rgba_buf.len > 0 {
+    let sw64: i64 = sw;
+    let sh64: i64 = sh;
+    if ok_sk && sw > 0 && sw <= 256 && sh > 0 && sh <= 256 && _bcmd_skin_rgba_buf.len == sw64 * sh64 * 4 {
         let sslot = player::ensure_skin_slot(pmgr, pidx);
         if sslot < 0 { return; }
-        pmgr.skins[sslot].skin_rgba.clear();
         var final_w = sw;
         var final_h = sh;
+        var skin_updated = false;
         if _bcmd_skin_rgba_buf.len <= 16384 {
             let _ = player::set_skin_rgba(pmgr, pidx, _bcmd_skin_rgba_buf, sw, sh, slim);
+            skin_updated = true;
         } else {
             _bcmd_skin_norm64_buf.clear();
             if skinbridge::compress_bedrock_skin_rgba(_bcmd_skin_rgba_buf, sw as i32, sh as i32, _bcmd_skin_norm64_buf) && _bcmd_skin_norm64_buf.len == 16384 {
                 let _ = player::set_skin_rgba(pmgr, pidx, _bcmd_skin_norm64_buf, 64, 64, slim);
                 final_w = 64;
                 final_h = 64;
+                skin_updated = true;
             }
         }
-        if cw > 0 && ch > 0 && _bcmd_cape_rgba_buf.len > 0 && _bcmd_cape_rgba_buf.len <= 8192 {
+        if !skin_updated { return; }
+        let cw64: i64 = cw;
+        let ch64: i64 = ch;
+        if cw > 0 && cw <= 64 && ch > 0 && ch <= 32 && _bcmd_cape_rgba_buf.len == cw64 * ch64 * 4 && _bcmd_cape_rgba_buf.len <= 8192 {
             pmgr.skins[sslot].cape_rgba.clear();
             for b in _bcmd_cape_rgba_buf { pmgr.skins[sslot].cape_rgba.push(b); }
             pmgr.skins[sslot].cape_width = cw;

@@ -19,6 +19,12 @@ const BEDROCK_DIM_OVERWORLD:              i32 = bedrock_packets::BEDROCK_DIM_OVE
 const BEDROCK_DIM_NETHER:                 i32 = bedrock_packets::BEDROCK_DIM_NETHER;
 const BEDROCK_DIM_END:                    i32 = bedrock_packets::BEDROCK_DIM_END;
 const LOADING_SCREEN_ID_MAX:              u32 = 0xFFFFFFFF;
+const NNCD_MAX_COORD:                     f32 = 30000000.0;
+const NNCD_MIN_CHANGE_DIM_WIRE:           i64 = 15;
+const NNCD_MAX_CHANGE_DIM_WIRE:           i64 = 23;
+const NNCD_MIN_LOADING_SCREEN_WIRE:       i64 = 2;
+const NNCD_MAX_LOADING_SCREEN_WIRE:       i64 = 10;
+const NNCD_DEFAULT_TIMEOUT_TICKS:         i32 = 600;
 
 struct ChangeDimensionPayload {
     dimension_id:          i32  = 0,
@@ -48,6 +54,7 @@ struct ChangeDimensionState {
     has_expected_lsid: bool = false,
     expected_lsid:     u32  = 0,
     next_lsid:         u32  = 1,
+    elapsed_ticks:     i32  = 0,
 }
 
 fn encode_change_dimension(
@@ -75,16 +82,19 @@ fn encode_change_dimension(
     bedrock_packets::wrap_game_batch(out, PK_CHANGE_DIMENSION_WIRE, body);
 }
 
-fn cd_f32_is_finite(v: f32) -> bool {
+fn nncd_coord_valid(v: f32) -> bool {
     var tmp: u8[>..] = [];
     binary::write_f32le(tmp, v);
     let bits, ok = binary::read_u32le(tmp, 0);
-    if !ok { return false; }
-    return (bits & 0x7F800000) != 0x7F800000;
+    if !ok || (bits & 0x7F800000) == 0x7F800000 { return false; }
+    return v >= -NNCD_MAX_COORD && v <= NNCD_MAX_COORD;
 }
 
 fn decode_change_dimension(body: const u8[:]) -> ChangeDimensionPayload, bool {
     var res = ChangeDimensionPayload {};
+    if body.len < NNCD_MIN_CHANGE_DIM_WIRE || body.len > NNCD_MAX_CHANGE_DIM_WIRE {
+        return res, false;
+    }
     var off: i64 = 0;
     let dim, n_dim, ok_dim = codec::read_zigzag32(body, off);
     if !ok_dim || dim < BEDROCK_DIM_OVERWORLD || dim > BEDROCK_DIM_END { return res, false; }
@@ -93,11 +103,12 @@ fn decode_change_dimension(body: const u8[:]) -> ChangeDimensionPayload, bool {
     let y, ok_y = binary::read_f32le(body, off + 4);
     let z, ok_z = binary::read_f32le(body, off + 8);
     if !ok_x || !ok_y || !ok_z { return res, false; }
-    if !cd_f32_is_finite(x) || !cd_f32_is_finite(y) || !cd_f32_is_finite(z) { return res, false; }
+    if !nncd_coord_valid(x) || !nncd_coord_valid(y) || !nncd_coord_valid(z) { return res, false; }
     off += 12;
     if off + 2 > body.len { return res, false; }
-    let respawn = body[off] != 0;
-    let has_lsid = body[off + 1] != 0;
+    if body[off] > 1 || body[off + 1] > 1 { return res, false; }
+    let respawn = body[off] == 1;
+    let has_lsid = body[off + 1] == 1;
     off += 2;
     var lsid: u32 = 0;
     if has_lsid {
@@ -136,12 +147,17 @@ fn encode_serverbound_loading_screen(
 
 fn decode_serverbound_loading_screen(body: const u8[:]) -> LoadingScreenPayload, bool {
     var res = LoadingScreenPayload {};
+    if body.len < NNCD_MIN_LOADING_SCREEN_WIRE || body.len > NNCD_MAX_LOADING_SCREEN_WIRE {
+        return res, false;
+    }
     var off: i64 = 0;
     let ptype, n_pt, ok_pt = codec::read_zigzag32(body, off);
-    if !ok_pt { return res, false; }
+    if !ok_pt || ptype < LOADING_SCREEN_TYPE_UNKNOWN || ptype > LOADING_SCREEN_TYPE_END {
+        return res, false;
+    }
     off += n_pt;
-    if off + 1 > body.len { return res, false; }
-    let has_lsid = body[off] != 0;
+    if off + 1 > body.len || body[off] > 1 { return res, false; }
+    let has_lsid = body[off] == 1;
     off++;
     var lsid: u32 = 0;
     if has_lsid {
@@ -189,7 +205,7 @@ fn begin_bedrock_change_dimension(
     if target_dim < BEDROCK_DIM_OVERWORLD || target_dim > BEDROCK_DIM_END {
         return false;
     }
-    if !cd_f32_is_finite(x) || !cd_f32_is_finite(y) || !cd_f32_is_finite(z) {
+    if !nncd_coord_valid(x) || !nncd_coord_valid(y) || !nncd_coord_valid(z) {
         return false;
     }
     st.in_progress = true;
@@ -200,6 +216,7 @@ fn begin_bedrock_change_dimension(
     st.loading_started = false;
     st.loading_ended = false;
     st.ack_received = false;
+    st.elapsed_ticks = 0;
 
     var has_lsid = false;
     var lsid: u32 = 0;
@@ -225,14 +242,18 @@ fn handle_bedrock_loading_screen(st: ChangeDimensionState&, body: const u8[:]) -
     if ls.packet_type != LOADING_SCREEN_TYPE_START && ls.packet_type != LOADING_SCREEN_TYPE_END {
         return false;
     }
-    if ls.has_loading_screen_id {
-        if !st.has_expected_lsid || ls.loading_screen_id != st.expected_lsid {
+    if st.has_expected_lsid {
+        if !ls.has_loading_screen_id || ls.loading_screen_id != st.expected_lsid {
             return false;
         }
+    } else if ls.has_loading_screen_id {
+        return false;
     }
     if ls.packet_type == LOADING_SCREEN_TYPE_START {
+        if st.loading_started || st.loading_ended { return false; }
         st.loading_started = true;
     } else if ls.packet_type == LOADING_SCREEN_TYPE_END {
+        if !st.loading_started || st.loading_ended { return false; }
         st.loading_ended = true;
     }
     return true;
@@ -253,7 +274,35 @@ fn handle_bedrock_change_dimension_ack(
     st.in_progress = false;
     st.has_expected_lsid = false;
     st.expected_lsid = 0;
+    st.elapsed_ticks = 0;
     bedrock_packets::encode_play_status(play_st_out, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
     encode_change_dimension_ack(ack_pkt_out, runtime_id);
     return true;
+}
+
+// Resets an active or stale dimension transition while preserving monotonic `next_lsid`.
+fn nncd_reset_state(st: ChangeDimensionState&) {
+    st.in_progress = false;
+    st.loading_started = false;
+    st.loading_ended = false;
+    st.ack_received = false;
+    st.has_expected_lsid = false;
+    st.expected_lsid = 0;
+    st.elapsed_ticks = 0;
+    if st.next_lsid == 0 { st.next_lsid = 1; }
+}
+
+// Advances the active transition timeout counter by 1 tick. Returns true and cleans up
+// `st` when the transition exceeds `max_ticks` (defaults to NNCD_DEFAULT_TIMEOUT_TICKS).
+fn nncd_tick_timeout(st: ChangeDimensionState&, max_ticks: i32) -> bool {
+    if !st.in_progress { return false; }
+    let limit = if max_ticks > 0 { max_ticks } else { NNCD_DEFAULT_TIMEOUT_TICKS };
+    if st.elapsed_ticks < limit {
+        st.elapsed_ticks += 1;
+    }
+    if st.elapsed_ticks >= limit {
+        nncd_reset_state(st);
+        return true;
+    }
+    return false;
 }

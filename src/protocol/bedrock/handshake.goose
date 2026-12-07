@@ -606,7 +606,7 @@ fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: 
     if !ok_r { return; }
     // Protocol 2225 RequestChunkRadius: #0 ChunkRadius (ZigZag32) + #1 MaxChunkRadius (u8) + exact EOF.
     // Retain compact single-field fallback (n_r == body.len) for legacy unit tests/bots.
-    var max_r: i32 = s.view_dist;
+    var max_r: i32 = if s.view_dist > 0 { s.view_dist } else { DEFAULT_CHUNK_RADIUS };
     if body.len == n_r + 1 {
         let cli_max = body[n_r] as i32;
         if cli_max >= MIN_CHUNK_RADIUS && cli_max < max_r {

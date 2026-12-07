@@ -407,6 +407,10 @@ fn dtls_append_handshake_msg(
     record_in_transcript: bool,
     out:                  u8[>..]&,
 ) {
+    if body.len > 16384 - DTLS_HS_HDR_LEN {
+        sess.close_requested = true;
+        return;
+    }
     let mseq = sess.msg_seq_tx;
     sess.msg_seq_tx++;
     if record_in_transcript {
@@ -427,7 +431,7 @@ fn dtls_append_handshake_msg(
 
 // RFC 5288 + RFC 6347 s4.1.2.1 AES-128-GCM record encryption.
 fn dtls_encrypt_record(sess: DtlsSession&, ct: u8, plain: const u8[:], out: u8[>..]&) -> bool {
-    if plain.len > 16384 { return false; }
+    if !sess.keys_derived || plain.len > 16384 { return false; }
     if sess.tx_seq >= DTLS_MAX_SEQ {
         sess.close_requested = true;
         return false;
@@ -455,7 +459,7 @@ fn dtls_encrypt_record(sess: DtlsSession&, ct: u8, plain: const u8[:], out: u8[>
         g_dtls_enc_aad,
         plain,
         g_dtls_enc_cipher,
-    ) {
+    ) || g_dtls_enc_cipher.len != plain.len + 16 {
         return false;
     }
 
@@ -483,7 +487,7 @@ fn dtls_decrypt_record(
     frag:      const u8[:],
     plain_out: u8[>..]&,
 ) -> bool {
-    if frag.len < 24 { return false; }
+    if !sess.keys_derived || frag.len < 24 { return false; }
     let plain_len = frag.len - 24;
     if plain_len > 16384 { return false; }
 
@@ -505,7 +509,7 @@ fn dtls_decrypt_record(
 // --- Key Derivation (RFC 5246 s6.3 + RFC 5289 + RFC 7627) ---
 
 fn dtls_derive_keys(sess: DtlsSession&, pms: const u8[:]) -> bool {
-    if sess.transcript_overflow { return false; }
+    if sess.transcript_overflow || pms.len == 0 { return false; }
     g_dtls_kdf_out.clear();
     if sess.use_ems {
         g_dtls_kdf_seed.clear();
@@ -518,20 +522,33 @@ fn dtls_derive_keys(sess: DtlsSession&, pms: const u8[:]) -> bool {
         for i in 32 { g_dtls_kdf_seed.push(sess.server_random[i]); }
         auth::tls12_prf_sha256(pms, "master secret", g_dtls_kdf_seed, 48, g_dtls_kdf_out);
     }
-    if g_dtls_kdf_out.len != 48 { return false; }
+    if g_dtls_kdf_out.len != 48 {
+        for i in g_dtls_kdf_out.len { g_dtls_kdf_out[i] = 0; }
+        g_dtls_kdf_out.clear();
+        return false;
+    }
     for i in 48 { sess.master_secret[i] = g_dtls_kdf_out[i]; }
 
     g_dtls_kdf_seed.clear();
     for i in 32 { g_dtls_kdf_seed.push(sess.server_random[i]); }
     for i in 32 { g_dtls_kdf_seed.push(sess.client_random[i]); }
+    for i in g_dtls_kdf_out.len { g_dtls_kdf_out[i] = 0; }
     g_dtls_kdf_out.clear();
     auth::tls12_prf_sha256(sess.master_secret, "key expansion", g_dtls_kdf_seed, 40, g_dtls_kdf_out);
-    if g_dtls_kdf_out.len != 40 { return false; }
+    if g_dtls_kdf_out.len != 40 {
+        for i in g_dtls_kdf_out.len { g_dtls_kdf_out[i] = 0; }
+        g_dtls_kdf_out.clear();
+        return false;
+    }
 
     for i in 16 { sess.client_write_key[i] = g_dtls_kdf_out[i]; }
     for i in 16 { sess.server_write_key[i] = g_dtls_kdf_out[16 + i]; }
     for i in 4 { sess.client_write_iv[i] = g_dtls_kdf_out[32 + i]; }
     for i in 4 { sess.server_write_iv[i] = g_dtls_kdf_out[36 + i]; }
+    for i in g_dtls_kdf_out.len { g_dtls_kdf_out[i] = 0; }
+    for i in g_dtls_kdf_seed.len { g_dtls_kdf_seed[i] = 0; }
+    g_dtls_kdf_out.clear();
+    g_dtls_kdf_seed.clear();
     return true;
 }
 
@@ -633,6 +650,10 @@ fn dtls_drain_sctp_txq(
     while g_sctp_txq[nn_slot].count > 0 {
         let idx = g_sctp_txq[nn_slot].head;
         let seg_len = g_sctp_txq[nn_slot].entries[idx].len as i64;
+        if seg_len < 0 || seg_len > DTLS_SCTP_SEG_MAX {
+            g_dtls[nn_slot].close_requested = true;
+            break;
+        }
         if !dtls_sctp_can_transmit(nn_slot, seg_len) {
             break;
         }

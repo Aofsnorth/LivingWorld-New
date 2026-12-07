@@ -11,6 +11,7 @@ import protocol.bedrock.nethernet.dtls_handshake;
 
 // RFC 6347 s4.1.2.6: 64-bit sliding anti-replay window for epoch-1 DTLS records.
 fn dtls_replay_check(sess: DtlsSession&, seq: u64) -> bool {
+    if seq > DTLS_MAX_SEQ { return false; }
     if !sess.rx_replay_init { return true; }
     if seq > sess.rx_replay_top { return true; }
     let diff = sess.rx_replay_top - seq;
@@ -62,15 +63,15 @@ fn dtls_handle_client_finished(
                     sess.close_requested = true;
                     return false;
                 }
-                // Re-emit CCS on epoch 0 with fresh epoch0_tx_seq
+                // Re-emit CCS on epoch 0 with fresh epoch0_tx_seq and Finished on epoch 1 with fresh tx_seq.
                 let saved_epoch = sess.epoch;
                 let saved_tx = sess.tx_seq;
+                var retx: u8[>..] = [];
                 sess.epoch = 0;
                 sess.tx_seq = sess.epoch0_tx_seq;
                 let ccs: u8[1] = [DTLS_CCS_VALUE];
-                dtls_append_plain_record(sess, DTLS_CT_CCS, ccs, reply_out);
-                sess.epoch0_tx_seq = sess.tx_seq;
-                // Re-emit Finished on epoch 1 with fresh tx_seq
+                dtls_append_plain_record(sess, DTLS_CT_CCS, ccs, retx);
+                let next_e0_tx = sess.tx_seq;
                 sess.epoch = saved_epoch;
                 sess.tx_seq = saved_tx;
                 var fin_hs: u8[>..] = [];
@@ -80,7 +81,12 @@ fn dtls_handle_client_finished(
                 dtls_write_u24be(fin_hs, 0);
                 dtls_write_u24be(fin_hs, DTLS_VERIFY_DATA_LEN);
                 for i in DTLS_VERIFY_DATA_LEN { fin_hs.push(sess.server_fin_vd[i]); }
-                return dtls_encrypt_record(sess, DTLS_CT_HANDSHAKE, fin_hs, reply_out);
+                if !dtls_encrypt_record(sess, DTLS_CT_HANDSHAKE, fin_hs, retx) {
+                    return false;
+                }
+                sess.epoch0_tx_seq = next_e0_tx;
+                reply_out.append(retx);
+                return true;
             }
             if sess.server_fin_flight.len > 0 {
                 for b in sess.server_fin_flight {
@@ -222,9 +228,17 @@ struct DtlsFlight5State {
     reasm:         DtlsFragReasm[2] = [DtlsFragReasm {}; 2],
 }
 
-var g_dtls_f5: DtlsFlight5State[>..] = [];
-var g_dtls_ch_reasm = DtlsFragReasm {};
-var g_dtls_f5_drain: u8[>..] = [];
+struct NnddChReasmSlot {
+    active:        bool          = false,
+    peer_addr_tag: u8[..72]      = [],
+    reasm:         DtlsFragReasm = DtlsFragReasm {},
+}
+
+var g_dtls_f5:       DtlsFlight5State[>..] = [];
+var g_nndd_f5_zero:  DtlsFlight5State      = DtlsFlight5State {};
+var g_nndd_ch_reasm: NnddChReasmSlot[>..]  = [];
+var g_nndd_ch_zero:  NnddChReasmSlot       = NnddChReasmSlot {};
+var g_dtls_f5_drain: u8[>..]               = [];
 
 fn dtls_frag_reasm_reset(r: DtlsFragReasm&) {
     r.active = false;
@@ -234,6 +248,62 @@ fn dtls_frag_reasm_reset(r: DtlsFragReasm&) {
     r.received_bytes = 0;
     for i in DTLS_F5_BITMAP_BYTES { r.got_bitmap[i] = 0; }
     r.buf.clear();
+}
+
+fn nndd_ch_tag_matches(slot: NnddChReasmSlot&, sess: DtlsSession&) -> bool {
+    if slot.peer_addr_tag.len != sess.peer_addr_tag.len { return false; }
+    for i in slot.peer_addr_tag.len {
+        if slot.peer_addr_tag[i] != sess.peer_addr_tag[i] { return false; }
+    }
+    return true;
+}
+
+fn nndd_ch_reasm_reset_slot(slot: NnddChReasmSlot&) {
+    slot.active = false;
+    slot.peer_addr_tag.clear();
+    dtls_frag_reasm_reset(slot.reasm);
+}
+
+fn nndd_ch_reasm_release_slot(sess: DtlsSession&) {
+    for i in g_nndd_ch_reasm.len {
+        if g_nndd_ch_reasm[i].active && nndd_ch_tag_matches(g_nndd_ch_reasm[i], sess) {
+            nndd_ch_reasm_reset_slot(g_nndd_ch_reasm[i]);
+            return;
+        }
+    }
+}
+
+fn nndd_ch_reasm_ensure_slot(sess: DtlsSession&) -> i64 {
+    for i in g_nndd_ch_reasm.len {
+        if g_nndd_ch_reasm[i].active && nndd_ch_tag_matches(g_nndd_ch_reasm[i], sess) {
+            return i;
+        }
+    }
+    for i in g_nndd_ch_reasm.len {
+        if !g_nndd_ch_reasm[i].active {
+            nndd_ch_reasm_reset_slot(g_nndd_ch_reasm[i]);
+            g_nndd_ch_reasm[i].active = true;
+            for k in sess.peer_addr_tag.len {
+                g_nndd_ch_reasm[i].peer_addr_tag.push(sess.peer_addr_tag[k]);
+            }
+            return i;
+        }
+    }
+    if g_nndd_ch_reasm.len < NN_MAX_PEERS {
+        g_nndd_ch_reasm.push(g_nndd_ch_zero);
+        let idx = g_nndd_ch_reasm.len - 1;
+        g_nndd_ch_reasm[idx].active = true;
+        for k in sess.peer_addr_tag.len {
+            g_nndd_ch_reasm[idx].peer_addr_tag.push(sess.peer_addr_tag[k]);
+        }
+        return idx;
+    }
+    nndd_ch_reasm_reset_slot(g_nndd_ch_reasm[0]);
+    g_nndd_ch_reasm[0].active = true;
+    for k in sess.peer_addr_tag.len {
+        g_nndd_ch_reasm[0].peer_addr_tag.push(sess.peer_addr_tag[k]);
+    }
+    return 0;
 }
 
 fn dtls_frag_reasm_feed(
@@ -246,6 +316,9 @@ fn dtls_frag_reasm_feed(
     hbody:    const u8[:],
     full_out: u8[>..]&,
 ) -> bool {
+    if body_len <= 0 || body_len > DTLS_REASM_CAP || frag_off < 0 || frag_len <= 0 || frag_len > hbody.len || frag_len > body_len || frag_off > body_len - frag_len {
+        return false;
+    }
     if !r.active || r.msg_type != msg_type || r.msg_seq != msg_seq || r.total_len != body_len {
         dtls_frag_reasm_reset(r);
         r.active = true;
@@ -253,6 +326,14 @@ fn dtls_frag_reasm_feed(
         r.msg_seq = msg_seq;
         r.total_len = body_len;
         for _ in body_len { r.buf.push(0); }
+    }
+    for fi in frag_len {
+        let pos = frag_off + fi;
+        let bidx = pos >> 3;
+        let bmask: u8 = (1 as u8) << ((pos & 7) as u8);
+        if (r.got_bitmap[bidx] & bmask) != 0 && r.buf[pos] != hbody[fi] {
+            return false;
+        }
     }
     for fi in frag_len {
         let pos = frag_off + fi;
@@ -331,13 +412,14 @@ fn dtls_f5_ensure_slot(sess: DtlsSession&) -> i64 {
         }
     }
     if g_dtls_f5.len < NN_MAX_PEERS {
-        var st = DtlsFlight5State { active: true };
+        g_dtls_f5.push(g_nndd_f5_zero);
+        let idx = g_dtls_f5.len - 1;
+        g_dtls_f5[idx].active = true;
         for k in 32 {
-            st.client_random[k] = sess.client_random[k];
-            st.server_random[k] = sess.server_random[k];
+            g_dtls_f5[idx].client_random[k] = sess.client_random[k];
+            g_dtls_f5[idx].server_random[k] = sess.server_random[k];
         }
-        g_dtls_f5.push(st);
-        return g_dtls_f5.len - 1;
+        return idx;
     }
     // Reuse slot 0 if all slots are full.
     dtls_f5_reset_slot(g_dtls_f5[0]);
@@ -419,6 +501,16 @@ fn dtls_f5_drain_buffered(sess: DtlsSession&, slot: i64, reply_out: u8[>..]&) {
     }
 }
 
+fn nndd_f5_is_pending(st: DtlsFlight5State&, msg_type: u8, msg_seq: u16) -> bool {
+    for i in DTLS_F5_MAX_MSGS {
+        if st.pending_msgs[i].valid
+            && (st.pending_msgs[i].msg_seq == msg_seq || st.pending_msgs[i].msg_type == msg_type) {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn dtls_dispatch_handshake_msg(
     sess:      DtlsSession&,
     msg_type:  u8,
@@ -427,8 +519,10 @@ fn dtls_dispatch_handshake_msg(
     reply_out: u8[>..]&,
 ) {
     if msg_type == DTLS_HS_CLIENT_HELLO {
+        if msg_seq >= 63 { return; }
         let was_hello = sess.state == DTLS_STATE_HELLO_SENT;
         if dtls_handle_client_hello(sess, msg_seq, hbody, reply_out) && sess.state == DTLS_STATE_HELLO_SENT && !was_hello {
+            nndd_ch_reasm_release_slot(sess);
             let slot = dtls_f5_ensure_slot(sess);
             if !g_dtls_f5[slot].has_next_seq {
                 g_dtls_f5[slot].next_seq = msg_seq + 1;
@@ -530,6 +624,9 @@ fn dtls_handle_datagram(
     var handled: bool = false;
     while rec_off + DTLS_RECORD_HDR_LEN <= data.len {
         let ct = data[rec_off];
+        if ct != DTLS_CT_CCS && ct != DTLS_CT_ALERT && ct != DTLS_CT_HANDSHAKE && ct != DTLS_CT_APP_DATA {
+            return handled;
+        }
         let ver_maj = data[rec_off + 1];
         let ver_min = data[rec_off + 2];
         if ver_maj != DTLS_VER_MAJOR || (ver_min != DTLS_VER_MINOR && ver_min != DTLS_VER10_MINOR) {
@@ -546,10 +643,13 @@ fn dtls_handle_datagram(
 
         let frag = data[rec_off + DTLS_RECORD_HDR_LEN..rec_off + DTLS_RECORD_HDR_LEN + rec_len];
         rec_off += DTLS_RECORD_HDR_LEN + rec_len;
-        handled = true;
 
         if rec_epoch == 0 {
+            if rec_len == 0 || ct == DTLS_CT_APP_DATA {
+                continue;
+            }
             if ct == DTLS_CT_ALERT {
+                handled = true;
                 // Ignore spoofed plaintext epoch-0 alerts once client has switched to epoch 1.
                 if sess.state >= DTLS_STATE_CCS_RX {
                     continue;
@@ -562,11 +662,13 @@ fn dtls_handle_datagram(
                     logging::warn("bedrock", alog);
                     if desc == DTLS_ALERT_CLOSE_NOTIFY || level == DTLS_ALERT_LEVEL_FATAL {
                         sess.close_requested = true;
+                        nndd_ch_reasm_release_slot(sess);
                         dtls_f5_release_slot(sess);
                         break;
                     }
                 }
             } else if ct == DTLS_CT_CCS {
+                handled = true;
                 if frag.len == 1 && frag[0] == DTLS_CCS_VALUE && sess.state == DTLS_STATE_HELLO_SENT && sess.keys_derived {
                     if (sess.peer_fp_set && (!sess.client_cert_received || !sess.client_cert_verified))
                         || (sess.client_cert_received && !sess.client_cert_verified) {
@@ -581,10 +683,15 @@ fn dtls_handle_datagram(
                     sess.rx_replay_init = false;
                     sess.rx_replay_top = 0;
                     sess.rx_replay_mask = 0;
+                    dtls_f5_release_slot(sess);
                 }
             } else if ct == DTLS_CT_HANDSHAKE {
+                if frag.len < DTLS_HS_HDR_LEN {
+                    continue;
+                }
                 // Reject out-of-state plaintext epoch-0 handshake records once ChangeCipherSpec has been received.
                 if sess.state >= DTLS_STATE_CCS_RX {
+                    handled = true;
                     continue;
                 }
                 var hoff: i64 = 0;
@@ -598,6 +705,7 @@ fn dtls_handle_datagram(
                     if hoff + DTLS_HS_HDR_LEN + frag_len > frag.len { break; }
                     let hbody = frag[hoff + DTLS_HS_HDR_LEN..hoff + DTLS_HS_HDR_LEN + frag_len];
                     hoff += DTLS_HS_HDR_LEN + frag_len;
+                    handled = true;
 
                     if frag_off != 0 || frag_len != body_len {
                         // Bitmap-based out-of-order reassembly for fragmented DTLS handshake messages.
@@ -608,8 +716,11 @@ fn dtls_handle_datagram(
                             continue;
                         }
                         if msg_type == DTLS_HS_CLIENT_HELLO {
+                            if msg_seq >= 63 { continue; }
+                            let ch_slot = nndd_ch_reasm_ensure_slot(sess);
                             var full_ch: u8[>..] = [];
-                            if dtls_frag_reasm_feed(g_dtls_ch_reasm, msg_type, msg_seq, body_len, frag_off, frag_len, hbody, full_ch) {
+                            if dtls_frag_reasm_feed(g_nndd_ch_reasm[ch_slot].reasm, msg_type, msg_seq, body_len, frag_off, frag_len, hbody, full_ch) {
+                                nndd_ch_reasm_reset_slot(g_nndd_ch_reasm[ch_slot]);
                                 dtls_dispatch_handshake_msg(sess, msg_type, msg_seq, full_ch, reply_out);
                                 if sess.close_requested { break; }
                             }
@@ -627,6 +738,12 @@ fn dtls_handle_datagram(
                         }
                         let slot = dtls_f5_ensure_slot(sess);
                         if dtls_f5_type_seen(g_dtls_f5[slot], msg_type) {
+                            continue;
+                        }
+                        if g_dtls_f5[slot].has_next_seq && msg_seq < g_dtls_f5[slot].next_seq {
+                            continue;
+                        }
+                        if nndd_f5_is_pending(g_dtls_f5[slot], msg_type, msg_seq) {
                             continue;
                         }
                         var rslot: i64 = -1;
@@ -655,10 +772,16 @@ fn dtls_handle_datagram(
                         }
                         continue;
                     }
+                    if body_len == 0 {
+                        continue;
+                    }
                     dtls_dispatch_handshake_msg(sess, msg_type, msg_seq, hbody, reply_out);
                     if sess.close_requested { break; }
                 }
-                if sess.close_requested { break; }
+                if sess.close_requested {
+                    nndd_ch_reasm_release_slot(sess);
+                    break;
+                }
             }
         } else {
             if rec_epoch != 1 || ver_min != DTLS_VER_MINOR || !sess.keys_derived || sess.state < DTLS_STATE_CCS_RX {
@@ -670,6 +793,10 @@ fn dtls_handle_datagram(
             if ct == DTLS_CT_APP_DATA && sess.state != DTLS_STATE_ESTABLISHED {
                 continue;
             }
+            if frag.len < 24 {
+                continue;
+            }
+            handled = true;
             if !dtls_replay_check(sess, rec_seq) {
                 continue;
             }
@@ -678,6 +805,9 @@ fn dtls_handle_datagram(
                 var dlog: u8[>..] = [];
                 format(dlog, "NetherNet DTLS decrypt failed: ct=", ct as i32, ", epoch=", rec_epoch, ", seq=", rec_seq, ", len=", frag.len);
                 logging::warn("bedrock", dlog);
+                continue;
+            }
+            if plain.len > 16384 {
                 continue;
             }
             if ct == DTLS_CT_APP_DATA && app_data_out.len > 0 {
@@ -699,6 +829,7 @@ fn dtls_handle_datagram(
                     logging::warn("bedrock", alog);
                     if desc == DTLS_ALERT_CLOSE_NOTIFY || level == DTLS_ALERT_LEVEL_FATAL {
                         sess.close_requested = true;
+                        dtls_f5_release_slot(sess);
                         break;
                     }
                 }
@@ -709,9 +840,10 @@ fn dtls_handle_datagram(
                     let msg_seq, ok_ms = binary::read_u16be(plain, 4);
                     let frag_off, ok_fo = dtls_read_u24be(plain, 6);
                     let frag_len, ok_fl = dtls_read_u24be(plain, 9);
-                    if ok_bl && ok_ms && ok_fo && ok_fl && frag_off == 0 && frag_len == body_len && DTLS_HS_HDR_LEN + frag_len <= plain.len {
+                    if ok_bl && ok_ms && ok_fo && ok_fl && frag_off == 0 && frag_len == body_len && DTLS_HS_HDR_LEN + frag_len == plain.len {
                         if msg_type == DTLS_HS_FINISHED {
                             let _ = dtls_handle_client_finished(sess, msg_seq, plain[DTLS_HS_HDR_LEN..DTLS_HS_HDR_LEN + frag_len], reply_out);
+                            if sess.close_requested { break; }
                         }
                     }
                 }

@@ -190,15 +190,19 @@ fn sctp_ooo_prune_up_to(assoc: SctpAssoc&, cum_tsn: u32) {
     }
 }
 
-fn sctp_init_cc(assoc: SctpAssoc&, peer_rwnd: i64) {
-    sctp_reset_ooo_buf(assoc);
-    sctp_reset_dcep_pending(assoc);
+fn nnsc_init_cc_only(assoc: SctpAssoc&, peer_rwnd: i64) {
     sctp_cc_init(assoc.cc, SCTP_CC_DEFAULT_MTU, peer_rwnd);
     let min_ms = SCTP_RTO_INIT_NS / SCTP_NS_PER_MS;
     let max_ms = SCTP_RTO_MAX_NS / SCTP_NS_PER_MS;
     let _ = sctp_cc_set_rto_bounds(assoc.cc, min_ms, max_ms);
     assoc.cc.rto_ms = min_ms;
     assoc.rto_ns = assoc.cc.rto_ms * SCTP_NS_PER_MS;
+}
+
+fn sctp_init_cc(assoc: SctpAssoc&, peer_rwnd: i64) {
+    sctp_reset_ooo_buf(assoc);
+    sctp_reset_dcep_pending(assoc);
+    nnsc_init_cc_only(assoc, peer_rwnd);
 }
 
 fn sctp_can_send_data(assoc: SctpAssoc&, bytes: i64) -> bool {
@@ -227,6 +231,26 @@ fn sctp_reset_restart_state(assoc: SctpAssoc&) {
         assoc.restart_cookie[i] = 0;
     }
     assoc.restart_cookie_set = false;
+}
+
+fn nnsc_teardown_assoc(assoc: SctpAssoc&) {
+    assoc.established = false;
+    sctp_reset_cookie(assoc);
+    sctp_reset_restart_state(assoc);
+    assoc.reliable_open = false;
+    assoc.unreliable_open = false;
+    assoc.reliable_ssn = 0;
+    assoc.unreliable_ssn = 0;
+    assoc.frag_active = false;
+    assoc.sctp_in_msg = false;
+    assoc.sctp_seg_rem = 0;
+    assoc.frag_buf.clear();
+    sctp_reset_ooo_buf(assoc);
+    sctp_reset_dcep_pending(assoc);
+    sctp_sack_reset(assoc.sack_tracker);
+    assoc.has_remote_tsn = false;
+    assoc.remote_tsn = 0;
+    assoc.retx_reset_pending = true;
 }
 
 fn sctp_generate_restart_cookie(assoc: SctpAssoc&) -> bool {
@@ -407,9 +431,15 @@ fn sctp_handle_binary_payload(
         return;
     }
 
-    var frag = payload;
+    var frag_start: i64 = 0;
     if is_b {
-        if payload.len < 1 { return; }
+        if payload.len < 1 {
+            assoc.frag_buf.clear();
+            assoc.frag_active = false;
+            assoc.sctp_in_msg = false;
+            assoc.sctp_seg_rem = 0;
+            return;
+        }
         if assoc.sctp_in_msg {
             // Previous SCTP user message never terminated with E=1; discard corrupted fragment buffer.
             assoc.frag_buf.clear();
@@ -419,7 +449,7 @@ fn sctp_handle_binary_payload(
             return;
         }
         let hdr = payload[0];
-        frag = payload[1..];
+        frag_start = 1;
         if !assoc.frag_active {
             assoc.frag_buf.clear();
             assoc.frag_active = true;
@@ -443,15 +473,16 @@ fn sctp_handle_binary_payload(
         assoc.sctp_in_msg = false;
     }
 
-    if assoc.frag_buf.len + frag.len > SCTP_FRAG_BUF_CAP {
+    let frag_len = payload.len - frag_start;
+    if assoc.frag_buf.len + frag_len > SCTP_FRAG_BUF_CAP {
         assoc.frag_buf.clear();
         assoc.frag_active = false;
         assoc.sctp_in_msg = false;
         assoc.sctp_seg_rem = 0;
         return;
     }
-    for i in frag.len {
-        assoc.frag_buf.push(frag[i]);
+    for i in frag_start..payload.len {
+        assoc.frag_buf.push(payload[i]);
     }
     if is_e && assoc.frag_active && assoc.sctp_seg_rem == 0 {
         app_msg_out.clear();
@@ -686,11 +717,11 @@ fn sctp_handle_packet(
                 sctp_append_simple_chunk(sctp_reply_out, SCTP_CHUNK_COOKIE_ACK);
             } else {
                 if assoc.local_tag != 0 && pkt_vtag != assoc.local_tag { return false; }
-                if assoc.remote_tag == 0 { return false; }
+                if assoc.remote_tag == 0 || !assoc.state_cookie_set { return false; }
                 // Legacy empty 4-byte COOKIE_ECHO preserved for tests/test_sctp_retx.goose:327-329;
                 // non-empty COOKIE_ECHO must carry the exact 8-byte random State Cookie (chunk_len == 12).
                 if chunk_len != 4 {
-                    if !assoc.state_cookie_set || chunk_len != 4 + SCTP_STATE_COOKIE_LEN { return false; }
+                    if chunk_len != 4 + SCTP_STATE_COOKIE_LEN { return false; }
                     let cookie = pkt[off + 4..off + 4 + SCTP_STATE_COOKIE_LEN];
                     if !sctp_ct_eq(cookie, assoc.state_cookie) { return false; }
                 }
@@ -699,42 +730,18 @@ fn sctp_handle_packet(
                 sctp_append_simple_chunk(sctp_reply_out, SCTP_CHUNK_COOKIE_ACK);
             }
         } else if chunk_type == SCTP_CHUNK_HEARTBEAT {
-            if assoc.local_tag == 0 || assoc.remote_tag == 0 { return false; }
+            if assoc.local_tag == 0 || assoc.remote_tag == 0 || pkt_vtag != assoc.local_tag { return false; }
             let hb_payload = pkt[off + 4..off + chunk_len];
             sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
             sctp_append_heartbeat_ack(sctp_reply_out, hb_payload);
         } else if chunk_type == SCTP_CHUNK_SHUTDOWN {
-            if assoc.local_tag == 0 || assoc.remote_tag == 0 { return false; }
-            assoc.established = false;
-            sctp_reset_cookie(assoc);
-            assoc.reliable_open = false;
-            assoc.unreliable_open = false;
-            assoc.frag_active = false;
-            assoc.sctp_in_msg = false;
-            assoc.sctp_seg_rem = 0;
-            assoc.frag_buf.clear();
-            sctp_reset_ooo_buf(assoc);
-            sctp_reset_dcep_pending(assoc);
-            sctp_sack_reset(assoc.sack_tracker);
-            assoc.has_remote_tsn = false;
-            assoc.remote_tsn = 0;
+            if assoc.local_tag == 0 || assoc.remote_tag == 0 || pkt_vtag != assoc.local_tag { return false; }
+            nnsc_teardown_assoc(assoc);
             sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
             sctp_append_simple_chunk(sctp_reply_out, SCTP_CHUNK_SHUTDOWN_ACK);
         } else if chunk_type == SCTP_CHUNK_SHUTDOWN_ACK {
-            if assoc.local_tag == 0 || assoc.remote_tag == 0 { return false; }
-            assoc.established = false;
-            sctp_reset_cookie(assoc);
-            assoc.reliable_open = false;
-            assoc.unreliable_open = false;
-            assoc.frag_active = false;
-            assoc.sctp_in_msg = false;
-            assoc.sctp_seg_rem = 0;
-            assoc.frag_buf.clear();
-            sctp_reset_ooo_buf(assoc);
-            sctp_reset_dcep_pending(assoc);
-            sctp_sack_reset(assoc.sack_tracker);
-            assoc.has_remote_tsn = false;
-            assoc.remote_tsn = 0;
+            if assoc.local_tag == 0 || assoc.remote_tag == 0 || pkt_vtag != assoc.local_tag { return false; }
+            nnsc_teardown_assoc(assoc);
             sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
             sctp_append_simple_chunk(sctp_reply_out, SCTP_CHUNK_SHUTDOWN_COMPLETE);
         } else if chunk_type == SCTP_CHUNK_ABORT {
@@ -744,22 +751,12 @@ fn sctp_handle_packet(
             } else if assoc.local_tag != 0 && pkt_vtag != assoc.local_tag {
                 return false;
             }
-            assoc.established = false;
-            sctp_reset_cookie(assoc);
-            assoc.reliable_open = false;
-            assoc.unreliable_open = false;
-            assoc.frag_active = false;
-            assoc.sctp_in_msg = false;
-            assoc.sctp_seg_rem = 0;
-            assoc.frag_buf.clear();
-            sctp_reset_ooo_buf(assoc);
-            sctp_reset_dcep_pending(assoc);
-            sctp_sack_reset(assoc.sack_tracker);
-            assoc.has_remote_tsn = false;
-            assoc.remote_tsn = 0;
+            nnsc_teardown_assoc(assoc);
+            break;
         } else if chunk_type == SCTP_CHUNK_SACK {
             // Handled by sctp_process_packet_sacks without direct reply
         } else if chunk_type == SCTP_CHUNK_FORWARD_TSN {
+            if assoc.local_tag != 0 && pkt_vtag != assoc.local_tag { return false; }
             if !assoc.established || chunk_len < 8 || ((chunk_len - 8) % 4) != 0 { return false; }
             let new_cum_tsn, ok_ft = binary::read_u32be(pkt, off + 4);
             if ok_ft {
@@ -888,11 +885,12 @@ fn sctp_handle_packet(
                     }
                 }
             }
+        } else if chunk_type == SCTP_CHUNK_SHUTDOWN_COMPLETE {
+            break;
         } else if chunk_type == SCTP_CHUNK_INIT_ACK
             || chunk_type == SCTP_CHUNK_HEARTBEAT_ACK
             || chunk_type == SCTP_CHUNK_ERROR
             || chunk_type == SCTP_CHUNK_COOKIE_ACK
-            || chunk_type == SCTP_CHUNK_SHUTDOWN_COMPLETE
             || chunk_type == 12
             || chunk_type == 13 {
             // Known control chunks requiring no direct reply in passive server mode.
@@ -935,12 +933,19 @@ fn sctp_retx_reset(ring: SctpRetxRing&, assoc: SctpAssoc&) {
     assoc.unacked_count = 0;
     assoc.has_cum_acked = false;
     assoc.cum_tsn_acked = 0;
-    sctp_init_cc(assoc, assoc.cc.peer_rwnd);
+    nnsc_init_cc_only(assoc, assoc.cc.peer_rwnd);
 }
 
 fn sctp_retx_record(ring: SctpRetxRing&, assoc: SctpAssoc&, tsn: u32, sctp_pkt: const u8[:], now_ns: i64) -> bool {
+    if assoc.retx_reset_pending {
+        sctp_retx_reset(ring, assoc);
+        assoc.retx_reset_pending = false;
+    }
     if sctp_pkt.len <= 0 || sctp_pkt.len > SCTP_RETX_PKT_CAP { return false; }
     let slot = (tsn & SCTP_RETX_MASK) as i64;
+    if ring.entries[slot].valid && ring.entries[slot].tsn != tsn {
+        return false;
+    }
     if !ring.entries[slot].valid {
         assoc.unacked_count++;
     } else if !ring.entries[slot].acked && !ring.entries[slot].fast_retx {
@@ -1088,15 +1093,17 @@ fn sctp_flush_pending_dcep_retx(assoc: SctpAssoc&, ring: SctpRetxRing&, now_ns: 
         for k in assoc.dcep_pending_retx[i].data.len {
             g_sctp_dcep_ack_pkt.push(assoc.dcep_pending_retx[i].data[k]);
         }
-        assoc.dcep_pending_retx[i].valid = false;
-        assoc.dcep_pending_retx[i].data.clear();
-        if g_sctp_dcep_ack_pkt.len > 0 {
-            if sctp_retx_record(ring, assoc, tsn, g_sctp_dcep_ack_pkt, now_ns) {
-                flushed++;
-            }
+        if g_sctp_dcep_ack_pkt.len == 0 {
+            assoc.dcep_pending_retx[i].valid = false;
+            assoc.dcep_pending_retx[i].data.clear();
+            if assoc.dcep_pending_count > 0 { assoc.dcep_pending_count--; }
+        } else if sctp_retx_record(ring, assoc, tsn, g_sctp_dcep_ack_pkt, now_ns) {
+            assoc.dcep_pending_retx[i].valid = false;
+            assoc.dcep_pending_retx[i].data.clear();
+            if assoc.dcep_pending_count > 0 { assoc.dcep_pending_count--; }
+            flushed++;
         }
     }
-    assoc.dcep_pending_count = 0;
     return flushed;
 }
 
@@ -1107,6 +1114,10 @@ fn sctp_process_packet_sacks(assoc: SctpAssoc&, ring: SctpRetxRing&, pkt: const 
     }
     let _ = sctp_flush_pending_dcep_retx(assoc, ring, now_ns);
     if pkt.len < SCTP_HEADER_LEN { return 0; }
+    let pkt_vtag, ok_vt = binary::read_u32be(pkt, 4);
+    let expected_crc, ok_crc = binary::read_u32le(pkt, 8);
+    if !ok_vt || !ok_crc || sctp_crc32c_packet(pkt) != expected_crc { return 0; }
+    if assoc.local_tag != 0 && pkt_vtag != assoc.local_tag { return 0; }
     var fast_ready: i32 = 0;
     var off:        i64 = SCTP_HEADER_LEN;
     while off + 4 <= pkt.len {
@@ -1209,6 +1220,7 @@ fn sctp_build_data_packet(
 ) -> bool {
     out.clear();
     if !assoc.established { return false; }
+    if !reliable && segments_remaining != 0 { return false; }
     if SCTP_DATA_HDR_LEN + 1 + segment.len > 65535 { return false; }
 
     // RFC 4960 s6.6 / RFC 9260 s6.6: Unordered (U=1) DATA chunks carry SSN=0 and do NOT increment SSN.

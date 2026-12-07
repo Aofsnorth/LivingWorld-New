@@ -113,6 +113,7 @@ fn try_open_bedrock_container_or_bed(
     pmgr:       player::Manager&,
     containers: container::Store&,
 ) -> bool {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return false; }
     if !bint_can_interact_block(pmgr, pidx, bx, by, bz) { return true; }
     if pmgr.players[pidx].sneaking { return false; }
     g_bint_name.clear();
@@ -379,6 +380,7 @@ fn try_interact_bedrock_block_with_mobs(
     mobs:                 mob::Store&,
     containers:           container::Store&,
 ) -> bool {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return false; }
     if !bint_can_interact_block(pmgr, pidx, bx, by, bz) { return true; }
     if !allow_block_interact { return false; }
     // Ring Bell (BlockEvent + Bell BlockActorData + sound + crossplay relay)
@@ -446,7 +448,7 @@ fn try_interact_bedrock_block_with_mobs(
 
     g_bint_name.clear();
     blocks::append_name(target_blk, g_bint_name);
-    let held_id: u16 = if has_held_item { pmgr.players[pidx].inventory[hslot].item_id } else { item::ITEM_AIR };
+    let held_id: u16 = if has_held_item && hslot >= 0 && hslot < 9 { pmgr.players[pidx].inventory[hslot].item_id } else { item::ITEM_AIR };
     let pdim = pmgr.players[pidx].dim;
     let bc_before = w.block_changes.len;
     // interact_functional_blocks_part3 calls interact_bed with DIM_OVERWORLD; dispatch Nether/End beds with pdim directly.

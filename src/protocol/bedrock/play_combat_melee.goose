@@ -93,9 +93,10 @@ fn emit_bedrock_sweep_fx(s: Server&, attacker_peer_idx: i64, pidx: i64, pmgr: pl
 }
 
 fn can_bedrock_crit_hit(p: player::Player&, w: world::World&, cd_strength: f64) -> bool {
-    if !combat::is_bedrock_mechanics() && cd_strength <= combat::ATTACK_COOLDOWN_CRIT_THRESHOLD {
+    if !combat::is_bedrock_mechanics() && !(cd_strength > combat::ATTACK_COOLDOWN_CRIT_THRESHOLD) {
         return false;
     }
+    if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) { return false; }
     if p.riding_entity_id > 0 || p.flying || p.swimming { return false; }
     if player::has_effect(p, player::EFFECT_BLINDNESS) || player::has_effect(p, player::EFFECT_SLOW_FALLING) {
         return false;
@@ -120,6 +121,7 @@ fn apply_bedrock_sweep_mobs(
     drop_store: drops::Store&,
     mobs:       mob::Store&,
 ) {
+    if pidx < 0 || pidx >= pmgr.players.len || !is_finite(sw_dmg) || !(sw_dmg > 0.0) { return; }
     let atk_eid = pmgr.players[pidx].entity_id;
     let atk_dim = pmgr.players[pidx].dim;
     for si in mobs.mobs.len {
@@ -198,9 +200,12 @@ fn resolve_bedrock_mace_smash(
     is_crit:       bool,
 ) -> bool, f64, f64 {
     let is_smash = combat::can_mace_smash(held_id, fall_distance, elytra_flying);
-    let bonus = if is_smash { combat::mace_smash_bonus_damage(fall_distance, density_lvl) } else { 0.0 };
-    let pre_crit = scaled_dmg + bonus;
-    let final_dmg = if is_crit { combat::critical(pre_crit) } else { pre_crit };
+    var bonus = if is_smash { combat::mace_smash_bonus_damage(fall_distance, density_lvl) } else { 0.0 };
+    if !is_finite(bonus) || bonus < 0.0 { bonus = 0.0; }
+    var pre_crit = scaled_dmg + bonus;
+    if !is_finite(pre_crit) || pre_crit < 0.0 { pre_crit = 0.0; }
+    var final_dmg = if is_crit { combat::critical(pre_crit) } else { pre_crit };
+    if !is_finite(final_dmg) || final_dmg < 0.0 { final_dmg = 0.0; }
     return is_smash, pre_crit, final_dmg;
 }
 
@@ -227,7 +232,7 @@ fn broadcast_bedrock_mace_smash_sound(
     pre_reset_fall_distance: f64,
     target_on_ground:        bool,
 ) {
-    if s.udp_fd < 0 { return; }
+    if s.udp_fd < 0 || !is_finite(x) || !is_finite(y) || !is_finite(z) { return; }
     let snd_name = select_bedrock_mace_smash_sound(pre_reset_fall_distance, target_on_ground);
     g_bmelee_pkt.clear();
     bedrock_packets::encode_play_sound(g_bmelee_pkt, snd_name, x as f32, y as f32, z as f32, 1.0, 1.0);
@@ -245,6 +250,7 @@ fn handle_bedrock_attack_entity(
     mobs:       mob::Store&,
 ) {
     // Attack minecart, boat, mob, or player
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
     if !pmgr.players[pidx].alive || !(pmgr.players[pidx].health > 0.0) || pmgr.players[pidx].gamemode == 3 { return; }
     if tx.target_runtime == 0 || tx.target_runtime > MAX_RUNTIME_ENTITY_ID { return; }
     let atk_gm = pmgr.players[pidx].gamemode;
@@ -283,7 +289,8 @@ fn handle_bedrock_attack_entity(
     let scaled_dmg = base_dmg * cd_mult;
     let is_crit = can_bedrock_crit_hit(pmgr.players[pidx], w, cd_strength);
     let final_dmg = if is_crit { combat::critical(scaled_dmg) } else { scaled_dmg };
-    let kb = combat::knockback_vector(atk_yaw, atk_sprinting, 0);
+    let safe_yaw: f32 = if is_finite(atk_yaw) { atk_yaw } else { 0.0 };
+    let kb = combat::knockback_vector(safe_yaw, atk_sprinting, 0);
     let target_id = tx.target_runtime as i32;
     let atk_dim = pmgr.players[pidx].dim;
     let mc_pre_idx = minecart::find_by_id_dim(minecart::g_minecarts, atk_dim, target_id);
@@ -495,7 +502,7 @@ fn handle_bedrock_attack_entity(
                     pmgr.players[ti].pending_kb_y = kb.y;
                     pmgr.players[ti].pending_kb_z = kb.z;
                     pmgr.players[ti].pending_hurt = true;
-                    pmgr.players[ti].pending_hurt_yaw = pmgr.players[pidx].yaw;
+                    pmgr.players[ti].pending_hurt_yaw = safe_yaw;
                     if is_crit { pmgr.players[ti].pending_crit = true; }
                     if combat::is_sweep_attack(held_id, cd_strength, atk_on_ground, is_crit, atk_sprinting) {
                         emit_bedrock_sweep_fx(s, peer_idx, pidx, pmgr);
@@ -506,7 +513,8 @@ fn handle_bedrock_attack_entity(
                             );
                             for oi in pmgr.players.len {
                                 if oi == pidx || oi == ti || !pmgr.players[oi].online || !pmgr.players[oi].alive
-                                    || pmgr.players[oi].dim != atk_dim || pmgr.players[oi].gamemode == 3 {
+                                    || !(pmgr.players[oi].health > 0.0)
+                                    || pmgr.players[oi].dim != atk_dim || pmgr.players[oi].gamemode == 1 || pmgr.players[oi].gamemode == 3 {
                                     continue;
                                 }
                                 let dy = pmgr.players[oi].y - vt_y;
@@ -519,7 +527,7 @@ fn handle_bedrock_attack_entity(
                                 let sdealt, _ = player::apply_melee_damage_from(pmgr.players[oi], sw_dmg, false, held_id, atk_x, atk_z);
                                 if sdealt > 0.0 {
                                     pmgr.players[oi].pending_hurt = true;
-                                    pmgr.players[oi].pending_hurt_yaw = pmgr.players[pidx].yaw;
+                                    pmgr.players[oi].pending_hurt_yaw = safe_yaw;
                                 }
                             }
                         }

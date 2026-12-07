@@ -154,7 +154,8 @@ fn sctp_cc_available_window(cc: SctpCcState&) -> i64 {
 fn sctp_cc_can_send(cc: SctpCcState&, bytes: i64) -> bool {
     if bytes <= 0 || cc.peer_rwnd <= 0 { return false; }
     if cc.flight_size == 0 { return true; }
-    return cc.flight_size + bytes <= sctp_cc_effective_window(cc);
+    let eff = sctp_cc_effective_window(cc);
+    return cc.flight_size <= eff && bytes <= eff - cc.flight_size;
 }
 
 // RFC 4960 s7.2.4 / RFC 9260 s7.2.4 Max.Burst cap before transmitting a burst.
@@ -208,23 +209,26 @@ fn sctp_cc_clamp_rto(cc: SctpCcState&, raw_ms: i64) -> i64 {
     return raw_ms;
 }
 
+const NNCC_MAX_RTT_SAMPLE_MS: i64 = 1000000000;
+
 // Updates SRTT, RTTVAR, and RTO from a measured RTT sample (ms) for an
 // unambiguous (non-retransmitted) DATA chunk per Karn's algorithm.
 fn sctp_cc_update_rtt(cc: SctpCcState&, rtt_ms: i64) {
     if rtt_ms < 0 { return; }
+    let sample = if rtt_ms > NNCC_MAX_RTT_SAMPLE_MS { NNCC_MAX_RTT_SAMPLE_MS } else { rtt_ms };
     if !cc.has_rtt_sample {
-        cc.srtt_ms = rtt_ms;
-        cc.rttvar_ms = rtt_ms / 2;
+        cc.srtt_ms = sample;
+        cc.rttvar_ms = sample / 2;
         cc.has_rtt_sample = true;
     } else {
-        let diff = if cc.srtt_ms >= rtt_ms {
-            cc.srtt_ms - rtt_ms
+        let diff = if cc.srtt_ms >= sample {
+            cc.srtt_ms - sample
         } else {
-            rtt_ms - cc.srtt_ms
+            sample - cc.srtt_ms
         };
         // beta = 1/4, alpha = 1/8
         cc.rttvar_ms = (3 * cc.rttvar_ms + diff) / 4;
-        cc.srtt_ms = (7 * cc.srtt_ms + rtt_ms) / 8;
+        cc.srtt_ms = (7 * cc.srtt_ms + sample) / 8;
     }
     let raw_rto = cc.srtt_ms + 4 * cc.rttvar_ms;
     cc.rto_ms = sctp_cc_clamp_rto(cc, raw_rto);

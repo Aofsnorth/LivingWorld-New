@@ -36,6 +36,7 @@ var g_play_inv_xp_pkt:       u8[>..] = [];
 var g_play_inv_vitals_pkt:   u8[>..] = [];
 
 fn broadcast_player_swing(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64) {
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
     pmgr.players[pidx].pending_swing = true;
     g_play_inv_anim_pkt.clear();
     bedrock_packets::encode_animate(g_play_inv_anim_pkt, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "attack");
@@ -44,6 +45,7 @@ fn broadcast_player_swing(s: Server&, peer_idx: i64, pmgr: player::Manager&, pid
 }
 
 fn broadcast_player_build_swing(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64) {
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
     pmgr.players[pidx].pending_swing = true;
     g_play_inv_anim_pkt.clear();
     bedrock_packets::encode_animate(g_play_inv_anim_pkt, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "build");
@@ -94,7 +96,7 @@ fn resync_block_to_peer(s: Server&, peer_idx: i64, w: world::World&, bx: i32, by
 }
 
 fn resync_hotbar_slot_to_peer(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64, hslot: i64) {
-    if hslot < 0 || hslot >= 9 { return; }
+    if pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return; }
     let st = pmgr.players[pidx].inventory[hslot];
     let net_id: i32 = if !item::is_empty(st) { (hslot as! i32) + 1 } else { 0 };
     let dmg:    i32 = if st.durability > 0 { st.durability } else { 0 };
@@ -104,7 +106,7 @@ fn resync_hotbar_slot_to_peer(s: Server&, peer_idx: i64, pmgr: player::Manager&,
 }
 
 fn sync_inv_slot_to_peer(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64, slot: i64) {
-    if slot < 0 || slot >= 36 { return; }
+    if pidx < 0 || pidx >= pmgr.players.len || slot < 0 || slot >= 36 { return; }
     let st = pmgr.players[pidx].inventory[slot];
     let net_id: i32 = if !item::is_empty(st) { (slot as i32) + 1 } else { 0 };
     let dmg:    i32 = if st.durability > 0 { st.durability } else { 0 };
@@ -114,6 +116,7 @@ fn sync_inv_slot_to_peer(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx
 }
 
 fn send_authoritative_gamemode(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64, perms: permission::Engine&) {
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
     let gm = pmgr.players[pidx].gamemode;
     // Matches `bedrock_wire_gamemode` in play.goose (importing play.goose here would create a DAG cycle):
     // internal Spectator (3) maps to Bedrock wire GameType 6; 0..2 unchanged; invalid falls back to 0.
@@ -158,13 +161,15 @@ fn drop_held_bedrock_item(
     pmgr:       player::Manager&,
     drop_store: drops::Store&,
 ) {
-    let hslot = pmgr.players[pidx].selected_slot;
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let p = pmgr.players[pidx];
+    if !p.alive || !(p.health > 0.0) || p.gamemode == 3 { return; }
+    let hslot = p.selected_slot;
     if hslot >= 9 { return; }
-    let held = pmgr.players[pidx].inventory[hslot];
+    let held = p.inventory[hslot];
     if item::is_empty(held) { return; }
     var drop_st = held;
     drop_st.count = 1;
-    let p = pmgr.players[pidx];
     let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, drop_st);
     broadcast_player_swing(s, peer_idx, pmgr, pidx);
     if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
@@ -466,6 +471,7 @@ fn set_bedrock_slot_ext(
 }
 
 fn get_bedrock_slot(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64, islot: i64) -> item::ItemStack {
+    if peer_idx < 0 || peer_idx >= s.peers.len || pidx < 0 || pidx >= pmgr.players.len { return item::empty_stack(); }
     if islot == BEDROCK_SLOT_CURSOR { return s.peers[peer_idx].cursor_item; }
     if islot >= BEDROCK_SLOT_CRAFT_BASE && islot < BEDROCK_SLOT_CRAFT_BASE + 9 { return s.peers[peer_idx].craft_grid[islot - BEDROCK_SLOT_CRAFT_BASE]; }
     if islot == BEDROCK_SLOT_CREATED_OUTPUT { return s.peers[peer_idx].created_output; }
@@ -474,6 +480,7 @@ fn get_bedrock_slot(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64
 }
 
 fn set_bedrock_slot(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64, islot: i64, st: item::ItemStack) {
+    if peer_idx < 0 || peer_idx >= s.peers.len || pidx < 0 || pidx >= pmgr.players.len { return; }
     let clean = if st.item_id == item::ITEM_AIR || st.count == 0 { item::empty_stack() } else { st };
     if islot == BEDROCK_SLOT_CURSOR {
         s.peers[peer_idx].cursor_item = clean;
@@ -520,8 +527,12 @@ fn bedrock_armor_slot_for_item(item_id: u16) -> i64 {
     return -1;
 }
 
+fn brin_is_armor_slot(inv_idx: i64) -> bool {
+    return inv_idx >= player::SLOT_BOOTS && inv_idx <= player::SLOT_HELMET;
+}
+
 fn bedrock_can_place_in_armor_slot(inv_idx: i64, item_id: u16) -> bool {
-    if inv_idx < player::SLOT_BOOTS || inv_idx > player::SLOT_HELMET { return true; }
+    if !brin_is_armor_slot(inv_idx) { return true; }
     if item_id == item::ITEM_AIR { return true; }
     return bedrock_armor_slot_for_item(item_id) == inv_idx;
 }
@@ -536,6 +547,7 @@ fn move_bedrock_stacks_ext(
     req_cnt:    u8,
     containers: container::Store&,
 ) -> bool {
+    if peer_idx < 0 || peer_idx >= s.peers.len || pidx < 0 || pidx >= pmgr.players.len { return false; }
     if src_slot < 0 || dst_slot < 0 || src_slot == dst_slot || req_cnt == 0 { return false; }
     // Furnace output slot and created/creative output slot are take-only
     if dst_slot == BEDROCK_SLOT_FURNACE_OUTPUT || dst_slot == BEDROCK_SLOT_CREATED_OUTPUT { return false; }
@@ -553,22 +565,24 @@ fn move_bedrock_stacks_ext(
     var src = get_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_slot, containers);
     if item::is_empty(src) { return false; }
     if !bedrock_can_place_in_armor_slot(dst_slot, src.item_id) { return false; }
-    let cnt = if req_cnt > src.count { src.count } else { req_cnt };
+    let dst_is_armor = brin_is_armor_slot(dst_slot);
+    let cnt: u8 = if req_cnt > src.count { src.count } else { req_cnt };
     var dst = get_bedrock_slot_ext(s, peer_idx, pmgr, pidx, dst_slot, containers);
     if item::is_empty(dst) {
+        let mv: u8 = if dst_is_armor && cnt > 1 { 1 } else { cnt };
         var moved = src;
-        moved.count = cnt;
+        moved.count = mv;
         set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, dst_slot, moved, containers);
-        if cnt == src.count {
+        if mv == src.count {
             set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_slot, item::empty_stack(), containers);
         } else {
-            src.count -= cnt;
+            src.count -= mv;
             set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_slot, src, containers);
         }
         return true;
     }
     if dst.item_id == src.item_id && dst.durability == src.durability && dst.potion_id == src.potion_id {
-        let max_st = item::props(src.item_id).max_stack;
+        let max_st: u8 = if dst_is_armor { 1 } else { item::props(src.item_id).max_stack };
         if dst.count < max_st {
             let space = max_st - dst.count;
             let mv = if cnt > space { space } else { cnt };
@@ -586,6 +600,7 @@ fn move_bedrock_stacks_ext(
     }
     if cnt == src.count && src_slot != BEDROCK_SLOT_FURNACE_OUTPUT && src_slot != BEDROCK_SLOT_CREATED_OUTPUT {
         if !bedrock_can_place_in_armor_slot(src_slot, dst.item_id) { return false; }
+        if (dst_is_armor && src.count > 1) || (brin_is_armor_slot(src_slot) && dst.count > 1) { return false; }
         set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_slot, dst, containers);
         set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, dst_slot, src, containers);
         return true;
@@ -603,9 +618,9 @@ fn try_throw_bedrock_projectile(
     now_tick:   i64,
     sound_name: const u8[:],
 ) -> bool {
-    if pidx < 0 || pidx >= pmgr.players.len { return false; }
+    if pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return false; }
     let p = pmgr.players[pidx];
-    if !p.alive || p.health <= 0.0 || p.gamemode == 3 { return false; }
+    if !p.alive || !(p.health > 0.0) || p.gamemode == 3 { return false; }
     let cd_ticks = combat_sim::item_cooldown_ticks_for_kind(proj_kind);
     if cd_ticks > 0 && combat_sim::is_projectile_on_cooldown(combat_sim::g_proj_cooldowns, p.entity_id, proj_kind, now_tick) {
         resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
@@ -653,7 +668,7 @@ fn try_eat_bedrock_food(
     pmgr:     player::Manager&,
 ) -> bool {
     if pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return false; }
-    if !pmgr.players[pidx].alive || pmgr.players[pidx].health <= 0.0 || pmgr.players[pidx].gamemode == 3 { return false; }
+    if !pmgr.players[pidx].alive || !(pmgr.players[pidx].health > 0.0) || pmgr.players[pidx].gamemode == 3 { return false; }
     let held = pmgr.players[pidx].inventory[hslot];
     if item::is_empty(held) { return false; }
     let pot_item = item::id_by_name("minecraft:potion");
@@ -665,11 +680,12 @@ fn try_eat_bedrock_food(
             let bottle_id = item::id_by_name("minecraft:glass_bottle");
             if pmgr.players[pidx].inventory[hslot].count <= 1 {
                 pmgr.players[pidx].inventory[hslot] = item::ItemStack { item_id: bottle_id, count: 1 };
+                resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
             } else {
                 pmgr.players[pidx].inventory[hslot].count--;
                 let _ = player::give_item(pmgr.players[pidx], item::ItemStack { item_id: bottle_id, count: 1 });
+                sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
             }
-            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
             broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
         }
         return true;

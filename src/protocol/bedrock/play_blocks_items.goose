@@ -32,12 +32,12 @@ fn try_place_bedrock_boat(
     w:         world::World&,
     pmgr:      player::Manager&,
 ) -> bool {
-    if pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return false; }
+    if peer_idx < 0 || peer_idx >= s.peers.len || pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return false; }
     let held = pmgr.players[pidx].inventory[hslot];
     if item::is_empty(held) || !item::is_boat_item(held.item_id) { return false; }
 
     let p = pmgr.players[pidx];
-    if !p.alive || p.health <= 0.0 || p.gamemode == 3 || p.gamemode == 2 {
+    if !p.alive || !(p.health > 0.0) || p.gamemode == 3 || p.gamemode == 2 {
         if p.gamemode == 2 && p.alive && p.health > 0.0 {
             resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
         }
@@ -143,6 +143,7 @@ fn try_place_bedrock_boat(
             pmgr.players[pidx].inventory[hslot] = item::empty_stack();
         }
         resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
     }
     return true;
 }
@@ -158,7 +159,7 @@ fn try_place_bedrock_minecart(
     w:        world::World&,
     pmgr:     player::Manager&,
 ) -> bool {
-    if pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return false; }
+    if peer_idx < 0 || peer_idx >= s.peers.len || pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return false; }
     let held = pmgr.players[pidx].inventory[hslot];
     if item::is_empty(held) { return false; }
     var iname: u8[>..] = [];
@@ -166,7 +167,7 @@ fn try_place_bedrock_minecart(
     if !minecart::is_minecart_item(iname) { return false; }
 
     let p = pmgr.players[pidx];
-    if !p.alive || p.health <= 0.0 || p.gamemode == 3 || p.gamemode == 2 {
+    if !p.alive || !(p.health > 0.0) || p.gamemode == 3 || p.gamemode == 2 {
         if p.gamemode == 2 && p.alive && p.health > 0.0 {
             if bedrock_y_in_bounds(p.dim, by) {
                 resync_block_to_peer_dim(s, peer_idx, w, p.dim, bx, by, bz);
@@ -220,6 +221,7 @@ fn try_place_bedrock_minecart(
             pmgr.players[pidx].inventory[hslot] = item::empty_stack();
         }
         resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
     }
     return true;
 }
@@ -237,7 +239,7 @@ fn try_use_bedrock_spawn_egg(
     pmgr:     player::Manager&,
     mobs:     mob::Store&,
 ) -> bool {
-    if pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return false; }
+    if peer_idx < 0 || peer_idx >= s.peers.len || pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return false; }
     let held = pmgr.players[pidx].inventory[hslot];
     if item::is_empty(held) { return false; }
 
@@ -245,7 +247,7 @@ fn try_use_bedrock_spawn_egg(
     if !item::spawn_egg_mob_name(held.item_id, mob_name) { return false; }
 
     let p = pmgr.players[pidx];
-    if !p.alive || p.health <= 0.0 || p.gamemode == 3 || p.gamemode == 2 {
+    if !p.alive || !(p.health > 0.0) || p.gamemode == 3 || p.gamemode == 2 {
         if p.gamemode == 2 && p.alive && p.health > 0.0 {
             resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
         }
@@ -318,6 +320,7 @@ fn try_use_bedrock_spawn_egg(
             pmgr.players[pidx].inventory[hslot] = item::empty_stack();
         }
         resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
     }
     return true;
 }
@@ -339,7 +342,7 @@ fn try_use_bedrock_bucket(
     if try_place_bedrock_boat(s, peer_idx, pidx, hslot, has_block, bx, by, bz, face, w, pmgr) {
         return true;
     }
-    if pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return false; }
+    if peer_idx < 0 || peer_idx >= s.peers.len || pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return false; }
     let held = pmgr.players[pidx].inventory[hslot];
     if item::is_empty(held) { return false; }
     var iname: u8[>..] = [];
@@ -352,7 +355,7 @@ fn try_use_bedrock_bucket(
 
     let p = pmgr.players[pidx];
     let pdim = p.dim;
-    if !p.alive || p.health <= 0.0 || p.gamemode == 3 || p.gamemode == 2 {
+    if !p.alive || !(p.health > 0.0) || p.gamemode == 3 || p.gamemode == 2 {
         if p.gamemode == 2 && p.alive && p.health > 0.0 {
             if has_block && bedrock_y_in_bounds(pdim, by) {
                 resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
@@ -445,6 +448,7 @@ fn try_use_bedrock_bucket(
                 }
                 sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
             }
+            broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
         }
         return true;
     }
@@ -509,6 +513,7 @@ fn try_use_bedrock_bucket(
             }
             sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
         }
+        broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
     }
     return true;
 }

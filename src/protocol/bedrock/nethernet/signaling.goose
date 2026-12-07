@@ -20,6 +20,7 @@ import protocol.bedrock.nethernet.types;
 import protocol.bedrock.nethernet.stun;
 
 const NN_KEY_FILE_PATH = "config/nethernet_key.bin";
+const NNSG_MAX_SDP_ATTR_LEN: i64 = 512;
 
 // Reusable non-aliasing scratch buffers (cleared before reuse).
 var g_nn_sig_cert_tmp:       u8[>..] = [];
@@ -52,6 +53,10 @@ fn nn_push_hex_upper(out: u8[..128]&, b: u8) {
 }
 
 fn nn_store_identity_keys(priv: const u8[:], pub: const u8[:]) {
+    if priv.len != 48 || pub.len != 96 {
+        g_nn.initialized = false;
+        return;
+    }
     g_nn.op_priv.clear();
     for b in priv { g_nn.op_priv.push(b); }
     g_nn.op_pub.clear();
@@ -244,6 +249,7 @@ fn nethernet_stop() {
         g_nn.conns[i].tx_buf.clear();
         g_nn.conns[i].tx_off = 0;
         g_nn.conns[i].closing = false;
+        g_nn.conns[i].last_active_ns = 0;
     }
     nn_reset_peers();
     for i in NN_MAX_PEERS {
@@ -260,7 +266,7 @@ fn nethernet_stop() {
 fn nn_ensure_nonce() {
     let now_ns = time_ns();
     // BDS refreshes the status nonce every 300s (300_000_000_000 ns).
-    if g_nn.nonce.len > 0 && now_ns - g_nn.nonce_created < 300000000000 {
+    if g_nn.nonce.len > 0 && now_ns >= g_nn.nonce_created && now_ns - g_nn.nonce_created < 300000000000 {
         return;
     }
     g_nn_sig_nonce_rnd.clear();
@@ -348,7 +354,8 @@ fn nn_is_safe_sdp_host(s: const u8[:]) -> bool {
 }
 
 fn nn_resolve_candidate_ip(http_host: const u8[:], out: u8[>..]&) {
-    if g_nn.advertise_ip.len > 0 && nn_is_safe_sdp_host(g_nn.advertise_ip) {
+    if g_nn.advertise_ip.len > 0 && nn_is_safe_sdp_host(g_nn.advertise_ip)
+        && g_nn.advertise_ip != "0.0.0.0" && g_nn.advertise_ip != "::" {
         out.append(g_nn.advertise_ip);
         return;
     }
@@ -368,6 +375,7 @@ fn nn_resolve_candidate_ip(http_host: const u8[:], out: u8[>..]&) {
 
 // Extracts the value of an SDP attribute line (e.g. "a=ice-ufrag:" or "a=ice-pwd:").
 fn nn_parse_sdp_attr(sdp: const u8[:], prefix: const u8[:], out: u8[>..]&) -> bool {
+    if prefix.len == 0 || sdp.len == 0 { return false; }
     var pos: i64 = 0;
     while pos < sdp.len {
         var eol = pos;
@@ -378,7 +386,7 @@ fn nn_parse_sdp_attr(sdp: const u8[:], prefix: const u8[:], out: u8[>..]&) -> bo
             var e = line.len;
             while s < e && (line[s] == ' ' || line[s] == '\t') { s++; }
             while e > s && (line[e - 1] == ' ' || line[e - 1] == '\t') { e--; }
-            if e > s {
+            if e > s && (e - s) <= NNSG_MAX_SDP_ATTR_LEN {
                 out.append(line[s..e]);
                 return true;
             }
@@ -454,6 +462,7 @@ fn build_nethernet_sdp_answer_for_offer(
     offer_sdp:    const u8[:],
     out:          u8[>..]&,
 ) -> bool {
+    if s.port <= 0 || s.port > 65535 { return false; }
     g_nn_sig_sdp_ident.clear();
     if !nn_build_identity_attr(g_nn_sig_sdp_ident) { return false; }
     if !nn_generate_ice_credentials(g_nn.ice_ufrag, g_nn.ice_pwd) { return false; }

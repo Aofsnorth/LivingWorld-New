@@ -112,10 +112,11 @@ fn dtls_verify_cookie(sess: DtlsSession&, crand: const u8[:], cookie: const u8[:
     return dtls_verify_cookie_stateless(crand, sess.peer_addr_tag, cookie);
 }
 
-// Strict canonical ASN.1 DER TLV parser (tag + short/1-byte/2-byte length).
+// Strict canonical ASN.1 DER TLV parser (single-byte tag + short/1-byte/2-byte length).
 fn dtls_der_read_tlv(buf: const u8[:], off: i64) -> u8, i64, i64, i64, bool {
-    if off < 0 || off + 2 > buf.len { return 0, 0, 0, 0, false; }
+    if off < 0 || buf.len < 2 || off > buf.len - 2 { return 0, 0, 0, 0, false; }
     let tag = buf[off];
+    if (tag & 0x1F) == 0x1F { return 0, 0, 0, 0, false; }
     let lb = buf[off + 1];
     var val_off: i64 = 0;
     var val_len: i64 = 0;
@@ -123,19 +124,19 @@ fn dtls_der_read_tlv(buf: const u8[:], off: i64) -> u8, i64, i64, i64, bool {
         val_off = off + 2;
         val_len = lb;
     } else if lb == 0x81 {
-        if off + 3 > buf.len { return 0, 0, 0, 0, false; }
+        if buf.len < 3 || off > buf.len - 3 { return 0, 0, 0, 0, false; }
         val_len = buf[off + 2];
         if val_len < 128 { return 0, 0, 0, 0, false; }
         val_off = off + 3;
     } else if lb == 0x82 {
-        if off + 4 > buf.len { return 0, 0, 0, 0, false; }
+        if buf.len < 4 || off > buf.len - 4 { return 0, 0, 0, 0, false; }
         val_len = ((buf[off + 2] as i64) << 8) | buf[off + 3];
         if val_len < 256 { return 0, 0, 0, 0, false; }
         val_off = off + 4;
     } else {
         return 0, 0, 0, 0, false;
     }
-    if val_len < 0 || val_off + val_len > buf.len { return 0, 0, 0, 0, false; }
+    if val_len < 0 || val_len > buf.len - val_off { return 0, 0, 0, 0, false; }
     return tag, val_off, val_len, val_off + val_len, true;
 }
 
@@ -174,7 +175,11 @@ fn dtls_extract_cert_p384_pub(cert_der: const u8[:], pub96_out: u8[>..]&) -> boo
     let spki_tag, _, _, spki_next, ok_spki = dtls_der_read_tlv(cert_der, spki_start);
     if !ok_spki || spki_tag != 0x30 || spki_next > tbs_end { return false; }
 
-    return auth::p384_spki_to_pub(cert_der[spki_start..spki_next], pub96_out) && pub96_out.len == 96;
+    if !auth::p384_spki_to_pub(cert_der[spki_start..spki_next], pub96_out) || pub96_out.len != 96 {
+        pub96_out.clear();
+        return false;
+    }
+    return true;
 }
 
 fn dtls_der_int_to_fixed48(val: const u8[:], out: u8[>..]&) -> bool {
@@ -262,6 +267,9 @@ fn dtls_handle_client_hello(
     reply_out: u8[>..]&,
 ) -> bool {
     // ClientHello: version(2) + random(32) + sid_len(1) + sid + cookie_len(1) + cookie + cs_len(2) + cs + comp_len(1) + comp [+ exts]
+    if sess.close_requested {
+        return false;
+    }
     if body.len < 38 {
         logging::warn("bedrock", "NetherNet DTLS ClientHello too short");
         return false;
@@ -324,11 +332,19 @@ fn dtls_handle_client_hello(
         off += 2;
         let exts_end = off + exts_len_u16;
         if exts_end != body.len { return false; }
+        var seen_exts:      u16[64] = [0; 64];
+        var seen_ext_count: i64     = 0;
         while off < exts_end {
             if off + 4 > exts_end { return false; }
             let etype, ok_et = binary::read_u16be(body, off);
             let elen_u16, ok_el = binary::read_u16be(body, off + 2);
             if !ok_et || !ok_el { return false; }
+            for k in seen_ext_count {
+                if seen_exts[k] == etype { return false; }
+            }
+            if seen_ext_count >= 64 { return false; }
+            seen_exts[seen_ext_count] = etype;
+            seen_ext_count++;
             let elen = elen_u16 as i64;
             off += 4;
             if off + elen > exts_end { return false; }
@@ -378,7 +394,7 @@ fn dtls_handle_client_hello(
     }
 
     nn_init_identity();
-    if !g_nn.initialized || g_nn.op_priv.len != 48 || g_nn.cert_der.len == 0 || g_nn.cert_der.len > 16380 {
+    if !g_nn.initialized || g_nn.op_priv.len != 48 || g_nn.cert_der.len == 0 || g_nn.cert_der.len > 16366 {
         logging::warn("bedrock", "NetherNet DTLS identity not initialized");
         return false;
     }
@@ -471,18 +487,28 @@ fn dtls_handle_client_hello(
 
     _dtlshs_rand_buf.clear();
     auth::random_bytes(32, _dtlshs_rand_buf);
-    if _dtlshs_rand_buf.len != 32 { return false; }
+    if _dtlshs_rand_buf.len != 32 {
+        _dtlshs_rand_buf.clear();
+        sess.handshake_transcript.clear();
+        return false;
+    }
     for i in 32 { sess.server_random[i] = _dtlshs_rand_buf[i]; }
+    _dtlshs_rand_buf.clear();
 
     _dtlshs_epriv_buf.clear();
     _dtlshs_epub_buf.clear();
     if !auth::p384_keygen(_dtlshs_epriv_buf, _dtlshs_epub_buf) || _dtlshs_epriv_buf.len != 48 || _dtlshs_epub_buf.len != 96 {
+        for i in _dtlshs_epriv_buf.len { _dtlshs_epriv_buf[i] = 0; }
+        _dtlshs_epriv_buf.clear();
+        _dtlshs_epub_buf.clear();
+        sess.handshake_transcript.clear();
         return false;
     }
     for i in 48 { sess.ecdhe_priv[i] = _dtlshs_epriv_buf[i]; }
     for i in _dtlshs_epriv_buf.len { _dtlshs_epriv_buf[i] = 0; }
     _dtlshs_epriv_buf.clear();
     for i in 96 { sess.ecdhe_pub[i] = _dtlshs_epub_buf[i]; }
+    _dtlshs_epub_buf.clear();
 
     // 1. ServerHello (0xC02B = TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256)
     _dtlshs_msg_buf.clear();
@@ -538,13 +564,20 @@ fn dtls_handle_client_hello(
 
     _dtlshs_raw_sig_buf.clear();
     if !auth::p384_sign_es384(g_nn.op_priv, _dtlshs_to_sign_buf, _dtlshs_raw_sig_buf) || _dtlshs_raw_sig_buf.len != 96 {
+        _dtlshs_raw_sig_buf.clear();
+        for i in 48 { sess.ecdhe_priv[i] = 0; }
         reply_out.clear();
+        sess.handshake_transcript.clear();
         sess.flight4_hs.clear();
         return false;
     }
     _dtlshs_der_sig_buf.clear();
-    if !auth::p384_raw_to_der_sig(_dtlshs_raw_sig_buf, _dtlshs_der_sig_buf) || _dtlshs_der_sig_buf.len == 0 {
+    if !auth::p384_raw_to_der_sig(_dtlshs_raw_sig_buf, _dtlshs_der_sig_buf) || _dtlshs_der_sig_buf.len == 0 || _dtlshs_der_sig_buf.len > 65535 {
+        _dtlshs_raw_sig_buf.clear();
+        _dtlshs_der_sig_buf.clear();
+        for i in 48 { sess.ecdhe_priv[i] = 0; }
         reply_out.clear();
+        sess.handshake_transcript.clear();
         sess.flight4_hs.clear();
         return false;
     }
@@ -579,7 +612,9 @@ fn dtls_handle_client_hello(
     _dtlshs_msg_buf.clear();
     dtls_append_handshake_msg(sess, DTLS_HS_SERVER_HELLO_DONE, _dtlshs_msg_buf, true, reply_out);
     if sess.transcript_overflow {
+        for i in 48 { sess.ecdhe_priv[i] = 0; }
         reply_out.clear();
+        sess.handshake_transcript.clear();
         sess.flight4_hs.clear();
         logging::warn("bedrock", "NetherNet DTLS handshake transcript overflow");
         return false;
@@ -590,7 +625,7 @@ fn dtls_handle_client_hello(
 }
 
 fn dtls_handle_client_key_exchange(sess: DtlsSession&, msg_seq: u16, body: const u8[:]) -> bool {
-    if sess.state != DTLS_STATE_HELLO_SENT || sess.keys_derived {
+    if sess.close_requested || sess.state != DTLS_STATE_HELLO_SENT || sess.keys_derived || sess.transcript_overflow {
         logging::warn("bedrock", "NetherNet DTLS ClientKeyExchange received in unexpected state");
         return false;
     }
@@ -614,6 +649,13 @@ fn dtls_handle_client_key_exchange(sess: DtlsSession&, msg_seq: u16, body: const
         for i in _dtlshs_pms_buf.len { _dtlshs_pms_buf[i] = 0; }
         _dtlshs_pms_buf.clear();
         logging::warn("bedrock", "NetherNet DTLS P-384 ECDHE shared secret failed");
+        return false;
+    }
+    var pms_nonzero: u8 = 0;
+    for i in _dtlshs_pms_buf.len { pms_nonzero = pms_nonzero | _dtlshs_pms_buf[i]; }
+    if pms_nonzero == 0 {
+        _dtlshs_pms_buf.clear();
+        logging::warn("bedrock", "NetherNet DTLS P-384 ECDHE zero shared secret");
         return false;
     }
 
@@ -645,7 +687,7 @@ fn dtls_handle_client_certificate(
     body:      const u8[:],
     reply_out: u8[>..]&,
 ) -> bool {
-    if sess.state != DTLS_STATE_HELLO_SENT || sess.keys_derived || sess.client_cert_received || body.len < 3 {
+    if sess.close_requested || sess.state != DTLS_STATE_HELLO_SENT || sess.keys_derived || sess.client_cert_received || sess.transcript_overflow || body.len < 3 {
         return false;
     }
     let list_len, ok_ll = dtls_read_u24be(body, 0);
@@ -663,12 +705,17 @@ fn dtls_handle_client_certificate(
         return !sess.transcript_overflow;
     }
 
-    var leaf_off: i64 = 0;
-    var leaf_len: i64 = 0;
-    var cpos:     i64 = 3;
+    var leaf_off:   i64 = 0;
+    var leaf_len:   i64 = 0;
+    var cert_count: i64 = 0;
+    var cpos:       i64 = 3;
     while cpos < body.len {
         let clen, ok_cl = dtls_read_u24be(body, cpos);
-        if !ok_cl || clen < 1 || cpos + 3 + clen > body.len {
+        if !ok_cl || clen < 1 || clen > 16380 || cpos + 3 + clen > body.len {
+            return false;
+        }
+        cert_count++;
+        if cert_count > 8 {
             return false;
         }
         if leaf_len == 0 {
@@ -677,6 +724,7 @@ fn dtls_handle_client_certificate(
         }
         cpos += 3 + clen;
     }
+    if leaf_len == 0 { return false; }
     let leaf_der = body[leaf_off..leaf_off + leaf_len];
 
     if sess.peer_fp_set {
@@ -689,11 +737,8 @@ fn dtls_handle_client_certificate(
     }
 
     _dtlshs_client_pub_buf.clear();
-    if dtls_extract_cert_p384_pub(leaf_der, _dtlshs_client_pub_buf) {
-        for i in 96 { sess.client_pub_p384[i] = _dtlshs_client_pub_buf[i]; }
-        _dtlshs_client_pub_buf.clear();
-        sess.client_pub_p384_set = true;
-    } else {
+    let has_p384 = dtls_extract_cert_p384_pub(leaf_der, _dtlshs_client_pub_buf);
+    if !has_p384 {
         _dtlshs_client_pub_buf.clear();
         // Real Bedrock 1.26.66 WebRTC clients commonly present ECDSA P-256 (secp256r1) or RSA-2048
         // self-signed certificates whose SHA-256 fingerprint already matched SDP a=fingerprint above.
@@ -705,13 +750,23 @@ fn dtls_handle_client_certificate(
             sess.close_requested = true;
             return false;
         }
+    }
+
+    dtls_append_transcript(sess, DTLS_HS_CERTIFICATE, msg_seq, body);
+    if sess.transcript_overflow {
+        _dtlshs_client_pub_buf.clear();
+        return false;
+    }
+    if has_p384 {
+        for i in 96 { sess.client_pub_p384[i] = _dtlshs_client_pub_buf[i]; }
+        _dtlshs_client_pub_buf.clear();
+        sess.client_pub_p384_set = true;
+    } else {
         sess.client_pub_p384_set = false;
     }
     sess.client_cert_received = true;
     sess.client_cert_verified = false;
-
-    dtls_append_transcript(sess, DTLS_HS_CERTIFICATE, msg_seq, body);
-    return !sess.transcript_overflow;
+    return true;
 }
 
 // RFC 5246 s7.4.8: Cryptographically verify client CertificateVerify signature
@@ -723,7 +778,7 @@ fn dtls_handle_client_cert_verify(
     body:      const u8[:],
     reply_out: u8[>..]&,
 ) -> bool {
-    if sess.state != DTLS_STATE_HELLO_SENT || !sess.keys_derived || !sess.client_cert_received || sess.client_cert_verified || sess.transcript_overflow {
+    if sess.close_requested || sess.state != DTLS_STATE_HELLO_SENT || !sess.keys_derived || !sess.client_cert_received || sess.client_cert_verified || sess.transcript_overflow {
         return false;
     }
     if body.len < 4 {
@@ -777,7 +832,10 @@ fn dtls_handle_client_cert_verify(
             return false;
         }
     }
-    sess.client_cert_verified = true;
     dtls_append_transcript(sess, DTLS_HS_CERTIFICATE_VERIFY, msg_seq, body);
-    return !sess.transcript_overflow;
+    if sess.transcript_overflow {
+        return false;
+    }
+    sess.client_cert_verified = true;
+    return true;
 }

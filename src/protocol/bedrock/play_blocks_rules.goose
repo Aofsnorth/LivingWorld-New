@@ -58,7 +58,7 @@ fn resolve_door_upper_state(lower_id: u16) -> u16 {
         k++;
     }
     let uid = blocks::id_by_state_str(upper_st);
-    if uid <= 0 { return blocks::AIR; }
+    if uid <= 0 || uid > 65535 { return blocks::AIR; }
     return uid as u16;
 }
 
@@ -87,7 +87,7 @@ fn try_offset_block_by_face(bx: i32, by: i32, bz: i32, face: i32) -> i32, i32, i
         if bx == BLK_I32_MAX { return bx, by, bz, false; }
         return bx + 1, by, bz, true;
     }
-    return bx, by, bz, true;
+    return bx, by, bz, false;
 }
 
 fn offset_block_by_face(bx: i32, by: i32, bz: i32, face: i32) -> i32, i32, i32 {
@@ -100,12 +100,22 @@ fn is_valid_soil_name(name: const u8[:]) -> bool {
         || name == "minecraft:grass_block"
         || name == "minecraft:podzol"
         || name == "minecraft:coarse_dirt"
+        || name == "minecraft:mycelium"
         || name == "minecraft:rooted_dirt"
         || name == "minecraft:moss_block"
         || name == "minecraft:pale_moss_block"
         || name == "minecraft:mud"
         || name == "minecraft:muddy_mangrove_roots"
         || name == "minecraft:farmland";
+}
+
+fn brbr_is_dry_grass_ground_name(name: const u8[:]) -> bool {
+    return is_valid_soil_name(name)
+        || name == "minecraft:sand"
+        || name == "minecraft:red_sand"
+        || name == "minecraft:suspicious_sand"
+        || name == "minecraft:terracotta"
+        || name_ends_with(name, "_terracotta");
 }
 
 fn is_sapling_name(name: const u8[:]) -> bool {
@@ -127,7 +137,6 @@ fn is_flower_or_grass_name(name: const u8[:]) -> bool {
         || name == "minecraft:tall_dry_grass"
         || name == "minecraft:wildflowers"
         || name == "minecraft:pink_petals"
-        || name == "minecraft:leaf_litter"
         || name == "minecraft:sweet_berry_bush"
         || name == "minecraft:dandelion"
         || name == "minecraft:poppy"
@@ -166,10 +175,12 @@ fn is_crop_name(name: const u8[:]) -> bool {
 fn is_sugar_cane_ground_name(name: const u8[:]) -> bool {
     return name == "minecraft:sand"
         || name == "minecraft:red_sand"
+        || name == "minecraft:suspicious_sand"
         || name == "minecraft:dirt"
         || name == "minecraft:grass_block"
         || name == "minecraft:podzol"
         || name == "minecraft:coarse_dirt"
+        || name == "minecraft:mycelium"
         || name == "minecraft:rooted_dirt"
         || name == "minecraft:moss_block"
         || name == "minecraft:pale_moss_block"
@@ -181,17 +192,8 @@ fn is_solid_top_support(blk: u16) -> bool {
     if blocks::is_air_like(blk) || blocks::is_fluid(blk) || blocks::is_replaceable(blk) {
         return false;
     }
-    if blocks::is_solid(blk) { return true; }
     var name: u8[>..] = [];
     blocks::append_name(blk, name);
-    if name == "minecraft:farmland"
-        || name == "minecraft:dirt_path"
-        || name == "minecraft:mud"
-        || name == "minecraft:soul_sand"
-        || name == "minecraft:hopper"
-        || name == "minecraft:scaffolding" {
-        return true;
-    }
     if name_ends_with(name, "_slab") {
         var st: u8[>..] = [];
         blocks::append_canonical_state(blk, st);
@@ -202,14 +204,43 @@ fn is_solid_top_support(blk: u16) -> bool {
         blocks::append_canonical_state(blk, st);
         return name_contains(st, "half=top");
     }
+    if blocks::is_solid(blk) { return true; }
+    if name == "minecraft:farmland"
+        || name == "minecraft:dirt_path"
+        || name == "minecraft:mud"
+        || name == "minecraft:soul_sand"
+        || name == "minecraft:hopper"
+        || name == "minecraft:scaffolding" {
+        return true;
+    }
     return false;
 }
 
-fn is_solid_face_support(blk: u16) -> bool {
+fn brbr_is_solid_face_support_for_face(blk: u16, face: i32) -> bool {
     if blocks::is_air_like(blk) || blocks::is_fluid(blk) || blocks::is_replaceable(blk) {
         return false;
     }
+    var name: u8[>..] = [];
+    blocks::append_name(blk, name);
+    if name_ends_with(name, "_slab") {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(blk, st);
+        if name_contains(st, "type=double") { return true; }
+        if face == 0 { return name_contains(st, "type=bottom"); }
+        if face == 1 { return name_contains(st, "type=top"); }
+        return false;
+    }
+    if name_ends_with(name, "_stairs") {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(blk, st);
+        if face == 0 { return name_contains(st, "half=bottom"); }
+        if face == 1 { return name_contains(st, "half=top"); }
+    }
     return blocks::is_solid(blk);
+}
+
+fn is_solid_face_support(blk: u16) -> bool {
+    return brbr_is_solid_face_support_for_face(blk, 2);
 }
 
 fn has_adjacent_water(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
@@ -301,15 +332,27 @@ fn can_place_vanilla_block_dim(
     var below_name: u8[>..] = [];
     if has_below { blocks::append_name(below, below_name); }
 
-    // Saplings & mangrove propagule: ONLY on valid soil (never on logs, planks, wood, stone, etc.)
+    // Saplings, azalea & mangrove propagule: on valid soil (azalea/propagule also allow clay)
     if is_sapling_name(bname) {
-        return has_below && is_valid_soil_name(below_name);
+        if !has_below { return false; }
+        if is_valid_soil_name(below_name) { return true; }
+        return below_name == "minecraft:clay"
+            && (bname == "minecraft:azalea"
+                || bname == "minecraft:flowering_azalea"
+                || bname == "minecraft:mangrove_propagule");
     }
 
-    // Flowers, tall grass, ferns, shrubs: ONLY on valid soil (wither_rose also allows nether soil)
+    // Leaf litter: on any valid solid top support
+    if bname == "minecraft:leaf_litter" {
+        return has_below && is_solid_top_support(below);
+    }
+
+    // Flowers, tall grass, ferns, shrubs: ONLY on valid soil (wither_rose also allows nether soil; dry grass also allows sand/terracotta)
     if is_flower_or_grass_name(bname) {
         if !has_below { return false; }
         let soil_ok = is_valid_soil_name(below_name)
+            || ((bname == "minecraft:short_dry_grass" || bname == "minecraft:tall_dry_grass")
+                && brbr_is_dry_grass_ground_name(below_name))
             || (bname == "minecraft:wither_rose"
                 && (below_name == "minecraft:netherrack"
                     || below_name == "minecraft:soul_sand"
@@ -333,18 +376,19 @@ fn can_place_vanilla_block_dim(
         return is_sugar_cane_ground_name(below_name) && has_adjacent_water(w, dim, px, py - 1, pz);
     }
 
-    // Cactus: on sand/red_sand/cactus with no horizontally adjacent solid blocks or lava
+    // Cactus: on sand/red_sand/suspicious_sand/cactus with no horizontally adjacent solid blocks or lava
     if bname == "minecraft:cactus" {
         if !has_below { return false; }
         let ground_ok = below_name == "minecraft:sand"
             || below_name == "minecraft:red_sand"
+            || below_name == "minecraft:suspicious_sand"
             || below_name == "minecraft:cactus";
         return ground_ok && !has_cactus_blocking_neighbor(w, dim, px, py, pz);
     }
 
-    // Lily pad: on water (or ice/frosted_ice), never submerged inside water
+    // Lily pad: on water (or ice/frosted_ice), never submerged inside water or lava
     if bname == "minecraft:lily_pad" {
-        if !has_below || blocks::is_water(existing) { return false; }
+        if !has_below || blocks::is_fluid(existing) { return false; }
         return (blocks::is_water(below) && !blocks::is_waterlogged(below))
             || below_name == "minecraft:ice"
             || below_name == "minecraft:frosted_ice";
@@ -367,7 +411,7 @@ fn can_place_vanilla_block_dim(
         if name_contains(place_name, "wall_torch") {
             if face < 2 || face > 5 { return false; }
             let sup, ok = support_block_for_face(w, dim, px, py, pz, face);
-            return ok && is_solid_face_support(sup);
+            return ok && brbr_is_solid_face_support_for_face(sup, face);
         }
         return has_below
             && (is_solid_top_support(below)
@@ -375,9 +419,26 @@ fn can_place_vanilla_block_dim(
                 || name_ends_with(below_name, "_wall"));
     }
 
-    // Carpets: on valid solid top support
+    // Lanterns: hanging requires non-air/non-fluid block above; standing requires top support below
+    if bname == "minecraft:lantern"
+        || bname == "minecraft:soul_lantern"
+        || name_ends_with(bname, "copper_lantern") {
+        var lst: u8[>..] = [];
+        blocks::append_canonical_state(place_id, lst);
+        if name_contains(lst, "hanging=true") {
+            if py >= max_y { return false; }
+            let above = world::get_block_dim(w, dim, px, py + 1, pz);
+            return !blocks::is_air_like(above) && !blocks::is_fluid(above) && !blocks::is_replaceable(above);
+        }
+        return has_below
+            && (is_solid_top_support(below)
+                || name_ends_with(below_name, "_fence")
+                || name_ends_with(below_name, "_wall"));
+    }
+
+    // Carpets: on any non-air block below (matches vanilla CarpetBlock.canSurvive and crack_support)
     if name_ends_with(bname, "_carpet") {
-        return has_below && is_solid_top_support(below);
+        return has_below && !blocks::is_air_like(below);
     }
 
     // Rails: on valid solid top support
@@ -395,9 +456,12 @@ fn can_place_vanilla_block_dim(
         return has_below && is_solid_top_support(below);
     }
 
-    // Doors: on valid solid top support (upper half checked separately)
+    // Doors: on valid solid top support with replaceable upper half within world height
     if is_door_name(bname) {
-        return has_below && is_solid_top_support(below);
+        return has_below
+            && is_solid_top_support(below)
+            && py < max_y
+            && blocks::is_replaceable(world::get_block_dim(w, dim, px, py + 1, pz));
     }
 
     // Beds: on valid solid top support
@@ -419,14 +483,14 @@ fn can_place_vanilla_block_dim(
             return has_below && is_solid_top_support(below);
         }
         let sup, ok = support_block_for_face(w, dim, px, py, pz, face);
-        return ok && is_solid_face_support(sup);
+        return ok && brbr_is_solid_face_support_for_face(sup, face);
     }
 
     // Ladders: ONLY on horizontal solid wall faces (never floor or ceiling)
     if bname == "minecraft:ladder" {
         if face < 2 || face > 5 { return false; }
         let sup, ok = support_block_for_face(w, dim, px, py, pz, face);
-        return ok && is_solid_face_support(sup);
+        return ok && brbr_is_solid_face_support_for_face(sup, face);
     }
 
     return true;

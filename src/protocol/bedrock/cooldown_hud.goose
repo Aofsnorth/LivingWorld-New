@@ -46,6 +46,10 @@ fn cooldown_hud_width(progress: f32) -> i32 {
     return min(COOLDOWN_HUD_STEPS, max(0, scaled as i32));
 }
 
+fn brch_f64_in_i32_range(v: f64) -> bool {
+    return is_finite(v) && v >= -2147483648.0 && v <= 2147483647.0;
+}
+
 fn ray_hits_aabb_dist(
     ox:       f64,
     oy:       f64,
@@ -61,6 +65,14 @@ fn ray_hits_aabb_dist(
     max_y:    f64,
     max_z:    f64,
 ) -> f64 {
+    if !is_finite(ox) || !is_finite(oy) || !is_finite(oz)
+        || !is_finite(dx) || !is_finite(dy) || !is_finite(dz)
+        || !is_finite(max_dist) || max_dist < 0.0
+        || !is_finite(min_x) || !is_finite(min_y) || !is_finite(min_z)
+        || !is_finite(max_x) || !is_finite(max_y) || !is_finite(max_z)
+        || min_x > max_x || min_y > max_y || min_z > max_z {
+        return -1.0;
+    }
     var tmin: f64 = 0.0;
     var tmax: f64 = max_dist;
 
@@ -109,7 +121,7 @@ fn ray_hits_aabb_dist(
         if tmin > tmax { return -1.0; }
     }
 
-    if tmax >= 0.0 && tmin <= max_dist { return tmin; }
+    if is_finite(tmin) && is_finite(tmax) && tmax >= 0.0 && tmin <= max_dist { return tmin; }
     return -1.0;
 }
 
@@ -134,12 +146,22 @@ fn ray_hits_aabb(
 fn ray_occluded_by_block(
     w: world::World&, dim: i32, ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, dist: f64,
 ) -> bool {
-    if dist <= 0.0 { return false; }
+    if !is_finite(ox) || !is_finite(oy) || !is_finite(oz)
+        || !is_finite(dx) || !is_finite(dy) || !is_finite(dz)
+        || !is_finite(dist) || dist <= 0.0 {
+        return false;
+    }
     var t: f64 = 0.05;
     while t < dist {
-        let bx = floor(ox + dx * t) as i32;
-        let by = floor(oy + dy * t) as i32;
-        let bz = floor(oz + dz * t) as i32;
+        let sx = ox + dx * t;
+        let sy = oy + dy * t;
+        let sz = oz + dz * t;
+        if !brch_f64_in_i32_range(sx) || !brch_f64_in_i32_range(sy) || !brch_f64_in_i32_range(sz) {
+            return false;
+        }
+        let bx = floor(sx) as i32;
+        let by = floor(sy) as i32;
+        let bz = floor(sz) as i32;
         let blk, loaded = world::get_block_if_loaded_dim(w, dim, bx, by, bz);
         if loaded && blocks::is_solid(blk) { return true; }
         t += 0.05;
@@ -151,6 +173,11 @@ fn crosshair_nearest_living_dist(
     p:  player::Player&, pidx: i64, pmgr: player::Manager&, mobs: mob::Store&,
     ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, max_reach: f64,
 ) -> f64 {
+    if !is_finite(ox) || !is_finite(oy) || !is_finite(oz)
+        || !is_finite(dx) || !is_finite(dy) || !is_finite(dz)
+        || !is_finite(max_reach) || max_reach < 0.0 {
+        return -1.0;
+    }
     let pdim = p.dim;
     let pre_r:  f64 = max_reach + 3.0;
     let pre_r2: f64 = pre_r * pre_r;
@@ -158,7 +185,8 @@ fn crosshair_nearest_living_dist(
 
     for mi in mobs.mobs.len {
         let m .= mobs.mobs[mi];
-        if !m.alive || m.health <= 0.0 || m.dim != pdim { continue; }
+        if !m.alive || !is_finite(m.health) || m.health <= 0.0 || m.dim != pdim { continue; }
+        if !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z) { continue; }
         if p.riding_entity_id > 0 && m.entity_id == p.riding_entity_id { continue; }
         let def = mob::def_by_id(m.species);
         let scale:     f64 = if m.baby { 0.5 } else { 1.0 };
@@ -176,7 +204,8 @@ fn crosshair_nearest_living_dist(
     for ti in pmgr.players.len {
         if ti == pidx { continue; }
         let vp .= pmgr.players[ti];
-        if !vp.online || !vp.alive || vp.health <= 0.0 || vp.gamemode == 3 || vp.dim != pdim { continue; }
+        if !vp.online || !vp.alive || !is_finite(vp.health) || vp.health <= 0.0 || vp.gamemode == 3 || vp.dim != pdim { continue; }
+        if !is_finite(vp.x) || !is_finite(vp.y) || !is_finite(vp.z) { continue; }
         let vx = vp.x - ox;
         let vy = vp.y - oy;
         let vz = vp.z - oz;
@@ -194,6 +223,9 @@ fn crosshair_nearest_living_dist(
 // (3.0 blocks Survival/Adventure, 5.0 blocks Creative) intersects an alive mob or another alive player.
 fn crosshair_aiming_living_entity(p: player::Player&, pidx: i64, pmgr: player::Manager&, mobs: mob::Store&) -> bool {
     if mobs.mobs.len == 0 && pmgr.players.len <= 1 { return false; }
+    if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) || !is_finite(p.yaw) || !is_finite(p.pitch) {
+        return false;
+    }
     let eye_h:     f64 = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
     let ox:        f64 = p.x;
     let oy:        f64 = p.y + eye_h;
@@ -212,6 +244,9 @@ fn crosshair_aiming_living_entity_in_world(
     p: player::Player&, pidx: i64, pmgr: player::Manager&, mobs: mob::Store&, w: world::World&,
 ) -> bool {
     if mobs.mobs.len == 0 && pmgr.players.len <= 1 { return false; }
+    if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) || !is_finite(p.yaw) || !is_finite(p.pitch) {
+        return false;
+    }
     let eye_h:     f64 = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
     let ox:        f64 = p.x;
     let oy:        f64 = p.y + eye_h;
@@ -229,7 +264,7 @@ fn crosshair_aiming_living_entity_in_world(
 }
 
 fn desired_cooldown_hud_step(p: player::Player&, pidx: i64, pmgr: player::Manager&, mobs: mob::Store&) -> i32 {
-    if combat::is_bedrock_mechanics() || !p.online || !p.alive || p.health <= 0.0 || p.gamemode == 3 || p.sleeping {
+    if combat::is_bedrock_mechanics() || !p.online || !p.alive || !is_finite(p.health) || p.health <= 0.0 || p.gamemode == 3 || p.sleeping {
         return COOLDOWN_HUD_HIDDEN;
     }
     let hs: i64 = if p.selected_slot < 9 { p.selected_slot } else { 0 };
@@ -238,7 +273,7 @@ fn desired_cooldown_hud_step(p: player::Player&, pidx: i64, pmgr: player::Manage
     let progress = cooldown_hud_progress_for_player(p, held_id);
     if progress < 1.0 { return cooldown_hud_width(progress); }
     let period = player::attack_cooldown_period_for_item(p, held_id);
-    if period > 5.0 && crosshair_aiming_living_entity(p, pidx, pmgr, mobs) {
+    if is_finite(period) && period > 5.0 && crosshair_aiming_living_entity(p, pidx, pmgr, mobs) {
         return COOLDOWN_HUD_FULL_TARGET;
     }
     return COOLDOWN_HUD_HIDDEN;
@@ -247,7 +282,7 @@ fn desired_cooldown_hud_step(p: player::Player&, pidx: i64, pmgr: player::Manage
 fn desired_cooldown_hud_step_in_world(
     p: player::Player&, pidx: i64, pmgr: player::Manager&, mobs: mob::Store&, w: world::World&,
 ) -> i32 {
-    if combat::is_bedrock_mechanics() || !p.online || !p.alive || p.health <= 0.0 || p.gamemode == 3 || p.sleeping {
+    if combat::is_bedrock_mechanics() || !p.online || !p.alive || !is_finite(p.health) || p.health <= 0.0 || p.gamemode == 3 || p.sleeping {
         return COOLDOWN_HUD_HIDDEN;
     }
     let hs: i64 = if p.selected_slot < 9 { p.selected_slot } else { 0 };
@@ -256,7 +291,7 @@ fn desired_cooldown_hud_step_in_world(
     let progress = cooldown_hud_progress_for_player(p, held_id);
     if progress < 1.0 { return cooldown_hud_width(progress); }
     let period = player::attack_cooldown_period_for_item(p, held_id);
-    if period > 5.0 && crosshair_aiming_living_entity_in_world(p, pidx, pmgr, mobs, w) {
+    if is_finite(period) && period > 5.0 && crosshair_aiming_living_entity_in_world(p, pidx, pmgr, mobs, w) {
         return COOLDOWN_HUD_FULL_TARGET;
     }
     return COOLDOWN_HUD_HIDDEN;
@@ -270,47 +305,51 @@ fn format_cooldown_boss_title(out: u8[>..]&, step: i32) {
     out.push(('0' + (step % 10)) as u8);
 }
 
+fn brch_hide_cooldown_hud(s: Server&, pi: i64) {
+    if s.peers[pi].cooldown_hud_active {
+        let boss_uid: i64 = s.peers[pi].entity_id;
+        g_cd_pkt.clear();
+        bedrock_packets::encode_boss_event_remove(g_cd_pkt, boss_uid);
+        send_reliable(s, pi, g_cd_pkt);
+        s.peers[pi].cooldown_hud_active = false;
+    }
+    s.peers[pi].cooldown_hud_step = COOLDOWN_HUD_HIDDEN;
+}
+
 fn sync_cooldown_hud(s: Server&, pmgr: player::Manager&, mobs: mob::Store&, w: world::World&) {
     for pi in s.peers.len {
-        if !s.peers[pi].active || !s.peers[pi].spawned {
+        if !s.peers[pi].active || !s.peers[pi].spawned || s.peers[pi].pending_disconnect {
+            s.peers[pi].cooldown_hud_active = false;
+            s.peers[pi].cooldown_hud_step = COOLDOWN_HUD_HIDDEN;
             continue;
         }
         if !s.peers[pi].cooldown_hud_enabled {
-            if s.peers[pi].cooldown_hud_active {
-                let boss_uid_off: i64 = s.peers[pi].entity_id;
-                g_cd_pkt.clear();
-                bedrock_packets::encode_boss_event_remove(g_cd_pkt, boss_uid_off);
-                send_reliable(s, pi, g_cd_pkt);
-                s.peers[pi].cooldown_hud_active = false;
-            }
-            s.peers[pi].cooldown_hud_step = COOLDOWN_HUD_HIDDEN;
+            brch_hide_cooldown_hud(s, pi);
             continue;
         }
         let pidx = s.peers[pi].player_idx;
-        if pidx < 0 || pidx >= pmgr.players.len { continue; }
-        let want = desired_cooldown_hud_step_in_world(pmgr.players[pidx], pidx, pmgr, mobs, w);
-        if want == s.peers[pi].cooldown_hud_step { continue; }
-        let boss_uid: i64 = s.peers[pi].entity_id;
-        if want < 0 {
-            if s.peers[pi].cooldown_hud_active {
-                g_cd_pkt.clear();
-                bedrock_packets::encode_boss_event_remove(g_cd_pkt, boss_uid);
-                send_reliable(s, pi, g_cd_pkt);
-                s.peers[pi].cooldown_hud_active = false;
-            }
-            s.peers[pi].cooldown_hud_step = COOLDOWN_HUD_HIDDEN;
-        } else {
-            format_cooldown_boss_title(g_cd_title, want);
-            g_cd_pkt.clear();
-            if !s.peers[pi].cooldown_hud_active {
-                bedrock_packets::encode_boss_event_add(g_cd_pkt, boss_uid, g_cd_title, 1.0, 0, 0);
-                send_reliable(s, pi, g_cd_pkt);
-                s.peers[pi].cooldown_hud_active = true;
-            } else {
-                bedrock_packets::encode_boss_event_update_name(g_cd_pkt, boss_uid, g_cd_title);
-                send_reliable(s, pi, g_cd_pkt);
-            }
-            s.peers[pi].cooldown_hud_step = want;
+        if pidx < 0 || pidx >= pmgr.players.len {
+            brch_hide_cooldown_hud(s, pi);
+            continue;
         }
+        let want = desired_cooldown_hud_step_in_world(pmgr.players[pidx], pidx, pmgr, mobs, w);
+        if want < 0 || want > COOLDOWN_HUD_FULL_TARGET {
+            brch_hide_cooldown_hud(s, pi);
+            continue;
+        }
+        if s.peers[pi].cooldown_hud_active && want == s.peers[pi].cooldown_hud_step { continue; }
+        format_cooldown_boss_title(g_cd_title, want);
+        if g_cd_title.len == 0 { continue; }
+        let boss_uid: i64 = s.peers[pi].entity_id;
+        g_cd_pkt.clear();
+        if !s.peers[pi].cooldown_hud_active {
+            bedrock_packets::encode_boss_event_add(g_cd_pkt, boss_uid, g_cd_title, 1.0, 0, 0);
+            send_reliable(s, pi, g_cd_pkt);
+            s.peers[pi].cooldown_hud_active = true;
+        } else {
+            bedrock_packets::encode_boss_event_update_name(g_cd_pkt, boss_uid, g_cd_title);
+            send_reliable(s, pi, g_cd_pkt);
+        }
+        s.peers[pi].cooldown_hud_step = want;
     }
 }
