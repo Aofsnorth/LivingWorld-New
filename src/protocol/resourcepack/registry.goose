@@ -393,20 +393,26 @@ fn find_by_pack_id(reg: Registry&, pack_id: const u8[:]) -> i64 {
 
 fn chunk_count(size: i64, chunk_sz: u32) -> u32 {
     if size <= 0 { return 0; }
-    let cs = if chunk_sz == 0 { PACK_CHUNK_SIZE as i64 } else { chunk_sz as i64 };
-    return ((size + cs - 1) / cs) as u32;
+    let cs: i64 = if chunk_sz == 0 { PACK_CHUNK_SIZE } else { chunk_sz };
+    let cnt = (size - 1) / cs + 1;
+    if cnt > 0xFFFFFFFF { return 0xFFFFFFFF; }
+    return cnt as u32;
 }
 
 fn slice_chunk(reg: Registry&, idx: i64, chunk_index: u32, chunk_sz: u32, out: u8[>..]&) -> u64, bool {
     if idx < 0 || idx >= reg.packs.len { return 0, false; }
     let e = reg.packs[idx];
-    let cs = if chunk_sz == 0 { PACK_CHUNK_SIZE as i64 } else { chunk_sz as i64 };
-    let rel_off = chunk_index * cs;
+    if e.data_len <= 0 || e.data_offset < 0 { return 0, false; }
+    let cs: i64 = if chunk_sz == 0 { PACK_CHUNK_SIZE } else { chunk_sz };
+    let ci: i64 = chunk_index;
+    if ci > (e.data_len - 1) / cs { return 0, false; }
+    let rel_off = ci * cs;
     if rel_off < 0 || rel_off >= e.data_len { return 0, false; }
     let rem = e.data_len - rel_off;
     let take = if rem < cs { rem } else { cs };
+    if e.data_offset > reg.blob.len || rel_off > reg.blob.len - e.data_offset { return 0, false; }
     let abs_start = e.data_offset + rel_off;
-    if abs_start + take > reg.blob.len { return 0, false; }
+    if take > reg.blob.len - abs_start { return 0, false; }
     out.append(reg.blob[abs_start..(abs_start + take)]);
     return rel_off as u64, true;
 }

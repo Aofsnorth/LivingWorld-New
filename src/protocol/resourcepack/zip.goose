@@ -89,7 +89,11 @@ fn pack_dir_to_zip(dir_path: const u8[:], out: u8[>..]&) -> bool {
 }
 
 fn write_zip_member(out: u8[>..]&, entries: ZipEntryMeta[>..]&, path: const u8[:], data: const u8[:]) -> bool {
-    if path.len == 0 || path.len > ZIP_PATH_CAP || entries.len >= ZIP_MAX_ENTRIES || out.len + data.len > MAX_PACK_ARCHIVE_BYTES {
+    if path.len == 0 || path.len > ZIP_PATH_CAP || entries.len >= ZIP_MAX_ENTRIES {
+        return false;
+    }
+    let member_bytes = ZIP_LOCAL_HEADER_LEN + path.len + data.len;
+    if member_bytes > MAX_PACK_ARCHIVE_BYTES || out.len > MAX_PACK_ARCHIVE_BYTES - member_bytes {
         return false;
     }
     let offset = out.len as u32;

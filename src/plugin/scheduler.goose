@@ -11,6 +11,12 @@ import std;
 
 const MAX_EXT_TASKS:      i64 = 256;
 const MAX_EXT_POLL_BATCH: u16 = 32;
+const PLSC_U64_MAX:       u64 = 0xFFFFFFFFFFFFFFFF;
+
+fn plsc_sat_add_u64(a: u64, b: u64) -> u64 {
+    if b > PLSC_U64_MAX - a { return PLSC_U64_MAX; }
+    return a + b;
+}
 
 struct ExtTask {
     id:           u32  = 0,
@@ -30,8 +36,8 @@ struct ExtScheduler {
 }
 
 fn alloc_task_id(sched: ExtScheduler&) -> u32 {
-    let id = sched.next_task_id;
-    sched.next_task_id = if sched.next_task_id == 0xFFFFFFFF { 1 } else { sched.next_task_id + 1 };
+    let id = if sched.next_task_id == 0 { 1 } else { sched.next_task_id };
+    sched.next_task_id = if id == 0xFFFFFFFF { 1 } else { id + 1 };
     return id;
 }
 
@@ -81,7 +87,7 @@ fn schedule_delayed(
     delay_ticks:  u64,
     tag:          u32,
 ) -> u32 {
-    return insert_task(sched, owner_idx, current_tick + delay_ticks, 0, tag);
+    return insert_task(sched, owner_idx, plsc_sat_add_u64(current_tick, delay_ticks), 0, tag);
 }
 
 // Schedules a repeating task starting at `current_tick + delay_ticks` every `period_ticks`.
@@ -97,7 +103,7 @@ fn schedule_repeating(
     if period_ticks == 0 {
         return 0;
     }
-    return insert_task(sched, owner_idx, current_tick + delay_ticks, period_ticks, tag);
+    return insert_task(sched, owner_idx, plsc_sat_add_u64(current_tick, delay_ticks), period_ticks, tag);
 }
 
 // Cancels a single active task by its ID. Returns `true` if found and cancelled.
@@ -168,7 +174,7 @@ fn poll_due_tasks(
             if sched.tasks[idx].period_ticks == 0 {
                 sched.tasks[idx].active = false;
             } else {
-                sched.tasks[idx].next_tick = current_tick + sched.tasks[idx].period_ticks;
+                sched.tasks[idx].next_tick = plsc_sat_add_u64(current_tick, sched.tasks[idx].period_ticks);
             }
             fired++;
             sched.total_dispatched++;
