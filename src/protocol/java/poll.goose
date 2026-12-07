@@ -225,7 +225,7 @@ fn flush_disconnect_save_for_username(name: const u8[:]) {
     if name.len == 0 || g_dc_save_head >= g_dc_save_queue.len { return; }
     var i = g_dc_save_head;
     while i < g_dc_save_queue.len {
-        if !g_dc_save_queue[i].done && bytes_eq(g_dc_save_queue[i].username, name) {
+        if !g_dc_save_queue[i].done && command::eq_ci(g_dc_save_queue[i].username, name) {
             write_pending_disconnect_save(g_dc_save_queue[i]);
         }
         i++;
@@ -273,14 +273,19 @@ fn stop(s: Server&) {
             c.state = ConnState.Closed;
         }
         c.compression_threshold = -1;
+        c.login_finished_sent = false;
+        c.player_idx = -1;
+        c.entity_id = 0;
         c.tx_error = false;
         c.tx_buf.clear();
         c.tx_head = 0;
         c.rx_buf.clear();
         c.rx_head = 0;
+        c.loaded_chunks.clear();
         c.chunk_queue.clear();
         c.chunk_q_head = 0;
     }
+    g_any_tx_pending = false;
     if s.listen_fd >= 0 {
         net::close(s.listen_fd);
         s.listen_fd = -1;
@@ -469,6 +474,7 @@ fn disconnect_java_conn(
     drop_store: drops::Store&,
     reason:     const u8[:],
 ) {
+    let was_play = c.state == ConnState.Play || (c.state == ConnState.Closed && c.tx_error);
     if c.fd >= 0 {
         clear_conn_fd_state(c.fd);
         net::close(c.fd);
@@ -476,15 +482,19 @@ fn disconnect_java_conn(
     c.fd = -1;
     c.state = ConnState.Closed;
     c.compression_threshold = -1;
+    c.login_finished_sent = false;
     close_open_barrel_for_conn(s, c, w, pmgr);
     c.open_window_id = 0;
     c.open_window_type = 0;
     c.open_is_ender_chest = false;
+    c.drag_active = false;
+    c.drag_slots.clear();
     c.tx_error = false;
     c.tx_buf.clear();
     c.tx_head = 0;
     c.rx_buf.clear();
     c.rx_head = 0;
+    c.loaded_chunks.clear();
     c.chunk_queue.clear();
     c.chunk_q_head = 0;
     if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
@@ -524,37 +534,44 @@ fn disconnect_java_conn(
                 c.enchant_slots[ei] = item::empty_stack();
             }
         }
-        if w.persistence_on {
-            enqueue_disconnect_save(w.save_dir, pmgr.players[c.player_idx]);
+        if w.persistence_on && was_play {
+            enqueue_disconnect_save(w.save_dir, pmgr.players[pidx]);
         }
-        pmgr.players[c.player_idx].online = false;
+        pmgr.players[pidx].online = false;
         player::release_skin_slot(pmgr, pidx);
-        let dc_boat = boat::dismount_player(pmgr.players[c.player_idx].entity_id, boat::ORIGIN_JAVA);
+        if pmgr.players[pidx].username.len > 0 {
+            command::clear_online_peer_ip(pmgr.players[pidx].username);
+        }
+        let dc_boat = boat::dismount_player(pmgr.players[pidx].entity_id, boat::ORIGIN_JAVA);
         if dc_boat > 0 {
-            pmgr.players[c.player_idx].riding_entity_id = -1;
+            pmgr.players[pidx].riding_entity_id = -1;
             g_poll_pkt.clear();
             java_packets::encode_set_passengers(g_poll_pkt, dc_boat, 0);
             broadcast_play_dim(s, pmgr, dc_dim, g_poll_pkt);
         }
-        g_poll_pkt.clear();
-        if reason.len > 0 {
-            format(g_poll_pkt, "Player ", c.username, " disconnected (Java: ", reason, ")");
-        } else {
-            format(g_poll_pkt, "Player ", c.username, " disconnected (Java)");
+        if was_play {
+            g_poll_pkt.clear();
+            if reason.len > 0 {
+                format(g_poll_pkt, "Player ", c.username, " disconnected (Java: ", reason, ")");
+            } else {
+                format(g_poll_pkt, "Player ", c.username, " disconnected (Java)");
+            }
+            logging::info("java", g_poll_pkt);
+            // Tab list removal is global; entity removal is scoped to the disconnecting player's dimension.
+            g_poll_pkt.clear();
+            java_packets::encode_player_info_remove(g_poll_pkt, pmgr.players[pidx].uuid);
+            broadcast_play(s, g_poll_pkt);
+            g_poll_pkt.clear();
+            java_packets::encode_remove_entity(g_poll_pkt, pmgr.players[pidx].entity_id);
+            broadcast_play_dim(s, pmgr, dc_dim, g_poll_pkt);
+            g_poll_pkt.clear();
+            format(g_poll_pkt, c.username, " left the game");
+            broadcast_system_chat_colored(s, g_poll_pkt, "yellow");
+            let _ = plugin::emit_actor(plugin::EventKind.PlayerLeave, c.username);
         }
-        logging::info("java", g_poll_pkt);
-        // Tab list removal is global; entity removal is scoped to the disconnecting player's dimension.
-        g_poll_pkt.clear();
-        java_packets::encode_player_info_remove(g_poll_pkt, pmgr.players[c.player_idx].uuid);
-        broadcast_play(s, g_poll_pkt);
-        g_poll_pkt.clear();
-        java_packets::encode_remove_entity(g_poll_pkt, pmgr.players[c.player_idx].entity_id);
-        broadcast_play_dim(s, pmgr, dc_dim, g_poll_pkt);
-        g_poll_pkt.clear();
-        format(g_poll_pkt, c.username, " left the game");
-        broadcast_system_chat_colored(s, g_poll_pkt, "yellow");
-        let _ = plugin::emit_actor(plugin::EventKind.PlayerLeave, c.username);
         anticheat::forget(anticheat::g_engine, c.username);
+        c.player_idx = -1;
+        c.entity_id = 0;
     }
 }
 
@@ -653,6 +670,7 @@ fn poll(
             accepted++;
             continue;
         }
+        clear_conn_fd_state(cfd);
         var reused = false;
         if s.conns.len >= CONN_REUSE_THRESHOLD {
             for &slot in s.conns {
@@ -713,6 +731,15 @@ fn poll(
     for &c in s.conns {
         if c.fd < 0 { continue; }
         if tx_pending_len(c) > 0 { flush_tx(c); }
+        let ka_timed_out = match c.state {
+            Play => (s.tick_count - c.keep_alive_tick) > 400,
+            Configuration => (s.tick_count - c.keep_alive_tick) > 600,
+            _ => (s.tick_count - c.keep_alive_tick) > PRE_AUTH_IDLE_TIMEOUT_TICKS,
+        };
+        if c.tx_error || ka_timed_out {
+            disconnect_java_conn(s, c, w, pmgr, drop_store, if c.tx_error { "connection reset" } else { "timed out" });
+            continue;
+        }
         match c.state {
             Configuration => {
                 if !c.cfg_registries_sent {
@@ -780,13 +807,8 @@ fn poll(
             },
             _ => {},
         }
-        let ka_timed_out = match c.state {
-            Play => (s.tick_count - c.keep_alive_tick) > 400,
-            Configuration => (s.tick_count - c.keep_alive_tick) > 600,
-            _ => (s.tick_count - c.keep_alive_tick) > PRE_AUTH_IDLE_TIMEOUT_TICKS,
-        };
-        if c.tx_error || ka_timed_out {
-            disconnect_java_conn(s, c, w, pmgr, drop_store, if c.tx_error { "connection reset" } else { "timed out" });
+        if c.tx_error {
+            disconnect_java_conn(s, c, w, pmgr, drop_store, "connection reset");
             continue;
         }
         if c.rx_head > 0 && (RX_BUF_CAP - c.rx_buf.len) < 16384 {
@@ -940,10 +962,10 @@ fn poll(
                 compact_rx_buf(c);
             }
         }
-        if c.state != ConnState.Play || tx_pending_len(c) >= 65536 {
+        if c.fd >= 0 && !c.tx_error && (c.state != ConnState.Play || tx_pending_len(c) >= 65536) {
             flush_tx(c);
         }
-        if c.fd >= 0 && c.state == ConnState.Play && c.chunk_q_head < c.chunk_queue.len && tx_pending_len(c) < 65536 {
+        if c.fd >= 0 && !c.tx_error && c.state == ConnState.Play && c.chunk_q_head < c.chunk_queue.len && tx_pending_len(c) < 65536 {
             let pump_dim = if c.player_idx >= 0 && c.player_idx < pmgr.players.len { pmgr.players[c.player_idx].dim } else { world::DIM_OVERWORLD };
             pump_chunk_queue_dim(c, w, pump_dim, 4);
         }

@@ -16,7 +16,7 @@ import protocol.java_packets.constants;
 // authoritative server inventory state drives clicks and resyncs, and unit tests omit the tail.
 fn decode_container_click(payload: const u8[:]) -> i32, i32, i16, i8, i32, bool {
     let win_id, n1, ok1 = codec::read_i32(payload, 0);
-    if !ok1 { return 0, 0, 0, 0, 0, false; }
+    if !ok1 || win_id < 0 { return 0, 0, 0, 0, 0, false; }
     let state_id, n2, ok2 = codec::read_i32(payload, n1);
     if !ok2 { return 0, 0, 0, 0, 0, false; }
     let off = n1 + n2;
@@ -87,27 +87,28 @@ fn decode_move_rot(payload: const u8[:]) -> f32, f32, bool, bool {
     return yaw, pitch, (flags & 0x01) != 0, true;
 }
 
-// Serverbound PlayerAction (status: VarInt, pos: u64, face: u8, sequence: VarInt)
+// Serverbound PlayerAction (status: VarInt 0..8, pos: u64, face: u8 0..5, sequence: VarInt >= 0)
 fn decode_player_action(payload: const u8[:]) -> i32, i32, i32, i32, u8, i32, bool {
     let status, n1, ok1 = codec::read_i32(payload, 0);
-    if !ok1 { return 0, 0, 0, 0, 0, 0, false; }
+    if !ok1 || status < 0 || status > 8 { return 0, 0, 0, 0, 0, 0, false; }
     let packed, ok2 = binary::read_u64be(payload, n1);
     if !ok2 || n1 + 9 > payload.len { return 0, 0, 0, 0, 0, 0, false; }
     let face = payload[n1 + 8];
+    if face > 5 { return 0, 0, 0, 0, 0, 0, false; }
     let seq, n3, ok3 = codec::read_i32(payload, n1 + 9);
-    if !ok3 || n1 + 9 + n3 != payload.len { return 0, 0, 0, 0, 0, 0, false; }
+    if !ok3 || seq < 0 || n1 + 9 + n3 != payload.len { return 0, 0, 0, 0, 0, 0, false; }
     let x, y, z = codec::unpack_pos(packed);
     return status, x, y, z, face, seq, true;
 }
 
-// Serverbound UseItemOn (hand: VarInt, pos: u64, face: VarInt, cx/cy/cz: f32*3, inside: u8, worldBorderHit: u8, sequence: VarInt)
+// Serverbound UseItemOn (hand: VarInt 0..1, pos: u64, face: VarInt 0..5, cx/cy/cz: f32*3, inside: u8, worldBorderHit: u8, sequence: VarInt >= 0)
 fn decode_use_item_on_full(payload: const u8[:]) -> i32, i32, i32, i32, i32, f32, i32, bool {
     let hand, n1, ok1 = codec::read_i32(payload, 0);
-    if !ok1 { return 0, 0, 0, 0, 0, 0.5, 0, false; }
+    if !ok1 || hand < 0 || hand > 1 { return 0, 0, 0, 0, 0, 0.5, 0, false; }
     let packed, ok2 = binary::read_u64be(payload, n1);
     if !ok2 { return 0, 0, 0, 0, 0, 0.5, 0, false; }
     let face, n2, ok3 = codec::read_i32(payload, n1 + 8);
-    if !ok3 { return 0, 0, 0, 0, 0, 0.5, 0, false; }
+    if !ok3 || face < 0 || face > 5 { return 0, 0, 0, 0, 0, 0.5, 0, false; }
     let foff = n1 + 8 + n2;
     if foff + 14 >= payload.len { return 0, 0, 0, 0, 0, 0.5, 0, false; }
     let cx, cx_ok = binary::read_f32be(payload, foff);
@@ -117,7 +118,7 @@ fn decode_use_item_on_full(payload: const u8[:]) -> i32, i32, i32, i32, i32, f32
         return 0, 0, 0, 0, 0, 0.5, 0, false;
     }
     let seq, n3, ok4 = codec::read_i32(payload, foff + 14);
-    if !ok4 || foff + 14 + n3 != payload.len { return 0, 0, 0, 0, 0, 0.5, 0, false; }
+    if !ok4 || seq < 0 || foff + 14 + n3 != payload.len { return 0, 0, 0, 0, 0, 0.5, 0, false; }
     let x, y, z = codec::unpack_pos(packed);
     return hand, x, y, z, face, cy, seq, true;
 }
@@ -126,7 +127,7 @@ fn decode_player_command(payload: const u8[:]) -> i32, i32, i32, bool {
     let eid, n1, ok1 = codec::read_i32(payload, 0);
     if !ok1 { return 0, 0, 0, false; }
     let action, n2, ok2 = codec::read_i32(payload, n1);
-    if !ok2 { return 0, 0, 0, false; }
+    if !ok2 || action < 0 || action > 6 { return 0, 0, 0, false; }
     let boost, n3, ok3 = codec::read_i32(payload, n1 + n2);
     if !ok3 || n1 + n2 + n3 != payload.len { return 0, 0, 0, false; }
     return eid, action, boost, true;
@@ -182,7 +183,10 @@ fn decode_handshake_intention(payload: const u8[:]) -> i32, i32, bool {
     let _, ok3 = binary::read_u16be(payload, n1 + n2);
     if !ok3 { return 0, 0, false; }
     let next_state, n4, ok4 = codec::read_i32(payload, n1 + n2 + 2);
-    if !ok4 || n1 + n2 + 2 + n4 != payload.len { return 0, 0, false; }
+    let valid_intent = next_state == HS_INTENT_STATUS
+        || next_state == HS_INTENT_LOGIN
+        || next_state == HS_INTENT_TRANSFER;
+    if !ok4 || !valid_intent || n1 + n2 + 2 + n4 != payload.len { return 0, 0, false; }
     return proto, next_state, true;
 }
 

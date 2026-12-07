@@ -266,7 +266,7 @@ fn handle_container_btn_click(
             var epkt: u8[>..] = [];
             let xs = p.xp_state;
             java_packets::encode_set_experience(epkt, xs.progress, xs.level, xs.total_xp);
-            java_packets::encode_set_container_slot(epkt, win_id, c.state_id, 0, c.enchant_slots[0].item_id, c.enchant_slots[0].count);
+            java_packets::encode_set_container_slot_stack(epkt, win_id, c.state_id, 0, c.enchant_slots[0]);
             java_packets::encode_set_container_slot(epkt, win_id, c.state_id, 1, c.enchant_slots[1].item_id, c.enchant_slots[1].count);
             send_conn(c, epkt);
             refresh_enchant_offers(c, w);

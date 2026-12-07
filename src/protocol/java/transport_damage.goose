@@ -57,6 +57,33 @@ var g_contact_burn:        u8[>..]                   = [];
 var g_pending_death_items: PendingDeathItemDrop[>..] = [];
 var g_pending_death_xp:    PendingDeathXpDrop[>..]   = [];
 
+fn jvtd_pos_finite(x: f64, y: f64, z: f64) -> bool {
+    return is_finite(x) && is_finite(y) && is_finite(z);
+}
+
+fn jvtd_finite_f64(v: f64) -> f64 {
+    return if is_finite(v) { v } else { 0.0 };
+}
+
+fn jvtd_finite_f32(v: f32) -> f32 {
+    return if is_finite(v) { v } else { 0.0 };
+}
+
+fn jvtd_floor_i32(v: f64) -> i32 {
+    if !is_finite(v) { return 0; }
+    return clamp(floor(v), I32_MIN_F64, I32_MAX_F64) as i32;
+}
+
+fn jvtd_death_already_sent(s: Server&, entity_id: i32) -> bool {
+    if entity_id <= 0 { return true; }
+    for &c in s.conns {
+        if c.fd >= 0 && c.state == ConnState.Play && c.entity_id == entity_id {
+            return c.death_sent;
+        }
+    }
+    return false;
+}
+
 // Centralized vanishing_curse predicate. ItemStack does not yet carry an EnchantSet field
 // (see gameplay/item/registry.goose); once it does, check ENCH_VANISHING_CURSE here.
 fn item_has_vanishing_curse(stack: item::ItemStack) -> bool {
@@ -70,10 +97,11 @@ fn item_has_vanishing_curse(stack: item::ItemStack) -> bool {
 fn apply_player_death_drops(p: player::Player&) {
     if command::g_gamerules.keep_inventory { return; }
     let drop_y = p.y + 0.5;
+    let can_drop_pos = jvtd_pos_finite(p.x, drop_y, p.z);
     for i in player::INVENTORY_SIZE {
         let st = p.inventory[i];
         if !item::is_empty(st) {
-            if !item_has_vanishing_curse(st) {
+            if can_drop_pos && !item_has_vanishing_curse(st) {
                 g_pending_death_items.push(PendingDeathItemDrop {
                     dim:   p.dim,
                     x:     p.x,
@@ -85,7 +113,7 @@ fn apply_player_death_drops(p: player::Player&) {
             p.inventory[i] = item::empty_stack();
         }
     }
-    if p.gamemode != 3 {
+    if can_drop_pos && p.gamemode != 3 {
         let xp_drop = experience::death_xp_drop(p.xp_state.level);
         if xp_drop > 0 {
             g_pending_death_xp.push(PendingDeathXpDrop {
@@ -101,9 +129,11 @@ fn apply_player_death_drops(p: player::Player&) {
 }
 
 fn drop_conn_transient_items(c: JavaConn&, p: player::Player&) {
+    if command::g_gamerules.keep_inventory { return; }
     let drop_y = p.y + 0.5;
+    let can_drop_pos = jvtd_pos_finite(p.x, drop_y, p.z);
     if !item::is_empty(c.cursor) {
-        if !item_has_vanishing_curse(c.cursor) {
+        if can_drop_pos && !item_has_vanishing_curse(c.cursor) {
             g_pending_death_items.push(PendingDeathItemDrop {
                 dim:   p.dim,
                 x:     p.x,
@@ -117,7 +147,7 @@ fn drop_conn_transient_items(c: JavaConn&, p: player::Player&) {
     for i in c.craft_grid.len {
         let st = c.craft_grid[i];
         if !item::is_empty(st) {
-            if !item_has_vanishing_curse(st) {
+            if can_drop_pos && !item_has_vanishing_curse(st) {
                 g_pending_death_items.push(PendingDeathItemDrop {
                     dim:   p.dim,
                     x:     p.x,
@@ -132,7 +162,7 @@ fn drop_conn_transient_items(c: JavaConn&, p: player::Player&) {
     for i in c.enchant_slots.len {
         let st = c.enchant_slots[i];
         if !item::is_empty(st) {
-            if !item_has_vanishing_curse(st) {
+            if can_drop_pos && !item_has_vanishing_curse(st) {
                 g_pending_death_items.push(PendingDeathItemDrop {
                     dim:   p.dim,
                     x:     p.x,
@@ -168,16 +198,17 @@ fn flush_pending_death_drops(drop_store: drops::Store&) {
 // Queue a cross-edition hurt/death visual relay for Bedrock observers without altering Java wire output.
 fn queue_java_hurt_relay(s: Server&, p: player::Player&, extra_flags: i32) {
     if s.pending_effects.len >= MAX_PENDING_RELAYS { return; }
+    if p.entity_id <= 0 { return; }
     var flags = extra_flags;
-    if !p.alive || p.health <= 0.0 {
+    if !p.alive || !is_finite(p.health) || p.health <= 0.0 {
         flags = flags | EFFECT_HURT_FLAG_FATAL;
     }
     s.pending_effects.push(JavaEffectRelay {
         kind:      EFFECT_RELAY_ENTITY_HURT,
         entity_id: p.entity_id,
-        x:         floor(p.x) as i32,
-        y:         floor(p.y) as i32,
-        z:         floor(p.z) as i32,
+        x:         jvtd_floor_i32(p.x),
+        y:         jvtd_floor_i32(p.y),
+        z:         jvtd_floor_i32(p.z),
         data:      flags,
         dim:       p.dim,
     });
@@ -188,20 +219,21 @@ fn random_unit_f32() -> f32 {
 }
 
 fn sync_post_damage_vitals(s: Server&, pmgr: player::Manager&, idx: i64) {
-    if idx < 0 || idx >= pmgr.players.len { return; }
+    if s.conns.len == 0 || idx < 0 || idx >= pmgr.players.len { return; }
+    let peid = pmgr.players[idx].entity_id;
+    if peid <= 0 { return; }
     if pmgr.players[idx].last_damage_absorbed_only {
         // Fully absorbed hit: send absorption metadata (index 17) only; MUST NOT send SetHealth or health metadata (index 9).
-        if pmgr.players[idx].absorption != pmgr.players[idx].synced_absorption {
+        if jvtd_finite_f32(pmgr.players[idx].absorption) != jvtd_finite_f32(pmgr.players[idx].synced_absorption) {
             send_absorption_metadata_by_idx_dim(s, pmgr, idx);
         }
         return;
     }
-    let peid = pmgr.players[idx].entity_id;
-    let health = pmgr.players[idx].health;
-    let absorption = pmgr.players[idx].absorption;
-    let synced_absorption = pmgr.players[idx].synced_absorption;
+    let health = jvtd_finite_f32(pmgr.players[idx].health);
+    let absorption = jvtd_finite_f32(pmgr.players[idx].absorption);
+    let synced_absorption = jvtd_finite_f32(pmgr.players[idx].synced_absorption);
     let food = pmgr.players[idx].hunger_state.food;
-    let saturation = pmgr.players[idx].hunger_state.saturation;
+    let saturation = jvtd_finite_f32(pmgr.players[idx].hunger_state.saturation);
     if absorption != synced_absorption {
         // Depleting hit: absorption decreased and normal HP also changed.
         let pdim = pmgr.players[idx].dim;
@@ -345,31 +377,35 @@ fn sync_player_command_damage(
     let p .= pmgr.players[idx];
     let pdim = p.dim;
     let peid = p.entity_id;
+    if peid <= 0 { return; }
+    if !p.alive && jvtd_death_already_sent(s, peid) { return; }
     let damage_id = damage_type_for_cause(dtype);
     g_transport_pkt.clear();
     java_packets::encode_damage_event(g_transport_pkt, peid, damage_id, cause_eid, direct_eid);
     send_observers_then_owner_dim(s, pmgr, pdim, peid, g_transport_pkt);
 
-    let sound_id = if !p.alive {
-        java_packets::SOUND_EVENT_PLAYER_DEATH
-    } else if dtype == "in_fire"
-        || dtype == "on_fire"
-        || dtype == "fire"
-        || dtype == "lava"
-        || dtype == "hot_floor"
-        || dtype == "hotFloor"
-        || dtype == "campfire"
-        || dtype == "sulfur_cube_hot" {
-        java_packets::SOUND_EVENT_HURT_ON_FIRE
-    } else if dtype == "drown" {
-        java_packets::SOUND_EVENT_PLAYER_DROWN
-    } else {
-        java_packets::SOUND_EVENT_PLAYER_HURT
-    };
-    g_contact_near.clear();
-    java_packets::encode_registered_player_sound(
-        g_contact_near, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    if jvtd_pos_finite(p.x, p.y, p.z) {
+        let sound_id = if !p.alive {
+            java_packets::SOUND_EVENT_PLAYER_DEATH
+        } else if dtype == "in_fire"
+            || dtype == "on_fire"
+            || dtype == "fire"
+            || dtype == "lava"
+            || dtype == "hot_floor"
+            || dtype == "hotFloor"
+            || dtype == "campfire"
+            || dtype == "sulfur_cube_hot" {
+            java_packets::SOUND_EVENT_HURT_ON_FIRE
+        } else if dtype == "drown" {
+            java_packets::SOUND_EVENT_PLAYER_DROWN
+        } else {
+            java_packets::SOUND_EVENT_PLAYER_HURT
+        };
+        g_contact_near.clear();
+        java_packets::encode_registered_player_sound(
+            g_contact_near, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
+        broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    }
     queue_java_hurt_relay(s, p, EFFECT_HURT_FLAG_SYNC_BEDROCK_OWN);
 
     if !p.alive {
@@ -377,7 +413,14 @@ fn sync_player_command_damage(
         return;
     }
     sync_post_damage_vitals(s, pmgr, idx);
-    queue_player_motion(s, peid, p.motion_x, p.motion_y, p.motion_z, true);
+    queue_player_motion(
+        s,
+        peid,
+        jvtd_finite_f64(p.motion_x),
+        jvtd_finite_f64(p.motion_y),
+        jvtd_finite_f64(p.motion_z),
+        true,
+    );
 }
 
 // Verified Java 26.3 fatal death tail sequence:
@@ -388,12 +431,7 @@ fn sync_player_command_damage(
 fn emit_fatal_player_death(s: Server&, pmgr: player::Manager&, idx: i64, cause: const u8[:]) {
     if idx < 0 || idx >= pmgr.players.len { return; }
     let peid = pmgr.players[idx].entity_id;
-    for &c in s.conns {
-        if c.fd >= 0 && c.state == ConnState.Play && c.entity_id == peid {
-            if c.death_sent { return; }
-            break;
-        }
-    }
+    if peid <= 0 || jvtd_death_already_sent(s, peid) { return; }
     let key = death_translate_key_for_cause(cause);
     let pdim = pmgr.players[idx].dim;
     apply_player_death_drops(pmgr.players[idx]);
@@ -431,7 +469,14 @@ fn emit_fatal_player_death(s: Server&, pmgr: player::Manager&, idx: i64, cause: 
     }
     let p .= pmgr.players[idx];
     queue_player_health_metadata(s, p);
-    queue_player_motion(s, peid, p.motion_x, p.motion_y, p.motion_z, true);
+    queue_player_motion(
+        s,
+        peid,
+        jvtd_finite_f64(p.motion_x),
+        jvtd_finite_f64(p.motion_y),
+        jvtd_finite_f64(p.motion_z),
+        true,
+    );
 }
 
 // Physical drowning feedback (both nonlethal and fatal). The victim derives its
@@ -441,26 +486,37 @@ fn sync_player_drowning(s: Server&, pmgr: player::Manager&, idx: i64) {
     let p .= pmgr.players[idx];
     let pdim = p.dim;
     let peid = p.entity_id;
+    if peid <= 0 { return; }
+    if !p.alive && jvtd_death_already_sent(s, peid) { return; }
     g_transport_pkt.clear();
     java_packets::encode_entity_event(g_transport_pkt, peid, java_packets::ENTITY_EVENT_DROWNING_BUBBLES);
     send_observers_then_owner_dim(s, pmgr, pdim, peid, g_transport_pkt);
     g_transport_pkt.clear();
     java_packets::encode_contact_damage_event(g_transport_pkt, peid, java_packets::DAMAGE_TYPE_DROWN);
     send_observers_then_owner_dim(s, pmgr, pdim, peid, g_transport_pkt);
-    let sound_id = if !p.alive {
-        java_packets::SOUND_EVENT_PLAYER_DEATH
-    } else {
-        java_packets::SOUND_EVENT_PLAYER_DROWN
-    };
-    g_transport_pkt.clear();
-    java_packets::encode_registered_player_sound(g_transport_pkt, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_transport_pkt);
+    if jvtd_pos_finite(p.x, p.y, p.z) {
+        let sound_id = if !p.alive {
+            java_packets::SOUND_EVENT_PLAYER_DEATH
+        } else {
+            java_packets::SOUND_EVENT_PLAYER_DROWN
+        };
+        g_transport_pkt.clear();
+        java_packets::encode_registered_player_sound(g_transport_pkt, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
+        broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_transport_pkt);
+    }
     if !p.alive {
         emit_fatal_player_death(s, pmgr, idx, "drown");
         return;
     }
     sync_post_damage_vitals(s, pmgr, idx);
-    queue_player_motion(s, peid, p.motion_x, p.motion_y, p.motion_z, true);
+    queue_player_motion(
+        s,
+        peid,
+        jvtd_finite_f64(p.motion_x),
+        jvtd_finite_f64(p.motion_y),
+        jvtd_finite_f64(p.motion_z),
+        true,
+    );
 }
 
 // Contact damage feedback (both nonlethal and fatal): the victim plays its sound
@@ -468,6 +524,10 @@ fn sync_player_drowning(s: Server&, pmgr: player::Manager&, idx: i64) {
 fn sync_player_contact_damage(s: Server&, pmgr: player::Manager&, idx: i64, cause: const u8[:]) {
     if s.conns.len == 0 || idx < 0 || idx >= pmgr.players.len { return; }
     let p .= pmgr.players[idx];
+    let pdim = p.dim;
+    let peid = p.entity_id;
+    if peid <= 0 { return; }
+    if !p.alive && jvtd_death_already_sent(s, peid) { return; }
     let lava = cause == "lava";
     let damage_id = damage_type_for_cause(cause);
     let sound_id = if !p.alive {
@@ -481,31 +541,38 @@ fn sync_player_contact_damage(s: Server&, pmgr: player::Manager&, idx: i64, caus
     };
     // Actual oracle cross-recipient enqueue order: observer damage, owner
     // damage, observer hurt/death sound (plus lava burn sound), then death/health.
-    let pdim = p.dim;
-    let peid = p.entity_id;
     g_transport_pkt.clear();
     java_packets::encode_contact_damage_event(g_transport_pkt, peid, damage_id);
     send_observers_then_owner_dim(s, pmgr, pdim, peid, g_transport_pkt);
 
-    g_contact_near.clear();
-    // Sound variation is independent of the authoritative simulation RNG.
-    java_packets::encode_registered_player_sound(g_contact_near, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
-    if lava {
-        // Entity.lavaHurt emits generic burn after accepted damage, to nearby viewers and owner.
-        g_contact_burn.clear();
-        let pitch: f32 = 2.0 + random_unit_f32() * 0.4;
-        java_packets::encode_registered_player_sound(
-            g_contact_burn, java_packets::SOUND_EVENT_GENERIC_BURN, p.x, p.y, p.z, LAVA_BURN_VOLUME, pitch, random_seed() as! i64);
-        broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_burn);
-        send_owner(s, peid, g_contact_burn);
+    if jvtd_pos_finite(p.x, p.y, p.z) {
+        g_contact_near.clear();
+        // Sound variation is independent of the authoritative simulation RNG.
+        java_packets::encode_registered_player_sound(g_contact_near, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
+        broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+        if lava {
+            // Entity.lavaHurt emits generic burn after accepted damage, to nearby viewers and owner.
+            g_contact_burn.clear();
+            let pitch: f32 = 2.0 + random_unit_f32() * 0.4;
+            java_packets::encode_registered_player_sound(
+                g_contact_burn, java_packets::SOUND_EVENT_GENERIC_BURN, p.x, p.y, p.z, LAVA_BURN_VOLUME, pitch, random_seed() as! i64);
+            broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_burn);
+            send_owner(s, peid, g_contact_burn);
+        }
     }
     if !p.alive {
         emit_fatal_player_death(s, pmgr, idx, cause);
         return;
     }
     sync_post_damage_vitals(s, pmgr, idx);
-    queue_player_motion(s, peid, p.motion_x, p.motion_y, p.motion_z, true);
+    queue_player_motion(
+        s,
+        peid,
+        jvtd_finite_f64(p.motion_x),
+        jvtd_finite_f64(p.motion_y),
+        jvtd_finite_f64(p.motion_z),
+        true,
+    );
 }
 
 // Unified Java 26.3 fatal environmental death feedback (void, starve, or fallback causes).
@@ -514,22 +581,25 @@ fn sync_player_env_fatal_damage(s: Server&, pmgr: player::Manager&, idx: i64, ca
     let p .= pmgr.players[idx];
     let pdim = p.dim;
     let peid = p.entity_id;
+    if peid <= 0 || jvtd_death_already_sent(s, peid) { return; }
     let damage_id = damage_type_for_cause(cause);
     g_transport_pkt.clear();
     java_packets::encode_contact_damage_event(g_transport_pkt, peid, damage_id);
     send_observers_then_owner_dim(s, pmgr, pdim, peid, g_transport_pkt);
 
-    g_contact_near.clear();
-    java_packets::encode_registered_player_sound(
-        g_contact_near, java_packets::SOUND_EVENT_PLAYER_DEATH, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
-    if cause == "lava" {
-        g_contact_burn.clear();
-        let pitch: f32 = 2.0 + random_unit_f32() * 0.4;
+    if jvtd_pos_finite(p.x, p.y, p.z) {
+        g_contact_near.clear();
         java_packets::encode_registered_player_sound(
-            g_contact_burn, java_packets::SOUND_EVENT_GENERIC_BURN, p.x, p.y, p.z, LAVA_BURN_VOLUME, pitch, random_seed() as! i64);
-        broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_burn);
-        send_owner(s, peid, g_contact_burn);
+            g_contact_near, java_packets::SOUND_EVENT_PLAYER_DEATH, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
+        broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+        if cause == "lava" {
+            g_contact_burn.clear();
+            let pitch: f32 = 2.0 + random_unit_f32() * 0.4;
+            java_packets::encode_registered_player_sound(
+                g_contact_burn, java_packets::SOUND_EVENT_GENERIC_BURN, p.x, p.y, p.z, LAVA_BURN_VOLUME, pitch, random_seed() as! i64);
+            broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_burn);
+            send_owner(s, peid, g_contact_burn);
+        }
     }
     emit_fatal_player_death(s, pmgr, idx, cause);
 }
@@ -567,34 +637,42 @@ fn registered_block_fall_sound(block_state: u16) -> i32 {
 fn sync_player_fall_damage(s: Server&, pmgr: player::Manager&, idx: i64, fdmg: f64, block_state: u16) {
     if s.conns.len == 0 || idx < 0 || idx >= pmgr.players.len { return; }
     let p .= pmgr.players[idx];
-    let fall_snd = if fdmg > BIG_FALL_DAMAGE_THRESHOLD {
-        java_packets::SOUND_EVENT_PLAYER_BIG_FALL
-    } else {
-        java_packets::SOUND_EVENT_PLAYER_SMALL_FALL
-    };
-    let block_fall_snd = registered_block_fall_sound(block_state);
-    g_contact_near.clear();
-    java_packets::encode_registered_player_sound(g_contact_near, fall_snd, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    java_packets::encode_registered_player_sound(
-        g_contact_near, block_fall_snd, p.x, p.y, p.z, BLOCK_FALL_SOUND_VOLUME, BLOCK_FALL_SOUND_PITCH, random_seed() as! i64);
     let pdim = p.dim;
     let peid = p.entity_id;
-    broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    if peid <= 0 { return; }
+    if !p.alive && jvtd_death_already_sent(s, peid) { return; }
+    let is_big_fall = is_finite(fdmg) && fdmg > BIG_FALL_DAMAGE_THRESHOLD;
+    let pos_ok = jvtd_pos_finite(p.x, p.y, p.z);
+    if pos_ok {
+        let fall_snd = if is_big_fall {
+            java_packets::SOUND_EVENT_PLAYER_BIG_FALL
+        } else {
+            java_packets::SOUND_EVENT_PLAYER_SMALL_FALL
+        };
+        let block_fall_snd = registered_block_fall_sound(block_state);
+        g_contact_near.clear();
+        java_packets::encode_registered_player_sound(g_contact_near, fall_snd, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
+        java_packets::encode_registered_player_sound(
+            g_contact_near, block_fall_snd, p.x, p.y, p.z, BLOCK_FALL_SOUND_VOLUME, BLOCK_FALL_SOUND_PITCH, random_seed() as! i64);
+        broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    }
 
     g_transport_pkt.clear();
     java_packets::encode_contact_damage_event(g_transport_pkt, peid, java_packets::DAMAGE_TYPE_FALL);
     send_observers_then_owner_dim(s, pmgr, pdim, peid, g_transport_pkt);
 
-    let hurt_snd = if !p.alive {
-        java_packets::SOUND_EVENT_PLAYER_DEATH
-    } else {
-        java_packets::SOUND_EVENT_PLAYER_HURT
-    };
-    g_contact_near.clear();
-    java_packets::encode_registered_player_sound(
-        g_contact_near, hurt_snd, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
-    let fall_flag = if fdmg > BIG_FALL_DAMAGE_THRESHOLD {
+    if pos_ok {
+        let hurt_snd = if !p.alive {
+            java_packets::SOUND_EVENT_PLAYER_DEATH
+        } else {
+            java_packets::SOUND_EVENT_PLAYER_HURT
+        };
+        g_contact_near.clear();
+        java_packets::encode_registered_player_sound(
+            g_contact_near, hurt_snd, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
+        broadcast_play_nearby_dim(s, pmgr, pdim, peid, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+    }
+    let fall_flag = if is_big_fall {
         EFFECT_HURT_FLAG_BIG_FALL
     } else {
         EFFECT_HURT_FLAG_SMALL_FALL
@@ -610,14 +688,21 @@ fn sync_player_fall_damage(s: Server&, pmgr: player::Manager&, idx: i64, fdmg: f
     }
 
     sync_post_damage_vitals(s, pmgr, idx);
-    queue_player_motion(s, peid, p.motion_x, p.motion_y, p.motion_z, true);
+    queue_player_motion(
+        s,
+        peid,
+        jvtd_finite_f64(p.motion_x),
+        jvtd_finite_f64(p.motion_y),
+        jvtd_finite_f64(p.motion_z),
+        true,
+    );
 }
 
 // Observed Java 26.3 LivingEntity.tickDeath() at tick 20:
 // entity_event(60) death smoke particles to observers+owner, then remove_entities to observers only.
 // Legacy non-_dim wrapper (0 callers; no pmgr / JavaConn lacks cached dim) — prefer sync_player_death_poof_dim.
 fn sync_player_death_poof(s: Server&, entity_id: i32) {
-    if s.conns.len == 0 { return; }
+    if s.conns.len == 0 || entity_id <= 0 { return; }
     g_transport_pkt.clear();
     java_packets::encode_entity_event(g_transport_pkt, entity_id, java_packets::ENTITY_EVENT_DEATH_POOF);
     send_observers_then_owner(s, entity_id, g_transport_pkt);
@@ -627,7 +712,7 @@ fn sync_player_death_poof(s: Server&, entity_id: i32) {
 }
 
 fn sync_player_death_poof_dim(s: Server&, pmgr: player::Manager&, dim: i32, entity_id: i32) {
-    if s.conns.len == 0 { return; }
+    if s.conns.len == 0 || entity_id <= 0 { return; }
     g_transport_pkt.clear();
     java_packets::encode_entity_event(g_transport_pkt, entity_id, java_packets::ENTITY_EVENT_DEATH_POOF);
     send_observers_then_owner_dim(s, pmgr, dim, entity_id, g_transport_pkt);
@@ -641,6 +726,7 @@ fn sync_player_death_poof_dim(s: Server&, pmgr: player::Manager&, dim: i32, enti
 fn sync_player_fire_extinguished(s: Server&, pmgr: player::Manager&, idx: i64) {
     if s.conns.len == 0 || idx < 0 || idx >= pmgr.players.len { return; }
     let p .= pmgr.players[idx];
+    if p.entity_id <= 0 || !jvtd_pos_finite(p.x, p.y, p.z) { return; }
     // Oracle enqueue order for observers is player splash, then generic
     // extinguish. The owner generates its own splash locally.
     let splash_pitch: f32 = 0.6 + random_unit_f32() * 0.4;

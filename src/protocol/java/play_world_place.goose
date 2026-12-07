@@ -292,6 +292,7 @@ fn reject_java_placement(
     sy:         i32,
     sz:         i32,
 ) {
+    if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
     g_jp_reject_pkt.clear();
     let rdim = pmgr.players[c.player_idx].dim;
     if py >= chunk::MIN_Y && py <= chunk::MAX_Y {
@@ -484,7 +485,9 @@ fn place_java_block_with_perms(
     containers: container::Store&,
     perms:      permission::Engine&,
 ) {
+    if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
     if slot < 0 || slot >= player::HOTBAR_SIZE { return; }
+    if !pmgr.players[c.player_idx].alive || pmgr.players[c.player_idx].health <= 0.0 { return; }
     let gm = pmgr.players[c.player_idx].gamemode;
     if gm == GM_SPECTATOR || gm == GM_ADVENTURE {
         reject_java_placement(c, w, pmgr, bx, by, bz, bx, by, bz, false, 0, 0, 0);
@@ -608,11 +611,13 @@ fn place_java_block_with_perms(
 
     if is_door {
         let upper_id, upper_ok = resolve_door_upper_half(final_id);
+        let upper_existing = world::get_block_dim(w, pdim, px, py + 1, pz);
         let can_both = player::can_place_block_at_dim(pmgr, pdim, px, py, pz, final_id)
             && player::can_place_block_at_dim(pmgr, pdim, px, py + 1, pz, upper_id);
         if !place_reach_ok
             || !support_ok
             || !java_dim_y_in_bounds(pdim, py + 1)
+            || !blocks::is_replaceable(upper_existing)
             || !upper_ok
             || !can_both
             || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[c.player_idx].username, px, py, pz, final_id) {
@@ -646,9 +651,11 @@ fn place_java_block_with_perms(
         broadcast_block_update_dim(s, pmgr, pdim, hx, py, hz, head_id);
     } else if is_double {
         let upper_id, upper_ok = resolve_door_upper_half(final_id);
+        let upper_existing = world::get_block_dim(w, pdim, px, py + 1, pz);
         if !place_reach_ok
             || !support_ok
             || !java_dim_y_in_bounds(pdim, py + 1)
+            || !blocks::is_replaceable(upper_existing)
             || !upper_ok
             || !player::can_place_block_at_dim(pmgr, pdim, px, py, pz, final_id)
             || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[c.player_idx].username, px, py, pz, final_id) {

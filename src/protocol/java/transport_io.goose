@@ -821,7 +821,7 @@ fn broadcast_play_nearby(
     radius_sq:         f64,
     pkt:               const u8[:],
 ) {
-    if pkt.len == 0 { return; }
+    if pkt.len == 0 || !is_finite(x) || !is_finite(y) || !is_finite(z) || !is_finite(radius_sq) || radius_sq <= 0.0 { return; }
     var sent_cnt:      i32  = 0;
     var single_idx:    i64  = -1;
     var framed_ready:  bool = false;
@@ -833,10 +833,11 @@ fn broadcast_play_nearby(
             || (exclude_entity_id >= 0 && c.entity_id == exclude_entity_id)
             || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
         let viewer .= pmgr.players[c.player_idx];
+        if !is_finite(viewer.x) || !is_finite(viewer.y) || !is_finite(viewer.z) { continue; }
         let dx = viewer.x - x;
         let dy = viewer.y - y;
         let dz = viewer.z - z;
-        if dx * dx + dy * dy + dz * dz >= radius_sq { continue; }
+        if !(dx * dx + dy * dy + dz * dz < radius_sq) { continue; }
         if !framed_ready {
             shared_thresh = c.compression_threshold;
             if shared_thresh >= 0 {
@@ -877,7 +878,7 @@ fn broadcast_play_nearby_dim(
     radius_sq:         f64,
     pkt:               const u8[:],
 ) {
-    if pkt.len == 0 { return; }
+    if pkt.len == 0 || !is_finite(x) || !is_finite(y) || !is_finite(z) || !is_finite(radius_sq) || radius_sq <= 0.0 { return; }
     var sent_cnt:      i32  = 0;
     var single_idx:    i64  = -1;
     var framed_ready:  bool = false;
@@ -890,10 +891,11 @@ fn broadcast_play_nearby_dim(
             || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
         let viewer .= pmgr.players[c.player_idx];
         if viewer.dim != dim { continue; }
+        if !is_finite(viewer.x) || !is_finite(viewer.y) || !is_finite(viewer.z) { continue; }
         let dx = viewer.x - x;
         let dy = viewer.y - y;
         let dz = viewer.z - z;
-        if dx * dx + dy * dy + dz * dz >= radius_sq { continue; }
+        if !(dx * dx + dy * dy + dz * dz < radius_sq) { continue; }
         if !framed_ready {
             shared_thresh = c.compression_threshold;
             if shared_thresh >= 0 {

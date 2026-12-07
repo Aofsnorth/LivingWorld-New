@@ -19,6 +19,33 @@ fn sanitize_nonneg_f32(v: f32) -> f32 {
     return v;
 }
 
+fn jpem_sanitize_nonneg_f32_or(v: f32, fallback: f32) -> f32 {
+    if !is_finite(v) { return fallback; }
+    if v < 0.0 { return 0.0; }
+    return v;
+}
+
+fn jpem_sanitize_finite_f64(v: f64, fallback: f64) -> f64 {
+    if !is_finite(v) { return fallback; }
+    return v;
+}
+
+fn jpem_clamp_f64(v: f64, lo: f64, hi: f64, fallback: f64) -> f64 {
+    if !is_finite(v) { return fallback; }
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+fn jpem_utf8_trunc_len(s: const u8[:], max_bytes: i64) -> i64 {
+    if s.len <= max_bytes { return s.len; }
+    var n = max_bytes;
+    while n > 0 && (s[n] & 0xC0) == 0x80 {
+        n -= 1;
+    }
+    return n;
+}
+
 fn player_metadata_flags(p: player::Player&) -> u8 {
     var flags: u8 = 0;
     if p.on_fire { flags = flags | ENTITY_FLAG_ON_FIRE; }
@@ -125,11 +152,11 @@ fn encode_respawn_player_metadata(out: u8[>..]&, p: player::Player&) {
 
 fn write_player_attribute(out: u8[>..]&, kind: i32, base: f64, modifier: const u8[:] = "", amount: f64 = 0.0) {
     codec::write_i32(out, kind);
-    binary::write_f64be(out, base);
+    binary::write_f64be(out, jpem_sanitize_finite_f64(base, 0.0));
     codec::write_i32(out, if modifier.len > 0 { 1 } else { 0 });
     if modifier.len > 0 {
         codec::write_string(out, modifier);
-        binary::write_f64be(out, amount);
+        binary::write_f64be(out, jpem_sanitize_finite_f64(amount, 0.0));
         out.push(ATTRIBUTE_MOD_OP_ADD_VALUE);
     }
 }
@@ -162,7 +189,9 @@ fn mob_natural_armor(m: mob::MobEntity&) -> f64 {
         return 2.0;
     }
     if m.species == mob::MOB_MAGMA_CUBE {
-        return m.size * 3.0;
+        var sz = m.size;
+        if sz > 127 { sz = 127; }
+        return sz * 3.0;
     }
     return 0.0;
 }
@@ -184,12 +213,15 @@ fn encode_mob_attributes(out: u8[>..]&, m: mob::MobEntity&) {
     if m.species == mob::MOB_VANILLA_GENERIC && m.vanilla_entity_id >= 0 {
         move_speed = mob::vanilla_entity_move_speed(m.vanilla_entity_id);
     }
-    let follow_range = if m.species == mob::MOB_VANILLA_GENERIC { 16.0 } else { def.follow_range };
-    let attack_dmg = if m.species == mob::MOB_VANILLA_GENERIC { 0.0 } else { def.attack_dmg };
+    let max_health = jpem_clamp_f64(m.max_health, 1.0, 1024.0, 20.0);
+    move_speed = jpem_clamp_f64(move_speed, 0.0, 1024.0, 0.0);
+    let follow_range = jpem_clamp_f64(if m.species == mob::MOB_VANILLA_GENERIC { 16.0 } else { def.follow_range }, 0.0, 2048.0, 16.0);
+    let attack_dmg = jpem_clamp_f64(if m.species == mob::MOB_VANILLA_GENERIC { 0.0 } else { def.attack_dmg }, 0.0, 2048.0, 0.0);
     let natural_armor = mob_natural_armor(m);
     let kb_resist = if m.species != mob::MOB_VANILLA_GENERIC && (def.no_knockback || m.species == mob::MOB_IRON_GOLEM) { 1.0 } else { 0.0 };
     let fly_speed = if m.species == mob::MOB_VANILLA_GENERIC { 0.0 } else { mob_flying_speed(m.species, def.movement_mode) };
-    let has_scale = m.scale > 0.0 && m.scale != 1.0;
+    let scale = jpem_clamp_f64(m.scale, 0.0625, 16.0, 1.0);
+    let has_scale = is_finite(m.scale) && m.scale > 0.0 && scale != 1.0;
 
     var count: i32 = 3; // max_health, movement_speed, follow_range
     if attack_dmg > 0.0 { count += 1; }
@@ -201,7 +233,7 @@ fn encode_mob_attributes(out: u8[>..]&, m: mob::MobEntity&) {
     g_jp_meta_body.clear();
     codec::write_i32(g_jp_meta_body, m.entity_id);
     codec::write_i32(g_jp_meta_body, count);
-    write_player_attribute(g_jp_meta_body, ATTRIBUTE_MAX_HEALTH, m.max_health);
+    write_player_attribute(g_jp_meta_body, ATTRIBUTE_MAX_HEALTH, max_health);
     write_player_attribute(g_jp_meta_body, ATTRIBUTE_MOVEMENT_SPEED, move_speed);
     write_player_attribute(g_jp_meta_body, ATTRIBUTE_FOLLOW_RANGE, follow_range);
     if attack_dmg > 0.0 {
@@ -217,7 +249,7 @@ fn encode_mob_attributes(out: u8[>..]&, m: mob::MobEntity&) {
         write_player_attribute(g_jp_meta_body, ATTRIBUTE_FLYING_SPEED, fly_speed);
     }
     if has_scale {
-        write_player_attribute(g_jp_meta_body, ATTRIBUTE_SCALE, m.scale);
+        write_player_attribute(g_jp_meta_body, ATTRIBUTE_SCALE, scale);
     }
     codec::frame_java_packet(out, CB_PLAY_UPDATE_ATTRIBUTES, g_jp_meta_body);
 }
@@ -541,7 +573,9 @@ fn write_display_base_meta(body: u8[>..]&, xform: DisplayTransform) {
     codec::write_i32(body, META_TYPE_VARINT);
     codec::write_i32(body, idur);
 
-    let tdur = if xform.teleport_duration < 0 { 0 } else { xform.teleport_duration };
+    var tdur = xform.teleport_duration;
+    if tdur < 0 { tdur = 0; }
+    else if tdur > 59 { tdur = 59; }
     body.push(META_INDEX_DISPLAY_TELEPORT_DUR);
     codec::write_i32(body, META_TYPE_VARINT);
     codec::write_i32(body, tdur);
@@ -586,7 +620,7 @@ fn write_display_base_meta(body: u8[>..]&, xform: DisplayTransform) {
         codec::write_i32(body, META_TYPE_VARINT);
         codec::write_i32(body, xform.brightness_override);
     }
-    let vr = sanitize_nonneg_f32(xform.view_range);
+    let vr = jpem_sanitize_nonneg_f32_or(xform.view_range, 1.0);
     if vr != 1.0 {
         body.push(META_INDEX_DISPLAY_VIEW_RANGE);
         codec::write_i32(body, META_TYPE_FLOAT);
@@ -598,7 +632,7 @@ fn write_display_base_meta(body: u8[>..]&, xform: DisplayTransform) {
         codec::write_i32(body, META_TYPE_FLOAT);
         binary::write_f32be(body, sr);
     }
-    let ss = sanitize_nonneg_f32(xform.shadow_strength);
+    let ss = jpem_sanitize_nonneg_f32_or(xform.shadow_strength, 1.0);
     if ss != 1.0 {
         body.push(META_INDEX_DISPLAY_SHADOW_STRENGTH);
         codec::write_i32(body, META_TYPE_FLOAT);
@@ -681,7 +715,7 @@ fn encode_text_display_meta(
     g_jp_meta_body.clear();
     codec::write_i32(g_jp_meta_body, entity_id);
     write_display_base_meta(g_jp_meta_body, xform);
-    let tlen = if text.len > 65535 { 65535 } else { text.len };
+    let tlen = jpem_utf8_trunc_len(text, 65535);
     g_jp_meta_body.push(META_INDEX_TEXT_DISPLAY_TEXT);
     codec::write_i32(g_jp_meta_body, META_TYPE_COMPONENT);
     g_jp_meta_body.push(nbt::TAG_STRING);

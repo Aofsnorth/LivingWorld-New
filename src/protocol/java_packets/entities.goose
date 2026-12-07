@@ -14,10 +14,45 @@ import protocol.java_packets.play_state;
 
 var g_jp_ent_body: u8[>..] = [];
 
+fn jpen_finite_f32(v: f32, fallback: f32) -> f32 {
+    if !is_finite(v) { return fallback; }
+    return v;
+}
+
+fn jpen_nonneg_f32(v: f32, fallback: f32) -> f32 {
+    if !is_finite(v) || v < 0.0 { return fallback; }
+    return v;
+}
+
+fn jpen_pos_f32(v: f32, fallback: f32) -> f32 {
+    if !is_finite(v) || v <= 0.0 { return fallback; }
+    return v;
+}
+
+fn jpen_finite_f64(v: f64, fallback: f64) -> f64 {
+    if !is_finite(v) { return fallback; }
+    return v;
+}
+
+fn jpen_clamp_gamemode(gm: i32) -> i32 {
+    if gm < 0 || gm > 3 { return 0; }
+    return gm;
+}
+
+fn jpen_encode_prev_gamemode(prev: i32) -> i32 {
+    if prev < 0 || prev > 3 { return 0; }
+    return prev + 1;
+}
+
+fn jpen_clamp_sound_source(source: i32) -> i32 {
+    if source < 0 || source > 10 { return 0; }
+    return source;
+}
+
 fn encode_hurt_animation(out: u8[>..]&, entity_id: i32, yaw: f32) {
     g_jp_ent_body.clear();
     codec::write_i32(g_jp_ent_body, entity_id);
-    binary::write_f32be(g_jp_ent_body, yaw);
+    binary::write_f32be(g_jp_ent_body, jpen_finite_f32(yaw, 0.0));
     codec::frame_java_packet(out, CB_PLAY_HURT_ANIM, g_jp_ent_body);
 }
 
@@ -29,10 +64,11 @@ fn encode_rotate_head(out: u8[>..]&, entity_id: i32, head_yaw: f32) {
 }
 
 fn encode_take_item_entity(out: u8[>..]&, item_entity_id: i32, collector_entity_id: i32, count: i32) {
+    let safe_count = if count < 0 { 0 } else { count };
     g_jp_ent_body.clear();
     codec::write_i32(g_jp_ent_body, item_entity_id);
     codec::write_i32(g_jp_ent_body, collector_entity_id);
-    codec::write_i32(g_jp_ent_body, count);
+    codec::write_i32(g_jp_ent_body, safe_count);
     codec::frame_java_packet(out, CB_PLAY_TAKE_ITEM_ENTITY, g_jp_ent_body);
 }
 
@@ -74,8 +110,8 @@ fn encode_respawn_dim(out: u8[>..]&, info: RespawnInfo, dim: i32) {
     codec::write_i32(g_jp_ent_body, dim_type_id); // dimension_type registry ID (0=overworld, 2=the_end, 3=the_nether)
     codec::write_string(g_jp_ent_body, dim_name);
     binary::write_i64be(g_jp_ent_body, info.hashed_seed);
-    codec::write_i32(g_jp_ent_body, info.gamemode);
-    codec::write_i32(g_jp_ent_body, info.previous_gamemode + 1); // 0 = absent
+    codec::write_i32(g_jp_ent_body, jpen_clamp_gamemode(info.gamemode));
+    codec::write_i32(g_jp_ent_body, jpen_encode_prev_gamemode(info.previous_gamemode)); // 0 = absent
     g_jp_ent_body.push(0); // is_debug
     g_jp_ent_body.push(if info.is_flat { 1 } else { 0 });
     g_jp_ent_body.push(if info.has_death_pos { 1 } else { 0 });
@@ -100,11 +136,11 @@ fn encode_entity_position_sync(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z:
     g_jp_ent_body.clear();
     codec::write_i32(g_jp_ent_body, entity_id);
     codec::write_i32(g_jp_ent_body, 0); // PositionPath.Type.LINEAR
-    binary::write_f64be(g_jp_ent_body, x);
-    binary::write_f64be(g_jp_ent_body, y);
-    binary::write_f64be(g_jp_ent_body, z);
-    binary::write_f32be(g_jp_ent_body, yaw);
-    binary::write_f32be(g_jp_ent_body, pitch);
+    binary::write_f64be(g_jp_ent_body, jpen_finite_f64(x, 0.0));
+    binary::write_f64be(g_jp_ent_body, jpen_finite_f64(y, 0.0));
+    binary::write_f64be(g_jp_ent_body, jpen_finite_f64(z, 0.0));
+    binary::write_f32be(g_jp_ent_body, jpen_finite_f32(yaw, 0.0));
+    binary::write_f32be(g_jp_ent_body, jpen_finite_f32(pitch, 0.0));
     g_jp_ent_body.push(if on_ground { 1 } else { 0 });
     codec::frame_java_packet(out, CB_PLAY_ENTITY_POS_SYNC, g_jp_ent_body);
 }
@@ -115,12 +151,12 @@ fn encode_respawn_position_sync(out: u8[>..]&, p: player::Player&) {
     codec::write_i32(g_jp_ent_body, p.entity_id);
     codec::write_i32(g_jp_ent_body, 1); // sampled position path
     codec::write_i32(g_jp_ent_body, 1); // one position
-    binary::write_f64be(g_jp_ent_body, p.x);
-    binary::write_f64be(g_jp_ent_body, p.y);
-    binary::write_f64be(g_jp_ent_body, p.z);
+    binary::write_f64be(g_jp_ent_body, jpen_finite_f64(p.x, 0.0));
+    binary::write_f64be(g_jp_ent_body, jpen_finite_f64(p.y, 0.0));
+    binary::write_f64be(g_jp_ent_body, jpen_finite_f64(p.z, 0.0));
     codec::write_i32(g_jp_ent_body, 2); // interpolation ticks
-    binary::write_f32be(g_jp_ent_body, p.yaw);
-    binary::write_f32be(g_jp_ent_body, p.pitch);
+    binary::write_f32be(g_jp_ent_body, jpen_finite_f32(p.yaw, 0.0));
+    binary::write_f32be(g_jp_ent_body, jpen_finite_f32(p.pitch, 0.0));
     g_jp_ent_body.push(if p.on_ground { 1 } else { 0 });
     codec::frame_java_packet(out, CB_PLAY_ENTITY_POS_SYNC, g_jp_ent_body);
 }
@@ -184,14 +220,14 @@ fn encode_move_entity_rot(out: u8[>..]&, entity_id: i32, yaw: f32, pitch: f32, o
 fn encode_entity_teleport(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool) {
     g_jp_ent_body.clear();
     codec::write_i32(g_jp_ent_body, entity_id);
-    binary::write_f64be(g_jp_ent_body, x);
-    binary::write_f64be(g_jp_ent_body, y);
-    binary::write_f64be(g_jp_ent_body, z);
+    binary::write_f64be(g_jp_ent_body, jpen_finite_f64(x, 0.0));
+    binary::write_f64be(g_jp_ent_body, jpen_finite_f64(y, 0.0));
+    binary::write_f64be(g_jp_ent_body, jpen_finite_f64(z, 0.0));
     binary::write_f64be(g_jp_ent_body, 0.0);
     binary::write_f64be(g_jp_ent_body, 0.0);
     binary::write_f64be(g_jp_ent_body, 0.0);
-    binary::write_f32be(g_jp_ent_body, yaw);
-    binary::write_f32be(g_jp_ent_body, pitch);
+    binary::write_f32be(g_jp_ent_body, jpen_finite_f32(yaw, 0.0));
+    binary::write_f32be(g_jp_ent_body, jpen_finite_f32(pitch, 0.0));
     binary::write_i32be(g_jp_ent_body, 0); // relative flags
     g_jp_ent_body.push(if on_ground { 1 } else { 0 });
     codec::frame_java_packet(out, CB_PLAY_ENTITY_TELEPORT, g_jp_ent_body);
@@ -218,6 +254,7 @@ const SWING_TYPE_STAB: i32 = 2;
 // Java 26.3 (Protocol 777) ClientboundAnimatePacket (CB 2 / 0x02):
 //   entityId(VarInt), action(UnsignedByte: 0=WAKE_UP, 1=CRITICAL_HIT, 2=MAGIC_CRITICAL_HIT).
 fn encode_animate_effect(out: u8[>..]&, entity_id: i32, action: u8) {
+    if action > ANIMATE_ACTION_MAGIC_CRITICAL_HIT { return; }
     g_jp_ent_body.clear();
     codec::write_i32(g_jp_ent_body, entity_id);
     g_jp_ent_body.push(action);
@@ -228,22 +265,39 @@ fn encode_animate_effect(out: u8[>..]&, entity_id: i32, action: u8) {
 //   entityId(VarInt), hand(VarInt: 0=MAIN_HAND, 1=OFF_HAND),
 //   SwingAnimation{type(VarInt: 0=NONE, 1=WHACK, 2=STAB), duration(VarInt: >=0, default 6)}.
 fn encode_swing_animation(out: u8[>..]&, entity_id: i32, hand: i32, swing_type: i32, duration: i32) {
+    let safe_hand: i32 = if hand == 1 { 1 } else { 0 };
+    let safe_type: i32 = if swing_type < SWING_TYPE_NONE || swing_type > SWING_TYPE_STAB { SWING_TYPE_WHACK } else { swing_type };
+    let safe_dur:  i32 = if duration < 0 { 0 } else { duration };
     g_jp_ent_body.clear();
     codec::write_i32(g_jp_ent_body, entity_id);
-    codec::write_i32(g_jp_ent_body, hand);
-    codec::write_i32(g_jp_ent_body, swing_type);
-    codec::write_i32(g_jp_ent_body, duration);
+    codec::write_i32(g_jp_ent_body, safe_hand);
+    codec::write_i32(g_jp_ent_body, safe_type);
+    codec::write_i32(g_jp_ent_body, safe_dur);
     codec::frame_java_packet(out, CB_PLAY_SWING_ANIMATION, g_jp_ent_body);
 }
 
 // Default WHACK/6 hand swing encoder for ClientboundSwingAnimationPacket (CB 123 / 0x7B).
-// Non-hand action IDs (> 1) route to ClientboundAnimatePacket (CB 2 / 0x02).
+// Translates legacy pre-26.3 action IDs (2=WAKE_UP, 3=OFF_HAND, 4=CRIT, 5=MAGIC_CRIT) to Protocol 777 packets.
 fn encode_entity_animation(out: u8[>..]&, entity_id: i32, hand: u8) {
-    if hand > 1 {
-        encode_animate_effect(out, entity_id, hand);
+    if hand == 0 {
+        encode_swing_animation(out, entity_id, 0, SWING_TYPE_WHACK, SWING_DEFAULT_DURATION);
         return;
     }
-    encode_swing_animation(out, entity_id, hand, SWING_TYPE_WHACK, SWING_DEFAULT_DURATION);
+    if hand == 1 || hand == 3 {
+        encode_swing_animation(out, entity_id, 1, SWING_TYPE_WHACK, SWING_DEFAULT_DURATION);
+        return;
+    }
+    if hand == 2 {
+        encode_animate_effect(out, entity_id, ANIMATE_ACTION_WAKE_UP);
+        return;
+    }
+    if hand == 4 {
+        encode_animate_effect(out, entity_id, ANIMATE_ACTION_CRITICAL_HIT);
+        return;
+    }
+    if hand == 5 {
+        encode_animate_effect(out, entity_id, ANIMATE_ACTION_MAGIC_CRITICAL_HIT);
+    }
 }
 
 fn encode_block_destruction(out: u8[>..]&, breaker_id: i32, x: i32, y: i32, z: i32, stage: u8) {
@@ -285,12 +339,12 @@ fn encode_sound(out: u8[>..]&, sound_name: const u8[:], source: i32, x: f64, y: 
     codec::write_i32(g_jp_ent_body, 0); // direct SoundEvent (not registry ID)
     codec::write_string(g_jp_ent_body, sound_name);
     g_jp_ent_body.push(0); // fixedRange = false
-    codec::write_i32(g_jp_ent_body, source);
+    codec::write_i32(g_jp_ent_body, jpen_clamp_sound_source(source));
     binary::write_i32be(g_jp_ent_body, sound_coord_to_i32(x));
     binary::write_i32be(g_jp_ent_body, sound_coord_to_i32(y));
     binary::write_i32be(g_jp_ent_body, sound_coord_to_i32(z));
-    binary::write_f32be(g_jp_ent_body, volume);
-    binary::write_f32be(g_jp_ent_body, pitch);
+    binary::write_f32be(g_jp_ent_body, jpen_nonneg_f32(volume, 0.0));
+    binary::write_f32be(g_jp_ent_body, jpen_pos_f32(pitch, 1.0));
     binary::write_i64be(g_jp_ent_body, seed);
     codec::frame_java_packet(out, CB_PLAY_SOUND, g_jp_ent_body);
 }
@@ -300,25 +354,29 @@ fn encode_sound_entity(out: u8[>..]&, sound_name: const u8[:], source: i32, enti
     codec::write_i32(g_jp_ent_body, 0); // direct SoundEvent
     codec::write_string(g_jp_ent_body, sound_name);
     g_jp_ent_body.push(0); // fixedRange = false
-    codec::write_i32(g_jp_ent_body, source);
+    codec::write_i32(g_jp_ent_body, jpen_clamp_sound_source(source));
     codec::write_i32(g_jp_ent_body, entity_id);
-    binary::write_f32be(g_jp_ent_body, volume);
-    binary::write_f32be(g_jp_ent_body, pitch);
+    binary::write_f32be(g_jp_ent_body, jpen_nonneg_f32(volume, 0.0));
+    binary::write_f32be(g_jp_ent_body, jpen_pos_f32(pitch, 1.0));
     binary::write_i64be(g_jp_ent_body, seed);
     codec::frame_java_packet(out, CB_PLAY_SOUND_ENTITY, g_jp_ent_body);
 }
 
 fn encode_update_mob_effect(out: u8[>..]&, entity_id: i32, effect_id: i32, amplifier: i32, duration: i32, flags: u8) {
+    if effect_id < 0 { return; }
+    let safe_amp = if amplifier < 0 { 0 } else { amplifier };
+    let safe_dur = if duration < -1 { 0 } else { duration };
     g_jp_ent_body.clear();
     codec::write_i32(g_jp_ent_body, entity_id);
     codec::write_i32(g_jp_ent_body, effect_id);
-    codec::write_i32(g_jp_ent_body, amplifier);
-    codec::write_i32(g_jp_ent_body, duration);
+    codec::write_i32(g_jp_ent_body, safe_amp);
+    codec::write_i32(g_jp_ent_body, safe_dur);
     g_jp_ent_body.push(flags);
     codec::frame_java_packet(out, CB_PLAY_UPDATE_MOB_EFFECT, g_jp_ent_body);
 }
 
 fn encode_remove_mob_effect(out: u8[>..]&, entity_id: i32, effect_id: i32) {
+    if effect_id < 0 { return; }
     g_jp_ent_body.clear();
     codec::write_i32(g_jp_ent_body, entity_id);
     codec::write_i32(g_jp_ent_body, effect_id);
@@ -338,7 +396,11 @@ fn lp_vec3_sanitize(v: f64) -> f64 {
 }
 
 fn lp_vec3_quantize(v: f64, scale: f64) -> u64 {
-    return floor((v / scale * 0.5 + 0.5) * 32766.0 + 0.5) as u64;
+    if !is_finite(v) || !is_finite(scale) || scale <= 0.0 { return 16383; }
+    let q = floor((v / scale * 0.5 + 0.5) * 32766.0 + 0.5);
+    if !is_finite(q) || q <= 0.0 { return 0; }
+    if q >= 32766.0 { return 32766; }
+    return q as u64;
 }
 
 fn encode_set_entity_motion(out: u8[>..]&, entity_id: i32, vx: f64, vy: f64, vz: f64) {
@@ -404,10 +466,10 @@ fn encode_waypoint_untrack(out: u8[>..]&, uuid: const u8[16]) {
 // explosionSound (Holder<SoundEvent>), blockParticles (WeightedList), playSound (bool).
 fn encode_explode(out: u8[>..]&, x: f64, y: f64, z: f64, radius: f32) {
     g_jp_ent_body.clear();
-    binary::write_f64be(g_jp_ent_body, x);
-    binary::write_f64be(g_jp_ent_body, y);
-    binary::write_f64be(g_jp_ent_body, z);
-    binary::write_f32be(g_jp_ent_body, radius);
+    binary::write_f64be(g_jp_ent_body, jpen_finite_f64(x, 0.0));
+    binary::write_f64be(g_jp_ent_body, jpen_finite_f64(y, 0.0));
+    binary::write_f64be(g_jp_ent_body, jpen_finite_f64(z, 0.0));
+    binary::write_f32be(g_jp_ent_body, jpen_nonneg_f32(radius, 0.0));
     binary::write_i32be(g_jp_ent_body, 0); // blockCount (ByteBufCodecs.INT: 4-byte big-endian int)
     g_jp_ent_body.push(0); // optional playerKnockback = false
     codec::write_i32(g_jp_ent_body, PARTICLE_TYPE_EXPLOSION_EMITTER);

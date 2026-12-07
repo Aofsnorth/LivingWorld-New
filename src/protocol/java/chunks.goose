@@ -96,6 +96,12 @@ fn effective_view_dist(s: Server&, c: JavaConn&) -> i32 {
 
 // Cancel pending async worldgen requests from `c.chunk_queue` for `dim` that are now outside
 // `(center_cx, center_cz)` view distance + 1 and not needed by any other Play client in `dim`.
+fn jvch_abs_diff_i64(a: i32, b: i32) -> i64 {
+    let ai: i64 = a;
+    let bi: i64 = b;
+    return if ai > bi { ai - bi } else { bi - ai };
+}
+
 fn prune_stale_async_chunks_dim(
     s:         Server&,
     pmgr:      player::Manager&,
@@ -105,23 +111,23 @@ fn prune_stale_async_chunks_dim(
     center_cx: i32,
     center_cz: i32,
 ) {
-    if w.is_superflat || c.chunk_q_head >= c.chunk_queue.len { return; }
-    let r = effective_view_dist(s, c);
+    if w.is_superflat || c.chunk_q_head < 0 || c.chunk_q_head >= c.chunk_queue.len { return; }
+    let r: i64 = effective_view_dist(s, c);
     var i: i64 = c.chunk_q_head;
     while i < c.chunk_queue.len {
         let key = c.chunk_queue[i];
         let kcx = (key >> 32) as i32;
         let kcz = (key & 0xFFFFFFFF) as i32;
-        let dx = if kcx > center_cx { kcx - center_cx } else { center_cx - kcx };
-        let dz = if kcz > center_cz { kcz - center_cz } else { center_cz - kcz };
+        let dx = jvch_abs_diff_i64(kcx, center_cx);
+        let dz = jvch_abs_diff_i64(kcz, center_cz);
         if dx > r + 1 || dz > r + 1 {
             var needed_elsewhere = false;
             for &o in s.conns {
                 if o.fd < 0 || o.fd == c.fd || o.state != ConnState.Play { continue; }
                 if o.player_idx < 0 || o.player_idx >= pmgr.players.len || pmgr.players[o.player_idx].dim != dim { continue; }
-                let orad = effective_view_dist(s, o) + 1;
-                let odx = if kcx > o.last_cx { kcx - o.last_cx } else { o.last_cx - kcx };
-                let odz = if kcz > o.last_cz { kcz - o.last_cz } else { o.last_cz - kcz };
+                let orad: i64 = (effective_view_dist(s, o) as i64) + 1;
+                let odx = jvch_abs_diff_i64(kcx, o.last_cx);
+                let odz = jvch_abs_diff_i64(kcz, o.last_cz);
                 if odx <= orad && odz <= orad {
                     needed_elsewhere = true;
                     break;
@@ -138,22 +144,22 @@ fn prune_stale_async_chunks_dim(
 // Cancel pending async Overworld worldgen requests from `c.chunk_queue` that are now outside
 // `(center_cx, center_cz)` view distance + 1 and not needed by any other Play client (legacy wrapper).
 fn prune_stale_async_chunks(s: Server&, c: JavaConn&, w: world::World&, center_cx: i32, center_cz: i32) {
-    if w.is_superflat || c.chunk_q_head >= c.chunk_queue.len { return; }
-    let r = effective_view_dist(s, c);
+    if w.is_superflat || c.chunk_q_head < 0 || c.chunk_q_head >= c.chunk_queue.len { return; }
+    let r: i64 = effective_view_dist(s, c);
     var i: i64 = c.chunk_q_head;
     while i < c.chunk_queue.len {
         let key = c.chunk_queue[i];
         let kcx = (key >> 32) as i32;
         let kcz = (key & 0xFFFFFFFF) as i32;
-        let dx = if kcx > center_cx { kcx - center_cx } else { center_cx - kcx };
-        let dz = if kcz > center_cz { kcz - center_cz } else { center_cz - kcz };
+        let dx = jvch_abs_diff_i64(kcx, center_cx);
+        let dz = jvch_abs_diff_i64(kcz, center_cz);
         if dx > r + 1 || dz > r + 1 {
             var needed_elsewhere = false;
             for &o in s.conns {
                 if o.fd < 0 || o.fd == c.fd || o.state != ConnState.Play { continue; }
-                let orad = effective_view_dist(s, o) + 1;
-                let odx = if kcx > o.last_cx { kcx - o.last_cx } else { o.last_cx - kcx };
-                let odz = if kcz > o.last_cz { kcz - o.last_cz } else { o.last_cz - kcz };
+                let orad: i64 = (effective_view_dist(s, o) as i64) + 1;
+                let odx = jvch_abs_diff_i64(kcx, o.last_cx);
+                let odz = jvch_abs_diff_i64(kcz, o.last_cz);
                 if odx <= orad && odz <= orad {
                     needed_elsewhere = true;
                     break;
@@ -221,13 +227,14 @@ fn update_chunk_window(s: Server&, c: JavaConn&, center_cx: i32, center_cz: i32)
 }
 
 fn chunk_ring_dist(cx: i32, cz: i32, center_cx: i32, center_cz: i32) -> i32 {
-    let dx = if cx > center_cx { cx - center_cx } else { center_cx - cx };
-    let dz = if cz > center_cz { cz - center_cz } else { center_cz - cz };
-    return if dx > dz { dx } else { dz };
+    let dx = jvch_abs_diff_i64(cx, center_cx);
+    let dz = jvch_abs_diff_i64(cz, center_cz);
+    let m = if dx > dz { dx } else { dz };
+    return if m > 2147483647 { 2147483647 } else { m as i32 };
 }
 
 fn pump_chunk_queue_dim(c: JavaConn&, w: world::World&, dim: i32, max_per_batch: i32) {
-    if c.chunk_q_head >= c.chunk_queue.len || c.fd < 0 { return; }
+    if c.chunk_q_head < 0 || c.chunk_q_head >= c.chunk_queue.len || c.fd < 0 || c.tx_error || max_per_batch <= 0 { return; }
     let is_initial = !c.initial_chunk_sent && c.loaded_chunks.len == 0;
     if !is_initial && tx_pending_len(c) >= 65536 { return; }
     if !is_initial && g_chunk_tick_ns >= CHUNK_PUMP_BUDGET_NS { return; }

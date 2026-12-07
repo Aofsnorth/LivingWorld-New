@@ -33,6 +33,35 @@ const TP_ID_COMMAND:         i32 = 2;
 const CB_PLAY_CHUNKS_BIOMES: i32 = 13; // MC 26.3 play/clientbound/minecraft:chunks_biomes
 const CB_PLAY_DISCONNECT:    i32 = 32; // MC 26.3 play/clientbound/minecraft:disconnect
 const RESPAWN_KEEP_ALL_DATA: u8  = 3;  // 0x01 KEEP_ATTRIBUTES | 0x02 KEEP_ENTITY_DATA
+const JVAC_MAX_CHAT_CHARS:   i32 = 256;
+const JVAC_MAX_CMD_CHARS:    i32 = 32767;
+
+fn jvac_has_illegal_chat_char(text: const u8[:]) -> bool {
+    for i in text.len {
+        let b = text[i];
+        if b < 0x20 || b == 0x7F { return true; }
+        if b == 0xC2 && i + 1 < text.len && text[i + 1] == 0xA7 { return true; }
+    }
+    return false;
+}
+
+fn jvac_utf8_truncate_len(text: const u8[:], max_bytes: i64) -> i64 {
+    if max_bytes <= 0 { return 0; }
+    if text.len <= max_bytes { return text.len; }
+    var n = max_bytes;
+    while n > 0 && (text[n] & 0xC0) == 0x80 {
+        n--;
+    }
+    return n;
+}
+
+fn jvac_push_chat_relay(s: Server&, target_entity_id: i32, text: const u8[:]) {
+    if s.pending_chats.len >= 16 || text.len == 0 { return; }
+    var relay = JavaChatRelay { target_entity_id: target_entity_id };
+    let n = jvac_utf8_truncate_len(text, 160);
+    for i in n { relay.text.push(text[i]); }
+    s.pending_chats.push(relay);
+}
 
 // Hoisted non-aliasing module-level scratch buffers for Java chat, command, and /fillbiome packet encoding.
 var _chat_bpal_buf:       u8[>..] = [];
@@ -147,6 +176,7 @@ fn broadcast_fillbiome_chunks(
     cmd_str: const u8[:],
     pdim:    i32,
 ) {
+    if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
     let args = command::tokenize_args(cmd_str);
     if args.tokens.len < 8 { return; }
     var sx = pmgr.players[c.player_idx].x;
@@ -289,7 +319,7 @@ fn kick_conns_by_ip(s: Server&, target: const u8[:], reason: const u8[:]) -> i32
     if target.len == 0 { return 0; }
     var kicked: i32 = 0;
     for &tc in s.conns {
-        if tc.fd < 0 || tc.tx_error || !is_java_ban_ip_match(tc.peer_ip, target) { continue; }
+        if tc.fd < 0 || tc.tx_error || tc.state == ConnState.Closed || !is_java_ban_ip_match(tc.peer_ip, target) { continue; }
         _chat_pkt_buf.clear();
         match tc.state {
             Play => {
@@ -392,7 +422,7 @@ fn parse_particle_options(particle_type: i32, raw_tok: const u8[:]) -> java_pack
     for i in raw_tok.len { if raw_tok[i] == '{' { brace = i; break; } }
     if brace < 0 { return opts; }
     let root, ok = nbt::parse_snbt(raw_tok[brace..], _chat_nbt_doc, _chat_nbt_err);
-    if !ok || root < 0 || _chat_nbt_doc.nodes[root].tag != nbt::TAG_COMPOUND { return opts; }
+    if !ok || root < 0 || root >= _chat_nbt_doc.nodes.len || _chat_nbt_doc.nodes[root].tag != nbt::TAG_COMPOUND { return opts; }
     match sound::particle_payload_kind(particle_type) {
         BlockState => {
             let bn = nbt::find_child(_chat_nbt_doc, root, "block_state");
@@ -461,20 +491,15 @@ fn kick_banned_players(s: Server&, pmgr: player::Manager&, target_name: const u8
 }
 
 fn handle_java_chat_msg(s: Server&, c: JavaConn&, payload: const u8[:]) {
-    let msg, _, ok = codec::read_string(payload, 0, 256);
-    if ok && msg.len > 0 {
-        if !plugin::emit_message(plugin::EventKind.Chat, c.username, msg) { return; }
-        _chat_line_buf.clear();
-        format(_chat_line_buf, "<", c.username, "> ", msg);
-        logging::info("chat", _chat_line_buf);
-        broadcast_system_chat(s, _chat_line_buf);
-        if s.pending_chats.len < 16 {
-            var relay = JavaChatRelay {};
-            let n = if _chat_line_buf.len < 160 { _chat_line_buf.len } else { 160 };
-            for i in n { relay.text.push(_chat_line_buf[i]); }
-            s.pending_chats.push(relay);
-        }
-    }
+    if c.state != ConnState.Play || c.tx_error || c.username.len == 0 { return; }
+    let msg, _, ok = codec::read_utf8_string(payload, 0, JVAC_MAX_CHAT_CHARS);
+    if !ok || msg.len == 0 || jvac_has_illegal_chat_char(msg) { return; }
+    if !plugin::emit_message(plugin::EventKind.Chat, c.username, msg) { return; }
+    _chat_line_buf.clear();
+    format(_chat_line_buf, "<", c.username, "> ", msg);
+    logging::info("chat", _chat_line_buf);
+    broadcast_system_chat(s, _chat_line_buf);
+    jvac_push_chat_relay(s, 0, _chat_line_buf);
 }
 
 fn sync_java_conn_teleport(
@@ -569,8 +594,9 @@ fn handle_java_chat_cmd(
     perms:   permission::Engine&,
     mobs:    mob::Store&,
 ) {
-    let cmd_str, _, ok = codec::read_string(payload, 0, 256);
-    if !ok || cmd_str.len == 0 { return; }
+    if c.state != ConnState.Play || c.tx_error || c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
+    let cmd_str, _, ok = codec::read_utf8_string(payload, 0, JVAC_MAX_CMD_CHARS);
+    if !ok || cmd_str.len == 0 || jvac_has_illegal_chat_char(cmd_str) { return; }
     if !plugin::emit_message(plugin::EventKind.PlayerCommand, c.username, cmd_str) { return; }
     _chat_cmd_log_buf.clear();
     format(_chat_cmd_log_buf, c.username, " issued command: /", cmd_str);
@@ -609,9 +635,6 @@ fn handle_java_chat_cmd(
         _chat_pkt_buf.clear();
         java_packets::encode_system_chat(_chat_pkt_buf, res.output, false);
         send_conn(c, _chat_pkt_buf);
-    }
-    if cmd_str.len >= 4 && cmd_str[..4] == "give" {
-        sync_hotbar(c, pmgr.players[c.player_idx]);
     }
     // Sync live gamemode changes (self and any target player) + broadcast PlayerInfoUpdate (0x04)
     for pi in prev_gms.len {
@@ -747,12 +770,7 @@ fn handle_java_chat_cmd(
             },
             BroadcastChat => {
                 broadcast_system_chat(s, res.extra_text);
-                if s.pending_chats.len < 16 {
-                    var relay = JavaChatRelay {};
-                    let n = if res.extra_text.len < 160 { res.extra_text.len } else { 160 };
-                    for i in n { relay.text.push(res.extra_text[i]); }
-                    s.pending_chats.push(relay);
-                }
+                jvac_push_chat_relay(s, 0, res.extra_text);
             },
             PrivateMessage => {
                 let tidx = player::find_by_name(pmgr, res.target_name);
@@ -762,29 +780,48 @@ fn handle_java_chat_cmd(
                         Java => {
                             _chat_pkt_buf.clear();
                             java_packets::encode_system_chat(_chat_pkt_buf, res.extra_text, false);
+                            var sent = false;
                             for &tc in s.conns {
-                                if tc.fd >= 0 && tc.entity_id == tp.entity_id {
+                                if tc.fd >= 0 && !tc.tx_error && tc.state == ConnState.Play && tc.entity_id == tp.entity_id {
                                     send_conn(tc, _chat_pkt_buf);
+                                    sent = true;
                                     break;
                                 }
                             }
+                            if !sent && !c.tx_error && c.state == ConnState.Play && c.entity_id == tp.entity_id {
+                                send_conn(c, _chat_pkt_buf);
+                            }
                         },
                         Bedrock => {
-                            if s.pending_chats.len < 16 {
-                                var relay = JavaChatRelay { target_entity_id: tp.entity_id };
-                                let n = if res.extra_text.len < 160 { res.extra_text.len } else { 160 };
-                                for i in n { relay.text.push(res.extra_text[i]); }
-                                s.pending_chats.push(relay);
-                            }
+                            jvac_push_chat_relay(s, tp.entity_id, res.extra_text);
                         },
                     }
                 }
             },
+            GiveItem => {
+                let tidx = if res.target_name.len > 0 { player::find_by_name(pmgr, res.target_name) } else { c.player_idx };
+                if tidx == c.player_idx {
+                    sync_hotbar(c, pmgr.players[c.player_idx]);
+                } else if tidx >= 0 && tidx < pmgr.players.len && pmgr.players[tidx].online {
+                    sync_player_hotbar(s, pmgr.players[tidx].entity_id, pmgr.players[tidx]);
+                }
+            },
             XpChange => {
-                let xp_p .= pmgr.players[c.player_idx];
+                let tidx = if res.target_name.len > 0 { player::find_by_name(pmgr, res.target_name) } else { c.player_idx };
+                let xp_idx = if tidx >= 0 && tidx < pmgr.players.len { tidx } else { c.player_idx };
+                let xp_p .= pmgr.players[xp_idx];
                 _chat_pkt_buf.clear();
                 java_packets::encode_set_experience(_chat_pkt_buf, xp_p.xp_state.progress, xp_p.xp_state.level, xp_p.xp_state.total_xp);
-                send_conn(c, _chat_pkt_buf);
+                if xp_idx == c.player_idx {
+                    send_conn(c, _chat_pkt_buf);
+                } else {
+                    for &tc in s.conns {
+                        if tc.fd >= 0 && !tc.tx_error && tc.state == ConnState.Play && tc.player_idx == xp_idx {
+                            send_conn(tc, _chat_pkt_buf);
+                            break;
+                        }
+                    }
+                }
             },
             KickPlayer => {
                 let _ = kick_player(s, pmgr, res.target_name, res.extra_text);
@@ -819,20 +856,20 @@ fn handle_java_chat_cmd(
                             java_packets::encode_system_chat_colored(_chat_pkt_buf, msg, if is_op { "yellow" } else { "gray" }, false);
                             java_packets::encode_entity_event(_chat_pkt_buf, tp.entity_id, ENTITY_EVENT_OP_LEVEL_BASE + lvl);
                             java_packets::encode_commands_for_level(_chat_pkt_buf, lvl);
+                            var sent = false;
                             for &tc in s.conns {
-                                if tc.fd >= 0 && tc.entity_id == tp.entity_id {
+                                if tc.fd >= 0 && !tc.tx_error && tc.state == ConnState.Play && tc.entity_id == tp.entity_id {
                                     send_conn(tc, _chat_pkt_buf);
+                                    sent = true;
                                     break;
                                 }
                             }
+                            if !sent && !c.tx_error && c.state == ConnState.Play && c.entity_id == tp.entity_id {
+                                send_conn(c, _chat_pkt_buf);
+                            }
                         },
                         Bedrock => {
-                            if s.pending_chats.len < 16 {
-                                var relay = JavaChatRelay { target_entity_id: tp.entity_id };
-                                let n = if msg.len < 160 { msg.len } else { 160 };
-                                for i in n { relay.text.push(msg[i]); }
-                                s.pending_chats.push(relay);
-                            }
+                            jvac_push_chat_relay(s, tp.entity_id, msg);
                         },
                     }
                 }

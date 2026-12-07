@@ -160,7 +160,7 @@ fn handle_java_attack(
     let pidx = c.player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let p_atk .= pmgr.players[pidx];
-    if p_atk.health <= 0.0 || p_atk.gamemode == GM_SPECTATOR { return; }
+    if !p_atk.alive || p_atk.health <= 0.0 || p_atk.gamemode == GM_SPECTATOR { return; }
     let atk_slot = if p_atk.selected_slot < player::HOTBAR_SIZE { p_atk.selected_slot as i64 } else { 0 };
     let held = p_atk.inventory[atk_slot];
     let held_id = if !item::is_empty(held) { held.item_id } else { item::ITEM_AIR };
@@ -196,7 +196,7 @@ fn handle_java_attack(
                 let mdx = mc.x - p_atk.x;
                 let mdy = mc.y - p_atk.y;
                 let mdz = mc.z - p_atk.z;
-                if mdx * mdx + mdy * mdy + mdz * mdz > 36.0 {
+                if !(mdx * mdx + mdy * mdy + mdz * mdz <= 36.0) {
                     mc_in_reach = false;
                 }
                 break;
@@ -230,7 +230,7 @@ fn handle_java_attack(
         let bdx = bt.x - p_atk.x;
         let bdy = bt.y - p_atk.y;
         let bdz = bt.z - p_atk.z;
-        if !atk_exempt && (bdx * bdx + bdy * bdy + bdz * bdz) > 42.25 {
+        if !atk_exempt && !(bdx * bdx + bdy * bdy + bdz * bdz <= 42.25) {
             return;
         }
         pmgr.players[c.player_idx].attack_ticks = 0;

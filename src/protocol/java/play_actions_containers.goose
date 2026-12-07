@@ -63,6 +63,7 @@ fn close_open_barrel_for_conn(
     for i in s.conns.len {
         if s.conns[i].fd >= 0 && s.conns[i].fd != c.fd && s.conns[i].state == ConnState.Play
             && s.conns[i].open_window_id > 0 && s.conns[i].open_window_type == MENU_TYPE_GENERIC_9X3
+            && !s.conns[i].open_is_ender_chest
             && s.conns[i].open_dim == bdim && s.conns[i].open_bx == bx && s.conns[i].open_by == by && s.conns[i].open_bz == bz
         {
             return;
@@ -82,7 +83,8 @@ fn give_or_drop_craft_remainders(
 ) -> bool {
     var added_to_inv = false;
     for ri in rem_count {
-        let r = rems[ri as i64];
+        if ri >= rems.len { break; }
+        let r = rems[ri];
         if item::is_empty(r) { continue; }
         let leftover = player::give_item_remainder(p, r);
         if leftover < r.count {
@@ -98,6 +100,14 @@ fn give_or_drop_craft_remainders(
 
 // Vanilla ClickType.CLONE (middle-click in Creative mode).
 const CLICK_MODE_CLONE: i32 = 3;
+
+fn jvak_stack_eq(a: item::ItemStack, b: item::ItemStack) -> bool {
+    return a.item_id == b.item_id && a.count == b.count && a.durability == b.durability && a.potion_id == b.potion_id;
+}
+
+fn jvak_next_state_id(cur: i32) -> i32 {
+    return (cur + 1) & 32767;
+}
 
 // Vanilla ClickType.CLONE: in Creative with an empty cursor, clone a full stack of `slot_st` onto `cursor`.
 fn try_clone_slot_to_cursor(p: player::Player&, cursor: item::ItemStack&, slot_st: item::ItemStack) -> bool {
@@ -152,8 +162,16 @@ fn handle_player_or_crafting_click(
     let grid_w:   i32 = if is_table { 3 } else { 2 };
     let grid_h:   i32 = if is_table { 3 } else { 2 };
     let grid_cnt: i16 = if is_table { 9 } else { 4 };
+    let sel_slot = pmgr.players[c.player_idx].selected_slot;
+    let sel_valid = sel_slot < player::HOTBAR_SIZE;
+    let sel_before = if sel_valid { pmgr.players[c.player_idx].inventory[sel_slot] } else { item::empty_stack() };
     if mode == CLICK_MODE_PICKUP_ALL {
-        apply_double_click_player_inv(c, pmgr.players[c.player_idx]);
+        if slot <= 45 {
+            apply_double_click_player_inv(c, pmgr.players[c.player_idx]);
+            if sel_valid && !jvak_stack_eq(sel_before, pmgr.players[c.player_idx].inventory[sel_slot]) {
+                broadcast_player_equipment(s, pmgr, c);
+            }
+        }
         if is_table {
             sync_open_window_player_inv(c, win_id, 10, 37, pmgr.players[c.player_idx]);
         } else {
@@ -180,6 +198,9 @@ fn handle_player_or_crafting_click(
                 crafted_any = true;
             }
             if crafted_any {
+                if sel_valid && !jvak_stack_eq(sel_before, pmgr.players[c.player_idx].inventory[sel_slot]) {
+                    broadcast_player_equipment(s, pmgr, c);
+                }
                 let next_out = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
                 var spkt: u8[>..] = [];
                 java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, next_out);
@@ -192,6 +213,12 @@ fn handle_player_or_crafting_click(
                 } else {
                     sync_player_inv_and_cursor(c, pmgr.players[c.player_idx]);
                 }
+            } else {
+                let prev = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+                var spkt: u8[>..] = [];
+                java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, prev);
+                java_packets::encode_set_cursor_item(spkt, c.cursor);
+                send_conn(c, spkt);
             }
         } else if mode == CLICK_MODE_PICKUP && (button == 0 || button == 1) {
             let prev = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
@@ -454,9 +481,15 @@ fn handle_player_or_crafting_click(
                             } else if inv_idx < player::HOTBAR_SIZE {
                                 // Hotbar (36..44 -> inv[0..8]) -> main (9..35 -> inv[9..35])
                                 let _ = quick_move_into_inv_range(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx], player::HOTBAR_SIZE, player::MAIN_INVENTORY_SIZE, false);
+                                if sel_valid && !jvak_stack_eq(sel_before, pmgr.players[c.player_idx].inventory[sel_slot]) {
+                                    broadcast_player_equipment(s, pmgr, c);
+                                }
                             } else {
                                 // Main (9..35 -> inv[9..35]) -> hotbar (36..44 -> inv[0..8])
                                 let _ = quick_move_into_inv_range(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx], 0, player::HOTBAR_SIZE, false);
+                                if sel_valid && !jvak_stack_eq(sel_before, pmgr.players[c.player_idx].inventory[sel_slot]) {
+                                    broadcast_player_equipment(s, pmgr, c);
+                                }
                             }
                         }
                         sync_player_inv_and_cursor(c, pmgr.players[c.player_idx]);
@@ -470,7 +503,7 @@ fn handle_player_or_crafting_click(
                                 let _ = quick_move_into_inv_range(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx], 0, player::HOTBAR_SIZE, false);
                             }
                         }
-                        if inv_idx == pmgr.players[c.player_idx].selected_slot {
+                        if sel_valid && !jvak_stack_eq(sel_before, pmgr.players[c.player_idx].inventory[sel_slot]) {
                             broadcast_player_equipment(s, pmgr, c);
                         }
                         let preview = crafting::preview_stacks(c.craft_grid[..9], 3, 3);
@@ -681,10 +714,9 @@ fn handle_container_click(
     if !pmgr.players[c.player_idx].alive || pmgr.players[c.player_idx].gamemode == GM_SPECTATOR { return; }
     let win_id, _, slot, button, mode, ok = java_packets::decode_container_click(payload);
     if !ok { return; }
-    c.state_id++;
     // BH-R1-182 & BH-R1-190: Reject mismatched window IDs (including win_id == 0 while a
     // container window is open) and enforce reach/block-existence validation (Vanilla
-    // AbstractContainerMenu.stillValid) for non-player windows before drags, drops, or clicks.
+    // AbstractContainerMenu.stillValid) for non-player windows before mutating state_id, drags, drops, or clicks.
     if win_id == 0 {
         if c.open_window_id != 0 { return; }
     } else {
@@ -697,11 +729,17 @@ fn handle_container_click(
     }
     // Mode 5: QUICK_CRAFT drag-painting (left-drag even split, right-drag 1 per slot, middle-drag creative)
     if mode == CLICK_MODE_QUICK_CRAFT {
+        c.state_id = jvak_next_state_id(c.state_id);
         handle_quick_craft_drag(c, win_id, slot, button, w, pmgr, drop_store, containers);
         return;
     }
+    if c.drag_active {
+        c.drag_active = false;
+        c.drag_slots.clear();
+    }
     // Drop cursor outside window (slot == -999)
     if slot == CONTAINER_SLOT_OUTSIDE && mode == CLICK_MODE_PICKUP && (button == 0 || button == 1) && !item::is_empty(c.cursor) {
+        c.state_id = jvak_next_state_id(c.state_id);
         let drop_cnt: u8 = if button == 1 { 1 } else { c.cursor.count };
         let dstack = item::ItemStack { item_id: c.cursor.item_id, count: drop_cnt, durability: c.cursor.durability, potion_id: c.cursor.potion_id };
         let p .= pmgr.players[c.player_idx];
@@ -717,6 +755,7 @@ fn handle_container_click(
         return;
     }
     if slot < 0 { return; }
+    c.state_id = jvak_next_state_id(c.state_id);
     let has_open_win = win_id != 0 && c.open_window_id > 0 && win_id == c.open_window_id && c.open_dim == pmgr.players[c.player_idx].dim;
     let is_table = has_open_win && c.open_window_type == MENU_TYPE_CRAFTING;
     let is_chest = has_open_win && (c.open_window_type == MENU_TYPE_GENERIC_9X3 || c.open_window_type == MENU_TYPE_SHULKER_BOX);

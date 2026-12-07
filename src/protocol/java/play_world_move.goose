@@ -306,6 +306,20 @@ fn broadcast_move_rot_fast(
     }
 }
 
+fn jvwm_valid_coords(x: f64, y: f64, z: f64) -> bool {
+    return x >= -30000000.0 && x <= 30000000.0
+        && y >= -20000000.0 && y <= 20000000.0
+        && z >= -30000000.0 && z <= 30000000.0;
+}
+
+fn jvwm_snapback(c: JavaConn&, p: player::Player&) {
+    player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_SNAPBACK);
+    g_pw_pkt.clear();
+    java_packets::encode_sync_player_pos(g_pw_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_SNAPBACK);
+    c.pending_teleport_id = TP_ID_SNAPBACK;
+    send_conn(c, g_pw_pkt);
+}
+
 fn validate_java_move(
     c:         JavaConn&,
     nx:        f64,
@@ -320,13 +334,11 @@ fn validate_java_move(
     let pidx = c.player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return false; }
     // Self-defending Vanilla containsInvalidValues guard (NaN/Inf/out-of-bounds).
-    if !(nx >= -30000000.0 && nx <= 30000000.0
-        && ny >= -20000000.0 && ny <= 20000000.0
-        && nz >= -30000000.0 && nz <= 30000000.0
-        && (yaw - yaw) == 0.0 && (pitch - pitch) == 0.0) {
+    if !(jvwm_valid_coords(nx, ny, nz) && (yaw - yaw) == 0.0 && (pitch - pitch) == 0.0) {
         return false;
     }
     let p .= pmgr.players[pidx];
+    if !p.alive { return false; }
     let now_ns = clock_ns();
     var just_acked_tp = false;
     if p.tp_pending {
@@ -348,18 +360,14 @@ fn validate_java_move(
         }
     }
     // Vanilla Java 26.3 ServerGamePacketListenerImpl.handlePlayerPositionChange:
-    // sleeping players cannot move; displacements > 1.0 block^2 snap back to bed coordinates.
-    if !just_acked_tp && p.sleeping {
+    // sleeping players cannot move (even after acking a snapback teleport); displacements > 1.0 block^2 snap back to bed.
+    if p.sleeping {
         let sdx = nx - p.x;
         let sdy = ny - p.y;
         let sdz = nz - p.z;
         let sdist_sq = sdx * sdx + sdy * sdy + sdz * sdz;
         if !(sdist_sq <= 1.0) {
-            player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_SNAPBACK);
-            g_pw_pkt.clear();
-            java_packets::encode_sync_player_pos(g_pw_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_SNAPBACK);
-            c.pending_teleport_id = TP_ID_SNAPBACK;
-            send_conn(c, g_pw_pkt);
+            jvwm_snapback(c, p);
         }
         p.last_move_ns = now_ns;
         return false;
@@ -377,11 +385,7 @@ fn validate_java_move(
         let diff_sq = dist_sq - exp_sq;
         let max_dist_sq: f64 = if p.elytra_flying { anticheat::MOVED_TOO_QUICKLY_ELYTRA_SQ } else { anticheat::MOVED_TOO_QUICKLY_MAX_SQ };
         if !(diff_sq <= max_dist_sq) {
-            player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_SNAPBACK);
-            g_pw_pkt.clear();
-            java_packets::encode_sync_player_pos(g_pw_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_SNAPBACK);
-            c.pending_teleport_id = TP_ID_SNAPBACK;
-            send_conn(c, g_pw_pkt);
+            jvwm_snapback(c, p);
             return false;
         }
     }
@@ -423,11 +427,7 @@ fn validate_java_move(
                 }
             }
             if !anticheat::check_player_move_dt_dim(p.username, p.dim, p.x, p.y, p.z, p.dim, nx, ny, nz, yaw, pitch, p.sprinting, ac_on_ground, false, move_dt, ac_mult) {
-                player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_SNAPBACK);
-                g_pw_pkt.clear();
-                java_packets::encode_sync_player_pos(g_pw_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_SNAPBACK);
-                c.pending_teleport_id = TP_ID_SNAPBACK;
-                send_conn(c, g_pw_pkt);
+                jvwm_snapback(c, p);
                 return false;
             }
         }
@@ -550,11 +550,18 @@ fn check_java_big_dripleaf(
     if pos_changed && interact::dripleaf_active_count() > 0 {
         let ox = floor(old_x) as i32;
         let oy = floor(old_y - 0.1) as i32;
+        let oy2 = floor(old_y + 0.05) as i32;
         let oz = floor(old_z) as i32;
         if ox != px || oy != py || oz != pz {
             let ob = world::get_block_or_air_dim(w, dim, ox, oy, oz);
             if ob != blocks::AIR && interact::is_big_dripleaf(ob) && count_java_players_on_dripleaf(pmgr, dim, ox, oy, oz) == 0 {
                 let _ = interact::step_big_dripleaf_dim(w, dim, ox, oy, oz, false, g_pw_dripleaf_evs);
+            }
+        }
+        if oy2 != oy && (ox != px || oy2 != py2 || oz != pz) {
+            let ob2 = world::get_block_or_air_dim(w, dim, ox, oy2, oz);
+            if ob2 != blocks::AIR && interact::is_big_dripleaf(ob2) && count_java_players_on_dripleaf(pmgr, dim, ox, oy2, oz) == 0 {
+                let _ = interact::step_big_dripleaf_dim(w, dim, ox, oy2, oz, false, g_pw_dripleaf_evs);
             }
         }
     }
@@ -611,6 +618,7 @@ fn finish_java_move(
 ) {
     let pidx = c.player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
+    if !jvwm_valid_coords(nx, ny, nz) { return; }
     let p .= pmgr.players[pidx];
     if !p.alive { return; }
     let old_x = p.x;
@@ -629,7 +637,7 @@ fn finish_java_move(
     if p.edition == version::Edition.Java && was_on_ground && !on_ground && ny > old_y && !p.flying && p.gamemode != GM_SPECTATOR {
         let jump_factor = java_block_jump_factor(w, p.dim, old_x, old_y, old_z);
         let jump_velocity: f64 = player::jump_velocity_for_player(p, jump_factor);
-        if jump_velocity > p.motion_y {
+        if !(p.motion_y >= jump_velocity) {
             p.motion_y = jump_velocity;
         }
         if p.sprinting {

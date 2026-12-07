@@ -47,7 +47,7 @@ fn respawn_seed_hash(seed: i64) -> i64 {
 fn begin_player_respawn(
     s: Server&, c: JavaConn&, w: world::World&, pmgr: player::Manager&, perms: permission::Engine&,
 ) {
-    if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
+    if c.state != ConnState.Play || c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
     let p .= pmgr.players[c.player_idx];
     // Reject duplicate respawn trigger if the player is already alive (prevents double-respawn under immediate_respawn).
     if p.alive && p.health > 0.0 { return; }
@@ -75,7 +75,15 @@ fn begin_player_respawn(
     c.last_cz = world::floor_div16(floor(p.z) as i32);
     c.loaded_chunks.clear();
     c.open_window_id = 0;
+    c.open_window_type = 0;
+    c.open_is_ender_chest = false;
+    c.open_bx = 0;
+    c.open_by = 0;
+    c.open_bz = 0;
+    c.open_dim = 0;
     c.drag_active = false;
+    c.drag_mode = 0;
+    c.drag_win_id = 0;
     c.drag_slots.clear();
     if old_dim != target_dim {
         c.chunk_queue.clear();
@@ -101,7 +109,7 @@ fn begin_player_respawn(
     }, target_dim);
     java_packets::encode_sync_player_pos(owner, p.x, p.y, p.z, p.yaw, p.pitch, 3);
     c.pending_teleport_id = 3;
-    let spawn_y = floor(sy) as i32;
+    let spawn_y = if is_finite(sy) { floor(sy) as i32 } else { 64 };
     java_packets::encode_set_default_spawn_dim(owner, sx, spawn_y, sz, 0.0, world::DIM_OVERWORLD);
     java_packets::encode_change_difficulty(owner, s.difficulty, false);
     java_packets::encode_set_experience(owner, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
@@ -112,8 +120,10 @@ fn begin_player_respawn(
         && wb.diameter == 59999968.0
         && wb.warning_dist == 5
         && wb.warning_time == 15;
-    if !is_default_border && wb.diameter > 0.0 {
+    let valid_border = is_finite(wb.center_x) && is_finite(wb.center_z) && is_finite(wb.diameter) && wb.diameter > 0.0;
+    if !is_default_border && valid_border {
         let scale = if target_dim == world::DIM_NETHER { 0.125 } else { 1.0 };
+        let warn_dist = if wb.warning_dist < 0 { 0 } else { wb.warning_dist };
         let warn_ticks = if wb.warning_time <= 0 {
             0
         } else if wb.warning_time > 107374182 {
@@ -126,7 +136,7 @@ fn begin_player_respawn(
             wb.center_x * scale,
             wb.center_z * scale,
             wb.diameter,
-            wb.warning_dist,
+            warn_dist,
             warn_ticks,
         );
     } else {
@@ -149,7 +159,8 @@ fn begin_player_respawn(
     java_packets::encode_game_event(owner, 13, 0.0); // start waiting for level chunks
     java_packets::encode_ticking_state(owner, w.tick_rate, w.tick_frozen);
     java_packets::encode_ticking_step(owner, w.tick_step_remaining);
-    let op_level = permission::op_level_of(perms, p.username);
+    let raw_op = permission::op_level_of(perms, p.username);
+    let op_level: u8 = if raw_op > 4 { 4 } else { raw_op };
     java_packets::encode_entity_event(owner, p.entity_id, 24 + op_level);
     java_packets::encode_commands_for_level(owner, op_level);
     send_conn(c, owner);
@@ -220,7 +231,8 @@ fn encode_respawn_pairing(out: u8[>..]&, p: player::Player&) {
 }
 
 fn sync_player_respawn(s: Server&, c: JavaConn&, pmgr: player::Manager&, mobs: mob::Store&, drop_store: drops::Store&) {
-    if c.player_idx < 0 || c.player_idx >= pmgr.players.len {
+    if c.respawn_tick < 0 { return; }
+    if c.state != ConnState.Play || c.player_idx < 0 || c.player_idx >= pmgr.players.len {
         c.respawn_tick = -1;
         return;
     }
@@ -259,6 +271,7 @@ fn sync_player_respawn(s: Server&, c: JavaConn&, pmgr: player::Manager&, mobs: m
         for &m in mobs.mobs {
             if m.alive && m.dim == pdim {
                 java_packets::encode_spawn_mob(pkt, m);
+                java_packets::encode_mob_metadata(pkt, m);
                 if m.species == mob::MOB_WOLF && mob::is_mob_angry(m) {
                     java_packets::encode_wolf_anger_metadata(pkt, m.entity_id, true);
                 }
@@ -298,7 +311,7 @@ fn sync_player_respawn_with_falling(
 ) {
     let was_ready = c.respawn_tick >= 0 && (s.tick_count - c.respawn_tick) >= 4;
     sync_player_respawn(s, c, pmgr, mobs, drop_store);
-    if !was_ready || c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
+    if !was_ready || c.state != ConnState.Play || c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
     let p .= pmgr.players[c.player_idx];
     if !p.alive { return; }
     var fpkt: u8[>..] = [];

@@ -22,12 +22,26 @@ struct JavaBrewingStandState {
     bottle_items: item::ItemStack[3]          = [item::ItemStack {}; 3],
 }
 
+const JVAB_CLICK_MODE_CLONE:  i32 = 3;
+const JVAB_SLOT_INV_START:    i16 = 5;
+const JVAB_SLOT_HOTBAR_START: i16 = 32;
+const JVAB_SLOT_MAX:          i16 = 40;
+
 var g_java_brewing_stands: JavaBrewingStandState[>..] = [];
 
 fn ensure_java_brewing_stand_dim(dim: i32, x: i32, y: i32, z: i32) -> i64 {
     for i in g_java_brewing_stands.len {
         let d = g_java_brewing_stands[i].data;
         if d.active && g_java_brewing_stands[i].dim == dim && d.x == x && d.y == y && d.z == z {
+            return i;
+        }
+    }
+    for i in g_java_brewing_stands.len {
+        if !g_java_brewing_stands[i].data.active {
+            g_java_brewing_stands[i] = JavaBrewingStandState {
+                dim:  dim,
+                data: container::BrewingStandData { x: x, y: y, z: z, active: true, dim: dim },
+            };
             return i;
         }
     }
@@ -68,6 +82,149 @@ fn sync_brewing_stand_block_state(s: Server&, w: world::World&, pmgr: player::Ma
     }
 }
 
+fn jvab_stack_eq(a: item::ItemStack, b: item::ItemStack) -> bool {
+    return a.item_id == b.item_id && a.count == b.count && a.durability == b.durability && a.potion_id == b.potion_id;
+}
+
+fn jvab_is_swap_button(button: i8) -> bool {
+    return (button >= 0 && button < player::HOTBAR_SIZE) || button == SWAP_BUTTON_OFFHAND;
+}
+
+fn jvab_try_clone_to_cursor(gamemode: i32, cursor: item::ItemStack&, slot_st: item::ItemStack) -> bool {
+    if gamemode != GM_CREATIVE || !item::is_empty(cursor) || item::is_empty(slot_st) {
+        return false;
+    }
+    let max_st = item::props(slot_st.item_id).max_stack;
+    if max_st == 0 { return false; }
+    cursor = jslots_with_count(slot_st, max_st);
+    return true;
+}
+
+fn jvab_throw_slot(
+    slot_st:    item::ItemStack&,
+    drop_store: drops::Store&,
+    dim:        i32,
+    x:          f64,
+    y:          f64,
+    z:          f64,
+    pitch:      f64,
+    yaw:        f64,
+    button:     i8,
+) -> bool {
+    if (button != 0 && button != 1) || item::is_empty(slot_st) { return false; }
+    let dcnt: u8 = if button == 1 || slot_st.count <= 1 { slot_st.count } else { 1 };
+    let dstack = jslots_with_count(slot_st, dcnt);
+    let _ = drops::spawn_from_player_dim(drop_store, dim, x, y + 1.32, z, pitch, yaw, dstack);
+    if dcnt >= slot_st.count {
+        slot_st = item::empty_stack();
+    } else {
+        slot_st.count -= dcnt;
+    }
+    return true;
+}
+
+fn jvab_double_click_brewing_slots(c: JavaConn&, bs: JavaBrewingStandState&) -> bool {
+    if item::is_empty(c.cursor) { return false; }
+    let max_st = item::props(c.cursor.item_id).max_stack as i32;
+    if c.cursor.count >= max_st { return false; }
+    var bottle_changed = false;
+    for pass in 2 {
+        for bi in BREWING_BOTTLE_COUNT {
+            if c.cursor.count >= max_st { return bottle_changed; }
+            let st = bs.bottle_items[bi];
+            if item::is_empty(st) || !jslots_can_stack(st, c.cursor) { continue; }
+            if pass == 0 && st.count >= max_st { continue; }
+            if merge_into_slot(c.cursor, bs.bottle_items[bi]) {
+                bottle_changed = true;
+            }
+        }
+        if c.cursor.count < max_st {
+            let ing = bs.data.ingredient;
+            if !item::is_empty(ing) && jslots_can_stack(ing, c.cursor) && (pass != 0 || ing.count < max_st) {
+                let _ = merge_into_slot(c.cursor, bs.data.ingredient);
+            }
+        }
+        if c.cursor.count < max_st {
+            let fuel = bs.data.fuel;
+            if !item::is_empty(fuel) && jslots_can_stack(fuel, c.cursor) && (pass != 0 || fuel.count < max_st) {
+                let _ = merge_into_slot(c.cursor, bs.data.fuel);
+            }
+        }
+    }
+    return bottle_changed;
+}
+
+fn jvab_sync_brewing_top_slots(c: JavaConn&, win_id: i32, bs: JavaBrewingStandState&) {
+    var spkt: u8[>..] = [];
+    for bi in BREWING_BOTTLE_COUNT {
+        java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, bi as i16, bs.bottle_items[bi]);
+    }
+    java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, BREWING_SLOT_INGREDIENT, bs.data.ingredient);
+    java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, BREWING_SLOT_FUEL, bs.data.fuel);
+    send_conn(c, spkt);
+}
+
+fn jvab_sync_slot_and_cursor(c: JavaConn&, win_id: i32, slot: i16, st: item::ItemStack) {
+    var spkt: u8[>..] = [];
+    java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, st);
+    java_packets::encode_set_cursor_item(spkt, c.cursor);
+    send_conn(c, spkt);
+}
+
+fn jvab_handle_input_slot_click(
+    c:          JavaConn&,
+    win_id:     i32,
+    slot:       i16,
+    button:     i8,
+    mode:       i32,
+    pmgr:       player::Manager&,
+    drop_store: drops::Store&,
+    slot_st:    item::ItemStack&,
+    is_fuel:    bool,
+) {
+    if mode == CLICK_MODE_QUICK_MOVE {
+        if button == 0 || button == 1 {
+            let _ = quick_move_to_player_inv_main_first(pmgr.players[c.player_idx], slot_st);
+        }
+        var spkt: u8[>..] = [];
+        java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, slot_st);
+        send_conn(c, spkt);
+        sync_open_window_player_inv(c, win_id, JVAB_SLOT_INV_START, JVAB_SLOT_HOTBAR_START, pmgr.players[c.player_idx]);
+    } else if mode == CLICK_MODE_THROW {
+        if item::is_empty(c.cursor) {
+            let p .= pmgr.players[c.player_idx];
+            let _ = jvab_throw_slot(slot_st, drop_store, p.dim, p.x, p.y, p.z, p.pitch, p.yaw, button);
+        }
+        jvab_sync_slot_and_cursor(c, win_id, slot, slot_st);
+    } else if mode == CLICK_MODE_SWAP && jvab_is_swap_button(button) {
+        let hidx: i64 = if button == SWAP_BUTTON_OFFHAND { player::SLOT_OFFHAND_LEGACY } else { button };
+        let incoming = pmgr.players[c.player_idx].inventory[hidx];
+        let allowed = item::is_empty(incoming) || (if is_fuel { is_brewing_fuel_item(incoming.item_id) } else { is_brewing_ingredient_item(incoming.item_id) });
+        if allowed {
+            let tmp = slot_st;
+            slot_st = incoming;
+            pmgr.players[c.player_idx].inventory[hidx] = tmp;
+        }
+        var spkt: u8[>..] = [];
+        java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, slot_st);
+        send_conn(c, spkt);
+        sync_open_window_player_inv(c, win_id, JVAB_SLOT_INV_START, JVAB_SLOT_HOTBAR_START, pmgr.players[c.player_idx]);
+    } else if mode == JVAB_CLICK_MODE_CLONE {
+        if button == 2 {
+            let _ = jvab_try_clone_to_cursor(pmgr.players[c.player_idx].gamemode, c.cursor, slot_st);
+        }
+        jvab_sync_slot_and_cursor(c, win_id, slot, slot_st);
+    } else if mode == CLICK_MODE_PICKUP && (button == 0 || button == 1) {
+        let allowed = item::is_empty(c.cursor) || (if is_fuel { is_brewing_fuel_item(c.cursor.item_id) } else { is_brewing_ingredient_item(c.cursor.item_id) });
+        if allowed {
+            apply_slot_click(slot_st, c.cursor, button);
+        }
+        jvab_sync_slot_and_cursor(c, win_id, slot, slot_st);
+    } else {
+        jvab_sync_slot_and_cursor(c, win_id, slot, slot_st);
+    }
+}
+
 // Handle Java 26.3 ContainerClick for an open Brewing Stand window (MENU_TYPE_BREWING_STAND = 11):
 // slots 0..2 = bottles, slot 3 = ingredient, slot 4 = fuel (blaze powder),
 // slots 5..31 = player main inventory (inv[9..35]), slots 32..40 = player hotbar (inv[0..8]).
@@ -82,39 +239,49 @@ fn handle_brewing_stand_container_click(
     pmgr:       player::Manager&,
     drop_store: drops::Store&,
 ) {
+    if c.player_idx < 0 || c.player_idx >= pmgr.players.len || slot < 0 || slot > JVAB_SLOT_MAX { return; }
+    let sel_slot = pmgr.players[c.player_idx].selected_slot;
+    let sel_valid = sel_slot < player::HOTBAR_SIZE;
+    let sel_before = if sel_valid { pmgr.players[c.player_idx].inventory[sel_slot] } else { item::empty_stack() };
+    let offhand_before = pmgr.players[c.player_idx].inventory[player::SLOT_OFFHAND_LEGACY];
     let bidx = ensure_java_brewing_stand_dim(c.open_dim, c.open_bx, c.open_by, c.open_bz);
     if mode == CLICK_MODE_PICKUP_ALL {
-        apply_double_click_player_inv(c, pmgr.players[c.player_idx]);
-        sync_open_window_player_inv(c, win_id, 5, 32, pmgr.players[c.player_idx]);
+        if button == 0 && !item::is_empty(c.cursor) {
+            let bottle_changed = jvab_double_click_brewing_slots(c, g_java_brewing_stands[bidx]);
+            apply_double_click_player_inv(c, pmgr.players[c.player_idx]);
+            if bottle_changed {
+                sync_brewing_stand_block_state(s, w, pmgr, bidx);
+            }
+        }
+        if (sel_valid && !jvab_stack_eq(sel_before, pmgr.players[c.player_idx].inventory[sel_slot]))
+            || !jvab_stack_eq(offhand_before, pmgr.players[c.player_idx].inventory[player::SLOT_OFFHAND_LEGACY])
+        {
+            broadcast_player_equipment(s, pmgr, c);
+        }
+        jvab_sync_brewing_top_slots(c, win_id, g_java_brewing_stands[bidx]);
+        sync_open_window_player_inv(c, win_id, JVAB_SLOT_INV_START, JVAB_SLOT_HOTBAR_START, pmgr.players[c.player_idx]);
         return;
     }
     if slot >= 0 && slot < BREWING_BOTTLE_COUNT {
-        let bi = slot as i64;
+        let bi: i64 = slot;
         if mode == CLICK_MODE_QUICK_MOVE {
-            let _ = quick_move_to_player_inv_hotbar_rev(pmgr.players[c.player_idx], g_java_brewing_stands[bidx].bottle_items[bi]);
-            sync_brewing_stand_block_state(s, w, pmgr, bidx);
+            if button == 0 || button == 1 {
+                let _ = quick_move_to_player_inv_hotbar_rev(pmgr.players[c.player_idx], g_java_brewing_stands[bidx].bottle_items[bi]);
+                sync_brewing_stand_block_state(s, w, pmgr, bidx);
+            }
             var spkt: u8[>..] = [];
             java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, g_java_brewing_stands[bidx].bottle_items[bi]);
             send_conn(c, spkt);
-            sync_open_window_player_inv(c, win_id, 5, 32, pmgr.players[c.player_idx]);
+            sync_open_window_player_inv(c, win_id, JVAB_SLOT_INV_START, JVAB_SLOT_HOTBAR_START, pmgr.players[c.player_idx]);
         } else if mode == CLICK_MODE_THROW {
-            let st = g_java_brewing_stands[bidx].bottle_items[bi];
-            if !item::is_empty(st) {
-                let dcnt: u8 = if button == 1 || st.count <= 1 { st.count } else { 1 };
-                let dstack = jslots_with_count(st, dcnt);
+            if item::is_empty(c.cursor) {
                 let p .= pmgr.players[c.player_idx];
-                let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
-                if dcnt >= st.count {
-                    g_java_brewing_stands[bidx].bottle_items[bi] = item::empty_stack();
-                } else {
-                    g_java_brewing_stands[bidx].bottle_items[bi].count -= dcnt;
+                if jvab_throw_slot(g_java_brewing_stands[bidx].bottle_items[bi], drop_store, p.dim, p.x, p.y, p.z, p.pitch, p.yaw, button) {
+                    sync_brewing_stand_block_state(s, w, pmgr, bidx);
                 }
-                sync_brewing_stand_block_state(s, w, pmgr, bidx);
-                var spkt: u8[>..] = [];
-                java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, g_java_brewing_stands[bidx].bottle_items[bi]);
-                send_conn(c, spkt);
             }
-        } else if mode == CLICK_MODE_SWAP && ((button >= 0 && button < player::HOTBAR_SIZE) || button == SWAP_BUTTON_OFFHAND) {
+            jvab_sync_slot_and_cursor(c, win_id, slot, g_java_brewing_stands[bidx].bottle_items[bi]);
+        } else if mode == CLICK_MODE_SWAP && jvab_is_swap_button(button) {
             let hidx: i64 = if button == SWAP_BUTTON_OFFHAND { player::SLOT_OFFHAND_LEGACY } else { button };
             let incoming = pmgr.players[c.player_idx].inventory[hidx];
             if item::is_empty(incoming) || (incoming.count == 1 && is_brewing_bottle_item(incoming.item_id)) {
@@ -126,8 +293,13 @@ fn handle_brewing_stand_container_click(
             var spkt: u8[>..] = [];
             java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, g_java_brewing_stands[bidx].bottle_items[bi]);
             send_conn(c, spkt);
-            sync_open_window_player_inv(c, win_id, 5, 32, pmgr.players[c.player_idx]);
-        } else {
+            sync_open_window_player_inv(c, win_id, JVAB_SLOT_INV_START, JVAB_SLOT_HOTBAR_START, pmgr.players[c.player_idx]);
+        } else if mode == JVAB_CLICK_MODE_CLONE {
+            if button == 2 {
+                let _ = jvab_try_clone_to_cursor(pmgr.players[c.player_idx].gamemode, c.cursor, g_java_brewing_stands[bidx].bottle_items[bi]);
+            }
+            jvab_sync_slot_and_cursor(c, win_id, slot, g_java_brewing_stands[bidx].bottle_items[bi]);
+        } else if mode == CLICK_MODE_PICKUP && (button == 0 || button == 1) {
             if item::is_empty(c.cursor) {
                 apply_slot_click(g_java_brewing_stands[bidx].bottle_items[bi], c.cursor, button);
                 sync_brewing_stand_block_state(s, w, pmgr, bidx);
@@ -145,103 +317,100 @@ fn handle_brewing_stand_container_click(
                 c.cursor = tmp;
                 sync_brewing_stand_block_state(s, w, pmgr, bidx);
             }
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, g_java_brewing_stands[bidx].bottle_items[bi]);
-            java_packets::encode_set_cursor_item(spkt, c.cursor);
-            send_conn(c, spkt);
+            jvab_sync_slot_and_cursor(c, win_id, slot, g_java_brewing_stands[bidx].bottle_items[bi]);
+        } else {
+            jvab_sync_slot_and_cursor(c, win_id, slot, g_java_brewing_stands[bidx].bottle_items[bi]);
         }
     } else if slot == BREWING_SLOT_INGREDIENT {
-        if mode == CLICK_MODE_QUICK_MOVE {
-            let _ = quick_move_to_player_inv_main_first(pmgr.players[c.player_idx], g_java_brewing_stands[bidx].data.ingredient);
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, g_java_brewing_stands[bidx].data.ingredient);
-            send_conn(c, spkt);
-            sync_open_window_player_inv(c, win_id, 5, 32, pmgr.players[c.player_idx]);
-        } else {
-            if item::is_empty(c.cursor) || is_brewing_ingredient_item(c.cursor.item_id) {
-                apply_slot_click(g_java_brewing_stands[bidx].data.ingredient, c.cursor, button);
-            }
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, g_java_brewing_stands[bidx].data.ingredient);
-            java_packets::encode_set_cursor_item(spkt, c.cursor);
-            send_conn(c, spkt);
-        }
+        jvab_handle_input_slot_click(c, win_id, slot, button, mode, pmgr, drop_store, g_java_brewing_stands[bidx].data.ingredient, false);
     } else if slot == BREWING_SLOT_FUEL {
+        jvab_handle_input_slot_click(c, win_id, slot, button, mode, pmgr, drop_store, g_java_brewing_stands[bidx].data.fuel, true);
+    } else if slot >= JVAB_SLOT_INV_START && slot <= JVAB_SLOT_MAX {
+        let inv_idx: i64 = if slot >= JVAB_SLOT_HOTBAR_START { slot - JVAB_SLOT_HOTBAR_START } else { slot + 4 };
         if mode == CLICK_MODE_QUICK_MOVE {
-            let _ = quick_move_to_player_inv_main_first(pmgr.players[c.player_idx], g_java_brewing_stands[bidx].data.fuel);
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, g_java_brewing_stands[bidx].data.fuel);
-            send_conn(c, spkt);
-            sync_open_window_player_inv(c, win_id, 5, 32, pmgr.players[c.player_idx]);
-        } else {
-            if item::is_empty(c.cursor) || is_brewing_fuel_item(c.cursor.item_id) {
-                apply_slot_click(g_java_brewing_stands[bidx].data.fuel, c.cursor, button);
-            }
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, g_java_brewing_stands[bidx].data.fuel);
-            java_packets::encode_set_cursor_item(spkt, c.cursor);
-            send_conn(c, spkt);
-        }
-    } else if slot >= 5 && slot <= 40 {
-        let inv_idx: i64 = if slot >= 32 { slot - 32 } else { slot + 4 };
-        if mode == CLICK_MODE_QUICK_MOVE {
-            let st = pmgr.players[c.player_idx].inventory[inv_idx];
-            if !item::is_empty(st) {
-                var moved = false;
-                var bottle_changed = false;
-                if is_brewing_fuel_item(st.item_id) {
-                    if merge_into_slot(g_java_brewing_stands[bidx].data.fuel, pmgr.players[c.player_idx].inventory[inv_idx])
-                        || place_into_empty_slot(g_java_brewing_stands[bidx].data.fuel, pmgr.players[c.player_idx].inventory[inv_idx]) {
-                        moved = true;
-                    }
-                }
-                if !moved && is_brewing_ingredient_item(st.item_id) {
-                    if merge_into_slot(g_java_brewing_stands[bidx].data.ingredient, pmgr.players[c.player_idx].inventory[inv_idx])
-                        || place_into_empty_slot(g_java_brewing_stands[bidx].data.ingredient, pmgr.players[c.player_idx].inventory[inv_idx]) {
-                        moved = true;
-                    }
-                }
-                if !moved && is_brewing_bottle_item(st.item_id) {
-                    for bi in BREWING_BOTTLE_COUNT {
-                        if item::is_empty(pmgr.players[c.player_idx].inventory[inv_idx]) { break; }
-                        if item::is_empty(g_java_brewing_stands[bidx].bottle_items[bi]) {
-                            let cur_st = pmgr.players[c.player_idx].inventory[inv_idx];
-                            g_java_brewing_stands[bidx].bottle_items[bi] = jslots_with_count(cur_st, 1);
-                            if cur_st.count <= 1 {
-                                pmgr.players[c.player_idx].inventory[inv_idx] = item::empty_stack();
-                            } else {
-                                pmgr.players[c.player_idx].inventory[inv_idx].count--;
-                            }
+            if button == 0 || button == 1 {
+                let st = pmgr.players[c.player_idx].inventory[inv_idx];
+                if !item::is_empty(st) {
+                    var moved = false;
+                    var bottle_changed = false;
+                    if is_brewing_fuel_item(st.item_id) {
+                        if merge_into_slot(g_java_brewing_stands[bidx].data.fuel, pmgr.players[c.player_idx].inventory[inv_idx])
+                            || place_into_empty_slot(g_java_brewing_stands[bidx].data.fuel, pmgr.players[c.player_idx].inventory[inv_idx])
+                        {
                             moved = true;
-                            bottle_changed = true;
                         }
                     }
-                }
-                if !moved {
-                    if inv_idx < player::HOTBAR_SIZE {
-                        let _ = quick_move_into_inv_range(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx], player::HOTBAR_SIZE, player::MAIN_INVENTORY_SIZE, false);
-                    } else {
-                        let _ = quick_move_into_inv_range(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx], 0, player::HOTBAR_SIZE, false);
+                    if !moved && is_brewing_ingredient_item(st.item_id) {
+                        if merge_into_slot(g_java_brewing_stands[bidx].data.ingredient, pmgr.players[c.player_idx].inventory[inv_idx])
+                            || place_into_empty_slot(g_java_brewing_stands[bidx].data.ingredient, pmgr.players[c.player_idx].inventory[inv_idx])
+                        {
+                            moved = true;
+                        }
+                    }
+                    if !moved && is_brewing_bottle_item(st.item_id) {
+                        for bi in BREWING_BOTTLE_COUNT {
+                            if item::is_empty(pmgr.players[c.player_idx].inventory[inv_idx]) { break; }
+                            if item::is_empty(g_java_brewing_stands[bidx].bottle_items[bi]) {
+                                let cur_st = pmgr.players[c.player_idx].inventory[inv_idx];
+                                g_java_brewing_stands[bidx].bottle_items[bi] = jslots_with_count(cur_st, 1);
+                                if cur_st.count <= 1 {
+                                    pmgr.players[c.player_idx].inventory[inv_idx] = item::empty_stack();
+                                } else {
+                                    pmgr.players[c.player_idx].inventory[inv_idx].count--;
+                                }
+                                moved = true;
+                                bottle_changed = true;
+                            }
+                        }
+                    }
+                    if !moved {
+                        if inv_idx < player::HOTBAR_SIZE {
+                            let _ = quick_move_into_inv_range(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx], player::HOTBAR_SIZE, player::MAIN_INVENTORY_SIZE, false);
+                        } else {
+                            let _ = quick_move_into_inv_range(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx], 0, player::HOTBAR_SIZE, false);
+                        }
+                    }
+                    if bottle_changed {
+                        sync_brewing_stand_block_state(s, w, pmgr, bidx);
                     }
                 }
-                if bottle_changed {
-                    sync_brewing_stand_block_state(s, w, pmgr, bidx);
-                }
-                var spkt: u8[>..] = [];
-                for bi in BREWING_BOTTLE_COUNT {
-                    java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, bi as i16, g_java_brewing_stands[bidx].bottle_items[bi]);
-                }
-                java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, BREWING_SLOT_INGREDIENT, g_java_brewing_stands[bidx].data.ingredient);
-                java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, BREWING_SLOT_FUEL, g_java_brewing_stands[bidx].data.fuel);
-                send_conn(c, spkt);
-                sync_open_window_player_inv(c, win_id, 5, 32, pmgr.players[c.player_idx]);
             }
-        } else {
+            jvab_sync_brewing_top_slots(c, win_id, g_java_brewing_stands[bidx]);
+            sync_open_window_player_inv(c, win_id, JVAB_SLOT_INV_START, JVAB_SLOT_HOTBAR_START, pmgr.players[c.player_idx]);
+        } else if mode == CLICK_MODE_THROW {
+            if item::is_empty(c.cursor) {
+                let pdim = pmgr.players[c.player_idx].dim;
+                let px = pmgr.players[c.player_idx].x;
+                let py = pmgr.players[c.player_idx].y;
+                let pz = pmgr.players[c.player_idx].z;
+                let ppitch = pmgr.players[c.player_idx].pitch;
+                let pyaw = pmgr.players[c.player_idx].yaw;
+                let _ = jvab_throw_slot(pmgr.players[c.player_idx].inventory[inv_idx], drop_store, pdim, px, py, pz, ppitch, pyaw, button);
+            }
+            jvab_sync_slot_and_cursor(c, win_id, slot, pmgr.players[c.player_idx].inventory[inv_idx]);
+        } else if mode == CLICK_MODE_SWAP && jvab_is_swap_button(button) {
+            let hidx: i64 = if button == SWAP_BUTTON_OFFHAND { player::SLOT_OFFHAND_LEGACY } else { button };
+            if inv_idx != hidx {
+                let tmp = pmgr.players[c.player_idx].inventory[inv_idx];
+                pmgr.players[c.player_idx].inventory[inv_idx] = pmgr.players[c.player_idx].inventory[hidx];
+                pmgr.players[c.player_idx].inventory[hidx] = tmp;
+            }
+            sync_open_window_player_inv(c, win_id, JVAB_SLOT_INV_START, JVAB_SLOT_HOTBAR_START, pmgr.players[c.player_idx]);
+        } else if mode == JVAB_CLICK_MODE_CLONE {
+            if button == 2 {
+                let _ = jvab_try_clone_to_cursor(pmgr.players[c.player_idx].gamemode, c.cursor, pmgr.players[c.player_idx].inventory[inv_idx]);
+            }
+            jvab_sync_slot_and_cursor(c, win_id, slot, pmgr.players[c.player_idx].inventory[inv_idx]);
+        } else if mode == CLICK_MODE_PICKUP && (button == 0 || button == 1) {
             apply_slot_click(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, button);
-            var spkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, pmgr.players[c.player_idx].inventory[inv_idx]);
-            java_packets::encode_set_cursor_item(spkt, c.cursor);
-            send_conn(c, spkt);
+            jvab_sync_slot_and_cursor(c, win_id, slot, pmgr.players[c.player_idx].inventory[inv_idx]);
+        } else {
+            jvab_sync_slot_and_cursor(c, win_id, slot, pmgr.players[c.player_idx].inventory[inv_idx]);
         }
+    }
+    if (sel_valid && !jvab_stack_eq(sel_before, pmgr.players[c.player_idx].inventory[sel_slot]))
+        || !jvab_stack_eq(offhand_before, pmgr.players[c.player_idx].inventory[player::SLOT_OFFHAND_LEGACY])
+    {
+        broadcast_player_equipment(s, pmgr, c);
     }
 }

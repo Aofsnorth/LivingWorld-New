@@ -100,31 +100,30 @@ fn handle_java_entity_interact(
     let p .= pmgr.players[pidx];
     let target_id, _, ok_int = codec::read_i32(payload, 0);
     if !ok_int { return; }
+    if !p.alive || p.health <= 0.0 || p.gamemode == GM_SPECTATOR { return; }
     let bidx = boat::find_by_entity_id_dim(p.dim, target_id);
     if bidx >= 0 && bidx < boat::g_boats.len {
-        if p.alive && p.health > 0.0 && p.gamemode != GM_SPECTATOR {
-            let bt .= boat::g_boats[bidx];
-            let bdx = bt.x - p.x;
-            let bdy = bt.y - p.y;
-            let bdz = bt.z - p.z;
-            if (bdx * bdx + bdy * bdy + bdz * bdz) <= 42.25 && bt.passenger_id <= 0 {
-                if p.riding_entity_id > 0 && p.riding_entity_id != target_id {
-                    let old_vid = boat::dismount_player(p.entity_id, boat::ORIGIN_JAVA);
-                    if old_vid > 0 {
-                        var usp: u8[>..] = [];
-                        java_packets::encode_set_passengers(usp, old_vid, 0);
-                        broadcast_play_dim(s, pmgr, p.dim, usp);
-                    }
+        let bt .= boat::g_boats[bidx];
+        let bdx = bt.x - p.x;
+        let bdy = bt.y - p.y;
+        let bdz = bt.z - p.z;
+        if (bdx * bdx + bdy * bdy + bdz * bdz) <= 42.25 && bt.passenger_id <= 0 {
+            if p.riding_entity_id > 0 && p.riding_entity_id != target_id {
+                let old_vid = boat::dismount_player(p.entity_id, boat::ORIGIN_JAVA);
+                if old_vid > 0 {
+                    var usp: u8[>..] = [];
+                    java_packets::encode_set_passengers(usp, old_vid, 0);
+                    broadcast_play_dim(s, pmgr, p.dim, usp);
                 }
-                if boat::mount_dim(bidx, p.dim, p.entity_id, boat::ORIGIN_JAVA) {
-                    p.riding_entity_id = target_id;
-                    p.x = bt.x;
-                    p.y = bt.y;
-                    p.z = bt.z;
-                    var sp: u8[>..] = [];
-                    java_packets::encode_set_passengers(sp, target_id, p.entity_id);
-                    broadcast_play_dim(s, pmgr, bt.dim, sp);
-                }
+            }
+            if boat::mount_dim(bidx, p.dim, p.entity_id, boat::ORIGIN_JAVA) {
+                p.riding_entity_id = target_id;
+                p.x = bt.x;
+                p.y = bt.y;
+                p.z = bt.z;
+                var sp: u8[>..] = [];
+                java_packets::encode_set_passengers(sp, target_id, p.entity_id);
+                broadcast_play_dim(s, pmgr, bt.dim, sp);
             }
         }
     } else if minecart::mount_player(minecart::g_minecarts, target_id, p) {
@@ -135,7 +134,10 @@ fn handle_java_entity_interact(
         let midx = mob::find_by_entity_id(mobs, target_id);
         if midx >= 0 && midx < mobs.mobs.len {
             let m .= mobs.mobs[midx];
-            if m.alive && m.dim == p.dim && m.species == mob::MOB_HORSE && !m.baby {
+            let mdx = m.x - p.x;
+            let mdy = m.y - p.y;
+            let mdz = m.z - p.z;
+            if m.alive && m.dim == p.dim && m.species == mob::MOB_HORSE && !m.baby && (mdx * mdx + mdy * mdy + mdz * mdz) <= 42.25 {
                 let hslot = if p.selected_slot < player::HOTBAR_SIZE { p.selected_slot as i64 } else { 0 };
                 let held = p.inventory[hslot];
                 let saddle_id = item::id_by_name("minecraft:saddle");
@@ -185,6 +187,7 @@ fn handle_java_move_vehicle(
     let pidx = c.player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let p .= pmgr.players[pidx];
+    if !p.alive || p.health <= 0.0 || p.gamemode == GM_SPECTATOR { return; }
     let vid = p.riding_entity_id;
     if vid <= 0 || payload.len < 32 { return; }
     let vx, ok1 = binary::read_f64be(payload, 0);

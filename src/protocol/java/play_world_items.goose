@@ -33,12 +33,17 @@ fn try_place_java_minecart(
     let pidx = c.player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return false; }
     let p .= pmgr.players[pidx];
+    if !p.alive || p.health <= 0.0 || p.gamemode == GM_SPECTATOR { return false; }
     if slot < 0 || slot >= player::HOTBAR_SIZE { return false; }
     let held = p.inventory[slot];
     if item::is_empty(held) { return false; }
     var iname: u8[>..] = [];
     item::append_name(held.item_id, iname);
     if !minecart::is_minecart_item(iname) { return false; }
+    if !java_dim_y_in_bounds(p.dim, by) {
+        sync_hotbar(c, p);
+        return true;
+    }
 
     let eye_h = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
     let reach_ok = anticheat::check_player_block_reach_dim_eye(
@@ -91,6 +96,7 @@ fn try_place_java_boat(
     let pidx = c.player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return false; }
     let p .= pmgr.players[pidx];
+    if !p.alive || p.health <= 0.0 || p.gamemode == GM_SPECTATOR { return false; }
     if slot < 0 || slot >= player::HOTBAR_SIZE { return false; }
     let held = p.inventory[slot];
     if item::is_empty(held) || !item::is_boat_item(held.item_id) { return false; }
@@ -197,6 +203,7 @@ fn try_use_java_spawn_egg(
     let pidx = c.player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return false; }
     let p .= pmgr.players[pidx];
+    if !p.alive || p.health <= 0.0 || p.gamemode == GM_SPECTATOR { return false; }
     if slot < 0 || slot >= player::HOTBAR_SIZE { return false; }
     let held = p.inventory[slot];
     if item::is_empty(held) { return false; }
@@ -277,6 +284,7 @@ fn try_use_java_bucket(
     let pidx = c.player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return false; }
     let p .= pmgr.players[pidx];
+    if !p.alive || p.health <= 0.0 || p.gamemode == GM_SPECTATOR { return false; }
     if slot < 0 || slot >= player::HOTBAR_SIZE { return false; }
     let held = p.inventory[slot];
     if item::is_empty(held) { return false; }
@@ -300,6 +308,10 @@ fn try_use_java_bucket(
             px = ox;
             py = oy;
             pz = oz;
+        }
+        if !java_dim_y_in_bounds(pdim, py) {
+            sync_hotbar(c, p);
+            return true;
         }
         let existing = world::get_block_dim(w, pdim, px, py, pz);
         if !blocks::is_replaceable(existing) && !blocks::is_air_like(existing) {

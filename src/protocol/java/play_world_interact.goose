@@ -187,13 +187,21 @@ fn pwi_has_blocked_partner_chest(w: world::World&, dim: i32, bx: i32, by: i32, b
         || pwi_is_blocked_partner_chest_at(w, dim, bx, by, bz - 1, is_trapped);
 }
 
+fn jvwi_is_tnt_block(blk: u16) -> bool {
+    if blk == blocks::TNT { return true; }
+    if blocks::is_air_like(blk) { return false; }
+    g_pwi_name.clear();
+    blocks::append_name(blk, g_pwi_name);
+    return g_pwi_name == "minecraft:tnt";
+}
+
 // Dimension-aware UseItemOn resync helper reusing g_pwi_pkt so Nether/End functional
 // interactions do not overwrite client blocks with Overworld state at the same coordinates.
 fn send_use_item_on_resync_dim(c: JavaConn&, w: world::World&, dim: i32, bx: i32, by: i32, bz: i32, face: i32) {
     let ax, ay, az = java_offset_by_face(bx, by, bz, face);
     g_pwi_pkt.clear();
     java_packets::encode_block_update(g_pwi_pkt, bx, by, bz, world::get_block_dim(w, dim, bx, by, bz));
-    if ax != bx || ay != by || az != bz {
+    if (ax != bx || ay != by || az != bz) && ay >= chunk::dim_min_y(dim) && ay <= chunk::dim_max_y(dim) {
         java_packets::encode_block_update(g_pwi_pkt, ax, ay, az, world::get_block_dim(w, dim, ax, ay, az));
     }
     send_conn(c, g_pwi_pkt);
@@ -218,18 +226,20 @@ fn handle_play_use_item_on_inner(
         return;
     }
     let pdim = pmgr.players[c.player_idx].dim;
-    if hand != 0 {
-        // Offhand UseItemOn often fires right after main-hand placement/interact;
-        // do not re-open containers or place from main hand on offhand packets.
-        send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
-        return;
-    }
-    if by < chunk::MIN_Y || by > chunk::MAX_Y {
+    let dim_min_y = chunk::dim_min_y(pdim);
+    let dim_max_y = chunk::dim_max_y(pdim);
+    if by < dim_min_y || by > dim_max_y {
         return;
     }
     if !within_block_interact_reach(pmgr.players[c.player_idx], bx, by, bz) {
         // Vanilla Java 26.3 ServerGamePacketListenerImpl.handleUseItemOn returns immediately
         // when out of interact reach without emitting BlockUpdate resync packets (ICR-S9-01).
+        return;
+    }
+    if hand != 0 {
+        // Offhand UseItemOn often fires right after main-hand placement/interact;
+        // do not re-open containers or place from main hand on offhand packets.
+        send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
         return;
     }
     let target_blk = world::get_block_dim(w, pdim, bx, by, bz);
@@ -267,9 +277,14 @@ fn handle_play_use_item_on_inner(
             let is_barrel = g_pwi_tname == "minecraft:barrel";
             let is_ender = g_pwi_tname == "minecraft:ender_chest";
             let is_trapped = g_pwi_tname == "minecraft:trapped_chest";
+            let is_spectator = pmgr.players[c.player_idx].gamemode == GM_SPECTATOR;
+            if is_ender && is_spectator {
+                send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
+                return;
+            }
             let is_lid_chest = !is_barrel && !is_shulker;
-            var chest_blocked = is_lid_chest && by < chunk::MAX_Y && blocks::is_redstone_solid(world::get_block_dim(w, pdim, bx, by + 1, bz));
-            if !chest_blocked && is_lid_chest && !is_ender && by < chunk::MAX_Y {
+            var chest_blocked = is_lid_chest && by < dim_max_y && blocks::is_redstone_solid(world::get_block_dim(w, pdim, bx, by + 1, bz));
+            if !chest_blocked && is_lid_chest && !is_ender && by < dim_max_y {
                 if pwi_has_blocked_partner_chest(w, pdim, bx, by, bz, is_trapped) {
                     chest_blocked = true;
                 }
@@ -313,7 +328,7 @@ fn handle_play_use_item_on_inner(
             // Do not synthesize structure loot from nearby blocks on open (BH-R1-207):
             // unopened chests keep only persisted contents / immutable generation-time loot.
             let cidx = container::ensure_chest_dim(containers, pdim, bx, by, bz);
-            if is_barrel {
+            if is_barrel && !is_spectator {
                 let _ = set_barrel_open_state_dim(s, w, pmgr, pdim, bx, by, bz, true);
             }
             g_pwi_pkt.clear();
@@ -399,13 +414,29 @@ fn handle_play_use_item_on_inner(
             return;
         }
         if player::is_bed_block(target_blk) && pdim == world::DIM_OVERWORLD {
-            let is_night = world::can_sleep(w);
-            let _ = player::start_sleep(pmgr.players[c.player_idx], bx, by, bz, target_blk, is_night);
-            let _ = command::trigger_sleep_in_bed(command::g_advancements, pmgr.players[c.player_idx].username);
-            if g_pwi_tname != "minecraft:straw_bed" {
+            let bed_res = interact::interact_bed(w, pdim, bx, by, bz);
+            if bed_res.is_bed_occupied {
                 g_pwi_pkt.clear();
-                java_packets::encode_system_chat(g_pwi_pkt, "Respawn point set", false);
+                java_packets::encode_system_chat(g_pwi_pkt, "This bed is occupied", true);
                 send_conn(c, g_pwi_pkt);
+                send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
+                return;
+            }
+            if !pmgr.players[c.player_idx].sleeping {
+                let is_night = world::can_sleep(w);
+                let slept = player::start_sleep(pmgr.players[c.player_idx], bx, by, bz, target_blk, is_night);
+                if g_pwi_tname != "minecraft:straw_bed" {
+                    g_pwi_pkt.clear();
+                    java_packets::encode_system_chat(g_pwi_pkt, "Respawn point set", false);
+                    send_conn(c, g_pwi_pkt);
+                }
+                if slept {
+                    let _ = command::trigger_sleep_in_bed(command::g_advancements, pmgr.players[c.player_idx].username);
+                } else {
+                    g_pwi_pkt.clear();
+                    java_packets::encode_system_chat(g_pwi_pkt, "You can sleep only at night or during thunderstorms", true);
+                    send_conn(c, g_pwi_pkt);
+                }
             }
             send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
             return;
@@ -702,7 +733,7 @@ fn handle_play_use_item_on_inner(
             blocks::append_canonical_state(new_st, g_pwi_canon);
             if is_java_door_name(g_pwi_name) {
                 let other_y = if java_has_sub(g_pwi_canon, "half=lower") { by + 1 } else { by - 1 };
-                if other_y >= chunk::MIN_Y && other_y <= chunk::MAX_Y {
+                if other_y >= dim_min_y && other_y <= dim_max_y {
                     broadcast_block_update_dim(s, pmgr, pdim, bx, other_y, bz, world::get_block_dim(w, pdim, bx, other_y, bz));
                 }
             }
@@ -732,19 +763,35 @@ fn handle_play_use_item_on_inner(
         return;
     }
     let slot = pmgr.players[c.player_idx].selected_slot as i64;
-    if target_blk == blocks::TNT && slot >= 0 && slot < player::HOTBAR_SIZE {
+    if jvwi_is_tnt_block(target_blk) && slot >= 0 && slot < player::HOTBAR_SIZE {
         let held_ign = pmgr.players[c.player_idx].inventory[slot];
         if !item::is_empty(held_ign) {
             pwi_ensure_item_ids();
-            if (g_pwi_flint_and_steel != item::ITEM_AIR && held_ign.item_id == g_pwi_flint_and_steel)
-                || (g_pwi_fire_charge != item::ITEM_AIR && held_ign.item_id == g_pwi_fire_charge)
-            {
-                let _ = combat_sim::spawn_primed_tnt_default_dim(combat_sim::g_primed_tnt, w, pdim, bx, by, bz);
-                broadcast_block_update_dim(s, pmgr, pdim, bx, by, bz, blocks::AIR);
-                g_pwi_pkt.clear();
-                java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
-                broadcast_play_except_dim(s, pmgr, pdim, c.fd, g_pwi_pkt);
-                pmgr.players[c.player_idx].pending_swing = true;
+            let is_flint = g_pwi_flint_and_steel != item::ITEM_AIR && held_ign.item_id == g_pwi_flint_and_steel;
+            let is_fire_charge = g_pwi_fire_charge != item::ITEM_AIR && held_ign.item_id == g_pwi_fire_charge;
+            if is_flint || is_fire_charge {
+                let tnt_id = combat_sim::spawn_primed_tnt_default_dim(combat_sim::g_primed_tnt, w, pdim, bx, by, bz);
+                if tnt_id >= 0 {
+                    if world::get_block_dim(w, pdim, bx, by, bz) != blocks::AIR {
+                        world::set_block_dim(w, pdim, bx, by, bz, blocks::AIR);
+                    }
+                    broadcast_block_update_dim(s, pmgr, pdim, bx, by, bz, blocks::AIR);
+                    g_pwi_pkt.clear();
+                    java_packets::encode_sound(g_pwi_pkt, "minecraft:entity.tnt.primed", SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, 1.0, 1.0, 0);
+                    broadcast_play_dim(s, pmgr, pdim, g_pwi_pkt);
+                    if is_fire_charge && pmgr.players[c.player_idx].gamemode != GM_CREATIVE && pmgr.players[c.player_idx].inventory[slot].count > 0 {
+                        pmgr.players[c.player_idx].inventory[slot].count--;
+                        if pmgr.players[c.player_idx].inventory[slot].count == 0 {
+                            pmgr.players[c.player_idx].inventory[slot] = item::empty_stack();
+                        }
+                        c.state_id++;
+                        sync_hotbar(c, pmgr.players[c.player_idx]);
+                    }
+                    g_pwi_pkt.clear();
+                    java_packets::encode_entity_animation(g_pwi_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
+                    broadcast_play_except_dim(s, pmgr, pdim, c.fd, g_pwi_pkt);
+                    pmgr.players[c.player_idx].pending_swing = true;
+                }
                 send_use_item_on_resync_dim(c, w, pdim, bx, by, bz, face);
                 return;
             }
@@ -772,8 +819,14 @@ fn handle_play_use_item_on_inner(
         held_before_place = pmgr.players[c.player_idx].inventory[slot].item_id;
     }
     if held_before_place != item::ITEM_AIR {
+        let prev_swing = pmgr.players[c.player_idx].pending_swing;
+        pmgr.players[c.player_idx].pending_swing = false;
         place_java_block(s, c, slot, bx, by, bz, face, cy, target_blk, w, pmgr, containers);
-        if pwi_is_seed_item(held_before_place) {
+        let placed = pmgr.players[c.player_idx].pending_swing;
+        if prev_swing {
+            pmgr.players[c.player_idx].pending_swing = true;
+        }
+        if placed && pwi_is_seed_item(held_before_place) {
             let _ = command::trigger_plant_seed(command::g_advancements, pmgr.players[c.player_idx].username);
         }
     }
