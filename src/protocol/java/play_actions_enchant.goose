@@ -90,6 +90,57 @@ fn reroll_player_enchantment_seed(entity_id: i32, w: world::World&) -> i32 {
     return fresh;
 }
 
+// Translates internal 1-based `enchant::ENCH_*` IDs (1..43) to canonical 0-based Java 26.3
+// (Protocol 777) `minecraft:enchantment` synchronized registry ordinals (0..42), or -1 if none.
+fn enchant_id_to_java_protocol_ordinal(ench_id: u8) -> i16 {
+    return match ench_id {
+        enchant::ENCH_AQUA_AFFINITY => 0,
+        enchant::ENCH_BANE_OF_ARTHROPODS => 1,
+        enchant::ENCH_BINDING_CURSE => 2,
+        enchant::ENCH_BLAST_PROTECTION => 3,
+        enchant::ENCH_BREACH => 4,
+        enchant::ENCH_CHANNELING => 5,
+        enchant::ENCH_DENSITY => 6,
+        enchant::ENCH_DEPTH_STRIDER => 7,
+        enchant::ENCH_EFFICIENCY => 8,
+        enchant::ENCH_FEATHER_FALLING => 9,
+        enchant::ENCH_FIRE_ASPECT => 10,
+        enchant::ENCH_FIRE_PROTECTION => 11,
+        enchant::ENCH_FLAME => 12,
+        enchant::ENCH_FORTUNE => 13,
+        enchant::ENCH_FROST_WALKER => 14,
+        enchant::ENCH_IMPALING => 15,
+        enchant::ENCH_INFINITY => 16,
+        enchant::ENCH_KNOCKBACK => 17,
+        enchant::ENCH_LOOTING => 18,
+        enchant::ENCH_LOYALTY => 19,
+        enchant::ENCH_LUCK_OF_THE_SEA => 20,
+        enchant::ENCH_LUNGE => 21,
+        enchant::ENCH_LURE => 22,
+        enchant::ENCH_MENDING => 23,
+        enchant::ENCH_MULTISHOT => 24,
+        enchant::ENCH_PIERCING => 25,
+        enchant::ENCH_POWER => 26,
+        enchant::ENCH_PROJECTILE_PROTECTION => 27,
+        enchant::ENCH_PROTECTION => 28,
+        enchant::ENCH_PUNCH => 29,
+        enchant::ENCH_QUICK_CHARGE => 30,
+        enchant::ENCH_RESPIRATION => 31,
+        enchant::ENCH_RIPTIDE => 32,
+        enchant::ENCH_SHARPNESS => 33,
+        enchant::ENCH_SILK_TOUCH => 34,
+        enchant::ENCH_SMITE => 35,
+        enchant::ENCH_SOUL_SPEED => 36,
+        enchant::ENCH_SWEEPING_EDGE => 37,
+        enchant::ENCH_SWIFT_SNEAK => 38,
+        enchant::ENCH_THORNS => 39,
+        enchant::ENCH_UNBREAKING => 40,
+        enchant::ENCH_VANISHING_CURSE => 41,
+        enchant::ENCH_WIND_BURST => 42,
+        _ => ENCHANT_CLUE_NONE,
+    };
+}
+
 // Recompute Enchanting Table tier costs, enchantment seed, and clues, writing ContainerSetData packets into `pkt`.
 fn encode_refresh_enchant_offers(c: JavaConn&, w: world::World&, pkt: u8[>..]&) {
     let wid = c.open_window_id;
@@ -123,22 +174,42 @@ fn encode_refresh_enchant_offers(c: JavaConn&, w: world::World&, pkt: u8[>..]&) 
             java_packets::encode_set_container_data(pkt, wid, ENCHANT_PROP_CLUE_ID_BASE + (t as i16), ENCHANT_CLUE_NONE);
             java_packets::encode_set_container_data(pkt, wid, ENCHANT_PROP_CLUE_LVL_BASE + (t as i16), ENCHANT_CLUE_NONE);
         } else {
-            var slot_rng = rng { (seed as u64) + ((t as u64) + 1) * 31 };
-            let eid, elvl = enchant::roll_enchant(c.enchant_slots[0].item_id, t as i32, slot_rng);
-            c.enchant_ids[t] = eid;
-            c.enchant_lvls[t] = elvl;
-            java_packets::encode_set_container_data(
-                pkt,
-                wid,
-                ENCHANT_PROP_CLUE_ID_BASE + (t as i16),
-                if eid > 0 { eid as i16 } else { ENCHANT_CLUE_NONE },
+            let rolled = enchant::select_enchantments_java(
+                seed as i64,
+                t as i32,
+                costs[t],
+                c.enchant_slots[0].item_id,
             );
-            java_packets::encode_set_container_data(
-                pkt,
-                wid,
-                ENCHANT_PROP_CLUE_LVL_BASE + (t as i16),
-                if elvl > 0 { elvl as i16 } else { ENCHANT_CLUE_NONE },
-            );
+            if rolled.entries.len == 0 {
+                c.enchant_ids[t] = 0;
+                c.enchant_lvls[t] = 0;
+                java_packets::encode_set_container_data(pkt, wid, ENCHANT_PROP_CLUE_ID_BASE + (t as i16), ENCHANT_CLUE_NONE);
+                java_packets::encode_set_container_data(pkt, wid, ENCHANT_PROP_CLUE_LVL_BASE + (t as i16), ENCHANT_CLUE_NONE);
+            } else {
+                let clue = rolled.entries[0];
+                let wire_clue_id = enchant_id_to_java_protocol_ordinal(clue.id);
+                if wire_clue_id < 0 || clue.level == 0 {
+                    c.enchant_ids[t] = 0;
+                    c.enchant_lvls[t] = 0;
+                    java_packets::encode_set_container_data(pkt, wid, ENCHANT_PROP_CLUE_ID_BASE + (t as i16), ENCHANT_CLUE_NONE);
+                    java_packets::encode_set_container_data(pkt, wid, ENCHANT_PROP_CLUE_LVL_BASE + (t as i16), ENCHANT_CLUE_NONE);
+                } else {
+                    c.enchant_ids[t] = clue.id;
+                    c.enchant_lvls[t] = clue.level;
+                    java_packets::encode_set_container_data(
+                        pkt,
+                        wid,
+                        ENCHANT_PROP_CLUE_ID_BASE + (t as i16),
+                        wire_clue_id,
+                    );
+                    java_packets::encode_set_container_data(
+                        pkt,
+                        wid,
+                        ENCHANT_PROP_CLUE_LVL_BASE + (t as i16),
+                        clue.level as i16,
+                    );
+                }
+            }
         }
     }
 }

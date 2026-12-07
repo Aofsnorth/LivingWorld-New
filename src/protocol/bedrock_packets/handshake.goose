@@ -272,7 +272,7 @@ fn encode_start_game_with_weather_dim(
         rain_level,
         lightning_level,
         bedrock_dim,
-        true,
+        false,
         BEDROCK_DIFFICULTY_NORMAL,
         BEDROCK_GEN_OVERWORLD,
     );

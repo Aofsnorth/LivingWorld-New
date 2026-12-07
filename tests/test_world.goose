@@ -287,11 +287,11 @@ fn test_randomticks_redstone_and_support() {
     world::set_block(w, 5, -60, 5, blocks::REDSTONE_TORCH);
     world::set_block(w, 6, -60, 5, blocks::REDSTONE_WIRE);
     world::set_block(w, 7, -60, 5, blocks::REDSTONE_LAMP);
-    world::set_block(w, 6, -60, 6, blocks::TNT);
+    world::set_block(w, 5, -60, 6, blocks::TNT);
     let tnt_u_i = blocks::id_by_state_str("minecraft:tnt[unstable=true]");
     assert(tnt_u_i >= 0);
     let tnt_unstable = tnt_u_i as u16;
-    world::set_block(w, 6, -60, 4, tnt_unstable);
+    world::set_block(w, 5, -60, 4, tnt_unstable);
     var r_chg: redstone::ChangedBlock[>..] = [];
     var r_tnt: redstone::ChangedBlock[>..] = [];
     let updated = redstone::propagate_collect(w, 5, -60, 5, r_chg, r_tnt);
@@ -300,8 +300,8 @@ fn test_randomticks_redstone_and_support() {
     var saw_std_tnt = false;
     var saw_uns_tnt = false;
     for t in r_tnt {
-        if t.x == 6 && t.y == -60 && t.z == 6 && t.state == blocks::TNT { saw_std_tnt = true; }
-        if t.x == 6 && t.y == -60 && t.z == 4 && t.state == tnt_unstable { saw_uns_tnt = true; }
+        if t.x == 5 && t.y == -60 && t.z == 6 && t.state == blocks::TNT { saw_std_tnt = true; }
+        if t.x == 5 && t.y == -60 && t.z == 4 && t.state == tnt_unstable { saw_uns_tnt = true; }
     }
     assert(saw_std_tnt && saw_uns_tnt);
 

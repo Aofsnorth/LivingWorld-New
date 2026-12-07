@@ -73,6 +73,15 @@ struct SctpAssoc {
     ooo_buf:            SctpOooEntry[16]      = [SctpOooEntry {}; 16],
     dcep_pending_count: i64                   = 0,
     dcep_pending_retx:  SctpPendingDcepAck[4] = [SctpPendingDcepAck {}; 4],
+    retx_reset_pending: bool                  = false,
+    restart_pending:    bool                  = false,
+    restart_local_tag:  u32                   = 0,
+    restart_remote_tag: u32                   = 0,
+    restart_local_tsn:  u32                   = 0,
+    restart_init_tsn:   u32                   = 0,
+    restart_a_rwnd:     u32                   = 0,
+    restart_cookie:     u8[8]                 = [0; 8],
+    restart_cookie_set: bool                  = false,
     cc: SctpCcState = SctpCcState {
         rto_ms:     SCTP_RTO_INIT_NS / SCTP_NS_PER_MS,
         rto_min_ms: SCTP_RTO_INIT_NS / SCTP_NS_PER_MS,
@@ -207,6 +216,40 @@ fn sctp_reset_cookie(assoc: SctpAssoc&) {
     assoc.state_cookie_set = false;
 }
 
+fn sctp_reset_restart_state(assoc: SctpAssoc&) {
+    assoc.restart_pending = false;
+    assoc.restart_local_tag = 0;
+    assoc.restart_remote_tag = 0;
+    assoc.restart_local_tsn = 0;
+    assoc.restart_init_tsn = 0;
+    assoc.restart_a_rwnd = 0;
+    for i in SCTP_STATE_COOKIE_LEN {
+        assoc.restart_cookie[i] = 0;
+    }
+    assoc.restart_cookie_set = false;
+}
+
+fn sctp_generate_restart_cookie(assoc: SctpAssoc&) -> bool {
+    for i in SCTP_STATE_COOKIE_LEN {
+        assoc.restart_cookie[i] = 0;
+    }
+    assoc.restart_cookie_set = false;
+    g_sctp_cookie_rnd.clear();
+    auth::random_bytes(SCTP_STATE_COOKIE_LEN, g_sctp_cookie_rnd);
+    if g_sctp_cookie_rnd.len != SCTP_STATE_COOKIE_LEN {
+        for i in g_sctp_cookie_rnd.len { g_sctp_cookie_rnd[i] = 0; }
+        g_sctp_cookie_rnd.clear();
+        return false;
+    }
+    for i in SCTP_STATE_COOKIE_LEN {
+        assoc.restart_cookie[i] = g_sctp_cookie_rnd[i];
+    }
+    for i in g_sctp_cookie_rnd.len { g_sctp_cookie_rnd[i] = 0; }
+    g_sctp_cookie_rnd.clear();
+    assoc.restart_cookie_set = true;
+    return true;
+}
+
 fn sctp_generate_cookie(assoc: SctpAssoc&) -> bool {
     sctp_reset_cookie(assoc);
     g_sctp_cookie_rnd.clear();
@@ -225,29 +268,33 @@ fn sctp_generate_cookie(assoc: SctpAssoc&) -> bool {
     return true;
 }
 
-fn sctp_append_init_ack(out: u8[>..]&, assoc: SctpAssoc&) {
+fn sctp_append_init_ack_with_params(out: u8[>..]&, local_tag: u32, local_tsn: u32, cookie: const u8[:]) {
     // 20-byte INIT-ACK fixed header + 12-byte State Cookie TLV (4B header + 8B random cookie)
     // + 4-byte Forward-TSN-Supported TLV
     let chunk_len: u16 = 36;
     out.push(SCTP_CHUNK_INIT_ACK);
     out.push(0);
     binary::write_u16be(out, chunk_len);
-    binary::write_u32be(out, assoc.local_tag);
+    binary::write_u32be(out, local_tag);
     binary::write_u32be(out, SCTP_A_RWND);
     binary::write_u16be(out, SCTP_NUM_STREAMS);
     binary::write_u16be(out, SCTP_NUM_STREAMS);
-    binary::write_u32be(out, assoc.local_tsn);
+    binary::write_u32be(out, local_tsn);
 
     // Random 64-bit State Cookie parameter (type 0x0007, length 12)
     binary::write_u16be(out, SCTP_PARAM_STATE_COOKIE);
     binary::write_u16be(out, (4 + SCTP_STATE_COOKIE_LEN) as u16);
     for i in SCTP_STATE_COOKIE_LEN {
-        out.push(assoc.state_cookie[i]);
+        out.push(cookie[i]);
     }
 
     // RFC 3758 / RFC 8831 Forward-TSN-Supported parameter (type 0xC000, len 4)
     binary::write_u16be(out, SCTP_PARAM_FORWARD_TSN_SUPPORT);
     binary::write_u16be(out, 4);
+}
+
+fn sctp_append_init_ack(out: u8[>..]&, assoc: SctpAssoc&) {
+    sctp_append_init_ack_with_params(out, assoc.local_tag, assoc.local_tsn, assoc.state_cookie);
 }
 
 // --- Inbound Packet Processing ---
@@ -515,6 +562,8 @@ fn sctp_handle_packet(
             } else if assoc.local_tag != 0 && pkt_vtag != assoc.local_tag {
                 return false;
             }
+        } else if first_type == SCTP_CHUNK_COOKIE_ECHO && assoc.restart_pending && assoc.restart_local_tag != 0 && pkt_vtag == assoc.restart_local_tag {
+            // RFC 4960 s5.2.2: COOKIE-ECHO for a pending restart carries the restart initiate tag.
         } else if assoc.local_tag != 0 && pkt_vtag != assoc.local_tag {
             return false;
         }
@@ -542,50 +591,113 @@ fn sctp_handle_packet(
                 return false;
             }
 
-            assoc.remote_tag = init_tag;
-            sctp_sack_init(assoc.sack_tracker, init_tsn);
-            assoc.remote_tsn = assoc.sack_tracker.cum_tsn_ack;
-            assoc.has_remote_tsn = false;
-            assoc.has_cum_acked = false;
-            assoc.cum_tsn_acked = 0;
-            sctp_init_cc(assoc, init_a_rwnd);
-            assoc.next_deliver_tsn = init_tsn;
-            assoc.has_next_deliver = true;
-            assoc.established = false;
-            assoc.reliable_open = false;
-            assoc.unreliable_open = false;
-            assoc.reliable_ssn = 0;
-            assoc.unreliable_ssn = 0;
-            assoc.frag_active = false;
-            assoc.sctp_in_msg = false;
-            assoc.sctp_seg_rem = 0;
-            assoc.frag_buf.clear();
-            if assoc.local_tag == 0 {
-                assoc.local_tag = (init_tag ^ 0x5A3C96F1) | 1;
-            }
-            if assoc.local_tsn == 0 {
-                assoc.local_tsn = (init_tsn ^ 0x13572468) | 1;
-            }
-            if !sctp_generate_cookie(assoc) {
-                return false;
-            }
+            // RFC 4960 s5.2.2: An INIT on an established association replies with INIT-ACK
+            // without mutating or tearing down the live association until a valid COOKIE-ECHO arrives.
+            if assoc.established {
+                var r_ltag = (init_tag ^ 0x5A3C96F1) | 1;
+                if r_ltag == assoc.local_tag {
+                    r_ltag = (r_ltag ^ 0x00010002) | 1;
+                }
+                let r_ltsn = (init_tsn ^ 0x13572468) | 1;
+                if !sctp_generate_restart_cookie(assoc) {
+                    return false;
+                }
+                assoc.restart_pending = true;
+                assoc.restart_remote_tag = init_tag;
+                assoc.restart_a_rwnd = init_a_rwnd;
+                assoc.restart_init_tsn = init_tsn;
+                assoc.restart_local_tag = r_ltag;
+                assoc.restart_local_tsn = r_ltsn;
 
-            sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
-            sctp_append_init_ack(sctp_reply_out, assoc);
-            logging::info("bedrock", "NetherNet SCTP INIT received -> INIT-ACK sent");
-        } else if chunk_type == SCTP_CHUNK_COOKIE_ECHO {
-            if assoc.local_tag != 0 && pkt_vtag != assoc.local_tag { return false; }
-            if assoc.remote_tag == 0 { return false; }
-            // Legacy empty 4-byte COOKIE_ECHO preserved for tests/test_sctp_retx.goose:327-329;
-            // non-empty COOKIE_ECHO must carry the exact 8-byte random State Cookie (chunk_len == 12).
-            if chunk_len != 4 {
-                if !assoc.state_cookie_set || chunk_len != 4 + SCTP_STATE_COOKIE_LEN { return false; }
-                let cookie = pkt[off + 4..off + 4 + SCTP_STATE_COOKIE_LEN];
-                if !sctp_ct_eq(cookie, assoc.state_cookie) { return false; }
+                sctp_ensure_header(sctp_reply_out, src_port, dst_port, init_tag);
+                sctp_append_init_ack_with_params(sctp_reply_out, r_ltag, r_ltsn, assoc.restart_cookie);
+                logging::info("bedrock", "NetherNet SCTP restart INIT received -> INIT-ACK sent (live assoc preserved)");
+            } else {
+                sctp_reset_restart_state(assoc);
+                assoc.remote_tag = init_tag;
+                sctp_sack_init(assoc.sack_tracker, init_tsn);
+                assoc.remote_tsn = assoc.sack_tracker.cum_tsn_ack;
+                assoc.has_remote_tsn = false;
+                assoc.has_cum_acked = false;
+                assoc.cum_tsn_acked = 0;
+                assoc.unacked_count = 0;
+                assoc.retx_reset_pending = true;
+                sctp_init_cc(assoc, init_a_rwnd);
+                assoc.next_deliver_tsn = init_tsn;
+                assoc.has_next_deliver = true;
+                assoc.established = false;
+                assoc.reliable_open = false;
+                assoc.unreliable_open = false;
+                assoc.reliable_ssn = 0;
+                assoc.unreliable_ssn = 0;
+                assoc.frag_active = false;
+                assoc.sctp_in_msg = false;
+                assoc.sctp_seg_rem = 0;
+                assoc.frag_buf.clear();
+                if assoc.local_tag == 0 {
+                    assoc.local_tag = (init_tag ^ 0x5A3C96F1) | 1;
+                }
+                if assoc.local_tsn == 0 {
+                    assoc.local_tsn = (init_tsn ^ 0x13572468) | 1;
+                }
+                if !sctp_generate_cookie(assoc) {
+                    return false;
+                }
+
+                sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
+                sctp_append_init_ack(sctp_reply_out, assoc);
+                logging::info("bedrock", "NetherNet SCTP INIT received -> INIT-ACK sent");
             }
-            assoc.established = true;
-            sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
-            sctp_append_simple_chunk(sctp_reply_out, SCTP_CHUNK_COOKIE_ACK);
+        } else if chunk_type == SCTP_CHUNK_COOKIE_ECHO {
+            if assoc.restart_pending && assoc.restart_cookie_set && pkt_vtag == assoc.restart_local_tag {
+                if chunk_len != 4 + SCTP_STATE_COOKIE_LEN { return false; }
+                let cookie = pkt[off + 4..off + 4 + SCTP_STATE_COOKIE_LEN];
+                if !sctp_ct_eq(cookie, assoc.restart_cookie) { return false; }
+
+                // RFC 4960 s5.2.4: Confirmed restart — atomically switch association state and queue retx reset.
+                assoc.local_tag = assoc.restart_local_tag;
+                assoc.local_tsn = assoc.restart_local_tsn;
+                assoc.remote_tag = assoc.restart_remote_tag;
+                for i in SCTP_STATE_COOKIE_LEN {
+                    assoc.state_cookie[i] = assoc.restart_cookie[i];
+                }
+                assoc.state_cookie_set = true;
+                sctp_sack_init(assoc.sack_tracker, assoc.restart_init_tsn);
+                assoc.remote_tsn = assoc.sack_tracker.cum_tsn_ack;
+                assoc.has_remote_tsn = false;
+                assoc.has_cum_acked = false;
+                assoc.cum_tsn_acked = 0;
+                assoc.unacked_count = 0;
+                sctp_init_cc(assoc, assoc.restart_a_rwnd);
+                assoc.next_deliver_tsn = assoc.restart_init_tsn;
+                assoc.has_next_deliver = true;
+                assoc.reliable_open = false;
+                assoc.unreliable_open = false;
+                assoc.reliable_ssn = 0;
+                assoc.unreliable_ssn = 0;
+                assoc.frag_active = false;
+                assoc.sctp_in_msg = false;
+                assoc.sctp_seg_rem = 0;
+                assoc.frag_buf.clear();
+                assoc.retx_reset_pending = true;
+                sctp_reset_restart_state(assoc);
+                assoc.established = true;
+                sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
+                sctp_append_simple_chunk(sctp_reply_out, SCTP_CHUNK_COOKIE_ACK);
+            } else {
+                if assoc.local_tag != 0 && pkt_vtag != assoc.local_tag { return false; }
+                if assoc.remote_tag == 0 { return false; }
+                // Legacy empty 4-byte COOKIE_ECHO preserved for tests/test_sctp_retx.goose:327-329;
+                // non-empty COOKIE_ECHO must carry the exact 8-byte random State Cookie (chunk_len == 12).
+                if chunk_len != 4 {
+                    if !assoc.state_cookie_set || chunk_len != 4 + SCTP_STATE_COOKIE_LEN { return false; }
+                    let cookie = pkt[off + 4..off + 4 + SCTP_STATE_COOKIE_LEN];
+                    if !sctp_ct_eq(cookie, assoc.state_cookie) { return false; }
+                }
+                assoc.established = true;
+                sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
+                sctp_append_simple_chunk(sctp_reply_out, SCTP_CHUNK_COOKIE_ACK);
+            }
         } else if chunk_type == SCTP_CHUNK_HEARTBEAT {
             if assoc.local_tag == 0 || assoc.remote_tag == 0 { return false; }
             let hb_payload = pkt[off + 4..off + chunk_len];
@@ -989,6 +1101,10 @@ fn sctp_flush_pending_dcep_retx(assoc: SctpAssoc&, ring: SctpRetxRing&, now_ns: 
 }
 
 fn sctp_process_packet_sacks(assoc: SctpAssoc&, ring: SctpRetxRing&, pkt: const u8[:], now_ns: i64) -> i32 {
+    if assoc.retx_reset_pending {
+        sctp_retx_reset(ring, assoc);
+        assoc.retx_reset_pending = false;
+    }
     let _ = sctp_flush_pending_dcep_retx(assoc, ring, now_ns);
     if pkt.len < SCTP_HEADER_LEN { return 0; }
     var fast_ready: i32 = 0;
@@ -1010,6 +1126,10 @@ fn sctp_process_packet_sacks(assoc: SctpAssoc&, ring: SctpRetxRing&, pkt: const 
 }
 
 fn sctp_pop_fast_retx(ring: SctpRetxRing&, assoc: SctpAssoc&, now_ns: i64, out_pkt: u8[>..]&) -> bool {
+    if assoc.retx_reset_pending {
+        sctp_retx_reset(ring, assoc);
+        assoc.retx_reset_pending = false;
+    }
     let _ = sctp_flush_pending_dcep_retx(assoc, ring, now_ns);
     out_pkt.clear();
     for i in SCTP_RETX_SLOTS {
@@ -1030,6 +1150,10 @@ fn sctp_pop_fast_retx(ring: SctpRetxRing&, assoc: SctpAssoc&, now_ns: i64, out_p
 }
 
 fn sctp_pop_rto_retx(ring: SctpRetxRing&, assoc: SctpAssoc&, now_ns: i64, out_pkt: u8[>..]&) -> bool {
+    if assoc.retx_reset_pending {
+        sctp_retx_reset(ring, assoc);
+        assoc.retx_reset_pending = false;
+    }
     let _ = sctp_flush_pending_dcep_retx(assoc, ring, now_ns);
     out_pkt.clear();
     var best_idx: i64 = -1;

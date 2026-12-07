@@ -39,6 +39,8 @@ const RAKNET_MAX_ACK_OPS_PER_PKT:     i64 = 512;
 const RAKNET_MAX_NACK_RESENDS_PER_PKT: i64 = 32;
 const RAKNET_MAX_NACK_RESENDS_LIVE:    i64 = 128;
 const RAKNET_RETX_TIMEOUT_NS:          i64 = 120000000;
+const RAKNET_RETX_TIMEOUT_MAX_NS:      i64 = 1000000000; // 1s backoff cap (~21.8s total across 24 retries)
+const RAKNET_NACK_COOLDOWN_NS:         i64 = 50000000;   // 50ms per-frame NACK resend cooldown
 const RAKNET_RETX_MAX_RETRIES:         u8  = 24;
 const RAKNET_RETX_BURST_CAP:           i32 = 64;
 const RAKNET_RETX_BUDGET_NS:           i64 = 4000000; // 4ms cap so retx never stalls the 50ms tick loop
@@ -151,6 +153,14 @@ fn peer_retx_in_flight(s: Server&, peer_idx: i64) -> i32 {
 fn retx_window_over_soft_cap(peer_idx: i64) -> bool {
     if peer_idx < 0 || peer_idx >= RAKNET_MAX_PEERS { return false; }
     return g_rak_retx_win[peer_idx].in_flight >= RAKNET_RETX_WINDOW_SOFT_CAP;
+}
+
+// Compute bounded exponential backoff interval for timeout-driven RakNet retransmissions.
+// 120ms -> 240ms -> 480ms -> 960ms -> 1000ms cap (~21.8s total across 24 retries).
+fn raknet_retx_interval_ns(retries: u8) -> i64 {
+    let shift: u8 = if retries > 4 { 4 } else { retries };
+    let interval = RAKNET_RETX_TIMEOUT_NS << (shift as i64);
+    return if interval > RAKNET_RETX_TIMEOUT_MAX_NS { RAKNET_RETX_TIMEOUT_MAX_NS } else { interval };
 }
 
 fn rak_recv_window_reset(win: RakRecvWindow&) {
@@ -512,6 +522,17 @@ fn handle_ack_nack(s: Server&, peer_idx: i64, data: const u8[:], is_nack: bool) 
                                 if g_rak_retx_win[peer_idx].in_flight > 0 { g_rak_retx_win[peer_idx].in_flight--; }
                                 g_rak_retx_win[peer_idx].expired_frames++;
                             }
+                            // Dropping an un-ACKed reliable ordered frame leaves an unrecoverable
+                            // ordering gap on channel 0; terminate the peer cleanly via poll().
+                            if peer_idx < s.peers.len {
+                                s.peers[peer_idx].pending_disconnect = true;
+                            }
+                        } else if g_retx[peer_idx].entries[slot].retries > 0
+                            && now >= g_retx[peer_idx].entries[slot].sent_ns
+                            && (now - g_retx[peer_idx].entries[slot].sent_ns) < RAKNET_NACK_COOLDOWN_NS
+                        {
+                            // Enforce per-frame NACK resend cooldown to prevent immediate expiry
+                            // or resend amplification from back-to-back NACKs for the same seq.
                         } else if !live_connected || (clock_ns() - budget_t0) < RAKNET_RETX_BUDGET_NS {
                             let flen = g_retx[peer_idx].entries[slot].len as i64;
                             g_retx[peer_idx].entries[slot].sent_ns = now;
@@ -542,8 +563,9 @@ fn handle_ack_nack(s: Server&, peer_idx: i64, data: const u8[:], is_nack: bool) 
     }
 }
 
-// Periodically retransmit un-ACKed RakNet frames (after 120ms, 4ms time budget) so pausing/packet loss
-// can never permanently stall ReliableOrdered channel 0 or overrun the 50ms tick loop.
+// Periodically retransmit un-ACKed RakNet frames with bounded exponential backoff (120ms -> 1s cap,
+// 4ms time budget) so pausing/packet loss cannot stall ReliableOrdered channel 0 or overrun the 50ms
+// tick loop, and trigger pending_disconnect if a reliable frame exhausts max retries.
 fn tick_retx(s: Server&) {
     if s.udp_fd < 0 || !has_active_peers(s) { return; }
     let budget_t0 = clock_ns();
@@ -559,13 +581,17 @@ fn tick_retx(s: Server&) {
         for slot in RETX_SLOTS {
             if !g_retx[pi].entries[slot].valid { continue; }
             seen_valid++;
-            if now - g_retx[pi].entries[slot].sent_ns >= RAKNET_RETX_TIMEOUT_NS {
+            let retry_interval = raknet_retx_interval_ns(g_retx[pi].entries[slot].retries);
+            if now - g_retx[pi].entries[slot].sent_ns >= retry_interval {
                 if g_retx[pi].entries[slot].retries >= RAKNET_RETX_MAX_RETRIES {
                     g_retx[pi].entries[slot].valid = false;
                     if pi < RAKNET_MAX_PEERS {
                         if g_rak_retx_win[pi].in_flight > 0 { g_rak_retx_win[pi].in_flight--; }
                         g_rak_retx_win[pi].expired_frames++;
                     }
+                    // Dropping an un-ACKed reliable ordered frame leaves an unrecoverable
+                    // ordering gap on channel 0; terminate the peer cleanly via poll().
+                    s.peers[pi].pending_disconnect = true;
                 } else {
                     let flen = g_retx[pi].entries[slot].len as i64;
                     g_retx[pi].entries[slot].sent_ns = now;

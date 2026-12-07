@@ -179,15 +179,31 @@ fn dispatch_execute_impl(
             for c in ctxs {
                 let tgts, ok = resolve_targets_at_dim(pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
                 if !ok { return fail_cmd(res, "Invalid entity selector in /execute as"); }
-                if tgts.indices.len == 0 {
-                    apply_execute_store(c, 0);
-                }
+                var added: i64 = 0;
                 for ti in tgts.indices {
                     if next.len >= 64 { break; }
                     var nc = c;
                     copy_u8_32(nc.sender, pmgr.players[ti].username);
                     nc.is_console = false;
                     next.push(nc);
+                    added++;
+                }
+                if has_mobs {
+                    let m_tgts, ok_m = resolve_mob_targets_at_dim(mobs, pmgr, c.sender, tok, c.x, c.y, c.z, c.dim);
+                    if !ok_m { return fail_cmd(res, "Invalid entity selector in /execute as"); }
+                    for mi in m_tgts.indices {
+                        if next.len >= 64 { break; }
+                        var nc = c;
+                        var mbuf: u8[>..] = [];
+                        format(mbuf, "mob#", mobs.mobs[mi].entity_id);
+                        copy_u8_32(nc.sender, mbuf);
+                        nc.is_console = false;
+                        next.push(nc);
+                        added++;
+                    }
+                }
+                if added == 0 {
+                    apply_execute_store(c, 0);
                 }
             }
             ctxs = next;

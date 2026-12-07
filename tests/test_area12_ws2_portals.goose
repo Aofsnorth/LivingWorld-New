@@ -34,7 +34,7 @@ fn test_dimension_specs() {
 
     let ne = dimension::spec(dimension::DimensionKind.Nether);
     assert(ne.id == "minecraft:the_nether");
-    assert(ne.min_y == 0 && ne.height == 128 && ne.sea_level == 31);
+    assert(ne.min_y == 0 && ne.height == 256 && ne.sea_level == 32);
     assert(!ne.has_skylight && ne.has_ceiling);
     assert(ne.coordinate_scale == 8.0);
 

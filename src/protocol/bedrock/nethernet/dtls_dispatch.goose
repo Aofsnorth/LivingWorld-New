@@ -182,7 +182,241 @@ fn dtls_handle_client_finished(
     reply_out.append(flight);
 
     sess.state = DTLS_STATE_ESTABLISHED;
+    dtls_f5_release_slot(sess);
     return true;
+}
+
+// RFC 6347 s4.2.3 + Flight 5 ordering: per-session bitmap fragment reassembly and strictly
+// ascending message_seq delivery with at-most-once handshake message type guards.
+const DTLS_F5_MAX_MSGS:     i64 = 4;
+const DTLS_F5_REASM_SLOTS:  i64 = 2;
+const DTLS_F5_BITMAP_BYTES: i64 = 512; // 512 * 8 = 4096 bytes == DTLS_REASM_CAP
+
+struct DtlsF5Msg {
+    valid:    bool       = false,
+    msg_type: u8         = 0,
+    msg_seq:  u16        = 0,
+    body:     u8[..4096] = [],
+}
+
+struct DtlsFragReasm {
+    active:         bool       = false,
+    msg_type:       u8         = 0,
+    msg_seq:        u16        = 0,
+    total_len:      i64        = 0,
+    received_bytes: i64        = 0,
+    got_bitmap:     u8[512]    = [0; 512],
+    buf:            u8[..4096] = [],
+}
+
+struct DtlsFlight5State {
+    active:        bool             = false,
+    client_random: u8[32]           = [0; 32],
+    server_random: u8[32]           = [0; 32],
+    next_seq:      u16              = 0,
+    has_next_seq:  bool             = false,
+    seen_cert:     bool             = false,
+    seen_cke:      bool             = false,
+    seen_cv:       bool             = false,
+    pending_msgs:  DtlsF5Msg[4]     = [DtlsF5Msg {}; 4],
+    reasm:         DtlsFragReasm[2] = [DtlsFragReasm {}; 2],
+}
+
+var g_dtls_f5: DtlsFlight5State[>..] = [];
+var g_dtls_ch_reasm = DtlsFragReasm {};
+var g_dtls_f5_drain: u8[>..] = [];
+
+fn dtls_frag_reasm_reset(r: DtlsFragReasm&) {
+    r.active = false;
+    r.msg_type = 0;
+    r.msg_seq = 0;
+    r.total_len = 0;
+    r.received_bytes = 0;
+    for i in DTLS_F5_BITMAP_BYTES { r.got_bitmap[i] = 0; }
+    r.buf.clear();
+}
+
+fn dtls_frag_reasm_feed(
+    r:        DtlsFragReasm&,
+    msg_type: u8,
+    msg_seq:  u16,
+    body_len: i64,
+    frag_off: i64,
+    frag_len: i64,
+    hbody:    const u8[:],
+    full_out: u8[>..]&,
+) -> bool {
+    if !r.active || r.msg_type != msg_type || r.msg_seq != msg_seq || r.total_len != body_len {
+        dtls_frag_reasm_reset(r);
+        r.active = true;
+        r.msg_type = msg_type;
+        r.msg_seq = msg_seq;
+        r.total_len = body_len;
+        for _ in body_len { r.buf.push(0); }
+    }
+    for fi in frag_len {
+        let pos = frag_off + fi;
+        r.buf[pos] = hbody[fi];
+        let bidx = pos >> 3;
+        let bmask: u8 = (1 as u8) << ((pos & 7) as u8);
+        if (r.got_bitmap[bidx] & bmask) == 0 {
+            r.got_bitmap[bidx] = r.got_bitmap[bidx] | bmask;
+            r.received_bytes++;
+        }
+    }
+    if r.received_bytes >= r.total_len {
+        full_out.clear();
+        for fi in r.total_len { full_out.push(r.buf[fi]); }
+        dtls_frag_reasm_reset(r);
+        return true;
+    }
+    return false;
+}
+
+fn dtls_f5_matches_session(st: DtlsFlight5State&, sess: DtlsSession&) -> bool {
+    for i in 32 {
+        if st.client_random[i] != sess.client_random[i] || st.server_random[i] != sess.server_random[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn dtls_f5_reset_slot(st: DtlsFlight5State&) {
+    st.active = false;
+    st.next_seq = 0;
+    st.has_next_seq = false;
+    st.seen_cert = false;
+    st.seen_cke = false;
+    st.seen_cv = false;
+    for i in DTLS_F5_MAX_MSGS {
+        st.pending_msgs[i].valid = false;
+        st.pending_msgs[i].msg_type = 0;
+        st.pending_msgs[i].msg_seq = 0;
+        st.pending_msgs[i].body.clear();
+    }
+    for i in DTLS_F5_REASM_SLOTS {
+        dtls_frag_reasm_reset(st.reasm[i]);
+    }
+}
+
+fn dtls_f5_find_slot(sess: DtlsSession&) -> i64 {
+    for i in g_dtls_f5.len {
+        if g_dtls_f5[i].active && dtls_f5_matches_session(g_dtls_f5[i], sess) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn dtls_f5_release_slot(sess: DtlsSession&) {
+    let idx = dtls_f5_find_slot(sess);
+    if idx >= 0 {
+        dtls_f5_reset_slot(g_dtls_f5[idx]);
+    }
+}
+
+fn dtls_f5_ensure_slot(sess: DtlsSession&) -> i64 {
+    let existing = dtls_f5_find_slot(sess);
+    if existing >= 0 { return existing; }
+    for i in g_dtls_f5.len {
+        if !g_dtls_f5[i].active {
+            dtls_f5_reset_slot(g_dtls_f5[i]);
+            g_dtls_f5[i].active = true;
+            for k in 32 {
+                g_dtls_f5[i].client_random[k] = sess.client_random[k];
+                g_dtls_f5[i].server_random[k] = sess.server_random[k];
+            }
+            return i;
+        }
+    }
+    if g_dtls_f5.len < NN_MAX_PEERS {
+        var st = DtlsFlight5State { active: true };
+        for k in 32 {
+            st.client_random[k] = sess.client_random[k];
+            st.server_random[k] = sess.server_random[k];
+        }
+        g_dtls_f5.push(st);
+        return g_dtls_f5.len - 1;
+    }
+    // Reuse slot 0 if all slots are full.
+    dtls_f5_reset_slot(g_dtls_f5[0]);
+    g_dtls_f5[0].active = true;
+    for k in 32 {
+        g_dtls_f5[0].client_random[k] = sess.client_random[k];
+        g_dtls_f5[0].server_random[k] = sess.server_random[k];
+    }
+    return 0;
+}
+
+fn dtls_f5_type_seen(st: DtlsFlight5State&, msg_type: u8) -> bool {
+    if msg_type == DTLS_HS_CERTIFICATE { return st.seen_cert; }
+    if msg_type == DTLS_HS_CLIENT_KEY_EXCHANGE { return st.seen_cke; }
+    if msg_type == DTLS_HS_CERTIFICATE_VERIFY { return st.seen_cv; }
+    return true;
+}
+
+fn dtls_f5_mark_type_seen(st: DtlsFlight5State&, msg_type: u8) {
+    if msg_type == DTLS_HS_CERTIFICATE { st.seen_cert = true; }
+    else if msg_type == DTLS_HS_CLIENT_KEY_EXCHANGE { st.seen_cke = true; }
+    else if msg_type == DTLS_HS_CERTIFICATE_VERIFY { st.seen_cv = true; }
+}
+
+fn dtls_f5_deliver_one(
+    sess:      DtlsSession&,
+    slot:      i64,
+    msg_type:  u8,
+    msg_seq:   u16,
+    hbody:     const u8[:],
+    reply_out: u8[>..]&,
+) -> bool {
+    if msg_seq >= 64 || dtls_f5_type_seen(g_dtls_f5[slot], msg_type) {
+        return false;
+    }
+    let bit: u64 = (1 as u64) << msg_seq;
+    if (sess.rx_msg_seq_mask & bit) != 0 {
+        return false;
+    }
+    var ok = false;
+    if msg_type == DTLS_HS_CERTIFICATE {
+        ok = dtls_handle_client_certificate(sess, msg_seq, hbody, reply_out);
+    } else if msg_type == DTLS_HS_CLIENT_KEY_EXCHANGE {
+        ok = dtls_handle_client_key_exchange(sess, msg_seq, hbody);
+    } else if msg_type == DTLS_HS_CERTIFICATE_VERIFY {
+        ok = dtls_handle_client_cert_verify(sess, msg_seq, hbody, reply_out);
+    }
+    if ok {
+        sess.rx_msg_seq_mask |= bit;
+        dtls_f5_mark_type_seen(g_dtls_f5[slot], msg_type);
+        g_dtls_f5[slot].next_seq = msg_seq + 1;
+        g_dtls_f5[slot].has_next_seq = true;
+    }
+    return ok;
+}
+
+fn dtls_f5_drain_buffered(sess: DtlsSession&, slot: i64, reply_out: u8[>..]&) {
+    var progress = true;
+    while progress && !sess.close_requested && sess.state == DTLS_STATE_HELLO_SENT {
+        progress = false;
+        for i in DTLS_F5_MAX_MSGS {
+            if !g_dtls_f5[slot].pending_msgs[i].valid { continue; }
+            let pseq = g_dtls_f5[slot].pending_msgs[i].msg_seq;
+            if g_dtls_f5[slot].has_next_seq && pseq != g_dtls_f5[slot].next_seq {
+                continue;
+            }
+            let ptype = g_dtls_f5[slot].pending_msgs[i].msg_type;
+            g_dtls_f5_drain.clear();
+            for k in g_dtls_f5[slot].pending_msgs[i].body.len {
+                g_dtls_f5_drain.push(g_dtls_f5[slot].pending_msgs[i].body[k]);
+            }
+            g_dtls_f5[slot].pending_msgs[i].valid = false;
+            g_dtls_f5[slot].pending_msgs[i].body.clear();
+            if dtls_f5_deliver_one(sess, slot, ptype, pseq, g_dtls_f5_drain, reply_out) {
+                progress = true;
+            }
+            break;
+        }
+    }
 }
 
 fn dtls_dispatch_handshake_msg(
@@ -193,7 +427,14 @@ fn dtls_dispatch_handshake_msg(
     reply_out: u8[>..]&,
 ) {
     if msg_type == DTLS_HS_CLIENT_HELLO {
-        let _ = dtls_handle_client_hello(sess, msg_seq, hbody, reply_out);
+        let was_hello = sess.state == DTLS_STATE_HELLO_SENT;
+        if dtls_handle_client_hello(sess, msg_seq, hbody, reply_out) && sess.state == DTLS_STATE_HELLO_SENT && !was_hello {
+            let slot = dtls_f5_ensure_slot(sess);
+            if !g_dtls_f5[slot].has_next_seq {
+                g_dtls_f5[slot].next_seq = msg_seq + 1;
+                g_dtls_f5[slot].has_next_seq = true;
+            }
+        }
         return;
     }
     if sess.state != DTLS_STATE_HELLO_SENT || msg_seq >= 64 {
@@ -202,24 +443,62 @@ fn dtls_dispatch_handshake_msg(
     if msg_type != DTLS_HS_CLIENT_KEY_EXCHANGE && msg_type != DTLS_HS_CERTIFICATE && msg_type != DTLS_HS_CERTIFICATE_VERIFY {
         return;
     }
-    // Deduplicate Flight 5 handshake messages (Certificate, ClientKeyExchange, CertificateVerify)
-    // by msg_seq so retransmits never double-append to handshake_transcript.
+    // Deduplicate Flight 5 handshake messages by msg_seq and enforce at-most-once message types.
     let bit: u64 = (1 as u64) << msg_seq;
     if (sess.rx_msg_seq_mask & bit) != 0 {
         return;
     }
-    if msg_type == DTLS_HS_CLIENT_KEY_EXCHANGE {
-        if dtls_handle_client_key_exchange(sess, msg_seq, hbody) {
-            sess.rx_msg_seq_mask |= bit;
+    let slot = dtls_f5_ensure_slot(sess);
+    if dtls_f5_type_seen(g_dtls_f5[slot], msg_type) {
+        return;
+    }
+    if g_dtls_f5[slot].has_next_seq && msg_seq < g_dtls_f5[slot].next_seq {
+        return;
+    }
+
+    // Buffer out-of-order Flight 5 messages (e.g. ClientKeyExchange arriving ahead of Certificate)
+    // so transcript hashing and EMS key derivation occur strictly in ascending msg_seq order.
+    var must_buffer = g_dtls_f5[slot].has_next_seq && msg_seq > g_dtls_f5[slot].next_seq;
+    if !must_buffer && !g_dtls_f5[slot].has_next_seq {
+        if msg_type == DTLS_HS_CLIENT_KEY_EXCHANGE && sess.peer_fp_set && !sess.client_cert_received && msg_seq > 0 {
+            g_dtls_f5[slot].next_seq = msg_seq - 1;
+            g_dtls_f5[slot].has_next_seq = true;
+            must_buffer = true;
+        } else if msg_type == DTLS_HS_CERTIFICATE_VERIFY && !sess.keys_derived {
+            must_buffer = true;
         }
-    } else if msg_type == DTLS_HS_CERTIFICATE {
-        if dtls_handle_client_certificate(sess, msg_seq, hbody, reply_out) {
-            sess.rx_msg_seq_mask |= bit;
+    }
+
+    if must_buffer {
+        if hbody.len > DTLS_REASM_CAP { return; }
+        var free_i: i64 = -1;
+        for i in DTLS_F5_MAX_MSGS {
+            if g_dtls_f5[slot].pending_msgs[i].valid {
+                if g_dtls_f5[slot].pending_msgs[i].msg_seq == msg_seq
+                    || g_dtls_f5[slot].pending_msgs[i].msg_type == msg_type {
+                    return;
+                }
+            } else if free_i < 0 {
+                free_i = i;
+            }
         }
-    } else if msg_type == DTLS_HS_CERTIFICATE_VERIFY {
-        if dtls_handle_client_cert_verify(sess, msg_seq, hbody, reply_out) {
-            sess.rx_msg_seq_mask |= bit;
+        if free_i >= 0 {
+            g_dtls_f5[slot].pending_msgs[free_i].valid = true;
+            g_dtls_f5[slot].pending_msgs[free_i].msg_type = msg_type;
+            g_dtls_f5[slot].pending_msgs[free_i].msg_seq = msg_seq;
+            g_dtls_f5[slot].pending_msgs[free_i].body.clear();
+            for k in hbody.len {
+                g_dtls_f5[slot].pending_msgs[free_i].body.push(hbody[k]);
+            }
         }
+        return;
+    }
+
+    if dtls_f5_deliver_one(sess, slot, msg_type, msg_seq, hbody, reply_out) {
+        dtls_f5_drain_buffered(sess, slot, reply_out);
+    }
+    if sess.close_requested {
+        dtls_f5_release_slot(sess);
     }
 }
 
@@ -314,53 +593,57 @@ fn dtls_handle_datagram(
                     hoff += DTLS_HS_HDR_LEN + frag_len;
 
                     if frag_off != 0 || frag_len != body_len {
-                        // Reassemble fragmented DTLS handshake messages (e.g. ClientHello or Client Certificate).
+                        // Bitmap-based out-of-order reassembly for fragmented DTLS handshake messages.
                         if sess.state >= DTLS_STATE_CCS_RX {
                             continue;
-                        }
-                        if msg_type != DTLS_HS_CLIENT_HELLO {
-                            if sess.state != DTLS_STATE_HELLO_SENT || msg_seq >= 64 {
-                                continue;
-                            }
-                            if msg_type != DTLS_HS_CERTIFICATE && msg_type != DTLS_HS_CLIENT_KEY_EXCHANGE && msg_type != DTLS_HS_CERTIFICATE_VERIFY {
-                                continue;
-                            }
-                            let seen_bit: u64 = (1 as u64) << msg_seq;
-                            if (sess.rx_msg_seq_mask & seen_bit) != 0 {
-                                continue;
-                            }
                         }
                         if body_len <= 0 || body_len > DTLS_REASM_CAP || frag_off < 0 || frag_len <= 0 || frag_len > body_len || frag_off > body_len - frag_len {
                             continue;
                         }
-                        if !sess.reasm_active || sess.reasm_type != msg_type || sess.reasm_seq != msg_seq || sess.reasm_total != body_len {
-                            if frag_off != 0 {
-                                continue;
+                        if msg_type == DTLS_HS_CLIENT_HELLO {
+                            var full_ch: u8[>..] = [];
+                            if dtls_frag_reasm_feed(g_dtls_ch_reasm, msg_type, msg_seq, body_len, frag_off, frag_len, hbody, full_ch) {
+                                dtls_dispatch_handshake_msg(sess, msg_type, msg_seq, full_ch, reply_out);
+                                if sess.close_requested { break; }
                             }
-                            sess.reasm_active = true;
-                            sess.reasm_type = msg_type;
-                            sess.reasm_seq = msg_seq;
-                            sess.reasm_total = body_len;
-                            sess.reasm_got = 0;
-                            sess.reasm_buf.clear();
-                            for _ in body_len { sess.reasm_buf.push(0); }
+                            continue;
                         }
-                        // RFC 6347 s4.2.3: accept contiguous or partially overlapping forward-progress fragments.
-                        if frag_off <= sess.reasm_got && frag_off + frag_len > sess.reasm_got {
-                            let skip = sess.reasm_got - frag_off;
-                            for fi in skip..frag_len {
-                                sess.reasm_buf[frag_off + fi] = hbody[fi];
+                        if sess.state != DTLS_STATE_HELLO_SENT || msg_seq >= 64 {
+                            continue;
+                        }
+                        if msg_type != DTLS_HS_CERTIFICATE && msg_type != DTLS_HS_CLIENT_KEY_EXCHANGE && msg_type != DTLS_HS_CERTIFICATE_VERIFY {
+                            continue;
+                        }
+                        let seen_bit: u64 = (1 as u64) << msg_seq;
+                        if (sess.rx_msg_seq_mask & seen_bit) != 0 {
+                            continue;
+                        }
+                        let slot = dtls_f5_ensure_slot(sess);
+                        if dtls_f5_type_seen(g_dtls_f5[slot], msg_type) {
+                            continue;
+                        }
+                        var rslot: i64 = -1;
+                        for ri in DTLS_F5_REASM_SLOTS {
+                            if g_dtls_f5[slot].reasm[ri].active
+                                && g_dtls_f5[slot].reasm[ri].msg_type == msg_type
+                                && g_dtls_f5[slot].reasm[ri].msg_seq == msg_seq
+                                && g_dtls_f5[slot].reasm[ri].total_len == body_len {
+                                rslot = ri;
+                                break;
                             }
-                            sess.reasm_got = frag_off + frag_len;
                         }
-                        if sess.reasm_got >= sess.reasm_total {
-                            var full_hs: u8[>..] = [];
-                            for fi in sess.reasm_total { full_hs.push(sess.reasm_buf[fi]); }
-                            let rtype = sess.reasm_type;
-                            let rseq = sess.reasm_seq;
-                            sess.reasm_active = false;
-                            sess.reasm_buf.clear();
-                            dtls_dispatch_handshake_msg(sess, rtype, rseq, full_hs, reply_out);
+                        if rslot < 0 {
+                            for ri in DTLS_F5_REASM_SLOTS {
+                                if !g_dtls_f5[slot].reasm[ri].active {
+                                    rslot = ri;
+                                    break;
+                                }
+                            }
+                        }
+                        if rslot < 0 { rslot = 0; }
+                        var full_hs: u8[>..] = [];
+                        if dtls_frag_reasm_feed(g_dtls_f5[slot].reasm[rslot], msg_type, msg_seq, body_len, frag_off, frag_len, hbody, full_hs) {
+                            dtls_dispatch_handshake_msg(sess, msg_type, msg_seq, full_hs, reply_out);
                             if sess.close_requested { break; }
                         }
                         continue;

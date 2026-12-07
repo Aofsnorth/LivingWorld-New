@@ -975,7 +975,12 @@ int32_t lw_ext_host_poll_io(int32_t handle, uint32_t max_frames) {
             vrc = LW_EXT_ERR_INVALID_ARG;
         }
         out_r->head = (out_r->head + 1u) % LW_EXT_RING_CAP; out_r->count--;
-        if (vrc != LW_EXT_OK) { result = s->last_error = vrc; fatal = true; break; }
+        if (vrc != LW_EXT_OK) {
+            result = s->last_error = vrc;
+            detached = lw_ext_detach_proc_locked(s);
+            fatal = true;
+            break;
+        }
         io->tx_len = LW_EXT_FRAME_HEADER_BYTES + flen; io->tx_sent = 0u;
         memcpy(io->tx_buf, raw, (size_t)io->tx_len);
     }

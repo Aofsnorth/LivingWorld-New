@@ -21,10 +21,12 @@ const TX_COMPACT_THRESHOLD:   i64 = 65536;
 const TX_BUF_MAX_BYTES:       i64 = 131072;
 const JAVA_TX_COMPRESS_LEVEL: i32 = 3;
 const SOUND_RADIUS_SQ:        f64 = 16.0 * 16.0;
+const TX_CIPHER_HASH_MULT:    u64 = 7046029254386353131;
 
 // Module-level reusable scratch buffers to keep Java packet framing/broadcasting allocation-free.
 var g_tx_zbuf:           u8[>..]  = [];
 var g_tx_hdr:            u8[>..]  = [];
+var g_tx_compact_tmp:    u8[>..]  = [];
 var g_bcast_framed:      u8[>..]  = [];
 var g_transport_pkt:     u8[>..]  = [];
 var g_transport_str:     u8[>..]  = [];
@@ -44,11 +46,63 @@ struct JavaTxCipher {
     iv:  u8[16] = [0; 16],
 }
 
-var g_tx_ciphers: JavaTxCipher[>..] = [];
-var g_tx_enc_buf: u8[>..]           = [];
+var g_tx_ciphers:   JavaTxCipher[>..] = [];
+var g_tx_cipher_ht: i32[>..]          = [];
+var g_tx_enc_buf:   u8[>..]           = [];
+
+fn tx_cipher_hash(fd: i64, mask: u64) -> i64 {
+    var h = (fd as! u64) * TX_CIPHER_HASH_MULT;
+    h = h ^ (h >> 32);
+    return (h & mask) as! i64;
+}
+
+fn tx_rebuild_cipher_ht() {
+    g_tx_cipher_ht.clear();
+    let n = g_tx_ciphers.len;
+    if n == 0 { return; }
+    var cap: i64 = 64;
+    while cap < n * 2 {
+        cap = cap * 2;
+    }
+    var k: i64 = 0;
+    while k < cap {
+        g_tx_cipher_ht.push(-1);
+        k++;
+    }
+    let mask = (cap - 1) as! u64;
+    for i in n {
+        let fd = g_tx_ciphers[i].fd;
+        var slot = tx_cipher_hash(fd, mask);
+        var step: i64 = 0;
+        while step < cap {
+            if g_tx_cipher_ht[slot] < 0 {
+                g_tx_cipher_ht[slot] = i as i32;
+                break;
+            }
+            slot = ((slot as! u64 + 1) & mask) as! i64;
+            step++;
+        }
+    }
+}
 
 fn tx_find_cipher(fd: i64) -> i64 {
-    if fd < 0 { return -1; }
+    if fd < 0 || g_tx_ciphers.len == 0 { return -1; }
+    let cap = g_tx_cipher_ht.len;
+    if cap > 0 {
+        let mask = (cap - 1) as! u64;
+        var slot = tx_cipher_hash(fd, mask);
+        var step: i64 = 0;
+        while step < cap {
+            let idx = g_tx_cipher_ht[slot] as i64;
+            if idx < 0 { return -1; }
+            if idx < g_tx_ciphers.len && g_tx_ciphers[idx].fd == fd {
+                return idx;
+            }
+            slot = ((slot as! u64 + 1) & mask) as! i64;
+            step++;
+        }
+        return -1;
+    }
     for i in g_tx_ciphers.len {
         if g_tx_ciphers[i].fd == fd { return i; }
     }
@@ -72,28 +126,41 @@ fn tx_enable_encryption(fd: i64, key: const u8[:]) -> bool {
         entry.iv[i] = key[i];
     }
     g_tx_ciphers.push(entry);
+    let new_idx = g_tx_ciphers.len - 1;
+    if g_tx_cipher_ht.len == 0 || g_tx_ciphers.len * 2 > g_tx_cipher_ht.len {
+        tx_rebuild_cipher_ht();
+    } else {
+        let cap = g_tx_cipher_ht.len;
+        let mask = (cap - 1) as! u64;
+        var slot = tx_cipher_hash(fd, mask);
+        var step: i64 = 0;
+        while step < cap {
+            if g_tx_cipher_ht[slot] < 0 {
+                g_tx_cipher_ht[slot] = new_idx as i32;
+                break;
+            }
+            slot = ((slot as! u64 + 1) & mask) as! i64;
+            step++;
+        }
+    }
     return true;
 }
 
 // Wipes and removes outbound AES-128-CFB8 TX cipher state for `fd` on disconnect.
 fn tx_clear_encryption(fd: i64) {
     if fd < 0 || g_tx_ciphers.len == 0 { return; }
-    var i: i64 = 0;
-    while i < g_tx_ciphers.len {
-        if g_tx_ciphers[i].fd == fd {
-            for k in 16 {
-                g_tx_ciphers[i].key[k] = 0;
-                g_tx_ciphers[i].iv[k] = 0;
-            }
-            let last = g_tx_ciphers.len - 1;
-            if i != last {
-                g_tx_ciphers[i] = g_tx_ciphers[last];
-            }
-            let _ = g_tx_ciphers.pop();
-        } else {
-            i++;
-        }
+    let idx = tx_find_cipher(fd);
+    if idx < 0 { return; }
+    for k in 16 {
+        g_tx_ciphers[idx].key[k] = 0;
+        g_tx_ciphers[idx].iv[k] = 0;
     }
+    let last = g_tx_ciphers.len - 1;
+    if idx != last {
+        g_tx_ciphers[idx] = g_tx_ciphers[last];
+    }
+    let _ = g_tx_ciphers.pop();
+    tx_rebuild_cipher_ht();
 }
 
 // Encrypts `buf` in place with rolling AES-128-CFB8 TX IV; O(1) no-op when no encrypted sessions exist.
@@ -175,16 +242,24 @@ fn flush_move_batch(s: Server&) {
                 }
             }
         }
+        let cidx = if g_tx_ciphers.len > 0 { tx_find_cipher(c.fd) } else { -1 };
         if self_k < 0 {
-            tx_append(c, g_move_batch_wire);
+            tx_append_with_cipher(c, cidx, g_move_batch_wire);
         } else {
             let s0 = g_move_batch_starts[self_k];
             let e0 = g_move_batch_ends[self_k];
-            if s0 > 0 && s0 <= wlen {
-                tx_append(c, g_move_batch_wire[0..s0]);
-            }
-            if e0 >= 0 && e0 < wlen {
-                tx_append(c, g_move_batch_wire[e0..wlen]);
+            if cidx >= 0 && s0 > 0 && s0 <= wlen && e0 >= 0 && e0 < wlen {
+                g_tx_hdr.clear();
+                g_tx_hdr.append(g_move_batch_wire[0..s0]);
+                g_tx_hdr.append(g_move_batch_wire[e0..wlen]);
+                tx_append_with_cipher(c, cidx, g_tx_hdr);
+            } else {
+                if s0 > 0 && s0 <= wlen {
+                    tx_append_with_cipher(c, cidx, g_move_batch_wire[0..s0]);
+                }
+                if e0 >= 0 && e0 < wlen {
+                    tx_append_with_cipher(c, cidx, g_move_batch_wire[e0..wlen]);
+                }
             }
         }
     }
@@ -212,15 +287,12 @@ fn compact_tx_buf(c: JavaConn&) {
         c.tx_head = 0;
         return;
     }
-    let keep = c.tx_buf.len - c.tx_head;
-    let head = c.tx_head;
-    for i in keep {
-        let src = head + i;
-        if src < c.tx_buf.len {
-            c.tx_buf[i] = c.tx_buf[src];
-        }
-    }
-    c.tx_buf.resize(keep);
+    // Bulk slice copy via reusable scratch buffer avoids scalar byte-by-byte shifting
+    // and overlapping-memory aliasing hazards on `c.tx_buf`.
+    g_tx_compact_tmp.clear();
+    g_tx_compact_tmp.append(c.tx_buf[c.tx_head..c.tx_buf.len]);
+    c.tx_buf.clear();
+    c.tx_buf.append(g_tx_compact_tmp);
     c.tx_head = 0;
 }
 
@@ -356,45 +428,49 @@ fn tx_append_raw(c: JavaConn&, data: const u8[:]) {
     }
 }
 
-fn tx_append(c: JavaConn&, data: const u8[:]) {
+fn tx_append_with_cipher(c: JavaConn&, cidx: i64, data: const u8[:]) {
     if c.tx_error || data.len <= 0 { return; }
-    if g_tx_ciphers.len > 0 {
-        let cidx = tx_find_cipher(c.fd);
-        if cidx >= 0 {
+    if cidx >= 0 && cidx < g_tx_ciphers.len {
+        g_tx_enc_buf.clear();
+        if !auth::aes128_cfb8_encrypt(g_tx_ciphers[cidx].key, g_tx_ciphers[cidx].iv, data, g_tx_enc_buf)
+            || g_tx_enc_buf.len != data.len {
             g_tx_enc_buf.clear();
-            if !auth::aes128_cfb8_encrypt(g_tx_ciphers[cidx].key, g_tx_ciphers[cidx].iv, data, g_tx_enc_buf)
-                || g_tx_enc_buf.len != data.len {
-                g_tx_enc_buf.clear();
-                c.tx_error = true;
-                return;
-            }
-            let clen = g_tx_enc_buf.len;
-            if clen >= 16 {
-                let base = clen - 16;
-                for i in 16 {
-                    g_tx_ciphers[cidx].iv[i] = g_tx_enc_buf[base + i];
-                }
-            } else {
-                let keep = 16 - clen;
-                for i in keep {
-                    g_tx_ciphers[cidx].iv[i] = g_tx_ciphers[cidx].iv[i + clen];
-                }
-                for i in clen {
-                    g_tx_ciphers[cidx].iv[keep + i] = g_tx_enc_buf[i];
-                }
-            }
-            tx_append_raw(c, g_tx_enc_buf);
+            c.tx_error = true;
             return;
         }
+        let clen = g_tx_enc_buf.len;
+        if clen >= 16 {
+            let base = clen - 16;
+            for i in 16 {
+                g_tx_ciphers[cidx].iv[i] = g_tx_enc_buf[base + i];
+            }
+        } else {
+            let keep = 16 - clen;
+            for i in keep {
+                g_tx_ciphers[cidx].iv[i] = g_tx_ciphers[cidx].iv[i + clen];
+            }
+            for i in clen {
+                g_tx_ciphers[cidx].iv[keep + i] = g_tx_enc_buf[i];
+            }
+        }
+        tx_append_raw(c, g_tx_enc_buf);
+        return;
     }
     tx_append_raw(c, data);
+}
+
+fn tx_append(c: JavaConn&, data: const u8[:]) {
+    if c.tx_error || data.len <= 0 { return; }
+    let cidx = if g_tx_ciphers.len > 0 { tx_find_cipher(c.fd) } else { -1 };
+    tx_append_with_cipher(c, cidx, data);
 }
 
 fn send_conn(c: JavaConn&, raw_frames: const u8[:]) {
     if c.fd < 0 || c.tx_error || raw_frames.len == 0 { return; }
     if g_damage_trace_enabled { damage_trace_frames(c, raw_frames); }
+    let cidx = if g_tx_ciphers.len > 0 { tx_find_cipher(c.fd) } else { -1 };
     if c.compression_threshold < 0 {
-        tx_append(c, raw_frames);
+        tx_append_with_cipher(c, cidx, raw_frames);
         flush_tx(c);
         return;
     }
@@ -412,8 +488,13 @@ fn send_conn(c: JavaConn&, raw_frames: const u8[:]) {
                 g_tx_hdr.clear();
                 g_tx_hdr.push((1 + plen) as u8);
                 g_tx_hdr.push(0);
-                tx_append(c, g_tx_hdr);
-                tx_append(c, raw_frames[start..end]);
+                if cidx >= 0 {
+                    g_tx_hdr.append(raw_frames[start..end]);
+                    tx_append_with_cipher(c, cidx, g_tx_hdr);
+                } else {
+                    tx_append_raw(c, g_tx_hdr);
+                    tx_append_raw(c, raw_frames[start..end]);
+                }
                 pos = end;
                 continue;
             }
@@ -431,19 +512,34 @@ fn send_conn(c: JavaConn&, raw_frames: const u8[:]) {
                 let dlen = codec::varint_len_u32(plen as! u32);
                 codec::write_i32(g_tx_hdr, (dlen + g_tx_zbuf.len) as i32);
                 codec::write_i32(g_tx_hdr, plen);
-                tx_append(c, g_tx_hdr);
-                tx_append(c, g_tx_zbuf);
+                if cidx >= 0 {
+                    g_tx_hdr.append(g_tx_zbuf);
+                    tx_append_with_cipher(c, cidx, g_tx_hdr);
+                } else {
+                    tx_append_raw(c, g_tx_hdr);
+                    tx_append_raw(c, g_tx_zbuf);
+                }
             } else {
                 codec::write_i32(g_tx_hdr, (1 + body.len) as i32);
                 g_tx_hdr.push(0);
-                tx_append(c, g_tx_hdr);
-                tx_append(c, body);
+                if cidx >= 0 {
+                    g_tx_hdr.append(body);
+                    tx_append_with_cipher(c, cidx, g_tx_hdr);
+                } else {
+                    tx_append_raw(c, g_tx_hdr);
+                    tx_append_raw(c, body);
+                }
             }
         } else {
             codec::write_i32(g_tx_hdr, (1 + body.len) as i32);
             g_tx_hdr.push(0);
-            tx_append(c, g_tx_hdr);
-            tx_append(c, body);
+            if cidx >= 0 {
+                g_tx_hdr.append(body);
+                tx_append_with_cipher(c, cidx, g_tx_hdr);
+            } else {
+                tx_append_raw(c, g_tx_hdr);
+                tx_append_raw(c, body);
+            }
         }
         pos = end;
     }
@@ -657,19 +753,58 @@ fn send_observers_then_owner(s: Server&, entity_id: i32, pkt: const u8[:]) {
 fn send_observers_then_owner_dim(s: Server&, pmgr: player::Manager&, dim: i32, entity_id: i32, pkt: const u8[:]) {
     if pkt.len == 0 { return; }
     if g_move_batch_wire.len > 0 { flush_move_batch(s); }
-    var owner_idx: i64 = -1;
-    var owner_fd:  i64 = -1;
+    var owner_idx:     i64  = -1;
+    var obs_cnt:       i32  = 0;
+    var single_idx:    i64  = -1;
+    var framed_ready:  bool = false;
+    var shared_thresh: i32  = -2;
+    let trace_on = g_damage_trace_enabled;
     for i in s.conns.len {
-        if s.conns[i].fd >= 0 && s.conns[i].state == ConnState.Play && s.conns[i].entity_id == entity_id {
+        let c .= s.conns[i];
+        if c.fd < 0 || c.state != ConnState.Play { continue; }
+        if c.entity_id == entity_id {
             owner_idx = i;
-            owner_fd = s.conns[i].fd;
-            break;
+            continue;
+        }
+        if c.player_idx < 0 || c.player_idx >= pmgr.players.len
+            || pmgr.players[c.player_idx].dim != dim { continue; }
+        if !framed_ready {
+            shared_thresh = c.compression_threshold;
+            if shared_thresh >= 0 {
+                frame_compressed_into(g_bcast_framed, pkt, shared_thresh);
+            }
+            framed_ready = true;
+        }
+        if c.compression_threshold == shared_thresh {
+            if trace_on { damage_trace_frames(c, pkt); }
+            if shared_thresh >= 0 {
+                tx_append(c, g_bcast_framed);
+            } else {
+                tx_append(c, pkt);
+            }
+            if obs_cnt == 0 { single_idx = i; }
+            obs_cnt++;
+        } else {
+            send_conn(c, pkt);
+            obs_cnt += 2;
         }
     }
-    if owner_fd >= 0 { broadcast_play_except_dim(s, pmgr, dim, owner_fd, pkt); }
-    else { broadcast_play_dim(s, pmgr, dim, pkt); }
+    if obs_cnt == 1 && single_idx >= 0 && single_idx < s.conns.len {
+        flush_tx(s.conns[single_idx]);
+    }
     if owner_idx >= 0 && owner_idx < s.conns.len {
-        send_conn(s.conns[owner_idx], pkt);
+        let oc .= s.conns[owner_idx];
+        if framed_ready && oc.compression_threshold == shared_thresh {
+            if trace_on { damage_trace_frames(oc, pkt); }
+            if shared_thresh >= 0 {
+                tx_append(oc, g_bcast_framed);
+            } else {
+                tx_append(oc, pkt);
+            }
+            flush_tx(oc);
+        } else {
+            send_conn(oc, pkt);
+        }
     }
 }
 

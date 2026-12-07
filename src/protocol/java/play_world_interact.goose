@@ -162,6 +162,31 @@ fn pwi_close_prior_container(
     }
 }
 
+// Matching chest-type helper for Vanilla double-chest lid-blocking checks (BH-R1-194):
+// only same-type chests (minecraft:chest <-> minecraft:chest, minecraft:trapped_chest <->
+// minecraft:trapped_chest) pair; adjacent barrels, shulker boxes, or mismatched chests do not.
+fn pwi_is_matching_chest_block(blk: u16, is_trapped: bool) -> bool {
+    if !is_trapped && blk == blocks::CHEST { return true; }
+    g_pwi_name.clear();
+    blocks::append_name(blk, g_pwi_name);
+    if is_trapped {
+        return g_pwi_name == "minecraft:trapped_chest";
+    }
+    return g_pwi_name == "minecraft:chest";
+}
+
+fn pwi_is_blocked_partner_chest_at(w: world::World&, dim: i32, nx: i32, by: i32, nz: i32, is_trapped: bool) -> bool {
+    return pwi_is_matching_chest_block(world::get_block_dim(w, dim, nx, by, nz), is_trapped)
+        && blocks::is_redstone_solid(world::get_block_dim(w, dim, nx, by + 1, nz));
+}
+
+fn pwi_has_blocked_partner_chest(w: world::World&, dim: i32, bx: i32, by: i32, bz: i32, is_trapped: bool) -> bool {
+    return pwi_is_blocked_partner_chest_at(w, dim, bx + 1, by, bz, is_trapped)
+        || pwi_is_blocked_partner_chest_at(w, dim, bx - 1, by, bz, is_trapped)
+        || pwi_is_blocked_partner_chest_at(w, dim, bx, by, bz + 1, is_trapped)
+        || pwi_is_blocked_partner_chest_at(w, dim, bx, by, bz - 1, is_trapped);
+}
+
 // Dimension-aware UseItemOn resync helper reusing g_pwi_pkt so Nether/End functional
 // interactions do not overwrite client blocks with Overworld state at the same coordinates.
 fn send_use_item_on_resync_dim(c: JavaConn&, w: world::World&, dim: i32, bx: i32, by: i32, bz: i32, face: i32) {
@@ -241,15 +266,12 @@ fn handle_play_use_item_on_inner(
         if target_blk == blocks::CHEST || g_pwi_tname == "minecraft:chest" || g_pwi_tname == "minecraft:trapped_chest" || g_pwi_tname == "minecraft:barrel" || g_pwi_tname == "minecraft:ender_chest" || is_shulker {
             let is_barrel = g_pwi_tname == "minecraft:barrel";
             let is_ender = g_pwi_tname == "minecraft:ender_chest";
+            let is_trapped = g_pwi_tname == "minecraft:trapped_chest";
             let is_lid_chest = !is_barrel && !is_shulker;
             var chest_blocked = is_lid_chest && by < chunk::MAX_Y && blocks::is_redstone_solid(world::get_block_dim(w, pdim, bx, by + 1, bz));
             if !chest_blocked && is_lid_chest && !is_ender && by < chunk::MAX_Y {
-                let adj = container::find_adjacent_chest_dim(containers, pdim, bx, by, bz);
-                if adj >= 0 && adj < containers.chests.len {
-                    let partner = containers.chests[adj];
-                    if blocks::is_redstone_solid(world::get_block_dim(w, pdim, partner.x, partner.y + 1, partner.z)) {
-                        chest_blocked = true;
-                    }
+                if pwi_has_blocked_partner_chest(w, pdim, bx, by, bz, is_trapped) {
+                    chest_blocked = true;
                 }
             }
             if chest_blocked {

@@ -320,6 +320,8 @@ class Java263Bot:
         # Observable state snapshot
         self.player_eid = -1
         self.pos = [0.0, 64.0, 0.0]
+        self.yaw = 0.0
+        self.pitch = 0.0
         self.health = 20.0
         self.food = 20
         self.saturation = 5.0
@@ -612,11 +614,23 @@ class Java263Bot:
                     raise EOFError(
                         f"Truncated player_position payload: {len(data) - pos} < 60 bytes after teleport_id"
                     )
-                x, y, z, _vx, _vy, _vz, yrot, xrot, _rel = struct.unpack_from(">ddddddffi", data, pos)
+                x, y, z, _vx, _vy, _vz, yrot, xrot, rel = struct.unpack_from(">ddddddffi", data, pos)
             except Exception as exc:
                 self._record_decode_error(pid, "player_position", exc, len(data))
             else:
+                if rel & 0x01:
+                    x = self.pos[0] + x
+                if rel & 0x02:
+                    y = self.pos[1] + y
+                if rel & 0x04:
+                    z = self.pos[2] + z
+                if rel & 0x08:
+                    yrot = self.yaw + yrot
+                if rel & 0x10:
+                    xrot = self.pitch + xrot
                 self.pos = [round(x, 3), round(y, 3), round(z, 3)]
+                self.yaw = yrot
+                self.pitch = xrot
                 # Protocol 777 AcceptTeleportation (SB 0x00): VarInt id + double x,y,z + float yRot,xRot
                 self.send_packet(0x00, encode_varint(tid) + struct.pack(">dddff", x, y, z, yrot, xrot))
                 if not self._sent_player_loaded:
@@ -690,6 +704,7 @@ class Java263Bot:
                     eids.append(eid)
                 for eid in eids:
                     self.live_entity_ids.discard(eid)
+                    self.entities.pop(str(eid), None)
             except Exception as exc:
                 self._record_decode_error(pid, "remove_entities", exc, len(data))
         elif pid == 0x6A:  # SetHealth (106)
@@ -1016,8 +1031,11 @@ def run_scenario_on_port(
                 elif act == "attack":
                     cmd_burst_count = 0
                     eid = int(step.get("entity_id", 0))
-                    if eid == 0 and bot.entities:
-                        eid = int(next(iter(bot.entities.keys())))
+                    if eid == 0:
+                        if bot.live_entity_ids:
+                            eid = sorted(bot.live_entity_ids)[0]
+                        elif bot.entities:
+                            eid = int(next(iter(bot.entities.keys())))
                     if eid > 0:
                         bot.attack_entity(eid)
                     _advance(0.25, explicit_ticks=step_ticks)
@@ -1419,7 +1437,27 @@ def _build_prev_scenario_block_cleanup_commands(
     ys: list[int] = []
     zs: list[int] = []
     has_fluid = False
+    _FACE_OFFSETS = {
+        0: (0, -1, 0),
+        1: (0, 1, 0),
+        2: (0, 0, -1),
+        3: (0, 0, 1),
+        4: (-1, 0, 0),
+        5: (1, 0, 0),
+    }
     for step in prev_scenario.get("steps", []):
+        act = str(step.get("action", "")).strip().lower()
+        if act in ("place", "dig", "interact"):
+            sx, sy, sz = step.get("x"), step.get("y"), step.get("z")
+            if isinstance(sx, int) and isinstance(sy, int) and isinstance(sz, int):
+                xs.append(sx)
+                ys.append(sy)
+                zs.append(sz)
+                if act in ("place", "interact"):
+                    dx, dy, dz = _FACE_OFFSETS.get(int(step.get("face", 1)), (0, 1, 0))
+                    xs.append(sx + dx)
+                    ys.append(sy + dy)
+                    zs.append(sz + dz)
         cmd = str(step.get("cmd", "")).strip()
         if not cmd:
             continue
@@ -1484,13 +1522,13 @@ def _build_prev_scenario_block_cleanup_commands(
             mx0, mx1, mz0, mz1, m_min_y = main_box
             if mx0 <= fx0 and fx1 <= mx1 and mz0 <= fz0 and fz1 <= mz1:
                 top_y = min(top_y, m_min_y - 1)
-        if top_y < -60:
+        if top_y < -59:
             continue
         f_area = max(1, (fx1 - fx0 + 1) * (fz1 - fz0 + 1))
         f_max_dy = max(1, min(128, 16384 // f_area))
         y_cur = top_y
-        while y_cur >= -60:
-            y_lo = max(-60, y_cur - f_max_dy + 1)
+        while y_cur >= -59:
+            y_lo = max(-59, y_cur - f_max_dy + 1)
             c = f"fill {fx0} {y_lo} {fz0} {fx1} {y_cur} {fz1} minecraft:air"
             if c not in seen_cmds:
                 seen_cmds.add(c)

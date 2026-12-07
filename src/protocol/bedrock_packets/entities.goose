@@ -14,13 +14,14 @@ var g_bents_body: u8[>..] = [];
 // Write Protocol 2225 mob EntityMetadata (HasCollision without HasGravity, Baby, OnFire,
 // Creeper Ignited, Angry, EntityDataKeyScale, plus EntityDataKeyVariant for Slime/MagmaCube size & Drowned trident).
 fn write_mob_entity_metadata(
-    body:       u8[>..]&,
-    actor_type: const u8[:],
-    baby:       bool,
-    size:       u8,
-    on_fire:    bool,
-    ignited:    bool,
-    angry:      bool = false,
+    body:        u8[>..]&,
+    actor_type:  const u8[:],
+    baby:        bool,
+    size:        u8,
+    on_fire:     bool,
+    ignited:     bool,
+    angry:       bool = false,
+    has_trident: bool = false,
 ) {
     let is_slime = actor_type == "minecraft:slime" || actor_type == "minecraft:magma_cube";
     let is_drowned = actor_type == "minecraft:drowned";
@@ -42,7 +43,7 @@ fn write_mob_entity_metadata(
 
     // Key 2: EntityDataKeyVariant (type 2 = Int32)
     if has_variant {
-        var variant: i32 = 1; // Drowned trident mode
+        var variant: i32 = if has_trident { 1 } else { 0 }; // Drowned trident mode (1 only when holding trident)
         if is_slime {
             variant = if size >= 4 { 3 } else if size >= 1 { (size as i32) - 1 } else { 0 };
         }
@@ -140,20 +141,21 @@ fn write_mob_entity_properties(body: u8[>..]&, actor_type: const u8[:], baby: bo
 
 // Encode Bedrock AddActor (0x0D) with full mob rotation, metadata (baby/size/fire/ignited/angry), and properties.
 fn encode_add_actor_mob(
-    out:        u8[>..]&,
-    entity_id:  i64,
-    actor_type: const u8[:],
-    x:          f32,
-    y:          f32,
-    z:          f32,
-    pitch:      f32,
-    yaw:        f32,
-    head_yaw:   f32,
-    baby:       bool,
-    size:       u8,
-    on_fire:    bool,
-    ignited:    bool,
-    angry:      bool = false,
+    out:         u8[>..]&,
+    entity_id:   i64,
+    actor_type:  const u8[:],
+    x:           f32,
+    y:           f32,
+    z:           f32,
+    pitch:       f32,
+    yaw:         f32,
+    head_yaw:    f32,
+    baby:        bool,
+    size:        u8,
+    on_fire:     bool,
+    ignited:     bool,
+    angry:       bool = false,
+    has_trident: bool = false,
 ) {
     g_bents_body.clear();
     codec::write_zigzag64(g_bents_body, entity_id); // unique ID (Varint64)
@@ -170,7 +172,7 @@ fn encode_add_actor_mob(
     binary::write_f32le(g_bents_body, head_yaw); // head yaw
     binary::write_f32le(g_bents_body, yaw);      // body yaw
     codec::write_u32(g_bents_body, 0);           // attributes count
-    write_mob_entity_metadata(g_bents_body, actor_type, baby, size, on_fire, ignited, angry);
+    write_mob_entity_metadata(g_bents_body, actor_type, baby, size, on_fire, ignited, angry, has_trident);
     write_mob_entity_properties(g_bents_body, actor_type, baby);
     codec::write_u32(g_bents_body, 0);           // links count
     g_bents_body.push(0);                        // PassengerBlockData (Optional = absent, Protocol 2225)
@@ -179,19 +181,20 @@ fn encode_add_actor_mob(
 
 // Encode Bedrock SetActorData (0x27) for mob metadata transitions (on-fire, creeper swell/ignited, angry).
 fn encode_set_actor_data_mob(
-    out:        u8[>..]&,
-    runtime_id: u64,
-    actor_type: const u8[:],
-    baby:       bool,
-    size:       u8,
-    on_fire:    bool,
-    ignited:    bool,
-    tick:       u64,
-    angry:      bool = false,
+    out:         u8[>..]&,
+    runtime_id:  u64,
+    actor_type:  const u8[:],
+    baby:        bool,
+    size:        u8,
+    on_fire:     bool,
+    ignited:     bool,
+    tick:        u64,
+    angry:       bool = false,
+    has_trident: bool = false,
 ) {
     g_bents_body.clear();
     codec::write_i64(g_bents_body, runtime_id as! i64);
-    write_mob_entity_metadata(g_bents_body, actor_type, baby, size, on_fire, ignited, angry);
+    write_mob_entity_metadata(g_bents_body, actor_type, baby, size, on_fire, ignited, angry, has_trident);
     codec::write_u32(g_bents_body, 0); // int properties
     codec::write_u32(g_bents_body, 0); // float properties
     codec::write_i64(g_bents_body, tick as! i64);

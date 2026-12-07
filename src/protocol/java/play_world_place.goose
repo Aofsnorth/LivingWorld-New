@@ -469,7 +469,7 @@ fn try_place_java_end_crystal(
     return true;
 }
 
-fn place_java_block(
+fn place_java_block_with_perms(
     s:          Server&,
     c:          JavaConn&,
     slot:       i64,
@@ -482,6 +482,7 @@ fn place_java_block(
     w:          world::World&,
     pmgr:       player::Manager&,
     containers: container::Store&,
+    perms:      permission::Engine&,
 ) {
     if slot < 0 || slot >= player::HOTBAR_SIZE { return; }
     let gm = pmgr.players[c.player_idx].gamemode;
@@ -528,7 +529,7 @@ fn place_java_block(
         );
         if !java_dim_y_in_bounds(pdim, by)
             || !merge_reach_ok
-            || is_java_spawn_protected(s, w, pdim, pmgr.players[c.player_idx].username, bx, bz)
+            || is_java_spawn_protected_with_perms(s, w, perms, pdim, pmgr.players[c.player_idx].username, bx, bz)
             || !player::can_place_block_at_dim(pmgr, pdim, bx, by, bz, merged_id)
             || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[c.player_idx].username, bx, by, bz, merged_id) {
             reject_java_placement(c, w, pmgr, bx, by, bz, bx, by, bz, false, 0, 0, 0);
@@ -560,7 +561,7 @@ fn place_java_block(
         pz = oz;
     }
     if !java_dim_y_in_bounds(pdim, py)
-        || is_java_spawn_protected(s, w, pdim, pmgr.players[c.player_idx].username, px, pz)
+        || is_java_spawn_protected_with_perms(s, w, perms, pdim, pmgr.players[c.player_idx].username, px, pz)
     {
         reject_java_placement(c, w, pmgr, px, py, pz, bx, by, bz, false, 0, 0, 0);
         return;
@@ -632,7 +633,7 @@ fn place_java_block(
         if !place_reach_ok
             || !support_ok
             || !head_ok
-            || is_java_spawn_protected(s, w, pdim, pmgr.players[c.player_idx].username, hx, hz)
+            || is_java_spawn_protected_with_perms(s, w, perms, pdim, pmgr.players[c.player_idx].username, hx, hz)
             || !blocks::is_replaceable(head_existing)
             || !can_both
             || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[c.player_idx].username, px, py, pz, final_id) {
@@ -698,4 +699,28 @@ fn place_java_block(
         java_packets::encode_set_equipment(g_jp_eq_pkt, pmgr.players[c.player_idx].entity_id, 0, pmgr.players[c.player_idx].inventory[slot]);
         broadcast_play_except_dim(s, pmgr, pdim, c.fd, g_jp_eq_pkt);
     }
+}
+
+// Preserved 12-arg wrapper until play_world.goose threads perms: permission::Engine&.
+fn place_java_block(
+    s:          Server&,
+    c:          JavaConn&,
+    slot:       i64,
+    bx:         i32,
+    by:         i32,
+    bz:         i32,
+    face:       i32,
+    cy:         f32,
+    target_blk: u16,
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    containers: container::Store&,
+) {
+    g_jp_spawn_perms.users.clear();
+    for entry in access::g_ops.entries {
+        if entry.len > 0 {
+            permission::set_op(g_jp_spawn_perms, entry, true);
+        }
+    }
+    place_java_block_with_perms(s, c, slot, bx, by, bz, face, cy, target_blk, w, pmgr, containers, g_jp_spawn_perms);
 }

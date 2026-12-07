@@ -72,7 +72,11 @@ fn register_hosted_java_zip(reg: Registry&, archive: const u8[:], base_url: cons
     if find_by_uuid_bytes(reg, ub) >= 0 { return true; }
     if archive.len > pack_blob_remaining(reg) { return false; }
     auth::sha1_hex(archive, hash);
-    format(url, base_url, "/resourcepacks/", uuid, ".zip");
+    var trimmed_base = base_url;
+    while trimmed_base.len > 0 && trimmed_base[trimmed_base.len - 1] == '/' {
+        trimmed_base = trimmed_base[..trimmed_base.len - 1];
+    }
+    format(url, trimmed_base, "/resourcepacks/", uuid, ".zip");
     if !register_java_pack(reg, uuid, "1.0.0", url, hash, "", required) { return false; }
     let entry .= reg.packs[reg.packs.len - 1];
     entry.data_offset = reg.blob.len;
@@ -150,9 +154,44 @@ fn prepare_local_pack(reg: Registry&, entry: config::ResourcePackConfig, java_ba
     }
 }
 
+fn rp_normalize_rel_path(raw: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var start: i64 = 0;
+    while start + 1 < raw.len && raw[start] == '.' && (raw[start + 1] == '/' || raw[start + 1] == '\\') {
+        start += 2;
+        while start < raw.len && (raw[start] == '/' || raw[start] == '\\') { start++; }
+    }
+    var prev_sep = false;
+    var i = start;
+    while i < raw.len {
+        let ch = if raw[i] == '\\' { '/' } else { raw[i] };
+        if ch == '/' {
+            if !prev_sep {
+                out.push('/');
+                prev_sep = true;
+            }
+        } else {
+            out.push(ch);
+            prev_sep = false;
+        }
+        i++;
+    }
+    while out.len > 1 && out[out.len - 1] == '/' {
+        out.pop();
+    }
+}
+
+fn rp_paths_equal_norm(a: const u8[:], b: const u8[:]) -> bool {
+    var na: u8[>..] = [];
+    var nb: u8[>..] = [];
+    rp_normalize_rel_path(a, na);
+    rp_normalize_rel_path(b, nb);
+    return na == nb;
+}
+
 fn is_explicit_pack_path(candidate: const u8[:], entries: const config::ResourcePackConfig[:]) -> bool {
     for entry in entries {
-        if entry.path == candidate { return true; }
+        if rp_paths_equal_norm(entry.path, candidate) { return true; }
     }
     return false;
 }
@@ -163,6 +202,10 @@ fn discover_local_packs(
     if !settings.auto_discover { return; }
     var listing: u8[>..] = [];
     if !list_dir(settings.directory, listing) { return; }
+    var base_dir = settings.directory[..];
+    while base_dir.len > 0 && (base_dir[base_dir.len - 1] == '/' || base_dir[base_dir.len - 1] == '\\') {
+        base_dir = base_dir[..base_dir.len - 1];
+    }
     var start: i64 = 0;
     while start < listing.len {
         var end = start;
@@ -173,8 +216,16 @@ fn discover_local_packs(
         start = if end < listing.len { end + 1 } else { listing.len };
         if name.len == 0 || name == COOLDOWN_PACK_NAME || has_path_sep_or_nul(name) || name == "." || name == ".." { continue; }
         var path: u8[>..] = [];
-        format(path, settings.directory, "/", name);
-        if path.len > 128 || path == excluded_path || is_explicit_pack_path(path, settings.entries) { continue; }
+        if base_dir.len > 0 {
+            format(path, base_dir, "/", name);
+        } else {
+            path.append(name);
+        }
+        if path.len > 128
+            || (excluded_path.len > 0 && rp_paths_equal_norm(path, excluded_path))
+            || is_explicit_pack_path(path, settings.entries) {
+            continue;
+        }
         if is_dir(path) {
             if detect_dir(path) == PackEdition.Unknown { continue; }
         } else if !ends_with_ci(path, ".zip") && !ends_with_ci(path, ".mcpack") {

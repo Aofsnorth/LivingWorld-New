@@ -539,9 +539,11 @@ fn set_section_uniform_biome(c: Chunk&, sec: i32, biome_id: u8) {
     c.biome_secs[sec] = new_tag;
 }
 
-fn pack_idxs_into_sec4(slot: i32, pal: u16[256], pal_len: i32, idxs: u8[4096]) {
+fn pack_idxs_into_sec4(slot: i32, pal: const u16[:], pal_len: i32, idxs: const u8[:]) {
     assert(slot >= 0 && slot < g_block_sec4.len);
     assert(pal_len >= 1 && pal_len <= 16);
+    assert(pal.len >= pal_len);
+    assert(idxs.len >= 4096);
     g_block_sec4[slot].pal_len = pal_len as u8;
     for p in pal_len { g_block_sec4[slot].pal[p] = pal[p]; }
     for w in 256 {
@@ -554,9 +556,11 @@ fn pack_idxs_into_sec4(slot: i32, pal: u16[256], pal_len: i32, idxs: u8[4096]) {
     }
 }
 
-fn pack_idxs_into_sec8(slot: i32, pal: u16[256], pal_len: i32, idxs: u8[4096]) {
+fn pack_idxs_into_sec8(slot: i32, pal: const u16[:], pal_len: i32, idxs: const u8[:]) {
     assert(slot >= 0 && slot < g_block_sec8.len);
     assert(pal_len >= 1 && pal_len <= 256);
+    assert(pal.len >= pal_len);
+    assert(idxs.len >= 4096);
     g_block_sec8[slot].pal_len_m1 = (pal_len - 1) as u8;
     for p in pal_len { g_block_sec8[slot].pal[p] = pal[p]; }
     for j in 4096 { g_block_sec8[slot].data[j] = idxs[j]; }

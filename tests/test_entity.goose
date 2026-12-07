@@ -104,7 +104,7 @@ fn test_vitals_regen_starvation_and_effects_edge_cases() {
     let _ = hunger::tick_with_rules(peace_hs, 16.0, 20.0, 0, false, false);
     assert(peace_hs.tick_timer == 0);
 
-    // Starvation respects Resistance, Absorption, and sets hurt/invuln/meta_dirty
+    // Starvation bypasses Resistance (DamageTypeTags.BYPASSES_RESISTANCE, BH-R1-175), sets hurt/invuln/meta_dirty
     p.health = 10.0;
     p.invuln_ticks = 0;
     p.pending_hurt = false;
@@ -112,7 +112,7 @@ fn test_vitals_regen_starvation_and_effects_edge_cases() {
     assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 1, 200));
     p.hunger_state = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0 };
     for _ in 80 { player::tick_all_with_rules(pmgr, 2, true); }
-    assert(abs(p.health - 9.4) < 0.001 && p.meta_dirty && p.pending_hurt && p.invuln_ticks == combat::INVULN_TICKS);
+    assert(abs(p.health - 9.0) < 0.001 && p.meta_dirty && p.pending_hurt && p.invuln_ticks == combat::INVULN_TICKS);
     player::clear_effects(p);
 
     // Poison & Wither respect Resistance and I-frames

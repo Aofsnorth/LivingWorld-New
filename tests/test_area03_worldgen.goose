@@ -581,7 +581,7 @@ fn test_portal_scaling_and_dimension_specs() {
     let en = dimension::spec(dimension::DimensionKind.End);
 
     assert(ow.min_y == -64 && ow.height == 384 && ow.sea_level == 63 && ow.coordinate_scale == 1.0);
-    assert(ne.min_y == 0 && ne.height == 128 && ne.sea_level == 31 && ne.coordinate_scale == 8.0 && ne.has_ceiling);
+    assert(ne.min_y == 0 && ne.height == 256 && ne.sea_level == 32 && ne.coordinate_scale == 8.0 && ne.has_ceiling);
     assert(en.min_y == 0 && en.height == 256 && en.sea_level == 0 && en.coordinate_scale == 1.0 && !en.has_ceiling);
 
     // 8:1 Overworld <-> Nether scaling (positive & negative coordinates)

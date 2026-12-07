@@ -2,7 +2,8 @@
 // and End (main island + 10 obsidian pillars + radius-1000 outer End islands).
 //
 // Public invariants:
-// - Canonical vertical/scale specs: Overworld (`-64..319`, scale `1.0`), Nether (`0..127`, scale `8.0`), End (`0..255`, scale `1.0`).
+// - Canonical vertical/scale specs: Overworld (`-64..319`, height `384`, logical `384`, sea `63`, scale `1.0`),
+//   Nether (`0..255`, height `256`, logical `128`, sea `32`, scale `8.0`), End (`0..255`, height `256`, logical `256`, sea `0`, scale `1.0`).
 // - `portal_transition` scales `(x, z)` by `from.scale / to.scale`, clamps Nether Y to `[34..120]` and Overworld Y to `[-63..318]`, and routes End to `end_spawn_platform()`.
 namespace dimension;
 
@@ -34,6 +35,7 @@ struct DimensionSpec {
     id:               u8[..32],
     min_y:            i32,
     height:           i32,
+    logical_height:   i32,
     sea_level:        i32,
     has_skylight:     bool,
     has_ceiling:      bool,
@@ -42,9 +44,9 @@ struct DimensionSpec {
 
 fn spec(k: DimensionKind) -> DimensionSpec {
     return match k {
-        Overworld => DimensionSpec { kind: DimensionKind.Overworld, id: "minecraft:overworld", min_y: -64, height: 384, sea_level: 63, has_skylight: true, has_ceiling: false, coordinate_scale: 1.0 },
-        Nether => DimensionSpec { kind: DimensionKind.Nether, id: "minecraft:the_nether", min_y: 0, height: 128, sea_level: 31, has_skylight: false, has_ceiling: true, coordinate_scale: 8.0 },
-        End => DimensionSpec { kind: DimensionKind.End, id: "minecraft:the_end", min_y: 0, height: 256, sea_level: 0, has_skylight: false, has_ceiling: false, coordinate_scale: 1.0 },
+        Overworld => DimensionSpec { kind: DimensionKind.Overworld, id: "minecraft:overworld", min_y: -64, height: 384, logical_height: 384, sea_level: 63, has_skylight: true, has_ceiling: false, coordinate_scale: 1.0 },
+        Nether => DimensionSpec { kind: DimensionKind.Nether, id: "minecraft:the_nether", min_y: 0, height: 256, logical_height: 128, sea_level: 32, has_skylight: false, has_ceiling: true, coordinate_scale: 8.0 },
+        End => DimensionSpec { kind: DimensionKind.End, id: "minecraft:the_end", min_y: 0, height: 256, logical_height: 256, sea_level: 0, has_skylight: false, has_ceiling: false, coordinate_scale: 1.0 },
     };
 }
 
@@ -86,23 +88,101 @@ fn portal_transition(from: DimensionKind, to: DimensionKind, x: f64, y: f64, z: 
     return tid, tx, ty, tz;
 }
 
-fn check_portal_axis_x_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
-    for dx in 2 {
-        for dy in 3 {
-            if !blocks::is_air_like(world::get_block_dim(w, dim, x + (dx as i32), y + (dy as i32), z)) {
+const NETHER_PORTAL_MIN_WIDTH:  i32 = 2;
+const NETHER_PORTAL_MAX_WIDTH:  i32 = 21;
+const NETHER_PORTAL_MIN_HEIGHT: i32 = 3;
+const NETHER_PORTAL_MAX_HEIGHT: i32 = 21;
+
+fn check_portal_axis_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, step_x: i32, step_z: i32) -> bool {
+    if !blocks::is_air_like(world::get_block_dim(w, dim, x, y, z)) {
+        return false;
+    }
+
+    // 1. Scan downward to the bottom-most interior air block resting on obsidian.
+    var bottom_y:   i32 = y;
+    var down_steps: i32 = 0;
+    while down_steps < NETHER_PORTAL_MAX_HEIGHT && blocks::is_air_like(world::get_block_dim(w, dim, x, bottom_y - 1, z)) {
+        bottom_y -= 1;
+        down_steps += 1;
+    }
+    if world::get_block_dim(w, dim, x, bottom_y - 1, z) != blocks::OBSIDIAN {
+        return false;
+    }
+
+    // 2. Scan along negative axis at bottom_y to the left-most interior air block bounded by obsidian.
+    var left_x:     i32 = x;
+    var left_z:     i32 = z;
+    var left_steps: i32 = 0;
+    while left_steps < NETHER_PORTAL_MAX_WIDTH && blocks::is_air_like(world::get_block_dim(w, dim, left_x - step_x, bottom_y, left_z - step_z)) {
+        left_x -= step_x;
+        left_z -= step_z;
+        left_steps += 1;
+    }
+    if world::get_block_dim(w, dim, left_x - step_x, bottom_y, left_z - step_z) != blocks::OBSIDIAN {
+        return false;
+    }
+
+    // 3. Measure contiguous inner width [2..21] along positive axis and verify obsidian floor.
+    var width: i32 = 0;
+    while width <= NETHER_PORTAL_MAX_WIDTH {
+        let cur_x: i32 = left_x + width * step_x;
+        let cur_z: i32 = left_z + width * step_z;
+        let blk:   u16 = world::get_block_dim(w, dim, cur_x, bottom_y, cur_z);
+        if blk == blocks::OBSIDIAN {
+            break;
+        }
+        if width == NETHER_PORTAL_MAX_WIDTH || !blocks::is_air_like(blk) {
+            return false;
+        }
+        if world::get_block_dim(w, dim, cur_x, bottom_y - 1, cur_z) != blocks::OBSIDIAN {
+            return false;
+        }
+        width += 1;
+    }
+    if width < NETHER_PORTAL_MIN_WIDTH || width > NETHER_PORTAL_MAX_WIDTH {
+        return false;
+    }
+
+    // 4. Measure contiguous inner height [3..21] and verify side pillars and obsidian top border.
+    var height: i32 = 0;
+    while height <= NETHER_PORTAL_MAX_HEIGHT {
+        let cur_y: i32 = bottom_y + height;
+        if world::get_block_dim(w, dim, left_x, cur_y, left_z) == blocks::OBSIDIAN {
+            var top_i: i32 = 0;
+            while top_i < width {
+                if world::get_block_dim(w, dim, left_x + top_i * step_x, cur_y, left_z + top_i * step_z) != blocks::OBSIDIAN {
+                    return false;
+                }
+                top_i += 1;
+            }
+            break;
+        }
+        if height == NETHER_PORTAL_MAX_HEIGHT {
+            return false;
+        }
+        if world::get_block_dim(w, dim, left_x - step_x, cur_y, left_z - step_z) != blocks::OBSIDIAN {
+            return false;
+        }
+        if world::get_block_dim(w, dim, left_x + width * step_x, cur_y, left_z + width * step_z) != blocks::OBSIDIAN {
+            return false;
+        }
+        var inner_i: i32 = 0;
+        while inner_i < width {
+            if !blocks::is_air_like(world::get_block_dim(w, dim, left_x + inner_i * step_x, cur_y, left_z + inner_i * step_z)) {
                 return false;
             }
+            inner_i += 1;
         }
+        height += 1;
     }
-    for dx in 2 {
-        if world::get_block_dim(w, dim, x + (dx as i32), y - 1, z) != blocks::OBSIDIAN { return false; }
-        if world::get_block_dim(w, dim, x + (dx as i32), y + 3, z) != blocks::OBSIDIAN { return false; }
-    }
-    for dy in 3 {
-        if world::get_block_dim(w, dim, x - 1, y + (dy as i32), z) != blocks::OBSIDIAN { return false; }
-        if world::get_block_dim(w, dim, x + 2, y + (dy as i32), z) != blocks::OBSIDIAN { return false; }
+    if height < NETHER_PORTAL_MIN_HEIGHT || height > NETHER_PORTAL_MAX_HEIGHT {
+        return false;
     }
     return true;
+}
+
+fn check_portal_axis_x_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    return check_portal_axis_dim(w, dim, x, y, z, 1, 0);
 }
 
 fn check_portal_axis_x(w: world::World&, x: i32, y: i32, z: i32) -> bool {
@@ -110,22 +190,7 @@ fn check_portal_axis_x(w: world::World&, x: i32, y: i32, z: i32) -> bool {
 }
 
 fn check_portal_axis_z_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
-    for dz in 2 {
-        for dy in 3 {
-            if !blocks::is_air_like(world::get_block_dim(w, dim, x, y + (dy as i32), z + (dz as i32))) {
-                return false;
-            }
-        }
-    }
-    for dz in 2 {
-        if world::get_block_dim(w, dim, x, y - 1, z + (dz as i32)) != blocks::OBSIDIAN { return false; }
-        if world::get_block_dim(w, dim, x, y + 3, z + (dz as i32)) != blocks::OBSIDIAN { return false; }
-    }
-    for dy in 3 {
-        if world::get_block_dim(w, dim, x, y + (dy as i32), z - 1) != blocks::OBSIDIAN { return false; }
-        if world::get_block_dim(w, dim, x, y + (dy as i32), z + 2) != blocks::OBSIDIAN { return false; }
-    }
-    return true;
+    return check_portal_axis_dim(w, dim, x, y, z, 0, 1);
 }
 
 fn check_portal_axis_z(w: world::World&, x: i32, y: i32, z: i32) -> bool {

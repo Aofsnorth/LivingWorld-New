@@ -836,6 +836,10 @@ fn handle_pre_play(
         },
         Status => {
             if pid == java_packets::SB_STATUS_REQUEST {
+                if payload.len != 0 {
+                    close_pre_play_conn(c, pmgr);
+                    return;
+                }
                 g_jhs_json_buf.clear();
                 build_slp_json(s, player::online_count(pmgr), g_jhs_json_buf);
                 g_jhs_body_buf.clear();
@@ -1039,7 +1043,7 @@ fn handle_pre_play(
                 jhs_complete_login_spawn_and_finish(s, c, w, pmgr, drop_store, true, mj_uuid, g_jhs_mj_tval, g_jhs_mj_tsig);
                 jhs_clear_mj_scratch();
             } else if pid == java_packets::SB_LOGIN_ACK {
-                if !c.login_finished_sent {
+                if !c.login_finished_sent || payload.len != 0 {
                     close_pre_play_conn(c, pmgr);
                     return;
                 }
@@ -1063,6 +1067,10 @@ fn handle_pre_play(
         },
         Configuration => {
             if pid == java_packets::SB_CFG_FINISH {
+                if payload.len != 0 {
+                    close_pre_play_conn(c, pmgr);
+                    return;
+                }
                 if !c.cfg_registries_sent {
                     g_jhs_disc_pkt.clear();
                     java_packets::encode_config_disconnect(g_jhs_disc_pkt, "Unexpected finish_configuration before registries");
@@ -1159,6 +1167,8 @@ fn handle_pre_play(
                         }
                     }
                 }
+            } else {
+                close_pre_play_conn(c, pmgr);
             }
         },
         _ => {},

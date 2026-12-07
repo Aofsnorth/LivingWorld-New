@@ -22,6 +22,7 @@ const ANVIL_COMP_ZLIB:            u8  = 2; // RFC 1950 Zlib
 const ANVIL_COMP_RAW:             u8  = 3; // Uncompressed
 const ANVIL_COMP_LZ4:             u8  = 4; // Minecraft 1.20.5+ net.jpountz.lz4 LZ4Block
 const ANVIL_DATA_VERSION:         i32 = 5023; // Java Edition 26.3
+const ANVIL_MIN_DATA_VERSION:     i32 = 1451; // Java Edition 1.13 (Flattening minimum)
 const ANVIL_NBT_MAX_DEPTH:        i32 = 512;
 
 const GZIP_ID1:          u8  = 0x1F;
@@ -96,17 +97,19 @@ fn region_chunk_index(cx: i32, cz: i32) -> i64 {
 }
 
 // Encodes a single chunk into a valid Anvil .mca region stream with root NBT DataVersion metadata.
-fn encode_anvil_region_with_version(c: chunk::Chunk&, timestamp: u32, data_version: i32, out: u8[>..]&) {
+// Returns false on sector overflow (> 255 sectors) without emitting partial output.
+fn try_encode_anvil_region_with_version(c: chunk::Chunk&, timestamp: u32, data_version: i32, out: u8[>..]&) -> bool {
     var lwr_payload: u8[>..] = [];
     persistence::encode_chunk_lwr2(c, lwr_payload);
 
+    let min_sec_y: i32 = if c.dim == 0 { -4 } else { 0 };
     var nbt_payload: u8[>..] = [];
     nbt_payload.push(NBT_TAG_COMPOUND);
     binary::write_u16be(nbt_payload, 0); // root compound name ""
     write_nbt_int(nbt_payload, "DataVersion", data_version);
     write_nbt_int(nbt_payload, "xPos", c.cx);
     write_nbt_int(nbt_payload, "zPos", c.cz);
-    write_nbt_int(nbt_payload, "yPos", -4);
+    write_nbt_int(nbt_payload, "yPos", min_sec_y);
     write_nbt_byte_array(nbt_payload, "LWR2Payload", lwr_payload);
     nbt_payload.push(NBT_TAG_END);
 
@@ -123,7 +126,7 @@ fn encode_anvil_region_with_version(c: chunk::Chunk&, timestamp: u32, data_versi
     let idx = region_chunk_index(c.cx, c.cz);
     let total_chunk_bytes = 5 + comp_payload.len;
     let sectors_i64 = (total_chunk_bytes + ANVIL_SECTOR_BYTES - 1) / ANVIL_SECTOR_BYTES;
-    if sectors_i64 <= 0 || sectors_i64 > ANVIL_MAX_SECTORS { return; }
+    if sectors_i64 <= 0 || sectors_i64 > ANVIL_MAX_SECTORS { return false; }
     let sectors = sectors_i64 as u8;
 
     let loc_off = idx * 4;
@@ -144,11 +147,20 @@ fn encode_anvil_region_with_version(c: chunk::Chunk&, timestamp: u32, data_versi
     out.append(comp_payload);
     let pad_bytes = sectors_i64 * ANVIL_SECTOR_BYTES - total_chunk_bytes;
     for _ in pad_bytes { out.push(0); }
+    return true;
+}
+
+fn try_encode_anvil_region_single(c: chunk::Chunk&, timestamp: u32, out: u8[>..]&) -> bool {
+    return try_encode_anvil_region_with_version(c, timestamp, ANVIL_DATA_VERSION, out);
+}
+
+fn encode_anvil_region_with_version(c: chunk::Chunk&, timestamp: u32, data_version: i32, out: u8[>..]&) {
+    let _ = try_encode_anvil_region_with_version(c, timestamp, data_version, out);
 }
 
 // Encodes a single chunk into a valid Anvil .mca region stream (DataVersion 5023, compression type 2 = zlib).
 fn encode_anvil_region_single(c: chunk::Chunk&, timestamp: u32, out: u8[>..]&) {
-    encode_anvil_region_with_version(c, timestamp, ANVIL_DATA_VERSION, out);
+    let _ = try_encode_anvil_region_with_version(c, timestamp, ANVIL_DATA_VERSION, out);
 }
 
 fn read_anvil_location(mca: const u8[:], cx: i32, cz: i32) -> AnvilLocation, bool {
@@ -315,13 +327,15 @@ fn lz4_read_ext_len(
     return true;
 }
 
-fn lz4_decode_raw_block(src: const u8[:], expected_len: i64, block_out: u8[>..]&, err_out: u8[>..]&) -> bool {
+fn lz4_decode_raw_block_into(src: const u8[:], expected_len: i64, out_buf: u8[>..]&, err_out: u8[>..]&) -> bool {
+    let block_start = out_buf.len;
     var sp: i64 = 0;
     while sp < src.len {
         let token = src[sp];
         sp++;
         var lit_len: i64 = (token >> 4) & 0x0F;
-        let rem_out = expected_len - block_out.len;
+        let produced = out_buf.len - block_start;
+        let rem_out = expected_len - produced;
         if lit_len > rem_out { return anvil_fail(err_out, "Anvil LZ4Block literal length exceeds block size"); }
         if lit_len == 15 {
             if !lz4_read_ext_len(
@@ -338,7 +352,7 @@ fn lz4_decode_raw_block(src: const u8[:], expected_len: i64, block_out: u8[>..]&
         }
         if lit_len > src.len - sp { return anvil_fail(err_out, "truncated Anvil LZ4Block literals"); }
         if lit_len > 0 {
-            block_out.append(src[sp..sp + lit_len]);
+            out_buf.append(src[sp..sp + lit_len]);
             sp += lit_len;
         }
         let match_nib: i64 = token & 0x0F;
@@ -351,9 +365,10 @@ fn lz4_decode_raw_block(src: const u8[:], expected_len: i64, block_out: u8[>..]&
         if !ok_off { return anvil_fail(err_out, "truncated Anvil LZ4Block match offset"); }
         sp += 2;
         let offset: i64 = off_u;
-        if offset == 0 || offset > block_out.len { return anvil_fail(err_out, "invalid Anvil LZ4Block match offset"); }
+        let produced_after_lit = out_buf.len - block_start;
+        if offset == 0 || offset > produced_after_lit { return anvil_fail(err_out, "invalid Anvil LZ4Block match offset"); }
         var match_len: i64 = match_nib + 4;
-        let rem_after_lit = expected_len - block_out.len;
+        let rem_after_lit = expected_len - produced_after_lit;
         if match_len > rem_after_lit { return anvil_fail(err_out, "Anvil LZ4Block match length exceeds block size"); }
         if match_nib == 15 {
             if !lz4_read_ext_len(
@@ -369,42 +384,54 @@ fn lz4_decode_raw_block(src: const u8[:], expected_len: i64, block_out: u8[>..]&
             }
         }
         // Byte-by-byte copy handles overlapping matches (e.g. offset == 1 RLE) safely.
-        var copy_pos = block_out.len - offset;
+        var copy_pos = out_buf.len - offset;
         for _ in match_len {
-            let b = block_out[copy_pos];
-            block_out.push(b);
+            let b = out_buf[copy_pos];
+            out_buf.push(b);
             copy_pos++;
         }
     }
-    if block_out.len != expected_len { return anvil_fail(err_out, "Anvil LZ4Block decompressed length mismatch"); }
+    if out_buf.len - block_start != expected_len { return anvil_fail(err_out, "Anvil LZ4Block decompressed length mismatch"); }
     return true;
 }
 
 // Decompresses a Minecraft 1.20.5+ Anvil LZ4Block stream (net.jpountz.lz4.LZ4BlockInputStream format).
 // Enforces 21-byte header invariants, RAW (0x10) & LZ4 (0x20), 28-bit masked XXHash32 (seed 0x9747B28C),
-// EOF marker, no trailing bytes, and cumulative output cap against zip-bombs.
+// RAW EOF marker, no trailing bytes, and cumulative output cap against zip-bombs without 3x buffer copies.
 fn decompress_lz4_block_limit(data: const u8[:], max_out: i64, out_raw: u8[>..]&, err_out: u8[>..]&) -> bool {
     if max_out <= 0 { return anvil_fail(err_out, "Anvil LZ4Block decompressed output exceeds limit"); }
     if data.len < LZ4_HEADER_BYTES { return anvil_fail(err_out, "truncated Anvil LZ4Block header"); }
-    var tmp:       u8[>..] = [];
-    var block_out: u8[>..] = [];
-    var pos:       i64     = 0;
-    var saw_eof:   bool    = false;
+    let orig_len = out_raw.len;
+    var pos:     i64  = 0;
+    var saw_eof: bool = false;
 
     while pos < data.len {
-        if data.len - pos < LZ4_HEADER_BYTES { return anvil_fail(err_out, "truncated Anvil LZ4Block header"); }
-        if data[pos..pos + 8] != "LZ4Block" { return anvil_fail(err_out, "invalid Anvil LZ4Block magic"); }
+        if data.len - pos < LZ4_HEADER_BYTES {
+            while out_raw.len > orig_len { let _ = out_raw.pop(); }
+            return anvil_fail(err_out, "truncated Anvil LZ4Block header");
+        }
+        if data[pos..pos + 8] != "LZ4Block" {
+            while out_raw.len > orig_len { let _ = out_raw.pop(); }
+            return anvil_fail(err_out, "invalid Anvil LZ4Block magic");
+        }
         let token = data[pos + 8];
         let method = token & 0xF0;
         if method != LZ4_METHOD_RAW && method != LZ4_METHOD_LZ4 {
+            while out_raw.len > orig_len { let _ = out_raw.pop(); }
             format(err_out, "unsupported Anvil LZ4Block compression method ", method);
             return false;
         }
         let comp_u, ok_cl = binary::read_u32le(data, pos + 9);
         let dec_u, ok_dl = binary::read_u32le(data, pos + 13);
         let want_chk, ok_ck = binary::read_u32le(data, pos + 17);
-        if !ok_cl || !ok_dl || !ok_ck { return anvil_fail(err_out, "truncated Anvil LZ4Block header"); }
-        if comp_u > 0x7FFFFFFF || dec_u > 0x7FFFFFFF { return anvil_fail(err_out, "invalid Anvil LZ4Block length"); }
+        if !ok_cl || !ok_dl || !ok_ck {
+            while out_raw.len > orig_len { let _ = out_raw.pop(); }
+            return anvil_fail(err_out, "truncated Anvil LZ4Block header");
+        }
+        if comp_u > 0x7FFFFFFF || dec_u > 0x7FFFFFFF {
+            while out_raw.len > orig_len { let _ = out_raw.pop(); }
+            return anvil_fail(err_out, "invalid Anvil LZ4Block length");
+        }
         let comp_len:      i64 = comp_u;
         let dec_len:       i64 = dec_u;
         let lvl_bits:      u32 = token & 0x0F;
@@ -412,39 +439,66 @@ fn decompress_lz4_block_limit(data: const u8[:], max_out: i64, out_raw: u8[>..]&
         let max_block_u32: u32 = one32 << (LZ4_COMP_LEVEL_BASE + lvl_bits);
         let max_block_len: i64 = max_block_u32;
         if dec_len > max_block_len {
+            while out_raw.len > orig_len { let _ = out_raw.pop(); }
             return anvil_fail(err_out, "Anvil LZ4Block decompressed length exceeds block level cap");
         }
         if (dec_len == 0 && comp_len != 0) || (dec_len != 0 && comp_len == 0) {
+            while out_raw.len > orig_len { let _ = out_raw.pop(); }
             return anvil_fail(err_out, "invalid Anvil LZ4Block zero length pair");
         }
         pos += LZ4_HEADER_BYTES;
         if dec_len == 0 && comp_len == 0 {
-            if want_chk != 0 { return anvil_fail(err_out, "invalid Anvil LZ4Block EOF checksum"); }
+            if method != LZ4_METHOD_RAW {
+                while out_raw.len > orig_len { let _ = out_raw.pop(); }
+                return anvil_fail(err_out, "invalid Anvil LZ4Block EOF compression method");
+            }
+            if want_chk != 0 {
+                while out_raw.len > orig_len { let _ = out_raw.pop(); }
+                return anvil_fail(err_out, "invalid Anvil LZ4Block EOF checksum");
+            }
             saw_eof = true;
             break;
         }
-        if comp_len > data.len - pos { return anvil_fail(err_out, "truncated Anvil LZ4Block payload"); }
-        if dec_len > max_out - tmp.len { return anvil_fail(err_out, "Anvil LZ4Block decompressed output exceeds limit"); }
+        if comp_len > data.len - pos {
+            while out_raw.len > orig_len { let _ = out_raw.pop(); }
+            return anvil_fail(err_out, "truncated Anvil LZ4Block payload");
+        }
+        if dec_len > max_out - (out_raw.len - orig_len) {
+            while out_raw.len > orig_len { let _ = out_raw.pop(); }
+            return anvil_fail(err_out, "Anvil LZ4Block decompressed output exceeds limit");
+        }
         let block_src = data[pos..pos + comp_len];
         pos += comp_len;
         if method == LZ4_METHOD_RAW {
-            if comp_len != dec_len { return anvil_fail(err_out, "invalid Anvil LZ4Block RAW length mismatch"); }
+            if comp_len != dec_len {
+                while out_raw.len > orig_len { let _ = out_raw.pop(); }
+                return anvil_fail(err_out, "invalid Anvil LZ4Block RAW length mismatch");
+            }
             if (xxhash32(block_src, LZ4_XXH32_SEED) & LZ4_XXH32_MASK) != want_chk {
+                while out_raw.len > orig_len { let _ = out_raw.pop(); }
                 return anvil_fail(err_out, "Anvil LZ4Block checksum mismatch");
             }
-            tmp.append(block_src);
+            out_raw.append(block_src);
         } else {
-            block_out.clear();
-            if !lz4_decode_raw_block(block_src, dec_len, block_out, err_out) { return false; }
-            if (xxhash32(block_out, LZ4_XXH32_SEED) & LZ4_XXH32_MASK) != want_chk {
+            let block_start = out_raw.len;
+            if !lz4_decode_raw_block_into(block_src, dec_len, out_raw, err_out) {
+                while out_raw.len > orig_len { let _ = out_raw.pop(); }
+                return false;
+            }
+            if (xxhash32(out_raw[block_start..out_raw.len], LZ4_XXH32_SEED) & LZ4_XXH32_MASK) != want_chk {
+                while out_raw.len > orig_len { let _ = out_raw.pop(); }
                 return anvil_fail(err_out, "Anvil LZ4Block checksum mismatch");
             }
-            tmp.append(block_out);
         }
     }
-    if !saw_eof { return anvil_fail(err_out, "truncated Anvil LZ4Block stream (missing EOF block)"); }
-    if pos != data.len { return anvil_fail(err_out, "trailing bytes after Anvil LZ4Block EOF"); }
-    out_raw.append(tmp);
+    if !saw_eof {
+        while out_raw.len > orig_len { let _ = out_raw.pop(); }
+        return anvil_fail(err_out, "truncated Anvil LZ4Block stream (missing EOF block)");
+    }
+    if pos != data.len {
+        while out_raw.len > orig_len { let _ = out_raw.pop(); }
+        return anvil_fail(err_out, "trailing bytes after Anvil LZ4Block EOF");
+    }
     return true;
 }
 
@@ -768,14 +822,73 @@ fn scan_anvil_nbt_root(
         err_out.append("unterminated Anvil NBT root compound");
         return -1, false, false, false;
     }
+    if pos != raw.len {
+        if want_payload { payload_out.clear(); }
+        err_out.append("trailing bytes after Anvil NBT root compound");
+        return -1, false, false, false;
+    }
     return dv, has_dv, has_payload, true;
+}
+
+// Extracts root xPos/zPos integer tags if present (used to cross-check chunk slot coordinates).
+fn scan_anvil_nbt_coords(raw: const u8[:], cx: i32, cz: i32, err_out: u8[>..]&) -> bool {
+    if raw.len < 3 || raw[0] != NBT_TAG_COMPOUND { return true; }
+    let rlen, ok_r = binary::read_u16be(raw, 1);
+    if !ok_r { return true; }
+    var pos:       i64     = 3 + (rlen as i64);
+    var dummy_err: u8[>..] = [];
+    while pos < raw.len {
+        let tag = raw[pos];
+        pos++;
+        if tag == NBT_TAG_END { break; }
+        if tag > NBT_TAG_LONG_ARRAY { return true; }
+        let nlen, ok_n = binary::read_u16be(raw, pos);
+        if !ok_n { return true; }
+        pos += 2;
+        let nlen64: i64 = nlen;
+        if nlen64 > raw.len - pos { return true; }
+        let name = raw[pos..pos + nlen64];
+        pos += nlen64;
+        if tag == NBT_TAG_INT && name == "xPos" {
+            let v, ok_v = binary::read_i32be(raw, pos);
+            if !ok_v { return true; }
+            pos += 4;
+            if v != cx {
+                format(err_out, "Anvil NBT xPos ", v, " mismatches slot cx ", cx);
+                return false;
+            }
+        } else if tag == NBT_TAG_INT && name == "zPos" {
+            let v, ok_v = binary::read_i32be(raw, pos);
+            if !ok_v { return true; }
+            pos += 4;
+            if v != cz {
+                format(err_out, "Anvil NBT zPos ", v, " mismatches slot cz ", cz);
+                return false;
+            }
+        } else {
+            let child_depth: i32 = if tag == NBT_TAG_COMPOUND || tag == NBT_TAG_LIST { 2 } else { 1 };
+            if !skip_anvil_nbt_payload(raw, pos, tag, child_depth, dummy_err) { return true; }
+        }
+    }
+    return true;
 }
 
 // Parses root NBT compound written by encode_anvil_region_with_version (or Vanilla .mca compounds),
 // extracting DataVersion while depth-boundedly skipping tags 1..12, and returning LWR2Payload when present.
 fn parse_anvil_nbt(raw: const u8[:], payload_out: u8[>..]&, err_out: u8[>..]&) -> i32, bool {
-    let dv, _, has_payload, ok_syntax = scan_anvil_nbt_root(raw, true, payload_out, err_out);
+    payload_out.clear();
+    let dv, has_dv, has_payload, ok_syntax = scan_anvil_nbt_root(raw, true, payload_out, err_out);
     if !ok_syntax { return -1, false; }
+    if !has_dv {
+        payload_out.clear();
+        err_out.append("missing DataVersion in Anvil NBT chunk");
+        return -1, false;
+    }
+    if dv < ANVIL_MIN_DATA_VERSION {
+        payload_out.clear();
+        format(err_out, "unsupported Anvil DataVersion ", dv, " < minimum ", ANVIL_MIN_DATA_VERSION, " (Minecraft 1.13)");
+        return dv, false;
+    }
     if dv > ANVIL_DATA_VERSION {
         payload_out.clear();
         format(err_out, "incompatible Anvil DataVersion ", dv, " > supported ", ANVIL_DATA_VERSION, " (Minecraft 26.3)");
@@ -798,17 +911,33 @@ fn read_anvil_data_version(mca: const u8[:], cx: i32, cz: i32) -> i32, bool {
     return dv, true;
 }
 
-fn decode_anvil_chunk_checked(mca: const u8[:], cx: i32, cz: i32, out_chunk: chunk::Chunk&, err_out: u8[>..]&) -> bool {
+fn decode_anvil_chunk_checked_compat(
+    mca:              const u8[:],
+    cx:               i32,
+    cz:               i32,
+    allow_legacy_raw: bool,
+    out_chunk:        chunk::Chunk&,
+    err_out:          u8[>..]&,
+) -> bool {
     var raw: u8[>..] = [];
     if !decompress_anvil_body(mca, cx, cz, raw, err_out) { return false; }
     if raw.len > 0 && raw[0] == NBT_TAG_COMPOUND {
         var payload: u8[>..] = [];
         let _, ok_nbt = parse_anvil_nbt(raw, payload, err_out);
         if !ok_nbt { return false; }
+        if !scan_anvil_nbt_coords(raw, cx, cz, err_out) { return false; }
         return persistence::decode_chunk_lwr2_checked(payload, cx, cz, out_chunk, err_out);
     }
-    // Legacy Anvil stream without NBT wrapper: decode LWR2 directly (one-way compatible)
+    if !allow_legacy_raw {
+        err_out.append("Anvil chunk payload missing root NBT TAG_Compound");
+        return false;
+    }
+    // Explicit legacy compatibility path: raw unversioned LWR2 stream without NBT wrapper.
     return persistence::decode_chunk_lwr2_checked(raw, cx, cz, out_chunk, err_out);
+}
+
+fn decode_anvil_chunk_checked(mca: const u8[:], cx: i32, cz: i32, out_chunk: chunk::Chunk&, err_out: u8[>..]&) -> bool {
+    return decode_anvil_chunk_checked_compat(mca, cx, cz, false, out_chunk, err_out);
 }
 
 fn decode_anvil_chunk(mca: const u8[:], cx: i32, cz: i32, out_chunk: chunk::Chunk&) -> bool {
@@ -855,28 +984,33 @@ fn encode_bedrock_subchunk(c: chunk::Chunk&, sec: i32, out: u8[>..]&) {
 }
 
 fn decode_bedrock_subchunk(data: const u8[:], c: chunk::Chunk&) -> bool {
-    if data.len < 5 || data[0] != 9 || data[1] < 1 { return false; }
+    if data.len < 5 || data[0] != 9 || data[1] != 1 { return false; }
     let sy_idx = data[2] as! i8;
     let sec = (sy_idx as i32) + 4;
     if sec < 0 || sec >= chunk::SECTIONS { return false; }
+    let base_y = chunk::MIN_Y + sec * 16;
+    if c.dim != 0 && (base_y < 0 || base_y + 16 > 256) { return false; }
     let pal_len, ok1 = binary::read_u16le(data, 3);
     if !ok1 || pal_len == 0 { return false; }
     let idx_off: i64 = 5 + (pal_len as i64) * 2;
-    if data.len < idx_off + 4096 * 2 { return false; }
+    if data.len != idx_off + 4096 * 2 { return false; }
 
     var pal: u16[>..] = [];
     for pi in pal_len {
         let st, _ = binary::read_u16le(data, 5 + (pi as i64) * 2);
         pal.push(st);
     }
-    let base_y = chunk::MIN_Y + sec * 16;
+    // Pre-validate all 4096 palette indices before mutating the destination chunk.
+    for k in 4096 {
+        let pi, _ = binary::read_u16le(data, idx_off + k * 2);
+        if pi >= pal.len { return false; }
+    }
     var k: i64 = 0;
     for lx in 16 {
         for lz in 16 {
             for ly in 16 {
                 let pi, _ = binary::read_u16le(data, idx_off + k * 2);
-                let st: u16 = if pi < pal.len { pal[pi] } else { 0 };
-                chunk::set_block_idx(c, chunk::block_index(lx as i32, base_y + (ly as i32), lz as i32), st);
+                chunk::set_block_idx(c, chunk::block_index(lx as i32, base_y + (ly as i32), lz as i32), pal[pi]);
                 k++;
             }
         }

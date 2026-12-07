@@ -216,6 +216,9 @@ fn nethernet_start_with_advertise(bind_host: const u8[:], port: i32, advertise_i
         g_nn.conns[i].last_active_ns = 0;
     }
     nn_reset_peers();
+    for i in NN_MAX_PEERS {
+        g_nn.peers[i].dtls_reset_pending = true;
+    }
     let _ = nn_generate_ice_credentials(g_nn.ice_ufrag, g_nn.ice_pwd);
     nn_copy_u8_64(g_nn.advertise_ip, advertise_ip);
     nn_init_identity();
@@ -243,6 +246,9 @@ fn nethernet_stop() {
         g_nn.conns[i].closing = false;
     }
     nn_reset_peers();
+    for i in NN_MAX_PEERS {
+        g_nn.peers[i].dtls_reset_pending = true;
+    }
     g_nn.ice_ufrag.clear();
     g_nn.ice_pwd.clear();
     if g_nn.tcp_fd >= 0 {
@@ -475,10 +481,18 @@ fn build_nethernet_sdp_answer_for_offer(
     } else {
         g_nn_sig_sdp_primary_ip.append(g_nn_sig_sdp_cand);
     }
+    var primary_is_ipv6 = false;
+    for i in g_nn_sig_sdp_primary_ip.len {
+        if g_nn_sig_sdp_primary_ip[i] == ':' {
+            primary_is_ipv6 = true;
+            break;
+        }
+    }
+    let sdp_addr_type: const u8[:] = if primary_is_ipv6 { "IP6" } else { "IP4" };
     format(
         out,
         "v=0\r\n",
-        "o=- 987654321 2 IN IP4 ", g_nn_sig_sdp_primary_ip, "\r\n",
+        "o=- 987654321 2 IN ", sdp_addr_type, " ", g_nn_sig_sdp_primary_ip, "\r\n",
         "s=-\r\n",
         "t=0 0\r\n",
         "a=group:BUNDLE ", g_nn_sig_sdp_mid, "\r\n",
@@ -486,7 +500,7 @@ fn build_nethernet_sdp_answer_for_offer(
         "a=msid-semantic: WMS\r\n",
         "a=identity:", g_nn_sig_sdp_ident, "\r\n",
         "m=application ", s.port, " UDP/DTLS/SCTP webrtc-datachannel\r\n",
-        "c=IN IP4 ", g_nn_sig_sdp_primary_ip, "\r\n",
+        "c=IN ", sdp_addr_type, " ", g_nn_sig_sdp_primary_ip, "\r\n",
         "a=ice-ufrag:", g_nn.ice_ufrag, "\r\n",
         "a=ice-pwd:", g_nn.ice_pwd, "\r\n",
         "a=ice-options:trickle\r\n",

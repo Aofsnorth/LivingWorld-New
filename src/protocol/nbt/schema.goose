@@ -9,9 +9,12 @@ import protocol.nbt.decode;
 import protocol.nbt.snbt_encode;
 import protocol.nbt.snbt_parse;
 
-const ENTITY_UUID_INTS: i64 = 4;
-const ENTITY_VEC3_LEN:  i64 = 3;
-const ENTITY_ROT_LEN:   i64 = 2;
+const ENTITY_UUID_INTS:                         i64 = 4;
+const ENTITY_VEC3_LEN:                          i64 = 3;
+const ENTITY_ROT_LEN:                           i64 = 2;
+const PERSIST_ID_MAX_BYTES:                     i64 = 64;
+const BLOCK_ENTITY_COMPONENTS_SNBT_MAX_BYTES:   i64 = 512;
+const BLOCK_ENTITY_COMPONENTS_SNBT_DYNAMIC_MAX: i64 = 65536;
 
 // Reusable scratch buffers for block-entity SNBT component encode/decode (ICR-NET-02).
 var g_nbt_cerr:     u8[>..] = [];
@@ -69,7 +72,12 @@ fn decode_entity_nbt(
         err_out.append("entity NBT missing TAG_String 'id'");
         return false;
     }
-    persistence_upgrade::copy_to_64(out_e.id, node_string(doc, id_idx));
+    let id_str = node_string(doc, id_idx);
+    if id_str.len > PERSIST_ID_MAX_BYTES {
+        err_out.append("entity NBT 'id' exceeds 64-byte capacity");
+        return false;
+    }
+    persistence_upgrade::copy_to_64(out_e.id, id_str);
 
     let uuid_idx = find_child(doc, root, "UUID");
     if uuid_idx >= 0 && doc.nodes[uuid_idx].tag == TAG_INT_ARRAY && doc.nodes[uuid_idx].data_len == ENTITY_UUID_INTS {
@@ -154,7 +162,25 @@ fn decode_entity_nbt(
     return persistence_upgrade::validate_entity_persist(out_e, err_out);
 }
 
-fn encode_block_entity_nbt(be: persistence_upgrade::BlockEntityPersistData&, fmt: u8, out: u8[>..]&) -> bool {
+fn encode_block_entity_components(doc: NbtDoc&, root: i64, snbt: const u8[:]) -> bool {
+    if snbt.len == 0 { return true; }
+    if snbt.len > BLOCK_ENTITY_COMPONENTS_SNBT_DYNAMIC_MAX { return false; }
+    var cdoc = NbtDoc {};
+    g_nbt_cerr.clear();
+    let croot, cok = parse_snbt(snbt, cdoc, g_nbt_cerr);
+    if !cok || cdoc.nodes[croot].tag != TAG_COMPOUND { return false; }
+    let cloned = clone_subtree_into(cdoc, croot, doc, 1);
+    if cloned < 0 { return false; }
+    compound_put(doc, root, "components", cloned);
+    return true;
+}
+
+fn encode_block_entity_nbt_with_components(
+    be:              persistence_upgrade::BlockEntityPersistData&,
+    components_snbt: const u8[:],
+    fmt:             u8,
+    out:             u8[>..]&,
+) -> bool {
     var doc = NbtDoc {};
     let root = new_compound(doc);
 
@@ -164,14 +190,10 @@ fn encode_block_entity_nbt(be: persistence_upgrade::BlockEntityPersistData&, fmt
     compound_put(doc, root, "z", new_int(doc, be.z));
     compound_put(doc, root, "keepPacked", new_byte(doc, if be.keep_packed { 1 } else { 0 }));
 
-    if be.has_components && be.components_snbt.len > 0 {
-        var cdoc = NbtDoc {};
-        g_nbt_cerr.clear();
-        let croot, cok = parse_snbt(be.components_snbt, cdoc, g_nbt_cerr);
-        if !cok || cdoc.nodes[croot].tag != TAG_COMPOUND { return false; }
-        let cloned = clone_subtree_into(cdoc, croot, doc, 1);
-        if cloned < 0 { return false; }
-        compound_put(doc, root, "components", cloned);
+    if components_snbt.len > 0 {
+        if !encode_block_entity_components(doc, root, components_snbt) { return false; }
+    } else if be.has_components && be.components_snbt.len > 0 {
+        if !encode_block_entity_components(doc, root, be.components_snbt) { return false; }
     }
 
     let dv = if be.data_version > 0 { be.data_version } else { persistence_upgrade::DATA_VERSION_26_3 };
@@ -179,12 +201,18 @@ fn encode_block_entity_nbt(be: persistence_upgrade::BlockEntityPersistData&, fmt
     return encode_doc(doc, root, "", fmt, out);
 }
 
-fn decode_block_entity_nbt(
-    data:    const u8[:],
-    fmt:     u8,
-    out_be:  persistence_upgrade::BlockEntityPersistData&,
-    err_out: u8[>..]&,
+fn encode_block_entity_nbt(be: persistence_upgrade::BlockEntityPersistData&, fmt: u8, out: u8[>..]&) -> bool {
+    return encode_block_entity_nbt_with_components(be, "", fmt, out);
+}
+
+fn decode_block_entity_nbt_with_components(
+    data:                const u8[:],
+    fmt:                 u8,
+    out_be:              persistence_upgrade::BlockEntityPersistData&,
+    components_snbt_out: u8[>..]&,
+    err_out:             u8[>..]&,
 ) -> bool {
+    components_snbt_out.clear();
     var doc = NbtDoc {};
     let root, _, ok = decode_doc(data, fmt, doc, err_out);
     if !ok { return false; }
@@ -208,7 +236,12 @@ fn decode_block_entity_nbt(
         return false;
     }
 
-    persistence_upgrade::copy_to_64(out_be.id, node_string(doc, id_idx));
+    let id_str = node_string(doc, id_idx);
+    if id_str.len > PERSIST_ID_MAX_BYTES {
+        err_out.append("block entity NBT 'id' exceeds 64-byte capacity");
+        return false;
+    }
+    persistence_upgrade::copy_to_64(out_be.id, id_str);
     out_be.x = doc.nodes[x_idx].i_val as i32;
     out_be.y = doc.nodes[y_idx].i_val as i32;
     out_be.z = doc.nodes[z_idx].i_val as i32;
@@ -219,14 +252,24 @@ fn decode_block_entity_nbt(
     }
 
     let comp_idx = find_child(doc, root, "components");
-    if comp_idx >= 0 && doc.nodes[comp_idx].tag == TAG_COMPOUND {
-        g_nbt_snbt_buf.clear();
-        if !to_snbt(doc, comp_idx, g_nbt_snbt_buf) {
+    if comp_idx >= 0 {
+        if doc.nodes[comp_idx].tag != TAG_COMPOUND {
+            err_out.append("block entity NBT 'components' must be TAG_Compound");
+            return false;
+        }
+        if !to_snbt(doc, comp_idx, components_snbt_out) {
             err_out.append("failed to serialize block entity components to SNBT");
             return false;
         }
+        if components_snbt_out.len > BLOCK_ENTITY_COMPONENTS_SNBT_DYNAMIC_MAX {
+            components_snbt_out.clear();
+            err_out.append("block entity NBT 'components' SNBT exceeds 65536-byte capacity");
+            return false;
+        }
         out_be.has_components = true;
-        persistence_upgrade::copy_to_512(out_be.components_snbt, g_nbt_snbt_buf);
+        if components_snbt_out.len <= BLOCK_ENTITY_COMPONENTS_SNBT_MAX_BYTES {
+            persistence_upgrade::copy_to_512(out_be.components_snbt, components_snbt_out);
+        }
     }
 
     let dv_idx = find_child(doc, root, "DataVersion");
@@ -237,4 +280,23 @@ fn decode_block_entity_nbt(
     }
 
     return persistence_upgrade::validate_block_entity_persist(out_be, err_out);
+}
+
+fn decode_block_entity_nbt(
+    data:    const u8[:],
+    fmt:     u8,
+    out_be:  persistence_upgrade::BlockEntityPersistData&,
+    err_out: u8[>..]&,
+) -> bool {
+    g_nbt_snbt_buf.clear();
+    if !decode_block_entity_nbt_with_components(data, fmt, out_be, g_nbt_snbt_buf, err_out) {
+        return false;
+    }
+    if out_be.has_components && g_nbt_snbt_buf.len > BLOCK_ENTITY_COMPONENTS_SNBT_MAX_BYTES {
+        out_be.has_components = false;
+        out_be.components_snbt.clear();
+        err_out.append("block entity NBT 'components' SNBT exceeds 512-byte inline capacity");
+        return false;
+    }
+    return true;
 }

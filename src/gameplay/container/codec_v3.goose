@@ -5,7 +5,7 @@
 //   5 bytes in LWC3 (`item_id`, `count`, `durability`) or 7 bytes in LWC4–LWC7 (adding `potion_id: i16le`).
 // - LWC5 appends `dim: i32le` to each `FurnaceData` and `CampfireData` record; legacy LWC3/LWC4 default `dim` to `0`.
 // - LWC6 additionally appends `dim: i32le` to each `ChestData`, `HopperData`, and `DispenserData` record; LWC3–LWC5 default `dim` to `0`.
-// - LWC7 additionally appends `dim: i32le` to each `JukeboxData`, `LecternData`, `ChiseledBookshelfData`, `DecoratedPotData`, and `ShulkerBoxData` record; LWC3–LWC6 default `dim` to `0`.
+// - LWC7 additionally appends `dim: i32le` to each `JukeboxData`, `LecternData`, `ChiseledBookshelfData`, `DecoratedPotData`, and `ShulkerBoxData` record, and appends `stored_xp: f32le` to each `FurnaceData` record; LWC3–LWC6 (and legacy LWC7 payloads without `stored_xp`) default `dim` / `stored_xp` to `0` / `0.0`.
 // - Encoders skip inactive slots; decoders bounds-check all offsets before reading.
 namespace container;
 
@@ -18,6 +18,36 @@ import gameplay.container.types;
 const LWC_V3_HEADER_LEN:  i64 = 48;
 const LWC_STACK_V3_BYTES: i64 = 5;
 const LWC_STACK_V4_BYTES: i64 = 7;
+
+fn sanitize_stored_xp(v: f32) -> f32 {
+    if !(v >= 0.0) || v > 1.0e9 { return 0.0; }
+    return v;
+}
+
+fn lwc7_legacy_payload_len(
+    c_cnt:  u32,
+    f_cnt:  u32,
+    h_cnt:  u32,
+    d_cnt:  u32,
+    cf_cnt: u32,
+    jb_cnt: u32,
+    lc_cnt: u32,
+    bs_cnt: u32,
+    pt_cnt: u32,
+    sb_cnt: u32,
+) -> i64 {
+    let sb = LWC_STACK_V4_BYTES;
+    return (c_cnt as i64) * (16 + CHEST_SLOTS * sb) +
+        (f_cnt as i64) * (29 + 3 * sb) +
+        (h_cnt as i64) * (21 + HOPPER_SLOTS * sb) +
+        (d_cnt as i64) * (17 + DISPENSER_SLOTS * sb) +
+        (cf_cnt as i64) * (17 + CAMPFIRE_SLOTS * (sb + 4)) +
+        (jb_cnt as i64) * 18 +
+        (lc_cnt as i64) * 25 +
+        (bs_cnt as i64) * (20 + BOOKSHELF_SLOTS * sb) +
+        (pt_cnt as i64) * (16 + sb) +
+        (sb_cnt as i64) * (17 + SHULKER_SLOTS * sb);
+}
 
 fn write_stack_v3(out: u8[>..]&, st: item::ItemStack) {
     binary::write_u16le(out, st.item_id);
@@ -95,6 +125,7 @@ fn encode_lwc_ver(s: Store&, out: u8[>..]&, ver: i32) {
         binary::write_i32le(payload, f.burn_max);
         binary::write_i32le(payload, f.cook_ticks);
         if has_dim { binary::write_i32le(payload, f.dim); }
+        if has_v7_dim { binary::write_f32le(payload, sanitize_stored_xp(f.stored_xp)); }
     }
     var h_cnt: u32 = 0;
     for h in s.hoppers {
@@ -267,6 +298,10 @@ fn decode_lwc_ver(data: const u8[:], s: Store&, ver: i32) -> bool {
     if !o1 || !o2 || !o3 || !o4 || !o5 || !o6 || !o7 || !o8 || !o9 || !o10 || !o11 { return false; }
     let payload = data[LWC_V3_HEADER_LEN..];
     if net::crc32(payload) != expected_crc { return false; }
+    let has_furnace_xp = has_v7_dim && f_cnt > 0 &&
+        payload.len == lwc7_legacy_payload_len(
+            c_cnt, f_cnt, h_cnt, d_cnt, cf_cnt, jb_cnt, lc_cnt, bs_cnt, pt_cnt, sb_cnt,
+        ) + (f_cnt as i64) * 4;
 
     var parsed = Store {};
     var off: i64 = 0;
@@ -309,14 +344,23 @@ fn decode_lwc_ver(data: const u8[:], s: Store&, ver: i32) -> bool {
         off += sb * 3 + 12;
         var fdim: i32 = 0;
         if has_dim {
+            if off + 4 > payload.len { return false; }
             let d_val, od = binary::read_i32le(payload, off);
             if !od { return false; }
             fdim = d_val;
             off += 4;
         }
+        var fxp: f32 = 0.0;
+        if has_furnace_xp {
+            if off + 4 > payload.len { return false; }
+            let xp_val, oxp = binary::read_f32le(payload, off);
+            if !oxp { return false; }
+            fxp = sanitize_stored_xp(xp_val);
+            off += 4;
+        }
         parsed.furnaces.push(FurnaceData {
             x:          x, y: y, z: z, kind: kind, input: inp, fuel: fl, output: outp,
-            burn_ticks: bt, burn_max: bm, cook_ticks: ct, dim: fdim,
+            burn_ticks: bt, burn_max: bm, cook_ticks: ct, stored_xp: fxp, dim: fdim,
         });
     }
     for _ in h_cnt {

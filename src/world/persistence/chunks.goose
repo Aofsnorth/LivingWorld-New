@@ -18,6 +18,7 @@ import world.persistence.meta;
 // Tight per-chunk decompression cap against zlib-bomb OOM:
 // max valid v5 chunk is 396,297 B (5 + 24*16384 + 4 + 24*128); max valid v6 chunk is 199,737 B.
 const LWR2_MAX_CHUNK_DECOMPRESS_BYTES: i64 = 524288; // 512 KiB
+const LWR2_BLOCK_STATE_COUNT:          u32 = 35723; // Java 26.3 LW_BLOCK_STATE_COUNT
 
 // Fast zlib compression level for LWR2 chunk saves (1 = greedy max_chain=4, ~10x faster than
 // default level 6 lazy deflate while emitting standard zlib 0x78 0x5E frames).
@@ -47,8 +48,12 @@ var g_pchk_reg_out:     u8[>..]  = [];
 var g_pchk_reg_raw:     u8[>..]  = [];
 
 fn is_zlib_blob(blob: const u8[:]) -> bool {
-    if blob.len < 2 || blob[0] != 0x78 { return false; }
-    let hdr: u32 = ((blob[0] as u32) << 8) | blob[1];
+    if blob.len < 6 { return false; }
+    let cmf = blob[0];
+    let flg = blob[1];
+    if (cmf & 0x0F) != 8 || (cmf >> 4) > 7 { return false; }
+    if (flg & 0x20) != 0 { return false; }
+    let hdr: u32 = ((cmf as u32) << 8) | (flg as u32);
     return (hdr % 31) == 0;
 }
 
@@ -124,9 +129,20 @@ fn decode_chunk_v5_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
             err_out.append("truncated chunk v5 block section");
             return false;
         }
+        for j in 4096 {
+            let id, _ = binary::read_u32le(raw, vpos + (j as i64) * 4);
+            if id >= LWR2_BLOCK_STATE_COUNT {
+                err_out.append("chunk v5 block state ID out of range");
+                return false;
+            }
+        }
         vpos += 4096 * 4;
     }
-    if vpos + 4 <= raw.len {
+    if vpos != raw.len {
+        if vpos + 4 > raw.len {
+            err_out.append("truncated chunk v5 biome bitmask");
+            return false;
+        }
         let vbiome_mask, _ = binary::read_u32le(raw, vpos);
         if (vbiome_mask >> 24) != 0 {
             err_out.append("invalid chunk v5 biome bitmask (reserved bits 24..31 set)");
@@ -139,7 +155,18 @@ fn decode_chunk_v5_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
                 err_out.append("truncated chunk v5 biome section");
                 return false;
             }
+            for j in 64 {
+                let bid, _ = binary::read_u16le(raw, vpos + (j as i64) * 2);
+                if bid > 0xFF {
+                    err_out.append("chunk v5 biome ID out of range");
+                    return false;
+                }
+            }
             vpos += 64 * 2;
+        }
+        if vpos != raw.len {
+            err_out.append("trailing bytes after chunk v5 payload");
+            return false;
         }
     }
 
@@ -156,7 +183,7 @@ fn decode_chunk_v5_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
         for j in 4096 {
             let id, _ = binary::read_u32le(raw, pos);
             pos += 4;
-            let st = (id & 0xFFFF) as u16;
+            let st = id as u16;
             if st != 0 { chunk::set_block_idx(c, base + j, st); }
         }
     }
@@ -175,7 +202,7 @@ fn decode_chunk_v5_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
             for j in 64 {
                 let bid, _ = binary::read_u16le(raw, pos);
                 pos += 2;
-                chunk::set_biome_sec_cell(c, s, j, (bid & 0xFF) as u8);
+                chunk::set_biome_sec_cell(c, s, j, bid as u8);
             }
         }
         chunk::compact_biome_sections(c);
@@ -355,6 +382,11 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
                 err_out.append("truncated chunk v6 uniform block section");
                 return false;
             }
+            let vblk, _ = binary::read_u16le(raw, vpos);
+            if (vblk as u32) >= LWR2_BLOCK_STATE_COUNT {
+                err_out.append("chunk v6 uniform block state ID out of range");
+                return false;
+            }
             vpos += 2;
         } else if vmode == CHUNK_SEC_MODE_PALETTED {
             if vpos >= raw.len {
@@ -366,6 +398,13 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
             if vpos + vpal_len * 2 + 4096 > raw.len {
                 err_out.append("truncated chunk v6 paletted block section");
                 return false;
+            }
+            for p in vpal_len {
+                let vbid, _ = binary::read_u16le(raw, vpos + p * 2);
+                if (vbid as u32) >= LWR2_BLOCK_STATE_COUNT {
+                    err_out.append("chunk v6 palette block state ID out of range");
+                    return false;
+                }
             }
             vpos += vpal_len * 2;
             for j in 4096 {
@@ -380,13 +419,24 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
                 err_out.append("truncated chunk v6 direct block section");
                 return false;
             }
+            for j in 4096 {
+                let vst, _ = binary::read_u16le(raw, vpos + (j as i64) * 2);
+                if (vst as u32) >= LWR2_BLOCK_STATE_COUNT {
+                    err_out.append("chunk v6 direct block state ID out of range");
+                    return false;
+                }
+            }
             vpos += 4096 * 2;
         } else {
             format(err_out, "unknown chunk v6 section mode ", vmode);
             return false;
         }
     }
-    if vpos + 4 <= raw.len {
+    if vpos != raw.len {
+        if vpos + 4 > raw.len {
+            err_out.append("truncated chunk v6 biome bitmask");
+            return false;
+        }
         let vbiome_mask, _ = binary::read_u32le(raw, vpos);
         if (vbiome_mask >> 24) != 0 {
             err_out.append("invalid chunk v6 biome bitmask (reserved bits 24..31 set)");
@@ -406,17 +456,33 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
                     err_out.append("truncated chunk v6 uniform biome section");
                     return false;
                 }
+                let vbid, _ = binary::read_u16le(raw, vpos);
+                if vbid > 0xFF {
+                    err_out.append("chunk v6 uniform biome ID out of range");
+                    return false;
+                }
                 vpos += 2;
             } else if vbmode == CHUNK_BIOME_MODE_MIXED {
                 if vpos + 64 * 2 > raw.len {
                     err_out.append("truncated chunk v6 mixed biome section");
                     return false;
                 }
+                for j in 64 {
+                    let vbid, _ = binary::read_u16le(raw, vpos + (j as i64) * 2);
+                    if vbid > 0xFF {
+                        err_out.append("chunk v6 mixed biome ID out of range");
+                        return false;
+                    }
+                }
                 vpos += 64 * 2;
             } else {
                 format(err_out, "unknown chunk v6 biome mode ", vbmode);
                 return false;
             }
+        }
+        if vpos != raw.len {
+            err_out.append("trailing bytes after chunk v6 payload");
+            return false;
         }
     }
 
@@ -504,8 +570,7 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
                 }
                 let bid, _ = binary::read_u16le(raw, pos);
                 pos += 2;
-                let b8 = (bid & 0xFF) as u8;
-                chunk::set_section_uniform_biome(c, s, b8);
+                chunk::set_section_uniform_biome(c, s, bid as u8);
             } else if bmode == CHUNK_BIOME_MODE_MIXED {
                 if pos + 64 * 2 > raw.len {
                     err_out.append("truncated chunk v6 mixed biome section");
@@ -514,7 +579,7 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
                 for j in 64 {
                     let bid, _ = binary::read_u16le(raw, pos);
                     pos += 2;
-                    chunk::set_biome_sec_cell(c, s, j, (bid & 0xFF) as u8);
+                    chunk::set_biome_sec_cell(c, s, j, bid as u8);
                 }
             } else {
                 format(err_out, "unknown chunk v6 biome mode ", bmode);
@@ -670,6 +735,10 @@ fn parse_lwr2_index(raw: const u8[:], entries: RegionEntry[>..]&) -> bool {
         }
         entries.push(RegionEntry { li: li, off: data_pos, len: bl });
         data_pos += bl;
+    }
+    if data_pos != raw.len {
+        entries.clear();
+        return false;
     }
     return true;
 }

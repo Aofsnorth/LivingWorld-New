@@ -73,7 +73,7 @@ fn apply_damage_with_epf_cause(
     cause:        const u8[:],
 ) -> f64 {
     let flags = combat::damage_type_flags(cause);
-    if !p.alive || p.gamemode == 3 || (p.gamemode == 1 && !flags.bypasses_invulnerability) { return 0.0; }
+    if !p.alive || ((p.gamemode == 1 || p.gamemode == 3) && !flags.bypasses_invulnerability) { return 0.0; }
     let incoming_raw = if !bypass_armor && is_crit { combat::critical(raw_damage) } else { raw_damage };
     if !is_finite(incoming_raw) || !(incoming_raw > 0.0) { return 0.0; }
 
@@ -226,7 +226,6 @@ fn apply_melee_damage(p: Player&, raw_damage: f64, is_crit: bool, attacker_item_
 fn apply_env_damage(p: Player&, amount: f32, cause: const u8[:], allow_creative: bool) -> bool {
     if !p.alive || p.health <= 0.0 || !is_finite(amount) || !(amount > 0.0) { return false; }
     if !allow_creative && (p.gamemode == 1 || p.gamemode == 3) { return false; }
-    if p.gamemode == 3 { return false; }
     record_damage_cause(p, cause, "");
     let _ = apply_absorbed_health_loss(p, amount);
     p.meta_dirty = true;
@@ -500,6 +499,7 @@ fn touches_fall_reset_along(w: world::World&, x: f64, prev_y: f64, ny: f64, z: f
 }
 
 fn update_movement_in_world(p: Player&, w: world::World&, nx: f64, ny: f64, nz: f64, on_ground: bool) -> f64 {
+    if !is_finite(nx) || !is_finite(ny) || !is_finite(nz) { return 0.0; }
     // Fast path for steady grounded movement with zero accumulated fall or crit-grace state:
     // both fall-cushioned and normal branches leave fall state zeroed and return 0.0.
     if p.on_ground && on_ground && p.fall_distance == 0.0 && p.last_fall_distance == 0.0 && p.last_airborne_ns == 0 {

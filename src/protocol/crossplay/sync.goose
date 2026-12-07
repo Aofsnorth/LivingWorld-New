@@ -8,6 +8,7 @@
 namespace crossplay;
 
 import core.version;
+import protocol.codec;
 import protocol.java;
 import protocol.java_packets;
 import protocol.java_packets.damage_feedback;
@@ -152,6 +153,18 @@ fn relay_boat_event_to_bedrock(bsrv: bedrock_proto::Server&, ev: boat::SyncEvent
     }
 }
 
+var g_sync_pass_body: u8[>..] = [];
+
+// Clientbound SetPassengers with 2 active riders (Java 26.3 replaces the entire passenger list per packet).
+fn encode_set_passengers_pair(out: u8[>..]&, vehicle_id: i32, p1: i32, p2: i32) {
+    g_sync_pass_body.clear();
+    codec::write_i32(g_sync_pass_body, vehicle_id);
+    codec::write_i32(g_sync_pass_body, 2);
+    codec::write_i32(g_sync_pass_body, p1);
+    codec::write_i32(g_sync_pass_body, p2);
+    codec::frame_java_packet(out, java_packets::CB_PLAY_SET_PASSENGERS, g_sync_pass_body);
+}
+
 fn encode_boat_event_to_java(ev: boat::SyncEvent) {
     g_sync_jpkt.clear();
     if ev.kind == boat::EV_SPAWN {
@@ -160,7 +173,22 @@ fn encode_boat_event_to_java(ev: boat::SyncEvent) {
         let etype = java_packets::java_boat_entity_type(g_sync_iname);
         java_packets::encode_spawn_java_boat(g_sync_jpkt, ev.entity_id, etype, ev.x, ev.y, ev.z, ev.yaw);
     } else if ev.kind == boat::EV_MOUNT {
-        java_packets::encode_set_passengers(g_sync_jpkt, ev.entity_id, ev.passenger_id);
+        let bidx = boat::find_by_entity_id_dim(ev.dim, ev.entity_id);
+        if bidx >= 0 && bidx < boat::g_boats.len {
+            let p1 = boat::g_boats[bidx].passenger_id;
+            let p2 = boat::g_boats[bidx].second_passenger_id;
+            if p1 > 0 && p2 > 0 && p1 != p2 {
+                encode_set_passengers_pair(g_sync_jpkt, ev.entity_id, p1, p2);
+            } else if p1 > 0 {
+                java_packets::encode_set_passengers(g_sync_jpkt, ev.entity_id, p1);
+            } else if p2 > 0 {
+                java_packets::encode_set_passengers(g_sync_jpkt, ev.entity_id, p2);
+            } else {
+                java_packets::encode_set_passengers(g_sync_jpkt, ev.entity_id, ev.passenger_id);
+            }
+        } else {
+            java_packets::encode_set_passengers(g_sync_jpkt, ev.entity_id, ev.passenger_id);
+        }
     } else if ev.kind == boat::EV_DISMOUNT {
         var remaining: i32 = 0;
         let bidx = boat::find_by_entity_id_dim(ev.dim, ev.entity_id);

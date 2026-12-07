@@ -80,6 +80,7 @@ fn decode_json(raw: const u8[:], eng: Engine&) -> bool {
     var scratch: u8[>..] = [];
     var parsed = Engine {};
     var doc_ver: i64 = 0;
+    var cap_exceeded = false;
 
     json::each_member(r) { top_key =>
         if top_key == "version" {
@@ -136,8 +137,10 @@ fn decode_json(raw: const u8[:], eng: Engine&) -> bool {
                     let eidx = find_group_index(parsed, g.name);
                     if eidx >= 0 {
                         parsed.groups[eidx] = g;
-                    } else {
+                    } else if parsed.groups.len < MAX_PERMISSION_GROUPS {
                         parsed.groups.push(g);
+                    } else {
+                        cap_exceeded = true;
                     }
                 }
             };
@@ -201,8 +204,10 @@ fn decode_json(raw: const u8[:], eng: Engine&) -> bool {
                     let eidx = find_user_index(parsed, u.username);
                     if eidx >= 0 {
                         parsed.users[eidx] = u;
-                    } else {
+                    } else if parsed.users.len < MAX_PERMISSION_USERS {
                         parsed.users.push(u);
+                    } else {
+                        cap_exceeded = true;
                     }
                 }
             };
@@ -212,10 +217,12 @@ fn decode_json(raw: const u8[:], eng: Engine&) -> bool {
     };
 
     if !json::finish(r) { return false; }
+    if cap_exceeded { return false; }
     if doc_ver != 0 && doc_ver != DOCUMENT_VERSION { return false; }
 
-    // Always guarantee a "default" group exists.
+    // Always guarantee a "default" group exists within MAX_PERMISSION_GROUPS.
     if find_group_index(parsed, "default") < 0 {
+        if parsed.groups.len >= MAX_PERMISSION_GROUPS { return false; }
         parsed.groups.push(make_default_group());
     }
 

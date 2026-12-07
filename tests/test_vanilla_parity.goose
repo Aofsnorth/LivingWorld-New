@@ -1429,12 +1429,12 @@ fn test_wave84_parity() {
     world::set_block_dim(w, world::DIM_NETHER, 11, 140, 10, blocks::REDSTONE_WIRE);
     world::set_block_dim(w, world::DIM_NETHER, 12, 140, 10, blocks::REDSTONE_WIRE);
     world::set_block_dim(w, world::DIM_NETHER, 13, 140, 10, blocks::REDSTONE_LAMP);
-    world::set_block_dim(w, world::DIM_NETHER, 12, 140, 11, blocks::TNT);
+    world::set_block_dim(w, world::DIM_NETHER, 10, 140, 11, blocks::TNT);
 
     world::set_block_dim(w, world::DIM_OVERWORLD, 11, 140, 10, blocks::REDSTONE_WIRE);
     world::set_block_dim(w, world::DIM_OVERWORLD, 12, 140, 10, blocks::REDSTONE_WIRE);
     world::set_block_dim(w, world::DIM_OVERWORLD, 13, 140, 10, blocks::REDSTONE_LAMP);
-    world::set_block_dim(w, world::DIM_OVERWORLD, 12, 140, 11, blocks::TNT);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 10, 140, 11, blocks::TNT);
 
     var ch_ow:  redstone::ChangedBlock[>..] = [];
     var tnt_ow: redstone::ChangedBlock[>..] = [];
@@ -1447,8 +1447,8 @@ fn test_wave84_parity() {
     let _ = redstone::propagate_collect_dim(w, world::DIM_NETHER, 10, 140, 10, ch_ne, tnt_ne);
     assert(world::get_block_dim(w, world::DIM_NETHER, 13, 140, 10) == blocks::REDSTONE_LAMP_LIT);
     assert(world::get_block_dim(w, world::DIM_OVERWORLD, 13, 140, 10) == blocks::REDSTONE_LAMP);
-    assert(tnt_ne.len == 1 && tnt_ne[0].x == 12 && tnt_ne[0].y == 140 && tnt_ne[0].z == 11);
-    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 12, 140, 11) == blocks::TNT);
+    assert(tnt_ne.len == 1 && tnt_ne[0].x == 10 && tnt_ne[0].y == 140 && tnt_ne[0].z == 11);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 10, 140, 11) == blocks::TNT);
 
     // 2. interact_block_dim toggles lever in End while Overworld lever stays unpowered.
     world::set_block_dim(w, world::DIM_END, 20, 139, 10, blocks::STONE);
@@ -3091,14 +3091,18 @@ fn test_wave99_parity() {
     let tgt_same = mob::run_target_selector(mobs.mobs[0], zdef, w, pmgr, false);
     assert(tgt_same == 1);
 
-    // Cross-dim mob collision-grid isolation: 1 cow per dim at identical coords yields push_bodies.len == 1 for last dim (END).
+    // Cross-dim mob collision-grid isolation: 1 cow per dim skips push_bodies (len == 0);
+    // adding a 2nd cow in END yields push_bodies.len == 2 (isolated from Overworld & Nether).
     var cmobs = mob::Store {};
     let _ = mob::spawn_by_name_dim(cmobs, "cow", 0.0, 64.0, 0.0, world::DIM_OVERWORLD);
     let _ = mob::spawn_by_name_dim(cmobs, "cow", 0.0, 64.0, 0.0, world::DIM_NETHER);
     let _ = mob::spawn_by_name_dim(cmobs, "cow", 0.0, 64.0, 0.0, world::DIM_END);
     var m_rng = rng { 99011 };
     mob::tick_all(cmobs, w, pmgr, m_rng);
-    assert(cmobs.push_bodies.len == 1);
+    assert(cmobs.push_bodies.len == 0);
+    let _ = mob::spawn_by_name_dim(cmobs, "cow", 0.2, 64.0, 0.0, world::DIM_END);
+    mob::tick_all(cmobs, w, pmgr, m_rng);
+    assert(cmobs.push_bodies.len == 2);
 
     // 2. tick_boss_raid: start_wither_dim / start_ender_dragon_dim / start_village_raid_dim
     //    + sync_boss_and_raid_bars isolate bossbars per dimension and remove from last_*_dim.

@@ -66,6 +66,23 @@ var g_bhs_sc_raw:    u8[>..] = [];
 var g_bhs_sc_body:   u8[>..] = [];
 var g_bhs_sc_pkt:    u8[>..] = [];
 
+fn is_valid_bedrock_username(name: const u8[:]) -> bool {
+    if name.len == 0 || name.len > 32 { return false; }
+    if name[0] == ' ' || name[name.len - 1] == ' ' { return false; }
+    var prev_space = false;
+    for i in name.len {
+        let ch = name[i];
+        if ch < 0x20 || ch > 0x7E { return false; }
+        if ch == ' ' {
+            if prev_space { return false; }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+    }
+    return true;
+}
+
 fn disconnect_bedrock_login(s: Server&, peer_idx: i64, reason: const u8[:]) {
     if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect { return; }
     g_bhs_pkt.clear();
@@ -230,9 +247,13 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
                     disconnect_bedrock_login(s, peer_idx, "Bedrock authentication failed: OIDC token verification unsupported");
                     return;
                 }
+                if !is_valid_bedrock_username(bid.display_name) {
+                    disconnect_bedrock_login(s, peer_idx, "Invalid Bedrock username");
+                    return;
+                }
                 uname.clear();
                 for i in bid.display_name.len {
-                    if i < 32 { uname.push(bid.display_name[i]); }
+                    uname.push(bid.display_name[i]);
                 }
                 if bcd.arm_size == "slim" {
                     captured_slim = true;
@@ -247,33 +268,49 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
                 for i in bcd.cape_id.len {
                     if i < 64 { captured_cape_id.push(bcd.cape_id[i]); }
                 }
-                if bid.identity_uuid.len >= 32 {
+                if bid.identity_uuid.len == 32 || bid.identity_uuid.len == 36 {
+                    let hyphenated = bid.identity_uuid.len == 36;
                     var ub: i64 = 0;
                     var hi: i32 = -1;
+                    var uuid_ok = true;
                     for ci in bid.identity_uuid.len {
                         let ch = bid.identity_uuid[ci];
-                        if ch == '-' { continue; }
+                        if hyphenated && (ci == 8 || ci == 13 || ci == 18 || ci == 23) {
+                            if ch != '-' {
+                                uuid_ok = false;
+                                break;
+                            }
+                            continue;
+                        }
                         var nib: i32 = -1;
                         if ch >= '0' && ch <= '9' { nib = ch - '0'; }
                         else if ch >= 'a' && ch <= 'f' { nib = 10 + (ch - 'a'); }
                         else if ch >= 'A' && ch <= 'F' { nib = 10 + (ch - 'A'); }
-                        if nib < 0 { break; }
+                        if nib < 0 {
+                            uuid_ok = false;
+                            break;
+                        }
                         if hi < 0 {
                             hi = nib;
                         } else if ub < 16 {
                             captured_uuid[ub] = ((hi << 4) | nib) as u8;
                             ub++;
                             hi = -1;
+                        } else {
+                            uuid_ok = false;
+                            break;
                         }
                     }
-                    if ub == 16 { has_cap_uuid = true; }
+                    if uuid_ok && ub == 16 && hi < 0 { has_cap_uuid = true; }
                 }
-                if bcd.skin_width > 0 && bcd.skin_height > 0 && g_bhs_skin_rgba.len == (bcd.skin_width as i64) * bcd.skin_height * 4 {
+                if bcd.skin_width > 0 && bcd.skin_width <= 256 && bcd.skin_height > 0 && bcd.skin_height <= 256
+                    && g_bhs_skin_rgba.len == (bcd.skin_width as i64) * (bcd.skin_height as i64) * 4 {
                     g_bhs_cap_skin.append(g_bhs_skin_rgba);
                     captured_sw = bcd.skin_width as u32;
                     captured_sh = bcd.skin_height as u32;
                 }
-                if bcd.cape_width > 0 && bcd.cape_height > 0 && g_bhs_cape_rgba.len == (bcd.cape_width as i64) * bcd.cape_height * 4 && g_bhs_cape_rgba.len <= 8192 {
+                if bcd.cape_width > 0 && bcd.cape_width <= 64 && bcd.cape_height > 0 && bcd.cape_height <= 32
+                    && g_bhs_cape_rgba.len == (bcd.cape_width as i64) * (bcd.cape_height as i64) * 4 && g_bhs_cape_rgba.len <= 8192 {
                     g_bhs_cap_cape.append(g_bhs_cape_rgba);
                     captured_cw = bcd.cape_width as u32;
                     captured_ch = bcd.cape_height as u32;
@@ -290,10 +327,10 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
         }
     } else if !parsed_real && body.len > 6 {
         let s_in, _, s_ok = codec::read_string(body, 4, 32);
-        if s_ok && s_in.len > 0 && s_in[0] >= ' ' && s_in[0] <= '~' {
+        if s_ok && is_valid_bedrock_username(s_in) {
             uname.clear();
             for i in s_in.len {
-                if i < 32 { uname.push(s_in[i]); }
+                uname.push(s_in[i]);
             }
         }
     }
@@ -325,6 +362,9 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
     }
     let sx, sy, sz = world::find_safe_spawn(w);
     let pidx = player::spawn_player(pmgr, uname, version::Edition.Bedrock, sx + 0.5, sy, sz + 0.5, s.default_gamemode);
+    if !s.auth_disabled && has_cap_uuid {
+        for i in 16 { pmgr.players[pidx].uuid[i] = captured_uuid[i]; }
+    }
     if w.persistence_on {
         g_bhs_pdata_dir.clear();
         format(g_bhs_pdata_dir, w.save_dir, "/playerdata");
@@ -578,10 +618,14 @@ fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: 
     let fallback_r = min(s.view_dist, DEFAULT_CHUNK_RADIUS);
     let raw_r = if req_r >= MIN_CHUNK_RADIUS && req_r <= max_r { req_r } else { min(fallback_r, max_r) };
     let radius = max(raw_r, min(MIN_CHUNK_RADIUS, max_r));
+    let unchanged_post_spawn = s.peers[peer_idx].initial_radius_sent && radius == s.peers[peer_idx].view_dist;
     s.peers[peer_idx].view_dist = radius;
     g_bhs_pkt.clear();
     bedrock_packets::encode_chunk_radius_updated(g_bhs_pkt, radius);
     send_reliable(s, peer_idx, g_bhs_pkt);
+    if unchanged_post_spawn {
+        return;
+    }
 
     let pidx = s.peers[peer_idx].player_idx;
     if pidx >= 0 && pidx < pmgr.players.len {
@@ -619,8 +663,6 @@ fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: 
             s.peers[peer_idx].initial_radius_sent = true;
             let is_op = permission::is_op(perms, p.username);
             send_spawn_bootstrap(s, peer_idx, w, pmgr, drop_store, mobs, is_op);
-        } else {
-            pump_peer_chunks(s, peer_idx, w, 8);
         }
     }
 }

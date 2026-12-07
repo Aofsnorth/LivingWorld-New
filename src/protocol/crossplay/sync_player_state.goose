@@ -12,28 +12,30 @@ import protocol.crossplay.common;
 import protocol.crossplay.entities_effects;
 import protocol.crossplay.sync_world;
 import entity.player;
+import entity.spatial_push;
 import gameplay.experience;
 import command.state.advancement;
 import command.data.advancement_data;
 import command.handlers.player_meta;
 import command.state.gamerule;
 
-const GAMEMODE_SPECTATOR:         u8  = 3;
-const PLAYER_PUSH_RADIUS:         f64 = 0.6;
-const PLAYER_PUSH_VERT_RANGE:     f64 = 1.8;
-const PLAYER_PUSH_STRENGTH:       f64 = 0.14;
-const PLAYER_PUSH_MIN_EPS:        f64 = 0.01;
-const PLAYER_PUSH_MAX_SPEED:      f64 = 0.14;
-const PLAYER_PUSH_TOTAL_MAX:      f64 = 0.45;
-const PLAYER_PUSH_DIST_SQ_EPS:    f64 = 0.000001;
-const PLAYER_PUSH_MOVE_STALE:     u64 = 2;
-const PLAYER_PUSH_JUMP_VY_EPS:    f64 = 0.02;
-const NS_PER_MS:                  i64 = 1000000;
-const BEDROCK_EFFECT_ACT_ADD:     u8  = 1;
-const BEDROCK_EFFECT_ACT_MODIFY:  u8  = 2;
-const BEDROCK_EFFECT_ACT_REMOVE:  u8  = 3;
-const EFFECT_SYNC_SLOT_CAP:       i64 = 64;
-const BEDROCK_ABSORPTION_DEF_MAX: f32 = 16.0;
+const GAMEMODE_SPECTATOR:            u8  = 3;
+const PLAYER_PUSH_RADIUS:            f64 = 0.6;
+const PLAYER_PUSH_VERT_RANGE:        f64 = 1.8;
+const PLAYER_PUSH_STRENGTH:          f64 = 0.14;
+const PLAYER_PUSH_MIN_EPS:           f64 = 0.01;
+const PLAYER_PUSH_MAX_SPEED:         f64 = 0.14;
+const PLAYER_PUSH_TOTAL_MAX:         f64 = 0.45;
+const PLAYER_PUSH_DIST_SQ_EPS:       f64 = 0.000001;
+const PLAYER_PUSH_MOVE_STALE:        u64 = 2;
+const PLAYER_PUSH_JUMP_VY_EPS:       f64 = 0.02;
+const PLAYER_PUSH_SPATIAL_THRESHOLD: i64 = 8;
+const NS_PER_MS:                     i64 = 1000000;
+const BEDROCK_EFFECT_ACT_ADD:        u8  = 1;
+const BEDROCK_EFFECT_ACT_MODIFY:     u8  = 2;
+const BEDROCK_EFFECT_ACT_REMOVE:     u8  = 3;
+const EFFECT_SYNC_SLOT_CAP:          i64 = 64;
+const BEDROCK_ABSORPTION_DEF_MAX:    f32 = 16.0;
 
 struct PlayerPushMotion {
     send: bool = false,
@@ -58,6 +60,8 @@ var g_sync_recipe_advs:    command::RecipeAdvEvent[>..] = [];
 var g_effect_sync_players: PlayerEffectSyncHeader[>..]  = [];
 var g_effect_sync_entries: EffectSyncEntry[>..]         = [];
 var g_sync_battr_body:     u8[>..]                      = [];
+var g_player_push_scratch: spatial::PlayerPushScratch   = spatial::PlayerPushScratch {};
+var g_player_push_out:     spatial::PlayerPush[>..<]    = [];
 
 fn ensure_effect_sync_slot(pi: i64) {
     while g_effect_sync_players.len <= pi {
@@ -132,6 +136,55 @@ fn is_push_participant_at(pmgr: player::Manager&, i: i64) -> bool {
     return p.online && p.alive && p.gamemode != GAMEMODE_SPECTATOR && !p.sleeping && p.riding_entity_id <= 0;
 }
 
+// Clamp and blend an accumulated horizontal push impulse with the player's recent movement velocity,
+// preserving jump initiation and skipping overrides when the player is already separating faster.
+fn finalize_player_push_motion(
+    acc_x_in: f64,
+    acc_z_in: f64,
+    lm_tick:  u64,
+    lm_vx:    f64,
+    lm_vy:    f64,
+    lm_vz:    f64,
+    tick:     u64,
+) -> PlayerPushMotion {
+    var acc_x = acc_x_in;
+    var acc_z = acc_z_in;
+    var push_mag = sqrt(acc_x * acc_x + acc_z * acc_z);
+    if push_mag < PLAYER_PUSH_MIN_EPS { return PlayerPushMotion {}; }
+    if push_mag > PLAYER_PUSH_MAX_SPEED {
+        let scale = PLAYER_PUSH_MAX_SPEED / push_mag;
+        acc_x *= scale;
+        acc_z *= scale;
+        push_mag = PLAYER_PUSH_MAX_SPEED;
+    }
+
+    var cur_vx: f64 = 0.0;
+    var cur_vy: f64 = 0.0;
+    var cur_vz: f64 = 0.0;
+    if tick >= lm_tick && (tick - lm_tick) <= PLAYER_PUSH_MOVE_STALE {
+        cur_vx = lm_vx;
+        cur_vy = lm_vy;
+        cur_vz = lm_vz;
+    }
+    // Never stomp upward jump velocity on jump initiation ticks.
+    if cur_vy > PLAYER_PUSH_JUMP_VY_EPS { return PlayerPushMotion {}; }
+
+    // Skip sending if the client is already separating faster than the push impulse.
+    let away_speed = (cur_vx * acc_x + cur_vz * acc_z) / push_mag;
+    if away_speed >= push_mag { return PlayerPushMotion {}; }
+
+    var out_vx = cur_vx + acc_x;
+    var out_vz = cur_vz + acc_z;
+    let out_mag = sqrt(out_vx * out_vx + out_vz * out_vz);
+    if (out_mag - out_mag) != 0.0 { return PlayerPushMotion {}; }
+    if out_mag > PLAYER_PUSH_TOTAL_MAX {
+        let clamp_s = PLAYER_PUSH_TOTAL_MAX / out_mag;
+        out_vx *= clamp_s;
+        out_vz *= clamp_s;
+    }
+    return PlayerPushMotion { send: true, vx: out_vx, vz: out_vz };
+}
+
 // Compute additive horizontal push velocity for `pmgr.players[idx]` against active same-dimension peers.
 // Java 26.3 clients run vanilla additive LocalPlayer.pushEntities() (0.6x1.8) natively against all spawned
 // players (Java and Bedrock) and must never receive SetEntityMotion push overrides (which cause velcro sticking
@@ -188,45 +241,13 @@ fn compute_player_push_motion(pmgr: player::Manager&, idx: i64, tick: u64) -> Pl
         }
     }
     if !touched { return PlayerPushMotion {}; }
-
-    var push_mag = sqrt(acc_x * acc_x + acc_z * acc_z);
-    if push_mag < PLAYER_PUSH_MIN_EPS { return PlayerPushMotion {}; }
-    if push_mag > PLAYER_PUSH_MAX_SPEED {
-        let scale = PLAYER_PUSH_MAX_SPEED / push_mag;
-        acc_x *= scale;
-        acc_z *= scale;
-        push_mag = PLAYER_PUSH_MAX_SPEED;
-    }
-
-    var cur_vx: f64 = 0.0;
-    var cur_vy: f64 = 0.0;
-    var cur_vz: f64 = 0.0;
-    if tick >= pi_lm_tick && (tick - pi_lm_tick) <= PLAYER_PUSH_MOVE_STALE {
-        cur_vx = pi_lm_vx;
-        cur_vy = pi_lm_vy;
-        cur_vz = pi_lm_vz;
-    }
-    // Never stomp upward jump velocity on jump initiation ticks.
-    if cur_vy > PLAYER_PUSH_JUMP_VY_EPS { return PlayerPushMotion {}; }
-
-    // Skip sending if the client is already separating faster than the push impulse.
-    let away_speed = (cur_vx * acc_x + cur_vz * acc_z) / push_mag;
-    if away_speed >= push_mag { return PlayerPushMotion {}; }
-
-    var out_vx = cur_vx + acc_x;
-    var out_vz = cur_vz + acc_z;
-    let out_mag = sqrt(out_vx * out_vx + out_vz * out_vz);
-    if (out_mag - out_mag) != 0.0 { return PlayerPushMotion {}; }
-    if out_mag > PLAYER_PUSH_TOTAL_MAX {
-        let clamp_s = PLAYER_PUSH_TOTAL_MAX / out_mag;
-        out_vx *= clamp_s;
-        out_vz *= clamp_s;
-    }
-    return PlayerPushMotion { send: true, vx: out_vx, vz: out_vz };
+    return finalize_player_push_motion(acc_x, acc_z, pi_lm_tick, pi_lm_vx, pi_lm_vy, pi_lm_vz, tick);
 }
 
 // Server-authoritative cross-edition player-vs-player horizontal push (10Hz, vanilla width 0.6,
 // additive Bedrock-only separation, never overwrites Java movement or PvP knockback).
+// Uses the zero-allocation CSR spatial hash (`spatial::resolve_player_pushes_with_scratch`) when
+// player count exceeds `PLAYER_PUSH_SPATIAL_THRESHOLD` to avoid O(B*N) scans on large servers.
 fn tick_player_push(
     jsrv: java_proto::Server&,
     bsrv: bedrock_proto::Server&,
@@ -237,10 +258,55 @@ fn tick_player_push(
     if (tick & 1) != 0 { return; }
     let n = pmgr.players.len;
     if n < 2 { return; }
+    if n <= PLAYER_PUSH_SPATIAL_THRESHOLD {
+        for i in n {
+            let res = compute_player_push_motion(pmgr, i, tick);
+            if res.send {
+                bedrock_proto::send_player_motion(bsrv, pmgr.players[i].entity_id, res.vx as f32, 0.0, res.vz as f32, tick);
+            }
+        }
+        return;
+    }
+
+    var has_bedrock = false;
     for i in n {
-        let res = compute_player_push_motion(pmgr, i, tick);
+        if !is_push_participant_at(pmgr, i) { continue; }
+        let p .= pmgr.players[i];
+        if !p.on_ground || p.pending_kb || p.hurt_time > 0 || p.kb_grace_ticks > 0 { continue; }
+        match p.edition {
+            Bedrock => {
+                has_bedrock = true;
+                break;
+            },
+            Java => {},
+        }
+    }
+    if !has_bedrock { return; }
+
+    spatial::resolve_player_pushes_with_scratch(pmgr, g_player_push_scratch, g_player_push_out);
+    let spatial_scale: f64 = PLAYER_PUSH_STRENGTH / spatial::PUSH_STRENGTH;
+    for k in g_player_push_out.len {
+        let push = g_player_push_out[k];
+        let idx = push.player_idx;
+        if idx < 0 || idx >= n { continue; }
+        if !is_push_participant_at(pmgr, idx) { continue; }
+        let p .= pmgr.players[idx];
+        match p.edition {
+            Java => { continue; },
+            Bedrock => {},
+        }
+        if !p.on_ground || p.pending_kb || p.hurt_time > 0 || p.kb_grace_ticks > 0 { continue; }
+        let res = finalize_player_push_motion(
+            push.vx * spatial_scale,
+            push.vz * spatial_scale,
+            p.last_move_tick,
+            p.last_move_vx,
+            p.last_move_vy,
+            p.last_move_vz,
+            tick,
+        );
         if res.send {
-            bedrock_proto::send_player_motion(bsrv, pmgr.players[i].entity_id, res.vx as f32, 0.0, res.vz as f32, tick);
+            bedrock_proto::send_player_motion(bsrv, p.entity_id, res.vx as f32, 0.0, res.vz as f32, tick);
         }
     }
 }

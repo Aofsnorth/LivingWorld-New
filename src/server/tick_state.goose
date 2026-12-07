@@ -17,36 +17,37 @@ import entity.player.persistence;
 import protocol.bedrock;
 import plugin.plugin;
 
-const TICK_INTERVAL_NS:          i64 = 50000000;  // 20 Hz = 50 ms
-const RANDOM_TICK_BUDGET_NS:     i64 = 20000000;  // skip random ticks if tick work already exceeds 20 ms
-const MAINTENANCE_BUDGET_NS:     i64 = 25000000;  // defer non-critical maintenance if tick work > 25 ms
-const WORLD_LIGHT_PRESSURE_NS:   i64 = 8000000;   // halve light budget when pre-world work >= 8 ms
-const MSPT_SAMPLE_WINDOW:        i64 = 10;        // rolling tick window for work MSPT average
-const TENTHS_MS_NS:              i64 = 100000;    // 0.1 ms in nanoseconds
-const TICKS_PER_SECOND:          i64 = 20;
-const DEFAULT_LIGHT_BUDGET:      i32 = 2;
-const PRESSURE_LIGHT_BUDGET:     i32 = 1;
-const OVERLOAD_LIGHT_BUDGET:     i32 = 0;
-const DEFAULT_SCHED_BUDGET:      i32 = 256;
-const OVERLOAD_SCHED_BUDGET:     i32 = 64;
-const DEATH_POOF_TICKS:          i32 = 20;
-const MOB_SYNC_PERIOD_TICKS:     i64 = 2;
-const MOB_SPAWN_PERIOD_TICKS:    i64 = 5;
-const MOB_SPAWN_PHASE:           i64 = 1;
-const FURNACE_SYNC_PERIOD:       i64 = 5;
-const FURNACE_SYNC_PHASE:        i64 = 3;
-const TIME_SYNC_PERIOD_TICKS:    i64 = 20;
-const IDLE_WORLDGEN_PHASE:       i64 = 10;
-const IDLE_WORLDGEN_RELEASE_NS:  i64 = 3000000000; // 3 s idle threshold for SteelMC release
-const CHUNK_EVICT_PERIOD_TICKS:  i64 = 200;
-const CHUNK_EVICT_PHASE:         i64 = 107;
-const CHUNK_EVICT_KEEP_MARGIN:   i32 = 2;
-const AUTOSAVE_MAX_CHUNKS_TICK:  i64 = 4;
-const AUTOSAVE_MAX_PLAYERS_TICK: i64 = 4;
-const AUTOSAVE_BUDGET_NS:        i64 = 4000000; // 4 ms per tick incremental autosave budget
-const EVICT_MAX_CHUNKS_TICK:     i64 = 4;
-const EVICT_BUDGET_NS:           i64 = 4000000; // 4 ms per tick incremental eviction budget
-const BEDROCK_IDLE_POLL_PERIOD:  i64 = 4;       // poll idle Bedrock UDP/NetherNet at 5 Hz when 0 peers connected
+const TICK_INTERVAL_NS:            i64 = 50000000; // 20 Hz = 50 ms
+const RANDOM_TICK_BUDGET_NS:       i64 = 20000000; // skip random ticks if tick work already exceeds 20 ms
+const MAINTENANCE_BUDGET_NS:       i64 = 25000000; // defer non-critical maintenance if tick work > 25 ms
+const WORLD_LIGHT_PRESSURE_NS:     i64 = 8000000;  // halve light budget when pre-world work >= 8 ms
+const MSPT_SAMPLE_WINDOW:          i64 = 10;       // rolling tick window for work MSPT average
+const TENTHS_MS_NS:                i64 = 100000;   // 0.1 ms in nanoseconds
+const TICKS_PER_SECOND:            i64 = 20;
+const DEFAULT_LIGHT_BUDGET:        i32 = 2;
+const PRESSURE_LIGHT_BUDGET:       i32 = 1;
+const OVERLOAD_LIGHT_BUDGET:       i32 = 0;
+const DEFAULT_SCHED_BUDGET:        i32 = 256;
+const OVERLOAD_SCHED_BUDGET:       i32 = 64;
+const DEATH_POOF_TICKS:            i32 = 20;
+const MOB_SYNC_PERIOD_TICKS:       i64 = 2;
+const MOB_SPAWN_PERIOD_TICKS:      i64 = 5;
+const MOB_SPAWN_PHASE:             i64 = 1;
+const CREATURE_SPAWN_PERIOD_TICKS: i64 = 400; // Vanilla 26.3 persistent CREATURE (passive) spawn cadence (20 s)
+const FURNACE_SYNC_PERIOD:         i64 = 5;
+const FURNACE_SYNC_PHASE:          i64 = 3;
+const TIME_SYNC_PERIOD_TICKS:      i64 = 20;
+const IDLE_WORLDGEN_PHASE:         i64 = 10;
+const IDLE_WORLDGEN_RELEASE_NS:    i64 = 3000000000; // 3 s idle threshold for SteelMC release
+const CHUNK_EVICT_PERIOD_TICKS:    i64 = 200;
+const CHUNK_EVICT_PHASE:           i64 = 107;
+const CHUNK_EVICT_KEEP_MARGIN:     i32 = 2;
+const AUTOSAVE_MAX_CHUNKS_TICK:    i64 = 4;
+const AUTOSAVE_MAX_PLAYERS_TICK:   i64 = 4;
+const AUTOSAVE_BUDGET_NS:          i64 = 4000000; // 4 ms per tick incremental autosave budget
+const EVICT_MAX_CHUNKS_TICK:       i64 = 4;
+const EVICT_BUDGET_NS:             i64 = 4000000; // 4 ms per tick incremental eviction budget
+const BEDROCK_IDLE_POLL_PERIOD:    i64 = 4;       // poll idle Bedrock UDP/NetherNet at 5 Hz when 0 peers connected
 
 var g_cracks = crack::Tracker {};
 var g_falling = falling::Store {};
@@ -107,6 +108,18 @@ fn record_tick_work(rt: Runtime&, work_ns: i64) {
 
 fn current_mspt_x10(rt: Runtime&) -> i64 {
     return rt.mspt_work_x10;
+}
+
+// Vanilla 26.3 runs persistent CREATURE (passive) mob spawning every 400 ticks (20 s),
+// separate from the faster hostile mob spawn cadence (`MOB_SPAWN_PERIOD_TICKS`).
+fn is_creature_spawn_tick(world_age: i64) -> bool {
+    return world_age >= 0 && (world_age % CREATURE_SPAWN_PERIOD_TICKS) == 0;
+}
+
+// True exactly once per 400-tick Vanilla CREATURE spawn window when sampled on the
+// staggered `MOB_SPAWN_PERIOD_TICKS` cadence (400 % 5 == 0, independent of `MOB_SPAWN_PHASE`).
+fn should_spawn_creatures_in_window(world_age: i64) -> bool {
+    return world_age >= 0 && (world_age % CREATURE_SPAWN_PERIOD_TICKS) < MOB_SPAWN_PERIOD_TICKS;
 }
 
 fn count_online_players(players: player::Manager&) -> i32 {

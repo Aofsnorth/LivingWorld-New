@@ -180,6 +180,8 @@ fn nn_parse_stun_binding_request(data: const u8[:]) -> StunBindingRequest, bool 
         let attr_hdr_off = off;
         off += 4;
         if off + alen > lim { return res, false; }
+        // RFC 5389 s15.4: only FINGERPRINT (0x8028) may appear after MESSAGE-INTEGRITY (0x0008).
+        if res.has_message_integrity && atype != 0x8028 { return res, false; }
         if atype == 0x0006 {
             if res.has_username { return res, false; }
             let val = data[off..off + alen];
@@ -247,6 +249,8 @@ fn nn_parse_stun_username_remote(data: const u8[:], out: u8[>..]&) -> bool {
         let alen = alen_u16 as i64;
         off += 4;
         if off + alen > lim { return false; }
+        // RFC 5389 s15.4: reject USERNAME attributes placed after MESSAGE-INTEGRITY (0x0008).
+        if atype == 0x0008 { return false; }
         if atype == 0x0006 {
             let val = data[off..off + alen];
             var colon: i64 = -1;

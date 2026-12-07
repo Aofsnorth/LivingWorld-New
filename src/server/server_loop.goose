@@ -177,8 +177,6 @@ fn tick_once(
         bedrock_proto::begin_chunk_tick(rt.bedrock_srv);
         if rt.bedrock_srv.peers.len > 0 || bedrock_proto::has_active_nethernet_activity() || (rt.ticks_executed % BEDROCK_IDLE_POLL_PERIOD) == 0 {
             bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
-        } else {
-            bedrock_proto::poll_nethernet_http(rt.bedrock_srv, players);
         }
     }
     if command::has_pending_kill_requests() {

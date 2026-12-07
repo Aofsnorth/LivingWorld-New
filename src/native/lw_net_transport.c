@@ -302,6 +302,30 @@ static int lw_parse_ipv4(lw_sl_u8 host, struct in_addr *out) {
     return inet_pton(AF_INET, buf, out) == 1;
 }
 
+static int lw_parse_ipv6(lw_sl_u8 host, struct in6_addr *out, uint32_t *out_scope_id) {
+    if (out == NULL) return 0;
+    if (out_scope_id != NULL) *out_scope_id = 0;
+    if (host.len <= 0 || host.len >= LW_MAX_HOST_LEN || !host.data) return 0;
+    const uint8_t *p = host.data;
+    int64_t n = host.len;
+    if (n >= 2 && p[0] == '[' && p[n - 1] == ']') {
+        p++;
+        n -= 2;
+    }
+    if (n <= 0 || n >= LW_MAX_HOST_LEN) return 0;
+    char buf[LW_MAX_HOST_LEN];
+    memcpy(buf, p, (size_t)n);
+    buf[n] = '\0';
+    char *pct = strchr(buf, '%');
+    if (pct != NULL) {
+        *pct = '\0';
+        if (out_scope_id != NULL) {
+            *out_scope_id = (uint32_t)strtoul(pct + 1, NULL, 10);
+        }
+    }
+    return inet_pton(AF_INET6, buf, out) == 1;
+}
+
 static bool lw_resolve_udp_peer(
     bool is_v6,
     const uint8_t *host,
@@ -442,6 +466,33 @@ int64_t lw_tcp_listen(lw_sl_u8 host, int32_t port) {
         }
     }
 
+    /* Explicit non-wildcard IPv6 literal bind (e.g., ::1 or [::1]). */
+    if (!want_dual) {
+        struct in6_addr in6;
+        uint32_t scope_id = 0;
+        if (lw_parse_ipv6(host, &in6, &scope_id)) {
+            lw_sock_t fd6 = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+            if (fd6 == LW_INVALID_SOCK) return -1;
+            int v6only = 1;
+            setsockopt(fd6, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&v6only, sizeof(v6only));
+            int opt = 1;
+            setsockopt(fd6, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+            struct sockaddr_in6 addr6;
+            memset(&addr6, 0, sizeof(addr6));
+            addr6.sin6_family = AF_INET6;
+            addr6.sin6_port = htons((uint16_t)port);
+            addr6.sin6_addr = in6;
+            addr6.sin6_scope_id = scope_id;
+            if (bind(fd6, (struct sockaddr *)&addr6, sizeof(addr6)) != 0 ||
+                listen(fd6, LW_TCP_LISTEN_BACKLOG) != 0) {
+                lw_close_raw(fd6);
+                return -1;
+            }
+            lw_set_nonblocking(fd6);
+            return (int64_t)fd6;
+        }
+    }
+
     lw_sock_t fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (fd == LW_INVALID_SOCK) return -1;
 
@@ -519,24 +570,43 @@ int64_t lw_tcp_connect(lw_sl_u8 host, int32_t port) {
     if (host.len <= 0 || host.len >= LW_MAX_HOST_LEN || !host.data) return -1;
     if (port <= 0 || port > 65535) return -1;
     if (lw_net_init() != 0) return -1;
-    lw_sock_t fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (fd == LW_INVALID_SOCK) return -1;
 
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons((uint16_t)port);
-    if (!lw_parse_ipv4(host, &addr.sin_addr)) {
-        lw_close_raw(fd);
-        return -1;
+    struct in_addr v4;
+    if (lw_parse_ipv4(host, &v4)) {
+        lw_sock_t fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (fd == LW_INVALID_SOCK) return -1;
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons((uint16_t)port);
+        addr.sin_addr = v4;
+        if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+            lw_close_raw(fd);
+            return -1;
+        }
+        lw_tune_tcp_socket(fd);
+        return (int64_t)fd;
     }
 
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        lw_close_raw(fd);
-        return -1;
+    struct in6_addr in6;
+    uint32_t scope_id = 0;
+    if (lw_parse_ipv6(host, &in6, &scope_id)) {
+        lw_sock_t fd6 = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+        if (fd6 == LW_INVALID_SOCK) return -1;
+        struct sockaddr_in6 addr6;
+        memset(&addr6, 0, sizeof(addr6));
+        addr6.sin6_family = AF_INET6;
+        addr6.sin6_port = htons((uint16_t)port);
+        addr6.sin6_addr = in6;
+        addr6.sin6_scope_id = scope_id;
+        if (connect(fd6, (struct sockaddr *)&addr6, sizeof(addr6)) != 0) {
+            lw_close_raw(fd6);
+            return -1;
+        }
+        lw_tune_tcp_socket(fd6);
+        return (int64_t)fd6;
     }
-    lw_tune_tcp_socket(fd);
-    return (int64_t)fd;
+    return -1;
 }
 
 /* Drains up to max_bytes across up to max_reads non-blocking recv() calls in one FFI crossing.
@@ -780,6 +850,45 @@ int64_t lw_udp_bind(lw_sl_u8 host, int32_t port) {
                 }
             }
             lw_close_raw(fd6);
+        }
+    }
+
+    /* Explicit non-wildcard IPv6 literal bind (e.g., ::1 or [::1]). */
+    if (!want_dual) {
+        struct in6_addr in6;
+        uint32_t scope_id = 0;
+        if (lw_parse_ipv6(host, &in6, &scope_id)) {
+            lw_sock_t fd6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+            if (fd6 == LW_INVALID_SOCK) return -1;
+            int v6only = 1;
+            setsockopt(fd6, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&v6only, sizeof(v6only));
+            int opt = 1;
+#ifdef _WIN32
+            setsockopt(fd6, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&opt, sizeof(opt));
+#else
+            setsockopt(fd6, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+#endif
+            lw_set_sock_buf_best_effort(fd6, SO_SNDBUF, 2 * 1024 * 1024, 512 * 1024);
+            lw_set_sock_buf_best_effort(fd6, SO_RCVBUF, 2 * 1024 * 1024, 512 * 1024);
+#ifdef _WIN32
+            BOOL connreset_behavior = FALSE;
+            DWORD bytes_returned = 0;
+            WSAIoctl(fd6, SIO_UDP_CONNRESET, &connreset_behavior, sizeof(connreset_behavior),
+                     NULL, 0, &bytes_returned, NULL, NULL);
+#endif
+            struct sockaddr_in6 addr6;
+            memset(&addr6, 0, sizeof(addr6));
+            addr6.sin6_family = AF_INET6;
+            addr6.sin6_port = htons((uint16_t)port);
+            addr6.sin6_addr = in6;
+            addr6.sin6_scope_id = scope_id;
+            if (bind(fd6, (struct sockaddr *)&addr6, sizeof(addr6)) != 0) {
+                lw_close_raw(fd6);
+                return -1;
+            }
+            lw_set_nonblocking(fd6);
+            lw_udp_fd_cache_set((int64_t)fd6, true);
+            return (int64_t)fd6;
         }
     }
 

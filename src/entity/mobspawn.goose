@@ -13,7 +13,9 @@
 //   any for ghast/magma cube); End hostiles require `block_light == 0`.
 // - Drowned spawn strictly inside loaded water columns (`is_water(feet) && is_water(head)`)
 //   in river (`Y < 63`, 1/15 roll), ocean & dripstone_caves (`Y < 58`, 1/40 roll).
-// - Phantom uses interim `1/32` nighttime open-sky gate (`player::Player` lacks `time_since_rest`).
+// - Phantom uses Vanilla 26.3 PhantomSpawner: `doInsomnia` gate, 60..120s timer,
+//   `p.time_since_rest >= mob::PHANTOM_INSOMNIA_TICKS` (72000t) with `(t - 72000) / t`
+//   probability, open sky above sea level (or superflat), and 1..(difficulty + 1) pack size.
 namespace mobspawn;
 
 import std;
@@ -35,6 +37,8 @@ const OVERWORLD_MONSTER_MAX_SKY_LIGHT: u8  = 7;
 const BE_STATIC_CAP:                   i32 = 200;
 const SPAWN_MIN_RADIUS:                f64 = 24.0;
 const SPAWN_MAX_RADIUS:                f64 = 128.0;
+const PHANTOM_SPAWN_TICK_STEP:         i32 = 5;    // spawn_tick runs at 4 Hz (every 5 server ticks)
+const PHANTOM_TIMER_MIN_TICKS:         i32 = 1200; // Vanilla PhantomSpawner: (60 + nextInt(60)) * 20
 const BIOME_DAPPLED_FOREST:            u8  = terrain::BIOME_DAPPLED_FOREST;
 
 // Vanilla `MobCategory.MISC` entities do not count toward natural spawn caps.
@@ -475,22 +479,28 @@ fn try_spawn_drowned(w: world::World&, pmgr: player::Manager&, mstore: mob::Stor
     return try_spawn_drowned_dim(w, world::DIM_OVERWORLD, pmgr, mstore, r, cidx, sx, sy, sz, lx, lz, is_night, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, spawned_total, spawned_hostile);
 }
 
-// Nighttime Overworld open-sky Phantom spawn above a non-sleeping player (interim 1/32 rate; alias-safe params).
+// Vanilla 26.3 PhantomSpawner per-player roll: requires doInsomnia, Overworld dark sky,
+// non-sleeping sky-exposed player above sea level (or superflat), and time_since_rest >= 72000t
+// with probability (t - 72000) / t; spawns 1..(difficulty + 1) Phantoms respecting mob caps.
 fn try_spawn_phantom_for_player(
-    w:             world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: rng&,
-    px_f:          f64, py_f: f64, pz_f: f64, p_dim: i32, p_sleeping: bool, is_night: bool,
-    use_bedrock:   bool, total_cnt: i32, hostile_cnt: i32, eff_hostile_cap: i32,
-    spawned_total: i32, spawned_hostile: i32,
+    w:                 world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: rng&,
+    px_f:              f64, py_f: f64, pz_f: f64, p_dim: i32, p_sleeping: bool,
+    p_time_since_rest: i32, do_insomnia: bool, is_night: bool,
+    use_bedrock:       bool, total_cnt: i32, hostile_cnt: i32, eff_hostile_cap: i32,
+    spawned_total:     i32, spawned_hostile: i32,
 ) -> i32 {
-    if !is_night || p_sleeping || p_dim != world::DIM_OVERWORLD { return 0; }
+    if !do_insomnia || !is_night || p_sleeping || p_dim != world::DIM_OVERWORLD { return 0; }
     if use_bedrock && total_cnt + spawned_total >= BE_STATIC_CAP { return 0; }
     if !use_bedrock && hostile_cnt + spawned_hostile >= eff_hostile_cap { return 0; }
-    if r.rand_int(32) != 0 { return 0; }
 
     let px = floor(px_f) as i32;
     let py = floor(py_f) as i32;
     let pz = floor(pz_f) as i32;
-    if world::get_sky_light_if_loaded_dim(w, p_dim, px, py + 1, pz) < 15 { return 0; }
+    if !w.is_superflat && py < terrain::SEA_LEVEL { return 0; }
+    let sky_exposed = world::get_sky_light_if_loaded_dim(w, p_dim, px, py + 1, pz) >= 15;
+    let ticks_since_rest: i32 = if p_time_since_rest < 1 { 1 } else { p_time_since_rest };
+    if !mob::phantom_can_spawn_for_player(ticks_since_rest as i64, is_night, sky_exposed) { return 0; }
+    if r.rand_int(ticks_since_rest) < mob::PHANTOM_INSOMNIA_TICKS { return 0; }
 
     let ox = px + (r.rand_int(21) as i32) - 10;
     let oz = pz + (r.rand_int(21) as i32) - 10;
@@ -509,8 +519,16 @@ fn try_spawn_phantom_for_player(
     if world::get_block_light_if_loaded_dim(w, p_dim, ox, oy, oz) != 0 { return 0; }
     if world::get_sky_light_if_loaded_dim(w, p_dim, ox, oy, oz) < 15 { return 0; }
 
-    let _ = mob::spawn_natural_dim(mstore, p_dim, mob::MOB_PHANTOM, ox + 0.5, oy, oz + 0.5, r);
-    return 1;
+    let diff_bound: i32 = if w.difficulty > 0 { w.difficulty + 1 } else { 1 };
+    let group_size: i32 = 1 + (r.rand_int(diff_bound) as i32);
+    var added: i32 = 0;
+    for _ in group_size {
+        if use_bedrock && total_cnt + spawned_total + added >= BE_STATIC_CAP { break; }
+        if !use_bedrock && hostile_cnt + spawned_hostile + added >= eff_hostile_cap { break; }
+        let _ = mob::spawn_natural_dim(mstore, p_dim, mob::MOB_PHANTOM, ox + 0.5, oy, oz + 0.5, r);
+        added++;
+    }
+    return added;
 }
 
 // True if `biome` spawns at least one implemented Overworld land creature (Java 26.3 badlands/eroded_badlands include farmAnimals; sulfur_caves is empty).
@@ -607,9 +625,14 @@ fn pick_passive_species(r: rng&) -> u8 {
     return pick_passive_species_for_biome(r, terrain::BIOME_PLAINS);
 }
 
-var g_spawn_seen_dim: i32[>..] = [];
-var g_spawn_seen_cx:  i32[>..] = [];
-var g_spawn_seen_cz:  i32[>..] = [];
+var g_spawn_seen_dim:    i32[>..] = [];
+var g_spawn_seen_cx:     i32[>..] = [];
+var g_spawn_seen_cz:     i32[>..] = [];
+var g_phantom_next_tick: i32      = 0;
+
+fn reset_phantom_spawner_timer() {
+    g_phantom_next_tick = 0;
+}
 
 fn count_loaded_chunks_dim(w: world::World&, dim: i32) -> i32 {
     var cnt: i32 = 0;
@@ -638,8 +661,11 @@ fn count_spawnable_chunks_dim(w: world::World&, pmgr: player::Manager&, dim: i32
     return cnt;
 }
 
-// Runs one spawning cycle (~4 Hz). Returns number of mobs spawned.
-fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: rng&, bedrock_cap_mode: bool) -> i32 {
+// Runs one spawning cycle (~4 Hz) with explicit gamerules. Returns number of mobs spawned.
+fn spawn_tick_with_rules(
+    w: world::World&, pmgr: player::Manager&, mstore: mob::Store&,
+    r: rng&, bedrock_cap_mode: bool, do_insomnia: bool,
+) -> i32 {
     if player::online_count(pmgr) == 0 { return 0; }
     let use_bedrock = bedrock_cap_mode || w.spawn_mode == "bedrock";
 
@@ -651,6 +677,16 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
     let is_dark_sky = is_night || is_thundering;
     let is_peaceful = w.difficulty <= 0;
 
+    var phantom_cycle_due = false;
+    if !is_peaceful && do_insomnia {
+        g_phantom_next_tick -= PHANTOM_SPAWN_TICK_STEP;
+        if g_phantom_next_tick <= 0 {
+            g_phantom_next_tick += PHANTOM_TIMER_MIN_TICKS + (r.rand_int(60) as i32) * 20;
+            if g_phantom_next_tick <= 0 { g_phantom_next_tick = PHANTOM_TIMER_MIN_TICKS; }
+            if is_dark_sky { phantom_cycle_due = true; }
+        }
+    }
+
     g_spawn_seen_dim.clear();
     g_spawn_seen_cx.clear();
     g_spawn_seen_cz.clear();
@@ -661,6 +697,7 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
         let pz_f = p.z;
         let p_dim = p.dim;
         let p_sleeping = p.sleeping;
+        let p_time_since_rest = p.time_since_rest;
         let pcx = world::floor_div16(floor(px_f) as i32);
         let pcz = world::floor_div16(floor(pz_f) as i32);
         var dup = false;
@@ -696,10 +733,10 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
         var dim_hostile_spawned: i32 = 0;
         var dim_passive_spawned: i32 = 0;
 
-        if !is_peaceful && is_dark_sky {
+        if phantom_cycle_due {
             let ps = try_spawn_phantom_for_player(
                 w, pmgr, mstore, r, px_f, py_f, pz_f, p_dim, p_sleeping,
-                is_dark_sky, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, dim_spawned, dim_hostile_spawned,
+                p_time_since_rest, do_insomnia, is_dark_sky, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, dim_spawned, dim_hostile_spawned,
             );
             spawned += ps; dim_spawned += ps; dim_hostile_spawned += ps;
         }
@@ -807,6 +844,11 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
         }
     }
     return spawned;
+}
+
+// Runs one spawning cycle (~4 Hz) with default Vanilla gamerules (`doInsomnia = true`).
+fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: rng&, bedrock_cap_mode: bool) -> i32 {
+    return spawn_tick_with_rules(w, pmgr, mstore, r, bedrock_cap_mode, true);
 }
 
 // --- MB11: Official 26.3 7-Category Caps, Despawn Spheres (32/128), Slime Chunks, Spawners & Trial Spawners ---

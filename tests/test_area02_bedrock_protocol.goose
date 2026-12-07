@@ -1118,7 +1118,7 @@ fn test_disconnect_and_start_game_cereal_2225_schema() {
     // Locate "1.26.66" (BaseGameVersion at ordinal 41). Immediately preceding it are 10 bools (0x00 x10),
     // ServerChunkTickRange (i32le = 4 -> 0x04,0x00,0x00,0x00), and PlayerPermissions (ZigZag32(2) = 0x04).
     let marker: u8[23] = [
-        0x04,                                  // PlayerPermissions = ZigZag32(PLAYER_PERM_OPERATOR = 2)
+        0x02,                                  // PlayerPermissions = ZigZag32(PLAYER_PERM_MEMBER = 1)
         0x04, 0x00, 0x00, 0x00,                // ServerChunkTickRange = 4
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0,          // 10 bool flags (ordinals 31..40)
         7, '1', '.', '2', '6', '.', '6', '6',  // BaseGameVersion

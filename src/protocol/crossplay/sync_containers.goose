@@ -398,7 +398,8 @@ fn broadcast_shared_chest_slot_inner(
             && (!filter_dim || bedrock_proto::peer_open_dim(bsrv, i) == dim)
             && bsrv.peers[i].open_bx == bx && bsrv.peers[i].open_by == by && bsrv.peers[i].open_bz == bz {
             g_sync_bpkt.clear();
-            bedrock_packets::encode_inventory_slot(g_sync_bpkt, BEDROCK_WIN_CHEST, slot_idx as u32, stack.item_id, stack.count);
+            let dmg: i32 = if stack.durability > 0 { stack.durability } else { 0 };
+            bedrock_packets::encode_inventory_slot_full(g_sync_bpkt, BEDROCK_WIN_CHEST, slot_idx as u32, stack.item_id, stack.count, 0, dmg, stack.potion_id);
             bedrock_proto::send_reliable(bsrv, i, g_sync_bpkt);
             synced++;
         }
@@ -473,13 +474,16 @@ fn broadcast_shared_furnace_state(
             bedrock_packets::encode_container_set_data(g_sync_bpkt, BEDROCK_WIN_FURNACE, java_furnace_prop_to_bedrock(1), f.burn_max);
             bedrock_proto::send_reliable(bsrv, i, g_sync_bpkt);
             g_sync_bpkt.clear();
-            bedrock_packets::encode_inventory_slot(g_sync_bpkt, BEDROCK_WIN_FURNACE, 0, f.input.item_id, f.input.count);
+            let in_dmg: i32 = if f.input.durability > 0 { f.input.durability } else { 0 };
+            bedrock_packets::encode_inventory_slot_full(g_sync_bpkt, BEDROCK_WIN_FURNACE, 0, f.input.item_id, f.input.count, 0, in_dmg, f.input.potion_id);
             bedrock_proto::send_reliable(bsrv, i, g_sync_bpkt);
             g_sync_bpkt.clear();
-            bedrock_packets::encode_inventory_slot(g_sync_bpkt, BEDROCK_WIN_FURNACE, 1, f.fuel.item_id, f.fuel.count);
+            let fuel_dmg: i32 = if f.fuel.durability > 0 { f.fuel.durability } else { 0 };
+            bedrock_packets::encode_inventory_slot_full(g_sync_bpkt, BEDROCK_WIN_FURNACE, 1, f.fuel.item_id, f.fuel.count, 0, fuel_dmg, f.fuel.potion_id);
             bedrock_proto::send_reliable(bsrv, i, g_sync_bpkt);
             g_sync_bpkt.clear();
-            bedrock_packets::encode_inventory_slot(g_sync_bpkt, BEDROCK_WIN_FURNACE, 2, f.output.item_id, f.output.count);
+            let out_dmg: i32 = if f.output.durability > 0 { f.output.durability } else { 0 };
+            bedrock_packets::encode_inventory_slot_full(g_sync_bpkt, BEDROCK_WIN_FURNACE, 2, f.output.item_id, f.output.count, 0, out_dmg, f.output.potion_id);
             bedrock_proto::send_reliable(bsrv, i, g_sync_bpkt);
             synced++;
         }

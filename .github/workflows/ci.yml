@@ -54,11 +54,52 @@ jobs:
 
           for path in sorted(wf_dir.glob("*.y*ml")):
               text = path.read_text(encoding="utf-8")
-              if "permissions:" not in text:
-                  errors.append(f"{path}: missing top-level or job permissions block")
-              if "timeout-minutes:" not in text:
-                  errors.append(f"{path}: missing timeout-minutes on jobs")
               lines = text.splitlines()
+              has_top_permissions = any(
+                  re.match(r"^permissions\s*:", ln) for ln in lines
+              )
+              in_jobs = False
+              current_job = None
+              job_has_timeout = False
+              job_has_perms = False
+              found_jobs = 0
+
+              def _finish_job():
+                  if current_job is None:
+                      return
+                  if not job_has_timeout:
+                      errors.append(f"{path}: job '{current_job}' missing timeout-minutes")
+                  if not (has_top_permissions or job_has_perms):
+                      errors.append(f"{path}: job '{current_job}' missing permissions block")
+
+              for ln in lines:
+                  stripped = ln.strip()
+                  if not stripped or stripped.startswith("#"):
+                      continue
+                  indent = len(ln) - len(ln.lstrip(" "))
+                  if indent == 0:
+                      if in_jobs:
+                          _finish_job()
+                          current_job = None
+                          in_jobs = False
+                      if re.match(r"^jobs\s*:", ln):
+                          in_jobs = True
+                  elif in_jobs:
+                      if indent == 2 and re.match(r"^[A-Za-z0-9_-]+\s*:", stripped):
+                          _finish_job()
+                          current_job = stripped.split(":", 1)[0].strip()
+                          job_has_timeout = False
+                          job_has_perms = False
+                          found_jobs += 1
+                      elif current_job is not None and indent == 4:
+                          if re.match(r"^timeout-minutes\s*:", stripped):
+                              job_has_timeout = True
+                          elif re.match(r"^permissions\s*:", stripped):
+                              job_has_perms = True
+              if in_jobs:
+                  _finish_job()
+              if found_jobs == 0:
+                  errors.append(f"{path}: no jobs found under jobs:")
               for lineno, line in enumerate(lines, 1):
                   m = uses_re.match(line)
                   if m:
@@ -392,7 +433,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $url = "https://github.com/aardappel/goose/releases/download/$env:GOOSE_VERSION/goose-$env:GOOSE_VERSION-windows-x64.zip"
-          Invoke-WebRequest -Uri $url -OutFile "goose.zip"
+          Invoke-WebRequest -Uri $url -OutFile "goose.zip" -MaximumRetryCount 3 -RetryIntervalSec 5
           $actual = (Get-FileHash -Path "goose.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $env:GOOSE_SHA256_WINDOWS_X64) {
             throw "Goose SHA-256 mismatch: expected $env:GOOSE_SHA256_WINDOWS_X64, got $actual"

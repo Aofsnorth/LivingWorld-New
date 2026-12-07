@@ -65,21 +65,79 @@ fn skeleton_attack_interval(species_id: u8, difficulty: i32) -> i32 {
     return if difficulty >= 3 { 20 } else { 40 };
 }
 
-// Vanilla 26.3 Creeper swell/cancel tick.
+struct CreeperState {
+    fuse:    i32  = 0,
+    charged: bool = false,
+    ignited: bool = false,
+}
+
+// Vanilla 26.3 Creeper explosion radius: 3.0 normal, 6.0 when lightning-charged (2x).
+fn creeper_explosion_power(charged: bool) -> f32 {
+    return if charged { CREEPER_POWER_CHARGED } else { CREEPER_POWER_NORMAL };
+}
+
+// Vanilla 26.3 ItemTags.CREEPER_IGNITERS (Creeper.mobInteract): flint_and_steel and fire_charge.
+fn is_creeper_igniter_item(item_name: const u8[:]) -> bool {
+    return item_name == "minecraft:flint_and_steel"
+        || item_name == "flint_and_steel"
+        || item_name == "minecraft:fire_charge"
+        || item_name == "fire_charge";
+}
+
+// Vanilla 26.3 Creeper.thunderHit(): marks Creeper as charged (power 6.0).
+// Returns true on transition from uncharged -> charged.
+fn creeper_strike_by_lightning(st: CreeperState&) -> bool {
+    if st.charged { return false; }
+    st.charged = true;
+    return true;
+}
+
+// Vanilla 26.3 Creeper.ignite(): permanently ignites the Creeper (flint_and_steel / fire_charge).
+// Returns true on transition from unignited -> ignited.
+fn creeper_ignite(st: CreeperState&) -> bool {
+    if st.ignited { return false; }
+    st.ignited = true;
+    return true;
+}
+
+// Vanilla 26.3 DATA_SWELL_DIR metadata: +1 while swelling or permanently ignited, -1 otherwise.
+fn creeper_swell_dir(fuse: i32, ignited: bool) -> i32 {
+    return if ignited || fuse > 0 { 1 } else { -1 };
+}
+
+// Vanilla 26.3 Creeper swell/cancel tick with permanent flint_and_steel/fire_charge ignition.
+// Once ignited == true, the fuse advances unconditionally regardless of target distance or LOS.
 // Returns (exploded, explosion_power).
-fn tick_creeper_fuse(fuse: i32&, dist_sq: f64, has_los: bool, charged: bool) -> bool, f32 {
+fn tick_creeper_fuse_ignited(fuse: i32&, dist_sq: f64, has_los: bool, charged: bool, ignited: bool) -> bool, f32 {
     // Java 26.3 SwellGoal: canUse() requires dist_sq < 9.0; tick() cancels when dist_sq > 49.0 or no LOS.
-    if has_los && (dist_sq < CREEPER_IGNITE_RANGE_SQ || (fuse > 0 && dist_sq <= CREEPER_CANCEL_RANGE_SQ)) {
+    let should_swell = ignited
+        || (has_los && (dist_sq < CREEPER_IGNITE_RANGE_SQ || (fuse > 0 && dist_sq <= CREEPER_CANCEL_RANGE_SQ)));
+    if should_swell {
         fuse++;
         if fuse >= CREEPER_FUSE_TICKS {
             fuse = 0;
-            let pwr = if charged { CREEPER_POWER_CHARGED } else { CREEPER_POWER_NORMAL };
-            return true, pwr;
+            return true, creeper_explosion_power(charged);
         }
     } else if fuse > 0 {
         fuse--;
     }
     return false, 0.0;
+}
+
+// Vanilla 26.3 Creeper swell/cancel tick (unignited convenience wrapper).
+// Returns (exploded, explosion_power).
+fn tick_creeper_fuse(fuse: i32&, dist_sq: f64, has_los: bool, charged: bool) -> bool, f32 {
+    return tick_creeper_fuse_ignited(fuse, dist_sq, has_los, charged, false);
+}
+
+// Stateful Creeper tick helper combining fuse, lightning charge, and permanent ignition.
+// Returns (exploded, explosion_power).
+fn tick_creeper_state(st: CreeperState&, dist_sq: f64, has_los: bool) -> bool, f32 {
+    let exploded, pwr = tick_creeper_fuse_ignited(st.fuse, dist_sq, has_los, st.charged, st.ignited);
+    if exploded {
+        st.ignited = false;
+    }
+    return exploded, pwr;
 }
 
 // Vanilla 26.3 Spider daytime neutrality: neutral when light >= 12 unless provoked.

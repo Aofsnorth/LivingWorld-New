@@ -607,7 +607,7 @@ fn test_propagate_collect_is_tnt_variants() {
     world::set_block(w, 30, 64, 60, rb);
     world::set_block(w, 31, 64, 60, blocks::REDSTONE_WIRE);
     world::set_block(w, 32, 64, 60, blocks::TNT);
-    world::set_block(w, 31, 64, 61, tnt_unstable);
+    world::set_block(w, 30, 64, 61, tnt_unstable);
     // Unpowered TNT far away must NOT be collected
     world::set_block(w, 35, 64, 60, tnt_unstable);
 
@@ -619,7 +619,7 @@ fn test_propagate_collect_is_tnt_variants() {
     var hit_uns = false;
     for t in tnt_hits {
         if t.x == 32 && t.y == 64 && t.z == 60 && t.state == blocks::TNT { hit_std = true; }
-        if t.x == 31 && t.y == 64 && t.z == 61 && t.state == tnt_unstable { hit_uns = true; }
+        if t.x == 30 && t.y == 64 && t.z == 61 && t.state == tnt_unstable { hit_uns = true; }
     }
     assert(hit_std && hit_uns);
 

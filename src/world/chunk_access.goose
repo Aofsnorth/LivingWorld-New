@@ -669,13 +669,24 @@ fn force_recompute_heightmap(c: Chunk&) {
     let _, _ = recompute_heightmap_counted(c);
 }
 
-checkfree fn surface_y(c: Chunk&, lx: i32, lz: i32) -> i32 {
+fn ensure_heightmap_col_clean(c: Chunk&, lx: i32, lz: i32) {
+    if !c.hm_dirty_any { return; }
+    let hidx = (lz * 16 + lx) as i64;
+    if !is_heightmap_col_dirty_idx(c, hidx) { return; }
+    let highest_sec = find_highest_non_air_section(c);
+    let _ = recompute_column_from_sec(c, lx, lz, highest_sec);
+    clear_heightmap_col_dirty(c, hidx);
+}
+
+fn surface_y(c: Chunk&, lx: i32, lz: i32) -> i32 {
     if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 { return 64; }
+    ensure_heightmap_col_clean(c, lx, lz);
     return c.heightmap[(lz * 16 + lx) as i64];
 }
 
-checkfree fn motion_blocking_y(c: Chunk&, lx: i32, lz: i32) -> i32 {
+fn motion_blocking_y(c: Chunk&, lx: i32, lz: i32) -> i32 {
     if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 { return 64; }
+    ensure_heightmap_col_clean(c, lx, lz);
     return c.motion_blocking[(lz * 16 + lx) as i64];
 }
 
@@ -720,17 +731,18 @@ fn set_biome_3d(c: Chunk&, lx: i32, y: i32, lz: i32, biome_id: u8) {
     set_biome_cell(c, idx, biome_id);
 }
 
-// Compatibility 2D biome accessor: samples the 3D biome at surface height (or Y=64).
-checkfree fn get_biome(c: Chunk&, lx: i32, lz: i32) -> u8 {
+// Compatibility 2D biome accessor: samples the 3D biome at surface height (or Y=64 if column is empty).
+fn get_biome(c: Chunk&, lx: i32, lz: i32) -> u8 {
     if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 { return BIOME_PLAINS; }
+    ensure_heightmap_col_clean(c, lx, lz);
     let hi = (lz * 16 + lx) as i64;
     if hi < 0 || hi >= c.heightmap.len { return BIOME_PLAINS; }
     let sy = c.heightmap[hi] as i32;
-    let y = if sy > MIN_Y { sy } else { 64 };
+    let y = if sy > MIN_Y || !blocks::is_air_like(get_block(c, lx, MIN_Y, lz)) { sy } else { 64 };
     return get_biome_3d(c, lx, y, lz);
 }
 
-checkfree fn get_biome_2d(c: Chunk&, lx: i32, lz: i32) -> u8 {
+fn get_biome_2d(c: Chunk&, lx: i32, lz: i32) -> u8 {
     return get_biome(c, lx, lz);
 }
 

@@ -7,11 +7,29 @@ import protocol.codec;
 import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
 
-const ATTR_MAX_MOVEMENT: f32 = 3.4028235e38;
-const ATTR_MAX_XP_LEVEL: f32 = 24791.0;
+const ATTR_MAX_MOVEMENT:       f32 = 3.4028235e38;
+const ATTR_MAX_XP_LEVEL:       f32 = 24791.0;
+const ATTR_DEFAULT_MAX_HEALTH: f32 = 20.0;
 
 // Hoisted non-aliasing module-level scratch buffer for leaf actor attribute/event/effect/animate encoders.
 var g_battr_body: u8[>..] = [];
+
+fn sanitize_attr_f32(v: f32, fallback: f32) -> f32 {
+    if !is_finite(v) { return fallback; }
+    return v;
+}
+
+fn clamp_attr_f32(v: f32, min_val: f32, max_val: f32, fallback: f32) -> f32 {
+    var clamped: f32 = if is_finite(v) { v } else { fallback };
+    if clamped < min_val { clamped = min_val; }
+    else if clamped > max_val { clamped = max_val; }
+    return clamped;
+}
+
+fn sanitize_max_health(max_health: f32) -> f32 {
+    if !is_finite(max_health) || max_health <= 0.0 { return ATTR_DEFAULT_MAX_HEALTH; }
+    return max_health;
+}
 
 fn write_attr_entry(
     body:        u8[>..]&,
@@ -23,12 +41,22 @@ fn write_attr_entry(
     default_val: f32,
     name:        const u8[:],
 ) {
-    binary::write_f32le(body, min_val);
-    binary::write_f32le(body, max_val);
-    binary::write_f32le(body, cur_val);
-    binary::write_f32le(body, default_min);
-    binary::write_f32le(body, default_max);
-    binary::write_f32le(body, default_val);
+    let safe_min = sanitize_attr_f32(min_val, 0.0);
+    var safe_max = sanitize_attr_f32(max_val, safe_min);
+    if safe_max < safe_min { safe_max = safe_min; }
+    let safe_cur = clamp_attr_f32(cur_val, safe_min, safe_max, safe_min);
+
+    let safe_def_min = sanitize_attr_f32(default_min, safe_min);
+    var safe_def_max = sanitize_attr_f32(default_max, safe_max);
+    if safe_def_max < safe_def_min { safe_def_max = safe_def_min; }
+    let safe_def = clamp_attr_f32(default_val, safe_def_min, safe_def_max, safe_def_min);
+
+    binary::write_f32le(body, safe_min);
+    binary::write_f32le(body, safe_max);
+    binary::write_f32le(body, safe_cur);
+    binary::write_f32le(body, safe_def_min);
+    binary::write_f32le(body, safe_def_max);
+    binary::write_f32le(body, safe_def);
     codec::write_string(body, name);
     codec::write_u32(body, 0);
 }
@@ -42,13 +70,16 @@ fn encode_update_attributes(
     saturation: f32,
     tick:       u64,
 ) {
+    let safe_max_health = sanitize_max_health(max_health);
+    let safe_health = clamp_attr_f32(health, 0.0, safe_max_health, 0.0);
+    let safe_saturation = clamp_attr_f32(saturation, 0.0, 20.0, 0.0);
     g_battr_body.clear();
     codec::write_i64(g_battr_body, runtime_id as! i64);
     codec::write_u32(g_battr_body, 4); // 4 attributes: health, movement, hunger, saturation
-    write_attr_entry(g_battr_body, 0.0, max_health, health, 0.0, max_health, max_health, "minecraft:health");
+    write_attr_entry(g_battr_body, 0.0, safe_max_health, safe_health, 0.0, safe_max_health, safe_max_health, "minecraft:health");
     write_attr_entry(g_battr_body, 0.0, ATTR_MAX_MOVEMENT, 0.1, 0.0, ATTR_MAX_MOVEMENT, 0.1, "minecraft:movement");
     write_attr_entry(g_battr_body, 0.0, 20.0, food, 0.0, 20.0, 20.0, "minecraft:player.hunger");
-    write_attr_entry(g_battr_body, 0.0, 20.0, saturation, 0.0, 20.0, 5.0, "minecraft:player.saturation");
+    write_attr_entry(g_battr_body, 0.0, 20.0, safe_saturation, 0.0, 20.0, 5.0, "minecraft:player.saturation");
     codec::write_i64(g_battr_body, tick as! i64);
     wrap_game_batch(out, PK_UPDATE_ATTRIBUTES, g_battr_body);
 }
@@ -64,12 +95,15 @@ fn encode_update_vitals_attributes(
     saturation: f32,
     tick:       u64,
 ) {
+    let safe_max_health = sanitize_max_health(max_health);
+    let safe_health = clamp_attr_f32(health, 0.0, safe_max_health, 0.0);
+    let safe_saturation = clamp_attr_f32(saturation, 0.0, 20.0, 0.0);
     g_battr_body.clear();
     codec::write_i64(g_battr_body, runtime_id as! i64);
     codec::write_u32(g_battr_body, 3); // 3 attributes: health, hunger, saturation
-    write_attr_entry(g_battr_body, 0.0, max_health, health, 0.0, max_health, max_health, "minecraft:health");
+    write_attr_entry(g_battr_body, 0.0, safe_max_health, safe_health, 0.0, safe_max_health, safe_max_health, "minecraft:health");
     write_attr_entry(g_battr_body, 0.0, 20.0, food, 0.0, 20.0, 20.0, "minecraft:player.hunger");
-    write_attr_entry(g_battr_body, 0.0, 20.0, saturation, 0.0, 20.0, 5.0, "minecraft:player.saturation");
+    write_attr_entry(g_battr_body, 0.0, 20.0, safe_saturation, 0.0, 20.0, 5.0, "minecraft:player.saturation");
     codec::write_i64(g_battr_body, tick as! i64);
     wrap_game_batch(out, PK_UPDATE_ATTRIBUTES, g_battr_body);
 }
@@ -86,10 +120,9 @@ fn encode_update_xp_attributes(
     codec::write_i64(g_battr_body, runtime_id as! i64);
     codec::write_u32(g_battr_body, 2); // 2 attributes: player.level, player.experience
 
-    let lvl_f: f32 = if level > 0 { level } else { 0.0 };
-    var prog_f = progress;
-    if !is_finite(prog_f) || prog_f < 0.0 { prog_f = 0.0; }
-    else if prog_f > 1.0 { prog_f = 1.0; }
+    var lvl_f: f32 = if level > 0 { level } else { 0.0 };
+    if lvl_f > ATTR_MAX_XP_LEVEL { lvl_f = ATTR_MAX_XP_LEVEL; }
+    let prog_f = clamp_attr_f32(progress, 0.0, 1.0, 0.0);
 
     write_attr_entry(g_battr_body, 0.0, ATTR_MAX_XP_LEVEL, lvl_f, 0.0, ATTR_MAX_XP_LEVEL, 0.0, "minecraft:player.level");
     write_attr_entry(g_battr_body, 0.0, 1.0, prog_f, 0.0, 1.0, 0.0, "minecraft:player.experience");

@@ -2,6 +2,7 @@
 namespace java_proto;
 
 import std;
+import os;
 import core.net;
 import gameplay.permission;
 import gameplay.anticheat;
@@ -27,29 +28,50 @@ import protocol.java.respawn;
 
 // Cap packets drained per connection per 50ms tick so a client burst cannot stall the server loop.
 // `RX_BUF_CAP` (32773 = 32 KiB payload + 5-byte VarInt length prefix) is declared alongside `JavaConn.rx_buf` in `types.goose`.
-const MAX_PACKETS_PER_TICK:        i32 = 256;
-const MAX_RX_PACKET_LEN:           i32 = 32768;
-const MAXIMUM_UNCOMPRESSED_LENGTH: i32 = 8388608;
-const MAX_PRE_AUTH_CONNS:          i32 = 64;
-const PRE_AUTH_CONNS_MARGIN:       i32 = 32;
-const MAX_PRE_AUTH_CONNS_HARD:     i32 = 512;
-const MAX_PRE_AUTH_CONNS_PER_IP:   i32 = 16;
-const MAX_TOTAL_CONNS_HARD:        i32 = 1024;
-const CONN_REUSE_THRESHOLD:        i64 = 32;
-const PRE_AUTH_IDLE_TIMEOUT_TICKS: i64 = 200; // 10s at 20 Hz for Handshake/Status/Login
+const MAX_PACKETS_PER_TICK:          i32 = 256;
+const MAX_RX_PACKET_LEN:             i32 = 32768;
+const MAX_FRAME_LEN_VARINT_BYTES:    i64 = 3;
+const MAXIMUM_UNCOMPRESSED_LENGTH:   i32 = 8388608;
+const MAX_PRE_AUTH_CONNS:            i32 = 64;
+const PRE_AUTH_CONNS_MARGIN:         i32 = 32;
+const MAX_PRE_AUTH_CONNS_HARD:       i32 = 512;
+const MAX_PRE_AUTH_CONNS_PER_IP:     i32 = 16;
+const MAX_TOTAL_CONNS_HARD:          i32 = 1024;
+const CONN_REUSE_THRESHOLD:          i64 = 32;
+const PRE_AUTH_IDLE_TIMEOUT_TICKS:   i64 = 200; // 10s at 20 Hz for Handshake/Status/Login
+const MAX_DISCONNECT_SAVES_PER_TICK: i64 = 2;
+const DISCONNECT_SAVE_BUDGET_NS:     i64 = 4000000; // 4 ms per tick for queued disconnect saves
+
+struct PendingDisconnectSave {
+    username:    u8[..32] = "",
+    dir_offset:  i64      = 0,
+    dir_len:     i64      = 0,
+    path_offset: i64      = 0,
+    path_len:    i64      = 0,
+    data_offset: i64      = 0,
+    data_len:    i64      = 0,
+    done:        bool     = false,
+}
 
 // Module-level static zero template so `poll()` never materializes >176 KiB `JavaConn`
 // struct literals on the call stack when growing `s.conns` (BH-R1-229 / VP-PF03).
 var g_zero_java_conn: JavaConn = JavaConn {};
 
 // Module-level scratch buffers reused across ticks/connections to avoid per-tick allocations.
-var g_poll_pkt:               u8[>..] = [];
-var g_ka_pkt:                 u8[>..] = [];
-var g_rx_tmp:                 u8[>..] = [];
-var g_rx_tail_dec:            u8[>..] = [];
-var g_rx_decomp:              u8[>..] = [];
-var g_immediate_respawn_init: bool    = false;
-var g_last_immediate_respawn: bool    = false;
+var g_poll_pkt:               u8[>..]                    = [];
+var g_ka_pkt:                 u8[>..]                    = [];
+var g_rx_tmp:                 u8[>..]                    = [];
+var g_rx_tail_dec:            u8[>..]                    = [];
+var g_rx_decomp:              u8[>..]                    = [];
+var g_dc_save_queue:          PendingDisconnectSave[>..] = [];
+var g_dc_save_head:           i64                        = 0;
+var g_dc_save_blob:           u8[>..]                    = [];
+var g_dc_save_dir:            u8[>..]                    = [];
+var g_dc_save_fname:          u8[>..]                    = [];
+var g_dc_save_path:           u8[>..]                    = [];
+var g_dc_save_json:           u8[>..]                    = [];
+var g_immediate_respawn_init: bool                       = false;
+var g_last_immediate_respawn: bool                       = false;
 
 fn reset_immediate_respawn_sync() {
     g_immediate_respawn_init = false;
@@ -118,7 +140,131 @@ fn clear_conn_fd_state(fd: i64) {
     }
 }
 
+fn bytes_eq(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+fn compact_disconnect_save_queue() {
+    while g_dc_save_head < g_dc_save_queue.len && g_dc_save_queue[g_dc_save_head].done {
+        g_dc_save_head++;
+    }
+    if g_dc_save_head >= g_dc_save_queue.len {
+        g_dc_save_queue.clear();
+        g_dc_save_head = 0;
+        g_dc_save_blob.clear();
+    }
+}
+
+fn write_pending_disconnect_save(entry: PendingDisconnectSave&) {
+    if entry.done { return; }
+    entry.done = true;
+    let d0 = entry.dir_offset;
+    let d1 = d0 + entry.dir_len;
+    let p0 = entry.path_offset;
+    let p1 = p0 + entry.path_len;
+    let b0 = entry.data_offset;
+    let b1 = b0 + entry.data_len;
+    if d0 < 0 || d1 < d0 || d1 > g_dc_save_blob.len { return; }
+    if p0 < 0 || p1 < p0 || p1 > g_dc_save_blob.len { return; }
+    if b0 < 0 || b1 < b0 || b1 > g_dc_save_blob.len { return; }
+    let _ = make_dir(g_dc_save_blob[d0..d1]);
+    let _ = write_file_atomic(g_dc_save_blob[p0..p1], g_dc_save_blob[b0..b1]);
+}
+
+// Snapshot disconnecting player JSON in memory so burst disconnects cannot stall the 20 Hz tick thread (BH-R1-234).
+fn enqueue_disconnect_save(save_dir: const u8[:], p: player::Player&) {
+    g_dc_save_dir.clear();
+    format(g_dc_save_dir, save_dir, "/playerdata");
+    g_dc_save_fname.clear();
+    player::format_uuid(p.uuid, g_dc_save_fname);
+    g_dc_save_fname.append(".json");
+    g_dc_save_path.clear();
+    format(g_dc_save_path, g_dc_save_dir, "/", g_dc_save_fname);
+    g_dc_save_json.clear();
+    player_persistence::write_player_json(p, g_dc_save_json);
+
+    var i = g_dc_save_head;
+    while i < g_dc_save_queue.len {
+        if !g_dc_save_queue[i].done {
+            let p0 = g_dc_save_queue[i].path_offset;
+            let p1 = p0 + g_dc_save_queue[i].path_len;
+            if p0 >= 0 && p1 >= p0 && p1 <= g_dc_save_blob.len && bytes_eq(g_dc_save_blob[p0..p1], g_dc_save_path) {
+                g_dc_save_queue[i].done = true;
+            }
+        }
+        i++;
+    }
+
+    let dir_off = g_dc_save_blob.len;
+    g_dc_save_blob.append(g_dc_save_dir);
+    let path_off = g_dc_save_blob.len;
+    g_dc_save_blob.append(g_dc_save_path);
+    let data_off = g_dc_save_blob.len;
+    g_dc_save_blob.append(g_dc_save_json);
+
+    var entry = PendingDisconnectSave {
+        dir_offset:  dir_off,
+        dir_len:     g_dc_save_dir.len,
+        path_offset: path_off,
+        path_len:    g_dc_save_path.len,
+        data_offset: data_off,
+        data_len:    g_dc_save_json.len,
+        done:        false,
+    };
+    for ui in p.username.len {
+        if ui < 32 { entry.username.push(p.username[ui]); }
+    }
+    g_dc_save_queue.push(entry);
+}
+
+fn flush_disconnect_save_for_username(name: const u8[:]) {
+    if name.len == 0 || g_dc_save_head >= g_dc_save_queue.len { return; }
+    var i = g_dc_save_head;
+    while i < g_dc_save_queue.len {
+        if !g_dc_save_queue[i].done && bytes_eq(g_dc_save_queue[i].username, name) {
+            write_pending_disconnect_save(g_dc_save_queue[i]);
+        }
+        i++;
+    }
+    compact_disconnect_save_queue();
+}
+
+fn flush_disconnect_saves_budgeted(max_saves: i64, budget_ns: i64) {
+    if g_dc_save_head >= g_dc_save_queue.len {
+        compact_disconnect_save_queue();
+        return;
+    }
+    let start_ns = clock_ns();
+    var written: i64 = 0;
+    while g_dc_save_head < g_dc_save_queue.len {
+        if g_dc_save_queue[g_dc_save_head].done {
+            g_dc_save_head++;
+            continue;
+        }
+        if written >= max_saves || (written > 0 && (clock_ns() - start_ns) >= budget_ns) {
+            break;
+        }
+        write_pending_disconnect_save(g_dc_save_queue[g_dc_save_head]);
+        g_dc_save_head++;
+        written++;
+    }
+    compact_disconnect_save_queue();
+}
+
+fn flush_all_disconnect_saves() {
+    while g_dc_save_head < g_dc_save_queue.len {
+        write_pending_disconnect_save(g_dc_save_queue[g_dc_save_head]);
+        g_dc_save_head++;
+    }
+    compact_disconnect_save_queue();
+}
+
 fn stop(s: Server&) {
+    flush_all_disconnect_saves();
     for &c in s.conns {
         if c.fd >= 0 {
             clear_conn_fd_state(c.fd);
@@ -379,9 +525,7 @@ fn disconnect_java_conn(
             }
         }
         if w.persistence_on {
-            g_poll_pkt.clear();
-            format(g_poll_pkt, w.save_dir, "/playerdata");
-            let _ = player_persistence::save_player_by_uuid(g_poll_pkt, pmgr.players[c.player_idx]);
+            enqueue_disconnect_save(w.save_dir, pmgr.players[c.player_idx]);
         }
         pmgr.players[c.player_idx].online = false;
         player::release_skin_slot(pmgr, pidx);
@@ -445,6 +589,31 @@ fn flush_all_tx(s: Server&) {
         }
     }
     g_any_tx_pending = still_pending;
+}
+
+fn dispatch_java_packet(
+    s:          Server&,
+    c:          JavaConn&,
+    pid:        i32,
+    payload:    const u8[:],
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    perms:      permission::Engine&,
+    drop_store: drops::Store&,
+    mobs:       mob::Store&,
+    containers: container::Store&,
+) {
+    if c.state == ConnState.Login && g_dc_save_head < g_dc_save_queue.len {
+        if c.username.len > 0 {
+            flush_disconnect_save_for_username(c.username);
+        } else if pid == 0 {
+            let lname, _, lok = codec::read_string(payload, 0, 16);
+            if lok && lname.len > 0 {
+                flush_disconnect_save_for_username(lname);
+            }
+        }
+    }
+    handle_packet(s, c, pid, payload, w, pmgr, perms, drop_store, mobs, containers);
 }
 
 fn poll(
@@ -666,13 +835,13 @@ fn poll(
                 plen, vn, ok = codec::read_i32(rx_src, consumed);
             }
             if !ok {
-                if rx_len - consumed >= 5 {
+                if rx_len - consumed >= MAX_FRAME_LEN_VARINT_BYTES {
                     disconnect_java_conn(s, c, w, pmgr, drop_store, "malformed packet length");
                     consumed = rx_len;
                 }
                 break;
             }
-            if plen <= 0 || plen > MAX_RX_PACKET_LEN || vn <= 0 || (vn + plen) > RX_BUF_CAP {
+            if plen <= 0 || plen > MAX_RX_PACKET_LEN || vn <= 0 || vn > MAX_FRAME_LEN_VARINT_BYTES || (vn + plen) > RX_BUF_CAP {
                 disconnect_java_conn(s, c, w, pmgr, drop_store, "invalid packet length");
                 consumed = rx_len;
                 break;
@@ -684,7 +853,7 @@ fn poll(
             let was_rx_encrypted = is_conn_rx_encrypted(c.fd);
             if c.compression_threshold >= 0 {
                 if raw_frame.len >= 2 && raw_frame[0] == 0 && raw_frame[1] < 0x80 {
-                    handle_packet(s, c, raw_frame[1], raw_frame[2..], w, pmgr, perms, drop_store, mobs, containers);
+                    dispatch_java_packet(s, c, raw_frame[1], raw_frame[2..], w, pmgr, perms, drop_store, mobs, containers);
                 } else {
                     let data_len, dvn, dok = codec::read_i32(raw_frame, 0);
                     if !dok || dvn <= 0 || dvn > raw_frame.len {
@@ -705,7 +874,7 @@ fn poll(
                             consumed = rx_len;
                             break;
                         }
-                        handle_packet(s, c, pid, inner[idn..], w, pmgr, perms, drop_store, mobs, containers);
+                        dispatch_java_packet(s, c, pid, inner[idn..], w, pmgr, perms, drop_store, mobs, containers);
                     } else {
                         if data_len < c.compression_threshold {
                             disconnect_java_conn(s, c, w, pmgr, drop_store, "compressed frame below threshold");
@@ -724,16 +893,19 @@ fn poll(
                             consumed = rx_len;
                             break;
                         }
-                        handle_packet(s, c, pid, g_rx_decomp[idn..], w, pmgr, perms, drop_store, mobs, containers);
+                        dispatch_java_packet(s, c, pid, g_rx_decomp[idn..], w, pmgr, perms, drop_store, mobs, containers);
                     }
                 }
             } else if raw_frame.len >= 1 && raw_frame[0] < 0x80 {
-                handle_packet(s, c, raw_frame[0], raw_frame[1..], w, pmgr, perms, drop_store, mobs, containers);
+                dispatch_java_packet(s, c, raw_frame[0], raw_frame[1..], w, pmgr, perms, drop_store, mobs, containers);
             } else {
                 let pid, idn, idok = codec::read_i32(raw_frame, 0);
-                if idok && idn >= 0 && idn <= raw_frame.len {
-                    handle_packet(s, c, pid, raw_frame[idn..], w, pmgr, perms, drop_store, mobs, containers);
+                if !idok || idn <= 0 || idn > raw_frame.len {
+                    disconnect_java_conn(s, c, w, pmgr, drop_store, "malformed packet id");
+                    consumed = rx_len;
+                    break;
                 }
+                dispatch_java_packet(s, c, pid, raw_frame[idn..], w, pmgr, perms, drop_store, mobs, containers);
             }
             if c.fd < 0 || c.state == ConnState.Closed {
                 consumed = rx_len;
@@ -779,5 +951,6 @@ fn poll(
     end_move_batch(s);
     let _ = sync_immediate_respawn_gamerule(s);
     flush_all_tx(s);
+    flush_disconnect_saves_budgeted(MAX_DISCONNECT_SAVES_PER_TICK, DISCONNECT_SAVE_BUDGET_NS);
     trim_trailing_closed_conns(s);
 }

@@ -102,11 +102,10 @@ fn reset_online_peer_ips() {
 }
 
 fn set_online_peer_ip(username: const u8[:], ip: const u8[:]) {
-    if username.len == 0 || !is_valid_ipv4_or_v6(ip) { return; }
+    var canon: u8[..64] = "";
+    if username.len == 0 || !canonicalize_ip(ip, canon) { return; }
     let key = lower_copy32(username);
-    var rec = OnlinePeerIp { username: key };
-    let n = if ip.len < 64 { ip.len } else { 64 };
-    for i in n { rec.ip.push(ip[i]); }
+    var rec = OnlinePeerIp { username: key, ip: canon };
     for i in g_online_peer_ips.entries.len {
         if eq_ci(g_online_peer_ips.entries[i].username, key) {
             g_online_peer_ips.entries[i] = rec;
@@ -152,23 +151,41 @@ fn reset_admin_state() {
 
 fn find_ip_ban_index(bans: IpBanList&, ip: const u8[:]) -> i64 {
     if ip.len == 0 { return -1; }
-    let key: const u8[:] = if ip.len < 64 { ip } else { ip[..64] };
+    var key: u8[..64] = "";
+    let has_canon_q = canonicalize_ip(ip, key);
+    if !has_canon_q {
+        let n = if ip.len < 64 { ip.len } else { 64 };
+        for i in n { key.push(ip[i]); }
+    }
     for i in bans.entries.len {
         if eq_ci(bans.entries[i].ip, key) { return i; }
+        if has_canon_q {
+            var canon_e: u8[..64] = "";
+            if canonicalize_ip(bans.entries[i].ip, canon_e) && eq_ci(canon_e, key) {
+                return i;
+            }
+        }
     }
     return -1;
 }
 
 fn is_ip_banned(ip: const u8[:]) -> bool {
+    // Fail closed when IP bans are active and peer IP resolution failed (empty peer_ip).
+    if ip.len == 0 {
+        return g_ip_bans.entries.len > 0;
+    }
     return find_ip_ban_index(g_ip_bans, ip) >= 0;
 }
 
 fn ban_ip(bans: IpBanList&, ip: const u8[:], reason: const u8[:]) -> bool {
     if ip.len == 0 { return false; }
-    let idx = find_ip_ban_index(bans, ip);
-    var rec = IpBanEntry {};
-    let n = if ip.len < 64 { ip.len } else { 64 };
-    for i in n { rec.ip.push(ip[i]); }
+    var stored: u8[..64] = "";
+    if !canonicalize_ip(ip, stored) {
+        let n = if ip.len < 64 { ip.len } else { 64 };
+        for i in n { stored.push(ip[i]); }
+    }
+    let idx = find_ip_ban_index(bans, stored);
+    var rec = IpBanEntry { ip: stored };
     let rn = if reason.len < 128 { reason.len } else { 128 };
     for i in rn { rec.reason.push(reason[i]); }
     if idx >= 0 {
@@ -190,61 +207,261 @@ fn pardon_ip(bans: IpBanList&, ip: const u8[:]) -> bool {
     return true;
 }
 
-fn is_valid_ipv4(ip: const u8[:]) -> bool {
+fn push_u8_dec(out: u8[..64]&, v: i32) {
+    let digits: const u8[:] = "0123456789";
+    if v >= 100 {
+        out.push(digits[(v / 100) as i64]);
+        out.push(digits[((v / 10) % 10) as i64]);
+        out.push(digits[(v % 10) as i64]);
+    } else if v >= 10 {
+        out.push(digits[(v / 10) as i64]);
+        out.push(digits[(v % 10) as i64]);
+    } else {
+        out.push(digits[v as i64]);
+    }
+}
+
+fn push_u16_hex(out: u8[..64]&, v: i32) {
+    let hex: const u8[:] = "0123456789abcdef";
+    var started = false;
+    let n3 = (v >> 12) & 15;
+    if n3 != 0 {
+        out.push(hex[n3 as i64]);
+        started = true;
+    }
+    let n2 = (v >> 8) & 15;
+    if started || n2 != 0 {
+        out.push(hex[n2 as i64]);
+        started = true;
+    }
+    let n1 = (v >> 4) & 15;
+    if started || n1 != 0 {
+        out.push(hex[n1 as i64]);
+        started = true;
+    }
+    out.push(hex[(v & 15) as i64]);
+}
+
+fn parse_hex_digit(c: u8) -> i32 {
+    if c >= '0' && c <= '9' { return (c - '0') as i32; }
+    if c >= 'a' && c <= 'f' { return 10 + ((c - 'a') as i32); }
+    if c >= 'A' && c <= 'F' { return 10 + ((c - 'A') as i32); }
+    return -1;
+}
+
+fn parse_ipv4_octets(ip: const u8[:], octs: i32[..4]&) -> bool {
+    octs.clear();
     if ip.len < 7 || ip.len > 15 { return false; }
-    var octets: i32 = 0;
     var digits: i32 = 0;
     var val:    i32 = 0;
     for i in ip.len {
         let c = ip[i];
         if c == '.' {
-            if digits == 0 || val > 255 { return false; }
-            octets++;
+            if digits == 0 || val > 255 || octs.len >= 3 { return false; }
+            octs.push(val);
             digits = 0;
             val = 0;
         } else if c >= '0' && c <= '9' {
             if digits >= 3 { return false; }
-            val = val * 10 + (c - '0');
+            if digits == 1 && val == 0 { return false; }
+            val = val * 10 + ((c - '0') as i32);
             digits++;
         } else {
             return false;
         }
     }
-    return octets == 3 && digits > 0 && val <= 255;
+    if octs.len != 3 || digits == 0 || val > 255 { return false; }
+    octs.push(val);
+    return true;
+}
+
+fn parse_ipv6_groups(ip: const u8[:], groups: i32[..8]&) -> bool {
+    groups.clear();
+    if ip.len < 2 || ip.len > 45 { return false; }
+
+    var head: i32[..8] = [];
+    var tail: i32[..8] = [];
+    var seen_double = false;
+    var i: i64 = 0;
+
+    if ip[0] == ':' {
+        if ip[1] != ':' { return false; }
+        seen_double = true;
+        i = 2;
+        if i == ip.len {
+            for _ in 8 { groups.push(0); }
+            return true;
+        }
+    }
+
+    while i < ip.len {
+        var has_dot = false;
+        var scan = i;
+        while scan < ip.len {
+            if ip[scan] == '.' {
+                has_dot = true;
+                break;
+            }
+            if ip[scan] == ':' { break; }
+            scan++;
+        }
+        if has_dot {
+            var octs: i32[..4] = [];
+            if !parse_ipv4_octets(ip[i..ip.len], octs) { return false; }
+            let g0 = (octs[0] << 8) | octs[1];
+            let g1 = (octs[2] << 8) | octs[3];
+            if seen_double {
+                if head.len + tail.len + 2 > 7 { return false; }
+                tail.push(g0);
+                tail.push(g1);
+            } else {
+                if head.len != 6 { return false; }
+                head.push(g0);
+                head.push(g1);
+            }
+            break;
+        }
+
+        var digits: i32 = 0;
+        var val:    i32 = 0;
+        while i < ip.len && ip[i] != ':' {
+            let d = parse_hex_digit(ip[i]);
+            if d < 0 || digits >= 4 { return false; }
+            val = (val << 4) | d;
+            digits++;
+            i++;
+        }
+        if digits == 0 { return false; }
+
+        if seen_double {
+            if head.len + tail.len >= 7 { return false; }
+            tail.push(val);
+        } else {
+            if head.len >= 8 { return false; }
+            head.push(val);
+        }
+
+        if i == ip.len { break; }
+
+        i++;
+        if i == ip.len { return false; }
+        if ip[i] == ':' {
+            if seen_double { return false; }
+            seen_double = true;
+            i++;
+            if i == ip.len { break; }
+        }
+    }
+
+    if seen_double {
+        let total = head.len + tail.len;
+        if total > 7 { return false; }
+        let zeros = 8 - total;
+        for k in head.len { groups.push(head[k]); }
+        for _ in zeros { groups.push(0); }
+        for k in tail.len { groups.push(tail[k]); }
+        return groups.len == 8;
+    }
+
+    if head.len != 8 { return false; }
+    for k in 8 { groups.push(head[k]); }
+    return true;
+}
+
+fn format_canonical_ipv6(groups: i32[..8]&, out: u8[..64]&) {
+    // Unwrap IPv4-mapped IPv6 (::ffff:0:0/96) to canonical IPv4.
+    if groups[0] == 0 && groups[1] == 0 && groups[2] == 0 && groups[3] == 0 && groups[4] == 0 && groups[5] == 0xFFFF {
+        push_u8_dec(out, (groups[6] >> 8) & 0xFF);
+        out.push('.');
+        push_u8_dec(out, groups[6] & 0xFF);
+        out.push('.');
+        push_u8_dec(out, (groups[7] >> 8) & 0xFF);
+        out.push('.');
+        push_u8_dec(out, groups[7] & 0xFF);
+        return;
+    }
+
+    // RFC 5952: compress longest run of >= 2 zero groups (first run wins ties).
+    var best_start: i64 = -1;
+    var best_len:   i64 = 0;
+    var cur_start:  i64 = -1;
+    var cur_len:    i64 = 0;
+    for k in 8 {
+        if groups[k] == 0 {
+            if cur_start < 0 {
+                cur_start = k;
+                cur_len = 1;
+            } else {
+                cur_len++;
+            }
+            if cur_len > best_len {
+                best_start = cur_start;
+                best_len = cur_len;
+            }
+        } else {
+            cur_start = -1;
+            cur_len = 0;
+        }
+    }
+    if best_len < 2 {
+        best_start = -1;
+        best_len = 0;
+    }
+
+    var idx: i64 = 0;
+    while idx < 8 {
+        if idx == best_start {
+            out.push(':');
+            out.push(':');
+            idx = idx + best_len;
+        } else {
+            if idx > 0 && idx != best_start + best_len {
+                out.push(':');
+            }
+            push_u16_hex(out, groups[idx]);
+            idx++;
+        }
+    }
+}
+
+fn canonicalize_ip(raw: const u8[:], out: u8[..64]&) -> bool {
+    out.clear();
+    if raw.len < 2 || raw.len > 64 { return false; }
+
+    if raw[0] == '[' {
+        if raw.len < 4 || raw[raw.len - 1] != ']' { return false; }
+        var groups: i32[..8] = [];
+        if !parse_ipv6_groups(raw[1..(raw.len - 1)], groups) { return false; }
+        format_canonical_ipv6(groups, out);
+        return true;
+    }
+
+    var octs: i32[..4] = [];
+    if parse_ipv4_octets(raw, octs) {
+        push_u8_dec(out, octs[0]);
+        out.push('.');
+        push_u8_dec(out, octs[1]);
+        out.push('.');
+        push_u8_dec(out, octs[2]);
+        out.push('.');
+        push_u8_dec(out, octs[3]);
+        return true;
+    }
+
+    var groups: i32[..8] = [];
+    if !parse_ipv6_groups(raw, groups) { return false; }
+    format_canonical_ipv6(groups, out);
+    return true;
+}
+
+fn is_valid_ipv4(ip: const u8[:]) -> bool {
+    var octs: i32[..4] = [];
+    return parse_ipv4_octets(ip, octs);
 }
 
 fn is_valid_ipv4_or_v6(ip: const u8[:]) -> bool {
-    if ip.len < 2 || ip.len > 64 { return false; }
-    if is_valid_ipv4(ip) { return true; }
-    var colons:      i32 = 0;
-    var double_col:  i32 = 0;
-    var group_chars: i32 = 0;
-    var prev_colon = false;
-    for i in ip.len {
-        let c = ip[i];
-        if c == ':' {
-            colons++;
-            if prev_colon {
-                double_col++;
-                if double_col > 1 || (i >= 2 && ip[i - 2] == ':') { return false; }
-            }
-            group_chars = 0;
-            prev_colon = true;
-        } else if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') {
-            group_chars++;
-            if group_chars > 4 { return false; }
-            prev_colon = false;
-        } else {
-            return false;
-        }
-    }
-    if ip[0] == ':' && ip[1] != ':' { return false; }
-    if ip[ip.len - 1] == ':' && ip[ip.len - 2] != ':' { return false; }
-    if double_col == 0 {
-        return colons == 7;
-    }
-    if colons == 7 && ip[0] != ':' && ip[ip.len - 1] != ':' { return false; }
-    return colons >= 2 && colons <= 7;
+    var canon: u8[..64] = "";
+    return canonicalize_ip(ip, canon);
 }
 
 fn dispatch_admin_server(
@@ -398,15 +615,12 @@ fn dispatch_admin_server(
         }
         var resolved_ip: u8[..64] = "";
         let raw_tok = args.tokens[1];
-        if is_valid_ipv4_or_v6(raw_tok) {
-            let n = if raw_tok.len < 64 { raw_tok.len } else { 64 };
-            for i in n { resolved_ip.push(raw_tok[i]); }
-        } else {
+        if !canonicalize_ip(raw_tok, resolved_ip) {
             let pidx = find_player_ci(pmgr, raw_tok);
             if pidx >= 0 && pmgr.players[pidx].online {
                 let bound_ip, ok_ip = find_online_peer_ip(pmgr.players[pidx].username);
-                if ok_ip && is_valid_ipv4_or_v6(bound_ip) {
-                    resolved_ip = bound_ip;
+                if ok_ip {
+                    let _ = canonicalize_ip(bound_ip, resolved_ip);
                 }
             }
             if resolved_ip.len == 0 {
@@ -441,18 +655,19 @@ fn dispatch_admin_server(
         if nargs != 1 {
             return fail_cmd(res, "Usage: /pardon-ip <ip>");
         }
-        if !is_valid_ipv4_or_v6(args.tokens[1]) {
+        var canon_ip: u8[..64] = "";
+        if !canonicalize_ip(args.tokens[1], canon_ip) {
             return fail_cmd(res, "Invalid IP address");
         }
-        let removed = pardon_ip(g_ip_bans, args.tokens[1]);
+        let removed = pardon_ip(g_ip_bans, canon_ip);
         if !removed {
             set_i18n0(res, "commands.pardonip.failed");
             return fail_cmd(res, "That IP address is not banned");
         }
-        set_target(res, args.tokens[1]);
+        set_target(res, canon_ip);
         res.arg_i32 = 1;
         g_cmd_ban_out.clear();
-        format(g_cmd_ban_out, "Unbanned IP ", args.tokens[1]);
+        format(g_cmd_ban_out, "Unbanned IP ", canon_ip);
         set_out(res, g_cmd_ban_out);
         return true;
     }

@@ -4,7 +4,7 @@
 // Public invariants:
 // - Deterministic 20 Hz brewing cadence: `BREW_TIME_TICKS = 400` (20 s), `BLAZE_POWDER_FUEL_USES = 20`.
 // - `potion_protocol_id` and `potion_slot_from_protocol_id` form a bijection over all `POTION_REGISTRY_COUNT = 46`
-//   Java 26.3 potion IDs (`0..45`), with `PotionKind.Empty` mapping to `-1`.
+//   Java 26.3 potion IDs (`0..45`), with `PotionKind.Empty` and `PotionKind.GlassBottle` mapping to `-1`.
 namespace container;
 
 import std;
@@ -41,6 +41,7 @@ enum PotionKind {
     Weaving,
     Oozing,
     Infested,
+    GlassBottle,
 }
 
 struct PotionSlot {
@@ -51,10 +52,11 @@ struct PotionSlot {
     is_lingering: bool       = false,
 }
 
-// Map a PotionSlot to its official Minecraft 26.3 minecraft:potion protocol_id (0..45), or -1 if Empty.
+// Map a PotionSlot to its official Minecraft 26.3 minecraft:potion protocol_id (0..45), or -1 if Empty/GlassBottle.
 fn potion_protocol_id(slot: PotionSlot) -> i32 {
     return match slot.kind {
         Empty => -1,
+        GlassBottle => -1,
         Water => 0,
         Mundane => 1,
         Thick => 2,
@@ -282,20 +284,21 @@ fn potion_effect_spec(slot: PotionSlot) -> PotionEffectSpec {
 }
 
 struct BrewingStandData {
-    x:          i32             = 0,
-    y:          i32             = 0,
-    z:          i32             = 0,
-    active:     bool            = true,
-    bottles:    PotionSlot[3]   = [PotionSlot {}; 3],
-    ingredient: item::ItemStack = item::ItemStack {},
-    fuel:       item::ItemStack = item::ItemStack {},
-    fuel_uses:  i32             = 0,
-    brew_ticks: i32             = 0,
-    dim:        i32             = 0,
+    x:                 i32             = 0,
+    y:                 i32             = 0,
+    z:                 i32             = 0,
+    active:            bool            = true,
+    bottles:           PotionSlot[3]   = [PotionSlot {}; 3],
+    ingredient:        item::ItemStack = item::ItemStack {},
+    fuel:              item::ItemStack = item::ItemStack {},
+    fuel_uses:         i32             = 0,
+    brew_ticks:        i32             = 0,
+    dim:               i32             = 0,
+    pending_remainder: item::ItemStack = item::ItemStack {},
 }
 
 fn brew_potion_slot(slot: PotionSlot, ingredient_id: u16) -> PotionSlot, bool {
-    if slot.kind == PotionKind.Empty || ingredient_id == item::ITEM_AIR {
+    if slot.kind == PotionKind.Empty || slot.kind == PotionKind.GlassBottle || ingredient_id == item::ITEM_AIR {
         return slot, false;
     }
     var out = slot;
@@ -364,9 +367,8 @@ fn brew_potion_slot(slot: PotionSlot, ingredient_id: u16) -> PotionSlot, bool {
             TurtleMaster => true,
             _ => false,
         };
-        if can_extend && !slot.extended {
+        if can_extend && !slot.extended && !slot.amplified {
             out.extended = true;
-            out.amplified = false;
             return out, true;
         }
         return slot, false;
@@ -384,9 +386,8 @@ fn brew_potion_slot(slot: PotionSlot, ingredient_id: u16) -> PotionSlot, bool {
             TurtleMaster => true,
             _ => false,
         };
-        if can_amp && !slot.amplified {
+        if can_amp && !slot.amplified && !slot.extended {
             out.amplified = true;
-            out.extended = false;
             return out, true;
         }
         return slot, false;
@@ -519,7 +520,35 @@ fn tick_brewing_stand(b: BrewingStandData&) -> bool {
         }
     } else {
         b.ingredient.count--;
+        if is_named(ing, "minecraft:dragon_breath") {
+            let gb = item::id_by_name("minecraft:glass_bottle");
+            if gb != item::ITEM_AIR {
+                if !item::is_empty(b.pending_remainder) && b.pending_remainder.item_id == gb {
+                    let max_st = item::props(gb).max_stack as i32;
+                    if (b.pending_remainder.count as i32) < max_st {
+                        b.pending_remainder.count++;
+                    }
+                } else {
+                    b.pending_remainder = item::ItemStack { item_id: gb, count: 1 };
+                }
+            }
+        }
     }
     b.fuel_uses--;
     return true;
+}
+
+// Drain any ejected crafting-remainder drop queued by `tick_brewing_stand`
+// (e.g., `minecraft:glass_bottle` when brewing with stacked `minecraft:dragon_breath`).
+fn take_brewing_remainder(b: BrewingStandData&) -> item::ItemStack {
+    let drop = b.pending_remainder;
+    b.pending_remainder = item::empty_stack();
+    return drop;
+}
+
+// Advance a brewing stand by 1 tick and return `(brewed, remainder_drop)`.
+fn tick_brewing_stand_with_remainder(b: BrewingStandData&) -> bool, item::ItemStack {
+    let brewed = tick_brewing_stand(b);
+    if !brewed { return false, item::empty_stack(); }
+    return true, take_brewing_remainder(b);
 }

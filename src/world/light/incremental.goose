@@ -1,8 +1,9 @@
 // Incremental cross-chunk Darkness-BFS + Propagation-BFS relighting on single block edits.
 //
 // Public invariants:
-// - Validates `grid[4]` and `chunk::in_bounds(lx, y, lz)` before mutating; short-circuits when `old_state`/`new_state`
-//   have identical light opacity and emission.
+// - Validates `grid[4]` and `chunk::in_bounds_dim(center_dim, lx, y, lz)` before mutating; short-circuits when
+//   `old_state`/`new_state` have identical light opacity and emission.
+// - Clamps blocklight and skylight BFS propagation to `[chunk::dim_min_y(center_dim)..chunk::dim_max_y(center_dim)]`.
 // - Reuses cleared global BFS queues and sets bit `slot` (`0..8`) in `touched_mask` for every chunk whose light changed.
 namespace light;
 
@@ -28,8 +29,11 @@ fn relight_block_change_3x3(
     touched_mask = 0;
     let cs: chunk::Chunk[:] = chunks;
     let center_idx = grid[4];
-    if center_idx < 0 || center_idx >= cs.len || !chunk::in_bounds(lx, y, lz) { return false; }
+    if center_idx < 0 || center_idx >= cs.len { return false; }
     let center_dim = cs[center_idx].dim;
+    if !chunk::in_bounds_dim(center_dim, lx, y, lz) { return false; }
+    let min_y = chunk::dim_min_y(center_dim);
+    let max_y = chunk::dim_max_y(center_dim);
 
     // Fast path: identical state or identical opacity+emission cannot alter sky or block light.
     // Preserve `light_dirty` in case a full-chunk relight is still pending.
@@ -66,7 +70,7 @@ fn relight_block_change_3x3(
                 let nx = cur.x + DX6[d];
                 let ny = cur.y + DY6[d];
                 let nz = cur.z + DZ6[d];
-                if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+                if ny < min_y || ny > max_y { continue; }
                 let slot, nci, nlx, nlz = nb_resolve_slot(grid, nx, nz);
                 if nci < 0 || nci >= cs.len || cs[nci].dim != center_dim { continue; }
                 let nidx = chunk::block_index(nlx, ny, nlz);
@@ -112,7 +116,7 @@ fn relight_block_change_3x3(
             let nx = lx + DX6[d];
             let ny = y + DY6[d];
             let nz = lz + DZ6[d];
-            if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+            if ny < min_y || ny > max_y { continue; }
             let nci, nlx, nlz = nb_resolve(grid, nx, nz);
             if nci < 0 || nci >= cs.len || cs[nci].dim != center_dim { continue; }
             let nl = chunk::get_block_light_idx(cs[nci], chunk::block_index(nlx, ny, nlz));
@@ -134,7 +138,7 @@ fn relight_block_change_3x3(
             let nx = cur.x + DX6[d];
             let ny = cur.y + DY6[d];
             let nz = cur.z + DZ6[d];
-            if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+            if ny < min_y || ny > max_y { continue; }
             let slot, nci, nlx, nlz = nb_resolve_slot(grid, nx, nz);
             if nci < 0 || nci >= cs.len || cs[nci].dim != center_dim { continue; }
             let nidx = chunk::block_index(nlx, ny, nlz);
@@ -159,7 +163,7 @@ fn relight_block_change_3x3(
         g_emit_q.clear();
 
         let old_sl = chunk::get_sky_light_idx(cs[center_idx], cidx);
-        let above_sl: u8 = if y >= chunk::MAX_Y {
+        let above_sl: u8 = if y >= max_y {
             15
         } else {
             chunk::get_sky_light_idx(cs[center_idx], cidx + 256)
@@ -181,7 +185,7 @@ fn relight_block_change_3x3(
                         let nx = cur.x + DX6[d];
                         let ny = cur.y + DY6[d];
                         let nz = cur.z + DZ6[d];
-                        if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+                        if ny < min_y || ny > max_y { continue; }
                         let slot, nci, nlx, nlz = nb_resolve_slot(grid, nx, nz);
                         if nci < 0 || nci >= cs.len || cs[nci].dim != center_dim { continue; }
                         let nidx = chunk::block_index(nlx, ny, nlz);
@@ -193,8 +197,8 @@ fn relight_block_change_3x3(
                             chunk::set_sky_light_idx(cs[nci], nidx, 0);
                             touched_mask |= (1 as u16) << (slot as u16);
                             g_rem_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
-                            // Re-seed cleared non-opaque MAX_Y cells from implicit sky=15 above world top.
-                            if ny == chunk::MAX_Y {
+                            // Re-seed cleared non-opaque top cells from implicit sky=15 above world top.
+                            if ny == max_y {
                                 let top_op = blocks::light_opacity(chunk::get_block_idx(cs[nci], nidx));
                                 if top_op < 15 {
                                     let top_sl = 15 - top_op;
@@ -222,7 +226,7 @@ fn relight_block_change_3x3(
             }
             // If new block is semi-transparent (e.g. leaves/water), re-seed from live skylight above & neighbors
             if new_op < 15 {
-                let cur_above_sl: u8 = if y >= chunk::MAX_Y {
+                let cur_above_sl: u8 = if y >= max_y {
                     15
                 } else {
                     chunk::get_sky_light_idx(cs[center_idx], cidx + 256)
@@ -241,7 +245,7 @@ fn relight_block_change_3x3(
                     let nx = lx + DX6[d];
                     let ny = y + DY6[d];
                     let nz = lz + DZ6[d];
-                    if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+                    if ny < min_y || ny > max_y { continue; }
                     let nci, nlx, nlz = nb_resolve(grid, nx, nz);
                     if nci < 0 || nci >= cs.len || cs[nci].dim != center_dim { continue; }
                     let nl = chunk::get_sky_light_idx(cs[nci], chunk::block_index(nlx, ny, nlz));
@@ -255,7 +259,7 @@ fn relight_block_change_3x3(
             if above_sl == 15 && new_op == 0 {
                 var cy = y;
                 var col_idx = cidx;
-                while cy >= chunk::MIN_Y {
+                while cy >= min_y {
                     let col_op = blocks::light_opacity(chunk::get_block_idx(cs[center_idx], col_idx));
                     if col_op >= 15 { break; }
                     if col_op > 0 {
@@ -291,7 +295,7 @@ fn relight_block_change_3x3(
                 let nx = lx + DX6[d];
                 let ny = y + DY6[d];
                 let nz = lz + DZ6[d];
-                if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+                if ny < min_y || ny > max_y { continue; }
                 let nci, nlx, nlz = nb_resolve(grid, nx, nz);
                 if nci < 0 || nci >= cs.len || cs[nci].dim != center_dim { continue; }
                 let nl = chunk::get_sky_light_idx(cs[nci], chunk::block_index(nlx, ny, nlz));
@@ -313,7 +317,7 @@ fn relight_block_change_3x3(
                 let nx = cur.x + DX6[d];
                 let ny = cur.y + DY6[d];
                 let nz = cur.z + DZ6[d];
-                if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+                if ny < min_y || ny > max_y { continue; }
                 let slot, nci, nlx, nlz = nb_resolve_slot(grid, nx, nz);
                 if nci < 0 || nci >= cs.len || cs[nci].dim != center_dim { continue; }
                 let nidx = chunk::block_index(nlx, ny, nlz);

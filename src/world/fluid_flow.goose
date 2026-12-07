@@ -19,11 +19,100 @@ import world.world;
 
 import world.fluid_state;
 
-var g_fluid_due_scratch: world::ScheduledTick[>..] = [];
-var g_lava_react_inited: bool                      = false;
-var g_soul_soil_id:      u16                       = blocks::AIR;
-var g_blue_ice_id:       u16                       = blocks::AIR;
-var g_basalt_id:         u16                       = blocks::AIR;
+struct FluidRules {
+    water_source_conversion: bool = true,
+    lava_source_conversion:  bool = false,
+}
+
+fn can_convert_to_source(is_lava: bool, rules: FluidRules) -> bool {
+    return if is_lava { rules.lava_source_conversion } else { rules.water_source_conversion };
+}
+
+var g_fluid_due_scratch:  world::ScheduledTick[>..] = [];
+var g_face_name_scratch:  u8[>..]                   = [];
+var g_face_state_scratch: u8[>..]                   = [];
+var g_lava_react_inited:  bool                      = false;
+var g_soul_soil_id:       u16                       = blocks::AIR;
+var g_blue_ice_id:        u16                       = blocks::AIR;
+var g_basalt_id:          u16                       = blocks::AIR;
+
+// Vanilla Java 26.3 FlowingFluid.canPassThroughWall face occlusion for partial blocks
+// (slabs, stairs, trapdoors) in outward face direction (dx, dy, dz).
+fn face_occludes_fluid(blk: u16, dx: i32, dy: i32, dz: i32) -> bool {
+    if blocks::is_air_like(blk) || blocks::is_fluid(blk) || !blocks::is_solid(blk) {
+        return false;
+    }
+    g_face_name_scratch.clear();
+    blocks::append_name(blk, g_face_name_scratch);
+    let is_slab = str_ends_with(g_face_name_scratch, "_slab");
+    let is_stair = !is_slab && str_ends_with(g_face_name_scratch, "_stairs");
+    let is_trapdoor = !is_slab && !is_stair && str_ends_with(g_face_name_scratch, "_trapdoor");
+    if !is_slab && !is_stair && !is_trapdoor {
+        return false;
+    }
+
+    g_face_state_scratch.clear();
+    blocks::append_canonical_state(blk, g_face_state_scratch);
+
+    if is_slab {
+        if str_has_sub(g_face_state_scratch, "type=double") { return true; }
+        if dy == -1 { return str_has_sub(g_face_state_scratch, "type=bottom"); }
+        if dy == 1 { return str_has_sub(g_face_state_scratch, "type=top"); }
+        return false;
+    }
+
+    if is_trapdoor {
+        if str_has_sub(g_face_state_scratch, "open=true") {
+            if dy != 0 { return false; }
+            if str_has_sub(g_face_state_scratch, "facing=north") { return dz == 1; }
+            if str_has_sub(g_face_state_scratch, "facing=south") { return dz == -1; }
+            if str_has_sub(g_face_state_scratch, "facing=west") { return dx == 1; }
+            if str_has_sub(g_face_state_scratch, "facing=east") { return dx == -1; }
+            return false;
+        }
+        if dy == -1 { return str_has_sub(g_face_state_scratch, "half=bottom"); }
+        if dy == 1 { return str_has_sub(g_face_state_scratch, "half=top"); }
+        return false;
+    }
+
+    // Stairs: full vertical face on half=bottom (DOWN) or half=top (UP), plus full horizontal
+    // side faces determined by facing + shape (identical for bottom and top halves).
+    if dy == -1 { return str_has_sub(g_face_state_scratch, "half=bottom"); }
+    if dy == 1 { return str_has_sub(g_face_state_scratch, "half=top"); }
+    if dy != 0 { return false; }
+
+    var fx: i32 = 0;
+    var fz: i32 = 0;
+    if str_has_sub(g_face_state_scratch, "facing=north") {
+        fz = -1;
+    } else if str_has_sub(g_face_state_scratch, "facing=south") {
+        fz = 1;
+    } else if str_has_sub(g_face_state_scratch, "facing=east") {
+        fx = 1;
+    } else if str_has_sub(g_face_state_scratch, "facing=west") {
+        fx = -1;
+    } else {
+        return false;
+    }
+    if str_has_sub(g_face_state_scratch, "shape=straight") {
+        return dx == fx && dz == fz;
+    }
+    if str_has_sub(g_face_state_scratch, "shape=inner_right") {
+        return (dx == fx && dz == fz) || (dx == -fz && dz == fx);
+    }
+    if str_has_sub(g_face_state_scratch, "shape=inner_left") {
+        return (dx == fx && dz == fz) || (dx == fz && dz == -fx);
+    }
+    return false;
+}
+
+// Vanilla FlowingFluid.canPassThroughWall: checks exit face of `from_blk` in direction `(dx, dy, dz)`
+// and entry face of `to_blk` in opposite direction `(-dx, -dy, -dz)`.
+fn can_pass_through_wall(from_blk: u16, to_blk: u16, dx: i32, dy: i32, dz: i32) -> bool {
+    if face_occludes_fluid(from_blk, dx, dy, dz) { return false; }
+    if face_occludes_fluid(to_blk, -dx, -dy, -dz) { return false; }
+    return true;
+}
 
 fn ensure_lava_react_ids() {
     if g_lava_react_inited { return; }
@@ -143,7 +232,7 @@ fn slope_distance_bfs(
 
         if y > dim_min_y(dim) {
             let below, bok = world::get_block_if_loaded_dim(w, dim, cx, y - 1, cz);
-            if bok && is_slope_drop_hole(below, is_lava) {
+            if bok && is_slope_drop_hole(below, is_lava) && !face_occludes_fluid(below, 0, 1, 0) {
                 return dist;
             }
         }
@@ -172,7 +261,17 @@ fn slope_distance_bfs(
 }
 
 // Recompute desired fluid level for a non-source fluid block. Returns -1 when it should drain to AIR.
-fn compute_target_level(w: world::World&, dim: i32, x: i32, y: i32, z: i32, is_lava: bool, dropoff: i32) -> i32 {
+fn compute_target_level(
+    w:       world::World&,
+    dim:     i32,
+    x:       i32,
+    y:       i32,
+    z:       i32,
+    cur:     u16,
+    is_lava: bool,
+    dropoff: i32,
+    rules:   FluidRules,
+) -> i32 {
     let dx4: i32[4] = [1, -1, 0, 0];
     let dz4: i32[4] = [0, 0, 1, -1];
     var best_nb:     i32 = FLUID_LEVEL_FALLING;
@@ -180,6 +279,7 @@ fn compute_target_level(w: world::World&, dim: i32, x: i32, y: i32, z: i32, is_l
     for d in 4 {
         let nb, nok = world::get_block_if_loaded_dim(w, dim, x + dx4[d], y, z + dz4[d]);
         if !nok || !is_same_fluid(nb, is_lava) { continue; }
+        if !can_pass_through_wall(nb, cur, -dx4[d], 0, -dz4[d]) { continue; }
         let nl = fluid_level(nb, is_lava);
         if nl == FLUID_LEVEL_SOURCE {
             adj_sources++;
@@ -190,18 +290,18 @@ fn compute_target_level(w: world::World&, dim: i32, x: i32, y: i32, z: i32, is_l
             best_nb = nl;
         }
     }
-    // Infinite water source formation (Vanilla FlowingFluid.getNewLiquid):
-    // >=2 adjacent horizontal water sources over solid ground or water source converts to source
-    // even when water is also falling from above.
-    if !is_lava && adj_sources >= 2 && y > dim_min_y(dim) {
+    // Infinite source formation (Vanilla FlowingFluid.getNewLiquid):
+    // >=2 adjacent horizontal sources over solid ground or same-fluid source converts to source
+    // when permitted by waterSourceConversion / lavaSourceConversion gamerule.
+    if can_convert_to_source(is_lava, rules) && adj_sources >= 2 && y > dim_min_y(dim) {
         let below, bok = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
-        if bok && (blocks::is_solid(below) || is_source_of_same(below, false)) {
+        if bok && (blocks::is_solid(below) || is_source_of_same(below, is_lava)) {
             return FLUID_LEVEL_SOURCE;
         }
     }
     if y + 1 <= chunk::MAX_Y {
         let above, aok = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
-        if aok && is_same_fluid(above, is_lava) {
+        if aok && is_same_fluid(above, is_lava) && can_pass_through_wall(above, cur, 0, -1, 0) {
             return FLUID_LEVEL_FALLING;
         }
     }
@@ -210,7 +310,17 @@ fn compute_target_level(w: world::World&, dim: i32, x: i32, y: i32, z: i32, is_l
     return if cand <= FLUID_LEVEL_MAX_FLOW { cand } else { -1 };
 }
 
-fn spread_horizontally(w: world::World&, dim: i32, x: i32, y: i32, z: i32, is_lava: bool, cur_lvl: i32, dropoff: i32) -> bool {
+fn spread_horizontally(
+    w:       world::World&,
+    dim:     i32,
+    x:       i32,
+    y:       i32,
+    z:       i32,
+    cur:     u16,
+    is_lava: bool,
+    cur_lvl: i32,
+    dropoff: i32,
+) -> bool {
     let eff_lvl = if cur_lvl == FLUID_LEVEL_SOURCE || cur_lvl >= FLUID_LEVEL_FALLING { FLUID_LEVEL_SOURCE } else { cur_lvl };
     let next_lvl = eff_lvl + dropoff;
     if next_lvl > FLUID_LEVEL_MAX_FLOW { return false; }
@@ -226,7 +336,7 @@ fn spread_horizontally(w: world::World&, dim: i32, x: i32, y: i32, z: i32, is_la
         let nx = x + dx4[d];
         let nz = z + dz4[d];
         let nb, nok = world::get_block_if_loaded_dim(w, dim, nx, y, nz);
-        if !nok { continue; }
+        if !nok || !can_pass_through_wall(cur, nb, dx4[d], 0, dz4[d]) { continue; }
         if is_opposite_fluid(nb, is_lava) || can_flow_into(nb, is_lava) {
             open[d] = true;
             if !is_source_of_same(nb, is_lava) {
@@ -245,7 +355,7 @@ fn spread_horizontally(w: world::World&, dim: i32, x: i32, y: i32, z: i32, is_la
         let nx = x + dx4[d];
         let nz = z + dz4[d];
         let nb, nok = world::get_block_if_loaded_dim(w, dim, nx, y, nz);
-        if !nok { continue; }
+        if !nok || !can_pass_through_wall(cur, nb, dx4[d], 0, dz4[d]) { continue; }
         if try_mix_fluids(w, dim, nx, y, nz, is_lava, false, nb) {
             changed = true;
             continue;
@@ -261,9 +371,9 @@ fn spread_horizontally(w: world::World&, dim: i32, x: i32, y: i32, z: i32, is_la
     return changed;
 }
 
-// Execute one fluid simulation step at (dim, x, y, z). Returns true if any block changed.
-fn tick_fluid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
-    let cur, ok = world::get_block_if_loaded_dim(w, dim, x, y, z);
+// Execute one fluid simulation step at (dim, x, y, z) using explicit gamerules. Returns true if any block changed.
+fn tick_fluid_at_with_rules(w: world::World&, dim: i32, x: i32, y: i32, z: i32, rules: FluidRules) -> bool {
+    var cur, ok = world::get_block_if_loaded_dim(w, dim, x, y, z);
     if !ok { return false; }
     let is_w = is_water_liquid(cur);
     let is_wl = !is_w && blocks::is_waterlogged(cur);
@@ -284,7 +394,7 @@ fn tick_fluid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
 
     // 1. Update non-source level (strengthen, convert to infinite source, or drain).
     if !is_wl && cur_lvl != FLUID_LEVEL_SOURCE {
-        let target_lvl = compute_target_level(w, dim, x, y, z, is_lava, dropoff);
+        let target_lvl = compute_target_level(w, dim, x, y, z, cur, is_lava, dropoff, rules);
         if target_lvl < 0 {
             world::set_block_dim(w, dim, x, y, z, blocks::AIR);
             return true;
@@ -294,7 +404,9 @@ fn tick_fluid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
             // as a draining step; strengthening (1..7 -> 8 falling, or 8 -> 0 infinite source) must spread.
             let is_weakening = (cur_lvl >= FLUID_LEVEL_FALLING && target_lvl > FLUID_LEVEL_SOURCE && target_lvl < FLUID_LEVEL_FALLING)
                 || (cur_lvl > FLUID_LEVEL_SOURCE && cur_lvl < FLUID_LEVEL_FALLING && target_lvl > cur_lvl && target_lvl < FLUID_LEVEL_FALLING);
-            world::set_block_dim(w, dim, x, y, z, fluid_state(is_lava, target_lvl));
+            let next_state = fluid_state(is_lava, target_lvl);
+            world::set_block_dim(w, dim, x, y, z, next_state);
+            cur = next_state;
             cur_lvl = target_lvl;
             changed = true;
             if is_weakening {
@@ -316,7 +428,7 @@ fn tick_fluid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     var below_is_water_hole = false;
     if y > dim_min_y(dim) {
         let below, bok = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
-        if bok {
+        if bok && can_pass_through_wall(cur, below, 0, -1, 0) {
             if try_mix_fluids(w, dim, x, y - 1, z, is_lava, true, below) {
                 changed = true;
                 flowed_down_freely = true;
@@ -342,7 +454,9 @@ fn tick_fluid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
             let sdz: i32[4] = [0, 0, 1, -1];
             for d in 4 {
                 let snb, sok = world::get_block_if_loaded_dim(w, dim, x + sdx[d], y, z + sdz[d]);
-                if sok && is_source_of_same(snb, is_lava) { adj_src++; }
+                if sok && is_source_of_same(snb, is_lava) && can_pass_through_wall(snb, cur, -sdx[d], 0, -sdz[d]) {
+                    adj_src++;
+                }
             }
         }
         if adj_src < 3 {
@@ -355,20 +469,25 @@ fn tick_fluid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     }
 
     // 3. Spread horizontally (preferring shortest path to any drop-off within slope range).
-    if spread_horizontally(w, dim, x, y, z, is_lava, cur_lvl, dropoff) {
+    if spread_horizontally(w, dim, x, y, z, cur, is_lava, cur_lvl, dropoff) {
         changed = true;
     }
     return changed;
 }
 
-// Process all due TICK_KIND_FLUID ticks popped by world::tick.
-fn tick_scheduled(w: world::World&) -> i32 {
+// Execute one fluid simulation step at (dim, x, y, z) using default Vanilla gamerules.
+fn tick_fluid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    return tick_fluid_at_with_rules(w, dim, x, y, z, FluidRules {});
+}
+
+// Process all due TICK_KIND_FLUID ticks popped by world::tick using explicit gamerules.
+fn tick_scheduled_with_rules(w: world::World&, rules: FluidRules) -> i32 {
     if w.due_fluids.len == 0 { return 0; }
     g_fluid_due_scratch.clear();
     world::drain_due_fluids(w, g_fluid_due_scratch);
     var processed: i32 = 0;
     for st in g_fluid_due_scratch {
-        if tick_fluid_at(w, st.dim, st.x, st.y, st.z) {
+        if tick_fluid_at_with_rules(w, st.dim, st.x, st.y, st.z, rules) {
             processed++;
         }
     }
@@ -376,10 +495,52 @@ fn tick_scheduled(w: world::World&) -> i32 {
     return processed;
 }
 
+// Process all due TICK_KIND_FLUID ticks popped by world::tick using default Vanilla gamerules.
+fn tick_scheduled(w: world::World&) -> i32 {
+    return tick_scheduled_with_rules(w, FluidRules {});
+}
+
 const RAYCAST_SOURCE_MAX_DIST: f64 = 128.0;
 
-// Raycast from player eyes along look direction in `dim` to locate a scoopable water/lava source block.
-// Stops on solid blocks and never loads unloaded chunks.
+// Returns true if `blk` is a bucket-scoopable fluid source: water source, lava source,
+// bubble column (drains to air), or waterlogged block (drains to waterlogged=false).
+fn is_scoopable_source(blk: u16) -> bool {
+    return blk == blocks::WATER
+        || blk == blocks::LAVA
+        || blocks::is_bubble_column(blk)
+        || (blocks::is_waterlogged(blk) && is_waterloggable(blk));
+}
+
+// Vanilla Java 26.3 BucketPickup.pickupBlock: drains a scoopable fluid source at (dim, x, y, z).
+// Returns `(picked_fluid, new_block_state, ok)` where `picked_fluid` is `blocks::WATER` or `blocks::LAVA`,
+// and `new_block_state` is `blocks::AIR` (for water/lava/bubble_column) or the drained `waterlogged=false` state.
+fn try_pickup_fluid_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u16, u16, bool {
+    let cur, ok = world::get_block_if_loaded_dim(w, dim, x, y, z);
+    if !ok { return blocks::AIR, blocks::AIR, false; }
+    if cur == blocks::LAVA {
+        world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+        return blocks::LAVA, blocks::AIR, true;
+    }
+    if cur == blocks::WATER || blocks::is_bubble_column(cur) {
+        world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+        return blocks::WATER, blocks::AIR, true;
+    }
+    if blocks::is_waterlogged(cur) && is_waterloggable(cur) {
+        let dry_id, dok = set_waterlogged(cur, false);
+        if !dok || dry_id == cur { return blocks::AIR, blocks::AIR, false; }
+        world::set_block_dim(w, dim, x, y, z, dry_id);
+        return blocks::WATER, dry_id, true;
+    }
+    return blocks::AIR, blocks::AIR, false;
+}
+
+// Overworld wrapper for try_pickup_fluid_dim.
+fn try_pickup_fluid(w: world::World&, x: i32, y: i32, z: i32) -> u16, u16, bool {
+    return try_pickup_fluid_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
+// Raycast from player eyes along look direction in `dim` to locate a scoopable water/lava source block
+// (including bubble columns and waterlogged blocks). Stops on solid non-waterlogged blocks and never loads unloaded chunks.
 fn raycast_source_dim(
     w:         world::World&,
     dim:       i32,
@@ -426,7 +587,7 @@ fn raycast_source_dim(
             prev_bz = bz;
             let blk, ok = world::get_block_if_loaded_dim(w, dim, bx, by, bz);
             if ok {
-                if blk == blocks::WATER || blk == blocks::LAVA {
+                if is_scoopable_source(blk) {
                     return bx, by, bz, blk, true;
                 }
                 if blocks::is_solid(blk) {

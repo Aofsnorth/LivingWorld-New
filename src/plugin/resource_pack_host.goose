@@ -11,6 +11,7 @@ import std;
 
 const RP_CATALOG_MAX_PACKS:      i64 = 32;
 const RP_DEFAULT_MAX_PACK_BYTES: u64 = 104857600; // 100 MiB default cap
+const RP_U64_MAX:                u64 = 0xFFFFFFFFFFFFFFFF;
 const RP_JAVA_26_3_FORMAT_MAJOR: u16 = 97;
 const RP_JAVA_26_3_FORMAT_MINOR: u16 = 1;
 const RP_BEDROCK_26_66_FORMAT:   u16 = 2;
@@ -39,9 +40,10 @@ struct HostedResourcePack {
 }
 
 struct ResourcePackCatalog {
-    max_pack_bytes: u64                      = RP_DEFAULT_MAX_PACK_BYTES,
-    total_bytes:    u64                      = 0,
-    packs:          HostedResourcePack[..32] = [],
+    max_pack_bytes:  u64                      = RP_DEFAULT_MAX_PACK_BYTES,
+    max_total_bytes: u64                      = 0,
+    total_bytes:     u64                      = 0,
+    packs:           HostedResourcePack[..32] = [],
 }
 
 // ==================== Internal Validation Helpers ====================
@@ -126,6 +128,16 @@ fn rp_edition_matches(pack_ed: PackTargetEdition, target: PackTargetEdition) -> 
     return pack_ed == target;
 }
 
+fn rp_can_add_bytes(total_bytes: u64, max_total_bytes: u64, size_bytes: u64) -> bool {
+    if size_bytes > RP_U64_MAX - total_bytes { return false; }
+    if max_total_bytes > 0
+        && (total_bytes > max_total_bytes || size_bytes > max_total_bytes - total_bytes)
+    {
+        return false;
+    }
+    return true;
+}
+
 // ==================== Catalog Lifecycle & Queries ====================
 
 fn rp_catalog_init(cat: ResourcePackCatalog&, max_pack_bytes: u64) {
@@ -136,6 +148,11 @@ fn rp_catalog_init(cat: ResourcePackCatalog&, max_pack_bytes: u64) {
     } else {
         RP_DEFAULT_MAX_PACK_BYTES
     };
+    cat.max_total_bytes = 0;
+}
+
+fn rp_catalog_set_max_total_bytes(cat: ResourcePackCatalog&, max_total_bytes: u64) {
+    cat.max_total_bytes = max_total_bytes;
 }
 
 fn rp_catalog_find(cat: ResourcePackCatalog&, pack_id: const u8[:]) -> i32 {
@@ -166,6 +183,9 @@ fn rp_catalog_register(
 
     if rp_catalog_find(cat, pack_id) >= 0 { return RP_ERR_DUPLICATE; }
     if cat.packs.len >= RP_CATALOG_MAX_PACKS { return RP_ERR_FULL; }
+    if !rp_can_add_bytes(cat.total_bytes, cat.max_total_bytes, size_bytes) {
+        return RP_ERR_TOO_LARGE;
+    }
 
     var entry = HostedResourcePack {
         edition:    edition,
@@ -186,7 +206,26 @@ fn rp_catalog_register(
 fn rp_catalog_set_active(cat: ResourcePackCatalog&, pack_id: const u8[:], active: bool) -> bool {
     let idx = rp_catalog_find(cat, pack_id);
     if idx < 0 { return false; }
-    cat.packs[idx as i64].active = active;
+
+    let slot = idx as i64;
+    let was_active = cat.packs[slot].active;
+    if was_active == active { return true; }
+
+    let pack_size = cat.packs[slot].size_bytes;
+    if active {
+        if !rp_can_add_bytes(cat.total_bytes, cat.max_total_bytes, pack_size) {
+            return false;
+        }
+        cat.total_bytes = cat.total_bytes + pack_size;
+    } else {
+        if pack_size >= cat.total_bytes {
+            cat.total_bytes = 0;
+        } else {
+            cat.total_bytes = cat.total_bytes - pack_size;
+        }
+    }
+
+    cat.packs[slot].active = active;
     return true;
 }
 

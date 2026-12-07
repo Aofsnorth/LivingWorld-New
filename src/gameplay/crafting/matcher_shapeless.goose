@@ -153,7 +153,7 @@ fn match_shapeless(grid: const u16[:], total: i64) -> item::ItemStack {
             else if is_named(it, "minecraft:brown_mushroom") { brn_m_cnt++; }
             else if is_named(it, "minecraft:pumpkin") { pump_cnt++; }
             else if is_named(it, "minecraft:sugar") { sugar_cnt++; }
-            else if is_named(it, "minecraft:egg") { egg_cnt++; }
+            else if is_any_egg(it) { egg_cnt++; }
             else if is_named(it, "minecraft:spider_eye") { eye_cnt++; }
             else if is_named(it, "minecraft:blaze_powder") { bp_cnt++; }
             else if is_coal_or_charcoal(it) { coal_cnt++; }

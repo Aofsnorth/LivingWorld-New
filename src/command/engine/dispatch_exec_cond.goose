@@ -19,6 +19,7 @@ import command.selector.selector;
 import command.state.registry;
 import command.handlers.admin;
 import command.handlers.world;
+import command.handlers.world_border;
 import command.handlers.player;
 import command.handlers.player_inv;
 import command.handlers.player_meta;
@@ -29,23 +30,12 @@ import command.handlers.parity_ops;
 import command.ext_commands;
 
 // =============================================================================
-// Lightweight Command-Layer Scoreboard Store (for /execute if score & store)
+// Command-Layer Scoreboard Helpers (backed directly by g_pl9_store.scores SSoT)
 // =============================================================================
 
-struct ScoreEntry {
-    holder:    u8[..32] = "",
-    objective: u8[..32] = "",
-    value:     i32      = 0,
-}
-
-root struct ScoreStore {
-    entries: ScoreEntry[>..] = [],
-}
-
-var g_scores = ScoreStore {};
-
 fn reset_scores() {
-    g_scores.entries.clear();
+    g_pl9_store.scores.clear();
+    bump_score_rev();
 }
 
 fn set_score(holder: const u8[:], objective: const u8[:], value: i32) {
@@ -54,16 +44,15 @@ fn set_score(holder: const u8[:], objective: const u8[:], value: i32) {
     var norm_o: u8[..32] = "";
     copy_u8_32(norm_h, holder);
     copy_u8_32(norm_o, objective);
-    // Sync into PL9 /scoreboard store (update or insert) so /scoreboard & /execute always agree.
-    var synced_pl9 = false;
+    var updated = false;
     for &ps in g_pl9_store.scores {
         if eq_ci(ps.holder, norm_h) && eq_ci(ps.objective, norm_o) {
             ps.value = value;
-            synced_pl9 = true;
+            updated = true;
             break;
         }
     }
-    if !synced_pl9 {
+    if !updated {
         var prec = ScoreValue {};
         prec.holder = norm_h;
         prec.objective = norm_o;
@@ -71,17 +60,6 @@ fn set_score(holder: const u8[:], objective: const u8[:], value: i32) {
         g_pl9_store.scores.push(prec);
     }
     bump_score_rev();
-    for &e in g_scores.entries {
-        if eq_ci(e.holder, norm_h) && eq_ci(e.objective, norm_o) {
-            e.value = value;
-            return;
-        }
-    }
-    var rec = ScoreEntry {};
-    rec.holder = norm_h;
-    rec.objective = norm_o;
-    rec.value = value;
-    g_scores.entries.push(rec);
 }
 
 fn get_score(holder: const u8[:], objective: const u8[:]) -> i32, bool {
@@ -90,11 +68,6 @@ fn get_score(holder: const u8[:], objective: const u8[:]) -> i32, bool {
     var norm_o: u8[..32] = "";
     copy_u8_32(norm_h, holder);
     copy_u8_32(norm_o, objective);
-    for e in g_scores.entries {
-        if eq_ci(e.holder, norm_h) && eq_ci(e.objective, norm_o) {
-            return e.value, true;
-        }
-    }
     for ps in g_pl9_store.scores {
         if eq_ci(ps.holder, norm_h) && eq_ci(ps.objective, norm_o) {
             return ps.value, true;
@@ -112,9 +85,10 @@ fn has_score(holder: const u8[:], objective: const u8[:]) -> bool {
 // Java 26.3 /execute Subcommand Engine (iterative, zero-recursion, zero-alloc)
 // =============================================================================
 
-const EXEC_STORE_NONE:    u8 = 0;
-const EXEC_STORE_RESULT:  u8 = 1;
-const EXEC_STORE_SUCCESS: u8 = 2;
+const EXEC_STORE_NONE:        u8  = 0;
+const EXEC_STORE_RESULT:      u8  = 1;
+const EXEC_STORE_SUCCESS:     u8  = 2;
+const MAX_EXEC_BLOCKS_BUDGET: i64 = MAX_FILL_VOLUME;
 
 struct ExecuteContext {
     sender:           u8[..32] = "",
@@ -132,6 +106,7 @@ struct ExecuteContext {
     store_boss_id:    u8[..64] = "",
     store_tgt:        u8[..32] = "",
     store_obj:        u8[..32] = "",
+    blocks_scanned:   i64      = 0,
 }
 
 fn apply_execute_store(ctx: ExecuteContext&, val: i32) {
@@ -243,20 +218,22 @@ fn resolve_score_holder(pmgr: player::Manager&, ctx: ExecuteContext&, tok: const
     return out, true;
 }
 
-fn eval_blocks_match_checked(
-    w:      world::World&,
-    dim:    i32,
-    x1:     i32,
-    y1:     i32,
-    z1:     i32,
-    x2:     i32,
-    y2:     i32,
-    z2:     i32,
-    dx:     i32,
-    dy:     i32,
-    dz:     i32,
-    masked: bool,
-) -> bool, bool {
+fn eval_blocks_match_budgeted(
+    w:          world::World&,
+    dim:        i32,
+    x1:         i32,
+    y1:         i32,
+    z1:         i32,
+    x2:         i32,
+    y2:         i32,
+    z2:         i32,
+    dx:         i32,
+    dy:         i32,
+    dz:         i32,
+    masked:     bool,
+    budget_rem: i64,
+) -> bool, i64, bool {
+    if budget_rem <= 0 { return false, 0, false; }
     let min_x: i64 = if x1 < x2 { x1 } else { x2 };
     let max_x: i64 = if x1 > x2 { x1 } else { x2 };
     let min_y: i64 = if y1 < y2 { y1 } else { y2 };
@@ -266,19 +243,21 @@ fn eval_blocks_match_checked(
     let span_x = max_x - min_x + 1;
     let span_y = max_y - min_y + 1;
     let span_z = max_z - min_z + 1;
-    if span_x <= 0 || span_y <= 0 || span_z <= 0 { return false, false; }
-    if span_x > MAX_FILL_VOLUME || span_y > MAX_FILL_VOLUME || span_z > MAX_FILL_VOLUME {
-        return false, false;
+    if span_x <= 0 || span_y <= 0 || span_z <= 0 { return false, 0, false; }
+    let limit = if budget_rem < MAX_FILL_VOLUME { budget_rem } else { MAX_FILL_VOLUME };
+    if span_x > limit || span_y > limit || span_z > limit {
+        return false, 0, false;
     }
     let area_xy = span_x * span_y;
-    if area_xy > MAX_FILL_VOLUME || area_xy * span_z > MAX_FILL_VOLUME {
-        return false, false;
+    if area_xy > limit || area_xy * span_z > limit {
+        return false, 0, false;
     }
+    let vol = area_xy * span_z;
     let dx64: i64 = dx;
     let dy64: i64 = dy;
     let dz64: i64 = dz;
     if dx64 + span_x - 1 > 2147483647 || dy64 + span_y - 1 > 2147483647 || dz64 + span_z - 1 > 2147483647 {
-        return false, false;
+        return false, 0, false;
     }
 
     for ox in span_x {
@@ -293,12 +272,30 @@ fn eval_blocks_match_checked(
                 let sb = world::get_block_dim(w, dim, sx, sy, sz);
                 if !(masked && sb == blocks::AIR) {
                     let db = world::get_block_dim(w, dim, tx, ty, tz);
-                    if sb != db { return false, true; }
+                    if sb != db { return false, vol, true; }
                 }
             }
         }
     }
-    return true, true;
+    return true, vol, true;
+}
+
+fn eval_blocks_match_checked(
+    w:      world::World&,
+    dim:    i32,
+    x1:     i32,
+    y1:     i32,
+    z1:     i32,
+    x2:     i32,
+    y2:     i32,
+    z2:     i32,
+    dx:     i32,
+    dy:     i32,
+    dz:     i32,
+    masked: bool,
+) -> bool, bool {
+    let matched, _, ok = eval_blocks_match_budgeted(w, dim, x1, y1, z1, x2, y2, z2, dx, dy, dz, masked, MAX_FILL_VOLUME);
+    return matched, ok;
 }
 
 fn eval_blocks_match(
@@ -614,6 +611,413 @@ fn eval_player_slots_cond(p: player::Player&, slot_tok: const u8[:], item_tok: c
     return slot_matches_item(p.inventory[real_idx], match_any, want_air, want_id), true;
 }
 
+fn exec_is_known_block_tag(tag_path: const u8[:]) -> bool {
+    return tag_path == "logs"
+        || tag_path == "logs_that_burn"
+        || tag_path == "overworld_natural_logs"
+        || tag_path == "oak_logs"
+        || tag_path == "spruce_logs"
+        || tag_path == "birch_logs"
+        || tag_path == "jungle_logs"
+        || tag_path == "acacia_logs"
+        || tag_path == "dark_oak_logs"
+        || tag_path == "mangrove_logs"
+        || tag_path == "cherry_logs"
+        || tag_path == "pale_oak_logs"
+        || tag_path == "poplar_logs"
+        || tag_path == "crimson_stems"
+        || tag_path == "warped_stems"
+        || tag_path == "bamboo_blocks"
+        || tag_path == "planks"
+        || tag_path == "leaves"
+        || tag_path == "saplings"
+        || tag_path == "wool"
+        || tag_path == "wool_carpets"
+        || tag_path == "terracotta"
+        || tag_path == "stained_glass"
+        || tag_path == "stained_glass_panes"
+        || tag_path == "concrete"
+        || tag_path == "concrete_powder"
+        || tag_path == "beds"
+        || tag_path == "banners"
+        || tag_path == "candles"
+        || tag_path == "shulker_boxes"
+        || tag_path == "slabs"
+        || tag_path == "wooden_slabs"
+        || tag_path == "stairs"
+        || tag_path == "wooden_stairs"
+        || tag_path == "fences"
+        || tag_path == "wooden_fences"
+        || tag_path == "fence_gates"
+        || tag_path == "doors"
+        || tag_path == "wooden_doors"
+        || tag_path == "trapdoors"
+        || tag_path == "wooden_trapdoors"
+        || tag_path == "buttons"
+        || tag_path == "wooden_buttons"
+        || tag_path == "stone_buttons"
+        || tag_path == "pressure_plates"
+        || tag_path == "wooden_pressure_plates"
+        || tag_path == "stone_pressure_plates"
+        || tag_path == "walls"
+        || tag_path == "signs"
+        || tag_path == "standing_signs"
+        || tag_path == "wall_signs"
+        || tag_path == "hanging_signs"
+        || tag_path == "rails"
+        || tag_path == "crops"
+        || tag_path == "flowers"
+        || tag_path == "small_flowers"
+        || tag_path == "tall_flowers"
+        || tag_path == "dirt"
+        || tag_path == "sand"
+        || tag_path == "base_stone_overworld"
+        || tag_path == "base_stone_nether"
+        || tag_path == "stone_bricks"
+        || tag_path == "ice"
+        || tag_path == "snow"
+        || tag_path == "fire"
+        || tag_path == "campfires"
+        || tag_path == "air"
+        || tag_path == "climbable"
+        || tag_path == "replaceable"
+        || tag_path == "ores"
+        || tag_path == "coal_ores"
+        || tag_path == "iron_ores"
+        || tag_path == "copper_ores"
+        || tag_path == "gold_ores"
+        || tag_path == "redstone_ores"
+        || tag_path == "emerald_ores"
+        || tag_path == "lapis_ores"
+        || tag_path == "diamond_ores"
+        || tag_path == "anvil"
+        || tag_path == "mineable/pickaxe"
+        || tag_path == "mineable/axe"
+        || tag_path == "mineable/shovel"
+        || tag_path == "mineable/hoe"
+        || tag_path == "needs_stone_tool"
+        || tag_path == "needs_iron_tool"
+        || tag_path == "needs_diamond_tool";
+}
+
+fn exec_is_wood_prefix(path: const u8[:]) -> bool {
+    return blocks::str_starts_with(path, "oak_")
+        || blocks::str_starts_with(path, "spruce_")
+        || blocks::str_starts_with(path, "birch_")
+        || blocks::str_starts_with(path, "jungle_")
+        || blocks::str_starts_with(path, "acacia_")
+        || blocks::str_starts_with(path, "dark_oak_")
+        || blocks::str_starts_with(path, "mangrove_")
+        || blocks::str_starts_with(path, "cherry_")
+        || blocks::str_starts_with(path, "pale_oak_")
+        || blocks::str_starts_with(path, "poplar_")
+        || blocks::str_starts_with(path, "bamboo_")
+        || blocks::str_starts_with(path, "crimson_")
+        || blocks::str_starts_with(path, "warped_");
+}
+
+fn exec_is_log_family(path: const u8[:], wood: const u8[:]) -> bool {
+    var buf1: u8[>..] = [];
+    format(buf1, wood, "_log");
+    if path == buf1 { return true; }
+    buf1.clear();
+    format(buf1, "stripped_", wood, "_log");
+    if path == buf1 { return true; }
+    buf1.clear();
+    format(buf1, wood, "_wood");
+    if path == buf1 { return true; }
+    buf1.clear();
+    format(buf1, "stripped_", wood, "_wood");
+    return path == buf1;
+}
+
+fn exec_is_small_flower(path: const u8[:]) -> bool {
+    return path == "dandelion" || path == "poppy" || path == "blue_orchid" || path == "allium"
+        || path == "azure_bluet" || path == "red_tulip" || path == "orange_tulip" || path == "white_tulip"
+        || path == "pink_tulip" || path == "oxeye_daisy" || path == "cornflower" || path == "lily_of_the_valley"
+        || path == "wither_rose" || path == "torchflower" || path == "closed_eyeblossom" || path == "open_eyeblossom";
+}
+
+fn exec_is_tall_flower(path: const u8[:]) -> bool {
+    return path == "sunflower" || path == "lilac" || path == "peony" || path == "rose_bush" || path == "pitcher_plant";
+}
+
+fn exec_block_matches_tag(actual: u16, tag_path: const u8[:]) -> bool {
+    if tag_path == "air" { return blocks::is_air(actual); }
+    if tag_path == "leaves" { return blocks::is_leaves(actual); }
+    if tag_path == "climbable" { return blocks::is_climbable(actual); }
+    if tag_path == "replaceable" { return blocks::is_replaceable(actual); }
+    if tag_path == "mineable/pickaxe" {
+        return match blocks::preferred_tool(actual) { Pickaxe => true, _ => false };
+    }
+    if tag_path == "mineable/axe" {
+        return match blocks::preferred_tool(actual) { Axe => true, _ => false };
+    }
+    if tag_path == "mineable/shovel" {
+        return match blocks::preferred_tool(actual) { Shovel => true, _ => false };
+    }
+    if tag_path == "needs_stone_tool" { return blocks::min_tool_tier(actual) == 2; }
+    if tag_path == "needs_iron_tool" { return blocks::min_tool_tier(actual) == 3; }
+    if tag_path == "needs_diamond_tool" { return blocks::min_tool_tier(actual) == 4; }
+
+    var bname: u8[>..] = [];
+    blocks::append_name(actual, bname);
+    let path = strip_minecraft_prefix(bname);
+
+    if tag_path == "mineable/hoe" {
+        return blocks::is_leaves(actual)
+            || path == "sculk"
+            || path == "sculk_catalyst"
+            || path == "sculk_sensor"
+            || path == "calibrated_sculk_sensor"
+            || path == "sculk_shrieker"
+            || path == "sculk_vein"
+            || path == "sponge"
+            || path == "wet_sponge"
+            || path == "hay_block"
+            || path == "moss_block"
+            || path == "pale_moss_block"
+            || path == "shroomlight"
+            || path == "nether_wart_block"
+            || path == "warped_wart_block"
+            || path == "target"
+            || path == "dried_kelp_block";
+    }
+
+    if tag_path == "logs" {
+        return blocks::str_ends_with(path, "_log")
+            || blocks::str_ends_with(path, "_wood")
+            || blocks::str_ends_with(path, "_stem")
+            || blocks::str_ends_with(path, "_hyphae");
+    }
+    if tag_path == "logs_that_burn" {
+        return (blocks::str_ends_with(path, "_log") || blocks::str_ends_with(path, "_wood"))
+            && !blocks::str_starts_with(path, "crimson_")
+            && !blocks::str_starts_with(path, "warped_")
+            && !blocks::str_starts_with(path, "stripped_crimson_")
+            && !blocks::str_starts_with(path, "stripped_warped_");
+    }
+    if tag_path == "overworld_natural_logs" {
+        return blocks::str_ends_with(path, "_log") && !blocks::str_starts_with(path, "stripped_");
+    }
+    if tag_path == "oak_logs" { return exec_is_log_family(path, "oak"); }
+    if tag_path == "spruce_logs" { return exec_is_log_family(path, "spruce"); }
+    if tag_path == "birch_logs" { return exec_is_log_family(path, "birch"); }
+    if tag_path == "jungle_logs" { return exec_is_log_family(path, "jungle"); }
+    if tag_path == "acacia_logs" { return exec_is_log_family(path, "acacia"); }
+    if tag_path == "dark_oak_logs" { return exec_is_log_family(path, "dark_oak"); }
+    if tag_path == "mangrove_logs" { return exec_is_log_family(path, "mangrove"); }
+    if tag_path == "cherry_logs" { return exec_is_log_family(path, "cherry"); }
+    if tag_path == "pale_oak_logs" { return exec_is_log_family(path, "pale_oak"); }
+    if tag_path == "poplar_logs" { return exec_is_log_family(path, "poplar"); }
+    if tag_path == "crimson_stems" {
+        return path == "crimson_stem" || path == "stripped_crimson_stem"
+            || path == "crimson_hyphae" || path == "stripped_crimson_hyphae";
+    }
+    if tag_path == "warped_stems" {
+        return path == "warped_stem" || path == "stripped_warped_stem"
+            || path == "warped_hyphae" || path == "stripped_warped_hyphae";
+    }
+    if tag_path == "bamboo_blocks" { return path == "bamboo_block" || path == "stripped_bamboo_block"; }
+    if tag_path == "planks" { return blocks::str_ends_with(path, "_planks"); }
+    if tag_path == "saplings" {
+        return blocks::str_ends_with(path, "_sapling")
+            || path == "mangrove_propagule"
+            || path == "azalea"
+            || path == "flowering_azalea";
+    }
+    if tag_path == "wool" { return blocks::str_ends_with(path, "_wool"); }
+    if tag_path == "wool_carpets" { return blocks::str_ends_with(path, "_carpet"); }
+    if tag_path == "terracotta" {
+        return path == "terracotta"
+            || (blocks::str_ends_with(path, "_terracotta") && !blocks::str_ends_with(path, "_glazed_terracotta"));
+    }
+    if tag_path == "stained_glass" { return blocks::str_ends_with(path, "_stained_glass"); }
+    if tag_path == "stained_glass_panes" { return blocks::str_ends_with(path, "_stained_glass_pane"); }
+    if tag_path == "concrete" { return blocks::str_ends_with(path, "_concrete"); }
+    if tag_path == "concrete_powder" { return blocks::str_ends_with(path, "_concrete_powder"); }
+    if tag_path == "beds" { return blocks::str_ends_with(path, "_bed"); }
+    if tag_path == "banners" { return blocks::str_ends_with(path, "_banner"); }
+    if tag_path == "candles" { return path == "candle" || blocks::str_ends_with(path, "_candle"); }
+    if tag_path == "shulker_boxes" { return path == "shulker_box" || blocks::str_ends_with(path, "_shulker_box"); }
+    if tag_path == "slabs" { return blocks::str_ends_with(path, "_slab"); }
+    if tag_path == "wooden_slabs" { return blocks::str_ends_with(path, "_slab") && exec_is_wood_prefix(path); }
+    if tag_path == "stairs" { return blocks::str_ends_with(path, "_stairs"); }
+    if tag_path == "wooden_stairs" { return blocks::str_ends_with(path, "_stairs") && exec_is_wood_prefix(path); }
+    if tag_path == "fences" { return blocks::str_ends_with(path, "_fence"); }
+    if tag_path == "wooden_fences" { return blocks::str_ends_with(path, "_fence") && exec_is_wood_prefix(path); }
+    if tag_path == "fence_gates" { return blocks::str_ends_with(path, "_fence_gate"); }
+    if tag_path == "doors" { return blocks::str_ends_with(path, "_door"); }
+    if tag_path == "wooden_doors" { return blocks::str_ends_with(path, "_door") && exec_is_wood_prefix(path); }
+    if tag_path == "trapdoors" { return blocks::str_ends_with(path, "_trapdoor"); }
+    if tag_path == "wooden_trapdoors" { return blocks::str_ends_with(path, "_trapdoor") && exec_is_wood_prefix(path); }
+    if tag_path == "buttons" { return blocks::str_ends_with(path, "_button"); }
+    if tag_path == "wooden_buttons" { return blocks::str_ends_with(path, "_button") && exec_is_wood_prefix(path); }
+    if tag_path == "stone_buttons" { return path == "stone_button" || path == "polished_blackstone_button"; }
+    if tag_path == "pressure_plates" { return blocks::str_ends_with(path, "_pressure_plate"); }
+    if tag_path == "wooden_pressure_plates" { return blocks::str_ends_with(path, "_pressure_plate") && exec_is_wood_prefix(path); }
+    if tag_path == "stone_pressure_plates" { return path == "stone_pressure_plate" || path == "polished_blackstone_pressure_plate"; }
+    if tag_path == "walls" { return blocks::str_ends_with(path, "_wall"); }
+    if tag_path == "signs" { return blocks::str_ends_with(path, "_sign"); }
+    if tag_path == "standing_signs" { return blocks::str_ends_with(path, "_sign") && !blocks::str_ends_with(path, "_wall_sign") && !blocks::str_ends_with(path, "_hanging_sign"); }
+    if tag_path == "wall_signs" { return blocks::str_ends_with(path, "_wall_sign") && !blocks::str_ends_with(path, "_wall_hanging_sign"); }
+    if tag_path == "hanging_signs" { return blocks::str_ends_with(path, "_hanging_sign"); }
+    if tag_path == "rails" { return path == "rail" || path == "powered_rail" || path == "detector_rail" || path == "activator_rail"; }
+    if tag_path == "crops" {
+        return path == "wheat" || path == "carrots" || path == "potatoes" || path == "beetroots"
+            || path == "melon_stem" || path == "pumpkin_stem" || path == "torchflower_crop" || path == "pitcher_crop";
+    }
+    if tag_path == "small_flowers" { return exec_is_small_flower(path); }
+    if tag_path == "tall_flowers" { return exec_is_tall_flower(path); }
+    if tag_path == "flowers" {
+        return exec_is_small_flower(path) || exec_is_tall_flower(path)
+            || path == "flowering_azalea_leaves" || path == "flowering_azalea" || path == "cherry_leaves"
+            || path == "pink_petals" || path == "wildflowers" || path == "chorus_flower" || path == "spore_blossom" || path == "cactus_flower";
+    }
+    if tag_path == "dirt" {
+        return path == "dirt" || path == "grass_block" || path == "podzol" || path == "coarse_dirt"
+            || path == "mycelium" || path == "rooted_dirt" || path == "moss_block" || path == "pale_moss_block"
+            || path == "mud" || path == "muddy_mangrove_roots";
+    }
+    if tag_path == "sand" { return path == "sand" || path == "red_sand" || path == "suspicious_sand"; }
+    if tag_path == "base_stone_overworld" {
+        return path == "stone" || path == "granite" || path == "diorite" || path == "andesite" || path == "tuff" || path == "deepslate";
+    }
+    if tag_path == "base_stone_nether" { return path == "netherrack" || path == "basalt" || path == "blackstone"; }
+    if tag_path == "stone_bricks" {
+        return path == "stone_bricks" || path == "mossy_stone_bricks" || path == "cracked_stone_bricks" || path == "chiseled_stone_bricks";
+    }
+    if tag_path == "ice" { return path == "ice" || path == "packed_ice" || path == "blue_ice" || path == "frosted_ice"; }
+    if tag_path == "snow" { return path == "snow" || path == "snow_block" || path == "powder_snow"; }
+    if tag_path == "fire" { return path == "fire" || path == "soul_fire"; }
+    if tag_path == "campfires" { return path == "campfire" || path == "soul_campfire"; }
+    if tag_path == "ores" { return blocks::str_ends_with(path, "_ore") || path == "ancient_debris"; }
+    if tag_path == "coal_ores" { return path == "coal_ore" || path == "deepslate_coal_ore"; }
+    if tag_path == "iron_ores" { return path == "iron_ore" || path == "deepslate_iron_ore"; }
+    if tag_path == "copper_ores" { return path == "copper_ore" || path == "deepslate_copper_ore"; }
+    if tag_path == "gold_ores" { return path == "gold_ore" || path == "deepslate_gold_ore" || path == "nether_gold_ore"; }
+    if tag_path == "redstone_ores" { return path == "redstone_ore" || path == "deepslate_redstone_ore"; }
+    if tag_path == "emerald_ores" { return path == "emerald_ore" || path == "deepslate_emerald_ore"; }
+    if tag_path == "lapis_ores" { return path == "lapis_ore" || path == "deepslate_lapis_ore"; }
+    if tag_path == "diamond_ores" { return path == "diamond_ore" || path == "deepslate_diamond_ore"; }
+    if tag_path == "anvil" { return path == "anvil" || path == "chipped_anvil" || path == "damaged_anvil"; }
+    return false;
+}
+
+fn exec_find_block_pred_sections(tok: const u8[:]) -> i64, i64, i64 {
+    var pos: i64 = if tok.len > 0 && tok[0] == '#' { 1 } else { 0 };
+    while pos < tok.len && tok[pos] != '[' && tok[pos] != '{' { pos++; }
+    var props_start: i64 = -1;
+    var props_end:   i64 = -1;
+    if pos < tok.len && tok[pos] == '[' {
+        props_start = pos + 1;
+        pos++;
+        while pos < tok.len && tok[pos] != ']' { pos++; }
+        if pos < tok.len && tok[pos] == ']' {
+            props_end = pos;
+            pos++;
+        }
+    }
+    var nbt_start: i64 = -1;
+    if pos < tok.len && tok[pos] == '{' {
+        nbt_start = pos;
+    }
+    return props_start, props_end, nbt_start;
+}
+
+fn exec_block_state_matches_props(actual: u16, props_raw: const u8[:]) -> bool {
+    var req_lc: u8[>..] = [];
+    for i in props_raw.len {
+        let c = props_raw[i];
+        if c == ' ' || c == '\t' { continue; }
+        req_lc.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c });
+    }
+    if req_lc.len == 0 { return true; }
+
+    var actual_st: u8[>..] = [];
+    blocks::append_canonical_state(actual, actual_st);
+    var clb: i64 = -1;
+    for i in actual_st.len {
+        if actual_st[i] == '[' {
+            clb = i;
+            break;
+        }
+    }
+    if clb < 0 || actual_st[actual_st.len - 1] != ']' { return false; }
+    let actual_props = actual_st[clb + 1..actual_st.len - 1];
+
+    var p: i64 = 0;
+    while p < req_lc.len {
+        var comma = p;
+        while comma < req_lc.len && req_lc[comma] != ',' { comma++; }
+        var eq = p;
+        while eq < comma && req_lc[eq] != '=' { eq++; }
+        if eq <= p || eq + 1 >= comma { return false; }
+        let rkey = req_lc[p..eq];
+        let rval = req_lc[eq + 1..comma];
+
+        var found = false;
+        var cp: i64 = 0;
+        while cp < actual_props.len {
+            var ccomma = cp;
+            while ccomma < actual_props.len && actual_props[ccomma] != ',' { ccomma++; }
+            var ceq = cp;
+            while ceq < ccomma && actual_props[ceq] != '=' { ceq++; }
+            if ceq > cp && ceq + 1 < ccomma {
+                if actual_props[cp..ceq] == rkey && actual_props[ceq + 1..ccomma] == rval {
+                    found = true;
+                    break;
+                }
+            }
+            cp = ccomma + 1;
+        }
+        if !found { return false; }
+        p = comma + 1;
+    }
+    return true;
+}
+
+fn exec_trim_slice(s: const u8[:]) -> const u8[:] {
+    var a: i64 = 0;
+    var b: i64 = s.len;
+    while a < b && (s[a] == ' ' || s[a] == '\t') { a++; }
+    while b > a && (s[b - 1] == ' ' || s[b - 1] == '\t') { b--; }
+    return s[a..b];
+}
+
+fn exec_snbt_val_matches(actual_raw: const u8[:], actual_is_num: bool, actual_num: f64, req_raw: const u8[:]) -> bool {
+    let at = exec_trim_slice(actual_raw);
+    let rt = exec_trim_slice(req_raw);
+    if at == rt { return true; }
+    let rn, r_is_num = data_parse_snbt_number(rt);
+    if actual_is_num && r_is_num {
+        return abs(actual_num - rn) < 0.000000001;
+    }
+    if at.len >= 2 && rt.len >= 2
+        && (at[0] == '"' || at[0] == '\'') && at[at.len - 1] == at[0]
+        && (rt[0] == '"' || rt[0] == '\'') && rt[rt.len - 1] == rt[0] {
+        return at[1..at.len - 1] == rt[1..rt.len - 1];
+    }
+    return false;
+}
+
+fn exec_block_nbt_matches(
+    w:         world::World&,
+    dim:       i32,
+    bx:        i32,
+    by:        i32,
+    bz:        i32,
+    req_pairs: DataKvPair[>..]&,
+) -> bool {
+    var val_buf: u8[>..] = [];
+    for i in req_pairs.len {
+        let _, found, is_num, nv = data_read_block_field(w, dim, bx, by, bz, req_pairs[i].key, val_buf);
+        if !found { return false; }
+        if !exec_snbt_val_matches(val_buf, is_num, nv, req_pairs[i].val) { return false; }
+    }
+    return true;
+}
+
 fn eval_execute_if_unless(
     args:           ArgList&,
     idx:            i64&,
@@ -632,14 +1036,39 @@ fn eval_execute_if_unless(
 
     if cond == "block" {
         if idx + 5 >= args.tokens.len { let _ = fail_cmd(res, "Usage: if|unless block <x> <y> <z> <block>"); return false; }
-        let bp, ok_bp = parse_block_predicate(args.tokens[idx + 5]);
+        let pred_tok = args.tokens[idx + 5];
+        let bp, ok_bp = parse_block_predicate(pred_tok);
         if !ok_bp { let _ = fail_cmd(res, "Invalid block predicate in /execute if block"); return false; }
+        if bp.is_tag {
+            if bp.id.ns != "minecraft" || !exec_is_known_block_tag(bp.id.path) {
+                let _ = fail_cmd(res, "Unknown block tag in /execute if block");
+                return false;
+            }
+        }
+        let props_start, props_end, nbt_start = exec_find_block_pred_sections(pred_tok);
+        var req_nbt_pairs: DataKvPair[>..] = [];
+        if bp.has_nbt {
+            if nbt_start < 0 || !data_parse_compound_pairs(pred_tok[nbt_start..], req_nbt_pairs) {
+                let _ = fail_cmd(res, "Invalid NBT predicate in /execute if block");
+                return false;
+            }
+        }
         var next: ExecuteContext[..64] = [];
         for c in ctxs {
             let bx, by, bz, ok_pos = parse_block_pos_ctx(args.tokens[idx + 2], args.tokens[idx + 3], args.tokens[idx + 4], c);
             if !ok_pos { let _ = fail_cmd(res, "Invalid coordinates in /execute if block"); return false; }
             let actual = world::get_block_dim(w, c.dim, bx, by, bz);
-            let matched = !bp.is_tag && actual == bp.block_id;
+            var matched = if bp.is_tag {
+                exec_block_matches_tag(actual, bp.id.path)
+            } else {
+                blocks::default_state_id(actual) == blocks::default_state_id(bp.block_id)
+            };
+            if matched && bp.has_props && props_start >= 0 && props_end > props_start {
+                matched = exec_block_state_matches_props(actual, pred_tok[props_start..props_end]);
+            }
+            if matched && bp.has_nbt {
+                matched = exec_block_nbt_matches(w, c.dim, bx, by, bz, req_nbt_pairs);
+            }
             let pass = if negate { !matched } else { matched };
             if pass {
                 next.push(c);
@@ -657,6 +1086,10 @@ fn eval_execute_if_unless(
         let mode = lower_copy32(args.tokens[idx + 11]);
         if mode != "all" && mode != "masked" { let _ = fail_cmd(res, "Expected 'all' or 'masked' in /execute if blocks"); return false; }
         let is_masked = mode == "masked";
+        var cmd_scanned: i64 = 0;
+        for c in ctxs {
+            if c.blocks_scanned > cmd_scanned { cmd_scanned = c.blocks_scanned; }
+        }
         var next: ExecuteContext[..64] = [];
         for c in ctxs {
             let x1, y1, z1, ok1 = parse_block_pos_ctx(args.tokens[idx + 2], args.tokens[idx + 3], args.tokens[idx + 4], c);
@@ -665,18 +1098,23 @@ fn eval_execute_if_unless(
             if !ok1 || !ok2 || !ok3 {
                 let _ = fail_cmd(res, "Invalid coordinates in /execute if blocks"); return false;
             }
-            let matched, ok_vol = eval_blocks_match_checked(w, c.dim, x1, y1, z1, x2, y2, z2, dx, dy, dz, is_masked);
+            let budget_rem = MAX_EXEC_BLOCKS_BUDGET - cmd_scanned;
+            let matched, vol, ok_vol = eval_blocks_match_budgeted(w, c.dim, x1, y1, z1, x2, y2, z2, dx, dy, dz, is_masked, budget_rem);
             if !ok_vol {
                 apply_execute_store(c, 0);
                 let _ = fail_cmd(res, "Too many blocks in the specified area");
                 return false;
             }
+            cmd_scanned += vol;
             let pass = if negate { !matched } else { matched };
             if pass {
                 next.push(c);
             } else {
                 apply_execute_store(c, 0);
             }
+        }
+        for &nc in next {
+            nc.blocks_scanned = cmd_scanned;
         }
         ctxs = next;
         idx += 12;

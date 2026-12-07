@@ -42,10 +42,10 @@ fn crafter_comparator_signal(c: CrafterData&) -> i32 {
 }
 
 // Vanilla Crafter hopper insertion: prefer first empty enabled slot, otherwise smallest
-// non-full matching enabled stack.
-fn crafter_insert_one(c: CrafterData&, item_id: u16) -> bool {
-    if item_id == item::ITEM_AIR { return false; }
-    let max_st = item::max_stack(item_id) as i32;
+// non-full matching enabled stack (matching item_id, durability, and potion_id).
+fn crafter_insert_one_stack(c: CrafterData&, stack: item::ItemStack) -> bool {
+    if item::is_empty(stack) { return false; }
+    let max_st = item::max_stack(stack.item_id) as i32;
     var best_slot: i32 = -1;
     var best_cnt:  i32 = 999;
 
@@ -53,10 +53,16 @@ fn crafter_insert_one(c: CrafterData&, item_id: u16) -> bool {
         if crafter_is_slot_disabled(c, i as i32) { continue; }
         let st = c.slots[i];
         if item::is_empty(st) {
-            c.slots[i] = item::ItemStack { item_id: item_id, count: 1 };
+            c.slots[i] = item::ItemStack {
+                item_id:    stack.item_id,
+                count:      1,
+                durability: stack.durability,
+                potion_id:  stack.potion_id,
+            };
             return true;
         }
-        if st.item_id == item_id && st.count < max_st && st.count < best_cnt {
+        if st.item_id == stack.item_id && st.durability == stack.durability
+            && st.potion_id == stack.potion_id && st.count < max_st && st.count < best_cnt {
             best_cnt = st.count;
             best_slot = i as i32;
         }
@@ -66,6 +72,12 @@ fn crafter_insert_one(c: CrafterData&, item_id: u16) -> bool {
         return true;
     }
     return false;
+}
+
+// Convenience wrapper for inserting a single default-metadata item by ID.
+fn crafter_insert_one(c: CrafterData&, item_id: u16) -> bool {
+    if item_id == item::ITEM_AIR { return false; }
+    return crafter_insert_one_stack(c, item::ItemStack { item_id: item_id, count: 1 });
 }
 
 // Lazily cached item IDs for vanilla crafting container remainders (zero per-call string/heap work).
@@ -151,11 +163,12 @@ fn crafter_insert_into_slots(dst: item::ItemStack[:], stack: item::ItemStack) ->
     if item::is_empty(stack) { return 0; }
     let max_st = item::max_stack(stack.item_id);
     var rem = stack.count;
-    // Pass 1: merge into existing matching stacks with same durability.
+    // Pass 1: merge into existing matching stacks with same durability and potion_id.
     for i in dst.len {
         if rem == 0 { break; }
         if !item::is_empty(dst[i]) && dst[i].item_id == stack.item_id
-            && dst[i].durability == stack.durability && dst[i].count < max_st {
+            && dst[i].durability == stack.durability
+            && dst[i].potion_id == stack.potion_id && dst[i].count < max_st {
             let space = max_st - dst[i].count;
             let add = if rem < space { rem } else { space };
             dst[i].count += add;
@@ -171,6 +184,7 @@ fn crafter_insert_into_slots(dst: item::ItemStack[:], stack: item::ItemStack) ->
                 item_id:    stack.item_id,
                 count:      add,
                 durability: stack.durability,
+                potion_id:  stack.potion_id,
             };
             rem -= add;
         }
@@ -188,6 +202,7 @@ fn crafter_eject_stack(has_container: bool, dst: item::ItemStack[:], stack: item
         item_id:    stack.item_id,
         count:      stack.count - ins,
         durability: stack.durability,
+        potion_id:  stack.potion_id,
     };
 }
 
@@ -236,7 +251,7 @@ fn crafter_pulse(c: CrafterData&, redstone_powered: bool) -> item::ItemStack, bo
         var ri: i32 = 0;
         while ri < total_rems {
             if !item::is_empty(rems[ri]) {
-                let _ = crafter_insert_one(c, rems[ri].item_id);
+                let _ = crafter_insert_one_stack(c, rems[ri]);
             }
             ri++;
         }

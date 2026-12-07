@@ -3,13 +3,12 @@ namespace resourcepack;
 
 import std;
 import os;
+import core.auth;
 import protocol.resourcepack.registry;
 
 const JAVA_DEFAULT_PACK_FORMAT: i32 = 97;
 const PACK_REL_PATH_CAP:        i64 = 256;
-const CONVERTED_PACK_HEADER_UUID = "11111111-2222-3333-4444-555555555555";
-const CONVERTED_PACK_MODULE_UUID = "66666666-7777-8888-9999-aaaaaaaaaaaa";
-const JSON_CTRL_LIMIT: u8 = 0x20;
+const JSON_CTRL_LIMIT:          u8  = 0x20;
 
 fn append_json_escaped(s: const u8[:], out: u8[>..]&) {
     let hex = "0123456789abcdef";
@@ -246,11 +245,30 @@ fn detect_dir(src_dir: const u8[:]) -> PackEdition {
     return PackEdition.Unknown;
 }
 
+fn derive_converted_pack_uuid(
+    domain_tag:    const u8[:],
+    content_seed:  const u8[:],
+    discriminator: u8,
+    out:           u8[>..]&,
+) {
+    var hash_in: u8[>..] = [];
+    hash_in.append(domain_tag);
+    hash_in.push(0);
+    hash_in.append(content_seed);
+    var digest: u8[>..] = [];
+    auth::sha256_raw(hash_in, digest);
+    digest[6] = (digest[6] & 0x0F) | 0x40;
+    digest[8] = (digest[8] & 0x3F) | 0x80;
+    digest[15] = digest[15] ^ discriminator;
+    let _ = auth::format_uuid_dashed(digest[..16], out);
+}
+
 fn walk_convert(
-    src_root: const u8[:],
-    dst_root: const u8[:],
-    from:     PackEdition,
-    rep:      ConvertReport&,
+    src_root:     const u8[:],
+    dst_root:     const u8[:],
+    from:         PackEdition,
+    rep:          ConvertReport&,
+    content_seed: u8[>..]&,
 ) {
     // Iterative directory traversal (no recursion, bounded stack usage).
     var queue: u8[..PACK_REL_PATH_CAP][>..] = [];
@@ -312,6 +330,11 @@ fn walk_convert(
                         var data: u8[>..] = [];
                         if read_file(full_src, data) && write_file(full_dst, data) {
                             rep.copied += 1;
+                            var file_digest: u8[>..] = [];
+                            auth::sha256_raw(data, file_digest);
+                            content_seed.append(dst_rel);
+                            content_seed.push(0);
+                            content_seed.append(file_digest);
                         } else {
                             rep.skipped += 1;
                         }
@@ -333,16 +356,34 @@ fn convert_dir(src_dir: const u8[:], dst_dir: const u8[:]) -> ConvertReport {
     rep.source = ed;
     rep.target = if ed == PackEdition.Java { PackEdition.Bedrock } else { PackEdition.Java };
     make_dir_all(dst_dir);
-    walk_convert(src_dir, dst_dir, ed, rep);
+    var content_seed: u8[>..] = [];
+    walk_convert(src_dir, dst_dir, ed, rep, content_seed);
 
     var manifest: u8[>..] = [];
     var mpath:    u8[>..] = [];
     if rep.target == PackEdition.Bedrock {
+        var src_mcmeta_path: u8[>..] = [];
+        format(src_mcmeta_path, src_dir, "/pack.mcmeta");
+        var src_mcmeta: u8[>..] = [];
+        if read_file(src_mcmeta_path, src_mcmeta) {
+            var meta_digest: u8[>..] = [];
+            auth::sha256_raw(src_mcmeta, meta_digest);
+            content_seed.append("pack.mcmeta");
+            content_seed.push(0);
+            content_seed.append(meta_digest);
+        }
+        if content_seed.len == 0 {
+            content_seed.append(src_dir);
+        }
+        var header_uuid: u8[>..] = [];
+        var module_uuid: u8[>..] = [];
+        derive_converted_pack_uuid("lw:convert_dir:header", content_seed, 1, header_uuid);
+        derive_converted_pack_uuid("lw:convert_dir:module", content_seed, 2, module_uuid);
         build_bedrock_manifest_json(
             "LivingWorld Converted Pack",
             "Converted from a Java pack by LivingWorld",
-            CONVERTED_PACK_HEADER_UUID,
-            CONVERTED_PACK_MODULE_UUID,
+            header_uuid,
+            module_uuid,
             manifest,
         );
         format(mpath, dst_dir, "/manifest.json");

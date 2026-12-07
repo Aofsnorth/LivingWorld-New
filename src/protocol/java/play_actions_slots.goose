@@ -313,8 +313,21 @@ fn apply_slot_click(slot_st: item::ItemStack&, cursor: item::ItemStack&, button:
     cursor = tmp;
 }
 
+// Helper: clone a full max_stack into `dst` without draining `cursor` for Creative middle-drag.
+fn apply_drag_add_creative(dst: item::ItemStack&, cursor: item::ItemStack) -> bool {
+    if item::is_empty(cursor) { return false; }
+    let max_st: i32 = item::props(cursor.item_id).max_stack;
+    let cap:    u8  = if max_st > 0 && max_st <= 99 { max_st as u8 } else { 64 };
+    if item::is_empty(dst) || jslots_can_stack(dst, cursor) {
+        dst = jslots_with_count(cursor, cap);
+        return true;
+    }
+    return false;
+}
+
 // Helper: add `add_cnt` of `cursor` into `dst` (respecting max_stack) for QUICK_CRAFT drag distribution.
-fn apply_drag_add(dst: item::ItemStack&, cursor: item::ItemStack&, add_cnt: i32) -> bool {
+fn apply_drag_add(dst: item::ItemStack&, cursor: item::ItemStack&, add_cnt: i32, creative_clone: bool = false) -> bool {
+    if creative_clone { return apply_drag_add_creative(dst, cursor); }
     if add_cnt <= 0 || item::is_empty(cursor) { return false; }
     let max_st: i32 = item::props(cursor.item_id).max_stack;
     if item::is_empty(dst) {
@@ -364,7 +377,7 @@ fn handle_quick_craft_drag(
         return;
     }
     if stage == 1 {
-        if !c.drag_active || c.drag_win_id != win_id || slot < 0 { return; }
+        if !c.drag_active || c.drag_win_id != win_id || dmode != c.drag_mode || slot < 0 { return; }
         for existing in c.drag_slots {
             if existing == slot { return; }
         }
@@ -373,7 +386,7 @@ fn handle_quick_craft_drag(
         }
         return;
     }
-    if stage != 2 {
+    if stage != 2 || dmode != c.drag_mode {
         c.drag_active = false;
         c.drag_slots.clear();
         return;
@@ -416,10 +429,16 @@ fn handle_quick_craft_drag(
         || c.open_window_type == MENU_TYPE_LOOM
         || c.open_window_type == MENU_TYPE_CARTOGRAPHY_TABLE
         || c.open_window_type == MENU_TYPE_BEACON);
+    if c.drag_mode == 2 && pmgr.players[c.player_idx].gamemode != GM_CREATIVE {
+        c.drag_active = false;
+        c.drag_slots.clear();
+        return;
+    }
+    let creative_clone = c.drag_mode == 2 && pmgr.players[c.player_idx].gamemode == GM_CREATIVE;
     let nslots = c.drag_slots.len as i32;
     let per_slot: i32 = if c.drag_mode == 1 {
         1
-    } else if c.drag_mode == 2 && pmgr.players[c.player_idx].gamemode == GM_CREATIVE {
+    } else if creative_clone {
         item::props(c.cursor.item_id).max_stack
     } else {
         c.cursor.count / nslots
@@ -466,7 +485,12 @@ fn handle_quick_craft_drag(
                         java_packets::encode_set_container_slot_stack(g_jslots_drag_pkt, win_id, c.state_id, 0, st);
                     }
                 } else if sl == 1 {
-                    if apply_drag_add(containers.furnaces[fidx].fuel, c.cursor, per_slot) {
+                    let is_fuel = container::fuel_burn_ticks(c.cursor.item_id) > 0;
+                    let is_empty_bucket = !is_fuel
+                        && c.cursor.item_id == item::id_by_name("minecraft:bucket")
+                        && item::is_empty(containers.furnaces[fidx].fuel);
+                    let fuel_add: i32 = if is_empty_bucket { 1 } else { per_slot };
+                    if (is_fuel || is_empty_bucket) && apply_drag_add(containers.furnaces[fidx].fuel, c.cursor, fuel_add, creative_clone && is_fuel) {
                         containers.dirty = true;
                         let st = containers.furnaces[fidx].fuel;
                         java_packets::encode_set_container_slot_stack(g_jslots_drag_pkt, win_id, c.state_id, 1, st);
@@ -720,7 +744,7 @@ fn handle_set_creative_slot(
     let wslot, iid, cnt, ok = java_packets::decode_set_creative_slot(payload);
     if !ok { return; }
     var stack = item::empty_stack();
-    if iid > 0 && iid <= 65535 && cnt > 0 {
+    if iid > 0 && (iid as i64) < item::count() && cnt > 0 {
         let max_s = item::props(iid as u16).max_stack;
         let cap:         i32 = if max_s > 0 && max_s <= 99 { max_s } else { 64 };
         let clamped_cnt: i32 = if cnt > cap { cap } else { cnt };

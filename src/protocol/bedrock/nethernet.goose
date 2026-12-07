@@ -70,14 +70,29 @@ fn nn_verify_stun_integrity(data: const u8[:], pwd: const u8[:]) -> bool, bool {
     return false, false;
 }
 
+const NN_UNLINKED_IDLE_TIMEOUT_NS: i64 = 15000000000; // 15s idle reaper for unlinked unsignaled slots
+
+fn nn_reap_idle_unlinked_slots(now_ns: i64) {
+    for i in NN_MAX_PEERS {
+        if g_nn.peers[i].active && g_nn.peers[i].peer_idx < 0
+            && g_nn.peers[i].last_active_ns > 0
+            && now_ns > g_nn.peers[i].last_active_ns
+            && (now_ns - g_nn.peers[i].last_active_ns) >= NN_UNLINKED_IDLE_TIMEOUT_NS {
+            nethernet_release_slot(i);
+        }
+    }
+}
+
 // Finds an active NetherNet slot already bound to (host, port) or allocates an inactive slot.
 // Never steals a signaled slot awaiting its authenticated STUN check (active && port == 0).
 fn nn_find_or_alloc_unsignaled_slot(host: const u8[:], port: i32) -> i64 {
     let existing = nn_find_peer_by_addr(host, port);
     if existing >= 0 { return existing; }
+    let now_ns = time_ns();
+    nn_reap_idle_unlinked_slots(now_ns);
     for i in NN_MAX_PEERS {
         if !g_nn.peers[i].active {
-            g_nn.peers[i] = NetherNetPeer { active: true, port: port };
+            g_nn.peers[i] = NetherNetPeer { active: true, port: port, last_active_ns: now_ns };
             nn_copy_u8_64(g_nn.peers[i].host, host);
             return i;
         }

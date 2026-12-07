@@ -198,7 +198,13 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          PREV_TAG=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || echo "")
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            TARGET_REF="${TAG}"
+            PREV_TAG=$(git describe --tags --abbrev=0 "${TARGET_REF}^" 2>/dev/null || echo "")
+          else
+            TARGET_REF="HEAD"
+            PREV_TAG=$(git describe --tags --abbrev=0 HEAD 2>/dev/null || echo "")
+          fi
 
           {
             echo "## What's Changed"
@@ -207,12 +213,12 @@ jobs:
               echo "**Full Changelog**: https://github.com/${REPO}/compare/${PREV_TAG}...${TAG}"
               echo ""
               echo "### Commits"
-              git log "${PREV_TAG}..${TAG}" --pretty=format:"- %s (%h)"
+              git log "${PREV_TAG}..${TARGET_REF}" --pretty=format:"- %s (%h)"
             else
               echo "First Goose Edition release — no previous tag found."
               echo ""
               echo "### Recent Commits"
-              git log -20 --pretty=format:"- %s (%h)"
+              git log -20 "${TARGET_REF}" --pretty=format:"- %s (%h)"
             fi
             echo ""
             echo ""

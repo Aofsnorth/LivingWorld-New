@@ -304,6 +304,44 @@ fn sync_player_inventory_by_name(
     }
 }
 
+// Cross-edition XP synchronization (Java SetExperience + Bedrock UpdateAttributes XP).
+fn sync_player_xp_crossplay(
+    jsrv:       java_proto::Server&,
+    bsrv:       bedrock_proto::Server&,
+    pmgr:       player::Manager&,
+    username:   const u8[:],
+    world_tick: u64,
+) {
+    let pidx = player::find_by_name(pmgr, username);
+    if pidx < 0 { return; }
+    let p = pmgr.players[pidx];
+    if !p.online { return; }
+    match p.edition {
+        Java => {
+            g_cc_jpkt.clear();
+            java_packets::encode_set_experience(g_cc_jpkt, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
+            for &c in jsrv.conns {
+                if c.fd >= 0 && c.entity_id == p.entity_id {
+                    java_proto::send_conn(c, g_cc_jpkt);
+                    break;
+                }
+            }
+        },
+        Bedrock => {
+            g_cc_bpkt.clear();
+            bedrock_packets::encode_update_xp_attributes(
+                g_cc_bpkt,
+                p.entity_id as! u64,
+                p.xp_state.level,
+                p.xp_state.progress,
+                world_tick,
+            );
+            bedrock_proto::sync_player_xp_packet(bsrv, p.entity_id, g_cc_bpkt);
+        },
+    }
+}
+
+// Legacy 3-arg Java-only wrapper preserved for tick_players.goose until migrated to `sync_player_xp_crossplay`.
 fn sync_player_xp(
     jsrv:     java_proto::Server&,
     pmgr:     player::Manager&,

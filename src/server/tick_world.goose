@@ -46,8 +46,9 @@ struct RtSeenEntry {
     dim: i32 = 0,
 }
 
-var g_rt_seen_table: RtSeenEntry[256] = [RtSeenEntry {}; 256];
-var g_rt_seen_gen:   u32              = 0;
+var g_rt_seen_table:   RtSeenEntry[256] = [RtSeenEntry {}; 256];
+var g_rt_seen_gen:     u32              = 0;
+var g_rt_sim_distance: i32              = randomticks::DEFAULT_SIM_DISTANCE;
 
 fn has_online_player_in_dim(players: player::Manager&, dim: i32) -> bool {
     for &p in players.players {
@@ -221,6 +222,28 @@ fn tick_due_fire(w: world::World&, players: player::Manager&) {
     }
 }
 
+fn tick_hoppers_single_pass(w: world::World&, containers: container::Store&) {
+    for i in containers.hoppers.len {
+        if !containers.hoppers[i].active { continue; }
+        let dim = containers.hoppers[i].dim;
+        if dim != world::DIM_OVERWORLD && dim != world::DIM_NETHER && dim != world::DIM_END {
+            continue;
+        }
+        let hx = containers.hoppers[i].x;
+        let hy = containers.hoppers[i].y;
+        let hz = containers.hoppers[i].z;
+        if !redstone::is_hopper(world::get_block_dim(w, dim, hx, hy, hz)) { continue; }
+        var h = containers.hoppers[i];
+        let prev_locked = h.locked;
+        let prev_cd = h.cooldown_ticks;
+        let moved = redstone::tick_hopper_with_redstone_dim(w, dim, containers, hx, hy, hz, h);
+        containers.hoppers[i] = h;
+        if moved > 0 || h.locked != prev_locked || h.cooldown_ticks != prev_cd {
+            containers.dirty = true;
+        }
+    }
+}
+
 fn tick_world_phase(
     rt:            Runtime&,
     w:             world::World&,
@@ -229,6 +252,11 @@ fn tick_world_phase(
     java_srv:      java_proto::Server&,
     tick_start_ns: i64,
 ) {
+    g_rt_sim_distance = if rt.cfg.java.simulation_distance > 0 {
+        rt.cfg.java.simulation_distance
+    } else {
+        randomticks::DEFAULT_SIM_DISTANCE
+    };
     w.block_changes.clear();
     var light_budget: i32 = DEFAULT_LIGHT_BUDGET;
     var sched_budget: i32 = DEFAULT_SCHED_BUDGET;
@@ -270,9 +298,7 @@ fn tick_world_phase(
         let _ = container::tick_furnaces(containers);
     }
     if containers.hoppers.len > 0 {
-        let _ = redstone::tick_all_hoppers_with_redstone_dim(w, world::DIM_OVERWORLD, containers);
-        let _ = redstone::tick_all_hoppers_with_redstone_dim(w, world::DIM_NETHER, containers);
-        let _ = redstone::tick_all_hoppers_with_redstone_dim(w, world::DIM_END, containers);
+        tick_hoppers_single_pass(w, containers);
     }
     if containers.campfires.len > 0 {
         let _ = container::tick_campfires(containers, g_campfire_drops);
@@ -356,7 +382,12 @@ fn tick_random_ticks_phase(
         }
     }
     if g_rt_centers.len > 0 {
-        randomticks::tick_world_near_players_collect_drops(w, w.rng_state, w.random_tick_speed, g_rt_centers, randomticks::DEFAULT_SIM_DISTANCE, g_rt_drops);
+        let sim_dist = if g_rt_sim_distance > 0 {
+            g_rt_sim_distance
+        } else {
+            randomticks::DEFAULT_SIM_DISTANCE
+        };
+        randomticks::tick_world_near_players_collect_drops(w, w.rng_state, w.random_tick_speed, g_rt_centers, sim_dist, g_rt_drops);
     }
     for &rd in g_rt_drops {
         let _ = drops::spawn_dim(drop_store, rd.dim, rd.x + 0.5, rd.y + 0.25, rd.z + 0.5, item::ItemStack { item_id: rd.item_id, count: rd.count });

@@ -437,7 +437,63 @@ fn resolve_placement_state(
     return c_resolve_placement_state(block_name, yaw, pitch, face, click_x, click_y, click_z);
 }
 
+fn try_increment_state_prop(clicked_sid: u16, prop_key: const u8[:], max_val: u8) -> i32 {
+    var st: u8[>..] = [];
+    append_canonical_state(clicked_sid, st);
+    if st.len == 0 || prop_key.len == 0 || st.len < prop_key.len + 1 { return -1; }
+    for i in st.len - prop_key.len {
+        var matched = true;
+        for j in prop_key.len {
+            if st[i + j] != prop_key[j] { matched = false; break; }
+        }
+        if matched {
+            let vpos = i + prop_key.len;
+            let cur = st[vpos];
+            if cur >= '1' && cur < ('0' + max_val) {
+                st[vpos] = cur + 1;
+                return id_by_state_str(st);
+            }
+            return -1;
+        }
+    }
+    return -1;
+}
+
+fn is_stackable_candle_name(name: const u8[:]) -> bool {
+    if name == "minecraft:candle" { return true; }
+    // Ends with "_candle" (excludes "*_candle_cake").
+    if name.len <= 7 { return false; }
+    let suf = "_candle";
+    let off = name.len - 7;
+    for i in 7 {
+        if name[off + i] != suf[i] { return false; }
+    }
+    return true;
+}
+
 fn try_merge_double_slab(clicked_sid: u16, held_block_name: const u8[:], face: i32, click_y: f32) -> i32 {
+    var cur_name: u8[>..] = [];
+    append_name(clicked_sid, cur_name);
+    if cur_name == held_block_name {
+        if held_block_name == "minecraft:leaf_litter" {
+            return try_increment_state_prop(clicked_sid, "segment_amount=", 4);
+        }
+        if held_block_name == "minecraft:pink_petals" || held_block_name == "minecraft:wildflowers" {
+            return try_increment_state_prop(clicked_sid, "flower_amount=", 4);
+        }
+        if is_stackable_candle_name(held_block_name) {
+            return try_increment_state_prop(clicked_sid, "candles=", 4);
+        }
+        if held_block_name == "minecraft:sea_pickle" {
+            return try_increment_state_prop(clicked_sid, "pickles=", 4);
+        }
+        if held_block_name == "minecraft:turtle_egg" {
+            return try_increment_state_prop(clicked_sid, "eggs=", 4);
+        }
+        if held_block_name == "minecraft:snow" {
+            return try_increment_state_prop(clicked_sid, "layers=", 8);
+        }
+    }
     return c_try_merge_double_slab(clicked_sid, held_block_name, face, click_y);
 }
 

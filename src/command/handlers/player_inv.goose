@@ -124,8 +124,27 @@ fn enqueue_pending_drop(
     stack:   item::ItemStack,
     is_fake: bool,
 ) {
-    if g_pending_give_drops.len >= MAX_PENDING_GIVE_DROPS { return; }
     if !is_finite(x) || !is_finite(y) || !is_finite(z) { return; }
+    if g_pending_give_drops.len >= MAX_PENDING_GIVE_DROPS {
+        if is_fake { return; }
+        // Evict a cosmetic fake pickup drop so real overflow drops are never starved.
+        for i in g_pending_give_drops.len {
+            if g_pending_give_drops[i].is_fake {
+                g_pending_give_drops[i] = PendingGiveDrop {
+                    dim:     dim,
+                    x:       x,
+                    y:       y,
+                    z:       z,
+                    yaw:     yaw,
+                    pitch:   pitch,
+                    stack:   stack,
+                    is_fake: false,
+                };
+                return;
+            }
+        }
+        return;
+    }
     g_pending_give_drops.push(PendingGiveDrop {
         dim:     dim,
         x:       x,
@@ -183,6 +202,160 @@ fn strip_item_components(tok: const u8[:]) -> const u8[:] {
         if tok[i] == '[' { return tok[..i]; }
     }
     return tok;
+}
+
+fn is_known_item_component_key(key: const u8[:]) -> bool {
+    let bare = strip_minecraft_prefix(key);
+    return bare == "potion_contents"
+        || bare == "custom_name"
+        || bare == "item_name"
+        || bare == "lore"
+        || bare == "enchantments"
+        || bare == "stored_enchantments"
+        || bare == "damage"
+        || bare == "max_damage"
+        || bare == "max_stack_size"
+        || bare == "unbreakable"
+        || bare == "custom_data"
+        || bare == "food"
+        || bare == "consumable"
+        || bare == "equippable"
+        || bare == "attribute_modifiers"
+        || bare == "dyed_color"
+        || bare == "trim"
+        || bare == "profile"
+        || bare == "bundle_contents"
+        || bare == "charged_projectiles"
+        || bare == "container"
+        || bare == "fireworks"
+        || bare == "firework_explosion"
+        || bare == "written_book_content"
+        || bare == "writable_book_content"
+        || bare == "instrument"
+        || bare == "ominous_bottle_amplifier"
+        || bare == "jukebox_playable"
+        || bare == "repair_cost"
+        || bare == "rarity"
+        || bare == "tooltip_display"
+        || bare == "use_cooldown"
+        || bare == "enchantable"
+        || bare == "repairable"
+        || bare == "glider"
+        || bare == "damage_resistant"
+        || bare == "tool"
+        || bare == "weapon"
+        || bare == "blocks_attacks"
+        || bare == "death_protection"
+        || bare == "bucket_entity_data"
+        || bare == "entity_data"
+        || bare == "block_entity_data"
+        || bare == "block_state"
+        || bare == "bees"
+        || bare == "lock"
+        || bare == "container_loot"
+        || bare == "can_place_on"
+        || bare == "can_break"
+        || bare == "recipes"
+        || bare == "lodestone_tracker"
+        || bare == "map_id"
+        || bare == "map_color"
+        || bare == "map_decorations"
+        || bare == "map_post_processing"
+        || bare == "suspicious_stew_effects"
+        || bare == "debug_stick_state"
+        || bare == "banner_patterns"
+        || bare == "base_color"
+        || bare == "pot_decorations"
+        || bare == "note_block_sound"
+        || bare == "intangible_projectile"
+        || bare == "enchantment_glint_override"
+        || bare == "item_model"
+        || bare == "tooltip_style"
+        || bare == "custom_model_data"
+        || bare == "break_sound"
+        || bare == "provides_banner_patterns"
+        || bare == "provides_trim_material"
+        || bare == "potion_duration_scale";
+}
+
+// Validates 1.20.5+/26.3 item component bracket syntax and known component keys.
+fn validate_item_components(tok: const u8[:]) -> bool {
+    let lc = lower_copy192(tok);
+    var lb: i64 = -1;
+    for i in lc.len {
+        if lc[i] == '[' {
+            lb = i;
+            break;
+        }
+    }
+    if lb < 0 { return true; }
+    if lc.len <= lb + 1 || lc[lc.len - 1] != ']' { return false; }
+    var pos: i64 = lb + 1;
+    let end: i64 = lc.len - 1;
+    while pos < end {
+        while pos < end && (lc[pos] == ' ' || lc[pos] == '\t') { pos++; }
+        if pos >= end { break; }
+        let is_removal = lc[pos] == '!';
+        if is_removal { pos++; }
+        let kstart = pos;
+        while pos < end {
+            let c = lc[pos];
+            if c == '=' || c == ',' || c == ' ' || c == '\t' { break; }
+            if c == '[' || c == ']' || c == '{' || c == '}' { return false; }
+            pos++;
+        }
+        if pos <= kstart { return false; }
+        if !is_known_item_component_key(lc[kstart..pos]) { return false; }
+        while pos < end && (lc[pos] == ' ' || lc[pos] == '\t') { pos++; }
+        if is_removal {
+            if pos < end && lc[pos] != ',' { return false; }
+            if pos < end && lc[pos] == ',' { pos++; }
+            continue;
+        }
+        if pos >= end || lc[pos] != '=' { return false; }
+        pos++;
+        while pos < end && (lc[pos] == ' ' || lc[pos] == '\t') { pos++; }
+        if pos >= end { return false; }
+        let vstart = pos;
+        var depth_brace:   i32 = 0;
+        var depth_bracket: i32 = 0;
+        var quote:         u8  = 0;
+        var escaped = false;
+        while pos < end {
+            let c = lc[pos];
+            if quote != 0 {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == quote {
+                    quote = 0;
+                }
+            } else {
+                if c == '"' || c == '\'' {
+                    quote = c;
+                } else if c == '{' {
+                    depth_brace++;
+                } else if c == '}' {
+                    depth_brace--;
+                    if depth_brace < 0 { return false; }
+                } else if c == '[' {
+                    depth_bracket++;
+                } else if c == ']' {
+                    depth_bracket--;
+                    if depth_bracket < 0 { return false; }
+                } else if c == ',' && depth_brace == 0 && depth_bracket == 0 {
+                    break;
+                }
+            }
+            pos++;
+        }
+        if quote != 0 || depth_brace != 0 || depth_bracket != 0 || pos <= vstart {
+            return false;
+        }
+        if pos < end && lc[pos] == ',' { pos++; }
+    }
+    return true;
 }
 
 fn copy_tok192(src: const u8[:]) -> u8[..192] {
@@ -346,6 +519,11 @@ fn dispatch_player_inv(
             set_out(res, "Player not found");
             return true;
         }
+        if !validate_item_components(item_tok) {
+            res.ok = false;
+            set_out(res, "Invalid item component syntax or unknown component");
+            return true;
+        }
         let iid = item::id_by_name(lower_copy96(strip_item_components(item_tok)));
         if iid == item::ITEM_AIR {
             res.ok = false;
@@ -375,11 +553,13 @@ fn dispatch_player_inv(
             }
             cnt = parsed;
         }
-        if cnt > 2304 { cnt = 2304; }
-        let raw_max: i64 = item::max_stack(iid);
-        let max_st:  i64 = if raw_max < 1 { 1 } else { raw_max };
+        let raw_max:      i64 = item::max_stack(iid);
+        let max_st:       i64 = if raw_max < 1 { 1 } else { raw_max };
+        let max_give_cnt: i64 = if max_st * 100 > 2304 { 2304 } else { max_st * 100 };
+        if cnt > max_give_cnt { cnt = max_give_cnt; }
         for pidx in targets.indices {
             var rem = cnt;
+            var emitted_fake = false;
             while rem > 0 {
                 let stack_cnt = if rem > max_st { max_st } else { rem };
                 let leftover = player::give_item_remainder(pmgr.players[pidx], item::ItemStack {
@@ -387,24 +567,21 @@ fn dispatch_player_inv(
                     count:     stack_cnt as u8,
                     potion_id: pot_proto,
                 });
-                if g_pending_give_drops.len < MAX_PENDING_GIVE_DROPS {
+                let is_fake = leftover == 0;
+                if !is_fake || !emitted_fake {
                     let drop_y = give_drop_y(pmgr.players[pidx]);
-                    let px = pmgr.players[pidx].x;
-                    let pz = pmgr.players[pidx].z;
-                    if is_finite(px) && is_finite(drop_y) && is_finite(pz) {
-                        let is_fake = leftover == 0;
-                        let drop_cnt: u8 = if is_fake { 1 } else { leftover };
-                        g_pending_give_drops.push(PendingGiveDrop {
-                            dim:     pmgr.players[pidx].dim,
-                            x:       px,
-                            y:       drop_y,
-                            z:       pz,
-                            yaw:     pmgr.players[pidx].yaw,
-                            pitch:   pmgr.players[pidx].pitch,
-                            stack:   item::ItemStack { item_id: iid, count: drop_cnt, potion_id: pot_proto },
-                            is_fake: is_fake,
-                        });
-                    }
+                    let drop_cnt: u8 = if is_fake { 1 } else { leftover };
+                    enqueue_pending_drop(
+                        pmgr.players[pidx].dim,
+                        pmgr.players[pidx].x,
+                        drop_y,
+                        pmgr.players[pidx].z,
+                        pmgr.players[pidx].yaw,
+                        pmgr.players[pidx].pitch,
+                        item::ItemStack { item_id: iid, count: drop_cnt, potion_id: pot_proto },
+                        is_fake,
+                    );
+                    if is_fake { emitted_fake = true; }
                 }
                 rem -= stack_cnt;
             }
@@ -552,10 +729,25 @@ fn dispatch_player_inv(
         }
         var filter_item = false;
         var filter_iid: u16 = item::ITEM_AIR;
+        var filter_pot = false;
+        var filter_pot_proto: i16 = -1;
         if nargs >= 2 {
+            if !validate_item_components(args.tokens[2]) {
+                return fail_cmd(res, "Invalid item component syntax or unknown component");
+            }
             let iid = item::id_by_name(lower_copy96(strip_item_components(args.tokens[2])));
             if iid == item::ITEM_AIR {
                 return fail_cmd(res, "Unknown item name");
+            }
+            let pot_id, has_pot = extract_potion_contents_id(args.tokens[2]);
+            if has_pot {
+                if !item::is_valid_potion_type(pot_id) {
+                    return fail_cmd(res, "Unknown potion type");
+                }
+                let pot_canon = canonical_minecraft_id(pot_id);
+                let resolved_pid = container::potion_id_by_name(pot_canon);
+                if resolved_pid >= 0 { filter_pot_proto = resolved_pid as i16; }
+                filter_pot = true;
             }
             filter_item = true;
             filter_iid = iid;
@@ -575,6 +767,7 @@ fn dispatch_player_inv(
                 let st = pmgr.players[pidx].inventory[si];
                 if st.item_id == item::ITEM_AIR || st.count == 0 { continue; }
                 if filter_item && st.item_id != filter_iid { continue; }
+                if filter_pot && st.potion_id != filter_pot_proto { continue; }
                 let have: i32 = st.count;
                 if max_cnt == 0 {
                     total_removed += have;
@@ -617,9 +810,22 @@ fn dispatch_player_inv(
         if !ok_slot {
             return fail_cmd(res, "Unknown inventory slot");
         }
+        if !validate_item_components(args.tokens[6]) {
+            return fail_cmd(res, "Invalid item component syntax or unknown component");
+        }
         let iid = item::id_by_name(lower_copy96(strip_item_components(args.tokens[6])));
         if iid == item::ITEM_AIR {
             return fail_cmd(res, "Unknown item name");
+        }
+        let pot_id, has_pot = extract_potion_contents_id(args.tokens[6]);
+        var pot_proto: i16 = -1;
+        if has_pot {
+            if !item::is_valid_potion_type(pot_id) {
+                return fail_cmd(res, "Unknown potion type");
+            }
+            let pot_canon = canonical_minecraft_id(pot_id);
+            let resolved_pid = container::potion_id_by_name(pot_canon);
+            if resolved_pid >= 0 { pot_proto = resolved_pid as i16; }
         }
         let raw_max: i64 = item::max_stack(iid);
         let max_st:  i64 = if raw_max < 1 { 1 } else if raw_max > 99 { 99 } else { raw_max };
@@ -641,7 +847,7 @@ fn dispatch_player_inv(
                     continue;
                 }
             }
-            pmgr.players[pidx].inventory[idx_slot] = item::ItemStack { item_id: iid, count: cnt as u8 };
+            pmgr.players[pidx].inventory[idx_slot] = item::ItemStack { item_id: iid, count: cnt as u8, potion_id: pot_proto };
             clear_slot_enchants(pmgr.players[pidx].entity_id, idx_slot);
             modified++;
         }

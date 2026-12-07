@@ -3,6 +3,8 @@
 namespace crossplay;
 
 import std;
+import binary;
+import protocol.codec;
 import protocol.java;
 import protocol.java_packets;
 import protocol.bedrock;
@@ -17,6 +19,7 @@ const DEFAULT_WORLDBORDER_DIAMETER: f64 = 59999968.0;
 const DEFAULT_WORLDBORDER_WARN_D:   i32 = 5;
 const DEFAULT_WORLDBORDER_WARN_T:   i32 = 15;
 const PL9_BOSS_ACTOR_ID_BASE:       i64 = 900000;
+const PL9_BEDROCK_PARTICLE_MAX_FAN: i32 = 8;
 
 struct Pl9SyncedObjective {
     name:         u8[..128] = "",
@@ -55,6 +58,7 @@ var g_pl9_last_wb_diam:       f64                     = DEFAULT_WORLDBORDER_DIAM
 var g_pl9_last_wb_warn_d:     i32                     = DEFAULT_WORLDBORDER_WARN_D;
 var g_pl9_last_wb_warn_t:     i32                     = DEFAULT_WORLDBORDER_WARN_T;
 var g_pl9_java_pkt:           u8[>..]                 = [];
+var g_pl9_java_body:          u8[>..]                 = [];
 var g_pl9_bed_pkt:            u8[>..]                 = [];
 
 fn reset_pl9_protocol_sync() {
@@ -243,39 +247,158 @@ fn pl9_boss_uuid(id: const u8[:]) -> u8[16] {
     return u;
 }
 
-fn pl9_sync_titles(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&) -> i32 {
+fn pl9_map_java_particle_to_bedrock(name: const u8[:]) -> const u8[:] {
+    if name == "minecraft:flame" || name == "flame" { return "minecraft:basic_flame_particle"; }
+    if name == "minecraft:smoke" || name == "smoke" { return "minecraft:basic_smoke_particle"; }
+    if name == "minecraft:heart" || name == "heart" { return "minecraft:heart_particle"; }
+    if name == "minecraft:crit" || name == "crit" { return "minecraft:critical_hit_emitter"; }
+    if name == "minecraft:portal" || name == "portal" { return "minecraft:basic_portal_particle"; }
+    if name == "minecraft:explosion" || name == "explosion" { return "minecraft:huge_explosion_emitter"; }
+    if name == "minecraft:lava" || name == "lava" { return "minecraft:lava_particle"; }
+    if name == "minecraft:happy_villager" || name == "happy_villager" { return "minecraft:villager_happy"; }
+    if name == "minecraft:angry_villager" || name == "angry_villager" { return "minecraft:villager_angry"; }
+    if name == "minecraft:note" || name == "note" { return "minecraft:note_particle"; }
+    if name == "minecraft:enchant" || name == "enchant" { return "minecraft:enchanting_table_particle"; }
+    if name == "minecraft:end_rod" || name == "end_rod" { return "minecraft:endrod"; }
+    if name == "minecraft:campfire_cosy_smoke" || name == "campfire_cosy_smoke" { return "minecraft:campfire_smoke_particle"; }
+    return name;
+}
+
+fn pl9_map_java_sound_to_bedrock(sound: const u8[:]) -> const u8[:] {
+    if sound == "minecraft:entity.experience_orb.pickup" || sound == "entity.experience_orb.pickup" { return "random.orb"; }
+    if sound == "minecraft:entity.player.levelup" || sound == "entity.player.levelup" { return "random.levelup"; }
+    if sound == "minecraft:entity.generic.explode" || sound == "entity.generic.explode" { return "random.explode"; }
+    if sound == "minecraft:block.anvil.land" || sound == "block.anvil.land" { return "random.anvil_land"; }
+    if sound == "minecraft:ui.button.click" || sound == "ui.button.click" { return "random.click"; }
+    return sound;
+}
+
+fn pl9_target_matches(target: const u8[:], username: const u8[:]) -> bool {
+    return target.len == 0 || pl9_bytes_eq(target, "@a") || pl9_eq_ci(username, target);
+}
+
+fn pl9_send_java_targeted(jsrv: java_proto::Server&, pmgr: player::Manager&, target: const u8[:], pkt: const u8[:]) {
+    if target.len == 0 || pl9_bytes_eq(target, "@a") {
+        java_proto::broadcast_play(jsrv, pkt);
+        return;
+    }
+    for ci in jsrv.conns.len {
+        let c .= jsrv.conns[ci];
+        if c.fd >= 0 && c.state == java_proto::ConnState.Play
+            && c.player_idx >= 0 && c.player_idx < pmgr.players.len
+            && pl9_target_matches(target, pmgr.players[c.player_idx].username) {
+            java_proto::send_conn(c, pkt);
+        }
+    }
+}
+
+fn pl9_send_bedrock_targeted(bsrv: bedrock_proto::Server&, pmgr: player::Manager&, target: const u8[:], pkt: const u8[:]) {
+    if target.len == 0 || pl9_bytes_eq(target, "@a") {
+        bedrock_proto::broadcast_game_packet(bsrv, pkt);
+        return;
+    }
+    for pi in bsrv.peers.len {
+        if bsrv.peers[pi].active && bsrv.peers[pi].spawned && bsrv.peers[pi].port > 0 {
+            let pidx = bsrv.peers[pi].player_idx;
+            if pidx >= 0 && pidx < pmgr.players.len && pl9_target_matches(target, pmgr.players[pidx].username) {
+                bedrock_proto::send_reliable(bsrv, pi, pkt);
+            }
+        }
+    }
+}
+
+fn pl9_sync_titles_targeted(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&, has_pmgr: bool, pmgr: player::Manager&) -> i32 {
     var emitted: i32 = 0;
 
-    // 1. /title & /actionbar events (global HUD; TitleEvent carries no dimension)
+    // 1. /title & /actionbar events (preserves prior /title times; filters by ev.target when pmgr available)
     if command::g_pl9_store.title_events.len > 0 {
         for ev in command::g_pl9_store.title_events {
+            let is_targeted = has_pmgr && ev.target.len > 0 && !pl9_bytes_eq(ev.target, "@a");
             if ev.kind == "actionbar" {
-                broadcast_actionbar(jsrv, bsrv, ev.text);
+                if is_targeted {
+                    g_pl9_java_pkt.clear();
+                    g_cui_jbody.clear();
+                    write_java_nbt_string_component(g_cui_jbody, ev.text);
+                    codec::frame_java_packet(g_pl9_java_pkt, JAVA_CB_PLAY_SET_ACTION_BAR, g_cui_jbody);
+                    pl9_send_java_targeted(jsrv, pmgr, ev.target, g_pl9_java_pkt);
+                    g_pl9_bed_pkt.clear();
+                    bedrock_packets::encode_set_title(g_pl9_bed_pkt, bedrock_packets::TITLE_ACTIONBAR, ev.text, 0, ACTIONBAR_STAY_TICKS, 0);
+                    pl9_send_bedrock_targeted(bsrv, pmgr, ev.target, g_pl9_bed_pkt);
+                } else {
+                    broadcast_actionbar(jsrv, bsrv, ev.text);
+                }
                 emitted++;
             } else if ev.kind == "title" {
-                broadcast_title(jsrv, bsrv, ev.text, "", ev.fade_in, ev.stay, ev.fade_out);
+                g_pl9_java_pkt.clear();
+                g_cui_jbody.clear();
+                write_java_nbt_string_component(g_cui_jbody, ev.text);
+                codec::frame_java_packet(g_pl9_java_pkt, JAVA_CB_PLAY_SET_TITLE_TEXT, g_cui_jbody);
+                g_pl9_bed_pkt.clear();
+                bedrock_packets::encode_set_title(g_pl9_bed_pkt, bedrock_packets::TITLE_SET_TITLE, ev.text, ev.fade_in, ev.stay, ev.fade_out);
+                if is_targeted {
+                    pl9_send_java_targeted(jsrv, pmgr, ev.target, g_pl9_java_pkt);
+                    pl9_send_bedrock_targeted(bsrv, pmgr, ev.target, g_pl9_bed_pkt);
+                } else {
+                    java_proto::broadcast_play(jsrv, g_pl9_java_pkt);
+                    bedrock_proto::broadcast_game_packet(bsrv, g_pl9_bed_pkt);
+                }
                 emitted++;
             } else if ev.kind == "subtitle" {
-                broadcast_title(jsrv, bsrv, "", ev.text, ev.fade_in, ev.stay, ev.fade_out);
+                g_pl9_java_pkt.clear();
+                g_cui_jbody.clear();
+                write_java_nbt_string_component(g_cui_jbody, ev.text);
+                codec::frame_java_packet(g_pl9_java_pkt, JAVA_CB_PLAY_SET_SUBTITLE_TEXT, g_cui_jbody);
+                g_pl9_bed_pkt.clear();
+                bedrock_packets::encode_set_title(g_pl9_bed_pkt, bedrock_packets::TITLE_SET_SUBTITLE, ev.text, ev.fade_in, ev.stay, ev.fade_out);
+                if is_targeted {
+                    pl9_send_java_targeted(jsrv, pmgr, ev.target, g_pl9_java_pkt);
+                    pl9_send_bedrock_targeted(bsrv, pmgr, ev.target, g_pl9_bed_pkt);
+                } else {
+                    java_proto::broadcast_play(jsrv, g_pl9_java_pkt);
+                    bedrock_proto::broadcast_game_packet(bsrv, g_pl9_bed_pkt);
+                }
                 emitted++;
             } else if ev.kind == "times" {
-                broadcast_title(jsrv, bsrv, "", "", ev.fade_in, ev.stay, ev.fade_out);
+                if is_targeted {
+                    g_pl9_java_pkt.clear();
+                    g_cui_jbody.clear();
+                    binary::write_i32be(g_cui_jbody, ev.fade_in);
+                    binary::write_i32be(g_cui_jbody, ev.stay);
+                    binary::write_i32be(g_cui_jbody, ev.fade_out);
+                    codec::frame_java_packet(g_pl9_java_pkt, JAVA_CB_PLAY_SET_TITLES_ANIMATION, g_cui_jbody);
+                    pl9_send_java_targeted(jsrv, pmgr, ev.target, g_pl9_java_pkt);
+                    g_pl9_bed_pkt.clear();
+                    bedrock_packets::encode_set_title(g_pl9_bed_pkt, bedrock_packets::TITLE_SET_DURATIONS, "", ev.fade_in, ev.stay, ev.fade_out);
+                    pl9_send_bedrock_targeted(bsrv, pmgr, ev.target, g_pl9_bed_pkt);
+                } else {
+                    broadcast_title(jsrv, bsrv, "", "", ev.fade_in, ev.stay, ev.fade_out);
+                }
                 emitted++;
             } else if ev.kind == "clear" || ev.kind == "reset" {
                 let is_reset = ev.kind == "reset";
                 g_pl9_java_pkt.clear();
                 java_packets::encode_clear_titles(g_pl9_java_pkt, is_reset);
-                java_proto::broadcast_play(jsrv, g_pl9_java_pkt);
                 g_pl9_bed_pkt.clear();
                 let b_act = if is_reset { bedrock_packets::TITLE_RESET } else { bedrock_packets::TITLE_CLEAR };
                 bedrock_packets::encode_set_title(g_pl9_bed_pkt, b_act, "", 0, 0, 0);
-                bedrock_proto::broadcast_game_packet(bsrv, g_pl9_bed_pkt);
+                if is_targeted {
+                    pl9_send_java_targeted(jsrv, pmgr, ev.target, g_pl9_java_pkt);
+                    pl9_send_bedrock_targeted(bsrv, pmgr, ev.target, g_pl9_bed_pkt);
+                } else {
+                    java_proto::broadcast_play(jsrv, g_pl9_java_pkt);
+                    bedrock_proto::broadcast_game_packet(bsrv, g_pl9_bed_pkt);
+                }
                 emitted++;
             }
         }
         command::g_pl9_store.title_events.clear();
     }
     return emitted;
+}
+
+fn pl9_sync_titles(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&) -> i32 {
+    var dummy = player::Manager {};
+    return pl9_sync_titles_targeted(jsrv, bsrv, false, dummy);
 }
 
 fn pl9_encode_sound_packets(
@@ -293,7 +416,8 @@ fn pl9_encode_sound_packets(
         let src_id = if source.len > 0 && source != "*" { pl9_sound_source_id(source) } else { -1 };
         java_packets::encode_stop_sound(g_pl9_java_pkt, src_id, sound);
         g_pl9_bed_pkt.clear();
-        bedrock_packets::encode_stop_sound(g_pl9_bed_pkt, sound, sound.len == 0);
+        let bed_sound = pl9_map_java_sound_to_bedrock(sound);
+        bedrock_packets::encode_stop_sound(g_pl9_bed_pkt, bed_sound, sound.len == 0);
     } else {
         g_pl9_java_pkt.clear();
         java_packets::encode_sound(
@@ -308,9 +432,10 @@ fn pl9_encode_sound_packets(
             0,
         );
         g_pl9_bed_pkt.clear();
+        let bed_sound = pl9_map_java_sound_to_bedrock(sound);
         bedrock_packets::encode_play_sound(
             g_pl9_bed_pkt,
-            sound,
+            bed_sound,
             x as f32,
             y as f32,
             z as f32,
@@ -361,6 +486,7 @@ fn pl9_encode_bedrock_particle(
     name:      const u8[:],
 ) {
     let bdim_i32, _ = bedrock_proto::world_dim_to_bedrock_dim(world_dim);
+    let bed_name = pl9_map_java_particle_to_bedrock(name);
     g_pl9_bed_pkt.clear();
     bedrock_packets::encode_spawn_particle_effect(
         g_pl9_bed_pkt,
@@ -369,7 +495,7 @@ fn pl9_encode_bedrock_particle(
         x as f32,
         y as f32,
         z as f32,
-        name,
+        bed_name,
     );
 }
 
@@ -656,8 +782,6 @@ fn pl9_send_bedrock_particle_filtered_dim(
                     force,
                 );
             }
-        } else if pidx < 0 && viewer_mask != 0 {
-            allow = true;
         }
         if allow {
             if !encoded {
@@ -695,7 +819,7 @@ fn pl9_send_bedrock_particle_filtered(
         } else if pidx >= 64 {
             viewers.len == 0 || pl9_bytes_eq(viewers, "@a")
         } else {
-            viewer_mask != 0
+            false
         };
         if allow {
             if !encoded {
@@ -719,14 +843,36 @@ fn sync_pl9_domain_store_dim(
     bsrv: bedrock_proto::Server&,
     pmgr: player::Manager&,
 ) -> i32 {
-    var emitted: i32 = pl9_sync_titles(jsrv, bsrv);
+    var emitted: i32 = pl9_sync_titles_targeted(jsrv, bsrv, true, pmgr);
 
-    // 2. /playsound & /stopsound events (filtered by ev.dim on both Java and Bedrock)
+    // 2. /playsound & /stopsound events (filtered by ev.dim and ev.target on both Java and Bedrock)
     if command::g_pl9_store.sound_events.len > 0 {
         for ev in command::g_pl9_store.sound_events {
             pl9_encode_sound_packets(ev.stop, ev.sound, ev.source, ev.x, ev.y, ev.z, ev.volume, ev.pitch);
-            java_proto::broadcast_play_dim(jsrv, pmgr, ev.dim, g_pl9_java_pkt);
-            bedrock_proto::broadcast_game_packet_dim(bsrv, ev.dim, g_pl9_bed_pkt);
+            if ev.target.len > 0 && !pl9_bytes_eq(ev.target, "@a") {
+                for ci in jsrv.conns.len {
+                    let c .= jsrv.conns[ci];
+                    if c.fd >= 0 && c.state == java_proto::ConnState.Play
+                        && c.player_idx >= 0 && c.player_idx < pmgr.players.len
+                        && pmgr.players[c.player_idx].dim == ev.dim
+                        && pl9_target_matches(ev.target, pmgr.players[c.player_idx].username) {
+                        java_proto::send_conn(c, g_pl9_java_pkt);
+                    }
+                }
+                for pi in bsrv.peers.len {
+                    if bsrv.peers[pi].active && bsrv.peers[pi].spawned && bsrv.peers[pi].port > 0
+                        && bsrv.peers[pi].current_dim == ev.dim {
+                        let pidx = bsrv.peers[pi].player_idx;
+                        if pidx >= 0 && pidx < pmgr.players.len
+                            && pl9_target_matches(ev.target, pmgr.players[pidx].username) {
+                            bedrock_proto::send_reliable(bsrv, pi, g_pl9_bed_pkt);
+                        }
+                    }
+                }
+            } else {
+                java_proto::broadcast_play_dim(jsrv, pmgr, ev.dim, g_pl9_java_pkt);
+                bedrock_proto::broadcast_game_packet_dim(bsrv, ev.dim, g_pl9_bed_pkt);
+            }
             emitted++;
         }
         command::g_pl9_store.sound_events.clear();

@@ -321,7 +321,7 @@ fn dispatch_admin(
 
     // --- /ops -----------------------------------------------------------------------
     if cmd == "ops" {
-        if !check_perm_level(sender, is_console, perms, "op", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "op"); return true; }
+        if !check_perm_level(sender, is_console, perms, "ops", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "ops"); return true; }
         g_cmd_admin_out.clear();
         g_cmd_admin_out.append("Operators: ");
         var count: i32 = 0;
@@ -434,7 +434,7 @@ fn dispatch_admin(
 
     // --- /pardon --------------------------------------------------------------------
     if cmd == "pardon" {
-        if !check_perm_level(sender, is_console, perms, "ban", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "ban"); return true; }
+        if !check_perm_level(sender, is_console, perms, "pardon", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "pardon"); return true; }
         if nargs != 1 || args.tokens[1].len == 0 {
             res.ok = false;
             set_out(res, "Usage: /pardon <player>");

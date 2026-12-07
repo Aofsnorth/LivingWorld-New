@@ -112,7 +112,8 @@ fn fg_has_dep(meta: ForgeModMeta&, dep_id: const u8[:]) -> bool {
     return false;
 }
 
-fn fg_is_valid_deps_header(clean: const u8[:]) -> bool {
+fn fg_extract_deps_target(clean: const u8[:], out_target: u8[..64]&) -> bool {
+    out_target.clear();
     // Must be `[[dependencies.<modid>]]` with non-empty valid target segment.
     if clean.len < 18 || !fg_starts_with(clean, "[[dependencies.") { return false; }
     if !fg_eq(clean[clean.len - 2..clean.len], "]]") { return false; }
@@ -128,7 +129,8 @@ fn fg_is_valid_deps_header(clean: const u8[:]) -> bool {
             if raw_target[i] == q { return false; }
             i += 1;
         }
-        return true;
+        copy_ext_64(out_target, raw_target[1..raw_target.len - 1]);
+        return out_target.len > 0;
     }
     for i in raw_target.len {
         let c:  u8   = raw_target[i];
@@ -136,7 +138,13 @@ fn fg_is_valid_deps_header(clean: const u8[:]) -> bool {
             || (c >= 48 && c <= 57) || c == 95 || c == 45;
         if !ok { return false; }
     }
-    return true;
+    copy_ext_64(out_target, raw_target);
+    return out_target.len > 0;
+}
+
+fn fg_is_valid_deps_header(clean: const u8[:]) -> bool {
+    var tmp: u8[..64] = "";
+    return fg_extract_deps_target(clean, tmp);
 }
 
 fn fg_add_dep(meta: ForgeModMeta&, dep_id: const u8[:]) {
@@ -220,9 +228,14 @@ fn parse_mods_toml(toml_text: const u8[:], is_neoforge: bool, out: ForgeModMeta&
                     return false;
                 }
                 if clean.len > 14 && (clean[14] == 46 || clean[14] == 93 || fg_is_ws(clean[14])) {
-                    if !fg_is_valid_deps_header(clean) { return false; }
-                    sec = 2;
-                    dep_active = true;
+                    var dep_target: u8[..64] = "";
+                    if !fg_extract_deps_target(clean, dep_target) { return false; }
+                    if out.mod_id.len == 0 || fg_eq(dep_target, out.mod_id) {
+                        sec = 2;
+                        dep_active = true;
+                    } else {
+                        sec = 3;
+                    }
                 } else {
                     sec = 3;
                 }

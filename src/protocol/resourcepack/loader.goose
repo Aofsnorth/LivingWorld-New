@@ -77,15 +77,35 @@ fn extract_manifest_version(json: const u8[:], out: u8[>..]&) -> bool {
     return false;
 }
 
+// Reads a file into `out` without allocating more than `max_bytes + 1` bytes.
+// Probes one byte past `max_bytes` first so oversized files are rejected before allocation.
+// Returns `ok, oversized`, where `oversized` is true when the file exceeds `max_bytes`.
+fn read_file_bounded(path: const u8[:], max_bytes: i64, out: u8[>..]&) -> bool, bool {
+    out.clear();
+    if max_bytes <= 0 || !file_exists(path) { return false, false; }
+    var probe: u8[>..] = [];
+    if read_file(path, max_bytes, 1, probe) > 0 { return false, true; }
+    let n = read_file(path, 0, max_bytes + 1, out);
+    if n > max_bytes || out.len > max_bytes {
+        out.clear();
+        return false, true;
+    }
+    if n <= 0 || out.len <= 0 {
+        out.clear();
+        return false, false;
+    }
+    return true, false;
+}
+
 // Loads a Bedrock resource pack directory (containing `manifest.json`), packages it into an
 // in-memory ZIP archive, and registers it in `reg` (with empty URL so only Bedrock serves it).
 // Returns false safely when the directory or manifest is absent.
 fn load_bedrock_pack_dir(reg: Registry&, dir_path: const u8[:], mandatory: bool, subpack: const u8[:] = "") -> bool {
     var mpath: u8[>..] = [];
     format(mpath, dir_path, "/manifest.json");
-    if !file_exists(mpath) { return false; }
     var mjson: u8[>..] = [];
-    if !read_file(mpath, mjson) || mjson.len == 0 || mjson.len > MAX_MANIFEST_DECOMPRESS_BYTES { return false; }
+    let ok, _ = read_file_bounded(mpath, MAX_MANIFEST_DECOMPRESS_BYTES, mjson);
+    if !ok { return false; }
     if manifest_has_quarantined_uuid(mjson) { return false; }
     var uuid: u8[>..] = [];
     if !extract_manifest_uuid(mjson, uuid) { return false; }
@@ -129,18 +149,18 @@ fn ends_with_ci(s: const u8[:], suffix_lower: const u8[:]) -> bool {
 // UUID and version from `manifest.json`, and registers its raw ZIP bytes for chunked
 // Bedrock serving. Returns false safely if missing or invalid.
 fn load_bedrock_pack_zip(reg: Registry&, file_path: const u8[:], mandatory: bool, subpack: const u8[:] = "") -> bool {
-    if !file_exists(file_path) { return false; }
     var zip_bytes: u8[>..] = [];
-    if !read_file(file_path, zip_bytes) || zip_bytes.len < ZIP_EOCD_MIN_LEN { return false; }
-    if zip_bytes.len > MAX_PACK_ARCHIVE_BYTES {
+    let ok, oversized = read_file_bounded(file_path, MAX_PACK_ARCHIVE_BYTES, zip_bytes);
+    if oversized {
         var msg: u8[>..] = [];
         format(
             msg, "Rejecting oversized Bedrock pack archive ", file_path,
-            " (", zip_bytes.len, " > ", MAX_PACK_ARCHIVE_BYTES, " bytes)",
+            " (> ", MAX_PACK_ARCHIVE_BYTES, " bytes)",
         );
         logging::warn("resourcepack", msg);
         return false;
     }
+    if !ok || zip_bytes.len < ZIP_EOCD_MIN_LEN { return false; }
     var mjson: u8[>..] = [];
     if !extract_zip_manifest(zip_bytes, mjson) { return false; }
     if manifest_has_quarantined_uuid(mjson) { return false; }

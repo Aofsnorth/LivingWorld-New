@@ -96,6 +96,47 @@ fn give_or_drop_craft_remainders(
     return added_to_inv;
 }
 
+// Vanilla ClickType.CLONE (middle-click in Creative mode).
+const CLICK_MODE_CLONE: i32 = 3;
+
+// Vanilla ClickType.CLONE: in Creative with an empty cursor, clone a full stack of `slot_st` onto `cursor`.
+fn try_clone_slot_to_cursor(p: player::Player&, cursor: item::ItemStack&, slot_st: item::ItemStack) -> bool {
+    if p.gamemode != GM_CREATIVE || !item::is_empty(cursor) || item::is_empty(slot_st) {
+        return false;
+    }
+    cursor = jslots_with_count(slot_st, item::props(slot_st.item_id).max_stack);
+    return true;
+}
+
+// Vanilla ArmorSlot (max stack size 1) PICKUP click handler (BH-R1-191).
+// Returns true if the armor slot changed so callers can broadcast equipment.
+fn apply_armor_slot_pickup_click(slot_st: item::ItemStack&, cursor: item::ItemStack&, button: i8, inv_idx: i64) -> bool {
+    if item::is_empty(cursor) {
+        if item::is_empty(slot_st) { return false; }
+        apply_slot_click(slot_st, cursor, button);
+        return true;
+    }
+    if !can_place_in_armor_slot(inv_idx, cursor.item_id) {
+        return false;
+    }
+    if item::is_empty(slot_st) {
+        slot_st = jslots_with_count(cursor, 1);
+        if cursor.count <= 1 {
+            cursor = item::empty_stack();
+        } else {
+            cursor.count--;
+        }
+        return true;
+    }
+    if cursor.count == 1 {
+        let tmp = slot_st;
+        slot_st = cursor;
+        cursor = tmp;
+        return true;
+    }
+    return false;
+}
+
 fn handle_player_or_crafting_click(
     s:             Server&,
     c:             JavaConn&,
@@ -152,9 +193,9 @@ fn handle_player_or_crafting_click(
                     sync_player_inv_and_cursor(c, pmgr.players[c.player_idx]);
                 }
             }
-        } else {
+        } else if mode == CLICK_MODE_PICKUP && (button == 0 || button == 1) {
             let prev = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
-            let can_take = !item::is_empty(prev) && (item::is_empty(c.cursor) || (c.cursor.item_id == prev.item_id && c.cursor.count + prev.count <= item::props(prev.item_id).max_stack));
+            let can_take = !item::is_empty(prev) && (item::is_empty(c.cursor) || (jslots_can_stack(c.cursor, prev) && c.cursor.count + prev.count <= item::props(prev.item_id).max_stack));
             if can_take {
                 var rems: item::ItemStack[9] = [item::ItemStack {}; 9];
                 let crafted, crafted_ok, rem_cnt = crafting::craft_once_with_remainders(c.craft_grid[..grid_cnt as i64], grid_w, grid_h, rems[..]);
@@ -183,8 +224,95 @@ fn handle_player_or_crafting_click(
                             sync_player_inv_and_cursor(c, pmgr.players[c.player_idx]);
                         }
                     }
+                    return;
                 }
             }
+            var spkt: u8[>..] = [];
+            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, prev);
+            java_packets::encode_set_cursor_item(spkt, c.cursor);
+            send_conn(c, spkt);
+        } else if mode == CLICK_MODE_SWAP && ((button >= 0 && button < player::HOTBAR_SIZE) || button == SWAP_BUTTON_OFFHAND) {
+            let hidx: i64 = if button == SWAP_BUTTON_OFFHAND { player::SLOT_OFFHAND_LEGACY } else { button };
+            let prev = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+            var spkt: u8[>..] = [];
+            if !item::is_empty(prev) && item::is_empty(pmgr.players[c.player_idx].inventory[hidx]) {
+                var rems: item::ItemStack[9] = [item::ItemStack {}; 9];
+                let crafted, crafted_ok, rem_cnt = crafting::craft_once_with_remainders(c.craft_grid[..grid_cnt as i64], grid_w, grid_h, rems[..]);
+                if crafted_ok {
+                    pmgr.players[c.player_idx].inventory[hidx] = crafted;
+                    if rem_cnt > 0 {
+                        let _ = give_or_drop_craft_remainders(pmgr.players[c.player_idx], drop_store, rems[..], rem_cnt);
+                    }
+                    if hidx == pmgr.players[c.player_idx].selected_slot || hidx == player::SLOT_OFFHAND_LEGACY {
+                        broadcast_player_equipment(s, pmgr, c);
+                    }
+                    let next_out = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+                    java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, next_out);
+                    for gi in grid_cnt {
+                        java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, gi + 1, c.craft_grid[gi as i64]);
+                    }
+                    send_conn(c, spkt);
+                    if is_table {
+                        sync_open_window_player_inv(c, win_id, 10, 37, pmgr.players[c.player_idx]);
+                    } else {
+                        sync_player_inv_and_cursor(c, pmgr.players[c.player_idx]);
+                    }
+                    return;
+                }
+            }
+            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, prev);
+            send_conn(c, spkt);
+            if is_table {
+                sync_open_window_player_inv(c, win_id, 10, 37, pmgr.players[c.player_idx]);
+            } else {
+                sync_player_inv_and_cursor(c, pmgr.players[c.player_idx]);
+            }
+        } else if mode == CLICK_MODE_THROW {
+            let prev = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+            if item::is_empty(c.cursor) && !item::is_empty(prev) {
+                var rems: item::ItemStack[9] = [item::ItemStack {}; 9];
+                let crafted, crafted_ok, rem_cnt = crafting::craft_once_with_remainders(c.craft_grid[..grid_cnt as i64], grid_w, grid_h, rems[..]);
+                if crafted_ok {
+                    let p .= pmgr.players[c.player_idx];
+                    let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, crafted);
+                    var rem_inv_dirty = false;
+                    if rem_cnt > 0 {
+                        rem_inv_dirty = give_or_drop_craft_remainders(pmgr.players[c.player_idx], drop_store, rems[..], rem_cnt);
+                    }
+                    let next_out = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+                    var spkt: u8[>..] = [];
+                    java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, next_out);
+                    for gi in grid_cnt {
+                        java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, gi + 1, c.craft_grid[gi as i64]);
+                    }
+                    send_conn(c, spkt);
+                    if rem_inv_dirty {
+                        if is_table {
+                            sync_open_window_player_inv(c, win_id, 10, 37, pmgr.players[c.player_idx]);
+                        } else {
+                            sync_player_inv_and_cursor(c, pmgr.players[c.player_idx]);
+                        }
+                    }
+                    return;
+                }
+            }
+            var spkt: u8[>..] = [];
+            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, prev);
+            java_packets::encode_set_cursor_item(spkt, c.cursor);
+            send_conn(c, spkt);
+        } else if mode == CLICK_MODE_CLONE {
+            let prev = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+            let _ = try_clone_slot_to_cursor(pmgr.players[c.player_idx], c.cursor, prev);
+            var spkt: u8[>..] = [];
+            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, prev);
+            java_packets::encode_set_cursor_item(spkt, c.cursor);
+            send_conn(c, spkt);
+        } else {
+            let prev = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+            var spkt: u8[>..] = [];
+            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, prev);
+            java_packets::encode_set_cursor_item(spkt, c.cursor);
+            send_conn(c, spkt);
         }
     } else if slot >= 1 && slot <= grid_cnt {
         let gidx = (slot - 1) as i64;
@@ -201,8 +329,60 @@ fn handle_player_or_crafting_click(
             } else {
                 sync_player_inv_and_cursor(c, pmgr.players[c.player_idx]);
             }
-        } else {
+        } else if mode == CLICK_MODE_THROW {
+            if item::is_empty(c.cursor) && !item::is_empty(c.craft_grid[gidx]) {
+                let st = c.craft_grid[gidx];
+                let dcnt: u8 = if button == 1 { st.count } else { 1 };
+                let dstack = jslots_with_count(st, dcnt);
+                let p .= pmgr.players[c.player_idx];
+                let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
+                if dcnt >= st.count {
+                    c.craft_grid[gidx] = item::empty_stack();
+                } else {
+                    c.craft_grid[gidx].count -= dcnt;
+                }
+            }
+            let preview = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+            var spkt: u8[>..] = [];
+            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, c.craft_grid[gidx]);
+            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, preview);
+            java_packets::encode_set_cursor_item(spkt, c.cursor);
+            send_conn(c, spkt);
+        } else if mode == CLICK_MODE_SWAP && ((button >= 0 && button < player::HOTBAR_SIZE) || button == SWAP_BUTTON_OFFHAND) {
+            let hidx: i64 = if button == SWAP_BUTTON_OFFHAND { player::SLOT_OFFHAND_LEGACY } else { button };
+            let tmp = c.craft_grid[gidx];
+            c.craft_grid[gidx] = pmgr.players[c.player_idx].inventory[hidx];
+            pmgr.players[c.player_idx].inventory[hidx] = tmp;
+            if hidx == pmgr.players[c.player_idx].selected_slot || hidx == player::SLOT_OFFHAND_LEGACY {
+                broadcast_player_equipment(s, pmgr, c);
+            }
+            let preview = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+            var spkt: u8[>..] = [];
+            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, c.craft_grid[gidx]);
+            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, preview);
+            send_conn(c, spkt);
+            if is_table {
+                sync_open_window_player_inv(c, win_id, 10, 37, pmgr.players[c.player_idx]);
+            } else {
+                sync_player_inv_and_cursor(c, pmgr.players[c.player_idx]);
+            }
+        } else if mode == CLICK_MODE_CLONE {
+            let _ = try_clone_slot_to_cursor(pmgr.players[c.player_idx], c.cursor, c.craft_grid[gidx]);
+            let preview = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+            var spkt: u8[>..] = [];
+            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, c.craft_grid[gidx]);
+            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, preview);
+            java_packets::encode_set_cursor_item(spkt, c.cursor);
+            send_conn(c, spkt);
+        } else if mode == CLICK_MODE_PICKUP && (button == 0 || button == 1) {
             apply_slot_click(c.craft_grid[gidx], c.cursor, button);
+            let preview = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+            var spkt: u8[>..] = [];
+            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, c.craft_grid[gidx]);
+            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, preview);
+            java_packets::encode_set_cursor_item(spkt, c.cursor);
+            send_conn(c, spkt);
+        } else {
             let preview = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
             var spkt: u8[>..] = [];
             java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, c.craft_grid[gidx]);
@@ -224,19 +404,21 @@ fn handle_player_or_crafting_click(
         }
         if inv_idx >= 0 && inv_idx <= player::SLOT_OFFHAND_LEGACY {
             if mode == CLICK_MODE_THROW {
-                let st = pmgr.players[c.player_idx].inventory[inv_idx];
-                if !item::is_empty(st) {
-                    let dcnt: u8 = if button == 1 { st.count } else { 1 };
-                    let dstack = item::ItemStack { item_id: st.item_id, count: dcnt, durability: st.durability, potion_id: st.potion_id };
-                    let p .= pmgr.players[c.player_idx];
-                    let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
-                    if dcnt >= st.count {
-                        pmgr.players[c.player_idx].inventory[inv_idx] = item::empty_stack();
-                    } else {
-                        pmgr.players[c.player_idx].inventory[inv_idx].count -= dcnt;
-                    }
-                    if inv_idx >= player::SLOT_BOOTS || inv_idx == pmgr.players[c.player_idx].selected_slot {
-                        broadcast_player_equipment(s, pmgr, c);
+                if item::is_empty(c.cursor) {
+                    let st = pmgr.players[c.player_idx].inventory[inv_idx];
+                    if !item::is_empty(st) {
+                        let dcnt: u8 = if button == 1 { st.count } else { 1 };
+                        let dstack = item::ItemStack { item_id: st.item_id, count: dcnt, durability: st.durability, potion_id: st.potion_id };
+                        let p .= pmgr.players[c.player_idx];
+                        let _ = drops::spawn_from_player_dim(drop_store, p.dim, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
+                        if dcnt >= st.count {
+                            pmgr.players[c.player_idx].inventory[inv_idx] = item::empty_stack();
+                        } else {
+                            pmgr.players[c.player_idx].inventory[inv_idx].count -= dcnt;
+                        }
+                        if inv_idx >= player::SLOT_BOOTS || inv_idx == pmgr.players[c.player_idx].selected_slot {
+                            broadcast_player_equipment(s, pmgr, c);
+                        }
                     }
                 }
             } else if mode == CLICK_MODE_QUICK_MOVE {
@@ -304,10 +486,12 @@ fn handle_player_or_crafting_click(
                 }
             } else if mode == CLICK_MODE_SWAP && ((button >= 0 && button < player::HOTBAR_SIZE) || button == SWAP_BUTTON_OFFHAND) {
                 let hidx: i64 = if button == SWAP_BUTTON_OFFHAND { player::SLOT_OFFHAND_LEGACY } else { button };
-                let can_swap = !(is_player_win && inv_idx >= player::SLOT_BOOTS && inv_idx <= player::SLOT_HELMET && !can_place_in_armor_slot(inv_idx, pmgr.players[c.player_idx].inventory[hidx].item_id));
+                let incoming = pmgr.players[c.player_idx].inventory[hidx];
+                let is_armor_slot = is_player_win && inv_idx >= player::SLOT_BOOTS && inv_idx <= player::SLOT_HELMET;
+                let can_swap = !is_armor_slot || item::is_empty(incoming) || (can_place_in_armor_slot(inv_idx, incoming.item_id) && incoming.count <= 1);
                 if can_swap {
                     let tmp = pmgr.players[c.player_idx].inventory[inv_idx];
-                    pmgr.players[c.player_idx].inventory[inv_idx] = pmgr.players[c.player_idx].inventory[hidx];
+                    pmgr.players[c.player_idx].inventory[inv_idx] = incoming;
                     pmgr.players[c.player_idx].inventory[hidx] = tmp;
                     broadcast_player_equipment(s, pmgr, c);
                 }
@@ -317,9 +501,15 @@ fn handle_player_or_crafting_click(
                     sync_player_inv_and_cursor(c, pmgr.players[c.player_idx]);
                 }
                 return;
-            } else {
-                let armor_reject = is_player_win && inv_idx >= player::SLOT_BOOTS && inv_idx <= player::SLOT_HELMET && !item::is_empty(c.cursor) && !can_place_in_armor_slot(inv_idx, c.cursor.item_id);
-                if !armor_reject {
+            } else if mode == CLICK_MODE_CLONE {
+                let _ = try_clone_slot_to_cursor(pmgr.players[c.player_idx], c.cursor, pmgr.players[c.player_idx].inventory[inv_idx]);
+            } else if mode == CLICK_MODE_PICKUP && (button == 0 || button == 1) {
+                let is_armor_slot = is_player_win && inv_idx >= player::SLOT_BOOTS && inv_idx <= player::SLOT_HELMET;
+                if is_armor_slot {
+                    if apply_armor_slot_pickup_click(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, button, inv_idx) {
+                        broadcast_player_equipment(s, pmgr, c);
+                    }
+                } else {
                     apply_slot_click(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, button);
                     if inv_idx >= player::SLOT_BOOTS || inv_idx == pmgr.players[c.player_idx].selected_slot {
                         broadcast_player_equipment(s, pmgr, c);
@@ -492,9 +682,12 @@ fn handle_container_click(
     let win_id, _, slot, button, mode, ok = java_packets::decode_container_click(payload);
     if !ok { return; }
     c.state_id++;
-    // BH-R1-182: Enforce reach and block-existence validation (Vanilla AbstractContainerMenu.stillValid)
-    // for all non-player windows before processing drags, outside drops, or slot clicks.
-    if win_id != 0 {
+    // BH-R1-182 & BH-R1-190: Reject mismatched window IDs (including win_id == 0 while a
+    // container window is open) and enforce reach/block-existence validation (Vanilla
+    // AbstractContainerMenu.stillValid) for non-player windows before drags, drops, or clicks.
+    if win_id == 0 {
+        if c.open_window_id != 0 { return; }
+    } else {
         if c.open_window_id <= 0 || win_id != c.open_window_id { return; }
         if !java_open_container_still_valid(c, w, pmgr.players[c.player_idx]) {
             close_open_barrel_for_conn(s, c, w, pmgr);
@@ -508,7 +701,7 @@ fn handle_container_click(
         return;
     }
     // Drop cursor outside window (slot == -999)
-    if slot == CONTAINER_SLOT_OUTSIDE && mode == CLICK_MODE_PICKUP && !item::is_empty(c.cursor) {
+    if slot == CONTAINER_SLOT_OUTSIDE && mode == CLICK_MODE_PICKUP && (button == 0 || button == 1) && !item::is_empty(c.cursor) {
         let drop_cnt: u8 = if button == 1 { 1 } else { c.cursor.count };
         let dstack = item::ItemStack { item_id: c.cursor.item_id, count: drop_cnt, durability: c.cursor.durability, potion_id: c.cursor.potion_id };
         let p .= pmgr.players[c.player_idx];
@@ -540,7 +733,7 @@ fn handle_container_click(
         || c.open_window_type == MENU_TYPE_LOOM
         || c.open_window_type == MENU_TYPE_CARTOGRAPHY_TABLE
         || c.open_window_type == MENU_TYPE_BEACON);
-    let is_player_win = win_id == 0;
+    let is_player_win = win_id == 0 && c.open_window_id == 0;
     if is_chest {
         handle_chest_container_click(c, win_id, slot, button, mode, pmgr, drop_store, containers);
     } else if is_furnace {

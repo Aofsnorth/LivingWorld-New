@@ -73,7 +73,20 @@ const DTLS_TRANSCRIPT_CAP:      i64 = 12288;
 const DTLS_FLIGHT4_CAP:         i64 = 4096;
 const DTLS_REASM_CAP:           i64 = 4096;
 const DTLS_SCTP_SEG_MAX:        i64 = 1100;
+const DTLS_SCTP_TXQ_SLOTS:      i64 = 512;
 const DTLS_SCTP_RETX_BUDGET_NS: i64 = 4000000; // 4ms cap so SCTP retx never stalls the 50ms tick loop
+
+struct DtlsSctpTxEntry {
+    remaining: u8       = 0,
+    len:       u16      = 0,
+    data:      u8[1100] = [0; 1100],
+}
+
+struct DtlsSctpTxQueue {
+    head:    i64                  = 0,
+    count:   i64                  = 0,
+    entries: DtlsSctpTxEntry[512] = [DtlsSctpTxEntry {}; 512],
+}
 
 struct DtlsSession {
     epoch:                u16         = 0,
@@ -128,13 +141,15 @@ struct DtlsSession {
 }
 
 // Lazily grown per active NetherNet peer slot so idle servers allocate 0 bytes.
-var g_dtls:      DtlsSession[>..]  = [];
-var g_sctp_retx: SctpRetxRing[>..] = [];
+var g_dtls:      DtlsSession[>..]     = [];
+var g_sctp_retx: SctpRetxRing[>..]    = [];
+var g_sctp_txq:  DtlsSctpTxQueue[>..] = [];
 
 // Static zero templates in module storage to avoid ~439.7 KiB of stack-temporary
 // struct literals inside `dtls_ensure_slot` (VP-PF03).
-var g_dtls_zero:      DtlsSession  = DtlsSession {};
-var g_sctp_retx_zero: SctpRetxRing = SctpRetxRing {};
+var g_dtls_zero:      DtlsSession     = DtlsSession {};
+var g_sctp_retx_zero: SctpRetxRing    = SctpRetxRing {};
+var g_sctp_txq_zero:  DtlsSctpTxQueue = DtlsSctpTxQueue {};
 
 // Non-aliasing module-level scratch buffers for transient DTLS record, KDF, and SCTP TX work.
 var g_dtls_hs_hdr:        u8[>..] = [];
@@ -149,6 +164,7 @@ var g_dtls_kdf_seed:      u8[>..] = [];
 var g_dtls_kdf_out:       u8[>..] = [];
 var g_dtls_sctp_pkt:      u8[>..] = [];
 var g_dtls_tx_pkt:        u8[>..] = [];
+var g_dtls_txq_seg:       u8[>..] = [];
 var g_dtls_retx_pkt:      u8[>..] = [];
 var g_dtls_retx_tx_pkt:   u8[>..] = [];
 var g_dtls_addr_tag_tmp:  u8[>..] = [];
@@ -189,6 +205,9 @@ fn dtls_ensure_slot(slot: i64) -> bool {
     }
     while g_sctp_retx.len <= slot {
         g_sctp_retx.push(g_sctp_retx_zero);
+    }
+    while g_sctp_txq.len <= slot {
+        g_sctp_txq.push(g_sctp_txq_zero);
     }
     dtls_sync_slot_peer_addr_tag(slot);
     return true;
@@ -294,6 +313,10 @@ fn dtls_reset_slot(slot: i64) {
                 g_sctp_retx[slot].entries[i].sent_ns = 0;
             }
         }
+    }
+    if slot >= 0 && slot < g_sctp_txq.len {
+        g_sctp_txq[slot].head = 0;
+        g_sctp_txq[slot].count = 0;
     }
 }
 
@@ -519,74 +542,186 @@ fn dtls_encrypt_app_data(sess: DtlsSession&, plain: const u8[:], out: u8[>..]&) 
     return dtls_encrypt_record(sess, DTLS_CT_APP_DATA, plain, out);
 }
 
+fn dtls_sctp_estimated_pkt_len(seg_len: i64) -> i64 {
+    let chunk_len = SCTP_DATA_HDR_LEN + 1 + seg_len;
+    let padded_chunk = ((chunk_len + 3) / 4) * 4;
+    return SCTP_HEADER_LEN + padded_chunk;
+}
+
+fn dtls_sctp_retx_has_slot(nn_slot: i64) -> bool {
+    if nn_slot < 0 || nn_slot >= g_dtls.len || nn_slot >= g_sctp_retx.len { return false; }
+    if (g_dtls[nn_slot].sctp.unacked_count as i64) >= SCTP_RETX_SLOTS { return false; }
+    let next_slot = (g_dtls[nn_slot].sctp.local_tsn & SCTP_RETX_MASK) as i64;
+    return !g_sctp_retx[nn_slot].entries[next_slot].valid;
+}
+
+fn dtls_sctp_can_transmit(nn_slot: i64, seg_len: i64) -> bool {
+    if nn_slot < 0 || nn_slot >= g_dtls.len || nn_slot >= g_sctp_retx.len { return false; }
+    if g_dtls[nn_slot].state != DTLS_STATE_ESTABLISHED || !g_dtls[nn_slot].sctp.established || g_dtls[nn_slot].close_requested {
+        return false;
+    }
+    if g_dtls[nn_slot].tx_seq >= DTLS_MAX_SEQ {
+        g_dtls[nn_slot].close_requested = true;
+        return false;
+    }
+    if !dtls_sctp_retx_has_slot(nn_slot) { return false; }
+    return sctp_can_send_data(g_dtls[nn_slot].sctp, dtls_sctp_estimated_pkt_len(seg_len));
+}
+
+fn dtls_sctp_txq_push(nn_slot: i64, remaining: u8, seg: const u8[:]) -> bool {
+    if nn_slot < 0 || nn_slot >= g_sctp_txq.len { return false; }
+    if seg.len < 0 || seg.len > DTLS_SCTP_SEG_MAX { return false; }
+    if g_sctp_txq[nn_slot].count >= DTLS_SCTP_TXQ_SLOTS { return false; }
+    let tail = (g_sctp_txq[nn_slot].head + g_sctp_txq[nn_slot].count) % DTLS_SCTP_TXQ_SLOTS;
+    g_sctp_txq[nn_slot].entries[tail].remaining = remaining;
+    g_sctp_txq[nn_slot].entries[tail].len = seg.len as u16;
+    for i in seg.len {
+        g_sctp_txq[nn_slot].entries[tail].data[i] = seg[i];
+    }
+    g_sctp_txq[nn_slot].count++;
+    return true;
+}
+
+fn dtls_send_sctp_segment(
+    s:         Server&,
+    nn_slot:   i64,
+    host:      const u8[:],
+    rport:     i32,
+    remaining: u8,
+    seg:       const u8[:],
+    now_ns:    i64,
+) -> bool {
+    if !dtls_sctp_can_transmit(nn_slot, seg.len) { return false; }
+    let src_port = g_dtls[nn_slot].sctp_src_port;
+    let dst_port = g_dtls[nn_slot].sctp_dst_port;
+    g_dtls_sctp_pkt.clear();
+    let seg_tsn = g_dtls[nn_slot].sctp.local_tsn;
+    if !sctp_build_data_packet(
+        g_dtls[nn_slot].sctp,
+        src_port,
+        dst_port,
+        true,
+        remaining,
+        seg,
+        g_dtls_sctp_pkt,
+    ) {
+        return false;
+    }
+    if !sctp_retx_record(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, seg_tsn, g_dtls_sctp_pkt, now_ns) {
+        return false;
+    }
+    g_dtls_tx_pkt.clear();
+    if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_sctp_pkt, g_dtls_tx_pkt) {
+        let _ = net::udp_sendto(s.udp_fd, host, rport, g_dtls_tx_pkt);
+        return true;
+    }
+    return false;
+}
+
+fn dtls_drain_sctp_txq(
+    s:         Server&,
+    nn_slot:   i64,
+    host:      const u8[:],
+    rport:     i32,
+    now_ns:    i64,
+    budget_t0: i64,
+) -> i32 {
+    if s.udp_fd < 0 || nn_slot < 0 || nn_slot >= g_dtls.len || nn_slot >= g_sctp_retx.len || nn_slot >= g_sctp_txq.len {
+        return 0;
+    }
+    var sent: i32 = 0;
+    while g_sctp_txq[nn_slot].count > 0 {
+        let idx = g_sctp_txq[nn_slot].head;
+        let seg_len = g_sctp_txq[nn_slot].entries[idx].len as i64;
+        if !dtls_sctp_can_transmit(nn_slot, seg_len) {
+            break;
+        }
+        let rem = g_sctp_txq[nn_slot].entries[idx].remaining;
+        g_dtls_txq_seg.clear();
+        for i in seg_len {
+            g_dtls_txq_seg.push(g_sctp_txq[nn_slot].entries[idx].data[i]);
+        }
+        if !dtls_send_sctp_segment(s, nn_slot, host, rport, rem, g_dtls_txq_seg, now_ns) {
+            break;
+        }
+        g_sctp_txq[nn_slot].head = (idx + 1) % DTLS_SCTP_TXQ_SLOTS;
+        g_sctp_txq[nn_slot].count--;
+        sent++;
+        if budget_t0 > 0 && (clock_ns() - budget_t0) >= DTLS_SCTP_RETX_BUDGET_NS {
+            break;
+        }
+    }
+    return sent;
+}
+
 // Sends a Bedrock GamePacket batch reliably over an established NetherNet DTLS+SCTP peer.
+// Obeys SCTP cwnd, peer_rwnd, and retx-ring occupancy via `sctp_can_send_data`; excess segments
+// queue in strict FIFO order and drain on SACK/tick once window and ring capacity open.
 fn dtls_send_nethernet_reliable(s: Server&, peer_idx: i64, payload: const u8[:]) {
     if s.udp_fd < 0 || peer_idx < 0 || peer_idx >= s.peers.len { return; }
     let nn_slot = s.peers[peer_idx].nn_slot;
-    if nn_slot < 0 || nn_slot >= g_dtls.len { return; }
+    if nn_slot < 0 || nn_slot >= g_dtls.len || nn_slot >= g_sctp_retx.len || nn_slot >= g_sctp_txq.len { return; }
     if g_dtls[nn_slot].state != DTLS_STATE_ESTABLISHED || !g_dtls[nn_slot].sctp.established || g_dtls[nn_slot].close_requested {
         return;
     }
 
-    let src_port = g_dtls[nn_slot].sctp_src_port;
-    let dst_port = g_dtls[nn_slot].sctp_dst_port;
     // NetherNet drops the RakNet 0xFE GamePacket batch prefix; strip it when callers pass 0xFE-wrapped batches.
     let wire = if payload.len > 1 && payload[0] == RAK_GAME_BATCH_PREFIX { payload[1..] } else { payload };
-    let now_ns = time_ns();
-    if wire.len == 0 {
-        g_dtls_sctp_pkt.clear();
-        let seg_tsn = g_dtls[nn_slot].sctp.local_tsn;
-        if sctp_build_data_packet(g_dtls[nn_slot].sctp, src_port, dst_port, true, 0, wire, g_dtls_sctp_pkt) {
-            if nn_slot < g_sctp_retx.len {
-                let _ = sctp_retx_record(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, seg_tsn, g_dtls_sctp_pkt, now_ns);
-            }
-            g_dtls_tx_pkt.clear();
-            if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_sctp_pkt, g_dtls_tx_pkt) {
-                let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, g_dtls_tx_pkt);
-            }
-        }
-        return;
-    }
-
-    let total_segs = (wire.len + DTLS_SCTP_SEG_MAX - 1) / DTLS_SCTP_SEG_MAX;
+    let total_segs: i64 = if wire.len == 0 {
+        1
+    } else {
+        (wire.len + DTLS_SCTP_SEG_MAX - 1) / DTLS_SCTP_SEG_MAX
+    };
     if total_segs > 256 { return; }
     if g_dtls[nn_slot].tx_seq >= DTLS_MAX_SEQ || DTLS_MAX_SEQ - g_dtls[nn_slot].tx_seq < (total_segs as! u64) {
         g_dtls[nn_slot].close_requested = true;
         return;
     }
+
+    let now_ns = time_ns();
+    if g_sctp_txq[nn_slot].count > 0 {
+        let _ = dtls_drain_sctp_txq(s, nn_slot, s.peers[peer_idx].host, s.peers[peer_idx].port, now_ns, 0);
+    }
+
+    // Reject atomically if a queued backlog cannot fit the entire message without breaking segment framing.
+    if g_sctp_txq[nn_slot].count > 0 && g_sctp_txq[nn_slot].count + total_segs > DTLS_SCTP_TXQ_SLOTS {
+        return;
+    }
+
+    var queuing = g_sctp_txq[nn_slot].count > 0;
     var seg_idx: i64 = 0;
     var pos:     i64 = 0;
     while seg_idx < total_segs {
-        let end = if pos + DTLS_SCTP_SEG_MAX < wire.len {
+        let end = if wire.len == 0 {
+            0
+        } else if pos + DTLS_SCTP_SEG_MAX < wire.len {
             pos + DTLS_SCTP_SEG_MAX
         } else {
             wire.len
         };
         let remaining = (total_segs - 1 - seg_idx) as u8;
-        g_dtls_sctp_pkt.clear();
-        let seg_tsn = g_dtls[nn_slot].sctp.local_tsn;
-        if sctp_build_data_packet(
-            g_dtls[nn_slot].sctp,
-            src_port,
-            dst_port,
-            true,
-            remaining,
-            wire[pos..end],
-            g_dtls_sctp_pkt,
-        ) {
-            if nn_slot < g_sctp_retx.len {
-                let _ = sctp_retx_record(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, seg_tsn, g_dtls_sctp_pkt, now_ns);
+        let seg = if wire.len == 0 { wire } else { wire[pos..end] };
+        if !queuing {
+            if !dtls_send_sctp_segment(s, nn_slot, s.peers[peer_idx].host, s.peers[peer_idx].port, remaining, seg, now_ns) {
+                if g_dtls[nn_slot].close_requested { return; }
+                queuing = true;
+                if !dtls_sctp_txq_push(nn_slot, remaining, seg) { return; }
             }
-            g_dtls_tx_pkt.clear();
-            if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_sctp_pkt, g_dtls_tx_pkt) {
-                let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, g_dtls_tx_pkt);
-            } else {
-                return;
-            }
+        } else {
+            if !dtls_sctp_txq_push(nn_slot, remaining, seg) { return; }
         }
         pos = end;
         seg_idx++;
     }
+}
+
+// Returns queued outbound SCTP DATA segments awaiting cwnd/peer_rwnd/ring capacity for a live NetherNet slot.
+fn dtls_sctp_queued(nn_slot: i64) -> i64 {
+    if nn_slot < 0 || nn_slot >= g_dtls.len || nn_slot >= g_sctp_txq.len { return 0; }
+    if g_dtls[nn_slot].state != DTLS_STATE_ESTABLISHED || !g_dtls[nn_slot].sctp.established || g_dtls[nn_slot].close_requested {
+        return 0;
+    }
+    return g_sctp_txq[nn_slot].count;
 }
 
 // Returns un-ACKed SCTP DATA segments currently in flight for a live NetherNet slot.
@@ -611,19 +746,25 @@ fn dtls_sctp_flight_size(nn_slot: i64) -> i64 {
 fn dtls_flush_sctp_fast_retx(s: Server&, nn_slot: i64, host: const u8[:], rport: i32, now_ns: i64) {
     if s.udp_fd < 0 || nn_slot < 0 || nn_slot >= g_dtls.len || nn_slot >= g_sctp_retx.len { return; }
     if g_dtls[nn_slot].state != DTLS_STATE_ESTABLISHED || !g_dtls[nn_slot].sctp.established || g_dtls[nn_slot].close_requested { return; }
-    if g_dtls[nn_slot].sctp.unacked_count <= 0 { return; }
+    let has_queued = nn_slot < g_sctp_txq.len && g_sctp_txq[nn_slot].count > 0;
+    if g_dtls[nn_slot].sctp.unacked_count <= 0 && !has_queued { return; }
     let budget_t0 = clock_ns();
     g_dtls_retx_pkt.clear();
     var sent: i32 = 0;
-    while sent < 16 && sctp_pop_fast_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, g_dtls_retx_pkt) {
-        g_dtls_retx_tx_pkt.clear();
-        if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_retx_pkt, g_dtls_retx_tx_pkt) {
-            let _ = net::udp_sendto(s.udp_fd, host, rport, g_dtls_retx_tx_pkt);
-        } else {
-            return;
+    if g_dtls[nn_slot].sctp.unacked_count > 0 {
+        while sent < 16 && sctp_pop_fast_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, g_dtls_retx_pkt) {
+            g_dtls_retx_tx_pkt.clear();
+            if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_retx_pkt, g_dtls_retx_tx_pkt) {
+                let _ = net::udp_sendto(s.udp_fd, host, rport, g_dtls_retx_tx_pkt);
+            } else {
+                return;
+            }
+            sent++;
+            if (clock_ns() - budget_t0) >= DTLS_SCTP_RETX_BUDGET_NS { return; }
         }
-        sent++;
-        if (clock_ns() - budget_t0) >= DTLS_SCTP_RETX_BUDGET_NS { return; }
+    }
+    if !g_dtls[nn_slot].close_requested && nn_slot < g_sctp_txq.len && g_sctp_txq[nn_slot].count > 0 {
+        let _ = dtls_drain_sctp_txq(s, nn_slot, host, rport, now_ns, budget_t0);
     }
 }
 
@@ -638,28 +779,34 @@ fn dtls_tick_sctp_retx(s: Server&) {
         let nn_slot = s.peers[pi].nn_slot;
         if nn_slot < 0 || nn_slot >= g_dtls.len || nn_slot >= g_sctp_retx.len { continue; }
         if g_dtls[nn_slot].state != DTLS_STATE_ESTABLISHED || !g_dtls[nn_slot].sctp.established || g_dtls[nn_slot].close_requested { continue; }
-        if g_dtls[nn_slot].sctp.unacked_count <= 0 { continue; }
+        let has_queued = nn_slot < g_sctp_txq.len && g_sctp_txq[nn_slot].count > 0;
+        if g_dtls[nn_slot].sctp.unacked_count <= 0 && !has_queued { continue; }
         var sent: i32 = 0;
-        while sent < 16 && sctp_pop_fast_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, g_dtls_retx_pkt) {
-            g_dtls_retx_tx_pkt.clear();
-            if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_retx_pkt, g_dtls_retx_tx_pkt) {
-                let _ = net::udp_sendto(s.udp_fd, s.peers[pi].host, s.peers[pi].port, g_dtls_retx_tx_pkt);
-            } else {
-                break;
+        if g_dtls[nn_slot].sctp.unacked_count > 0 {
+            while sent < 16 && sctp_pop_fast_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, g_dtls_retx_pkt) {
+                g_dtls_retx_tx_pkt.clear();
+                if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_retx_pkt, g_dtls_retx_tx_pkt) {
+                    let _ = net::udp_sendto(s.udp_fd, s.peers[pi].host, s.peers[pi].port, g_dtls_retx_tx_pkt);
+                } else {
+                    break;
+                }
+                sent++;
+                if (clock_ns() - budget_t0) >= DTLS_SCTP_RETX_BUDGET_NS { return; }
             }
-            sent++;
-            if (clock_ns() - budget_t0) >= DTLS_SCTP_RETX_BUDGET_NS { return; }
+            if g_dtls[nn_slot].close_requested { continue; }
+            while sent < 32 && sctp_pop_rto_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, g_dtls_retx_pkt) {
+                g_dtls_retx_tx_pkt.clear();
+                if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_retx_pkt, g_dtls_retx_tx_pkt) {
+                    let _ = net::udp_sendto(s.udp_fd, s.peers[pi].host, s.peers[pi].port, g_dtls_retx_tx_pkt);
+                } else {
+                    break;
+                }
+                sent++;
+                if (clock_ns() - budget_t0) >= DTLS_SCTP_RETX_BUDGET_NS { return; }
+            }
         }
-        if g_dtls[nn_slot].close_requested { continue; }
-        while sent < 32 && sctp_pop_rto_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, g_dtls_retx_pkt) {
-            g_dtls_retx_tx_pkt.clear();
-            if dtls_encrypt_app_data(g_dtls[nn_slot], g_dtls_retx_pkt, g_dtls_retx_tx_pkt) {
-                let _ = net::udp_sendto(s.udp_fd, s.peers[pi].host, s.peers[pi].port, g_dtls_retx_tx_pkt);
-            } else {
-                break;
-            }
-            sent++;
-            if (clock_ns() - budget_t0) >= DTLS_SCTP_RETX_BUDGET_NS { return; }
+        if !g_dtls[nn_slot].close_requested && nn_slot < g_sctp_txq.len && g_sctp_txq[nn_slot].count > 0 {
+            let _ = dtls_drain_sctp_txq(s, nn_slot, s.peers[pi].host, s.peers[pi].port, now_ns, budget_t0);
         }
     }
 }

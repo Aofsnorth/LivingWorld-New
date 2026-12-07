@@ -251,13 +251,36 @@ fn mark_pack_chunk_sent(download: PackDownload&, chunk: u32) {
     }
 }
 
-fn disconnect_resource_pack_peer(s: Server&, peer_idx: i64, reason: const u8[:]) {
-    var disc: u8[>..] = [];
-    bedrock_packets::encode_disconnect(disc, reason);
-    send_reliable(s, peer_idx, disc);
+fn disconnect_resource_pack_peer(s: Server&, peer_idx: i64, reason: const u8[:], pmgr: player::Manager&) {
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect { return; }
+    g_pack_pkt_buf.clear();
+    if s.peers[peer_idx].compression_enabled {
+        bedrock_packets::encode_disconnect(g_pack_pkt_buf, reason);
+    } else {
+        bedrock_packets::encode_disconnect_raw(g_pack_pkt_buf, reason);
+    }
+    send_reliable(s, peer_idx, g_pack_pkt_buf);
+    s.peers[peer_idx].logged_in = false;
+    s.peers[peer_idx].spawned = false;
+    s.peers[peer_idx].rp_stack_sent = false;
+    s.peers[peer_idx].start_game_sent = false;
+    s.peers[peer_idx].initial_radius_sent = false;
     s.peers[peer_idx].pack_downloads.clear();
     reset_peer_pack_state(peer_idx);
-    s.peers[peer_idx].pending_disconnect = true;
+    if s.peers[peer_idx].is_nethernet || (s.udp_fd >= 0 && s.peers[peer_idx].port > 0) {
+        s.peers[peer_idx].pending_disconnect = true;
+    } else {
+        let pidx = s.peers[peer_idx].player_idx;
+        if pidx >= 0 && pidx < pmgr.players.len {
+            pmgr.players[pidx].online = false;
+            player::release_skin_slot(pmgr, pidx);
+        }
+        s.peers[peer_idx].pending_disconnect = false;
+        s.peers[peer_idx].active = false;
+        s.peers[peer_idx].connected = false;
+        s.peers[peer_idx].compression_enabled = false;
+        s.peers[peer_idx].player_idx = -1;
+    }
 }
 
 fn append_hex_preview(out: u8[>..]&, data: const u8[:], max_bytes: i64) {
@@ -273,6 +296,7 @@ fn append_hex_preview(out: u8[>..]&, data: const u8[:], max_bytes: i64) {
 }
 
 fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&) {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
     if !s.peers[peer_idx].active || !s.peers[peer_idx].logged_in || s.peers[peer_idx].start_game_sent || s.peers[peer_idx].pending_disconnect { return; }
     let status, ok_s = bedrock_packets::decode_resource_pack_client_response(body);
     if !ok_s {
@@ -281,16 +305,16 @@ fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:]
         append_hex_preview(g_pack_log_buf, body, 64);
         g_pack_log_buf.push(')');
         logging::warn("bedrock", g_pack_log_buf);
-        disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack response");
+        disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack response", pmgr);
         return;
     }
     if status == RP_RESP_REFUSED {
         // Cancel / Refused: disconnect cleanly
-        disconnect_resource_pack_peer(s, peer_idx, "Resource pack download cancelled");
+        disconnect_resource_pack_peer(s, peer_idx, "Resource pack download cancelled", pmgr);
     } else if status == RP_RESP_SEND_PACKS {
         if s.peers[peer_idx].rp_stack_sent {
             logging::warn("bedrock", "Out-of-order ResourcePackClientResponse status 1 after ResourcePackStack");
-            disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack state");
+            disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack state", pmgr);
             return;
         }
         // Downloading (SendPacks): send ResourcePackDataInfo (0x52) once per unique requested pack.
@@ -303,7 +327,7 @@ fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:]
             append_hex_preview(g_pack_log_buf, body, 64);
             g_pack_log_buf.push(')');
             logging::warn("bedrock", g_pack_log_buf);
-            disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack request");
+            disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack request", pmgr);
             return;
         }
         if req_ids.len == 0 {
@@ -319,7 +343,7 @@ fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:]
                 var wlog: u8[>..] = [];
                 format(wlog, "ResourcePackClientResponse requested unknown pack: ", req_ids[i]);
                 logging::warn("bedrock", wlog);
-                disconnect_resource_pack_peer(s, peer_idx, "Unknown resource pack requested");
+                disconnect_resource_pack_peer(s, peer_idx, "Unknown resource pack requested", pmgr);
                 return;
             }
             let pk .= resourcepack::g_packs.packs[idx];
@@ -328,7 +352,7 @@ fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:]
                 var clog: u8[>..] = [];
                 format(clog, "ResourcePackClientResponse invalid chunk count ", count, " for ", req_ids[i]);
                 logging::warn("bedrock", clog);
-                disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack chunk count");
+                disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack chunk count", pmgr);
                 return;
             }
             if find_pack_download(s.peers[peer_idx], idx) >= 0 { continue; }
@@ -337,7 +361,7 @@ fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:]
             if !duplicate {
                 if new_indices.len >= 32 {
                     logging::warn("bedrock", "ResourcePackClientResponse exceeded max pack downloads");
-                    disconnect_resource_pack_peer(s, peer_idx, "Too many resource packs requested");
+                    disconnect_resource_pack_peer(s, peer_idx, "Too many resource packs requested", pmgr);
                     return;
                 }
                 new_indices.push(idx);
@@ -346,12 +370,12 @@ fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:]
         }
         if new_indices.len == 0 && s.peers[peer_idx].pack_downloads.len > 0 {
             logging::warn("bedrock", "Repeated ResourcePackClientResponse status 1 for already-active packs");
-            disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack state");
+            disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack state", pmgr);
             return;
         }
         if s.peers[peer_idx].pack_downloads.len + new_indices.len > 32 {
             logging::warn("bedrock", "ResourcePackClientResponse exceeded max pack downloads");
-            disconnect_resource_pack_peer(s, peer_idx, "Too many resource packs requested");
+            disconnect_resource_pack_peer(s, peer_idx, "Too many resource packs requested", pmgr);
             return;
         }
         if s.peers[peer_idx].pack_downloads.len == 0 {
@@ -385,12 +409,12 @@ fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:]
     } else if status == RP_RESP_HAVE_ALL_PACKS {
         if s.peers[peer_idx].rp_stack_sent || s.peers[peer_idx].start_game_sent {
             logging::warn("bedrock", "Out-of-order ResourcePackClientResponse status 2");
-            disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack state");
+            disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack state", pmgr);
             return;
         }
         if !pack_downloads_complete(s.peers[peer_idx]) {
             logging::warn("bedrock", "ResourcePackClientResponse status 2 before pack downloads completed");
-            disconnect_resource_pack_peer(s, peer_idx, "Resource pack download incomplete");
+            disconnect_resource_pack_peer(s, peer_idx, "Resource pack download incomplete", pmgr);
             return;
         }
         s.peers[peer_idx].pack_downloads.clear();
@@ -405,7 +429,7 @@ fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:]
         // A cached pack still has to acknowledge the advertised stack.
         if !s.peers[peer_idx].rp_stack_sent {
             logging::warn("bedrock", "Out-of-order ResourcePackClientResponse status 3 before ResourcePackStack");
-            disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack state");
+            disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack state", pmgr);
             return;
         }
         s.peers[peer_idx].start_game_sent = true;
@@ -416,11 +440,12 @@ fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:]
         send_start_game_sequence(s, peer_idx, w, pmgr);
     } else {
         logging::warn("bedrock", "Unknown ResourcePackClientResponse status");
-        disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack response");
+        disconnect_resource_pack_peer(s, peer_idx, "Invalid resource pack response", pmgr);
     }
 }
 
 fn handle_resource_pack_chunk_request(s: Server&, peer_idx: i64, body: const u8[:]) {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
     if !s.peers[peer_idx].active || !s.peers[peer_idx].logged_in || s.peers[peer_idx].rp_stack_sent
         || s.peers[peer_idx].start_game_sent || s.peers[peer_idx].pending_disconnect { return; }
     var pack_id: u8[>..] = [];
@@ -453,16 +478,24 @@ fn handle_resource_pack_chunk_request(s: Server&, peer_idx: i64, body: const u8[
             logging::warn("bedrock", g_pack_log_buf);
             return;
         }
-        g_pack_state[peer_idx].retry_counts[transfer_idx]++;
         is_retry = true;
-        retry_num = g_pack_state[peer_idx].retry_counts[transfer_idx];
+        retry_num = g_pack_state[peer_idx].retry_counts[transfer_idx] + 1;
     }
 
     store_pack_req_id(peer_idx, transfer_idx, pack_id);
     let has_queued = peer_idx >= 0 && peer_idx < g_pack_state.len && g_pack_state[peer_idx].q_count > 0;
+    var accepted = false;
     if !has_queued && can_send_pack_chunk_now(s, peer_idx) {
-        let _ = send_pack_chunk_now(s, peer_idx, idx, transfer_idx, chunk_idx, pack_id, is_retry, retry_num);
-        return;
+        accepted = send_pack_chunk_now(s, peer_idx, idx, transfer_idx, chunk_idx, pack_id, is_retry, retry_num);
+    } else {
+        accepted = enqueue_pack_chunk(peer_idx, idx, transfer_idx, chunk_idx, is_retry, retry_num);
+        if !accepted {
+            g_pack_log_buf.clear();
+            format(g_pack_log_buf, "ResourcePackChunkRequest queue full (cap=", PACK_QUEUE_CAP, ") for ", pack_id, " chunk=", chunk_idx);
+            logging::warn("bedrock", g_pack_log_buf);
+        }
     }
-    let _ = enqueue_pack_chunk(peer_idx, idx, transfer_idx, chunk_idx, is_retry, retry_num);
+    if accepted && is_retry && ensure_pack_state(peer_idx) {
+        g_pack_state[peer_idx].retry_counts[transfer_idx] = retry_num;
+    }
 }

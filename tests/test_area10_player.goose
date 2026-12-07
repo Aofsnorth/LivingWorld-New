@@ -1293,20 +1293,20 @@ fn test_w13_p03_vitals_regen_edge_cases() {
     for _ in 80 { player::tick_all_with_rules(pmgr, 1, true); }
     assert(abs(p.health - 10.0) < 0.001); // capped at 10 HP on Easy
 
-    // Normal cap at 1 HP + Resistance II (40% reduction -> 0.6 HP damage)
+    // Normal cap at 1 HP: starvation bypasses Resistance (DamageTypeTags.BYPASSES_RESISTANCE, BH-R1-175)
     p.health = 2.0;
     p.invuln_ticks = 0;
     assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 1, 200));
     p.hunger_state = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0 };
     for _ in 80 { player::tick_all_with_rules(pmgr, 2, true); }
-    assert(abs(p.health - 1.4) < 0.001);
-    // Resistance V (100% reduction) blocks starvation completely with no hurt frames
+    assert(abs(p.health - 1.0) < 0.001);
+    // Normal difficulty caps starvation at 1 HP even with Resistance V
     assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 4, 200));
     p.invuln_ticks = 0;
     p.pending_hurt = false;
     p.hunger_state = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0 };
     for _ in 80 { player::tick_all_with_rules(pmgr, 2, true); }
-    assert(abs(p.health - 1.4) < 0.001 && !p.pending_hurt && p.invuln_ticks == 0);
+    assert(abs(p.health - 1.0) < 0.001 && !p.pending_hurt && p.invuln_ticks == 0);
     player::clear_effects(p);
 
     // Absorption absorbs starvation damage before HP

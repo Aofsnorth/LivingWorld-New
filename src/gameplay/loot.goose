@@ -215,6 +215,18 @@ fn block_fortune_mode(block_id: u16) -> u8 {
     return 0;
 }
 
+fn push_split_stacks(out_drops: item::ItemStack[>..]&, item_id: u16, qty: i32) {
+    if qty <= 0 || item_id == item::ITEM_AIR { return; }
+    let max_st = item::max_stack(item_id) as i32;
+    let cap = if max_st > 0 { max_st } else { 64 };
+    var rem = qty;
+    while rem > 0 {
+        let take = if rem > cap { cap } else { rem };
+        out_drops.push(item::ItemStack { item_id: item_id, count: take as u8 });
+        rem -= take;
+    }
+}
+
 fn eval_block_loot_with_tool(
     block_id:      u16,
     with_shears:   bool,
@@ -351,11 +363,8 @@ fn eval_block_loot_with_tool(
                 }
             }
         }
-        let max_st = item::max_stack(item_id) as i32;
-        let cap = if max_st > 0 { max_st } else { 64 };
-        if qty > cap { qty = cap; }
         if qty > 0 {
-            out_drops.push(item::ItemStack { item_id: item_id, count: qty as u8 });
+            push_split_stacks(out_drops, item_id, qty);
             if exclusive { break; }
         }
     }
@@ -391,10 +400,7 @@ fn eval_block_loot_harvested(
             if is_pick && clamped_fortune > 0 {
                 qty *= enchant::fortune_ore_multiplier(clamped_fortune, r);
             }
-            let max_st = item::max_stack(g_item_amethyst_shard) as i32;
-            let cap = if max_st > 0 { max_st } else { 64 };
-            if qty > cap { qty = cap; }
-            out_drops.push(item::ItemStack { item_id: g_item_amethyst_shard, count: qty as u8 });
+            push_split_stacks(out_drops, g_item_amethyst_shard, qty);
         }
         return 0;
     }
@@ -445,7 +451,10 @@ fn eval_mob_loot_all_with_looting(
         let max_c = ((packed >> 24) & 0xFF) as i32;
         let chance_bps = ((packed >> 32) & 0xFFFF) as i32;
         if item_id == item::ITEM_AIR { continue; }
-        let eff_chance = if chance_bps < 10000 {
+        // Mutually exclusive Looting modes: rare drops (< 3300 bps) scale drop chance,
+        // while common/mid-chance drops (>= 3300 bps) scale drop count (no double-dip).
+        let is_rare_drop = chance_bps < 3300;
+        let eff_chance = if is_rare_drop {
             enchant::looting_rare_chance_bps(chance_bps, clamped_looting)
         } else {
             chance_bps
@@ -458,14 +467,10 @@ fn eval_mob_loot_all_with_looting(
         if max_c > min_c {
             qty += r.rand_int(max_c - min_c + 1) as i32;
         }
-        if clamped_looting > 0 && chance_bps >= 3300 && !is_looting_exempt_mob_drop(kind_id, item_id) {
+        if clamped_looting > 0 && !is_rare_drop && !is_looting_exempt_mob_drop(kind_id, item_id) {
             qty += enchant::looting_bonus_count(clamped_looting, r);
         }
-        let max_st = item::max_stack(item_id) as i32;
-        if max_st > 0 && qty > max_st { qty = max_st; }
-        if qty > 0 {
-            out_drops.push(item::ItemStack { item_id: item_id, count: qty as u8 });
-        }
+        push_split_stacks(out_drops, item_id, qty);
     }
     return c_mob_xp(kind_id);
 }

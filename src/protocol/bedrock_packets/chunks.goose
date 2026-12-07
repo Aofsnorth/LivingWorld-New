@@ -324,16 +324,28 @@ fn encode_subchunk_v8(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
     if g_bc_palette.len == 1 {
         out.push(1);
         codec::write_zigzag32(out, g_bc_palette[0] as! i32);
-    } else {
+    } else if g_bc_palette.len <= 256 {
         out.push((8 << 1) | 1);
         var i: i64 = 0;
         while i < 4096 {
-            let word = g_bc_indices[i]
-                | ((g_bc_indices[i + 1] as u32) << 8)
-                | ((g_bc_indices[i + 2] as u32) << 16)
-                | ((g_bc_indices[i + 3] as u32) << 24);
+            let word = ((g_bc_indices[i] as u32) & 0xFF)
+                | (((g_bc_indices[i + 1] as u32) & 0xFF) << 8)
+                | (((g_bc_indices[i + 2] as u32) & 0xFF) << 16)
+                | (((g_bc_indices[i + 3] as u32) & 0xFF) << 24);
             binary::write_u32le(out, word);
             i += 4;
+        }
+        codec::write_zigzag32(out, g_bc_palette.len as i32);
+        for rid in g_bc_palette {
+            codec::write_zigzag32(out, rid as! i32);
+        }
+    } else {
+        out.push((16 << 1) | 1);
+        var i: i64 = 0;
+        while i < 4096 {
+            let word = (g_bc_indices[i] as u32) | ((g_bc_indices[i + 1] as u32) << 16);
+            binary::write_u32le(out, word);
+            i += 2;
         }
         codec::write_zigzag32(out, g_bc_palette.len as i32);
         for rid in g_bc_palette {
@@ -367,6 +379,28 @@ fn encode_subchunk_v9(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
             let water_rid = blockconv::still_water_rid();
             out.push(1); // 0-bit single-value runtime palette (uniform waterlogged layer)
             codec::write_zigzag32(out, water_rid as! i32);
+        }
+        if uni_blk >= BLOCK_ACTOR_MIN_STATE {
+            let actor_id = bedrock_block_actor_id(uni_blk);
+            if actor_id.len > 0 {
+                let base_x = c.cx * 16;
+                let base_z = c.cz * 16;
+                let bed_color = bedrock_bed_color(uni_blk);
+                for lx in 16 {
+                    for lz in 16 {
+                        for dy in 16 {
+                            write_bedrock_block_actor_nbt(
+                                out,
+                                actor_id,
+                                base_x + (lx as i32),
+                                base_y + (dy as i32),
+                                base_z + (lz as i32),
+                                bed_color,
+                            );
+                        }
+                    }
+                }
+            }
         }
         return;
     }

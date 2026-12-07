@@ -179,7 +179,7 @@ fn sync_player_melee_hit(
     queue_java_hurt_relay(s, vt, if is_crit { EFFECT_HURT_FLAG_CRIT } else { 0 });
 
     if !vt.alive {
-        emit_fatal_player_death(s, pmgr, victim_idx, "player");
+        emit_fatal_player_death(s, pmgr, victim_idx, "player_attack");
         return;
     }
 

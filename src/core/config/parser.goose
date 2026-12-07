@@ -159,6 +159,25 @@ fn parse_f32_finite(s: const u8[:], fallback: f32) -> f32 {
     return v as f32;
 }
 
+fn is_safe_world_directory(s: const u8[:]) -> bool {
+    if s.len == 0 || s.len > 64 { return false; }
+    var seg_start: i64 = 0;
+    for i in s.len {
+        let c = s[i];
+        if c < 32 || c == 127 { return false; }
+        if c == '/' || c == '\\' {
+            if i - seg_start == 2 && s[seg_start] == '.' && s[seg_start + 1] == '.' {
+                return false;
+            }
+            seg_start = i + 1;
+        }
+    }
+    if s.len - seg_start == 2 && s[seg_start] == '.' && s[seg_start + 1] == '.' {
+        return false;
+    }
+    return true;
+}
+
 fn parse_bool(s: const u8[:], fallback: bool) -> bool {
     let t = unquote(s);
     if eq_ignore_case(t, "true") || t == "1" || eq_ignore_case(t, "yes") { return true; }
@@ -269,7 +288,11 @@ fn parse_yaml(text: const u8[:]) -> Config {
                 if key == "type" { copy_limited(cfg.world.world_type, val); }
                 else if key == "seed" { cfg.world.seed = parse_i64(val, 0); }
                 else if key == "persistence" { cfg.world.persistence = parse_bool(val, true); }
-                else if key == "directory" { copy_limited64(cfg.world.directory, val); }
+                else if key == "directory" {
+                    if is_safe_world_directory(val) {
+                        copy_limited64(cfg.world.directory, val);
+                    }
+                }
                 else if key == "autosaveSeconds" { cfg.world.autosave_seconds = parse_i32_bounded(val, 0, 86400, 300); }
                 else if key == "difficulty" { copy_limited(cfg.world.difficulty, val); }
                 else if key == "spawnMobs" { cfg.world.spawn_mobs = parse_bool(val, true); }

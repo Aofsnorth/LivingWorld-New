@@ -159,13 +159,23 @@ fn player_matches_filter_dim(
     return player_matches_filter(p, f, ox, oy, oz);
 }
 
+var g_selector_rng_state: u64 = 0x9E3779B97F4A7C15;
+
+fn selector_next_u64(sender: const u8[:]) -> u64 {
+    var x = g_selector_rng_state + 0x9E3779B97F4A7C15;
+    for i in sender.len {
+        x = (x ^ sender[i]) * 1099511628211;
+    }
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EB;
+    x = x ^ (x >> 31);
+    g_selector_rng_state = x;
+    return x;
+}
+
 fn deterministic_pick_index(sender: const u8[:], count: i64) -> i64 {
     if count <= 1 { return 0; }
-    var h: u64 = 1469598103934665603;
-    for i in sender.len {
-        h = (h ^ sender[i]) * 1099511628211;
-    }
-    return (h % (count as u64)) as i64;
+    return (selector_next_u64(sender) % (count as u64)) as i64;
 }
 
 // Resolve a selector (@p, @a, @r, @s, @e, @n with optional args) or username using explicit origin & dimension.
@@ -249,22 +259,17 @@ fn resolve_targets_at_dim(
 
     if cand_idx.len == 0 { return out, true; }
 
-    if sort_m == SELECTOR_SORT_RANDOM && total_matches > 1 {
-        let pick = deterministic_pick_index(sender, total_matches);
-        if pick > 0 && pick < cand_idx.len {
-            let tmp = cand_idx[0];
-            cand_idx[0] = cand_idx[pick];
-            cand_idx[pick] = tmp;
-        } else if pick >= cand_idx.len {
-            var seen: i64 = 0;
-            for i in pmgr.players.len {
-                if !player_matches_filter_dim(pmgr.players[i], f, ox, oy, oz, exec_dim) { continue; }
-                if seen == pick {
-                    cand_idx[0] = i;
-                    break;
-                }
-                seen++;
+    if sort_m == SELECTOR_SORT_RANDOM && cand_idx.len > 1 {
+        var si: i64 = 0;
+        while si < cand_idx.len - 1 {
+            let rem = cand_idx.len - si;
+            let pick = si + ((selector_next_u64(sender) % (rem as u64)) as i64);
+            if pick != si && pick < cand_idx.len {
+                let tmp = cand_idx[si];
+                cand_idx[si] = cand_idx[pick];
+                cand_idx[pick] = tmp;
             }
+            si++;
         }
     }
 

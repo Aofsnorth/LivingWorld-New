@@ -30,15 +30,43 @@ import entity.mob.hostile_a;
 
 import entity.mob.brain_goals;
 
-fn tick_single_mob_with_scratch(
-    s:        Store&,
-    idx:      i64,
-    w:        world::World&,
-    pmgr:     player::Manager&,
-    r:        rng&,
-    is_day:   bool,
-    astar_sc: pathfind::AStarScratch&,
+const SIM_DIST: f64 = 96.0;
+
+struct MobProximity {
+    valid:            bool = false,
+    entity_id:        i32  = -1,
+    dim:              i32  = 0,
+    min_online_xz_sq: f64  = 1.0e18,
+    min_push_xz_sq:   f64  = 1.0e18,
+    start_x:          f64  = 0.0,
+    start_z:          f64  = 0.0,
+}
+
+fn dim_slot(dim: i32) -> i32 {
+    if dim == world::DIM_OVERWORLD { return 0; }
+    if dim == world::DIM_NETHER { return 1; }
+    if dim == world::DIM_END { return 2; }
+    return -1;
+}
+
+fn tick_single_mob_inner(
+    s:                Store&,
+    idx:              i64,
+    w:                world::World&,
+    pmgr:             player::Manager&,
+    r:                rng&,
+    is_day:           bool,
+    astar_sc:         pathfind::AStarScratch&,
+    prox:             MobProximity&,
+    skip_player_scan: bool,
 ) {
+    prox.valid = false;
+    prox.entity_id = -1;
+    prox.dim = 0;
+    prox.min_online_xz_sq = 1.0e18;
+    prox.min_push_xz_sq = 1.0e18;
+    prox.start_x = 0.0;
+    prox.start_z = 0.0;
     if idx < 0 || idx >= s.mobs.len { return; }
     let m .= s.mobs[idx];
     if !m.is_living {
@@ -96,6 +124,13 @@ fn tick_single_mob_with_scratch(
             rp.y = rm.y + rbh * 0.75;
             rp.z = rm.z;
             rp.fall_distance = 0.0;
+            prox.valid = true;
+            prox.entity_id = rm.entity_id;
+            prox.dim = rm.dim;
+            prox.min_online_xz_sq = 0.0;
+            prox.min_push_xz_sq = 0.0;
+            prox.start_x = rm.x;
+            prox.start_z = rm.z;
             return;
         }
     }
@@ -104,36 +139,47 @@ fn tick_single_mob_with_scratch(
     var nearest_pidx: i64 = -1;
     var nearest_sq:   f64 = 1.0e18;
     var has_online = false;
-    var min_dist_sq: f64 = 1.0e18;
-    var min_xz_sq:   f64 = 1.0e18;
+    var min_dist_sq:    f64 = 1.0e18;
+    var min_xz_sq:      f64 = 1.0e18;
+    var min_push_xz_sq: f64 = 1.0e18;
     var has_despawn_player = false;
     var despawn_min_dist_sq: f64 = 1.0e18;
     let mx0 = m.x;
     let my0 = m.y;
     let mz0 = m.z;
-    for pi in pmgr.players.len {
-        let p .= pmgr.players[pi];
-        if !p.online || p.dim != m.dim { continue; }
-        has_online = true;
-        let dx = p.x - mx0;
-        let dy = p.y - my0;
-        let dz = p.z - mz0;
-        let xz_sq = dx * dx + dz * dz;
-        if xz_sq < min_xz_sq { min_xz_sq = xz_sq; }
-        let sq = xz_sq + dy * dy;
-        if sq < min_dist_sq { min_dist_sq = sq; }
-        if p.alive && p.gamemode != 3 {
-            if is_finite(sq) {
-                has_despawn_player = true;
-                if sq < despawn_min_dist_sq { despawn_min_dist_sq = sq; }
-            }
-            if sq < nearest_sq {
-                nearest_sq = sq;
-                nearest_pidx = pi;
+    if !skip_player_scan {
+        for pi in pmgr.players.len {
+            let p .= pmgr.players[pi];
+            if !p.online || p.dim != m.dim { continue; }
+            has_online = true;
+            let dx = p.x - mx0;
+            let dy = p.y - my0;
+            let dz = p.z - mz0;
+            let xz_sq = dx * dx + dz * dz;
+            if xz_sq < min_xz_sq { min_xz_sq = xz_sq; }
+            let sq = xz_sq + dy * dy;
+            if sq < min_dist_sq { min_dist_sq = sq; }
+            if p.alive && p.gamemode != 3 {
+                if xz_sq < min_push_xz_sq { min_push_xz_sq = xz_sq; }
+                if is_finite(sq) {
+                    has_despawn_player = true;
+                    if sq < despawn_min_dist_sq { despawn_min_dist_sq = sq; }
+                }
+                if sq < nearest_sq {
+                    nearest_sq = sq;
+                    nearest_pidx = pi;
+                }
             }
         }
     }
     m.nearest_player_id = if nearest_pidx >= 0 && nearest_pidx < pmgr.players.len { pmgr.players[nearest_pidx].entity_id } else { -1 };
+    prox.valid = true;
+    prox.entity_id = m.entity_id;
+    prox.dim = m.dim;
+    prox.min_online_xz_sq = min_xz_sq;
+    prox.min_push_xz_sq = min_push_xz_sq;
+    prox.start_x = mx0;
+    prox.start_z = mz0;
 
     if has_online && min_xz_sq > SIM_DIST_SQ {
         m.ai_tick++;
@@ -423,7 +469,21 @@ fn tick_single_mob_with_scratch(
 }
 
 var g_tick_astar_sc = pathfind::AStarScratch {};
-var g_push_mob_indices: i64[>..] = [];
+var g_push_mob_indices: i64[>..]          = [];
+var g_mob_prox:         MobProximity[>..] = [];
+
+fn tick_single_mob_with_scratch(
+    s:        Store&,
+    idx:      i64,
+    w:        world::World&,
+    pmgr:     player::Manager&,
+    r:        rng&,
+    is_day:   bool,
+    astar_sc: pathfind::AStarScratch&,
+) {
+    var prox = MobProximity {};
+    tick_single_mob_inner(s, idx, w, pmgr, r, is_day, astar_sc, prox, false);
+}
 
 fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&, r: rng&, is_day: bool) {
     tick_single_mob_with_scratch(s, idx, w, pmgr, r, is_day, g_tick_astar_sc);
@@ -444,9 +504,28 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
     }
     let is_day = is_bright_daylight(w);
 
+    var has_push_player = false;
+    var dim_has_online:      bool[3] = [false, false, false];
+    var dim_has_push_player: bool[3] = [false, false, false];
+    for pi in pmgr.players.len {
+        if !pmgr.players[pi].online { continue; }
+        let ds = dim_slot(pmgr.players[pi].dim);
+        if ds >= 0 {
+            dim_has_online[ds] = true;
+        }
+        if pmgr.players[pi].alive && pmgr.players[pi].gamemode != 3 {
+            has_push_player = true;
+            if ds >= 0 {
+                dim_has_push_player[ds] = true;
+            }
+        }
+    }
+
+    g_mob_prox.clear();
     let count = s.mobs.len;
     for i in count {
         if i >= s.mobs.len { break; }
+        g_mob_prox.push(MobProximity {});
         let m .= s.mobs[i];
         if !m.alive {
             if m.spawned_net && m.death_anim_ticks > 0 {
@@ -457,36 +536,37 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
             }
             continue;
         }
-        tick_single_mob_with_scratch(s, i, w, pmgr, r, is_day, g_tick_astar_sc);
+        let ds = dim_slot(m.dim);
+        let skip_player_scan = ds >= 0 && !dim_has_online[ds];
+        tick_single_mob_inner(s, i, w, pmgr, r, is_day, g_tick_astar_sc, g_mob_prox[i], skip_player_scan);
     }
 
     if s.mobs.len == 0 { return; }
 
-    var has_push_player = false;
-    var dim_has_online: bool[3] = [false, false, false];
-    for pi in pmgr.players.len {
-        if !pmgr.players[pi].online { continue; }
-        let pdim = pmgr.players[pi].dim;
-        if pdim == world::DIM_OVERWORLD {
-            dim_has_online[0] = true;
-        } else if pdim == world::DIM_NETHER {
-            dim_has_online[1] = true;
-        } else if pdim == world::DIM_END {
-            dim_has_online[2] = true;
-        }
-        if pmgr.players[pi].alive && pmgr.players[pi].gamemode != 3 {
-            has_push_player = true;
-        }
-    }
-
     // 1. Player -> Mob soft collision pushing (mirrors internal/mobs/ai/systems/systems.go:470-518)
+    //    Gated by cached Step-0 proximity via triangle inequality to avoid rescanning distant players.
     if has_push_player {
-        for &m in s.mobs {
+        for i in s.mobs.len {
+            let m .= s.mobs[i];
             if !m.alive || !m.is_living || m.nearest_player_id < 0 { continue; }
+            let ds = dim_slot(m.dim);
+            if ds >= 0 && !dim_has_push_player[ds] { continue; }
             let pdef = def_by_id(m.species);
             let bw, bh = mob_hitbox_size(m, pdef);
             let rad: f64 = bw * 0.5 + 0.3;
             let rad_sq = rad * rad;
+            if i < g_mob_prox.len && g_mob_prox[i].valid && g_mob_prox[i].entity_id == m.entity_id && g_mob_prox[i].dim == m.dim {
+                let pr .= g_mob_prox[i];
+                let mdx = m.x - pr.start_x;
+                let mdz = m.z - pr.start_z;
+                let moved_sq = mdx * mdx + mdz * mdz;
+                if moved_sq == 0.0 {
+                    if pr.min_push_xz_sq >= rad_sq { continue; }
+                } else {
+                    let reach = rad + sqrt(moved_sq);
+                    if pr.min_push_xz_sq >= reach * reach { continue; }
+                }
+            }
             var push_x: f64 = 0.0;
             var push_z: f64 = 0.0;
             for pi in pmgr.players.len {
@@ -519,33 +599,57 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
 
     // 2. Spatial hash grid Mob <-> Mob soft collision pushing, isolated per dimension
     //    (allocation-free hot-path scratch reuse; skips dimensions with < 2 living mobs
-    //     and scatters via parallel `g_push_mob_indices` without a second sim-dist scan).
+    //     and reuses Step-0 cached sim-distance membership via triangle inequality).
     if s.mobs.len < 2 { return; }
     var dim_living_cnt: i32[3] = [0, 0, 0];
     for &m in s.mobs {
         if !m.alive || !m.is_living { continue; }
-        if m.dim == world::DIM_OVERWORLD {
-            dim_living_cnt[0]++;
-        } else if m.dim == world::DIM_NETHER {
-            dim_living_cnt[1]++;
-        } else if m.dim == world::DIM_END {
-            dim_living_cnt[2]++;
+        let ds = dim_slot(m.dim);
+        if ds >= 0 {
+            dim_living_cnt[ds]++;
         }
     }
 
     let push_dims: i32[3] = [world::DIM_OVERWORLD, world::DIM_NETHER, world::DIM_END];
     for di in 3 {
-        if dim_living_cnt[di] == 0 { continue; }
+        if dim_living_cnt[di] < 2 { continue; }
         let pdim = push_dims[di];
         let has_dim_online = dim_has_online[di];
         s.push_bodies.clear();
         g_push_mob_indices.clear();
         for i in s.mobs.len {
-            if s.mobs[i].alive && s.mobs[i].is_living && s.mobs[i].dim == pdim && (!has_dim_online || is_within_sim_dist_dim(pdim, s.mobs[i].x, s.mobs[i].z, pmgr)) {
-                let def = def_by_id(s.mobs[i].species);
-                let bw, bh = mob_hitbox_size(s.mobs[i], def);
-                s.push_bodies.push(spatial::Body { id: s.mobs[i].entity_id, x: s.mobs[i].x, y: s.mobs[i].y, z: s.mobs[i].z, radius: bw * 0.5, height: bh, dim: pdim });
-                g_push_mob_indices.push(i);
+            if s.mobs[i].alive && s.mobs[i].is_living && s.mobs[i].dim == pdim {
+                var in_sim = !has_dim_online;
+                if has_dim_online {
+                    if i < g_mob_prox.len && g_mob_prox[i].valid && g_mob_prox[i].entity_id == s.mobs[i].entity_id && g_mob_prox[i].dim == pdim {
+                        let pr .= g_mob_prox[i];
+                        let mdx = s.mobs[i].x - pr.start_x;
+                        let mdz = s.mobs[i].z - pr.start_z;
+                        let moved_sq = mdx * mdx + mdz * mdz;
+                        if moved_sq == 0.0 {
+                            in_sim = pr.min_online_xz_sq <= SIM_DIST_SQ;
+                        } else {
+                            let dm = sqrt(moved_sq);
+                            let inner = SIM_DIST - dm;
+                            let outer = SIM_DIST + dm;
+                            if inner > 0.0 && pr.min_online_xz_sq <= inner * inner {
+                                in_sim = true;
+                            } else if pr.min_online_xz_sq > outer * outer {
+                                in_sim = false;
+                            } else {
+                                in_sim = is_within_sim_dist_dim(pdim, s.mobs[i].x, s.mobs[i].z, pmgr);
+                            }
+                        }
+                    } else {
+                        in_sim = is_within_sim_dist_dim(pdim, s.mobs[i].x, s.mobs[i].z, pmgr);
+                    }
+                }
+                if in_sim {
+                    let def = def_by_id(s.mobs[i].species);
+                    let bw, bh = mob_hitbox_size(s.mobs[i], def);
+                    s.push_bodies.push(spatial::Body { id: s.mobs[i].entity_id, x: s.mobs[i].x, y: s.mobs[i].y, z: s.mobs[i].z, radius: bw * 0.5, height: bh, dim: pdim });
+                    g_push_mob_indices.push(i);
+                }
             }
         }
         if s.push_bodies.len > 1 {

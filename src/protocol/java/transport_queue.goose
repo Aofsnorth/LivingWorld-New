@@ -139,6 +139,14 @@ fn queue_player_air_metadata(s: Server&, p: player::Player&, include_health: boo
         }
     }
     if !has_recipient { return; }
+    for i in s.pending_air_metadata.len {
+        if s.pending_air_metadata[i].entity_id == p.entity_id {
+            s.pending_air_metadata[i].air = p.air_supply;
+            s.pending_air_metadata[i].health = p.health;
+            s.pending_air_metadata[i].include_health = s.pending_air_metadata[i].include_health || include_health;
+            return;
+        }
+    }
     s.pending_air_metadata.push(JavaAirMetadata {
         entity_id:      p.entity_id,
         air:            p.air_supply,

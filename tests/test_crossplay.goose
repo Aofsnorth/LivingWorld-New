@@ -4292,9 +4292,9 @@ fn test_wave99_crossplay_dim() {
     assert(udp_fd >= 0);
     var bsrv = bedrock_proto::Server {};
     bsrv.udp_fd = udp_fd;
-    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39911, spawned: true, entity_id: 9911, active: true, current_dim: world::DIM_OVERWORLD });
-    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39912, spawned: true, entity_id: 9912, active: true, current_dim: world::DIM_NETHER });
-    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39913, spawned: true, entity_id: 9913, active: true, current_dim: world::DIM_END });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39911, spawned: true, player_idx: 0, entity_id: 9911, active: true, current_dim: world::DIM_OVERWORLD });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39912, spawned: true, player_idx: 2, entity_id: 9912, active: true, current_dim: world::DIM_NETHER });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39913, spawned: true, player_idx: 3, entity_id: 9913, active: true, current_dim: world::DIM_END });
 
     // Drain any pre-existing PL9 global dirty state before isolating Wave 99 assertions.
     command::g_pl9_store.sound_events.clear();
@@ -4885,7 +4885,7 @@ fn test_wave102_crossplay_dim() {
     var fill_body: u8[>..] = [];
     codec::write_string(fill_body, "/fill 2 64 2 3 64 2 stone");
     bedrock_proto::handle_bedrock_command_request(bsrv, 1, fill_body, w, pmgr, perms, mobs);
-    assert(w.block_changes.len == 0);
+    assert(w.block_changes.len == 2);
     assert(world::get_block_dim(w, world::DIM_NETHER, 2, 64, 2) == blocks::STONE);
     assert(world::get_block_dim(w, world::DIM_NETHER, 3, 64, 2) == blocks::STONE);
     assert(world::get_block_dim(w, world::DIM_OVERWORLD, 2, 64, 2) != blocks::STONE);

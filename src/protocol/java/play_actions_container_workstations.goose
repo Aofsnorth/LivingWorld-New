@@ -31,6 +31,29 @@ fn jws_lapis_lazuli_id() -> u16 {
     return g_jws_lapis_item_id;
 }
 
+fn queue_java_chest_slot_relay(c: JavaConn&, slot: i16, st: item::ItemStack) {
+    for i in g_java_pending_chest_slots.len {
+        if g_java_pending_chest_slots[i].dim == c.open_dim
+            && g_java_pending_chest_slots[i].bx == c.open_bx
+            && g_java_pending_chest_slots[i].by == c.open_by
+            && g_java_pending_chest_slots[i].bz == c.open_bz
+            && g_java_pending_chest_slots[i].slot == slot {
+            g_java_pending_chest_slots[i].stack = st;
+            return;
+        }
+    }
+    if g_java_pending_chest_slots.len < 32 {
+        g_java_pending_chest_slots.push(JavaContainerSlotRelay {
+            bx:    c.open_bx,
+            by:    c.open_by,
+            bz:    c.open_bz,
+            slot:  slot,
+            stack: st,
+            dim:   c.open_dim,
+        });
+    }
+}
+
 // Extract accumulated smelting XP from a furnace, award it to the Java player,
 // sync SetExperience, and play the vanilla XP orb pickup or level-up sound.
 fn award_java_furnace_xp(
@@ -205,6 +228,7 @@ fn handle_chest_container_click(
                         if pass == 0 && st.count >= max_st { continue; }
                         if merge_into_slot(c.cursor, containers.chests[cidx].slots[ci]) {
                             containers.dirty = true;
+                            queue_java_chest_slot_relay(c, ci as i16, containers.chests[cidx].slots[ci]);
                         }
                     }
                     for off in player::MAIN_INVENTORY_SIZE {
@@ -233,6 +257,7 @@ fn handle_chest_container_click(
                         if !item::is_empty(st) && jslots_can_stack(st, c.cursor) && !(pass == 0 && st.count >= max_st) {
                             if merge_into_slot(c.cursor, containers.chests[cidx].slots[ci]) {
                                 containers.dirty = true;
+                                queue_java_chest_slot_relay(c, ci as i16, containers.chests[cidx].slots[ci]);
                             }
                         }
                         ci--;
@@ -254,6 +279,7 @@ fn handle_chest_container_click(
             // Shift-click: move chest slot -> player hotbar reversed (62..54) then main reversed (53..27)
             if quick_move_to_player_inv_hotbar_rev(pmgr.players[c.player_idx], containers.chests[cidx].slots[slot]) {
                 containers.dirty = true;
+                queue_java_chest_slot_relay(c, slot, containers.chests[cidx].slots[slot]);
             }
             g_jws_slot_pkt.clear();
             java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, slot, containers.chests[cidx].slots[slot]);
@@ -267,6 +293,7 @@ fn handle_chest_container_click(
                 containers.chests[cidx].slots[slot] = swap_src;
                 pmgr.players[c.player_idx].inventory[hidx] = tmp;
                 containers.dirty = true;
+                queue_java_chest_slot_relay(c, slot, containers.chests[cidx].slots[slot]);
             }
             g_jws_slot_pkt.clear();
             java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, slot, containers.chests[cidx].slots[slot]);
@@ -285,6 +312,7 @@ fn handle_chest_container_click(
                     containers.chests[cidx].slots[slot].count -= dcnt;
                 }
                 containers.dirty = true;
+                queue_java_chest_slot_relay(c, slot, containers.chests[cidx].slots[slot]);
                 g_jws_slot_pkt.clear();
                 java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, slot, containers.chests[cidx].slots[slot]);
                 send_conn(c, g_jws_slot_pkt);
@@ -299,15 +327,8 @@ fn handle_chest_container_click(
             java_packets::encode_set_container_slot_stack(g_jws_slot_pkt, win_id, c.state_id, slot, containers.chests[cidx].slots[slot]);
             java_packets::encode_set_cursor_item(g_jws_slot_pkt, c.cursor);
             send_conn(c, g_jws_slot_pkt);
-            if !shulker_reject && g_java_pending_chest_slots.len < 32 {
-                g_java_pending_chest_slots.push(JavaContainerSlotRelay {
-                    bx:    c.open_bx,
-                    by:    c.open_by,
-                    bz:    c.open_bz,
-                    slot:  slot,
-                    stack: containers.chests[cidx].slots[slot],
-                    dim:   c.open_dim,
-                });
+            if !shulker_reject {
+                queue_java_chest_slot_relay(c, slot, containers.chests[cidx].slots[slot]);
             }
         }
     } else if slot >= 27 && slot <= 62 {
@@ -317,8 +338,20 @@ fn handle_chest_container_click(
             let qsrc = pmgr.players[c.player_idx].inventory[inv_idx];
             let shulker_reject = is_shulker && !item::is_empty(qsrc) && !container::shulker_can_insert(qsrc.item_id);
             // Shift-click: move player inventory -> chest (stack matching first, then empty 0..26)
+            var prev_counts: u8[27]  = [0; 27];
+            var prev_ids:    u16[27] = [0; 27];
+            for ci in CHEST_SLOT_COUNT {
+                prev_counts[ci] = containers.chests[cidx].slots[ci].count;
+                prev_ids[ci] = containers.chests[cidx].slots[ci].item_id;
+            }
             if !shulker_reject && quick_move_to_chest(containers.chests[cidx], pmgr.players[c.player_idx].inventory[inv_idx]) {
                 containers.dirty = true;
+                for ci in CHEST_SLOT_COUNT {
+                    let cur = containers.chests[cidx].slots[ci];
+                    if cur.count != prev_counts[ci] || cur.item_id != prev_ids[ci] {
+                        queue_java_chest_slot_relay(c, ci as i16, cur);
+                    }
+                }
             }
             g_jws_slot_pkt.clear();
             for ci in CHEST_SLOT_COUNT {
@@ -512,9 +545,24 @@ fn handle_furnace_container_click(
                         containers.dirty = true;
                         moved = true;
                     }
-                } else if container::fuel_burn_ticks(st.item_id) > 0 {
-                    if merge_into_slot(containers.furnaces[fidx].fuel, pmgr.players[c.player_idx].inventory[inv_idx])
-                        || place_into_empty_slot(containers.furnaces[fidx].fuel, pmgr.players[c.player_idx].inventory[inv_idx]) {
+                }
+                if !moved {
+                    let rem_st = pmgr.players[c.player_idx].inventory[inv_idx];
+                    if !item::is_empty(rem_st) && container::fuel_burn_ticks(rem_st.item_id) > 0 {
+                        if merge_into_slot(containers.furnaces[fidx].fuel, pmgr.players[c.player_idx].inventory[inv_idx])
+                            || place_into_empty_slot(containers.furnaces[fidx].fuel, pmgr.players[c.player_idx].inventory[inv_idx]) {
+                            containers.dirty = true;
+                            moved = true;
+                        }
+                    } else if !item::is_empty(rem_st)
+                        && item::props(rem_st.item_id).name == "minecraft:bucket"
+                        && item::is_empty(containers.furnaces[fidx].fuel) {
+                        containers.furnaces[fidx].fuel = jslots_with_count(rem_st, 1);
+                        if rem_st.count <= 1 {
+                            pmgr.players[c.player_idx].inventory[inv_idx] = item::empty_stack();
+                        } else {
+                            pmgr.players[c.player_idx].inventory[inv_idx].count--;
+                        }
                         containers.dirty = true;
                         moved = true;
                     }

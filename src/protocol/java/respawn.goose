@@ -59,6 +59,8 @@ fn begin_player_respawn(
     let target_dim = rinfo.dim;
     player::respawn(p, rinfo.x, rinfo.y, rinfo.z);
     p.dim = target_dim;
+    p.yaw = rinfo.angle;
+    p.pitch = 0.0;
     p.synced_effect_mask = 0;
     p.synced_absorption = 0.0;
     p.synced_max_absorption = 0.0;

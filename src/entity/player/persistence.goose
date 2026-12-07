@@ -141,6 +141,11 @@ fn write_player_json(p: player::Player&, out: u8[>..]&) {
         json::format_key(out, "absorption");
         json::format_number(out, p.absorption);
     }
+    if is_finite(p.max_health) && p.max_health > 0.0 && p.max_health != 20.0 && !player::has_effect(p, player::EFFECT_HEALTH_BOOST) {
+        out.push(',');
+        json::format_key(out, "max_health");
+        json::format_number(out, p.max_health);
+    }
     if p.max_absorption > 0.0 && is_finite(p.max_absorption) {
         out.push(',');
         json::format_key(out, "max_absorption");
@@ -206,6 +211,14 @@ fn write_player_json(p: player::Player&, out: u8[>..]&) {
         if p.respawn_dim != 0 {
             out.push(',');
             json::format_key(out, "respawn_dim"); json::format_int(out, p.respawn_dim);
+        }
+        if p.respawn_forced {
+            out.push(',');
+            json::format_key(out, "respawn_forced"); json::format_bool(out, true);
+        }
+        if is_finite(p.respawn_angle) && p.respawn_angle != 0.0 {
+            out.push(',');
+            json::format_key(out, "respawn_angle"); json::format_number(out, p.respawn_angle);
         }
     }
     if p.times_slept_in_straw_bed > 0 {
@@ -612,6 +625,8 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
     p.respawn_y = 64.0;
     p.respawn_z = 0.0;
     p.respawn_dim = 0;
+    p.respawn_forced = false;
+    p.respawn_angle = 0.0;
     let hrp_node = json::member(root, "has_respawn_point");
     let hrp, hrp_ok = json::as_bool(hrp_node);
     if hrp_ok && hrp {
@@ -626,6 +641,14 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
             let rdim_val, rdim_ok = json::as_i64(json::member(root, "respawn_dim"));
             if rdim_ok && (rdim_val == -1 || rdim_val == 0 || rdim_val == 1) {
                 p.respawn_dim = rdim_val as i32;
+            }
+            let rf_val, rf_ok = json::as_bool(json::member(root, "respawn_forced"));
+            if rf_ok {
+                p.respawn_forced = rf_val;
+            }
+            let ra_val, ra_ok = json::as_f64(json::member(root, "respawn_angle"));
+            if ra_ok && is_finite(ra_val) {
+                p.respawn_angle = clamp_f32(ra_val, -3.0e38, 3.0e38);
             }
         }
     }

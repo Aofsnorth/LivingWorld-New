@@ -361,10 +361,12 @@ fn encode_level_particles_block(
     speed:            f32,
     count:            i32,
 ) {
-    g_jp_dmg_body.clear();
-    codec::write_i32(g_jp_dmg_body, particle_type);
-    codec::write_i32(g_jp_dmg_body, block_state_id);
-    finish_level_particles(out, override_limiter, always_show, x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT);
+    var opts = default_particle_options();
+    opts.block_state_id = block_state_id;
+    encode_level_particles_with_options(
+        out, particle_type, override_limiter, always_show,
+        x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT, opts,
+    );
 }
 
 // Java 26.3 ClientboundLevelParticlesPacket (CB 48) for DustParticleOptions (minecraft:dust)
@@ -385,11 +387,14 @@ fn encode_level_particles_dust(
     speed:            f32,
     count:            i32,
 ) {
-    g_jp_dmg_body.clear();
-    codec::write_i32(g_jp_dmg_body, particle_type);
-    binary::write_i32be(g_jp_dmg_body, rgb_color);
-    binary::write_f32be(g_jp_dmg_body, scale_or_power);
-    finish_level_particles(out, override_limiter, always_show, x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT);
+    var opts = default_particle_options();
+    opts.color_rgb = rgb_color;
+    opts.scale = scale_or_power;
+    opts.power = scale_or_power;
+    encode_level_particles_with_options(
+        out, particle_type, override_limiter, always_show,
+        x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT, opts,
+    );
 }
 
 // Java 26.3 ClientboundLevelParticlesPacket (CB 48) for ColorParticleOption types
@@ -409,10 +414,283 @@ fn encode_level_particles_color(
     speed:            f32,
     count:            i32,
 ) {
-    g_jp_dmg_body.clear();
-    codec::write_i32(g_jp_dmg_body, particle_type);
-    binary::write_u32be(g_jp_dmg_body, argb_color);
-    finish_level_particles(out, override_limiter, always_show, x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT);
+    var opts = default_particle_options();
+    opts.color_argb = argb_color;
+    encode_level_particles_with_options(
+        out, particle_type, override_limiter, always_show,
+        x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT, opts,
+    );
+}
+
+// Java 26.3 ClientboundLevelParticlesPacket (CB 48) for DustColorTransitionOptions
+// (minecraft:dust_color_transition).
+fn encode_level_particles_dust_transition(
+    out:              u8[>..]&,
+    from_rgb_color:   i32,
+    to_rgb_color:     i32,
+    scale:            f32,
+    override_limiter: bool,
+    always_show:      bool,
+    x:                f64,
+    y:                f64,
+    z:                f64,
+    ox:               f32,
+    oy:               f32,
+    oz:               f32,
+    speed:            f32,
+    count:            i32,
+) {
+    var opts = default_particle_options();
+    opts.color_rgb = from_rgb_color;
+    opts.to_color_rgb = to_rgb_color;
+    opts.scale = scale;
+    encode_level_particles_with_options(
+        out, sound::PARTICLE_DUST_COLOR_TRANSITION, override_limiter, always_show,
+        x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT, opts,
+    );
+}
+
+// Java 26.3 ClientboundLevelParticlesPacket (CB 48) for ItemParticleOption (minecraft:item).
+fn encode_level_particles_item(
+    out:              u8[>..]&,
+    item_id:          i32,
+    item_count:       i32,
+    override_limiter: bool,
+    always_show:      bool,
+    x:                f64,
+    y:                f64,
+    z:                f64,
+    ox:               f32,
+    oy:               f32,
+    oz:               f32,
+    speed:            f32,
+    count:            i32,
+) {
+    var opts = default_particle_options();
+    opts.item_id = item_id;
+    opts.item_count = item_count;
+    encode_level_particles_with_options(
+        out, sound::PARTICLE_ITEM, override_limiter, always_show,
+        x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT, opts,
+    );
+}
+
+// Java 26.3 ClientboundLevelParticlesPacket (CB 48) for SculkChargeParticleOptions
+// (minecraft:sculk_charge).
+fn encode_level_particles_sculk_charge(
+    out:              u8[>..]&,
+    roll:             f32,
+    override_limiter: bool,
+    always_show:      bool,
+    x:                f64,
+    y:                f64,
+    z:                f64,
+    ox:               f32,
+    oy:               f32,
+    oz:               f32,
+    speed:            f32,
+    count:            i32,
+) {
+    var opts = default_particle_options();
+    opts.roll = roll;
+    encode_level_particles_with_options(
+        out, sound::PARTICLE_SCULK_CHARGE, override_limiter, always_show,
+        x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT, opts,
+    );
+}
+
+// Java 26.3 ClientboundLevelParticlesPacket (CB 48) for PowerParticleOption
+// (minecraft:dragon_breath).
+fn encode_level_particles_dragon_breath(
+    out:              u8[>..]&,
+    power:            f32,
+    override_limiter: bool,
+    always_show:      bool,
+    x:                f64,
+    y:                f64,
+    z:                f64,
+    ox:               f32,
+    oy:               f32,
+    oz:               f32,
+    speed:            f32,
+    count:            i32,
+) {
+    var opts = default_particle_options();
+    opts.power = power;
+    encode_level_particles_with_options(
+        out, sound::PARTICLE_DRAGON_BREATH, override_limiter, always_show,
+        x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT, opts,
+    );
+}
+
+// Java 26.3 ClientboundLevelParticlesPacket (CB 48) for ShriekParticleOption
+// (minecraft:shriek).
+fn encode_level_particles_shriek(
+    out:              u8[>..]&,
+    delay_ticks:      i32,
+    override_limiter: bool,
+    always_show:      bool,
+    x:                f64,
+    y:                f64,
+    z:                f64,
+    ox:               f32,
+    oy:               f32,
+    oz:               f32,
+    speed:            f32,
+    count:            i32,
+) {
+    var opts = default_particle_options();
+    opts.delay_ticks = delay_ticks;
+    encode_level_particles_with_options(
+        out, sound::PARTICLE_SHRIEK, override_limiter, always_show,
+        x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT, opts,
+    );
+}
+
+// Java 26.3 ClientboundLevelParticlesPacket (CB 48) for VibrationParticleOption
+// (minecraft:vibration) targeting a block position source.
+fn encode_level_particles_vibration_block(
+    out:              u8[>..]&,
+    target_x:         i32,
+    target_y:         i32,
+    target_z:         i32,
+    arrival_ticks:    i32,
+    override_limiter: bool,
+    always_show:      bool,
+    x:                f64,
+    y:                f64,
+    z:                f64,
+    ox:               f32,
+    oy:               f32,
+    oz:               f32,
+    speed:            f32,
+    count:            i32,
+) {
+    var opts = default_particle_options();
+    opts.position_source_type = PARTICLE_POS_SOURCE_BLOCK;
+    opts.has_target = true;
+    opts.target_x = target_x as f64;
+    opts.target_y = target_y as f64;
+    opts.target_z = target_z as f64;
+    opts.arrival_ticks = arrival_ticks;
+    encode_level_particles_with_options(
+        out, sound::PARTICLE_VIBRATION, override_limiter, always_show,
+        x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT, opts,
+    );
+}
+
+// Java 26.3 ClientboundLevelParticlesPacket (CB 48) for VibrationParticleOption
+// (minecraft:vibration) targeting an entity position source.
+fn encode_level_particles_vibration_entity(
+    out:               u8[>..]&,
+    entity_id:         i32,
+    entity_eye_height: f32,
+    arrival_ticks:     i32,
+    override_limiter:  bool,
+    always_show:       bool,
+    x:                 f64,
+    y:                 f64,
+    z:                 f64,
+    ox:                f32,
+    oy:                f32,
+    oz:                f32,
+    speed:             f32,
+    count:             i32,
+) {
+    var opts = default_particle_options();
+    opts.position_source_type = PARTICLE_POS_SOURCE_ENTITY;
+    opts.entity_id = entity_id;
+    opts.entity_eye_height = entity_eye_height;
+    opts.arrival_ticks = arrival_ticks;
+    encode_level_particles_with_options(
+        out, sound::PARTICLE_VIBRATION, override_limiter, always_show,
+        x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT, opts,
+    );
+}
+
+// Java 26.3 ClientboundLevelParticlesPacket (CB 48) for TrailParticleOption
+// (minecraft:trail).
+fn encode_level_particles_trail(
+    out:              u8[>..]&,
+    target_x:         f64,
+    target_y:         f64,
+    target_z:         f64,
+    trail_color_rgb:  i32,
+    duration_ticks:   i32,
+    override_limiter: bool,
+    always_show:      bool,
+    x:                f64,
+    y:                f64,
+    z:                f64,
+    ox:               f32,
+    oy:               f32,
+    oz:               f32,
+    speed:            f32,
+    count:            i32,
+) {
+    var opts = default_particle_options();
+    opts.has_target = true;
+    opts.target_x = target_x;
+    opts.target_y = target_y;
+    opts.target_z = target_z;
+    opts.trail_color_rgb = trail_color_rgb;
+    opts.duration_ticks = duration_ticks;
+    encode_level_particles_with_options(
+        out, sound::PARTICLE_TRAIL, override_limiter, always_show,
+        x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT, opts,
+    );
+}
+
+// Java 26.3 ClientboundLevelParticlesPacket (CB 48) for GeyserParticleOption types
+// (minecraft:geyser, minecraft:geyser_plume).
+fn encode_level_particles_geyser(
+    out:              u8[>..]&,
+    particle_type:    i32,
+    water_blocks:     i32,
+    override_limiter: bool,
+    always_show:      bool,
+    x:                f64,
+    y:                f64,
+    z:                f64,
+    ox:               f32,
+    oy:               f32,
+    oz:               f32,
+    speed:            f32,
+    count:            i32,
+) {
+    var opts = default_particle_options();
+    opts.water_blocks = water_blocks;
+    encode_level_particles_with_options(
+        out, particle_type, override_limiter, always_show,
+        x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT, opts,
+    );
+}
+
+// Java 26.3 ClientboundLevelParticlesPacket (CB 48) for GeyserBaseParticleOption types
+// (minecraft:geyser_base, minecraft:geyser_poof).
+fn encode_level_particles_geyser_base(
+    out:                u8[>..]&,
+    particle_type:      i32,
+    water_blocks:       i32,
+    burst_impulse_base: f32,
+    override_limiter:   bool,
+    always_show:        bool,
+    x:                  f64,
+    y:                  f64,
+    z:                  f64,
+    ox:                 f32,
+    oy:                 f32,
+    oz:                 f32,
+    speed:              f32,
+    count:              i32,
+) {
+    var opts = default_particle_options();
+    opts.water_blocks = water_blocks;
+    opts.burst_impulse_base = burst_impulse_base;
+    encode_level_particles_with_options(
+        out, particle_type, override_limiter, always_show,
+        x, y, z, ox, oy, oz, speed, speed, speed, count, PARTICLE_RANDOM_DEFAULT, opts,
+    );
 }
 
 // Java 26.3 ClientboundLevelParticlesPacket (CB 48) for parameterless particle types

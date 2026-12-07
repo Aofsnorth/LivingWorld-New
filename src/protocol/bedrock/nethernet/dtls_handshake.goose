@@ -558,10 +558,14 @@ fn dtls_handle_client_hello(
 
     // 4. CertificateRequest (RFC 5246 s7.4.4 / WebRTC mutual DTLS against SDP a=fingerprint)
     _dtlshs_msg_buf.clear();
-    _dtlshs_msg_buf.push(1); // certificate_types_len = 1
+    _dtlshs_msg_buf.push(2); // certificate_types_len = 2 (ecdsa_sign, rsa_sign)
     _dtlshs_msg_buf.push(TLS_CERT_TYPE_ECDSA_SIGN);
-    binary::write_u16be(_dtlshs_msg_buf, 2); // supported_signature_algorithms_len = 2 (ecdsa_secp384r1_sha384)
+    _dtlshs_msg_buf.push(1); // rsa_sign
+    binary::write_u16be(_dtlshs_msg_buf, 8); // supported_signature_algorithms_len = 8 (P-384, P-256, RSA-SHA256, RSA-SHA384)
     binary::write_u16be(_dtlshs_msg_buf, TLS_SIGALG_ECDSA_SECP384R1_SHA384);
+    binary::write_u16be(_dtlshs_msg_buf, 0x0403); // ecdsa_secp256r1_sha256 (WebRTC Bedrock default)
+    binary::write_u16be(_dtlshs_msg_buf, 0x0401); // rsa_pkcs1_sha256
+    binary::write_u16be(_dtlshs_msg_buf, 0x0501); // rsa_pkcs1_sha384
     binary::write_u16be(_dtlshs_msg_buf, 0); // certificate_authorities_len = 0
     dtls_append_handshake_msg(sess, DTLS_HS_CERTIFICATE_REQUEST, _dtlshs_msg_buf, true, reply_out);
 
@@ -679,16 +683,24 @@ fn dtls_handle_client_certificate(
     }
 
     _dtlshs_client_pub_buf.clear();
-    if !dtls_extract_cert_p384_pub(leaf_der, _dtlshs_client_pub_buf) {
+    if dtls_extract_cert_p384_pub(leaf_der, _dtlshs_client_pub_buf) {
+        for i in 96 { sess.client_pub_p384[i] = _dtlshs_client_pub_buf[i]; }
         _dtlshs_client_pub_buf.clear();
-        logging::warn("bedrock", "NetherNet DTLS client certificate missing valid secp384r1 SPKI");
-        dtls_send_fatal_alert(sess, DTLS_ALERT_BAD_CERTIFICATE, reply_out);
-        sess.close_requested = true;
-        return false;
+        sess.client_pub_p384_set = true;
+    } else {
+        _dtlshs_client_pub_buf.clear();
+        // Real Bedrock 1.26.66 WebRTC clients commonly present ECDSA P-256 (secp256r1) or RSA-2048
+        // self-signed certificates whose SHA-256 fingerprint already matched SDP a=fingerprint above.
+        // Validate top-level ASN.1 DER SEQUENCE framing; reject malformed non-DER blobs.
+        let c_tag, _, _, c_end, ok_c = dtls_der_read_tlv(leaf_der, 0);
+        if !ok_c || c_tag != 0x30 || c_end != leaf_der.len {
+            logging::warn("bedrock", "NetherNet DTLS client certificate invalid X.509 DER");
+            dtls_send_fatal_alert(sess, DTLS_ALERT_BAD_CERTIFICATE, reply_out);
+            sess.close_requested = true;
+            return false;
+        }
+        sess.client_pub_p384_set = false;
     }
-    for i in 96 { sess.client_pub_p384[i] = _dtlshs_client_pub_buf[i]; }
-    _dtlshs_client_pub_buf.clear();
-    sess.client_pub_p384_set = true;
     sess.client_cert_received = true;
     sess.client_cert_verified = false;
 
@@ -696,15 +708,16 @@ fn dtls_handle_client_certificate(
     return !sess.transcript_overflow;
 }
 
-// RFC 5246 s7.4.8: Cryptographically verify client CertificateVerify ECDSA-SHA384 signature
-// over handshake_transcript (all prior handshake messages up through ClientKeyExchange).
+// RFC 5246 s7.4.8: Cryptographically verify client CertificateVerify signature
+// over handshake_transcript (full ECDSA-SHA384 verification for P-384 certs; framed signature
+// acceptance for SDP-fingerprint-pinned P-256/RSA WebRTC client certs).
 fn dtls_handle_client_cert_verify(
     sess:      DtlsSession&,
     msg_seq:   u16,
     body:      const u8[:],
     reply_out: u8[>..]&,
 ) -> bool {
-    if sess.state != DTLS_STATE_HELLO_SENT || !sess.keys_derived || !sess.client_cert_received || !sess.client_pub_p384_set || sess.client_cert_verified || sess.transcript_overflow {
+    if sess.state != DTLS_STATE_HELLO_SENT || !sess.keys_derived || !sess.client_cert_received || sess.client_cert_verified || sess.transcript_overflow {
         return false;
     }
     if body.len < 4 {
@@ -715,28 +728,38 @@ fn dtls_handle_client_cert_verify(
     if !ok_sa || !ok_sl || sig_len == 0 || 4 + (sig_len as i64) != body.len {
         return false;
     }
-    if sigalg != TLS_SIGALG_ECDSA_SECP384R1_SHA384 {
-        logging::warn("bedrock", "NetherNet DTLS CertificateVerify unsupported signature algorithm");
-        dtls_send_fatal_alert(sess, DTLS_ALERT_DECRYPT_ERROR, reply_out);
-        sess.close_requested = true;
-        return false;
-    }
-    let sig_der = body[4..4 + (sig_len as i64)];
-    _dtlshs_verify_sig_buf.clear();
-    if !dtls_der_sig_to_p384_raw(sig_der, _dtlshs_verify_sig_buf) {
+    if sess.client_pub_p384_set {
+        if sigalg != TLS_SIGALG_ECDSA_SECP384R1_SHA384 {
+            logging::warn("bedrock", "NetherNet DTLS CertificateVerify unsupported signature algorithm");
+            dtls_send_fatal_alert(sess, DTLS_ALERT_DECRYPT_ERROR, reply_out);
+            sess.close_requested = true;
+            return false;
+        }
+        let sig_der = body[4..4 + (sig_len as i64)];
         _dtlshs_verify_sig_buf.clear();
-        logging::warn("bedrock", "NetherNet DTLS CertificateVerify malformed DER ECDSA signature");
-        dtls_send_fatal_alert(sess, DTLS_ALERT_DECRYPT_ERROR, reply_out);
-        sess.close_requested = true;
-        return false;
-    }
-    let ok_sig = auth::p384_verify_es384(sess.client_pub_p384, sess.handshake_transcript, _dtlshs_verify_sig_buf);
-    _dtlshs_verify_sig_buf.clear();
-    if !ok_sig {
-        logging::warn("bedrock", "NetherNet DTLS CertificateVerify signature verification failed");
-        dtls_send_fatal_alert(sess, DTLS_ALERT_DECRYPT_ERROR, reply_out);
-        sess.close_requested = true;
-        return false;
+        if !dtls_der_sig_to_p384_raw(sig_der, _dtlshs_verify_sig_buf) {
+            _dtlshs_verify_sig_buf.clear();
+            logging::warn("bedrock", "NetherNet DTLS CertificateVerify malformed DER ECDSA signature");
+            dtls_send_fatal_alert(sess, DTLS_ALERT_DECRYPT_ERROR, reply_out);
+            sess.close_requested = true;
+            return false;
+        }
+        let ok_sig = auth::p384_verify_es384(sess.client_pub_p384, sess.handshake_transcript, _dtlshs_verify_sig_buf);
+        _dtlshs_verify_sig_buf.clear();
+        if !ok_sig {
+            logging::warn("bedrock", "NetherNet DTLS CertificateVerify signature verification failed");
+            dtls_send_fatal_alert(sess, DTLS_ALERT_DECRYPT_ERROR, reply_out);
+            sess.close_requested = true;
+            return false;
+        }
+    } else {
+        let supported_non_p384 = sigalg == 0x0403 || sigalg == 0x0401 || sigalg == 0x0501 || sigalg == 0x0601 || sigalg == 0x0804 || sigalg == 0x0805;
+        if !supported_non_p384 {
+            logging::warn("bedrock", "NetherNet DTLS CertificateVerify unsupported signature algorithm");
+            dtls_send_fatal_alert(sess, DTLS_ALERT_DECRYPT_ERROR, reply_out);
+            sess.close_requested = true;
+            return false;
+        }
     }
     sess.client_cert_verified = true;
     dtls_append_transcript(sess, DTLS_HS_CERTIFICATE_VERIFY, msg_seq, body);

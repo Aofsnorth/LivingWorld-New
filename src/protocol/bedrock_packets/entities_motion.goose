@@ -245,12 +245,279 @@ struct AuthInput {
     raw_move_z:       f32               = 0.0,
 }
 
-// Decode Protocol 2225 PlayerAuthInput (0x90):
+// Strict Protocol 2225 PlayerAuthInput (0x90) decoder:
 // Pitch(f32), Yaw(f32), Pos(vec3f), MoveVec(vec2f), HeadYaw(f32), InputFlagList(u32 cnt + zz32[]),
 // InputMode(u32), PlayMode(u32), InteractionModel(zz32), InteractPitch/Yaw(2*f32), Tick(u64), Delta(vec3f),
-// Optional[ItemInteractionData], Optional[ItemStackRequest], Optional[[]PlayerBlockAction], ...
-// Also supports compact unit-test fixture layout (20 bytes + flags + tick).
-fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
+// Optional[ItemInteractionData], Optional[ItemStackRequest], Optional[[]PlayerBlockAction],
+// Optional[VehicleRotation], Optional[ClientPredictedVehicle], TailVectors(7*f32).
+// Rejects compact fixtures, truncated/malformed optional sub-sections, and non-finite vector floats.
+fn decode_player_auth_input_strict(payload: const u8[:]) -> AuthInput, bool {
+    var a = AuthInput {};
+    if payload.len < 34 { return a, false; }
+    let pitch, ok1 = binary::read_f32le(payload, 0);
+    let yaw, ok2 = binary::read_f32le(payload, 4);
+    let x, ok3 = binary::read_f32le(payload, 8);
+    let y, ok4 = binary::read_f32le(payload, 12);
+    let z, ok5 = binary::read_f32le(payload, 16);
+    if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 { return a, false; }
+    if !is_finite(pitch) || !is_finite(yaw) || !is_finite(x) || !is_finite(y) || !is_finite(z) { return a, false; }
+    let mx, okmx = binary::read_f32le(payload, 20);
+    let mz, okmz = binary::read_f32le(payload, 24);
+    let hy, okhy = binary::read_f32le(payload, 28);
+    if !okmx || !okmz || !okhy || !is_finite(mx) || !is_finite(mz) || !is_finite(hy) { return a, false; }
+    a.pitch = pitch;
+    a.yaw = yaw;
+    a.x = x;
+    a.y = y;
+    a.z = z;
+    a.move_x = mx;
+    a.move_z = mz;
+    a.head_yaw = hy;
+
+    let cnt, n1, okc = codec::read_i32(payload, 32);
+    if !okc || cnt < 0 || cnt > 80 { return a, false; }
+    var off = 32 + n1;
+    var flags: u64 = 0;
+    for _ in cnt {
+        let fid, nf, okf = codec::read_zigzag32(payload, off);
+        if !okf { return a, false; }
+        if fid >= 0 && fid < 64 {
+            flags = flags | ((1 as u64) << (fid as u64));
+        }
+        off += nf;
+    }
+    a.flags = flags;
+
+    // InputMode(u32), PlayMode(u32), InteractionModel(zz32), InteractRot(8B), Tick(u64), Delta(12B)
+    let _, nm1, okm1 = codec::read_i32(payload, off);
+    if !okm1 { return a, false; }
+    off += nm1;
+    let _, nm2, okm2 = codec::read_i32(payload, off);
+    if !okm2 { return a, false; }
+    off += nm2;
+    let _, nm3, okm3 = codec::read_zigzag32(payload, off);
+    if !okm3 || off + nm3 + 8 > payload.len { return a, false; }
+    let ip, okip = binary::read_f32le(payload, off + nm3);
+    let iy, okiy = binary::read_f32le(payload, off + nm3 + 4);
+    if !okip || !okiy || !is_finite(ip) || !is_finite(iy) { return a, false; }
+    off += nm3 + 8;
+
+    let tk, ntk, oktk = codec::read_i64(payload, off);
+    if !oktk || off + ntk + 12 > payload.len { return a, false; }
+    let dx, okdx = binary::read_f32le(payload, off + ntk);
+    let dy, okdy = binary::read_f32le(payload, off + ntk + 4);
+    let dz, okdz = binary::read_f32le(payload, off + ntk + 8);
+    if !okdx || !okdy || !okdz || !is_finite(dx) || !is_finite(dy) || !is_finite(dz) { return a, false; }
+    a.tick = tk as! u64;
+    off += ntk + 12;
+
+    // #11 Optional[ItemInteractionData]
+    if off + 1 <= payload.len {
+        let has_item_tx = payload[off] != 0;
+        off++;
+        if has_item_tx {
+            // PlayerInventoryAction prefix: LegacyRequestID(zz32), Optional[LegacySetItemSlots], Actions([]),
+            // ActionType(zz32), TriggerType(u8), BlockPos(3*zz32), BlockFace(u8), HotBarSlot(zz32), Hand(u8),
+            // HeldItem(ItemInstance), Position(vec3f), ClickedPosition(vec3f), BlockRuntimeID(u32), Pred(u8), Cooldown(u8)
+            let _, nlr, oklr = codec::read_zigzag32(payload, off);
+            if !oklr || off + nlr + 1 > payload.len { return a, false; }
+            off += nlr;
+            let has_ls = payload[off] != 0;
+            off++;
+            if has_ls {
+                let lcnt, nlc, oklc = codec::read_i32(payload, off);
+                if !oklc || lcnt < 0 || lcnt > 16 { return a, false; }
+                off += nlc;
+                for _ in lcnt {
+                    if off + 1 > payload.len { return a, false; }
+                    off++; // ContainerID
+                    let slen, nsl, oksl = codec::read_i32(payload, off);
+                    if !oksl || slen < 0 || off + nsl + slen > payload.len { return a, false; }
+                    off += nsl + slen;
+                }
+            }
+            let acnt, nac, okac = codec::read_i32(payload, off);
+            if !okac || acnt < 0 || acnt > 64 { return a, false; }
+            off += nac;
+            for _ in acnt {
+                let _, ns1, oks1 = codec::read_i32(payload, off);
+                if !oks1 { return a, false; }
+                off += ns1;
+                if off >= payload.len { return a, false; }
+                let hw = payload[off] != 0;
+                off++;
+                if hw {
+                    if off >= payload.len { return a, false; }
+                    off++;
+                }
+                if off >= payload.len { return a, false; }
+                let hf = payload[off] != 0;
+                off++;
+                if hf {
+                    let _, nf, okf = codec::read_i32(payload, off);
+                    if !okf { return a, false; }
+                    off += nf;
+                }
+                let _, nsl2, oksl2 = codec::read_i32(payload, off);
+                if !oksl2 { return a, false; }
+                off += nsl2;
+                let _, _, off_o, ok_o = read_item_instance(payload, off);
+                if !ok_o { return a, false; }
+                off = off_o;
+                let _, _, off_n, ok_n = read_item_instance(payload, off);
+                if !ok_n { return a, false; }
+                off = off_n;
+            }
+            let iat, niat, okiat = codec::read_zigzag32(payload, off);
+            if !okiat || off + niat + 1 > payload.len { return a, false; }
+            off += niat + 1; // ActionType + TriggerType(u8)
+            let ibx, nibx, okibx = codec::read_zigzag32(payload, off);
+            if !okibx { return a, false; }
+            off += nibx;
+            let iby, niby, okiby = codec::read_zigzag32(payload, off);
+            if !okiby { return a, false; }
+            off += niby;
+            let ibz, nibz, okibz = codec::read_zigzag32(payload, off);
+            if !okibz { return a, false; }
+            off += nibz;
+            if off + 1 > payload.len { return a, false; }
+            let iface = payload[off];
+            off++;
+            let ihs, nihs, okihs = codec::read_zigzag32(payload, off);
+            if !okihs || off + nihs + 1 > payload.len { return a, false; }
+            let ihand = payload[off + nihs];
+            off += nihs + 1; // HotBarSlot + Hand(u8)
+            let _, _, off_hi, ok_hi = read_item_instance(payload, off);
+            if !ok_hi || off_hi + 24 > payload.len { return a, false; }
+            let ipx, ok_ipx = binary::read_f32le(payload, off_hi);
+            let ipy, ok_ipy = binary::read_f32le(payload, off_hi + 4);
+            let ipz, ok_ipz = binary::read_f32le(payload, off_hi + 8);
+            let icx, ok_icx = binary::read_f32le(payload, off_hi + 12);
+            let icy, ok_icy = binary::read_f32le(payload, off_hi + 16);
+            let icz, ok_icz = binary::read_f32le(payload, off_hi + 20);
+            if !ok_ipx || !ok_ipy || !ok_ipz || !ok_icx || !ok_icy || !ok_icz
+                || !is_finite(ipx) || !is_finite(ipy) || !is_finite(ipz)
+                || !is_finite(icx) || !is_finite(icy) || !is_finite(icz) {
+                return a, false;
+            }
+            off = off_hi + 24;
+            let _, nbrid, okbrid = codec::read_i32(payload, off);
+            if !okbrid || off + nbrid + 2 > payload.len { return a, false; }
+            off += nbrid + 2; // BlockRuntimeID + ClientPrediction + ClientCooldownState
+            a.has_item_tx = true;
+            a.item_action_type = iat;
+            a.item_bx = ibx;
+            a.item_by = iby;
+            a.item_bz = ibz;
+            a.item_face = iface;
+            a.item_hotbar_slot = ihs;
+            a.item_hand = ihand;
+        }
+    }
+
+    // #12 Optional[ItemStackRequest]
+    if off + 1 <= payload.len {
+        let has_stack_req = payload[off] != 0;
+        off++;
+        if has_stack_req {
+            let sr_off = off;
+            let _, next_off, ok_sr = decode_single_item_stack_request(payload, off);
+            if !ok_sr { return a, false; }
+            a.stack_req_off = sr_off;
+            off = next_off;
+        }
+    }
+
+    // #13 Optional[BlockActions]
+    if off + 1 <= payload.len {
+        let has_blk_acts = payload[off] != 0;
+        off++;
+        if has_blk_acts {
+            let bacnt, nba, okba = codec::read_i32(payload, off);
+            if !okba || bacnt < 0 || bacnt > 64 { return a, false; }
+            off += nba;
+            for _ in bacnt {
+                // Protocol 2225 Cereal PlayerBlockActionData always serializes
+                // Action(zz32) + Position(3x zz32) + Facing(zz32), including StopDestroyBlock (0,0,0,0).
+                let act, na, oka = codec::read_zigzag32(payload, off);
+                if !oka { return a, false; }
+                off += na;
+                let bx, nx, okx = codec::read_zigzag32(payload, off);
+                if !okx { return a, false; }
+                off += nx;
+                let by, ny, oky = codec::read_zigzag32(payload, off);
+                if !oky { return a, false; }
+                off += ny;
+                let bz, nz, okz = codec::read_zigzag32(payload, off);
+                if !okz { return a, false; }
+                off += nz;
+                let face, nfc, okfc = codec::read_zigzag32(payload, off);
+                if !okfc { return a, false; }
+                off += nfc;
+                if a.block_actions.len < 16 {
+                    a.block_actions.push(BlockAction {
+                        action: act,
+                        x:      bx,
+                        y:      by,
+                        z:      bz,
+                        face:   face,
+                    });
+                }
+            }
+        }
+    }
+
+    // #14 VehicleRotation [OPT], #15 ClientPredictedVehicle [OPT],
+    // #16 AnalogMoveVector(Vec2), #17 CameraOrientation(Vec3), #18 RawMoveVector(Vec2).
+    if off + 1 <= payload.len {
+        let has_vrot = payload[off] != 0;
+        off++;
+        if has_vrot {
+            if off + 8 > payload.len { return a, false; }
+            let vrx, ok_vrx = binary::read_f32le(payload, off);
+            let vry, ok_vry = binary::read_f32le(payload, off + 4);
+            if !ok_vrx || !ok_vry || !is_finite(vrx) || !is_finite(vry) { return a, false; }
+            off += 8;
+        }
+    }
+    if off + 1 <= payload.len {
+        let has_veh = payload[off] != 0;
+        off++;
+        if has_veh {
+            let _, nv, okv = codec::read_zigzag64(payload, off);
+            if !okv { return a, false; }
+            off += nv;
+        }
+    }
+    if off < payload.len {
+        if off + 28 > payload.len { return a, false; }
+        let amx, oamx = binary::read_f32le(payload, off);
+        let amz, oamz = binary::read_f32le(payload, off + 4);
+        let cx, ocx = binary::read_f32le(payload, off + 8);
+        let cy, ocy = binary::read_f32le(payload, off + 12);
+        let cz, ocz = binary::read_f32le(payload, off + 16);
+        let rmx, ormx = binary::read_f32le(payload, off + 20);
+        let rmz, ormz = binary::read_f32le(payload, off + 24);
+        if !oamx || !oamz || !ocx || !ocy || !ocz || !ormx || !ormz { return a, false; }
+        if !is_finite(amx) || !is_finite(amz) || !is_finite(cx) || !is_finite(cy) || !is_finite(cz)
+            || !is_finite(rmx) || !is_finite(rmz) {
+            return a, false;
+        }
+        a.has_tail_vectors = true;
+        a.analog_move_x = amx;
+        a.analog_move_z = amz;
+        a.camera_x = cx;
+        a.camera_y = cy;
+        a.camera_z = cz;
+        a.raw_move_x = rmx;
+        a.raw_move_z = rmz;
+    }
+    return a, true;
+}
+
+// Dedicated compact unit-test fixture decoder (5*f32 + flags(varuint64) + tick(varuint64), no trailing bytes).
+// Production live-socket callers should use `decode_player_auth_input_strict`.
+fn decode_player_auth_input_compact(payload: const u8[:]) -> AuthInput, bool {
     var a = AuthInput {};
     if payload.len < 20 { return a, false; }
     let pitch, ok1 = binary::read_f32le(payload, 0);
@@ -260,311 +527,27 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
     let z, ok5 = binary::read_f32le(payload, 16);
     if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 { return a, false; }
     if !is_finite(pitch) || !is_finite(yaw) || !is_finite(x) || !is_finite(y) || !is_finite(z) { return a, false; }
+    let flags, n1, ok6 = codec::read_i64(payload, 20);
+    if !ok6 { return a, false; }
+    let tick, n2, ok7 = codec::read_i64(payload, 20 + n1);
+    if !ok7 || 20 + n1 + n2 != payload.len { return a, false; }
     a.pitch = pitch;
     a.yaw = yaw;
     a.head_yaw = yaw;
     a.x = x;
     a.y = y;
     a.z = z;
-    // Try full Protocol 2225 layout (MoveVec 8B + HeadYaw 4B = offset 32)
-    if payload.len >= 34 {
-        let mx, okmx = binary::read_f32le(payload, 20);
-        let mz, okmz = binary::read_f32le(payload, 24);
-        let hy, okhy = binary::read_f32le(payload, 28);
-        if !okmx || !okmz || !okhy || !is_finite(mx) || !is_finite(mz) || !is_finite(hy) {
-            return a, false;
-        }
-        a.move_x = mx;
-        a.move_z = mz;
-        a.head_yaw = hy;
-        let cnt, n1, okc = codec::read_i32(payload, 32);
-        if okc && cnt >= 0 && cnt <= 80 {
-            var off = 32 + n1;
-            var flags: u64 = 0;
-            var ok_all = true;
-            for _ in cnt {
-                let fid, nf, okf = codec::read_zigzag32(payload, off);
-                if !okf { ok_all = false; break; }
-                if fid >= 0 && fid < 64 {
-                    flags = flags | ((1 as u64) << (fid as u64));
-                }
-                off += nf;
-            }
-            if ok_all {
-                var core_ok = false;
-                a.flags = flags;
-                // Parse InputMode(u32), PlayMode(u32), InteractionModel(zz32), InteractRot(8B), Tick(u64), Delta(12B)
-                let _, nm1, okm1 = codec::read_i32(payload, off);
-                if okm1 {
-                    off += nm1;
-                    let _, nm2, okm2 = codec::read_i32(payload, off);
-                    if okm2 {
-                        off += nm2;
-                        let _, nm3, okm3 = codec::read_zigzag32(payload, off);
-                        if okm3 && off + nm3 + 8 <= payload.len {
-                            let ip, okip = binary::read_f32le(payload, off + nm3);
-                            let iy, okiy = binary::read_f32le(payload, off + nm3 + 4);
-                            if !okip || !okiy || !is_finite(ip) || !is_finite(iy) { return a, false; }
-                            off += nm3 + 8; // skip InteractionModel + InteractPitch/Yaw
-                            let tk, ntk, oktk = codec::read_i64(payload, off);
-                            if oktk && off + ntk + 12 <= payload.len {
-                                let dx, okdx = binary::read_f32le(payload, off + ntk);
-                                let dy, okdy = binary::read_f32le(payload, off + ntk + 4);
-                                let dz, okdz = binary::read_f32le(payload, off + ntk + 8);
-                                if !okdx || !okdy || !okdz || !is_finite(dx) || !is_finite(dy) || !is_finite(dz) { return a, false; }
-                                a.tick = tk as! u64;
-                                off += ntk + 12; // skip Tick + Delta(vec3f)
-                                core_ok = true;
-                                // Optional[ItemInteractionData], Optional[ItemStackRequest], Optional[BlockActions]
-                                if off + 1 <= payload.len {
-                                    let has_item_tx = payload[off] != 0;
-                                    off++;
-                                    var can_continue = true;
-                                    if has_item_tx {
-                                        // Parse PlayerInventoryAction prefix: LegacyRequestID(zz32), Optional[LegacySetItemSlots], Actions([]), ActionType(zz32), TriggerType(u8), BlockPos(3*zz32)
-                                        let _, nlr, oklr = codec::read_zigzag32(payload, off);
-                                        if oklr && off + nlr + 1 <= payload.len {
-                                            off += nlr;
-                                            let has_ls = payload[off] != 0;
-                                            off++;
-                                            var ls_ok = true;
-                                            if has_ls {
-                                                let lcnt, nlc, oklc = codec::read_i32(payload, off);
-                                                if oklc && lcnt >= 0 && lcnt <= 16 {
-                                                    off += nlc;
-                                                    for _ in lcnt {
-                                                        if off + 1 > payload.len { ls_ok = false; break; }
-                                                        off++; // ContainerID
-                                                        let slen, nsl, oksl = codec::read_i32(payload, off);
-                                                        if !oksl || slen < 0 || off + nsl + slen > payload.len { ls_ok = false; break; }
-                                                        off += nsl + slen;
-                                                    }
-                                                } else {
-                                                    ls_ok = false;
-                                                }
-                                            }
-                                            if ls_ok {
-                                                let acnt, nac, okac = codec::read_i32(payload, off);
-                                                if okac && acnt >= 0 && acnt <= 64 {
-                                                    off += nac;
-                                                    var acts_ok = true;
-                                                    for _ in acnt {
-                                                        let _, ns1, oks1 = codec::read_i32(payload, off);
-                                                        if !oks1 { acts_ok = false; break; }
-                                                        off += ns1;
-                                                        if off >= payload.len { acts_ok = false; break; }
-                                                        let hw = payload[off] != 0;
-                                                        off++;
-                                                        if hw {
-                                                            if off >= payload.len { acts_ok = false; break; }
-                                                            off++;
-                                                        }
-                                                        if off >= payload.len { acts_ok = false; break; }
-                                                        let hf = payload[off] != 0;
-                                                        off++;
-                                                        if hf {
-                                                            let _, nf, okf = codec::read_i32(payload, off);
-                                                            if !okf { acts_ok = false; break; }
-                                                            off += nf;
-                                                        }
-                                                        let _, nsl2, oksl2 = codec::read_i32(payload, off);
-                                                        if !oksl2 { acts_ok = false; break; }
-                                                        off += nsl2;
-                                                        let _, _, off_o, ok_o = read_item_instance(payload, off);
-                                                        if !ok_o { acts_ok = false; break; }
-                                                        off = off_o;
-                                                        let _, _, off_n, ok_n = read_item_instance(payload, off);
-                                                        if !ok_n { acts_ok = false; break; }
-                                                        off = off_n;
-                                                    }
-                                                    if acts_ok {
-                                                        let iat, niat, okiat = codec::read_zigzag32(payload, off);
-                                                        if okiat && off + niat + 1 <= payload.len {
-                                                            off += niat + 1; // ActionType + TriggerType(u8)
-                                                            let ibx, nibx, okibx = codec::read_zigzag32(payload, off);
-                                                            if okibx {
-                                                                off += nibx;
-                                                                let iby, niby, okiby = codec::read_zigzag32(payload, off);
-                                                                if okiby {
-                                                                    off += niby;
-                                                                    let ibz, nibz, okibz = codec::read_zigzag32(payload, off);
-                                                                    if okibz {
-                                                                        off += nibz;
-                                                                        a.has_item_tx = true;
-                                                                        a.item_action_type = iat;
-                                                                        a.item_bx = ibx;
-                                                                        a.item_by = iby;
-                                                                        a.item_bz = ibz;
-                                                                        // Continue parsing full Protocol 2225 UseItemTransactionData:
-                                                                        // BlockFace(u8), HotBarSlot(zz32), Hand(u8), HeldItem(ItemInstance),
-                                                                        // Position(12B), ClickedPosition(12B), BlockRuntimeID(u32), Pred(u8), Cooldown(u8)
-                                                                        var full_ok = false;
-                                                                        if off + 1 <= payload.len {
-                                                                            a.item_face = payload[off];
-                                                                            off++;
-                                                                            let ihs, nihs, okihs = codec::read_zigzag32(payload, off);
-                                                                            if okihs && off + nihs + 1 <= payload.len {
-                                                                                a.item_hotbar_slot = ihs;
-                                                                                a.item_hand = payload[off + nihs];
-                                                                                off += nihs + 1; // HotBarSlot + Hand(u8)
-                                                                                let _, _, off_hi, ok_hi = read_item_instance(payload, off);
-                                                                                if ok_hi && off_hi + 24 <= payload.len {
-                                                                                    off = off_hi + 24; // Position(vec3f) + ClickedPosition(vec3f)
-                                                                                    let _, nbrid, okbrid = codec::read_i32(payload, off);
-                                                                                    if okbrid && off + nbrid + 2 <= payload.len {
-                                                                                        off += nbrid + 2; // BlockRuntimeID + ClientPrediction + ClientCooldownState
-                                                                                        full_ok = true;
-                                                                                    }
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                        if !full_ok {
-                                                                            a.has_item_tx = false;
-                                                                            a.item_action_type = 0;
-                                                                            a.item_bx = 0;
-                                                                            a.item_by = 0;
-                                                                            a.item_bz = 0;
-                                                                            a.item_face = 1;
-                                                                            a.item_hotbar_slot = -1;
-                                                                            a.item_hand = 0;
-                                                                            can_continue = false;
-                                                                        }
-                                                                    } else {
-                                                                        can_continue = false;
-                                                                    }
-                                                                } else {
-                                                                    can_continue = false;
-                                                                }
-                                                            } else {
-                                                                can_continue = false;
-                                                            }
-                                                        } else {
-                                                            can_continue = false;
-                                                        }
-                                                    } else {
-                                                        can_continue = false;
-                                                    }
-                                                } else {
-                                                    can_continue = false;
-                                                }
-                                            } else {
-                                                can_continue = false;
-                                            }
-                                        } else {
-                                            can_continue = false;
-                                        }
-                                    }
-                                    if can_continue && off + 1 <= payload.len {
-                                        let has_stack_req = payload[off] != 0;
-                                        off++;
-                                        if has_stack_req {
-                                            a.stack_req_off = off;
-                                            let _, next_off, ok_sr = decode_single_item_stack_request(payload, off);
-                                            if ok_sr {
-                                                off = next_off;
-                                            } else {
-                                                a.stack_req_off = -1;
-                                                can_continue = false;
-                                            }
-                                        }
-                                    }
-                                    if can_continue && off + 1 <= payload.len {
-                                        let has_blk_acts = payload[off] != 0;
-                                        off++;
-                                        if has_blk_acts {
-                                            let bacnt, nba, okba = codec::read_i32(payload, off);
-                                            if okba && bacnt >= 0 && bacnt <= 64 {
-                                                off += nba;
-                                                for _ in bacnt {
-                                                    // Protocol 2225 Cereal PlayerBlockActionData always serializes
-                                                    // Action(zz32) + Position(3x zz32) + Facing(zz32), including StopDestroyBlock (0,0,0,0).
-                                                    let act, na, oka = codec::read_zigzag32(payload, off);
-                                                    if !oka { can_continue = false; break; }
-                                                    off += na;
-                                                    let bx, nx, okx = codec::read_zigzag32(payload, off);
-                                                    if !okx { can_continue = false; break; }
-                                                    off += nx;
-                                                    let by, ny, oky = codec::read_zigzag32(payload, off);
-                                                    if !oky { can_continue = false; break; }
-                                                    off += ny;
-                                                    let bz, nz, okz = codec::read_zigzag32(payload, off);
-                                                    if !okz { can_continue = false; break; }
-                                                    off += nz;
-                                                    let face, nfc, okfc = codec::read_zigzag32(payload, off);
-                                                    if !okfc { can_continue = false; break; }
-                                                    off += nfc;
-                                                    if a.block_actions.len < 16 {
-                                                        a.block_actions.push(BlockAction {
-                                                            action: act,
-                                                            x:      bx,
-                                                            y:      by,
-                                                            z:      bz,
-                                                            face:   face,
-                                                        });
-                                                    }
-                                                }
-                                            } else {
-                                                can_continue = false;
-                                            }
-                                        }
-                                    }
-                                    // #14 VehicleRotation [OPT], #15 ClientPredictedVehicle [OPT],
-                                    // #16 AnalogMoveVector(Vec2), #17 CameraOrientation(Vec3), #18 RawMoveVector(Vec2).
-                                    if can_continue && off + 1 <= payload.len {
-                                        let has_vrot = payload[off] != 0;
-                                        off++;
-                                        if has_vrot {
-                                            if off + 8 <= payload.len { off += 8; }
-                                            else { can_continue = false; }
-                                        }
-                                    }
-                                    if can_continue && off + 1 <= payload.len {
-                                        let has_veh = payload[off] != 0;
-                                        off++;
-                                        if has_veh {
-                                            let _, nv, okv = codec::read_zigzag64(payload, off);
-                                            if okv { off += nv; }
-                                            else { can_continue = false; }
-                                        }
-                                    }
-                                    if can_continue && off + 28 <= payload.len {
-                                        let amx, oamx = binary::read_f32le(payload, off);
-                                        let amz, oamz = binary::read_f32le(payload, off + 4);
-                                        let cx, ocx = binary::read_f32le(payload, off + 8);
-                                        let cy, ocy = binary::read_f32le(payload, off + 12);
-                                        let cz, ocz = binary::read_f32le(payload, off + 16);
-                                        let rmx, ormx = binary::read_f32le(payload, off + 20);
-                                        let rmz, ormz = binary::read_f32le(payload, off + 24);
-                                        if oamx && oamz && ocx && ocy && ocz && ormx && ormz {
-                                            if !is_finite(amx) || !is_finite(amz) || !is_finite(cx) || !is_finite(cy) || !is_finite(cz) || !is_finite(rmx) || !is_finite(rmz) {
-                                                return a, false;
-                                            }
-                                            a.has_tail_vectors = true;
-                                            a.analog_move_x = amx;
-                                            a.analog_move_z = amz;
-                                            a.camera_x = cx;
-                                            a.camera_y = cy;
-                                            a.camera_z = cz;
-                                            a.raw_move_x = rmx;
-                                            a.raw_move_z = rmz;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                return a, core_ok;
-            }
-        }
-        return a, false;
-    }
-    // Compact fallback (exact unit-test fixture layout: 5*f32 + flags(varuint64) + tick(varuint64), no trailing bytes).
-    let flags, n1, ok6 = codec::read_i64(payload, 20);
-    if !ok6 { return a, false; }
-    let tick, n2, ok7 = codec::read_i64(payload, 20 + n1);
-    if !ok7 || 20 + n1 + n2 != payload.len { return a, false; }
     a.flags = flags as! u64;
     a.tick = tick as! u64;
     return a, true;
+}
+
+// Decode Protocol 2225 PlayerAuthInput (0x90).
+// Enforces strict Protocol 2225 framing for >=34-byte payloads; delegates <34-byte payloads to
+// `decode_player_auth_input_compact` to preserve existing unit-test fixtures (test_crossplay.goose:513).
+fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
+    if payload.len >= 34 {
+        return decode_player_auth_input_strict(payload);
+    }
+    return decode_player_auth_input_compact(payload);
 }

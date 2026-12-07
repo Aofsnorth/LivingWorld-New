@@ -23,6 +23,7 @@ import protocol.bedrock.play_inventory;
 import protocol.bedrock.play_inventory_requests;
 import protocol.bedrock.play_break;
 import protocol.bedrock.play_movement;
+import protocol.bedrock.play_movement_world;
 import protocol.bedrock.play_combat;
 import protocol.bedrock.play_commands;
 import protocol.bedrock.play_dimension;
@@ -301,7 +302,7 @@ fn handle_single_game_packet(
         let pidx = s.peers[peer_idx].player_idx;
         if pidx >= 0 && pidx < pmgr.players.len {
             let p_init = pmgr.players[pidx];
-            let send_r = if s.peers[peer_idx].view_dist > 10 { 10 } else { s.peers[peer_idx].view_dist };
+            let send_r = bmv_clamp_view_dist(s.peers[peer_idx].view_dist);
             let pub_r = ((send_r + 4) * 16) as u32;
             var pub_pkt: u8[>..] = [];
             bedrock_packets::encode_network_chunk_publisher_update(
@@ -360,28 +361,43 @@ fn handle_single_game_packet(
         if pidx < 0 || pidx >= pmgr.players.len { return; }
         let act, ok_i = bedrock_packets::decode_interact_action(body);
         if ok_i && act == bedrock_packets::INTERACT_LEAVE_VEHICLE && pmgr.players[pidx].riding_entity_id > 0 {
-            let dismounted_boat = boat::dismount_player(pmgr.players[pidx].entity_id, boat::ORIGIN_BEDROCK);
-            if dismounted_boat > 0 {
-                pmgr.players[pidx].riding_entity_id = -1;
-                var lnk: u8[>..] = [];
-                bedrock_packets::encode_set_actor_link(lnk, dismounted_boat, pmgr.players[pidx].entity_id, 0);
-                broadcast_game_packet_dim(s, pmgr.players[pidx].dim, lnk);
+            let vid = pmgr.players[pidx].riding_entity_id;
+            let pdim = pmgr.players[pidx].dim;
+            var vx = pmgr.players[pidx].x;
+            var vy = pmgr.players[pidx].y;
+            var vz = pmgr.players[pidx].z;
+            let bidx = boat::find_by_entity_id_dim(pdim, vid);
+            if bidx >= 0 {
+                vx = boat::g_boats[bidx].x;
+                vy = boat::g_boats[bidx].y;
+                vz = boat::g_boats[bidx].z;
+                let _ = boat::dismount(bidx, pmgr.players[pidx].entity_id, boat::ORIGIN_BEDROCK);
+                send_bedrock_dismount_sync(s, peer_idx, pmgr, pidx, vid, vx, vy, vz, w);
             } else {
-                let dismounted_mc = minecart::dismount_player(minecart::g_minecarts, pmgr.players[pidx]);
-                if dismounted_mc > 0 {
-                    var lnk: u8[>..] = [];
-                    bedrock_packets::encode_set_actor_link(lnk, dismounted_mc, pmgr.players[pidx].entity_id, 0);
-                    broadcast_game_packet_dim(s, pmgr.players[pidx].dim, lnk);
+                let dismounted_boat = boat::dismount_player(pmgr.players[pidx].entity_id, boat::ORIGIN_BEDROCK);
+                if dismounted_boat > 0 {
+                    send_bedrock_dismount_sync(s, peer_idx, pmgr, pidx, dismounted_boat, vx, vy, vz, w);
                 } else {
-                    let vid = pmgr.players[pidx].riding_entity_id;
-                    pmgr.players[pidx].riding_entity_id = -1;
-                    let midx = mob::find_by_entity_id(mobs, vid);
-                    if midx >= 0 {
-                        mobs.mobs[midx].rider_entity_id = -1;
+                    let mc_idx = minecart::find_by_id_dim(minecart::g_minecarts, pdim, vid);
+                    if mc_idx >= 0 {
+                        vx = minecart::g_minecarts.items[mc_idx].x;
+                        vy = minecart::g_minecarts.items[mc_idx].y;
+                        vz = minecart::g_minecarts.items[mc_idx].z;
                     }
-                    var lnk: u8[>..] = [];
-                    bedrock_packets::encode_set_actor_link(lnk, vid, pmgr.players[pidx].entity_id, 0);
-                    broadcast_game_packet_dim(s, pmgr.players[pidx].dim, lnk);
+                    let dismounted_mc = minecart::dismount_player(minecart::g_minecarts, pmgr.players[pidx]);
+                    if dismounted_mc > 0 {
+                        send_bedrock_dismount_sync(s, peer_idx, pmgr, pidx, dismounted_mc, vx, vy, vz, w);
+                    } else {
+                        let midx = mob::find_by_entity_id(mobs, vid);
+                        if midx >= 0 {
+                            vx = mobs.mobs[midx].x;
+                            vy = mobs.mobs[midx].y;
+                            vz = mobs.mobs[midx].z;
+                            mobs.mobs[midx].rider_entity_id = -1;
+                            mobs.mobs[midx].jump_charge = 0.0;
+                        }
+                        send_bedrock_dismount_sync(s, peer_idx, pmgr, pidx, vid, vx, vy, vz, w);
+                    }
                 }
             }
         } else if ok_i && act == bedrock_packets::INTERACT_OPEN_INVENTORY && !s.peers[peer_idx].inv_opened {
@@ -489,12 +505,22 @@ fn handle_single_game_packet(
         } else if act == bedrock_packets::PLAYER_ACTION_START_SNEAK || act == bedrock_packets::PLAYER_ACTION_STOP_SNEAK
             || act == bedrock_packets::PLAYER_ACTION_START_SPRINT || act == bedrock_packets::PLAYER_ACTION_STOP_SPRINT
             || act == bedrock_packets::PLAYER_ACTION_START_SWIM || act == bedrock_packets::PLAYER_ACTION_STOP_SWIM {
+            if !pmgr.players[pidx].alive || pmgr.players[pidx].gamemode == INTERNAL_GM_SPECTATOR {
+                return;
+            }
             if act == bedrock_packets::PLAYER_ACTION_START_SNEAK { pmgr.players[pidx].sneaking = true; }
             else if act == bedrock_packets::PLAYER_ACTION_STOP_SNEAK { pmgr.players[pidx].sneaking = false; }
             else if act == bedrock_packets::PLAYER_ACTION_START_SPRINT { pmgr.players[pidx].sprinting = true; }
             else if act == bedrock_packets::PLAYER_ACTION_STOP_SPRINT { pmgr.players[pidx].sprinting = false; }
-            else if act == bedrock_packets::PLAYER_ACTION_START_SWIM { pmgr.players[pidx].swimming = true; }
-            else if act == bedrock_packets::PLAYER_ACTION_STOP_SWIM { pmgr.players[pidx].swimming = false; }
+            else if act == bedrock_packets::PLAYER_ACTION_START_SWIM {
+                let p_sw = pmgr.players[pidx];
+                if !player::is_player_in_water_dim(w, p_sw.dim, p_sw.x, p_sw.y, p_sw.z) {
+                    return;
+                }
+                pmgr.players[pidx].swimming = true;
+            } else if act == bedrock_packets::PLAYER_ACTION_STOP_SWIM {
+                pmgr.players[pidx].swimming = false;
+            }
             pmgr.players[pidx].meta_dirty = true;
             let p = pmgr.players[pidx];
             var ad: u8[>..] = [];

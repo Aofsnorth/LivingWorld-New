@@ -336,15 +336,11 @@ fn test_anvil_mechanics() {
     // Prior work(1)=1 + Sharpness IV(4*1) + Looting II(2*2) + Rename(1) = 10
     assert(comb.level_cost == 10);
 
-    // Conflict check: Sharpness sword + Smite book -> Smite skipped, +1 conflict cost
+    // Conflict check: Sharpness sword + Smite book -> Smite incompatible, no output even when renaming (BH-R1-197)
     var smite_book = enchant::EnchantSet {};
     assert(enchant::set_enchant(smite_book, enchant::ENCH_SMITE, 5));
     let conflict = container::anvil_process(sword, left_e, 0, book, smite_book, 0, true, false);
-    assert(conflict.ok);
-    var conf_es = conflict.enchants;
-    assert(enchant::get_level(conf_es, enchant::ENCH_SMITE) == 0);
-    assert(enchant::get_level(conf_es, enchant::ENCH_SHARPNESS) == 3);
-    assert(conflict.level_cost == 2); // 1 conflict + 1 rename
+    assert(!conflict.ok);
 
     // Pure rename does not bump prior work penalty
     let ren = container::anvil_process(sword, left_e, 2, item::empty_stack(), empty_es, 0, true, false);

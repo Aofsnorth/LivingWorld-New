@@ -14,6 +14,8 @@ import world.weather;
 import world.chunk;
 import world.dimension;
 import entity.player;
+import entity.mob;
+import entity.drops;
 import entity.boat;
 import entity.vehicle.minecart;
 import command.state.advancement;
@@ -312,14 +314,17 @@ fn enqueue_dimension_chunks(s: Server&, peer_idx: i64, w: world::World&, cx: i32
     }
 }
 
-// Initiates a Bedrock 26.66 ChangeDimension (0x3D) transition for a connected peer:
-// validates `target_world_dim`, updates peer & player state, sends ChangeDimension (0x3D),
-// triggers dimension-change advancements, and queues destination dimension chunks.
-fn initiate_bedrock_dimension_change(
+// Internal implementation for Bedrock 26.66 ChangeDimension (0x3D) transition.
+// When `has_entities` is true, also clears any mounted mob's `rider_entity_id` and sends
+// RemoveActor for live old-dimension mobs, item drops, and XP orbs (BH-R1-107).
+fn initiate_bedrock_dimension_change_impl(
     s:                Server&,
     peer_idx:         i64,
     w:                world::World&,
     pmgr:             player::Manager&,
+    mobs:             mob::Store&,
+    drop_store:       drops::Store&,
+    has_entities:     bool,
     target_world_dim: i32,
     tx:               f64,
     ty:               f64,
@@ -362,6 +367,19 @@ fn initiate_bedrock_dimension_change(
         bedrock_packets::encode_set_actor_link(g_bdim_aux, old_vid, self_eid, 0);
         broadcast_game_packet_dim(s, old_dim, g_bdim_aux);
     }
+    if has_entities {
+        for mi in mobs.mobs.len {
+            if mobs.mobs[mi].rider_entity_id == self_eid {
+                let mid = mobs.mobs[mi].entity_id;
+                mobs.mobs[mi].rider_entity_id = -1;
+                if mid != old_vid {
+                    g_bdim_aux.clear();
+                    bedrock_packets::encode_set_actor_link(g_bdim_aux, mid, self_eid, 0);
+                    broadcast_game_packet_dim(s, old_dim, g_bdim_aux);
+                }
+            }
+        }
+    }
     for ri in pmgr.players.len {
         if ri != pidx && pmgr.players[ri].riding_entity_id == self_eid {
             pmgr.players[ri].riding_entity_id = -1;
@@ -396,6 +414,29 @@ fn initiate_bedrock_dimension_change(
                 send_reliable(s, peer_idx, g_bdim_aux);
             }
         }
+        if has_entities {
+            for &m in mobs.mobs {
+                if m.alive && m.dim == old_dim {
+                    g_bdim_aux.clear();
+                    bedrock_packets::encode_remove_actor(g_bdim_aux, m.entity_id);
+                    send_reliable(s, peer_idx, g_bdim_aux);
+                }
+            }
+            for &d in drop_store.items {
+                if d.alive && d.dim == old_dim {
+                    g_bdim_aux.clear();
+                    bedrock_packets::encode_remove_actor(g_bdim_aux, d.id);
+                    send_reliable(s, peer_idx, g_bdim_aux);
+                }
+            }
+            for &o in drop_store.orbs {
+                if o.alive && o.dim == old_dim {
+                    g_bdim_aux.clear();
+                    bedrock_packets::encode_remove_actor(g_bdim_aux, o.id);
+                    send_reliable(s, peer_idx, g_bdim_aux);
+                }
+            }
+        }
     }
 
     s.peers[peer_idx].current_dim = target_world_dim;
@@ -422,13 +463,77 @@ fn initiate_bedrock_dimension_change(
     return true;
 }
 
-// Executes a Bedrock Nether portal transition (Overworld <-> Nether) with 1:8 / 8:1 scaling,
-// existing arrival portal search, fallback arrival portal construction, and ChangeDimension (0x3D).
-fn trigger_bedrock_nether_portal(
-    s:        Server&,
-    peer_idx: i64,
-    w:        world::World&,
-    pmgr:     player::Manager&,
+// Initiates a Bedrock 26.66 ChangeDimension (0x3D) transition with full mob dismount
+// and old-dimension mob/drop/XP-orb RemoveActor cleanup (BH-R1-107).
+fn initiate_bedrock_dimension_change_with_entities(
+    s:                Server&,
+    peer_idx:         i64,
+    w:                world::World&,
+    pmgr:             player::Manager&,
+    mobs:             mob::Store&,
+    drop_store:       drops::Store&,
+    target_world_dim: i32,
+    tx:               f64,
+    ty:               f64,
+    tz:               f64,
+    respawn:          bool,
+) -> bool {
+    return initiate_bedrock_dimension_change_impl(
+        s,
+        peer_idx,
+        w,
+        pmgr,
+        mobs,
+        drop_store,
+        true,
+        target_world_dim,
+        tx,
+        ty,
+        tz,
+        respawn,
+    );
+}
+
+// Initiates a Bedrock 26.66 ChangeDimension (0x3D) transition for a connected peer:
+// validates `target_world_dim`, updates peer & player state, sends ChangeDimension (0x3D),
+// triggers dimension-change advancements, and queues destination dimension chunks.
+fn initiate_bedrock_dimension_change(
+    s:                Server&,
+    peer_idx:         i64,
+    w:                world::World&,
+    pmgr:             player::Manager&,
+    target_world_dim: i32,
+    tx:               f64,
+    ty:               f64,
+    tz:               f64,
+    respawn:          bool,
+) -> bool {
+    var empty_mobs = mob::Store {};
+    var empty_drops = drops::Store {};
+    return initiate_bedrock_dimension_change_impl(
+        s,
+        peer_idx,
+        w,
+        pmgr,
+        empty_mobs,
+        empty_drops,
+        false,
+        target_world_dim,
+        tx,
+        ty,
+        tz,
+        respawn,
+    );
+}
+
+fn trigger_bedrock_nether_portal_impl(
+    s:            Server&,
+    peer_idx:     i64,
+    w:            world::World&,
+    pmgr:         player::Manager&,
+    mobs:         mob::Store&,
+    drop_store:   drops::Store&,
+    has_entities: bool,
 ) -> bool {
     if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return false; }
     let pidx = s.peers[peer_idx].player_idx;
@@ -461,15 +566,55 @@ fn trigger_bedrock_nether_portal(
 
     s.peers[peer_idx].portal_ticks = 0;
     s.peers[peer_idx].portal_cooldown = NETHER_PORTAL_COOLDOWN_TICKS;
-    return initiate_bedrock_dimension_change(s, peer_idx, w, pmgr, to_dim, dest_x, dest_y, dest_z, false);
+    return initiate_bedrock_dimension_change_impl(
+        s,
+        peer_idx,
+        w,
+        pmgr,
+        mobs,
+        drop_store,
+        has_entities,
+        to_dim,
+        dest_x,
+        dest_y,
+        dest_z,
+        false,
+    );
 }
 
-// Executes a Bedrock End portal transition (Overworld -> End platform, or End -> Overworld spawn).
-fn trigger_bedrock_end_portal(
+// Executes a Bedrock Nether portal transition with full mob dismount and old-dimension entity cleanup.
+fn trigger_bedrock_nether_portal_with_entities(
+    s:          Server&,
+    peer_idx:   i64,
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    mobs:       mob::Store&,
+    drop_store: drops::Store&,
+) -> bool {
+    return trigger_bedrock_nether_portal_impl(s, peer_idx, w, pmgr, mobs, drop_store, true);
+}
+
+// Executes a Bedrock Nether portal transition (Overworld <-> Nether) with 1:8 / 8:1 scaling,
+// existing arrival portal search, fallback arrival portal construction, and ChangeDimension (0x3D).
+fn trigger_bedrock_nether_portal(
     s:        Server&,
     peer_idx: i64,
     w:        world::World&,
     pmgr:     player::Manager&,
+) -> bool {
+    var empty_mobs = mob::Store {};
+    var empty_drops = drops::Store {};
+    return trigger_bedrock_nether_portal_impl(s, peer_idx, w, pmgr, empty_mobs, empty_drops, false);
+}
+
+fn trigger_bedrock_end_portal_impl(
+    s:            Server&,
+    peer_idx:     i64,
+    w:            world::World&,
+    pmgr:         player::Manager&,
+    mobs:         mob::Store&,
+    drop_store:   drops::Store&,
+    has_entities: bool,
 ) -> bool {
     if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return false; }
     let pidx = s.peers[peer_idx].player_idx;
@@ -482,18 +627,39 @@ fn trigger_bedrock_end_portal(
     var dest_z: f64 = 0.0;
 
     if from_dim == world::DIM_END {
-        to_dim = player::respawn_target_dim(pmgr.players[pidx]);
-        let p = pmgr.players[pidx];
-        if p.has_respawn_point && to_dim != world::DIM_END {
-            dest_x = p.respawn_x;
-            dest_y = p.respawn_y;
-            dest_z = p.respawn_z;
-        } else {
+        // Validate bed/respawn anchor via player::resolve_respawn_point without consuming
+        // a Nether respawn anchor charge on End exit (BH-R1-181).
+        var has_pre_anchor = false;
+        var pre_anchor_blk: u16 = 0;
+        if pmgr.players[pidx].has_respawn_point
+            && !pmgr.players[pidx].respawn_forced
+            && pmgr.players[pidx].respawn_dim == world::DIM_NETHER
+            && bdim_is_finite(pmgr.players[pidx].respawn_x)
+            && bdim_is_finite(pmgr.players[pidx].respawn_y)
+            && bdim_is_finite(pmgr.players[pidx].respawn_z)
+        {
+            let abx = floor(pmgr.players[pidx].respawn_x) as i32;
+            let aby = (floor(pmgr.players[pidx].respawn_y) as i32) - 1;
+            let abz = floor(pmgr.players[pidx].respawn_z) as i32;
+            pre_anchor_blk = world::get_block_dim(w, world::DIM_NETHER, abx, aby, abz);
+            has_pre_anchor = true;
+        }
+        let sx, sy, sz = world::find_safe_spawn(w);
+        let rinfo = player::resolve_respawn_point(pmgr.players[pidx], w, sx, sy, sz);
+        if rinfo.anchor_depleted && has_pre_anchor {
+            world::set_block_dim(w, rinfo.dim, rinfo.anchor_x, rinfo.anchor_y, rinfo.anchor_z, pre_anchor_blk);
+        }
+        if rinfo.dim == world::DIM_END {
             to_dim = world::DIM_OVERWORLD;
-            let sx, sy, sz = world::find_safe_spawn(w);
             dest_x = sx + 0.5;
-            dest_y = sy;
+            dest_y = world::safe_respawn_y(w, sx, sz, sy);
             dest_z = sz + 0.5;
+        } else {
+            to_dim = rinfo.dim;
+            dest_x = rinfo.x;
+            dest_y = rinfo.y;
+            dest_z = rinfo.z;
+            pmgr.players[pidx].yaw = rinfo.angle;
         }
     } else {
         to_dim = world::DIM_END;
@@ -508,16 +674,54 @@ fn trigger_bedrock_end_portal(
 
     s.peers[peer_idx].portal_ticks = 0;
     s.peers[peer_idx].portal_cooldown = NETHER_PORTAL_COOLDOWN_TICKS;
-    return initiate_bedrock_dimension_change(s, peer_idx, w, pmgr, to_dim, dest_x, dest_y, dest_z, false);
+    return initiate_bedrock_dimension_change_impl(
+        s,
+        peer_idx,
+        w,
+        pmgr,
+        mobs,
+        drop_store,
+        has_entities,
+        to_dim,
+        dest_x,
+        dest_y,
+        dest_z,
+        false,
+    );
 }
 
-// Per-tick portal check for a spawned Bedrock peer: tracks Survival 80-tick / Creative 0-tick
-// Nether portal dwell time, 300-tick exit cooldown, and immediate End portal entry.
-fn tick_bedrock_portal_transition(
+// Executes a Bedrock End portal transition with full mob dismount and old-dimension entity cleanup.
+fn trigger_bedrock_end_portal_with_entities(
+    s:          Server&,
+    peer_idx:   i64,
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    mobs:       mob::Store&,
+    drop_store: drops::Store&,
+) -> bool {
+    return trigger_bedrock_end_portal_impl(s, peer_idx, w, pmgr, mobs, drop_store, true);
+}
+
+// Executes a Bedrock End portal transition (Overworld -> End platform, or End -> Overworld spawn).
+fn trigger_bedrock_end_portal(
     s:        Server&,
     peer_idx: i64,
     w:        world::World&,
     pmgr:     player::Manager&,
+) -> bool {
+    var empty_mobs = mob::Store {};
+    var empty_drops = drops::Store {};
+    return trigger_bedrock_end_portal_impl(s, peer_idx, w, pmgr, empty_mobs, empty_drops, false);
+}
+
+fn tick_bedrock_portal_transition_impl(
+    s:            Server&,
+    peer_idx:     i64,
+    w:            world::World&,
+    pmgr:         player::Manager&,
+    mobs:         mob::Store&,
+    drop_store:   drops::Store&,
+    has_entities: bool,
 ) -> bool {
     if peer_idx < 0 || peer_idx >= s.peers.len { return false; }
     if !s.peers[peer_idx].active || !s.peers[peer_idx].spawned { return false; }
@@ -549,7 +753,7 @@ fn tick_bedrock_portal_transition(
     }
 
     if in_end {
-        return trigger_bedrock_end_portal(s, peer_idx, w, pmgr);
+        return trigger_bedrock_end_portal_impl(s, peer_idx, w, pmgr, mobs, drop_store, has_entities);
     }
 
     // Nether portal dwell check: Creative = 0 ticks (instant),
@@ -561,13 +765,38 @@ fn tick_bedrock_portal_transition(
     };
     if delay < 0 { delay = 0; }
     if delay <= 0 {
-        return trigger_bedrock_nether_portal(s, peer_idx, w, pmgr);
+        return trigger_bedrock_nether_portal_impl(s, peer_idx, w, pmgr, mobs, drop_store, has_entities);
     }
     s.peers[peer_idx].portal_ticks++;
     if s.peers[peer_idx].portal_ticks >= delay {
-        return trigger_bedrock_nether_portal(s, peer_idx, w, pmgr);
+        return trigger_bedrock_nether_portal_impl(s, peer_idx, w, pmgr, mobs, drop_store, has_entities);
     }
     return false;
+}
+
+// Per-tick portal check with full mob dismount and old-dimension mob/drop/XP-orb RemoveActor cleanup.
+fn tick_bedrock_portal_transition_with_entities(
+    s:          Server&,
+    peer_idx:   i64,
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    mobs:       mob::Store&,
+    drop_store: drops::Store&,
+) -> bool {
+    return tick_bedrock_portal_transition_impl(s, peer_idx, w, pmgr, mobs, drop_store, true);
+}
+
+// Per-tick portal check for a spawned Bedrock peer: tracks Survival 80-tick / Creative 0-tick
+// Nether portal dwell time, 300-tick exit cooldown, and immediate End portal entry.
+fn tick_bedrock_portal_transition(
+    s:        Server&,
+    peer_idx: i64,
+    w:        world::World&,
+    pmgr:     player::Manager&,
+) -> bool {
+    var empty_mobs = mob::Store {};
+    var empty_drops = drops::Store {};
+    return tick_bedrock_portal_transition_impl(s, peer_idx, w, pmgr, empty_mobs, empty_drops, false);
 }
 
 // Handles C->S ServerboundLoadingScreenPacket (312) safely with bounds & loadingScreenId validation.

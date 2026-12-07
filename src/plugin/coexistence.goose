@@ -110,6 +110,15 @@ fn coex_build_namespaced(dst: u8[..96]&, provider: u8, cmd: const u8[:]) -> bool
     return true;
 }
 
+fn coex_build_namespaced_owner(dst: u8[..96]&, provider: u8, owner_idx: u16, cmd: const u8[:]) -> bool {
+    dst.clear();
+    var tmp: u8[>..] = [];
+    format(tmp, provider_name(provider), "_", owner_idx, ":", cmd);
+    if tmp.len > 95 { return false; }
+    for i in tmp.len { dst.push(tmp[i]); }
+    return true;
+}
+
 fn coex_sub_less(a: EventSub, b: EventSub) -> bool {
     if a.priority != b.priority { return a.priority < b.priority; }
     if a.owner_idx != b.owner_idx { return a.owner_idx < b.owner_idx; }
@@ -277,17 +286,31 @@ fn register_cmd_route(
     }
 
     var has_primary = false;
+    var provider_ns_taken = false;
     var free_idx: i64 = -1;
     for i in arb.routes.len {
         if arb.routes[i].active {
-            if coex_eq(arb.routes[i].namespaced, ns) {
+            if arb.routes[i].owner_idx == owner_idx && arb.routes[i].provider == provider && coex_eq(arb.routes[i].cmd, norm) {
                 return CMD_ROUTE_ERR_DUPLICATE;
+            }
+            if coex_eq(arb.routes[i].namespaced, ns) {
+                provider_ns_taken = true;
             }
             if arb.routes[i].is_primary && coex_eq(arb.routes[i].cmd, norm) {
                 has_primary = true;
             }
         } else if free_idx < 0 {
             free_idx = i;
+        }
+    }
+    if provider_ns_taken {
+        if !coex_build_namespaced_owner(ns, provider, owner_idx, norm) {
+            return CMD_ROUTE_ERR_INVALID;
+        }
+        for i in arb.routes.len {
+            if arb.routes[i].active && coex_eq(arb.routes[i].namespaced, ns) {
+                return CMD_ROUTE_ERR_DUPLICATE;
+            }
         }
     }
 

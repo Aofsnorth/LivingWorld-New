@@ -57,9 +57,15 @@ fn find_record_by_id(records: ExtensionRecord[:], n: i64, target_id: const u8[:]
     return -1;
 }
 
+fn ext_state_skipped(st: u8) -> bool {
+    return st == EXT_STATE_FAILED || st == EXT_STATE_UNLOADED;
+}
+
 // Deterministic Kahn's topological sort over hard & soft dependencies.
+// Skips `EXT_STATE_FAILED` and `EXT_STATE_UNLOADED` records so broken or
+// unloaded extensions never block healthy dependent extensions.
 // Returns `true` and populates `out.order` on success; returns `false` on
-// invalid count, missing hard dependency, or dependency cycle.
+// invalid count, missing hard dependency on an active record, or dependency cycle.
 fn resolve_load_order(records: ExtensionRecord[:], count: i64, out: ResolveResult&) -> bool {
     reset_resolve_result(out);
 
@@ -68,6 +74,17 @@ fn resolve_load_order(records: ExtensionRecord[:], count: i64, out: ResolveResul
     }
     let n = count;
     if n == 0 {
+        out.ok = true;
+        return true;
+    }
+
+    var active_count: i64 = 0;
+    for i in n {
+        if !ext_state_skipped(records[i].state) {
+            active_count++;
+        }
+    }
+    if active_count == 0 {
         out.ok = true;
         return true;
     }
@@ -82,13 +99,14 @@ fn resolve_load_order(records: ExtensionRecord[:], count: i64, out: ResolveResul
 
     var indeg:   u16[..64] = [];
     var visited: u8[..64]  = [];
-    for _ in n {
+    for i in n {
         indeg.push(0);
-        visited.push(0);
+        visited.push(if ext_state_skipped(records[i].state) { 1 } else { 0 });
     }
 
-    // Build dependency graph.
+    // Build dependency graph for active (non-failed, non-unloaded) records only.
     for i in n {
+        if ext_state_skipped(records[i].state) { continue; }
         let dep_count = records[i].manifest.deps.len;
         for d in dep_count {
             let dep_id = records[i].manifest.deps[d].id;
@@ -96,7 +114,7 @@ fn resolve_load_order(records: ExtensionRecord[:], count: i64, out: ResolveResul
             if dep_id.len == 0 { continue; }
 
             let dep_idx = find_record_by_id(records, n, dep_id);
-            if dep_idx < 0 {
+            if dep_idx < 0 || ext_state_skipped(records[dep_idx].state) {
                 if !is_optional {
                     out.missing_dep_idx = i as i32;
                     out.ok = false;
@@ -122,7 +140,7 @@ fn resolve_load_order(records: ExtensionRecord[:], count: i64, out: ResolveResul
 
     // Bounded Kahn's loop: selects the lexicographically smallest ready node
     // at each step for deterministic cross-run load ordering.
-    for _ in n {
+    for _ in active_count {
         var best: i64 = -1;
         for i in n {
             if visited[i] != 0 || indeg[i] != 0 { continue; }
@@ -149,7 +167,7 @@ fn resolve_load_order(records: ExtensionRecord[:], count: i64, out: ResolveResul
         }
     }
 
-    if out.order.len != n {
+    if out.order.len != active_count {
         out.has_cycle = true;
         out.ok = false;
         return false;

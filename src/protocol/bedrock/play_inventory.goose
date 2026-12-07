@@ -652,7 +652,8 @@ fn try_eat_bedrock_food(
     w:        world::World&,
     pmgr:     player::Manager&,
 ) -> bool {
-    if hslot < 0 || hslot >= 9 { return false; }
+    if pidx < 0 || pidx >= pmgr.players.len || hslot < 0 || hslot >= 9 { return false; }
+    if !pmgr.players[pidx].alive || pmgr.players[pidx].health <= 0.0 || pmgr.players[pidx].gamemode == 3 { return false; }
     let held = pmgr.players[pidx].inventory[hslot];
     if item::is_empty(held) { return false; }
     let pot_item = item::id_by_name("minecraft:potion");
@@ -676,7 +677,7 @@ fn try_eat_bedrock_food(
     if held.item_id == splash_item || held.item_id == linger_item {
         let p = pmgr.players[pidx];
         let eye_h = anticheat::player_eye_height(p.sneaking, p.swimming, p.elytra_flying, p.sleeping);
-        let _ = combat_sim::spawn_thrown_potion_dim(
+        let spawned_id = combat_sim::spawn_thrown_potion_dim(
             combat_sim::g_projectiles,
             p.entity_id,
             p.x,
@@ -688,6 +689,10 @@ fn try_eat_bedrock_food(
             held.item_id == linger_item,
             p.dim,
         );
+        if spawned_id < 0 {
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+            return true;
+        }
         if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
             pmgr.players[pidx].inventory[hslot].count--;
             if pmgr.players[pidx].inventory[hslot].count == 0 {
@@ -714,8 +719,16 @@ fn try_eat_bedrock_food(
     let always = item::always_edible(held.item_id);
     if pmgr.players[pidx].gamemode != 1 && !always && pmgr.players[pidx].hunger_state.food >= 20 { return false; }
     hunger::eat(pmgr.players[pidx].hunger_state, pr.food_points, pr.food_saturation);
-    if held.item_id == item::id_by_name("golden_apple") || held.item_id == item::id_by_name("enchanted_golden_apple") {
+    let gapple_id = item::id_by_name("minecraft:golden_apple");
+    let egapple_id = item::id_by_name("minecraft:enchanted_golden_apple");
+    if gapple_id != item::ITEM_AIR && held.item_id == gapple_id {
         let _ = player::apply_effect(pmgr.players[pidx], player::EFFECT_REGENERATION, 1, 100);
+        let _ = player::apply_effect(pmgr.players[pidx], player::EFFECT_ABSORPTION, 0, 2400);
+    } else if egapple_id != item::ITEM_AIR && held.item_id == egapple_id {
+        let _ = player::apply_effect(pmgr.players[pidx], player::EFFECT_REGENERATION, 1, 400);
+        let _ = player::apply_effect(pmgr.players[pidx], player::EFFECT_RESISTANCE, 0, 6000);
+        let _ = player::apply_effect(pmgr.players[pidx], player::EFFECT_FIRE_RESISTANCE, 0, 6000);
+        let _ = player::apply_effect(pmgr.players[pidx], player::EFFECT_ABSORPTION, 3, 2400);
     }
     if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
         pmgr.players[pidx].inventory[hslot].count--;

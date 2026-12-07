@@ -47,9 +47,15 @@ fn index_pack_zip(data: const u8[:], members: PackZipMember[>..]&) -> bool {
     var max_local_end: i64      = 0;
     var pos:           i64      = offset;
     for _ in count {
-        if pos + 46 > central_end { return false; }
+        if pos + 46 > central_end {
+            members.clear();
+            return false;
+        }
         let magic, _ = binary::read_u32le(data, pos);
-        if magic != 0x02014B50 { return false; }
+        if magic != 0x02014B50 {
+            members.clear();
+            return false;
+        }
         let flags, _ = binary::read_u16le(data, pos + 8);
         let method, _ = binary::read_u16le(data, pos + 10);
         let crc, _ = binary::read_u32le(data, pos + 16);
@@ -63,10 +69,16 @@ fn index_pack_zip(data: const u8[:], members: PackZipMember[>..]&) -> bool {
         let name_start = pos + 46;
         let name_end = name_start + name_len;
         pos = name_end + extra_len + comment_len;
-        if pos > central_end || name_len == 0 || file_disk != 0 || (flags & 1) != 0 { return false; }
+        if pos > central_end || name_len == 0 || file_disk != 0 || (flags & 1) != 0 {
+            members.clear();
+            return false;
+        }
 
         let local: i64 = local_offset;
-        if local + 30 > offset { return false; }
+        if local + 30 > offset {
+            members.clear();
+            return false;
+        }
         let local_magic, _ = binary::read_u32le(data, local);
         let local_name_len, _ = binary::read_u16le(data, local + 26);
         let local_extra_len, _ = binary::read_u16le(data, local + 28);

@@ -212,6 +212,7 @@ fn anvil_process(
         } else {
             return res;
         }
+        if !used_right { return res; }
     }
 
     if rename_requested {

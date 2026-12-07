@@ -312,28 +312,21 @@ fn decompress_game_batch(batch: const u8[:], out_inner: u8[>..]&) -> bool {
 // Decompress a NetherNet DataChannel batch (no 0xFE RakNet header; compression byte appears only after NetworkSettings).
 fn decompress_nethernet_batch(batch: const u8[:], compression_enabled: bool, out_inner: u8[>..]&) -> bool {
     if batch.len == 0 { return false; }
-    let has_rak_prefix = batch[0] == RAK_GAME_BATCH;
-    var off: i64 = 0;
-    if has_rak_prefix {
-        if batch.len < 2 { return false; }
-        off = 1;
-    }
-    let rem = batch.len - off;
     if !compression_enabled {
-        // Pre-NetworkSettings: reject Flate (0x00) / invalid zero-length prefix and cap raw payload size.
-        if batch[off] == 0x00 || rem > RAK_MAX_DECOMPRESS_BYTES { return false; }
-        if has_rak_prefix && batch[off] == 0xFF { return false; }
-        out_inner.append(batch[off..]);
+        // Pre-NetworkSettings: raw framed packets only (no 0xFE strip, no Flate decompression).
+        // Reject leading 0x00 (invalid zero-length VarInt / pre-auth Flate header) and cap raw payload size.
+        if batch[0] == 0x00 || batch.len > RAK_MAX_DECOMPRESS_BYTES { return false; }
+        out_inner.append(batch);
         return true;
     }
-    if rem < 2 { return false; }
-    let alg = batch[off];
+    if batch.len < 2 { return false; }
+    let alg = batch[0];
     if alg == 0x00 {
-        return net::flate_decompress_limit(batch[off + 1..], RAK_MAX_DECOMPRESS_BYTES, out_inner);
+        return net::flate_decompress_limit(batch[1..], RAK_MAX_DECOMPRESS_BYTES, out_inner);
     }
     if alg == 0xFF {
-        if rem - 1 > RAK_MAX_DECOMPRESS_BYTES { return false; }
-        out_inner.append(batch[off + 1..]);
+        if batch.len - 1 > RAK_MAX_DECOMPRESS_BYTES { return false; }
+        out_inner.append(batch[1..]);
         return true;
     }
     return false;

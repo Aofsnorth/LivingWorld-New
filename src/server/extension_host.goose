@@ -574,7 +574,24 @@ fn ext_host_discover_and_load(rt: ExtensionRuntime&, cfg: config::Config) -> u32
             logging::warn("extensions", "Dependency resolution failed for one or more extensions; enabling independent validated entries");
         }
 
-        for k in reg_rec_idxs.len {
+        var enable_order: i64[..64] = [];
+        if resolved_ok && rt.manager.load_order.order.len > 0 {
+            for oi in rt.manager.load_order.order.len {
+                let target_rec = rt.manager.load_order.order[oi] as i64;
+                for k in reg_rec_idxs.len {
+                    if reg_rec_idxs[k] == target_rec {
+                        enable_order.push(k);
+                        break;
+                    }
+                }
+            }
+        }
+        if enable_order.len == 0 {
+            for k in reg_rec_idxs.len { enable_order.push(k); }
+        }
+
+        for eo in enable_order.len {
+            let k = enable_order[eo];
             let rec_idx = reg_rec_idxs[k];
             let item .= g_ext_scan_scratch.items[reg_item_idxs[k]];
             let st = rt.manager.records[rec_idx].state;
@@ -652,8 +669,6 @@ fn ext_host_record_fault(rt: ExtensionRuntime&, owner_idx: u16, current_tick: u6
             rt.manager.records[idx].fault_count = rt.breakers[idx].fault_streak;
             let _ = plugin::telemetry_record_cb_trip(rt.telemetry, rt.manager.records[idx].manifest.id, true);
         }
-        let _ = plugin::unsubscribe_owner(rt.coexistence, owner_idx);
-        let _ = plugin::unregister_cmd_routes_for_owner(rt.coexistence, owner_idx);
         return true;
     }
     return false;
@@ -725,6 +740,8 @@ fn ext_host_unload_owner(rt: ExtensionRuntime&, owner_idx: u16) -> u32 {
     if !rt.enabled || !rt.initialized { return 0; }
     let removed_subs = plugin::unsubscribe_owner(rt.coexistence, owner_idx);
     let removed_cmds = plugin::unregister_cmd_routes_for_owner(rt.coexistence, owner_idx);
+    let _ = plugin::cancel_by_owner(rt.scheduler, owner_idx);
+    let _ = plugin::unregister_by_owner(rt.registry, owner_idx);
     for i in rt.sidecars.len {
         if rt.sidecars[i].active && rt.sidecars[i].owner_idx == owner_idx { let _ = ext_host_stop_sidecar(rt, i); }
     }
@@ -733,6 +750,7 @@ fn ext_host_unload_owner(rt: ExtensionRuntime&, owner_idx: u16) -> u32 {
         rt.manager.records[idx].state = plugin::EXT_STATE_DISABLED;
         rt.manager.records[idx].granted_caps = 0;
     }
+    rt.enabled_count = plugin::count_by_state(rt.manager, plugin::EXT_STATE_ENABLED);
     return removed_subs + removed_cmds;
 }
 
@@ -872,12 +890,11 @@ fn ext_runtime_tick(rt: ExtensionRuntime&, current_tick: u64) -> u16 {
     if rt.circuit_trips > rt.circuit_recoveries {
         let _ = ext_host_try_recover_breakers(rt, current_tick);
     }
+    let start_ns = clock_ns();
     if rt.sidecars_running > 0 {
         let _ = ext_host_poll_sidecars(rt, EXT_SIDECAR_POLL_MAX_FRAMES);
     }
     if rt.scheduler.tasks.len == 0 { return 0; }
-
-    let start_ns = clock_ns();
     let budget_ns = if rt.tick_budget_ns > 0 && rt.tick_budget_ns <= EXT_DEFAULT_TICK_BUDGET_NS {
         rt.tick_budget_ns
     } else {

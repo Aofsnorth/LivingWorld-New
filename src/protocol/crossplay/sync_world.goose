@@ -14,12 +14,11 @@ import protocol.crossplay.entities;
 import world.weather;
 import world.world;
 
-const SYNC_SOUND_CAT_MASTER:     i32 = 0;
-const SYNC_SOUND_CAT_BLOCKS:     i32 = 4;
-const BEDROCK_LEVEL_SOUND_CLICK: i32 = 1000;
-const DAYTIME_CYCLE_TICKS:       i64 = 24000;
-const DEFAULT_TICK_RATE:         f32 = 20.0;
-const SYNC_F32_MAX_F64:          f64 = 3.4028234e38;
+const SYNC_SOUND_CAT_MASTER: i32 = 0;
+const SYNC_SOUND_CAT_BLOCKS: i32 = 4;
+const DAYTIME_CYCLE_TICKS:   i64 = 24000;
+const DEFAULT_TICK_RATE:     f32 = 20.0;
+const SYNC_F32_MAX_F64:      f64 = 3.4028234e38;
 
 var g_sync_jpkt:    u8[>..] = [];
 var g_sync_bpkt:    u8[>..] = [];
@@ -247,6 +246,15 @@ fn broadcast_wake_up_dim(
     }
 }
 
+// Maps a Java sound identifier (e.g. "minecraft:block.stone.break") to a Bedrock PlaySound identifier.
+fn java_sound_to_bedrock_id(sound_name: const u8[:]) -> const u8[:] {
+    let prefix = "minecraft:";
+    if sound_name.len > prefix.len && sound_name[..prefix.len] == prefix {
+        return sound_name[prefix.len..];
+    }
+    return sound_name;
+}
+
 fn broadcast_sound(
     jsrv:       java_proto::Server&,
     bsrv:       bedrock_proto::Server&,
@@ -267,11 +275,13 @@ fn broadcast_sound(
         java_proto::broadcast_play(jsrv, g_sync_jpkt);
     }
     if has_active_bedrock(bsrv) {
-        if x >= -SYNC_F32_MAX_F64 && x <= SYNC_F32_MAX_F64
+        let bedrock_sound = java_sound_to_bedrock_id(sound_name);
+        if bedrock_sound.len > 0
+            && x >= -SYNC_F32_MAX_F64 && x <= SYNC_F32_MAX_F64
             && y >= -SYNC_F32_MAX_F64 && y <= SYNC_F32_MAX_F64
             && z >= -SYNC_F32_MAX_F64 && z <= SYNC_F32_MAX_F64 {
             g_sync_bpkt.clear();
-            bedrock_packets::encode_level_event(g_sync_bpkt, BEDROCK_LEVEL_SOUND_CLICK, x as f32, y as f32, z as f32, 0);
+            bedrock_packets::encode_play_sound(g_sync_bpkt, bedrock_sound, x as f32, y as f32, z as f32, safe_vol, safe_pitch);
             bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
         }
     }
@@ -299,11 +309,13 @@ fn broadcast_sound_dim(
         java_proto::broadcast_play_dim(jsrv, pmgr, dim, g_sync_jpkt);
     }
     if has_active_bedrock(bsrv) {
-        if x >= -SYNC_F32_MAX_F64 && x <= SYNC_F32_MAX_F64
+        let bedrock_sound = java_sound_to_bedrock_id(sound_name);
+        if bedrock_sound.len > 0
+            && x >= -SYNC_F32_MAX_F64 && x <= SYNC_F32_MAX_F64
             && y >= -SYNC_F32_MAX_F64 && y <= SYNC_F32_MAX_F64
             && z >= -SYNC_F32_MAX_F64 && z <= SYNC_F32_MAX_F64 {
             g_sync_bpkt.clear();
-            bedrock_packets::encode_level_event(g_sync_bpkt, BEDROCK_LEVEL_SOUND_CLICK, x as f32, y as f32, z as f32, 0);
+            bedrock_packets::encode_play_sound(g_sync_bpkt, bedrock_sound, x as f32, y as f32, z as f32, safe_vol, safe_pitch);
             bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_sync_bpkt);
         }
     }

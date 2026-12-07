@@ -309,7 +309,7 @@ fn handle_bedrock_command_request(
                 for bc in w.block_changes {
                     emit_block_change_dim(s, bc.dim, bc.x, bc.y, bc.z, bc.new_state);
                 }
-                w.block_changes.clear();
+                // Keep w.block_changes queued so server_loop broadcasts to Java clients.
             },
             GiveItem => {
                 let tp_idx, target_peer = resolve_cmd_target_peer(s, peer_idx, pidx, pmgr, res.target_name);

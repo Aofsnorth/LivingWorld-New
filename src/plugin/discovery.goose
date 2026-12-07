@@ -195,8 +195,6 @@ fn discovery_detect_provider(filename: const u8[:]) -> u8 {
         || (base.len > 8 && disc_ends_with_ci(base, ".mcaddon")) {
         return PROVIDER_BEDROCK_ADDON;
     }
-    if disc_contains_ci(base, "endstone") { return PROVIDER_ENDSTONE; }
-    if disc_contains_ci(base, "levilamina") { return PROVIDER_LEVILAMINA; }
     if disc_eq_ci(base, "pocketmine.yml") || (base.len > 5 && disc_ends_with_ci(base, ".phar")) {
         return PROVIDER_POCKETMINE;
     }
@@ -207,6 +205,8 @@ fn discovery_detect_provider(filename: const u8[:]) -> u8 {
         || disc_eq_ci(base, "extension.yaml") {
         return PROVIDER_NATIVE;
     }
+    if disc_contains_ci(base, "endstone") { return PROVIDER_ENDSTONE; }
+    if disc_contains_ci(base, "levilamina") { return PROVIDER_LEVILAMINA; }
     return PROVIDER_UNKNOWN;
 }
 

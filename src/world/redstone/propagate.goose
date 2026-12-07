@@ -92,19 +92,14 @@ fn collect_wire_component(w: world::World&, seed_x: i32, seed_y: i32, seed_z: i3
 
 fn collect_affected_around_dim(w: world::World&, dim: i32, cx: i32, cy: i32, cz: i32, targets: BlockPos[>..]&) {
     push_unique_pos(targets, cx, cy, cz);
-    // Quasi-connectivity (QC) air-gap wakeup reach: power changes at (cx, cy, cz) can power/unpower
-    // a piston, dispenser, or dropper at (cx, cy - 2, cz) even when (cx, cy - 1, cz) is non-opaque (air/glass).
-    push_unique_pos(targets, cx, cy - 2, cz);
     for d in 6 {
         let dir = d as u8;
         let nx = cx + dir_dx(dir);
         let ny = cy + dir_dy(dir);
         let nz = cz + dir_dz(dir);
         push_unique_pos(targets, nx, ny, nz);
-        // QC wakeup for mechanisms at (nx, ny - 1, nz) receiving QC power through (nx, ny, nz)
-        push_unique_pos(targets, nx, ny - 1, nz);
         let nb = world::get_block_dim(w, dim, nx, ny, nz);
-        // Also check mechanisms touching an adjacent opaque conductor block (and their QC targets 1 block below)
+        // Also check mechanisms touching an adjacent opaque conductor block
         if is_opaque_conductor(nb) {
             for d2 in 6 {
                 let dir2 = d2 as u8;
@@ -112,7 +107,6 @@ fn collect_affected_around_dim(w: world::World&, dim: i32, cx: i32, cy: i32, cz:
                 let nny = ny + dir_dy(dir2);
                 let nnz = nz + dir_dz(dir2);
                 push_unique_pos(targets, nnx, nny, nnz);
-                push_unique_pos(targets, nnx, nny - 1, nnz);
             }
         }
     }
@@ -276,18 +270,7 @@ fn propagate_collect_dim(
                     lamps_updated++;
                 }
             } else if is_tnt(blk) {
-                var ignited = get_power_into_component_dim(w, dim, tx, ty, tz, DIR_NONE) > 0;
-                if !ignited {
-                    // Also allow adjacent powered wire to ignite TNT
-                    for d in 6 {
-                        let dir = d as u8;
-                        let nb = world::get_block_dim(w, dim, tx + dir_dx(dir), ty + dir_dy(dir), tz + dir_dz(dir));
-                        if is_redstone_wire(nb) && wire_power_of(nb) > 0 {
-                            ignited = true;
-                            break;
-                        }
-                    }
-                }
+                let ignited = get_power_into_component_dim(w, dim, tx, ty, tz, DIR_NONE) > 0;
                 if ignited {
                     var already = false;
                     for t in tnt_hits {

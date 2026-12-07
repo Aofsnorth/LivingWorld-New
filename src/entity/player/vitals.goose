@@ -294,7 +294,10 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                 let due = if eff.infinite { (mgr.tick_count % (iv as u64)) == 0 } else { (eff.duration_ticks % iv) == 0 };
                 if due && p.health > 1.0 && p.gamemode != 1 && p.gamemode != 3
                     && p.invuln_ticks <= 0 {
-                    let pdmg = combat::after_resistance(1.0, resistance_level(p)) as f32;
+                    let pdmg = combat::after_protection(
+                        combat::after_resistance(1.0, resistance_level(p)),
+                        p.protection_epf,
+                    ) as f32;
                     if pdmg > 0.0 {
                         if p.absorption > 0.0 {
                             let _ = apply_absorbed_health_loss(p, pdmg);
@@ -323,7 +326,10 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                 if iv < 1 { iv = 1; }
                 let due = if eff.infinite { (mgr.tick_count % (iv as u64)) == 0 } else { (eff.duration_ticks % iv) == 0 };
                 if due && p.gamemode != 1 && p.gamemode != 3 && p.invuln_ticks <= 0 {
-                    let wdmg = combat::after_resistance(1.0, resistance_level(p)) as f32;
+                    let wdmg = combat::after_protection(
+                        combat::after_resistance(1.0, resistance_level(p)),
+                        p.protection_epf,
+                    ) as f32;
                     if wdmg > 0.0 {
                         let died = apply_env_damage(p, wdmg, "wither", false);
                         if !died {
@@ -374,7 +380,8 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
             if hres.health_delta != 0.0 {
                 if hres.health_delta < 0.0 {
                     if can_hunger && p.invuln_ticks <= 0 {
-                        let sdmg = combat::after_resistance(-hres.health_delta, resistance_level(p)) as f32;
+                        // Vanilla Java 26.3: minecraft:starve is in #minecraft:bypasses_resistance.
+                        let sdmg: f32 = -hres.health_delta;
                         if sdmg > 0.0 {
                             record_damage_cause(p, "starve", "");
                             let _ = apply_absorbed_health_loss(p, sdmg);
