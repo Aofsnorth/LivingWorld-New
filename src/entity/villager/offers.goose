@@ -65,6 +65,25 @@ fn trade_rebalance_librarian_book(biome: VillagerBiome) -> const u8[:] {
     };
 }
 
+fn viof_clamp_item_count(count: u8, item_id: u16) -> u8 {
+    var max_cap: u8 = 64;
+    if item_id != item::ITEM_AIR {
+        let cap = item::max_stack(item_id);
+        if cap >= 1 && cap <= 64 {
+            max_cap = cap;
+        }
+    }
+    if count < 1 { return 1; }
+    if count > max_cap { return max_cap; }
+    return count;
+}
+
+fn viof_sanitize_multiplier(mult: f32) -> f32 {
+    if !(mult >= 0.0) { return 0.0; }
+    if mult > 100.0 { return 100.0; }
+    return mult;
+}
+
 fn push_wt_offer(
     wt:          WanderingTrader&,
     buy_a_name:  const u8[:],
@@ -82,15 +101,15 @@ fn push_wt_offer(
     wt.offers.push(TradeOffer {
         tier:             1,
         buy_a_item:       buy_a,
-        buy_a_count:      buy_a_count,
+        buy_a_count:      viof_clamp_item_count(buy_a_count, buy_a),
         buy_b_item:       item::ITEM_AIR,
         buy_b_count:      0,
         sell_item:        sell,
-        sell_count:       sell_count,
+        sell_count:       viof_clamp_item_count(sell_count, sell),
         uses:             0,
         max_uses:         max_uses,
         villager_xp:      1,
-        price_multiplier: mult,
+        price_multiplier: viof_sanitize_multiplier(mult),
         demand:           0,
         map_target:       ExplorerMapTarget.None,
     });
@@ -110,7 +129,7 @@ fn add_wt_common_entry(wt: WanderingTrader&, idx: i32) -> bool {
     if idx == 0 { return push_wt_offer(wt, "emerald", 1, "white_dye", 3, 12, 0.05); }
     if idx == 1 { return push_wt_offer(wt, "emerald", 1, "dandelion", 1, 12, 0.05); }
     if idx == 2 { return push_wt_offer(wt, "emerald", 1, "poppy", 1, 12, 0.05); }
-    if idx == 3 { return push_wt_offer(wt, "emerald", 1, "blue_orchid", 1, 12, 0.05); }
+    if idx == 3 { return push_wt_offer(wt, "emerald", 1, "blue_orchid", 1, 8, 0.05); }
     if idx == 4 { return push_wt_offer(wt, "emerald", 1, "allium", 1, 12, 0.05); }
     if idx == 5 { return push_wt_offer(wt, "emerald", 1, "cornflower", 1, 12, 0.05); }
     if idx == 6 { return push_wt_offer(wt, "emerald", 5, "oak_sapling", 1, 8, 0.05); }
@@ -124,7 +143,7 @@ fn add_wt_common_entry(wt: WanderingTrader&, idx: i32) -> bool {
     if idx == 14 { return push_wt_offer(wt, "emerald", 3, "cactus", 1, 8, 0.05); }
     if idx == 15 { return push_wt_offer(wt, "emerald", 3, "brain_coral_block", 1, 8, 0.05); }
     if idx == 16 { return push_wt_offer(wt, "emerald", 3, "bubble_coral_block", 1, 8, 0.05); }
-    if idx == 17 { return push_wt_offer(wt, "emerald", 1, "brown_mushroom", 3, 12, 0.05); }
+    if idx == 17 { return push_wt_offer(wt, "emerald", 1, "brown_mushroom", 3, 4, 0.05); }
     if idx == 18 { return push_wt_offer(wt, "emerald", 1, "beetroot_seeds", 1, 12, 0.05); }
     return push_wt_offer(wt, "emerald", 1, "moss_block", 2, 5, 0.05);
 }
@@ -269,7 +288,7 @@ fn unlock_tier_offers(v: Villager&, tier: u8) {
                 push_offer(v, 4, "emerald", 8, "", 0, "diamond_boots", 1, 3, 15, 0.2, ExplorerMapTarget.None);
             } else if tier == 5 {
                 push_offer(v, 5, "emerald", 16, "", 0, "diamond_chestplate", 1, 3, 30, 0.2, ExplorerMapTarget.None);
-                push_offer(v, 5, "emerald", 11, "", 0, "diamond_helmet", 1, 3, 30, 0.2, ExplorerMapTarget.None);
+                push_offer(v, 5, "emerald", 8, "", 0, "diamond_helmet", 1, 3, 30, 0.2, ExplorerMapTarget.None);
             }
         },
         Butcher => {
@@ -292,10 +311,10 @@ fn unlock_tier_offers(v: Villager&, tier: u8) {
         },
         Cartographer => {
             if tier == 1 {
-                push_offer(v, 1, "paper", 24, "", 0, "emerald", 1, 16, 2, 0.05, ExplorerMapTarget.None);
+                push_offer(v, 1, "paper", 24, "", 0, "emerald", 1, 12, 2, 0.05, ExplorerMapTarget.None);
                 push_offer(v, 1, "emerald", 7, "", 0, "map", 1, 12, 1, 0.05, ExplorerMapTarget.None);
             } else if tier == 2 {
-                push_offer(v, 2, "glass_pane", 11, "", 0, "emerald", 1, 16, 10, 0.05, ExplorerMapTarget.None);
+                push_offer(v, 2, "glass_pane", 11, "", 0, "emerald", 1, 12, 10, 0.05, ExplorerMapTarget.None);
                 // Java 26.3 Wilderness Bound: Abandoned Camp Explorer Map
                 push_offer(v, 2, "emerald", 12, "compass", 1, "filled_map", 1, 12, 5, 0.2, ExplorerMapTarget.AbandonedCamp);
             } else if tier == 3 {
@@ -338,7 +357,7 @@ fn unlock_tier_offers(v: Villager&, tier: u8) {
                 push_offer(v, 3, "melon", 4, "", 0, "emerald", 1, 12, 20, 0.05, ExplorerMapTarget.None);
                 push_offer(v, 3, "emerald", 3, "", 0, "cookie", 18, 12, 10, 0.05, ExplorerMapTarget.None);
             } else if tier == 4 {
-                push_offer(v, 4, "emerald", 1, "", 0, "cake", 1, 12, 15, 0.05, ExplorerMapTarget.None);
+                push_offer(v, 4, "emerald", 3, "", 0, "cake", 1, 12, 15, 0.05, ExplorerMapTarget.None);
                 push_offer(v, 4, "emerald", 1, "", 0, "suspicious_stew", 1, 12, 15, 0.05, ExplorerMapTarget.None);
             } else if tier == 5 {
                 push_offer(v, 5, "emerald", 3, "", 0, "golden_carrot", 3, 12, 30, 0.05, ExplorerMapTarget.None);
@@ -429,7 +448,7 @@ fn unlock_tier_offers(v: Villager&, tier: u8) {
                 push_offer(v, 3, "emerald", 1, "", 0, "dripstone_block", 4, 16, 10, 0.05, ExplorerMapTarget.None);
             } else if tier == 4 {
                 push_offer(v, 4, "quartz", 12, "", 0, "emerald", 1, 12, 30, 0.05, ExplorerMapTarget.None);
-                push_offer(v, 4, "emerald", 1, "", 0, "terracotta", 1, 12, 15, 0.05, ExplorerMapTarget.None);
+                push_offer(v, 4, "emerald", 1, "", 0, "white_terracotta", 1, 12, 15, 0.05, ExplorerMapTarget.None);
             } else if tier == 5 {
                 push_offer(v, 5, "emerald", 1, "", 0, "quartz_pillar", 1, 12, 30, 0.05, ExplorerMapTarget.None);
                 push_offer(v, 5, "emerald", 1, "", 0, "quartz_block", 1, 12, 30, 0.05, ExplorerMapTarget.None);
@@ -446,7 +465,7 @@ fn unlock_tier_offers(v: Villager&, tier: u8) {
                 push_offer(v, 3, "yellow_dye", 12, "", 0, "emerald", 1, 16, 20, 0.05, ExplorerMapTarget.None);
                 push_offer(v, 3, "emerald", 3, "", 0, "white_bed", 1, 12, 10, 0.05, ExplorerMapTarget.None);
             } else if tier == 4 {
-                push_offer(v, 4, "red_dye", 12, "", 0, "emerald", 1, 16, 30, 0.05, ExplorerMapTarget.None);
+                push_offer(v, 4, "brown_dye", 12, "", 0, "emerald", 1, 16, 30, 0.05, ExplorerMapTarget.None);
                 push_offer(v, 4, "emerald", 3, "", 0, "white_banner", 1, 12, 15, 0.05, ExplorerMapTarget.None);
             } else if tier == 5 {
                 push_offer(v, 5, "emerald", 2, "", 0, "painting", 3, 12, 30, 0.05, ExplorerMapTarget.None);

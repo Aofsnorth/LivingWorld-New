@@ -199,7 +199,10 @@ fn execute_trade(v: Villager&, offer_idx: i32, player_id: i64, hero_level: u8) -
     let off = v.offers[offer_idx];
 
     v.offers[offer_idx].uses++;
-    v.xp += off.villager_xp;
+    let cur_xp: i64 = if v.xp < 0 { 0 } else { v.xp };
+    let add_xp: i64 = off.villager_xp;
+    let next_xp = cur_xp + add_xp;
+    v.xp = if next_xp > 2147483647 { 2147483647 } else { next_xp as i32 };
     add_gossip(v, player_id, GossipKind.Trading, 2);
 
     var leveled = false;
@@ -316,6 +319,9 @@ fn execute_wandering_trade(wt: WanderingTrader&, offer_idx: i32) -> TradeResult 
         return res;
     }
     if off.buy_a_item == item::ITEM_AIR || off.sell_item == item::ITEM_AIR || off.sell_count == 0 {
+        return res;
+    }
+    if off.buy_b_count > 0 && off.buy_b_item == item::ITEM_AIR {
         return res;
     }
     wt.offers[offer_idx].uses++;

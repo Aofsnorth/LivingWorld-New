@@ -46,7 +46,7 @@ fn inspect_speed_scaled(ctx: PlayerCtx, ev: MoveEvent, speed_mult: f64) -> Check
     let limit = base_limit * mult;
     if !ctx.elytra_flying && speed > limit {
         let raw_vio = speed - limit;
-        let vio = if is_finite(raw_vio) { raw_vio } else { 100.0 };
+        let vio = if is_finite(raw_vio) && raw_vio > 0.0 { raw_vio } else { 100.0 };
         var res = CheckResult { vio: vio, mitigate: Mitigation.Setback };
         var buf: u8[>..] = [];
         format(buf, "hspeed ", clamp_i32_display(speed), ">", clamp_i32_display(limit), " b/s");
@@ -104,8 +104,8 @@ fn inspect_moved_too_quickly(
     let diff_sq = dist_sq - exp_sq;
     let per_pkt = if elytra_flying { MOVED_TOO_QUICKLY_ELYTRA_SQ } else { MOVED_TOO_QUICKLY_MAX_SQ };
     let max_sq = per_pkt * packets;
-    if !is_finite(diff_sq) || diff_sq > max_sq {
-        let raw_vio = if is_finite(diff_sq) { diff_sq - max_sq } else { 100.0 };
+    if !is_finite(dist_sq) || (is_finite(diff_sq) && diff_sq > max_sq) {
+        let raw_vio = if is_finite(dist_sq) && is_finite(diff_sq) { diff_sq - max_sq } else { 100.0 };
         var res = CheckResult {
             vio:      if is_finite(raw_vio) && raw_vio > 0.0 { raw_vio } else { 100.0 },
             mitigate: Mitigation.Setback,
@@ -171,7 +171,7 @@ fn inspect_reach(ctx: PlayerCtx, ev: AttackEvent) -> CheckResult {
 }
 
 fn inspect_timer(ev: MoveEvent) -> CheckResult {
-    if !is_finite(ev.dt) || !is_finite(ev.real_dt) || ev.dt <= 0.0 || ev.real_dt <= 0.0 {
+    if !is_finite(ev.dt) || !is_finite(ev.real_dt) || ev.dt <= 0.0 || ev.real_dt <= 0.0 || ev.from_dim != ev.to_dim {
         return CheckResult {};
     }
     let ratio = ev.dt / ev.real_dt;
@@ -262,5 +262,3 @@ fn inspect_killaura(ctx: PlayerCtx, ev: AttackEvent) -> CheckResult {
     copy64(res.reason, buf);
     return res;
 }
-
-// --- Engine profile management & dispatch ------------------------------------------

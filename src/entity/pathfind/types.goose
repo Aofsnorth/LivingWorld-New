@@ -267,5 +267,3 @@ fn nav_profile_for_species(mob_type: const u8[:]) -> NavProfile {
     }
     return default_land_profile();
 }
-
-// Identifies wooden door blocks by name suffix (future-proof for full 35k state registry).

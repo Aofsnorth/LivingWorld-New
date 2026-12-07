@@ -121,12 +121,57 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
         || block_name_is(block_name, "grass_block")
         || block_name_is(block_name, "short_grass")
         || block_name_is(block_name, "tall_grass")
+        || block_name_is(block_name, "short_dry_grass")
+        || block_name_is(block_name, "tall_dry_grass")
         || block_name_is(block_name, "moss_block")
         || block_name_is(block_name, "pale_moss_block")
         || block_name_is(block_name, "pale_hanging_moss")
         || block_name_is(block_name, "mycelium")
         || block_name_is(block_name, "dirt_path")
-        || block_name_is(block_name, "fern") {
+        || block_name_is(block_name, "fern")
+        || block_name_is(block_name, "large_fern")
+        || block_name_is(block_name, "vine")
+        || block_name_is(block_name, "lily_pad")
+        || block_name_is(block_name, "seagrass")
+        || block_name_is(block_name, "tall_seagrass")
+        || block_name_is(block_name, "kelp")
+        || block_name_is(block_name, "kelp_plant")
+        || block_name_is(block_name, "sugar_cane")
+        || block_name_is(block_name, "wheat")
+        || block_name_is(block_name, "carrots")
+        || block_name_is(block_name, "potatoes")
+        || block_name_is(block_name, "beetroots")
+        || block_name_is(block_name, "sweet_berry_bush")
+        || block_name_is(block_name, "dead_bush")
+        || block_name_is(block_name, "bush")
+        || block_name_is(block_name, "firefly_bush")
+        || block_name_is(block_name, "leaf_litter")
+        || block_name_is(block_name, "pink_petals")
+        || block_name_is(block_name, "wildflowers")
+        || block_name_is(block_name, "cactus_flower")
+        || block_name_is(block_name, "azalea")
+        || block_name_is(block_name, "flowering_azalea")
+        || block_name_is(block_name, "spore_blossom")
+        || block_name_is(block_name, "big_dripleaf")
+        || block_name_is(block_name, "big_dripleaf_stem")
+        || block_name_is(block_name, "small_dripleaf")
+        || block_name_is(block_name, "glow_lichen")
+        || block_name_is(block_name, "hanging_roots")
+        || block_name_is(block_name, "melon_stem")
+        || block_name_is(block_name, "attached_melon_stem")
+        || block_name_is(block_name, "pumpkin_stem")
+        || block_name_is(block_name, "attached_pumpkin_stem")
+        || block_name_is(block_name, "crimson_fungus")
+        || block_name_is(block_name, "warped_fungus")
+        || block_name_is(block_name, "crimson_roots")
+        || block_name_is(block_name, "warped_roots")
+        || block_name_is(block_name, "nether_wart_block")
+        || block_name_is(block_name, "warped_wart_block")
+        || block_name_is(block_name, "nether_sprouts")
+        || block_name_is(block_name, "weeping_vines")
+        || block_name_is(block_name, "weeping_vines_plant")
+        || block_name_is(block_name, "twisting_vines")
+        || block_name_is(block_name, "twisting_vines_plant") {
         return BlockSoundGroup.Grass;
     }
     // Metal, Copper, and Nether Brick doors/trapdoors/fences must resolve BEFORE generic wood suffixes.
@@ -137,12 +182,19 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
         || block_name_is(block_name, "diamond_block")
         || block_name_is(block_name, "emerald_block")
         || block_name_is(block_name, "netherite_block")
+        || block_name_is(block_name, "redstone_block")
         || block_name_is(block_name, "anvil")
         || block_name_is(block_name, "chipped_anvil")
         || block_name_is(block_name, "damaged_anvil")
         || block_name_is(block_name, "iron_bars")
         || block_name_is(block_name, "chain")
         || block_name_is(block_name, "iron_chain")
+        || block_name_is(block_name, "hopper")
+        || block_name_is(block_name, "bell")
+        || block_name_is(block_name, "rail")
+        || block_name_is(block_name, "powered_rail")
+        || block_name_is(block_name, "detector_rail")
+        || block_name_is(block_name, "activator_rail")
         || block_name_is(block_name, "heavy_weighted_pressure_plate")
         || block_name_is(block_name, "light_weighted_pressure_plate") {
         return BlockSoundGroup.Metal;
@@ -154,17 +206,23 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
     if block_name_is(block_name, "copper_torch") || block_name_is(block_name, "copper_wall_torch") {
         return BlockSoundGroup.Wood;
     }
-    if str_contains(block_name, "copper") { return BlockSoundGroup.Copper; }
+    if str_contains(block_name, "copper") || str_contains(block_name, "lightning_rod") {
+        return BlockSoundGroup.Copper;
+    }
     if str_contains(block_name, "nether_brick") { return BlockSoundGroup.NetherBricks; }
     // Material-specific wood families (Java 26.3: cherry_wood, bamboo_wood, nether_wood, stem).
-    if str_has_suffix(block_name, "_stem") || str_has_suffix(block_name, "_hyphae") {
+    if (str_contains(block_name, "crimson_") || str_contains(block_name, "warped_"))
+        && (str_has_suffix(block_name, "_stem") || str_has_suffix(block_name, "_hyphae")) {
         return BlockSoundGroup.Stem;
     }
     if str_contains(block_name, "cherry_") {
         return BlockSoundGroup.CherryWood;
     }
-    if str_contains(block_name, "bamboo_") {
+    if block_name_is(block_name, "bamboo") || str_contains(block_name, "bamboo_") {
         return BlockSoundGroup.BambooWood;
+    }
+    if block_name_is(block_name, "crimson_nylium") || block_name_is(block_name, "warped_nylium") {
+        return BlockSoundGroup.Netherrack;
     }
     if (str_contains(block_name, "crimson_") || str_contains(block_name, "warped_"))
         && !str_contains(block_name, "wart_block")
@@ -173,6 +231,7 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
         && !str_contains(block_name, "roots") {
         return BlockSoundGroup.NetherWood;
     }
+    if block_name_is(block_name, "petrified_oak_slab") { return BlockSoundGroup.Stone; }
     if str_contains(block_name, "poplar_")
         || str_has_suffix(block_name, "_planks")
         || str_has_suffix(block_name, "_log")
@@ -192,7 +251,36 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
         || block_name_is(block_name, "chiseled_bookshelf")
         || block_name_is(block_name, "campfire")
         || block_name_is(block_name, "soul_campfire")
-        || ((str_has_suffix(block_name, "_stairs") || str_has_suffix(block_name, "_slab"))
+        || block_name_is(block_name, "note_block")
+        || block_name_is(block_name, "jukebox")
+        || block_name_is(block_name, "lectern")
+        || block_name_is(block_name, "loom")
+        || block_name_is(block_name, "cartography_table")
+        || block_name_is(block_name, "fletching_table")
+        || block_name_is(block_name, "smithing_table")
+        || block_name_is(block_name, "composter")
+        || block_name_is(block_name, "beehive")
+        || block_name_is(block_name, "bee_nest")
+        || block_name_is(block_name, "daylight_detector")
+        || block_name_is(block_name, "torch")
+        || block_name_is(block_name, "wall_torch")
+        || block_name_is(block_name, "soul_torch")
+        || block_name_is(block_name, "soul_wall_torch")
+        || block_name_is(block_name, "redstone_torch")
+        || block_name_is(block_name, "redstone_wall_torch")
+        || block_name_is(block_name, "lever")
+        || block_name_is(block_name, "tripwire_hook")
+        || block_name_is(block_name, "pumpkin")
+        || block_name_is(block_name, "carved_pumpkin")
+        || block_name_is(block_name, "jack_o_lantern")
+        || block_name_is(block_name, "melon")
+        || block_name_is(block_name, "mushroom_stem")
+        || block_name_is(block_name, "red_mushroom_block")
+        || block_name_is(block_name, "brown_mushroom_block")
+        || ((str_has_suffix(block_name, "_stairs")
+            || str_has_suffix(block_name, "_slab")
+            || str_has_suffix(block_name, "_button")
+            || str_has_suffix(block_name, "_pressure_plate"))
             && (str_contains(block_name, "oak_")
                 || str_contains(block_name, "spruce_")
                 || str_contains(block_name, "birch_")
@@ -217,8 +305,11 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
         || block_name_is(block_name, "ice")
         || block_name_is(block_name, "packed_ice")
         || block_name_is(block_name, "blue_ice")
+        || block_name_is(block_name, "frosted_ice")
         || block_name_is(block_name, "glowstone")
-        || block_name_is(block_name, "sea_lantern") {
+        || block_name_is(block_name, "sea_lantern")
+        || block_name_is(block_name, "beacon")
+        || block_name_is(block_name, "redstone_lamp") {
         return BlockSoundGroup.Glass;
     }
     if str_contains(block_name, "sandstone") { return BlockSoundGroup.Stone; }
@@ -229,6 +320,7 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
         || block_name_is(block_name, "podzol")
         || block_name_is(block_name, "clay")
         || block_name_is(block_name, "gravel")
+        || block_name_is(block_name, "suspicious_gravel")
         || block_name_is(block_name, "farmland") {
         return BlockSoundGroup.Gravel;
     }
@@ -237,7 +329,9 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
     if str_contains(block_name, "deepslate") { return BlockSoundGroup.Deepslate; }
     if str_contains(block_name, "netherrack") { return BlockSoundGroup.Netherrack; }
     if str_contains(block_name, "mud_brick") { return BlockSoundGroup.MudBricks; }
-    if block_name_is(block_name, "mud") || block_name_is(block_name, "muddy_mangrove_roots") {
+    if block_name_is(block_name, "mud")
+        || block_name_is(block_name, "packed_mud")
+        || block_name_is(block_name, "muddy_mangrove_roots") {
         return BlockSoundGroup.Mud;
     }
     return BlockSoundGroup.Stone;

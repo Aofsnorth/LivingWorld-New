@@ -267,8 +267,12 @@ fn push_offer(
     let sell = resolve_item(sell_name);
     if buy_a == item::ITEM_AIR || sell == item::ITEM_AIR { return; }
     if buy_b_count > 0 && buy_b == item::ITEM_AIR { return; }
+    var clamped_tier = tier;
+    if clamped_tier < 1 { clamped_tier = 1; }
+    if clamped_tier > MAX_TIER { clamped_tier = MAX_TIER; }
+    let safe_mult: f32 = if mult != mult || mult < 0.0 || mult > 100.0 { 0.0 } else { mult };
     v.offers.push(TradeOffer {
-        tier:             tier,
+        tier:             clamped_tier,
         buy_a_item:       buy_a,
         buy_a_count:      buy_a_count,
         buy_b_item:       buy_b,
@@ -278,7 +282,7 @@ fn push_offer(
         uses:             0,
         max_uses:         max_uses,
         villager_xp:      xp,
-        price_multiplier: mult,
+        price_multiplier: safe_mult,
         demand:           0,
         map_target:       map_target,
     });

@@ -4,7 +4,7 @@
 // - `find_path_into_scratch` clears all `AStarScratch` buffers on entry and writes the resulting
 //   smoothed waypoint sequence into `sc.smoothed`.
 // - Terminates within `budget` node expansions (falling back to the closest explored node when
-//   `budget_hit == true`), enforcing `prof.max_step_up` headroom checks for non-flying profiles.
+//   `budget_hit == true`), enforcing `prof.max_step_up` headroom checks across all profiles.
 namespace pathfind;
 
 import std;
@@ -14,6 +14,66 @@ import gameplay.blocks;
 import world.world;
 import entity.pathfind.types;
 import entity.pathfind.grid;
+
+const PFAS_MIN_COORD: i64 = -2147483647;
+const PFAS_MAX_COORD: i64 = 2147483646;
+
+fn pfas_relax_neighbor(
+    sc:        AStarScratch&,
+    nx:        i32,
+    ny:        i32,
+    nz:        i32,
+    gx:        i32,
+    gy:        i32,
+    gz:        i32,
+    cur_idx:   i32,
+    cur_g:     f32,
+    step_cost: f32,
+) {
+    if !is_finite(step_cost) { return; }
+    let safe_step: f32 = if step_cost < 0.01 { 0.01 } else { step_cost };
+    let ng = cur_g + safe_step;
+    if !is_finite(ng) { return; }
+    let key = PosKey { x: nx, y: ny, z: nz };
+    var has_existing = false;
+    var eidx: i32 = -1;
+    let existing_ref = sc.index.get(key);
+    if existing_ref {
+        has_existing = true;
+        eidx = existing_ref;
+    }
+    if has_existing {
+        let ei = eidx as i64;
+        if ei < 0 || ei >= sc.nodes.len { return; }
+        if sc.nodes[ei].closed || ng >= sc.nodes[ei].g_cost { return; }
+        sc.nodes[ei].g_cost = ng;
+        sc.nodes[ei].f_cost = ng + heuristic(nx, ny, nz, gx, gy, gz);
+        sc.nodes[ei].parent = cur_idx;
+        let was_open = sc.nodes[ei].open;
+        let hidx = sc.nodes[ei].heap_idx;
+        if was_open && hidx >= 0 && hidx < sc.open.len && sc.open[hidx] == eidx {
+            heap_sift_up(sc.open, sc.nodes, hidx);
+        } else {
+            sc.nodes[ei].open = true;
+            heap_push(sc.open, sc.nodes, eidx);
+        }
+    } else {
+        let nidx = sc.nodes.len as i32;
+        sc.nodes.push(AStarNode {
+            x:        nx,
+            y:        ny,
+            z:        nz,
+            g_cost:   ng,
+            f_cost:   ng + heuristic(nx, ny, nz, gx, gy, gz),
+            parent:   cur_idx,
+            open:     true,
+            closed:   false,
+            heap_idx: -1,
+        });
+        let _ = sc.index.insert(key, nidx);
+        heap_push(sc.open, sc.nodes, nidx);
+    }
+}
 
 // Zero-allocation 3D A* pathfinder: writes final smoothed waypoints directly into sc.smoothed.
 // Returns (found, expansions, budget_hit).
@@ -80,6 +140,7 @@ fn find_path_into_scratch_dim(
     while sc.open.len > 0 && expansions < budget {
         let cur_idx = heap_pop(sc.open, sc.nodes);
         if cur_idx < 0 || cur_idx >= sc.nodes.len { break; }
+        if sc.nodes[cur_idx].closed { continue; }
         sc.nodes[cur_idx].open = false;
         sc.nodes[cur_idx].closed = true;
         let cur = sc.nodes[cur_idx];
@@ -97,8 +158,13 @@ fn find_path_into_scratch_dim(
         }
 
         for d in 4 {
-            let nx = cur.x + dx4[d];
-            let nz = cur.z + dz4[d];
+            let nx64 = (cur.x as i64) + dx4[d];
+            let nz64 = (cur.z as i64) + dz4[d];
+            if nx64 < PFAS_MIN_COORD || nx64 > PFAS_MAX_COORD || nz64 < PFAS_MIN_COORD || nz64 > PFAS_MAX_COORD {
+                continue;
+            }
+            let nx = nx64 as i32;
+            let nz = nz64 as i32;
             var found_y = false;
             var ny = cur.y;
             var step_cost: f32 = 1.0;
@@ -113,17 +179,24 @@ fn find_path_into_scratch_dim(
 
             // 2) Step up up to prof.max_step_up (require safe, passable headroom above current cell)
             if !found_y {
-                var up: i32 = 1;
+                var up:         i32 = 1;
+                var head_malus: f32 = 0.0;
                 while up <= prof.max_step_up {
-                    let head_blk = world::get_block_dim(w, dim, cur.x, cur.y + 1 + up, cur.z);
-                    if !prof.can_fly && (!is_passable_for_profile(head_blk, prof) || block_malus(head_blk, prof) >= MALUS_BLOCKED) {
+                    let cy64 = (cur.y as i64) + up;
+                    if cy64 > max_y { break; }
+                    let head_y = (cy64 + 1) as i32;
+                    let head_blk = world::get_block_dim(w, dim, cur.x, head_y, cur.z);
+                    let hm = block_malus(head_blk, prof);
+                    if !is_passable_for_profile(head_blk, prof) || hm >= MALUS_BLOCKED {
                         break;
                     }
-                    let cy = cur.y + up;
+                    if hm > head_malus { head_malus = hm; }
+                    let cy = cy64 as i32;
                     let cu, oku = cell_cost_and_walkable_dim(w, dim, nx, cy, nz, prof, nx == gx && cy == gy && nz == gz);
                     if oku {
+                        let base_cost = if 1.0 + head_malus > cu { 1.0 + head_malus } else { cu };
                         ny = cy;
-                        step_cost = cu + 0.5;
+                        step_cost = base_cost + 0.5;
                         found_y = true;
                         break;
                     }
@@ -134,23 +207,31 @@ fn find_path_into_scratch_dim(
             // 3) Step down up to prof.max_step_down (require passable, non-lethal entry column so mob never phases through walls or hazards)
             if !found_y {
                 let entry_feet = world::get_block_dim(w, dim, nx, cur.y, nz);
-                let entry_head = world::get_block_dim(w, dim, nx, cur.y + 1, nz);
+                let entry_head = if cur.y < max_y { world::get_block_dim(w, dim, nx, cur.y + 1, nz) } else { blocks::AIR };
+                let ef_malus = block_malus(entry_feet, prof);
+                let eh_malus = block_malus(entry_head, prof);
                 let entry_ok = is_passable_for_profile(entry_feet, prof)
                     && is_passable_for_profile(entry_head, prof)
-                    && block_malus(entry_feet, prof) < MALUS_BLOCKED
-                    && block_malus(entry_head, prof) < MALUS_BLOCKED;
+                    && ef_malus < MALUS_BLOCKED
+                    && eh_malus < MALUS_BLOCKED;
                 if entry_ok {
+                    var drop_malus = if ef_malus > eh_malus { ef_malus } else { eh_malus };
                     var dn: i32 = 1;
                     while dn <= prof.max_step_down {
-                        let cy = cur.y - dn;
+                        let cy64 = (cur.y as i64) - dn;
+                        if cy64 < min_y { break; }
+                        let cy = cy64 as i32;
                         let drop_blk = world::get_block_dim(w, dim, nx, cy, nz);
-                        if !is_passable_for_profile(drop_blk, prof) || block_malus(drop_blk, prof) >= MALUS_BLOCKED {
+                        let dm = block_malus(drop_blk, prof);
+                        if !is_passable_for_profile(drop_blk, prof) || dm >= MALUS_BLOCKED {
                             break;
                         }
+                        if dm > drop_malus { drop_malus = dm; }
                         let cd, okd = cell_cost_and_walkable_dim(w, dim, nx, cy, nz, prof, nx == gx && cy == gy && nz == gz);
                         if okd {
+                            let base_cost = if 1.0 + drop_malus > cd { 1.0 + drop_malus } else { cd };
                             ny = cy;
-                            step_cost = cd + 0.5;
+                            step_cost = base_cost + 0.5;
                             found_y = true;
                             break;
                         }
@@ -160,105 +241,44 @@ fn find_path_into_scratch_dim(
             }
 
             if !found_y { continue; }
-
-            let ng = cur.g_cost + step_cost;
-            let key = PosKey { x: nx, y: ny, z: nz };
-            var has_existing = false;
-            var eidx: i32 = -1;
-            let existing_ref = sc.index.get(key);
-            if existing_ref {
-                has_existing = true;
-                eidx = existing_ref;
-            }
-            if has_existing {
-                let ei = eidx as i64;
-                if ei < 0 || ei >= sc.nodes.len { continue; }
-                if sc.nodes[ei].closed || ng >= sc.nodes[ei].g_cost { continue; }
-                sc.nodes[ei].g_cost = ng;
-                sc.nodes[ei].f_cost = ng + heuristic(nx, ny, nz, gx, gy, gz);
-                sc.nodes[ei].parent = cur_idx;
-                let was_open = sc.nodes[ei].open;
-                let hidx = sc.nodes[ei].heap_idx;
-                if was_open && hidx >= 0 {
-                    heap_sift_up(sc.open, sc.nodes, hidx);
-                } else {
-                    sc.nodes[ei].open = true;
-                    heap_push(sc.open, sc.nodes, eidx);
-                }
-            } else {
-                let nidx = sc.nodes.len as i32;
-                sc.nodes.push(AStarNode {
-                    x:        nx,
-                    y:        ny,
-                    z:        nz,
-                    g_cost:   ng,
-                    f_cost:   ng + heuristic(nx, ny, nz, gx, gy, gz),
-                    parent:   cur_idx,
-                    open:     true,
-                    closed:   false,
-                    heap_idx: -1,
-                });
-                let _ = sc.index.insert(key, nidx);
-                heap_push(sc.open, sc.nodes, nidx);
-            }
+            pfas_relax_neighbor(sc, nx, ny, nz, gx, gy, gz, cur_idx, cur.g_cost, step_cost);
         }
 
-        // Flying, swimming, ladder/vine-climbing, and wall-climbing mobs can move vertically in place.
-        let can_climb_here = blocks::is_climbable(world::get_block_dim(w, dim, cur.x, cur.y, cur.z))
-            || blocks::is_climbable(world::get_block_dim(w, dim, cur.x, cur.y + 1, cur.z))
+        // Flying, swimming (in water), ladder/vine-climbing, and wall-climbing mobs can move vertically in place.
+        let cur_feet = world::get_block_dim(w, dim, cur.x, cur.y, cur.z);
+        let cur_head = if cur.y < max_y { world::get_block_dim(w, dim, cur.x, cur.y + 1, cur.z) } else { blocks::AIR };
+        let cur_below = if cur.y > min_y { world::get_block_dim(w, dim, cur.x, cur.y - 1, cur.z) } else { blocks::AIR };
+        let climb_at_cur = blocks::is_climbable(cur_feet)
+            || blocks::is_climbable(cur_head)
             || (prof.can_climb && has_adjacent_solid_wall_dim(w, dim, cur.x, cur.y, cur.z));
-        if prof.can_fly || prof.can_swim || can_climb_here {
+        let swim_up = prof.can_swim
+            && (blocks::is_water(cur_feet)
+                || blocks::is_water(cur_head)
+                || blocks::is_waterlogged(cur_feet)
+                || blocks::is_waterlogged(cur_head));
+        let swim_down = prof.can_swim
+            && (blocks::is_water(cur_feet)
+                || blocks::is_water(cur_below)
+                || blocks::is_waterlogged(cur_feet)
+                || blocks::is_waterlogged(cur_below));
+        let can_vert_up = prof.can_fly || swim_up || climb_at_cur;
+        let can_vert_down = prof.can_fly || swim_down || climb_at_cur || blocks::is_climbable(cur_below);
+        if can_vert_up || can_vert_down {
             let dy_vert: i32[2] = [1, -1];
             for v in 2 {
-                let ny = cur.y + dy_vert[v];
-                if ny < min_y || ny > max_y { continue; }
+                if v == 0 && !can_vert_up { continue; }
+                if v == 1 && !can_vert_down { continue; }
+                let ny64 = (cur.y as i64) + dy_vert[v];
+                if ny64 < min_y || ny64 > max_y { continue; }
+                let ny = ny64 as i32;
                 let cv, okv = cell_cost_and_walkable_dim(w, dim, cur.x, ny, cur.z, prof, cur.x == gx && ny == gy && cur.z == gz);
                 if !okv { continue; }
-                let ng = cur.g_cost + cv + 0.25;
-                let key = PosKey { x: cur.x, y: ny, z: cur.z };
-                var has_existing = false;
-                var eidx: i32 = -1;
-                let existing_ref = sc.index.get(key);
-                if existing_ref {
-                    has_existing = true;
-                    eidx = existing_ref;
-                }
-                if has_existing {
-                    let ei = eidx as i64;
-                    if ei < 0 || ei >= sc.nodes.len { continue; }
-                    if sc.nodes[ei].closed || ng >= sc.nodes[ei].g_cost { continue; }
-                    sc.nodes[ei].g_cost = ng;
-                    sc.nodes[ei].f_cost = ng + heuristic(cur.x, ny, cur.z, gx, gy, gz);
-                    sc.nodes[ei].parent = cur_idx;
-                    let was_open = sc.nodes[ei].open;
-                    let hidx = sc.nodes[ei].heap_idx;
-                    if was_open && hidx >= 0 {
-                        heap_sift_up(sc.open, sc.nodes, hidx);
-                    } else {
-                        sc.nodes[ei].open = true;
-                        heap_push(sc.open, sc.nodes, eidx);
-                    }
-                } else {
-                    let nidx = sc.nodes.len as i32;
-                    sc.nodes.push(AStarNode {
-                        x:        cur.x,
-                        y:        ny,
-                        z:        cur.z,
-                        g_cost:   ng,
-                        f_cost:   ng + heuristic(cur.x, ny, cur.z, gx, gy, gz),
-                        parent:   cur_idx,
-                        open:     true,
-                        closed:   false,
-                        heap_idx: -1,
-                    });
-                    let _ = sc.index.insert(key, nidx);
-                    heap_push(sc.open, sc.nodes, nidx);
-                }
+                pfas_relax_neighbor(sc, cur.x, ny, cur.z, gx, gy, gz, cur_idx, cur.g_cost, cv + 0.25);
             }
         }
     }
 
-    if !found && expansions >= budget {
+    if !found && expansions >= budget && sc.open.len > 0 {
         budget_hit = true;
     }
 

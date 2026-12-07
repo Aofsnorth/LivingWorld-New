@@ -48,10 +48,11 @@ fn is_sword_item(item_id: u16) -> bool {
 // Exact Bedrock Edition melee weapon damage (total attack damage including 1.0 fist).
 fn bedrock_weapon_damage(item_name: const u8[:]) -> f64 {
     if item_name.len == 0 { return 1.0; }
-    var name = item_name;
-    if name.len > 10 && name[..10] == "minecraft:" {
-        name = name[10..];
-    }
+    let name: const u8[:] = if item_name.len > 10 && item_name[..10] == "minecraft:" {
+        item_name[10..]
+    } else {
+        item_name
+    };
     // Swords
     if name == "wooden_sword" || name == "golden_sword" { return 5.0; }
     if name == "stone_sword" || name == "copper_sword" { return 6.0; }

@@ -133,7 +133,12 @@ checkfree inline fn cell_coord_scaled(pos: f64, inv_cell: f64) -> i32 {
     return floor(s) as i32;
 }
 
+checkfree inline fn spps_is_finite(v: f64) -> bool {
+    return v == v && (v - v) == 0.0;
+}
+
 checkfree inline fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v != v { return 0.0; }
     if v < lo { return lo; }
     if v > hi { return hi; }
     return v;
@@ -196,6 +201,11 @@ checkfree fn resolve_pushes_csr(bodies: Body[:], sorted: i32[:]) {
         let bdim = bodies[i].dim;
         let br = bodies[i].radius;
         let bh = bodies[i].height;
+        if !spps_is_finite(bx) || !spps_is_finite(by) || !spps_is_finite(bz)
+            || !spps_is_finite(br) || !spps_is_finite(bh) || br <= 0.0 || bh <= 0.0
+        {
+            continue;
+        }
         let bid = bodies[i].id;
         var px = bodies[i].push_x;
         var pz = bodies[i].push_z;
@@ -218,13 +228,20 @@ checkfree fn resolve_pushes_csr(bodies: Body[:], sorted: i32[:]) {
                     for k in lo..hi {
                         let j = sorted[k] as i64;
                         if j > i && j < n {
+                            let jx = bodies[j].x;
+                            let jy = bodies[j].y;
+                            let jz = bodies[j].z;
+                            let jr = bodies[j].radius;
+                            let jh = bodies[j].height;
                             if bodies[j].dim == bdim
-                                && by < bodies[j].y + bodies[j].height
-                                && bodies[j].y < by + bh
+                                && spps_is_finite(jx) && spps_is_finite(jy) && spps_is_finite(jz)
+                                && spps_is_finite(jr) && spps_is_finite(jh) && jr > 0.0 && jh > 0.0
+                                && by < jy + jh
+                                && jy < by + bh
                             {
-                                let ox = bx - bodies[j].x;
-                                let oz = bz - bodies[j].z;
-                                let min_d = br + bodies[j].radius;
+                                let ox = bx - jx;
+                                let oz = bz - jz;
+                                let min_d = br + jr;
                                 if abs(ox) < min_d && abs(oz) < min_d {
                                     if ov < 2147483647 { ov += 1; }
                                     if bodies[j].overlaps < 2147483647 { bodies[j].overlaps += 1; }
@@ -235,23 +252,29 @@ checkfree fn resolve_pushes_csr(bodies: Body[:], sorted: i32[:]) {
                                             if min_d > 0.01 {
                                                 let bjd = bodies[j].id;
                                                 let push_mag = (min_d - 0.01) * 0.25;
-                                                if bid <= bjd {
-                                                    px -= push_mag;
-                                                    bodies[j].push_x += push_mag;
-                                                } else {
-                                                    px += push_mag;
-                                                    bodies[j].push_x -= push_mag;
+                                                if spps_is_finite(push_mag) {
+                                                    if bid <= bjd {
+                                                        px -= push_mag;
+                                                        bodies[j].push_x += push_mag;
+                                                    } else {
+                                                        px += push_mag;
+                                                        bodies[j].push_x -= push_mag;
+                                                    }
                                                 }
                                             }
                                         } else {
                                             let d = sqrt(d2);
-                                            let strength = (min_d - d) * 0.25 / d;
-                                            let fx = ox * strength;
-                                            let fz = oz * strength;
-                                            px += fx;
-                                            pz += fz;
-                                            bodies[j].push_x -= fx;
-                                            bodies[j].push_z -= fz;
+                                            if spps_is_finite(d) && d > 0.0 {
+                                                let strength = (min_d - d) * 0.25 / d;
+                                                let fx = ox * strength;
+                                                let fz = oz * strength;
+                                                if spps_is_finite(fx) && spps_is_finite(fz) {
+                                                    px += fx;
+                                                    pz += fz;
+                                                    bodies[j].push_x -= fx;
+                                                    bodies[j].push_z -= fz;
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -355,6 +378,11 @@ checkfree fn resolve_player_pushes_csr(
         let ay = compact[i].y;
         let az = compact[i].z;
         let a_height = compact[i].height;
+        if !spps_is_finite(ax) || !spps_is_finite(ay) || !spps_is_finite(az)
+            || !spps_is_finite(a_height) || a_height <= 0.0
+        {
+            continue;
+        }
         let a_ground = compact[i].on_ground;
         let a_dim = compact[i].dim;
         let a_eid = compact[i].entity_id;
@@ -379,12 +407,18 @@ checkfree fn resolve_player_pushes_csr(
                     for k in lo..hi {
                         let j = sorted[k] as i64;
                         if j > i && j < m {
+                            let jx = compact[j].x;
+                            let jy = compact[j].y;
+                            let jz = compact[j].z;
+                            let jh = compact[j].height;
                             if compact[j].dim == a_dim
-                                && ay < compact[j].y + compact[j].height
-                                && compact[j].y < ay + a_height
+                                && spps_is_finite(jx) && spps_is_finite(jy) && spps_is_finite(jz)
+                                && spps_is_finite(jh) && jh > 0.0
+                                && ay < jy + jh
+                                && jy < ay + a_height
                             {
-                                let pdx = compact[j].x - ax;
-                                let pdz = compact[j].z - az;
+                                let pdx = jx - ax;
+                                let pdz = jz - az;
                                 let dist_sq = pdx * pdx + pdz * pdz;
                                 if dist_sq < 0.000001 {
                                     let dir = if a_eid <= compact[j].entity_id { 1.0 } else { -1.0 };
@@ -399,19 +433,21 @@ checkfree fn resolve_player_pushes_csr(
                                     }
                                 } else if dist_sq < rad2 {
                                     let dist = sqrt(dist_sq);
-                                    let f = PUSH_STRENGTH * (1.0 - dist / PUSH_RADIUS);
-                                    if f > 0.0 {
-                                        let vx = clamp_f64((pdx / dist) * f, -PUSH_MAX_PER_TICK, PUSH_MAX_PER_TICK);
-                                        let vz = clamp_f64((pdz / dist) * f, -PUSH_MAX_PER_TICK, PUSH_MAX_PER_TICK);
-                                        if a_ground {
-                                            lx -= vx;
-                                            lz -= vz;
-                                            lt = true;
-                                        }
-                                        if compact[j].on_ground {
-                                            acc_x[j] += vx;
-                                            acc_z[j] += vz;
-                                            touched[j] = true;
+                                    if spps_is_finite(dist) && dist > 0.0 {
+                                        let f = PUSH_STRENGTH * (1.0 - dist / PUSH_RADIUS);
+                                        if f > 0.0 {
+                                            let vx = clamp_f64((pdx / dist) * f, -PUSH_MAX_PER_TICK, PUSH_MAX_PER_TICK);
+                                            let vz = clamp_f64((pdz / dist) * f, -PUSH_MAX_PER_TICK, PUSH_MAX_PER_TICK);
+                                            if a_ground {
+                                                lx -= vx;
+                                                lz -= vz;
+                                                lt = true;
+                                            }
+                                            if compact[j].on_ground {
+                                                acc_x[j] += vx;
+                                                acc_z[j] += vz;
+                                                touched[j] = true;
+                                            }
                                         }
                                     }
                                 }
@@ -442,8 +478,9 @@ fn resolve_player_pushes_with_scratch(
     scratch.compact.clear();
     for i in n {
         let p .= pmgr.players[i];
-        if !p.online || !p.alive || p.entity_id == 0 || p.health <= 0.0 || p.gamemode == 3
-            || p.sleeping || p.climbing || p.riding_entity_id > 0 || p.pending_kb || p.hurt_time > 0 || p.kb_grace_ticks > 0 {
+        if !p.online || !p.alive || p.entity_id == 0 || !(p.health > 0.0) || p.gamemode == 3
+            || p.sleeping || p.climbing || p.riding_entity_id > 0 || p.pending_kb || p.hurt_time > 0 || p.kb_grace_ticks > 0
+            || !spps_is_finite(p.x) || !spps_is_finite(p.y) || !spps_is_finite(p.z) {
             continue;
         }
         scratch.compact.push(PushPlayerCompact {
@@ -620,7 +657,12 @@ fn cramming_count_overlaps(
     max_needed: i32,
 ) -> i32 {
     let n = sc.bodies.len;
-    if n == 0 || max_needed <= 0 { return 0; }
+    if n == 0 || max_needed <= 0
+        || !spps_is_finite(px) || !spps_is_finite(py) || !spps_is_finite(pz)
+        || !spps_is_finite(pr) || !spps_is_finite(ph) || pr <= 0.0 || ph <= 0.0
+    {
+        return 0;
+    }
 
     let cx = cell_coord_scaled(px, CRAMMING_INV_CELL_SIZE);
     let cz = cell_coord_scaled(pz, CRAMMING_INV_CELL_SIZE);
@@ -644,6 +686,9 @@ fn cramming_count_overlaps(
                     if j >= 0 && j < n {
                         let eb = sc.bodies[j];
                         if eb.dim == dim
+                            && spps_is_finite(eb.x) && spps_is_finite(eb.y) && spps_is_finite(eb.z)
+                            && spps_is_finite(eb.radius) && spps_is_finite(eb.height)
+                            && eb.radius > 0.0 && eb.height > 0.0
                             && px - pr < eb.x + eb.radius && eb.x - eb.radius < px + pr
                             && pz - pr < eb.z + eb.radius && eb.z - eb.radius < pz + pr
                             && py < eb.y + eb.height && eb.y < py + ph {
@@ -660,5 +705,3 @@ fn cramming_count_overlaps(
     }
     return overlaps;
 }
-
-// Resets a SpatialGrid for zero-allocation reuse across ticks.

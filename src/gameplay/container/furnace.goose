@@ -443,13 +443,13 @@ fn furnace_lit_block_state(current_sid: u16, lit: bool) -> u16 {
 }
 
 fn peek_furnace_xp(s: Store&, furnace_idx: i64) -> f32 {
-    if furnace_idx < 0 || furnace_idx >= s.furnaces.len { return 0.0; }
+    if furnace_idx < 0 || furnace_idx >= s.furnaces.len || !s.furnaces[furnace_idx].active { return 0.0; }
     return s.furnaces[furnace_idx].stored_xp;
 }
 
 // Extract stored smelting XP on output removal using vanilla's fractional-roll rounding.
 fn extract_furnace_xp(s: Store&, furnace_idx: i64, r: rng&) -> i32 {
-    if furnace_idx < 0 || furnace_idx >= s.furnaces.len { return 0; }
+    if furnace_idx < 0 || furnace_idx >= s.furnaces.len || !s.furnaces[furnace_idx].active { return 0; }
     let raw = s.furnaces[furnace_idx].stored_xp;
     if !(raw > 0.0) {
         if raw != 0.0 {
@@ -457,6 +457,11 @@ fn extract_furnace_xp(s: Store&, furnace_idx: i64, r: rng&) -> i32 {
             s.dirty = true;
         }
         return 0;
+    }
+    if raw >= 2147483647.0 {
+        s.furnaces[furnace_idx].stored_xp = 0.0;
+        s.dirty = true;
+        return 2147483647;
     }
     var whole = raw as i32;
     let frac = raw - whole;
@@ -470,7 +475,7 @@ fn extract_furnace_xp(s: Store&, furnace_idx: i64, r: rng&) -> i32 {
 
 // Extract output stack and award accumulated smelting XP in one step.
 fn extract_furnace_output(s: Store&, furnace_idx: i64, r: rng&) -> item::ItemStack, i32 {
-    if furnace_idx < 0 || furnace_idx >= s.furnaces.len {
+    if furnace_idx < 0 || furnace_idx >= s.furnaces.len || !s.furnaces[furnace_idx].active {
         return item::empty_stack(), 0;
     }
     let out = s.furnaces[furnace_idx].output;
@@ -518,6 +523,10 @@ fn tick_furnaces(s: Store&) -> i32 {
             }
         }
 
+        if f.cook_ticks < 0 {
+            f.cook_ticks = 0;
+            s.dirty = true;
+        }
         let target_ticks = cook_time_for(f.kind);
         if f.burn_ticks > 0 && can_smelt {
             f.cook_ticks++;

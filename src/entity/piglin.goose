@@ -114,7 +114,7 @@ fn is_guarded_container(block_name: const u8[:]) -> bool {
 
 fn is_hostile_to_player(p: PiglinState&, player_id: i64, wearing_gold: bool) -> bool {
     if p.is_baby { return false; }
-    if p.anger_ticks > 0 && p.anger_target == player_id {
+    if p.anger_ticks > 0 && p.anger_target > 0 && p.anger_target == player_id {
         return true;
     }
     return !wearing_gold;
@@ -222,14 +222,25 @@ fn tick_piglin(p: PiglinState&, r: rng&) -> BarterResult, bool {
         if p.anger_ticks == 0 {
             p.anger_target = 0;
         }
+    } else if p.anger_ticks < 0 {
+        p.anger_ticks = 0;
+        p.anger_target = 0;
     }
     if p.admiring_gold {
+        if p.is_baby {
+            p.admiring_gold = false;
+            p.admire_ticks = 0;
+            return BarterResult {}, false;
+        }
         if p.admire_ticks > 0 {
             p.admire_ticks--;
         }
         if p.admire_ticks <= 0 {
             p.admiring_gold = false;
-            p.barters_done++;
+            p.admire_ticks = 0;
+            if p.barters_done < 2147483647 {
+                p.barters_done++;
+            }
             return roll_barter_loot(r), true;
         }
     }
@@ -284,10 +295,10 @@ fn tick_nether_zombification(zombify_ticks: i32&, in_nether: bool, immune: bool)
         return false;
     }
     if zombify_ticks < 0 { zombify_ticks = 0; }
-    zombify_ticks++;
-    if zombify_ticks >= ZOMBIFY_TICKS {
+    if zombify_ticks >= ZOMBIFY_TICKS - 1 {
         zombify_ticks = 0;
         return true;
     }
+    zombify_ticks++;
     return false;
 }

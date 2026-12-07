@@ -69,7 +69,7 @@ fn is_plain_terrain_block(id: u16) -> bool {
         || id == blocks::IRON_ORE
         || id == blocks::GOLD_ORE
         || id == blocks::DIAMOND_ORE
-        || blocks::is_water(id)
+        || (blocks::is_water(id) && !blocks::is_waterlogged(id))
         || blocks::is_leaves(id);
 }
 
@@ -133,6 +133,14 @@ fn is_fire_hazard_block(id: u16) -> bool {
     return false;
 }
 
+fn pfgr_is_lava_block(id: u16) -> bool {
+    if blocks::is_lava(id) { return true; }
+    if is_plain_terrain_block(id) { return false; }
+    g_pf_name_buf.clear();
+    blocks::append_name(id, g_pf_name_buf);
+    return g_pf_name_buf == "minecraft:lava_cauldron";
+}
+
 fn is_damage_other_block(id: u16) -> bool {
     if is_plain_terrain_block(id) { return false; }
     if id >= blocks::CACTUS && id < blocks::CACTUS + 16 { return true; }
@@ -140,16 +148,15 @@ fn is_damage_other_block(id: u16) -> bool {
     blocks::append_name(id, g_pf_name_buf);
     return g_pf_name_buf == "minecraft:cactus"
         || g_pf_name_buf == "minecraft:sweet_berry_bush"
-        || g_pf_name_buf == "minecraft:wither_rose";
+        || g_pf_name_buf == "minecraft:wither_rose"
+        || g_pf_name_buf == "minecraft:pointed_dripstone";
 }
 
 fn classify_block(id: u16) -> PathNodeType {
-    if id == blocks::AIR { return PathNodeType.Open; }
-    if blocks::is_lava(id) { return PathNodeType.Lava; }
-    if blocks::is_water(id) || blocks::is_waterlogged(id) { return PathNodeType.Water; }
+    if blocks::is_air_like(id) { return PathNodeType.Open; }
+    if pfgr_is_lava_block(id) { return PathNodeType.Lava; }
     if is_fire_hazard_block(id) { return PathNodeType.DamageFire; }
     if is_damage_other_block(id) { return PathNodeType.DamageOther; }
-    if blocks::is_climbable(id) { return PathNodeType.Climbable; }
     if is_any_door_block(id) {
         if is_state_open(id) { return PathNodeType.DoorOpen; }
         if is_iron_door_block(id) { return PathNodeType.DoorIronClosed; }
@@ -159,7 +166,10 @@ fn classify_block(id: u16) -> PathNodeType {
         return if is_state_open(id) { PathNodeType.DoorOpen } else { PathNodeType.Fence };
     }
     if is_fence_or_wall_block(id) { return PathNodeType.Fence; }
+    if blocks::is_climbable(id) { return PathNodeType.Climbable; }
+    if blocks::is_water(id) && !blocks::is_waterlogged(id) { return PathNodeType.Water; }
     if blocks::is_solid(id) { return PathNodeType.Blocked; }
+    if blocks::is_waterlogged(id) { return PathNodeType.Water; }
     return PathNodeType.Open;
 }
 
@@ -176,19 +186,25 @@ fn is_passable_for_profile(id: u16, prof: NavProfile) -> bool {
 }
 
 fn block_malus(id: u16, prof: NavProfile) -> f32 {
-    if blocks::is_lava(id) { return prof.lava_malus; }
-    if blocks::is_water(id) || blocks::is_waterlogged(id) { return prof.water_malus; }
+    if pfgr_is_lava_block(id) { return prof.lava_malus; }
     if is_fire_hazard_block(id) { return prof.fire_malus; }
     if is_damage_other_block(id) { return prof.cactus_malus; }
     if is_any_door_block(id) && !is_state_open(id) {
         if is_iron_door_block(id) { return MALUS_BLOCKED; }
         return if prof.can_open_doors { prof.door_closed_malus } else { MALUS_BLOCKED };
     }
+    if blocks::is_water(id) || blocks::is_waterlogged(id) {
+        if blocks::is_climbable(id) && prof.climb_malus > prof.water_malus {
+            return prof.climb_malus;
+        }
+        return prof.water_malus;
+    }
     if blocks::is_climbable(id) { return prof.climb_malus; }
     return 0.0;
 }
 
 fn has_adjacent_solid_wall_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if y < chunk::dim_min_y(dim) || y > chunk::dim_max_y(dim) { return false; }
     return blocks::is_solid(world::get_block_dim(w, dim, x + 1, y, z))
         || blocks::is_solid(world::get_block_dim(w, dim, x - 1, y, z))
         || blocks::is_solid(world::get_block_dim(w, dim, x, y, z + 1))
@@ -203,6 +219,9 @@ fn adjacent_danger_malus_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32,
     if prof.danger_fire_malus <= 0.0 && prof.danger_other_malus <= 0.0 {
         return 0.0;
     }
+    let min_y = chunk::dim_min_y(dim);
+    let max_y = chunk::dim_max_y(dim);
+    if y < min_y || y > max_y + 1 { return 0.0; }
     let max_possible = if prof.danger_fire_malus > prof.danger_other_malus {
         prof.danger_fire_malus
     } else {
@@ -215,9 +234,9 @@ fn adjacent_danger_malus_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32,
     let lz = z - cz * 16;
 
     // Fast path (~76.5% of cells): all 16 neighbors live in the same loaded chunk -> 1 chunk lookup instead of 16.
-    if lx >= 1 && lx <= 14 && lz >= 1 && lz <= 14 && y > chunk::MIN_Y && y <= chunk::MAX_Y {
+    if lx >= 1 && lx <= 14 && lz >= 1 && lz <= 14 {
         let cidx = world::find_chunk_dim(w, dim, cx, cz);
-        if cidx < 0 { return 0.0; }
+        if cidx < 0 || cidx >= w.chunks.len { return 0.0; }
         let c .= w.chunks[cidx];
         var dx: i32 = -1;
         while dx <= 1 {
@@ -228,17 +247,20 @@ fn adjacent_danger_malus_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32,
                     let nlz = lz + dz;
                     var dy: i32 = 0;
                     while dy < 2 {
-                        let nb = chunk::get_block(c, nlx, y - dy, nlz);
-                        if !is_plain_terrain_block(nb) {
-                            if blocks::is_lava(nb) || is_fire_hazard_block(nb) {
-                                if prof.danger_fire_malus > best {
-                                    best = prof.danger_fire_malus;
-                                    if best >= max_possible { return best; }
-                                }
-                            } else if is_damage_other_block(nb) {
-                                if prof.danger_other_malus > best {
-                                    best = prof.danger_other_malus;
-                                    if best >= max_possible { return best; }
+                        let ny = y - dy;
+                        if ny >= min_y && ny <= max_y {
+                            let nb = chunk::get_block(c, nlx, ny, nlz);
+                            if !is_plain_terrain_block(nb) {
+                                if pfgr_is_lava_block(nb) || is_fire_hazard_block(nb) {
+                                    if prof.danger_fire_malus > best {
+                                        best = prof.danger_fire_malus;
+                                        if best >= max_possible { return best; }
+                                    }
+                                } else if is_damage_other_block(nb) {
+                                    if prof.danger_other_malus > best {
+                                        best = prof.danger_other_malus;
+                                        if best >= max_possible { return best; }
+                                    }
                                 }
                             }
                         }
@@ -272,15 +294,15 @@ fn adjacent_danger_malus_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32,
                     cache_cz = ncz;
                     cache_cidx = world::find_chunk_dim(w, dim, ncx, ncz);
                 }
-                if cache_cidx >= 0 {
+                if cache_cidx >= 0 && cache_cidx < w.chunks.len {
                     let c .= w.chunks[cache_cidx];
                     var dy: i32 = 0;
                     while dy < 2 {
                         let ny = y - dy;
-                        if ny >= chunk::MIN_Y && ny <= chunk::MAX_Y {
+                        if ny >= min_y && ny <= max_y {
                             let nb = chunk::get_block(c, nlx, ny, nlz);
                             if !is_plain_terrain_block(nb) {
-                                if blocks::is_lava(nb) || is_fire_hazard_block(nb) {
+                                if pfgr_is_lava_block(nb) || is_fire_hazard_block(nb) {
                                     if prof.danger_fire_malus > best {
                                         best = prof.danger_fire_malus;
                                         if best >= max_possible { return best; }
@@ -309,13 +331,15 @@ fn adjacent_danger_malus(w: world::World&, x: i32, y: i32, z: i32, prof: NavProf
 }
 
 fn cell_cost_and_walkable_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, prof: NavProfile, is_goal: bool) -> f32, bool {
+    let min_y = chunk::dim_min_y(dim);
+    let max_y = chunk::dim_max_y(dim);
     var feet:  u16 = blocks::AIR;
     var head:  u16 = blocks::AIR;
     var below: u16 = blocks::AIR;
     let cx = world::floor_div16(x);
     let cz = world::floor_div16(z);
     let cidx = world::find_chunk_dim(w, dim, cx, cz);
-    if cidx >= 0 && y > chunk::MIN_Y && y < chunk::MAX_Y {
+    if cidx >= 0 && cidx < w.chunks.len && y >= min_y && y <= max_y + 1 {
         let c .= w.chunks[cidx];
         let lx = x - cx * 16;
         let lz = z - cz * 16;
@@ -323,9 +347,9 @@ fn cell_cost_and_walkable_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32
         head = chunk::get_block(c, lx, y + 1, lz);
         below = chunk::get_block(c, lx, y - 1, lz);
     } else {
-        feet = world::get_block_dim(w, dim, x, y, z);
-        head = world::get_block_dim(w, dim, x, y + 1, z);
-        below = world::get_block_dim(w, dim, x, y - 1, z);
+        feet = if y >= min_y && y <= max_y { world::get_block_dim(w, dim, x, y, z) } else { blocks::AIR };
+        head = if y >= min_y - 1 && y < max_y { world::get_block_dim(w, dim, x, y + 1, z) } else { blocks::AIR };
+        below = if y > min_y && y <= max_y + 1 { world::get_block_dim(w, dim, x, y - 1, z) } else { blocks::AIR };
     }
 
     if (feet != blocks::AIR && !is_passable_for_profile(feet, prof))
@@ -343,8 +367,8 @@ fn cell_cost_and_walkable_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32
         if !blocks::is_solid(below)
             && !blocks::is_water(below)
             && !blocks::is_waterlogged(below)
-            && !(blocks::is_lava(below) && prof.lava_malus < MALUS_BLOCKED)
-            && !(prof.can_swim && blocks::is_water(feet))
+            && !(pfgr_is_lava_block(below) && prof.lava_malus < MALUS_BLOCKED)
+            && !(prof.can_swim && (blocks::is_water(feet) || blocks::is_waterlogged(feet)))
             && !climb_supported {
             return 0.0, false;
         }
@@ -486,7 +510,10 @@ fn smooth_path_collinear_into(in_path: const Waypoint[:], out: Waypoint[>..<]&) 
         let dx2 = (c.x as i64) - b.x;
         let dy2 = (c.y as i64) - b.y;
         let dz2 = (c.z as i64) - b.z;
-        if dx1 * dy2 - dy1 * dx2 == 0 && dx1 * dz2 - dz1 * dx2 == 0 && dy1 * dz2 - dz1 * dy2 == 0 {
+        if dx1 * dy2 - dy1 * dx2 == 0
+            && dx1 * dz2 - dz1 * dx2 == 0
+            && dy1 * dz2 - dz1 * dy2 == 0
+            && dx1 * dx2 + dy1 * dy2 + dz1 * dz2 >= 0 {
             continue;
         }
         out.push(b);
@@ -512,7 +539,10 @@ fn smooth_path_collinear(in_path: const Waypoint[:]) -> Waypoint[>..] {
         let dx2 = (c.x as i64) - b.x;
         let dy2 = (c.y as i64) - b.y;
         let dz2 = (c.z as i64) - b.z;
-        if dx1 * dy2 - dy1 * dx2 == 0 && dx1 * dz2 - dz1 * dx2 == 0 && dy1 * dz2 - dz1 * dy2 == 0 {
+        if dx1 * dy2 - dy1 * dx2 == 0
+            && dx1 * dz2 - dz1 * dx2 == 0
+            && dy1 * dz2 - dz1 * dy2 == 0
+            && dx1 * dx2 + dy1 * dy2 + dz1 * dz2 >= 0 {
             continue;
         }
         out.push(b);

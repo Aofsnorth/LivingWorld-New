@@ -22,10 +22,12 @@ fn write_stack(out: u8[>..]&, st: item::ItemStack) {
 }
 
 fn read_stack(data: const u8[:], at: i64) -> item::ItemStack, bool {
-    if at + LWC_STACK_V1_BYTES > data.len { return item::empty_stack(), false; }
+    if at < 0 || at + LWC_STACK_V1_BYTES > data.len { return item::empty_stack(), false; }
     let iid, ok = binary::read_u16le(data, at);
     if !ok { return item::empty_stack(), false; }
-    return item::ItemStack { item_id: iid, count: data[at + 2] }, true;
+    let cnt = data[at + 2];
+    if iid == item::ITEM_AIR || cnt == 0 { return item::empty_stack(), true; }
+    return item::ItemStack { item_id: iid, count: cnt }, true;
 }
 
 // LWC1 binary format: "LWC1"(4) | chest_count(u32le) | furnace_count(u32le) | payload_crc32(u32le) | payload
@@ -170,9 +172,9 @@ fn decode_lwc(data: const u8[:], s: Store&) -> bool {
             input:      inp,
             fuel:       fl,
             output:     outp,
-            burn_ticks: bt,
-            burn_max:   bm,
-            cook_ticks: ct,
+            burn_ticks: if bt < 0 { 0 } else { bt },
+            burn_max:   if bm < 0 { 0 } else { bm },
+            cook_ticks: if ct < 0 { 0 } else { ct },
             dim:        0,
         });
     }

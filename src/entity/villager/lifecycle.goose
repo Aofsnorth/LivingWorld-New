@@ -70,11 +70,13 @@ fn decay_gossip(v: Villager&) {
 
 // Vanilla villager food point values for breeding: Bread=4, Carrot/Potato/Beetroot=1.
 fn villager_food_points(bread: i32, carrots: i32, potatoes: i32, beetroots: i32) -> i32 {
-    let b = if bread > 0 { bread } else { 0 };
-    let c = if carrots > 0 { carrots } else { 0 };
-    let p = if potatoes > 0 { potatoes } else { 0 };
-    let r = if beetroots > 0 { beetroots } else { 0 };
-    return b * 4 + c + p + r;
+    let b:     i64 = if bread > 0 { bread } else { 0 };
+    let c:     i64 = if carrots > 0 { carrots } else { 0 };
+    let p:     i64 = if potatoes > 0 { potatoes } else { 0 };
+    let r:     i64 = if beetroots > 0 { beetroots } else { 0 };
+    let total: i64 = b * 4 + c + p + r;
+    if total > 2147483647 { return 2147483647; }
+    return total as i32;
 }
 
 fn can_breed_villagers(food_a: i32, food_b: i32, cooldown_a: i32, cooldown_b: i32, unclaimed_beds: i32) -> bool {
@@ -162,8 +164,12 @@ fn tick_zombie_villager_cure(z: ZombieVillagerCure&, out_villager: Villager&, sp
                 out_villager.offers.push(off);
             }
         }
+    } else if !is_job_profession(z.saved_prof) {
+        out_villager.offers.clear();
     }
-    add_gossip(out_villager, z.curer_player_id, GossipKind.MajorPositive, 20);
-    add_gossip(out_villager, z.curer_player_id, GossipKind.MinorPositive, 25);
+    if z.curer_player_id > 0 {
+        add_gossip(out_villager, z.curer_player_id, GossipKind.MajorPositive, 20);
+        add_gossip(out_villager, z.curer_player_id, GossipKind.MinorPositive, 25);
+    }
     return true;
 }

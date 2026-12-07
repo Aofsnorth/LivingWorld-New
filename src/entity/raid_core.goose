@@ -145,7 +145,7 @@ fn wave_composition(wave: u8, is_bonus: bool, difficulty: u8) -> WaveCounts {
         }
         return WaveCounts { pillagers: 3, vindicators: 5, witches: 1, ravagers: 2, evokers: 2 };
     }
-    if wave == 0 {
+    if wave == 0 || wave > 7 {
         return WaveCounts {};
     }
     if wave == 1 {
@@ -188,6 +188,9 @@ fn push_raiders(r: Raid&, kind: RaiderKind, count: u8, wave: u8) {
     let hp = raider_max_hp(kind);
     for _ in count {
         if r.raiders.len >= MAX_RAIDERS_PER_WAVE { return; }
+        if r.next_raider_id <= 0 {
+            r.next_raider_id = 1;
+        }
         let rid = r.next_raider_id;
         r.next_raider_id++;
         r.raiders.push(Raider {
@@ -206,10 +209,23 @@ fn spawn_next_wave(r: Raid&) -> bool {
     if r.current_wave >= r.total_waves {
         return false;
     }
-    r.current_wave++;
+    let diff_base = base_waves_for_difficulty(r.difficulty);
+    if diff_base == 0 {
+        return false;
+    }
+    let next_wave: u8 = r.current_wave + 1;
+    let max_waves: u8 = diff_base + 1;
+    if next_wave > max_waves {
+        return false;
+    }
+    let base_w = if r.base_waves > 0 { r.base_waves } else { diff_base };
+    let is_bonus = next_wave > base_w;
+    let wc = wave_composition(next_wave, is_bonus, r.difficulty);
+    if wave_total_count(wc) <= 0 {
+        return false;
+    }
+    r.current_wave = next_wave;
     r.raiders.clear();
-    let is_bonus = r.current_wave > r.base_waves;
-    let wc = wave_composition(r.current_wave, is_bonus, r.difficulty);
     push_raiders(r, RaiderKind.Pillager, wc.pillagers, r.current_wave);
     push_raiders(r, RaiderKind.Vindicator, wc.vindicators, r.current_wave);
     push_raiders(r, RaiderKind.Witch, wc.witches, r.current_wave);
@@ -233,9 +249,10 @@ fn boss_bar_progress(r: Raid&) -> f32 {
     for m in r.raiders {
         if is_finite(m.max_hp) && m.max_hp > 0.0 {
             max_sum += m.max_hp;
-        }
-        if m.alive && is_finite(m.hp) && m.hp > 0.0 {
-            cur += m.hp;
+            if m.alive && is_finite(m.hp) && m.hp > 0.0 {
+                let clamped_hp = if m.hp > m.max_hp { m.max_hp } else { m.hp };
+                cur += clamped_hp;
+            }
         }
     }
     if !is_finite(max_sum) || !(max_sum > 0.0) { return 0.0; }
@@ -299,8 +316,11 @@ fn try_trigger_raid_omen_dim(
         if rd2 <= VILLAGE_RAID_RADIUS_SQ {
             let cur_omen:  u8 = if mgr.raids[i].omen_level > 5 { 5 } else { mgr.raids[i].omen_level };
             let next_omen: u8 = if cur_omen + clamped_omen > 5 { 5 } else { cur_omen + clamped_omen };
-            if next_omen > mgr.raids[i].omen_level {
+            if next_omen != mgr.raids[i].omen_level {
                 mgr.raids[i].omen_level = next_omen;
+                if mgr.raids[i].base_waves == 0 {
+                    mgr.raids[i].base_waves = base_waves_for_difficulty(mgr.raids[i].difficulty);
+                }
                 let upgraded_total = total_waves_for(mgr.raids[i].difficulty, next_omen);
                 if upgraded_total > mgr.raids[i].total_waves {
                     mgr.raids[i].total_waves = upgraded_total;
@@ -390,6 +410,17 @@ fn damage_raider(r: Raid&, raider_idx: i32, attacker_player_id: i64, amount: f32
     return false;
 }
 
+fn rdcr_award_victory(r: Raid&) {
+    r.status = RaidStatus.Victory;
+    r.active = false;
+    r.hero_awarded = true;
+    var h_lvl = r.omen_level;
+    if h_lvl < 1 { h_lvl = 1; }
+    if h_lvl > 5 { h_lvl = 5; }
+    r.hero_level = h_lvl;
+    r.hero_duration_ticks = HERO_EFFECT_DURATION_TICKS;
+}
+
 fn tick_raid(r: Raid&, villagers_alive: i32) {
     if !r.active { return; }
     if r.status != RaidStatus.OmenCountdown && r.status != RaidStatus.Ongoing {
@@ -408,13 +439,19 @@ fn tick_raid(r: Raid&, villagers_alive: i32) {
         return;
     }
     if r.status == RaidStatus.OmenCountdown {
+        if r.omen_ticks_left > RAID_OMEN_TICKS {
+            r.omen_ticks_left = RAID_OMEN_TICKS;
+        }
         if r.omen_ticks_left > 0 {
             r.omen_ticks_left--;
         }
         if r.omen_ticks_left <= 0 {
             r.omen_ticks_left = 0;
             r.status = RaidStatus.Ongoing;
-            let _ = spawn_next_wave(r);
+            if !spawn_next_wave(r) {
+                r.status = RaidStatus.Expired;
+                r.active = false;
+            }
         }
         return;
     }
@@ -422,41 +459,47 @@ fn tick_raid(r: Raid&, villagers_alive: i32) {
     // Ongoing raid: grant victory before timeout if all waves are already cleared.
     let alive = alive_raiders_count(r);
     if alive == 0 && r.current_wave > 0 && r.current_wave >= r.total_waves {
-        r.status = RaidStatus.Victory;
-        r.active = false;
-        r.hero_awarded = true;
-        var h_lvl = r.omen_level;
-        if h_lvl < 1 { h_lvl = 1; }
-        if h_lvl > 5 { h_lvl = 5; }
-        r.hero_level = h_lvl;
-        r.hero_duration_ticks = HERO_EFFECT_DURATION_TICKS;
+        rdcr_award_victory(r);
         return;
     }
 
     if r.elapsed_ticks < 0 {
         r.elapsed_ticks = 0;
     }
-    r.elapsed_ticks++;
-    if r.elapsed_ticks >= RAID_MAX_DURATION_TICKS {
+    if r.elapsed_ticks >= RAID_MAX_DURATION_TICKS - 1 {
+        r.elapsed_ticks = RAID_MAX_DURATION_TICKS;
         r.status = RaidStatus.Expired;
         r.active = false;
         return;
     }
+    r.elapsed_ticks++;
 
     if alive == 0 {
         if r.wave_prep_ticks <= 0 {
             r.wave_prep_ticks = WAVE_PREP_TICKS;
         } else {
+            if r.wave_prep_ticks > WAVE_PREP_TICKS {
+                r.wave_prep_ticks = WAVE_PREP_TICKS;
+            }
             r.wave_prep_ticks--;
             if r.wave_prep_ticks == 0 {
-                let _ = spawn_next_wave(r);
+                if !spawn_next_wave(r) {
+                    if r.current_wave > 0 && r.current_wave >= r.total_waves {
+                        rdcr_award_victory(r);
+                    } else {
+                        r.status = RaidStatus.Expired;
+                        r.active = false;
+                    }
+                }
             }
         }
+    } else if r.wave_prep_ticks != 0 {
+        r.wave_prep_ticks = 0;
     }
 }
 
 fn is_hero_of_village(r: Raid&, player_id: i64) -> bool {
-    if !r.hero_awarded { return false; }
+    if !r.hero_awarded || player_id <= 0 { return false; }
     for h in r.heroes {
         if h == player_id { return true; }
     }

@@ -176,6 +176,7 @@ fn block_map_base_color(block_name: const u8[:]) -> u8 {
         return MAP_COLOR_WOOL;
     }
     if block_name_is(block_name, "decorated_pot") { return MAP_COLOR_COLOR_ORANGE; }
+    if block_name_is(block_name, "clay") { return MAP_COLOR_CLAY; }
     if block_name_is(block_name, "dirt") || block_name_is(block_name, "coarse_dirt") || block_name_is(block_name, "farmland") {
         return MAP_COLOR_DIRT;
     }

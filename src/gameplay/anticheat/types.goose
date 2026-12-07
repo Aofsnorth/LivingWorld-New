@@ -27,6 +27,7 @@ const TIMER_MAX_RATIO:   f64 = 1.2;  // client-time / real-time speedup toleranc
 const MAX_CPS:           f64 = 20.0; // attacks/sec threshold
 const MAX_AIM_ANGLE_DEG: f64 = 80.0; // max degrees off-crosshair
 const DECAY_CLEAR_EPS:   f64 = 0.01;
+const ACTY_MAX_SCORE:    f64 = 1000000000.0;
 const DEG2RAD:           f64 = 3.141592653589793 / 180.0;
 const RAD2DEG:           f64 = 180.0 / 3.141592653589793;
 
@@ -119,9 +120,15 @@ struct CheckConfig {
 }
 
 struct Config {
-    enabled:        bool           = true,
-    decay_per_tick: f64            = 0.98,
-    checks:         CheckConfig[5] = [CheckConfig {}; 5],
+    enabled:        bool = true,
+    decay_per_tick: f64  = 0.98,
+    checks: CheckConfig[5] = [
+        CheckConfig { disabled: false, weight: 1.0, warn: 3.0, setback: 6.0, kick: 15.0, ban: 30.0 },
+        CheckConfig { disabled: false, weight: 1.0, warn: 2.0, setback: 4.0, kick: 10.0, ban: 20.0 },
+        CheckConfig { disabled: false, weight: 1.0, warn: 2.0, setback: 5.0, kick: 12.0, ban: 25.0 },
+        CheckConfig { disabled: false, weight: 1.0, warn: 5.0, setback: 10.0, kick: 20.0, ban: 40.0 },
+        CheckConfig { disabled: false, weight: 1.0, warn: 3.0, setback: 6.0, kick: 12.0, ban: 24.0 },
+    ],
 }
 
 struct PlayerCtx {
@@ -195,17 +202,7 @@ fn copy40(dst: u8[..40]&, src: const u8[:]) {
 }
 
 fn default_config() -> Config {
-    return Config {
-        enabled:        true,
-        decay_per_tick: 0.98,
-        checks: [
-            CheckConfig { disabled: false, weight: 1.0, warn: 3.0, setback: 6.0, kick: 15.0, ban: 30.0 },
-            CheckConfig { disabled: false, weight: 1.0, warn: 2.0, setback: 4.0, kick: 10.0, ban: 20.0 },
-            CheckConfig { disabled: false, weight: 1.0, warn: 2.0, setback: 5.0, kick: 12.0, ban: 25.0 },
-            CheckConfig { disabled: false, weight: 1.0, warn: 5.0, setback: 10.0, kick: 20.0, ban: 40.0 },
-            CheckConfig { disabled: false, weight: 1.0, warn: 3.0, setback: 6.0, kick: 12.0, ban: 24.0 },
-        ],
-    };
+    return Config {};
 }
 
 fn effective_weight(cc: CheckConfig) -> f64 {
@@ -214,10 +211,10 @@ fn effective_weight(cc: CheckConfig) -> f64 {
 
 fn staged_action(cc: CheckConfig, score: f64) -> Action {
     if !is_finite(score) { return Action.Log; }
-    if cc.ban > 0.0 && score >= cc.ban { return Action.Ban; }
-    if cc.kick > 0.0 && score >= cc.kick { return Action.Kick; }
-    if cc.setback > 0.0 && score >= cc.setback { return Action.Setback; }
-    if cc.warn > 0.0 && score >= cc.warn { return Action.Warn; }
+    if is_finite(cc.ban) && cc.ban > 0.0 && score >= cc.ban { return Action.Ban; }
+    if is_finite(cc.kick) && cc.kick > 0.0 && score >= cc.kick { return Action.Kick; }
+    if is_finite(cc.setback) && cc.setback > 0.0 && score >= cc.setback { return Action.Setback; }
+    if is_finite(cc.warn) && cc.warn > 0.0 && score >= cc.warn { return Action.Warn; }
     return Action.Log;
 }
 
@@ -237,13 +234,22 @@ fn compensation(ctx: PlayerCtx) -> f64 {
 
 fn profile_add(prof: Profile&, check: i32, weighted: f64) -> f64 {
     if check < 0 || check >= (NUM_CHECKS as i32) { return 0.0; }
+    let base = if is_finite(prof.scores[check]) && prof.scores[check] > 0.0 {
+        if prof.scores[check] > ACTY_MAX_SCORE { ACTY_MAX_SCORE } else { prof.scores[check] }
+    } else {
+        0.0
+    };
     if !is_finite(weighted) || !(weighted > 0.0) {
-        return if is_finite(prof.scores[check]) { prof.scores[check] } else { 0.0 };
+        prof.scores[check] = base;
+        return base;
     }
-    let base = if is_finite(prof.scores[check]) && prof.scores[check] > 0.0 { prof.scores[check] } else { 0.0 };
     let next = base + weighted;
-    prof.scores[check] = if is_finite(next) { next } else { 1000000000.0 };
-    if prof.violations < 2147483647 { prof.violations++; }
+    prof.scores[check] = if is_finite(next) && next <= ACTY_MAX_SCORE { next } else { ACTY_MAX_SCORE };
+    if prof.violations < 0 {
+        prof.violations = 1;
+    } else if prof.violations < 2147483647 {
+        prof.violations++;
+    }
     return prof.scores[check];
 }
 
@@ -282,5 +288,3 @@ fn player_eye_height(sneaking: bool, swimming: bool, elytra_flying: bool, sleepi
     if sneaking { return PLAYER_EYE_SNEAKING; }
     return PLAYER_EYE_STANDING;
 }
-
-// --- Pure detection checks (matching Go checks.go) ---------------------------------

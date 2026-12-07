@@ -20,11 +20,30 @@ const LWC_STACK_V3_BYTES: i64 = 5;
 const LWC_STACK_V4_BYTES: i64 = 7;
 
 fn sanitize_stored_xp(v: f32) -> f32 {
-    if !(v >= 0.0) || v > 1.0e9 { return 0.0; }
+    if !(v > 0.0) || v > 1.0e9 { return 0.0; }
     return v;
 }
 
-fn lwc7_legacy_payload_len(
+fn cnc3_clamp_nonneg_i32(v: i32) -> i32 {
+    return if v < 0 { 0 } else { v };
+}
+
+fn cnc3_sanitize_stack(iid: u16, cnt: u8, dur: i16, pot: i16) -> item::ItemStack {
+    if iid == item::ITEM_AIR || cnt == 0 {
+        return item::empty_stack();
+    }
+    let clean_dur: i16 = if dur < 0 { 0 } else { dur };
+    let clean_pot: i16 = if pot < -1 { -1 } else { pot };
+    return item::ItemStack {
+        item_id:    iid,
+        count:      cnt,
+        durability: clean_dur,
+        potion_id:  clean_pot,
+    };
+}
+
+fn cnc3_expected_payload_len(
+    ver:    i32,
     c_cnt:  u32,
     f_cnt:  u32,
     h_cnt:  u32,
@@ -36,30 +55,35 @@ fn lwc7_legacy_payload_len(
     pt_cnt: u32,
     sb_cnt: u32,
 ) -> i64 {
-    let sb = LWC_STACK_V4_BYTES;
-    return c_cnt * (16 + CHEST_SLOTS * sb) +
-        f_cnt * (29 + 3 * sb) +
-        h_cnt * (21 + HOPPER_SLOTS * sb) +
-        d_cnt * (17 + DISPENSER_SLOTS * sb) +
-        cf_cnt * (17 + CAMPFIRE_SLOTS * (sb + 4)) +
-        (jb_cnt as i64) * 18 +
-        (lc_cnt as i64) * 25 +
-        bs_cnt * (20 + BOOKSHELF_SLOTS * sb) +
-        pt_cnt * (16 + sb) +
-        sb_cnt * (17 + SHULKER_SLOTS * sb);
+    let sb:       i64 = if ver >= 4 { LWC_STACK_V4_BYTES } else { LWC_STACK_V3_BYTES };
+    let dim_f_cf: i64 = if ver >= 5 { 4 } else { 0 };
+    let dim_chd:  i64 = if ver >= 6 { 4 } else { 0 };
+    let dim_v7:   i64 = if ver >= 7 { 4 } else { 0 };
+    return c_cnt * (12 + CHEST_SLOTS * sb + dim_chd) +
+        f_cnt * (25 + 3 * sb + dim_f_cf) +
+        h_cnt * (17 + HOPPER_SLOTS * sb + dim_chd) +
+        d_cnt * (13 + DISPENSER_SLOTS * sb + dim_chd) +
+        cf_cnt * (13 + CAMPFIRE_SLOTS * (sb + 4) + dim_f_cf) +
+        jb_cnt * (14 + dim_v7) +
+        lc_cnt * (21 + dim_v7) +
+        bs_cnt * (16 + BOOKSHELF_SLOTS * sb + dim_v7) +
+        pt_cnt * (12 + sb + dim_v7) +
+        sb_cnt * (13 + SHULKER_SLOTS * sb + dim_v7);
 }
 
 fn write_stack_v3(out: u8[>..]&, st: item::ItemStack) {
-    binary::write_u16le(out, st.item_id);
-    out.push(st.count);
-    binary::write_i16le(out, st.durability);
+    let norm = cnc3_sanitize_stack(st.item_id, st.count, st.durability, st.potion_id);
+    binary::write_u16le(out, norm.item_id);
+    out.push(norm.count);
+    binary::write_i16le(out, norm.durability);
 }
 
 fn write_stack_v4(out: u8[>..]&, st: item::ItemStack) {
-    binary::write_u16le(out, st.item_id);
-    out.push(st.count);
-    binary::write_i16le(out, st.durability);
-    binary::write_i16le(out, st.potion_id);
+    let norm = cnc3_sanitize_stack(st.item_id, st.count, st.durability, st.potion_id);
+    binary::write_u16le(out, norm.item_id);
+    out.push(norm.count);
+    binary::write_i16le(out, norm.durability);
+    binary::write_i16le(out, norm.potion_id);
 }
 
 fn write_stack_ver(out: u8[>..]&, st: item::ItemStack, is_v4: bool) {
@@ -71,20 +95,20 @@ fn write_stack_ver(out: u8[>..]&, st: item::ItemStack, is_v4: bool) {
 }
 
 fn read_stack_v3(data: const u8[:], at: i64) -> item::ItemStack, bool {
-    if at + LWC_STACK_V3_BYTES > data.len { return item::empty_stack(), false; }
+    if at < 0 || at + LWC_STACK_V3_BYTES > data.len { return item::empty_stack(), false; }
     let iid, ok1 = binary::read_u16le(data, at);
     let dur, ok2 = binary::read_i16le(data, at + 3);
     if !ok1 || !ok2 { return item::empty_stack(), false; }
-    return item::ItemStack { item_id: iid, count: data[at + 2], durability: dur }, true;
+    return cnc3_sanitize_stack(iid, data[at + 2], dur, -1), true;
 }
 
 fn read_stack_v4(data: const u8[:], at: i64) -> item::ItemStack, bool {
-    if at + LWC_STACK_V4_BYTES > data.len { return item::empty_stack(), false; }
+    if at < 0 || at + LWC_STACK_V4_BYTES > data.len { return item::empty_stack(), false; }
     let iid, ok1 = binary::read_u16le(data, at);
     let dur, ok2 = binary::read_i16le(data, at + 3);
     let pot, ok3 = binary::read_i16le(data, at + 5);
     if !ok1 || !ok2 || !ok3 { return item::empty_stack(), false; }
-    return item::ItemStack { item_id: iid, count: data[at + 2], durability: dur, potion_id: pot }, true;
+    return cnc3_sanitize_stack(iid, data[at + 2], dur, pot), true;
 }
 
 fn read_stack_ver(data: const u8[:], at: i64, is_v4: bool) -> item::ItemStack, bool {
@@ -267,6 +291,7 @@ fn encode_lwc7(s: Store&, out: u8[>..]&) {
 }
 
 fn decode_lwc_ver(data: const u8[:], s: Store&, ver: i32) -> bool {
+    if ver < 3 || ver > 7 { return false; }
     let is_v4 = ver >= 4;
     let has_dim = ver >= 5;
     let has_chd_dim = ver >= 6;
@@ -298,10 +323,11 @@ fn decode_lwc_ver(data: const u8[:], s: Store&, ver: i32) -> bool {
     if !o1 || !o2 || !o3 || !o4 || !o5 || !o6 || !o7 || !o8 || !o9 || !o10 || !o11 { return false; }
     let payload = data[LWC_V3_HEADER_LEN..];
     if net::crc32(payload) != expected_crc { return false; }
-    let has_furnace_xp = has_v7_dim && f_cnt > 0 &&
-        payload.len == lwc7_legacy_payload_len(
-            c_cnt, f_cnt, h_cnt, d_cnt, cf_cnt, jb_cnt, lc_cnt, bs_cnt, pt_cnt, sb_cnt,
-        ) + (f_cnt as i64) * 4;
+    let base_len = cnc3_expected_payload_len(
+        ver, c_cnt, f_cnt, h_cnt, d_cnt, cf_cnt, jb_cnt, lc_cnt, bs_cnt, pt_cnt, sb_cnt,
+    );
+    let has_furnace_xp = has_v7_dim && f_cnt > 0 && payload.len == base_len + (f_cnt as i64) * 4;
+    if !has_furnace_xp && payload.len != base_len { return false; }
 
     var parsed = Store {};
     var off: i64 = 0;
@@ -358,9 +384,21 @@ fn decode_lwc_ver(data: const u8[:], s: Store&, ver: i32) -> bool {
             fxp = sanitize_stored_xp(xp_val);
             off += 4;
         }
+        let clean_bt = cnc3_clamp_nonneg_i32(bt);
         parsed.furnaces.push(FurnaceData {
-            x:          x, y: y, z: z, kind: kind, input: inp, fuel: fl, output: outp,
-            burn_ticks: bt, burn_max: bm, cook_ticks: ct, stored_xp: fxp, dim: fdim,
+            x:          x,
+            y:          y,
+            z:          z,
+            kind:       kind,
+            input:      inp,
+            fuel:       fl,
+            output:     outp,
+            burn_ticks: clean_bt,
+            burn_max:   cnc3_clamp_nonneg_i32(bm),
+            cook_ticks: cnc3_clamp_nonneg_i32(ct),
+            stored_xp:  fxp,
+            was_lit:    clean_bt > 0,
+            dim:        fdim,
         });
     }
     for _ in h_cnt {
@@ -372,7 +410,7 @@ fn decode_lwc_ver(data: const u8[:], s: Store&, ver: i32) -> bool {
         let cd, ocd = binary::read_i32le(payload, off + 13);
         if !ocd { return false; }
         off += 17;
-        var h = HopperData { x: x, y: y, z: z, locked: locked, cooldown_ticks: cd, dim: 0 };
+        var h = HopperData { x: x, y: y, z: z, locked: locked, cooldown_ticks: cnc3_clamp_nonneg_i32(cd), dim: 0 };
         for i in HOPPER_SLOTS {
             let st, ok = read_stack_ver(payload, off, is_v4);
             if !ok { return false; }
@@ -424,10 +462,11 @@ fn decode_lwc_ver(data: const u8[:], s: Store&, ver: i32) -> bool {
             let ct, ok2 = binary::read_i32le(payload, off + sb);
             if !ok1 || !ok2 { return false; }
             cf.items[i] = st;
-            cf.cook_ticks[i] = ct;
+            cf.cook_ticks[i] = cnc3_clamp_nonneg_i32(ct);
             off += sb + 4;
         }
         if has_dim {
+            if off + 4 > payload.len { return false; }
             let d_val, od = binary::read_i32le(payload, off);
             if !od { return false; }
             cf.dim = d_val;
@@ -471,7 +510,13 @@ fn decode_lwc_ver(data: const u8[:], s: Store&, ver: i32) -> bool {
             off += 4;
         }
         parsed.lecterns.push(LecternData {
-            x: x, y: y, z: z, has_book: has_bk, page: pg, total_pages: tp, dim: lc_dim,
+            x:           x,
+            y:           y,
+            z:           z,
+            has_book:    has_bk,
+            page:        cnc3_clamp_nonneg_i32(pg),
+            total_pages: cnc3_clamp_nonneg_i32(tp),
+            dim:         lc_dim,
         });
     }
     for _ in bs_cnt {
@@ -481,7 +526,8 @@ fn decode_lwc_ver(data: const u8[:], s: Store&, ver: i32) -> bool {
         let last_slot, ol = binary::read_i32le(payload, off + 12);
         if !ox || !oy || !oz || !ol { return false; }
         off += 16;
-        var bs = ChiseledBookshelfData { x: x, y: y, z: z, last_interacted_slot: last_slot, dim: 0 };
+        let clean_last_slot: i32 = if last_slot < -1 || last_slot >= BOOKSHELF_SLOTS { -1 } else { last_slot };
+        var bs = ChiseledBookshelfData { x: x, y: y, z: z, last_interacted_slot: clean_last_slot, dim: 0 };
         for i in BOOKSHELF_SLOTS {
             let st, ok = read_stack_ver(payload, off, is_v4);
             if !ok { return false; }

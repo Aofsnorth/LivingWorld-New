@@ -28,7 +28,7 @@ fn grid_clear(g: SpatialGrid&) {
 
 // Rebuilds a SpatialGrid in O(N) over a slice of bodies with configurable cell size (e.g. 2.0 collision, 16.0 interest).
 fn grid_build_bodies(g: SpatialGrid&, bodies: const Body[:], cell_size: f64) {
-    let cs = if cell_size > 0.0 { cell_size } else { CELL_SIZE };
+    let cs = if cell_size >= 1.0e-300 && cell_size <= 1.0e300 { cell_size } else { CELL_SIZE };
     g.cell_size = cs;
     g.inv_cell_size = 1.0 / cs;
     let n = bodies.len;
@@ -56,7 +56,7 @@ fn grid_build_bodies(g: SpatialGrid&, bodies: const Body[:], cell_size: f64) {
 fn grid_query_radius_xz(g: const SpatialGrid&, cx: f64, cz: f64, radius: f64, out: i32[>..<]&) {
     out.clear();
     let n = g.entries.len;
-    if n == 0 || radius < 0.0 { return; }
+    if n == 0 || !(radius >= 0.0) || cx != cx || cz != cz { return; }
 
     let r2 = radius * radius;
     let min_cx = cell_coord_scaled(cx - radius, g.inv_cell_size);
@@ -93,7 +93,7 @@ fn grid_query_radius_xz(g: const SpatialGrid&, cx: f64, cz: f64, radius: f64, ou
             occ_set(visited, b);
             let lo = g.starts[b] as i64;
             let hi = g.ends[b] as i64;
-            if lo >= 0 && hi <= n {
+            if lo >= 0 && lo <= hi && hi <= n {
                 for k in lo..hi {
                     let dx = g.entries[k].x - cx;
                     let dz = g.entries[k].z - cz;
@@ -118,7 +118,7 @@ fn grid_query_aabb_xz(
 ) {
     out.clear();
     let n = g.entries.len;
-    if n == 0 || max_x < min_x || max_z < min_z { return; }
+    if n == 0 || !(min_x <= max_x) || !(min_z <= max_z) { return; }
 
     let min_cx = cell_coord_scaled(min_x, g.inv_cell_size);
     let max_cx = cell_coord_scaled(max_x, g.inv_cell_size);
@@ -153,7 +153,7 @@ fn grid_query_aabb_xz(
             occ_set(visited, b);
             let lo = g.starts[b] as i64;
             let hi = g.ends[b] as i64;
-            if lo >= 0 && hi <= n {
+            if lo >= 0 && lo <= hi && hi <= n {
                 for k in lo..hi {
                     let ex = g.entries[k].x;
                     let ez = g.entries[k].z;

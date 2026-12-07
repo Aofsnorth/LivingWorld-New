@@ -229,10 +229,14 @@ fn tick_minecart_on_rail(m: Minecart&, w: world::World&, bx: i32, by: i32, bz: i
         },
     }
 
-    // 6. Apply rail drag (less drag when occupied by a player)
+    // 6. Apply rail drag (less drag when occupied by a player; extra 0.95x in water)
     let drag = if m.rider_entity_id > 0 { MINECART_RAIL_DRAG_RIDER } else { MINECART_RAIL_DRAG_EMPTY };
     m.vx *= drag;
     m.vz *= drag;
+    if in_water {
+        m.vx *= MINECART_AIR_DRAG;
+        m.vz *= MINECART_AIR_DRAG;
+    }
     if abs(m.vx) < 0.0005 { m.vx = 0.0; }
     if abs(m.vz) < 0.0005 { m.vz = 0.0; }
     m.vy = 0.0;
@@ -248,6 +252,10 @@ fn tick_minecart_on_rail(m: Minecart&, w: world::World&, bx: i32, by: i32, bz: i
     let _ = e1y;
 }
 
+fn mcrt_is_passable(blk: u16) -> bool {
+    return !blocks::is_solid(blk) || is_rail_state(blk);
+}
+
 fn tick_minecart_off_rail(m: Minecart&, w: world::World&) {
     m.on_rail = false;
     let cur_blk = world::get_block_dim(w, m.dim, floor_to_i32(m.x), floor_to_i32(m.y), floor_to_i32(m.z));
@@ -261,42 +269,99 @@ fn tick_minecart_off_rail(m: Minecart&, w: world::World&) {
     let next_y = m.y + m.vy;
     let next_z = clamp_f64(m.z + m.vz, -MINECART_MAX_COORD, MINECART_MAX_COORD);
 
-    // Resolve horizontal wall collision first so off-rail carts cannot climb vertical walls.
-    let cur_bx = floor_to_i32(m.x);
+    // Resolve horizontal wall collision per-axis so off-rail carts slide along walls and cannot climb them.
+    let side_y = floor_to_i32(m.y + 0.1);
+    var cur_bx = floor_to_i32(m.x);
     let cur_bz = floor_to_i32(m.z);
     let next_bx = floor_to_i32(next_x);
     let next_bz = floor_to_i32(next_z);
-    if next_bx != cur_bx || next_bz != cur_bz {
-        let side_blk = world::get_block_dim(w, m.dim, next_bx, floor_to_i32(m.y + 0.1), next_bz);
-        if !blocks::is_solid(side_blk) || is_rail_state(side_blk) {
+    if next_bx != cur_bx {
+        let side_x = world::get_block_dim(w, m.dim, next_bx, side_y, cur_bz);
+        if mcrt_is_passable(side_x) {
             m.x = next_x;
-            m.z = next_z;
+            cur_bx = next_bx;
         } else {
             m.vx = 0.0;
-            m.vz = 0.0;
         }
     } else {
         m.x = next_x;
+    }
+    if next_bz != cur_bz {
+        let side_z = world::get_block_dim(w, m.dim, cur_bx, side_y, next_bz);
+        if mcrt_is_passable(side_z) {
+            m.z = next_z;
+        } else {
+            m.vz = 0.0;
+        }
+    } else {
         m.z = next_z;
     }
 
     let rbx = floor_to_i32(m.x);
     let rbz = floor_to_i32(m.z);
-    let cur_by = floor_to_i32(m.y);
-    let by = floor_to_i32(next_y);
-    let below = world::get_block_dim(w, m.dim, rbx, by, rbz);
-    if blocks::is_solid(below) && !is_rail_state(below) && m.vy <= 0.0 && (by < cur_by || (by + 1) <= m.y + 0.05) {
-        m.y = by + 1;
-        m.vy = 0.0;
-        m.on_ground = true;
-        m.vx *= MINECART_GROUND_DRAG;
-        m.vz *= MINECART_GROUND_DRAG;
-    } else {
-        m.y = next_y;
+    if m.vy > 0.0 {
+        let start_cy = floor_to_i32(m.y + 0.7) + 1;
+        let end_cy = floor_to_i32(next_y + 0.7);
+        var hit_ceil = false;
+        var sy = start_cy;
+        while sy <= end_cy {
+            let above = world::get_block_dim(w, m.dim, rbx, sy, rbz);
+            if !mcrt_is_passable(above) {
+                let clamp_y = sy - 0.7;
+                if clamp_y > m.y {
+                    m.y = clamp_y;
+                }
+                m.vy = 0.0;
+                hit_ceil = true;
+                break;
+            }
+            sy++;
+        }
+        if !hit_ceil {
+            m.y = next_y;
+            m.vy *= MINECART_AIR_DRAG;
+        }
         m.on_ground = false;
         m.vx *= MINECART_AIR_DRAG;
-        m.vy *= MINECART_AIR_DRAG;
         m.vz *= MINECART_AIR_DRAG;
+    } else {
+        let cur_by = floor_to_i32(m.y);
+        let by = floor_to_i32(next_y);
+        var landed = false;
+        var sy = cur_by;
+        while sy >= by {
+            if sy == cur_by && (sy + 1) > m.y + 0.05 {
+                sy--;
+                continue;
+            }
+            let blk = world::get_block_dim(w, m.dim, rbx, sy, rbz);
+            if blocks::is_solid(blk) && !is_rail_state(blk) {
+                m.y = sy + 1;
+                m.vy = 0.0;
+                m.on_ground = true;
+                m.vx *= MINECART_GROUND_DRAG;
+                m.vz *= MINECART_GROUND_DRAG;
+                landed = true;
+                break;
+            }
+            if is_rail_state(blk) && sy < cur_by {
+                m.y = sy + MINECART_FLAT_Y_OFFSET;
+                m.vy = 0.0;
+                m.on_ground = true;
+                m.vx *= MINECART_GROUND_DRAG;
+                m.vz *= MINECART_GROUND_DRAG;
+                landed = true;
+                break;
+            }
+            sy--;
+        }
+        if !landed {
+            m.y = next_y;
+            m.on_ground = false;
+            m.vx *= MINECART_AIR_DRAG;
+            m.vy *= MINECART_AIR_DRAG;
+            m.vz *= MINECART_AIR_DRAG;
+        }
     }
     if abs(m.vx) < 0.0005 { m.vx = 0.0; }
     if abs(m.vz) < 0.0005 { m.vz = 0.0; }
@@ -332,24 +397,28 @@ fn release_detector_rail_if_empty(store: Store&, w: world::World&, dim: i32, rx:
 fn activate_minecart_on_rail(m: Minecart&, w: world::World&, pmgr: player::Manager&, powered: bool) {
     match m.kind {
         Regular => {
-            if powered && m.rider_entity_id > 0 {
-                let rider_id = m.rider_entity_id;
-                m.hurt_time = 10;
-                for &p in pmgr.players {
-                    if p.entity_id == rider_id && p.riding_entity_id == m.id {
-                        p.riding_entity_id = -1;
-                        if p.dim == m.dim {
-                            let sx, sy, sz = find_safe_dismount_pos(w, m.dim, m.x, m.y, m.z);
-                            p.x = sx;
-                            p.y = sy;
-                            p.z = sz;
-                            p.fall_distance = 0.0;
+            if powered {
+                if m.rider_entity_id > 0 {
+                    let rider_id = m.rider_entity_id;
+                    m.hurt_time = 10;
+                    for &p in pmgr.players {
+                        if p.entity_id == rider_id && p.riding_entity_id == m.id {
+                            p.riding_entity_id = -1;
+                            if p.dim == m.dim {
+                                let sx, sy, sz = find_safe_dismount_pos(w, m.dim, m.x, m.y, m.z);
+                                p.x = sx;
+                                p.y = sy;
+                                p.z = sz;
+                                p.fall_distance = 0.0;
+                            }
+                            break;
                         }
-                        break;
                     }
+                    m.rider_entity_id = -1;
+                    m.rider_dirty = true;
+                } else if m.hurt_time == 0 {
+                    m.hurt_time = 10;
                 }
-                m.rider_entity_id = -1;
-                m.rider_dirty = true;
             }
         },
         Hopper => {
@@ -421,8 +490,25 @@ fn tick_all(store: Store&, w: world::World&, pmgr: player::Manager&) {
             m.hurt_damage -= 1.0;
             if m.hurt_damage < 0.0 { m.hurt_damage = 0.0; }
         }
-        if m.tnt_primed && m.tnt_fuse_ticks > 0 {
-            m.tnt_fuse_ticks--;
+        if m.tnt_primed {
+            if m.tnt_fuse_ticks > 0 {
+                m.tnt_fuse_ticks--;
+            }
+            if m.tnt_fuse_ticks <= 0 {
+                m.tnt_primed = false;
+                m.tnt_fuse_ticks = -1;
+                m.alive = false;
+                if m.on_detector_rail {
+                    pending_release.push(DetectorPos {
+                        dim: m.detector_dim,
+                        x:   m.detector_x,
+                        y:   m.detector_y,
+                        z:   m.detector_z,
+                    });
+                    m.on_detector_rail = false;
+                }
+                continue;
+            }
         }
 
         // Player-to-minecart push when walking into an unoccupied or occupied cart
