@@ -2,7 +2,7 @@
 //
 // Public invariants:
 // - Canonical item IDs (`u16`) span `0..1657` (`ITEM_AIR = 0`) backed by generated C table `lw_block_table_26_3.c`.
-// - `ItemStack` is a flat value type (`item_id`, `count`, `durability`) with zero heap/data-stack allocation.
+// - `ItemStack` is a flat value type (`item_id`, `count`, `durability`, `potion_id`) with zero heap/data-stack allocation.
 namespace item;
 
 import std;
@@ -61,7 +61,7 @@ const ITEM_GOLD_INGOT:         u16 = 1022;
 
 struct ItemProps {
     id:              u16,
-    name:            u8[..32],
+    name:            u8[..64],
     max_stack:       u8,
     tool_kind:       blocks::ToolKind,
     tool_tier:       u8,
@@ -100,12 +100,15 @@ extern fn c_item_is_food(id: u16) -> bool = "lw_item_is_food";
 extern fn c_item_always_edible(id: u16) -> bool = "lw_item_always_edible";
 extern fn c_item_is_hoe(id: u16) -> bool = "lw_item_is_hoe";
 
+// Reusable module-level scratch buffer for props() name lookup (cleared before every use).
+var _itrg_name_buf: u8[>..] = [];
+
 fn empty_stack() -> ItemStack {
-    return ItemStack { item_id: 0, count: 0, durability: 0, potion_id: -1 };
+    return ItemStack { item_id: ITEM_AIR, count: 0, durability: 0, potion_id: -1 };
 }
 
 fn is_empty(s: ItemStack) -> bool {
-    return s.item_id == ITEM_AIR || s.count == 0;
+    return s.item_id == ITEM_AIR || s.count == 0 || s.item_id >= c_item_count();
 }
 
 fn count() -> i32 { return c_item_count(); }
@@ -122,11 +125,11 @@ fn is_hoe(id: u16) -> bool { return c_item_is_hoe(id); }
 
 fn props(id: u16) -> ItemProps {
     let eff_id = if id < c_item_count() { id } else { ITEM_AIR };
-    var full_name: u8[>..] = [];
-    c_item_append_name(eff_id, full_name);
-    var short_name: u8[..32] = [];
-    let n = if full_name.len < 32 { full_name.len } else { 32 };
-    for i in n { short_name.push(full_name[i]); }
+    _itrg_name_buf.clear();
+    c_item_append_name(eff_id, _itrg_name_buf);
+    var short_name: u8[..64] = [];
+    let n = if _itrg_name_buf.len < 64 { _itrg_name_buf.len } else { 64 };
+    for i in n { short_name.push(_itrg_name_buf[i]); }
     return ItemProps {
         id:              eff_id,
         name:            short_name,

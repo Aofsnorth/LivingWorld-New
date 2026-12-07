@@ -26,6 +26,7 @@ fn is_named(id: u16, name: const u8[:]) -> bool {
 }
 
 fn stack_named(name: const u8[:], count: u8) -> item::ItemStack {
+    if count == 0 { return item::empty_stack(); }
     let id = item::id_by_name(name);
     if id == item::ITEM_AIR { return item::empty_stack(); }
     return item::ItemStack { item_id: id, count: count };
@@ -33,10 +34,10 @@ fn stack_named(name: const u8[:], count: u8) -> item::ItemStack {
 
 // Replace `old_suffix` with `new_suffix` on item `id`'s registry name and look up the resulting item ID.
 fn replace_suffix_item(id: u16, old_suffix: const u8[:], new_suffix: const u8[:]) -> u16 {
-    if id == item::ITEM_AIR { return item::ITEM_AIR; }
+    if id == item::ITEM_AIR || old_suffix.len == 0 { return item::ITEM_AIR; }
     var name: u8[>..] = [];
     item::append_name(id, name);
-    if !item::has_suffix(name, old_suffix) { return item::ITEM_AIR; }
+    if name == "minecraft:air" || !item::has_suffix(name, old_suffix) { return item::ITEM_AIR; }
     let stem_len = name.len - old_suffix.len;
     var out: u8[>..] = [];
     for i in stem_len { out.push(name[i]); }
@@ -104,7 +105,7 @@ fn planks_for_log(id: u16) -> u16 {
 // Resolve a wood-specific crafted item from identical planks (e.g., poplar_planks + "_slab" -> poplar_slab,
 // bamboo_planks + "_boat" -> bamboo_raft). Mixed planks and non-existent variants (e.g., Nether boats) return empty.
 fn wood_variant_stack(plank_id: u16, all_same: bool, suffix: const u8[:], count: u8) -> item::ItemStack {
-    if !all_same || plank_id == item::ITEM_AIR { return item::empty_stack(); }
+    if !all_same || plank_id == item::ITEM_AIR || count == 0 { return item::empty_stack(); }
     if suffix == "_boat" {
         if is_named(plank_id, "minecraft:bamboo_planks") {
             return stack_named("minecraft:bamboo_raft", count);
@@ -294,6 +295,10 @@ fn storage_block_for_9(mat: u16) -> u16 {
     if is_named(mat, "minecraft:slime_ball") { return named("minecraft:slime_block"); }
     if is_named(mat, "minecraft:dried_kelp") { return named("minecraft:dried_kelp_block"); }
     if is_named(mat, "minecraft:melon_slice") { return named("minecraft:melon"); }
+    if is_named(mat, "minecraft:resin_clump") { return named("minecraft:resin_block"); }
+    if is_named(mat, "minecraft:nether_wart") { return named("minecraft:nether_wart_block"); }
+    if is_named(mat, "minecraft:ice") { return named("minecraft:packed_ice"); }
+    if is_named(mat, "minecraft:packed_ice") { return named("minecraft:blue_ice"); }
     return item::ITEM_AIR;
 }
 
@@ -326,7 +331,9 @@ fn unpack_storage_block(blk: u16) -> u16 {
     if is_named(blk, "minecraft:hay_block") { return item::ITEM_WHEAT; }
     if is_named(blk, "minecraft:emerald_block") { return named("minecraft:emerald"); }
     if is_named(blk, "minecraft:lapis_block") { return named("minecraft:lapis_lazuli"); }
-    if is_named(blk, "minecraft:copper_block") { return named("minecraft:copper_ingot"); }
+    if is_named(blk, "minecraft:copper_block") || is_named(blk, "minecraft:waxed_copper_block") {
+        return named("minecraft:copper_ingot");
+    }
     if is_named(blk, "minecraft:copper_ingot") { return named("minecraft:copper_nugget"); }
     if blk == item::ITEM_IRON_INGOT { return named("minecraft:iron_nugget"); }
     if blk == item::ITEM_GOLD_INGOT { return named("minecraft:gold_nugget"); }
@@ -337,5 +344,6 @@ fn unpack_storage_block(blk: u16) -> u16 {
     if is_named(blk, "minecraft:bone_block") { return named("minecraft:bone_meal"); }
     if is_named(blk, "minecraft:slime_block") { return named("minecraft:slime_ball"); }
     if is_named(blk, "minecraft:dried_kelp_block") { return named("minecraft:dried_kelp"); }
+    if is_named(blk, "minecraft:resin_block") { return named("minecraft:resin_clump"); }
     return item::ITEM_AIR;
 }

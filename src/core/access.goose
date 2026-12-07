@@ -28,11 +28,20 @@ fn copy_path(dst: u8[..128]&, src: const u8[:]) {
     for i in n { dst.push(src[i]); }
 }
 
+fn crac_has_ctrl(s: const u8[:]) -> bool {
+    for c in s {
+        if c < 32 || c == 127 { return true; }
+    }
+    return false;
+}
+
 fn find_index(list: AccessList&, username: const u8[:]) -> i64 {
     let clean = config::trim_ws(username);
-    if clean.len == 0 { return -1; }
+    if clean.len == 0 || crac_has_ctrl(clean) { return -1; }
+    let n = if clean.len < 32 { clean.len } else { 32 };
+    let key = clean[0..n];
     for i in list.entries.len {
-        if config::eq_ignore_case(list.entries[i], clean) { return i; }
+        if config::eq_ignore_case(list.entries[i], key) { return i; }
     }
     return -1;
 }
@@ -53,7 +62,7 @@ fn str_less(a: const u8[:], b: const u8[:]) -> bool {
 // Legacy void add helper (case-insensitive dedup, preserves original casing).
 fn add(list: AccessList&, username: const u8[:]) {
     let clean = config::trim_ws(username);
-    if clean.len == 0 || find_index(list, clean) >= 0 { return; }
+    if clean.len == 0 || crac_has_ctrl(clean) || find_index(list, clean) >= 0 { return; }
     var name: u8[..32] = "";
     let n = if clean.len < 32 { clean.len } else { 32 };
     for i in n { name.push(clean[i]); }
@@ -110,7 +119,7 @@ fn load_file(list: AccessList&, path: const u8[:]) -> bool {
 // Insert entry (case-insensitive dedup) and persist if backed by a file path.
 fn add_entry(list: AccessList&, username: const u8[:]) -> bool {
     let clean = config::trim_ws(username);
-    if clean.len == 0 || find_index(list, clean) >= 0 { return false; }
+    if clean.len == 0 || crac_has_ctrl(clean) || find_index(list, clean) >= 0 { return false; }
     add(list, clean);
     if list.path.len > 0 {
         let _ = save_file(list, list.path);

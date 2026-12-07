@@ -63,6 +63,8 @@ var g_blk_weeping_vines:          u16  = 0;
 var g_blk_weeping_vines_plant:    u16  = 0;
 var g_blk_amethyst_cluster:       u16  = 0;
 var g_item_amethyst_shard:        u16  = 0;
+var g_blk_cobweb:                 u16  = 0;
+var g_item_string:                u16  = 0;
 var g_item_white_wool:            u16  = 0;
 var g_item_iron_ingot:            u16  = 0;
 var g_item_carrot:                u16  = 0;
@@ -138,6 +140,8 @@ fn ensure_loot_ids() {
     g_item_carrot = item::id_by_name("minecraft:carrot");
     g_item_copper_ingot = item::id_by_name("minecraft:copper_ingot");
     g_item_phantom_membrane = item::id_by_name("minecraft:phantom_membrane");
+    g_blk_cobweb = blocks::id_by_name("minecraft:cobweb");
+    g_item_string = item::id_by_name("minecraft:string");
     g_loot_ids_init = true;
 }
 
@@ -388,9 +392,10 @@ fn eval_block_loot_harvested(
     out_drops:     item::ItemStack[>..]&,
 ) -> i32 {
     ensure_loot_ids();
+    let def_id = blocks::default_state_id(block_id);
     // Amethyst cluster: pickaxe yields 4 * fortune_ore_multiplier shards; non-pickaxe yields 2 (no Fortune).
     if g_blk_amethyst_cluster != blocks::AIR
-        && blocks::default_state_id(block_id) == g_blk_amethyst_cluster
+        && def_id == g_blk_amethyst_cluster
         && !silk_touch
     {
         if g_item_amethyst_shard != item::ITEM_AIR {
@@ -403,6 +408,21 @@ fn eval_block_loot_harvested(
             push_split_stacks(out_drops, g_item_amethyst_shard, qty);
         }
         return 0;
+    }
+    // Cobweb with Sword yields 1 cobweb (Silk Touch) or 1 string (normal); Shears falls through to shear table.
+    if g_blk_cobweb != blocks::AIR && def_id == g_blk_cobweb {
+        let is_sword = match tool { Sword => true, _ => false };
+        if is_sword {
+            if silk_touch {
+                let self_item = c_block_self_item(block_id);
+                if self_item != item::ITEM_AIR {
+                    out_drops.push(item::ItemStack { item_id: self_item, count: 1 });
+                }
+            } else if g_item_string != item::ITEM_AIR {
+                out_drops.push(item::ItemStack { item_id: g_item_string, count: 1 });
+            }
+            return 0;
+        }
     }
     if !blocks::can_harvest(block_id, tool, tier) {
         return 0;
@@ -559,7 +579,7 @@ fn is_player_kill_only_drop(kind_id: u8, item_id: u16) -> bool {
 // Vanilla 26.3 equipment drop roll: 100% if picked up from ground, else 8.5% + 1% per Looting level.
 fn should_drop_equipment(picked_up_loot: bool, looting_level: i32, r: rng&) -> bool {
     if picked_up_loot { return true; }
-    let lvl = if looting_level < 0 { 0 } else { looting_level };
+    let lvl = if looting_level > 255 { 255 } else if looting_level < 0 { 0 } else { looting_level };
     let bps = EQUIP_BASE_DROP_BPS + lvl * EQUIP_LOOTING_STEP_BPS;
     if bps >= 10000 { return true; }
     return (r.rand_int(10000) as i32) < bps;
@@ -600,7 +620,8 @@ fn eval_mob_loot_full(
         return 0;
     }
     var xp = base_xp;
-    for _ in natural_equip_count {
+    let eq_cnt = if natural_equip_count > 6 { 6 } else if natural_equip_count < 0 { 0 } else { natural_equip_count };
+    for _ in eq_cnt {
         xp += 1 + (r.rand_int(3) as i32);
     }
     return xp;

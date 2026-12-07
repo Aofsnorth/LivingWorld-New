@@ -66,6 +66,108 @@ fn match_shapeless_repair_stacks(grid: const item::ItemStack[:], total: i64) -> 
     };
 }
 
+fn crms_is_moss_or_vine(id: u16) -> bool {
+    return is_named(id, "minecraft:vine") || is_named(id, "minecraft:moss_block");
+}
+
+fn crms_is_dye(id: u16) -> bool {
+    if id == item::ITEM_AIR { return false; }
+    var name: u8[>..] = [];
+    item::append_name(id, name);
+    return item::has_suffix(name, "_dye");
+}
+
+fn crms_is_dyeable_armor(id: u16) -> bool {
+    return is_named(id, "minecraft:leather_helmet")
+        || is_named(id, "minecraft:leather_chestplate")
+        || is_named(id, "minecraft:leather_leggings")
+        || is_named(id, "minecraft:leather_boots")
+        || is_named(id, "minecraft:leather_horse_armor")
+        || is_named(id, "minecraft:wolf_armor");
+}
+
+fn crms_match_recolor_pair(target: u16, dye: u16) -> item::ItemStack {
+    if !crms_is_dye(dye) || target == item::ITEM_AIR { return item::empty_stack(); }
+    if is_any_cushion(target) {
+        let recolored = replace_suffix_item(dye, "_dye", "_cushion");
+        if recolored != item::ITEM_AIR && recolored != target {
+            return item::ItemStack { item_id: recolored, count: 1 };
+        }
+    }
+    if replace_suffix_item(target, "_wool", "_dye") != item::ITEM_AIR {
+        let recolored = replace_suffix_item(dye, "_dye", "_wool");
+        if recolored != item::ITEM_AIR && recolored != target {
+            return item::ItemStack { item_id: recolored, count: 1 };
+        }
+    }
+    if replace_suffix_item(target, "_carpet", "_dye") != item::ITEM_AIR {
+        let recolored = replace_suffix_item(dye, "_dye", "_carpet");
+        if recolored != item::ITEM_AIR && recolored != target {
+            return item::ItemStack { item_id: recolored, count: 1 };
+        }
+    }
+    if replace_suffix_item(target, "_bed", "_dye") != item::ITEM_AIR {
+        let recolored = replace_suffix_item(dye, "_dye", "_bed");
+        if recolored != item::ITEM_AIR && recolored != target {
+            return item::ItemStack { item_id: recolored, count: 1 };
+        }
+    }
+    if is_named(target, "minecraft:candle") {
+        let recolored = replace_suffix_item(dye, "_dye", "_candle");
+        if recolored != item::ITEM_AIR && recolored != target {
+            return item::ItemStack { item_id: recolored, count: 1 };
+        }
+    }
+    return item::empty_stack();
+}
+
+// Match variable-size (2..9 slot) vanilla special shapeless recipes:
+// - ArmorDyeRecipe: 1 dyeable leather/wolf armor + 1..8 dyes -> dyed armor
+// - FireworkRocketRecipe: 1 paper + 1..3 gunpowder + 0..7 firework_star -> 3 firework_rocket
+// - BookCloningRecipe: 1 written_book + 1..8 writable_book -> N written_book
+fn crms_match_special_shapeless(items: const u16[:], non_empty: i32) -> item::ItemStack {
+    if non_empty < 2 || non_empty > 9 || non_empty > items.len { return item::empty_stack(); }
+    var armor_id:     u16 = item::ITEM_AIR;
+    var armor_cnt:    i32 = 0;
+    var dye_cnt:      i32 = 0;
+    var paper_cnt:    i32 = 0;
+    var gp_cnt:       i32 = 0;
+    var star_cnt:     i32 = 0;
+    var written_cnt:  i32 = 0;
+    var writable_cnt: i32 = 0;
+
+    for i in non_empty {
+        let it = items[i];
+        if crms_is_dyeable_armor(it) {
+            armor_id = it;
+            armor_cnt++;
+        } else if crms_is_dye(it) {
+            dye_cnt++;
+        } else if is_named(it, "minecraft:paper") {
+            paper_cnt++;
+        } else if is_named(it, "minecraft:gunpowder") {
+            gp_cnt++;
+        } else if is_named(it, "minecraft:firework_star") {
+            star_cnt++;
+        } else if is_named(it, "minecraft:written_book") {
+            written_cnt++;
+        } else if is_named(it, "minecraft:writable_book") {
+            writable_cnt++;
+        }
+    }
+
+    if armor_cnt == 1 && dye_cnt >= 1 && armor_cnt + dye_cnt == non_empty {
+        return item::ItemStack { item_id: armor_id, count: 1 };
+    }
+    if paper_cnt == 1 && gp_cnt >= 1 && gp_cnt <= 3 && paper_cnt + gp_cnt + star_cnt == non_empty {
+        return stack_named("minecraft:firework_rocket", 3);
+    }
+    if written_cnt == 1 && writable_cnt >= 1 && written_cnt + writable_cnt == non_empty {
+        return stack_named("minecraft:written_book", writable_cnt as u8);
+    }
+    return item::empty_stack();
+}
+
 fn match_shapeless(grid: const u16[:], total: i64) -> item::ItemStack {
     var limit = if total < grid.len { total } else { grid.len };
     if limit <= 0 { return item::empty_stack(); }
@@ -97,29 +199,21 @@ fn match_shapeless(grid: const u16[:], total: i64) -> item::ItemStack {
             || (is_named(b, "minecraft:blaze_powder") && is_named(a, "minecraft:slime_ball")) {
             return stack_named("minecraft:magma_cream", 1);
         }
-        // Mossy Cobblestone: 1 cobblestone + 1 vine
-        if (a == item::ITEM_COBBLESTONE && is_named(b, "minecraft:vine"))
-            || (b == item::ITEM_COBBLESTONE && is_named(a, "minecraft:vine")) {
+        // Mossy Cobblestone: 1 cobblestone + 1 vine or moss_block
+        if (a == item::ITEM_COBBLESTONE && crms_is_moss_or_vine(b))
+            || (b == item::ITEM_COBBLESTONE && crms_is_moss_or_vine(a)) {
             return stack_named("minecraft:mossy_cobblestone", 1);
         }
-        // Mossy Stone Bricks: 1 stone_bricks + 1 vine
-        if (is_named(a, "minecraft:stone_bricks") && is_named(b, "minecraft:vine"))
-            || (is_named(b, "minecraft:stone_bricks") && is_named(a, "minecraft:vine")) {
+        // Mossy Stone Bricks: 1 stone_bricks + 1 vine or moss_block
+        if (is_named(a, "minecraft:stone_bricks") && crms_is_moss_or_vine(b))
+            || (is_named(b, "minecraft:stone_bricks") && crms_is_moss_or_vine(a)) {
             return stack_named("minecraft:mossy_stone_bricks", 1);
         }
-        // Wilderness Bound 26.3 cushion recoloring: any *_cushion + <color>_dye -> <color>_cushion
-        if is_any_cushion(a) {
-            let recolored = replace_suffix_item(b, "_dye", "_cushion");
-            if recolored != item::ITEM_AIR && recolored != a {
-                return item::ItemStack { item_id: recolored, count: 1 };
-            }
-        }
-        if is_any_cushion(b) {
-            let recolored = replace_suffix_item(a, "_dye", "_cushion");
-            if recolored != item::ITEM_AIR && recolored != b {
-                return item::ItemStack { item_id: recolored, count: 1 };
-            }
-        }
+        // Vanilla & Wilderness Bound 26.3 dye recoloring (cushions, wool, carpets, beds, candles)
+        let recolor_ab = crms_match_recolor_pair(a, b);
+        if !item::is_empty(recolor_ab) { return recolor_ab; }
+        let recolor_ba = crms_match_recolor_pair(b, a);
+        if !item::is_empty(recolor_ba) { return recolor_ba; }
         // Vanilla shapeless tool/weapon/armor repair: 2 identical non-stackable gear items.
         // Note: ID-only grids carry no damage values; live stack grids use `match_shapeless_repair_stacks`.
         if a == b && is_repairable_gear(a) {
@@ -189,6 +283,10 @@ fn match_shapeless(grid: const u16[:], total: i64) -> item::ItemStack {
         if paper_cnt == 3 && leather_cnt == 1 {
             return stack_named("minecraft:book", 1);
         }
+    }
+    if non_empty >= 2 {
+        let special = crms_match_special_shapeless(items, non_empty);
+        if !item::is_empty(special) { return special; }
     }
     return item::empty_stack();
 }

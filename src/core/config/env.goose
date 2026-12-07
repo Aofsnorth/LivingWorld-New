@@ -311,6 +311,7 @@ fn load_file(path: const u8[:]) -> Config, bool {
     _env_ops_path_buf.clear();
     derive_ops_path(path, _env_ops_path_buf);
     let _ = merge_ops_file(cfg, _env_ops_path_buf);
+    apply_env_overrides(cfg);
     return cfg, true;
 }
 

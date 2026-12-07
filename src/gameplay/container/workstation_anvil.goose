@@ -131,7 +131,7 @@ fn anvil_process(
             // Material repair: 25% of max durability per unit, +1 level per unit consumed.
             var per_unit = max_dur / 4;
             if per_unit < 1 { per_unit = 1; }
-            var dmg = out.durability as i32;
+            var dmg:   i32 = if out.durability > max_dur { max_dur } else { out.durability };
             var units: i32 = 0;
             while dmg > 0 && units < right.count {
                 dmg -= per_unit;
@@ -148,8 +148,10 @@ fn anvil_process(
         } else if left.item_id == right.item_id || is_right_book {
             // Item + identical item OR item + enchanted book
             if left.item_id == right.item_id && max_dur > 0 && left.durability > 0 {
-                let left_rem = max_dur - left.durability;
-                let right_rem = max_dur - right.durability;
+                let l_dmg: i32 = if left.durability > max_dur { max_dur } else { left.durability };
+                let r_dmg: i32 = if right.durability < 0 { 0 } else if right.durability > max_dur { max_dur } else { right.durability };
+                let left_rem = max_dur - l_dmg;
+                let right_rem = max_dur - r_dmg;
                 let bonus = (max_dur * 12) / 100;
                 var new_rem = left_rem + right_rem + bonus;
                 if new_rem > max_dur { new_rem = max_dur; }
@@ -241,7 +243,7 @@ fn anvil_process(
     var next_pw = safe_left_pw;
     if used_right {
         let max_pw = if safe_left_pw > safe_right_pw { safe_left_pw } else { safe_right_pw };
-        next_pw = max_pw + 1;
+        next_pw = if max_pw < 2147483647 { max_pw + 1 } else { 2147483647 };
     }
 
     res.output = out;

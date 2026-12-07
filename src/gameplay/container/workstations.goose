@@ -155,8 +155,14 @@ fn grindstone_process(
         total_stripped = s1 + s2;
         min_xp = xp1 + xp2;
 
-        let rem1 = max_dur - top.durability;
-        let rem2 = max_dur - bot.durability;
+        var d1: i32 = top.durability;
+        if d1 < 0 { d1 = 0; }
+        if d1 > max_dur { d1 = max_dur; }
+        var d2: i32 = bot.durability;
+        if d2 < 0 { d2 = 0; }
+        if d2 > max_dur { d2 = max_dur; }
+        let rem1 = max_dur - d1;
+        let rem2 = max_dur - d2;
         let bonus = (max_dur * 5) / 100;
         var combined = rem1 + rem2 + bonus;
         if combined > max_dur { combined = max_dur; }

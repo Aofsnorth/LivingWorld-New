@@ -195,8 +195,9 @@ fn bundle_item_weight(id: u16) -> i32 {
     _itemprop_name_buf.clear();
     c_item_append_name(id, _itemprop_name_buf);
     if _itemprop_name_buf == "minecraft:bundle" || has_suffix(_itemprop_name_buf, "_bundle") { return BUNDLE_NESTED_WEIGHT; }
-    let ms = c_item_max_stack(id) as i32;
+    let ms: i32 = c_item_max_stack(id);
     if ms <= 0 { return BUNDLE_MAX_WEIGHT; }
+    if ms >= BUNDLE_MAX_WEIGHT { return 1; }
     return BUNDLE_MAX_WEIGHT / ms;
 }
 

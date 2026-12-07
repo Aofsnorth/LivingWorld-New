@@ -47,12 +47,14 @@ const MOJANG_HTTP_TIMEOUT_MS: i32 = 10000;
 const HTTP_STATUS_OK:         i32 = 200;
 const AES128_KEY_LEN:         i64 = 16;
 const AES128_IV_LEN:          i64 = 16;
+const MC_SERVER_HASH_MAX_HEX: i64 = 40;
 const MC_SERVER_HASH_MAX_LEN: i64 = 41;
 const BEDROCK_AES256_KEY_LEN: i64 = 32;
 const BEDROCK_IV_PREFIX_LEN:  i64 = 12;
 const BEDROCK_IV_COUNTER_LO:  u8  = 2;
 const P384_PRIV_KEY_LEN:      i64 = 48;
 const P384_PUB_KEY_LEN:       i64 = 96;
+const AUCR_P384_SPKI_DER_LEN: i64 = 120;
 const P384_SIG_LEN:           i64 = 96;
 
 // Reusable scratch buffers (single-threaded core auth primitives; never returned/escaped).
@@ -91,19 +93,34 @@ fn is_ascii_hex(b: u8) -> bool {
 }
 
 fn is_valid_mc_server_hash(server_hash: const u8[:]) -> bool {
-    if server_hash.len == 0 || server_hash.len > MC_SERVER_HASH_MAX_LEN { return false; }
-    var has_digit = false;
-    for i in server_hash.len {
-        let b = server_hash[i];
-        if i == 0 && b == '-' {
-            // Optional leading minus sign for negative Minecraft two's-complement SHA-1 hex.
-        } else if !is_ascii_hex(b) {
+    if server_hash.len == 0 { return false; }
+    let has_sign = server_hash[0] == '-';
+    var start: i64 = 0;
+    if has_sign {
+        // Negative Minecraft two's-complement SHA-1 hex: '-' + 1..40 hex digits, never "-0" or "-0...".
+        if server_hash.len < 2 || server_hash.len > MC_SERVER_HASH_MAX_LEN || server_hash[1] == '0' {
             return false;
-        } else {
-            has_digit = true;
         }
+        start = 1;
+    } else if server_hash.len > MC_SERVER_HASH_MAX_HEX {
+        return false;
     }
-    return has_digit;
+    var i = start;
+    while i < server_hash.len {
+        if !is_ascii_hex(server_hash[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn aucr_is_json_arr(n: json::Node?) -> bool {
+    guard n else { return false; }
+    return match n.val {
+        Arr => true,
+        _ => false,
+    };
 }
 
 // ==================== UUID Generation (RFC 4122 v3 MD5) ====================
@@ -160,7 +177,13 @@ fn bedrock_identity_from_xuid(xuid: const u8[:], out: u8[>..]&) {
 
 // Compute Mojang sessionserver serverId hash from (server_id + shared_secret + pub_key_der).
 fn mc_server_hash(server_id: const u8[:], shared_secret: const u8[:], pub_key_der: const u8[:], out: u8[>..]&) {
-    if shared_secret.len == 0 || pub_key_der.len == 0 || crypto_is_all_zero(shared_secret) { return; }
+    if shared_secret.len == 0
+        || pub_key_der.len == 0
+        || crypto_is_all_zero(shared_secret)
+        || crypto_is_all_zero(pub_key_der)
+    {
+        return;
+    }
     g_crypto_hash_in.append(server_id);
     g_crypto_hash_in.append(shared_secret);
     g_crypto_hash_in.append(pub_key_der);
@@ -228,7 +251,7 @@ fn parse_mojang_has_joined_json(
             out_name.append(name_s);
 
             let props = json::member(root, "properties");
-            if props {
+            if props && aucr_is_json_arr(props) {
                 var cur = props.first;
                 while cur {
                     let pname, ok_p = json::as_string(json::member(cur, "name"));
@@ -311,7 +334,7 @@ fn build_bedrock_handshake_jwt(
     {
         return false;
     }
-    if !p384_pub_to_spki(server_pub96, g_crypto_jwt_spki) {
+    if !p384_pub_to_spki(server_pub96, g_crypto_jwt_spki) || g_crypto_jwt_spki.len != AUCR_P384_SPKI_DER_LEN {
         crypto_wipe_and_clear(g_crypto_jwt_spki);
         return false;
     }
@@ -326,7 +349,9 @@ fn build_bedrock_handshake_jwt(
     base64url_encode(g_crypto_jwt_pay, g_crypto_jwt_sign);
 
     let signed = p384_sign_es384(server_priv48, g_crypto_jwt_sign, g_crypto_jwt_sig);
-    let ok = signed && g_crypto_jwt_sig.len == P384_SIG_LEN;
+    let ok = signed
+        && g_crypto_jwt_sig.len == P384_SIG_LEN
+        && p384_verify_es384(server_pub96, g_crypto_jwt_sign, g_crypto_jwt_sig);
     if ok {
         out_jwt.append(g_crypto_jwt_sign);
         out_jwt.push('.');
