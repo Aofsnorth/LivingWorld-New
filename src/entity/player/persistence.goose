@@ -20,6 +20,8 @@ import entity.player;
 
 const PLAYER_DATA_VERSION_26_3: i64 = 5023;
 const PLAYER_MIN_DATA_VERSION:  i64 = 1451; // Java 1.13 "The Flattening"
+const PLPERS_MAX_JSON_BYTES:    i64 = 1048576;
+const PLPERS_MAX_ARRAY_ELEMS:   i64 = 256;
 
 // Writes exact LivingWorld PersistedPlayer JSON schema:
 // {"X":..,"Y":..,"Z":..,"Yaw":..,"Pitch":..,"Health":..,"Food":..,"Saturation":..,"Creative":..,
@@ -246,10 +248,13 @@ fn write_player_json(p: player::Player&, out: u8[>..]&) {
 }
 
 fn is_safe_player_filename(name: const u8[:]) -> bool {
-    if name.len == 0 || name == "." || name == ".." { return false; }
+    if name.len == 0 || name.len > 200 || name == "." || name == ".." { return false; }
+    let last = name[name.len - 1];
+    if last == '.' || last == ' ' { return false; }
     for i in name.len {
         let b = name[i];
-        if b == 0 || b == '/' || b == '\\' || b == ':' { return false; }
+        if b < 32 || b == 127 || b == '/' || b == '\\' || b == ':' { return false; }
+        if b == '<' || b == '>' || b == '"' || b == '|' || b == '?' || b == '*' { return false; }
         if b == '.' && i + 1 < name.len && name[i + 1] == '.' { return false; }
     }
     return true;
@@ -258,7 +263,7 @@ fn is_safe_player_filename(name: const u8[:]) -> bool {
 var g_quarantine_seq: u64 = 0;
 
 fn quarantine_player_file(dir: const u8[:], path: const u8[:], filename: const u8[:]) -> bool {
-    if !is_safe_player_filename(filename) { return false; }
+    if dir.len == 0 || path.len == 0 || !is_safe_player_filename(filename) { return false; }
     var qdir: u8[>..] = [];
     format(qdir, dir, "/quarantine");
     if !make_dir(qdir) {
@@ -332,6 +337,7 @@ fn clamp_f32(v: f64, lo: f64, hi: f64) -> f32 {
 }
 
 fn clamp_item_count(iid: u16, cnt: i64) -> u8 {
+    if cnt < 1 { return 0; }
     var limit: i64 = 64;
     if iid < item::count() {
         let ms = item::max_stack(iid) as i64;
@@ -370,17 +376,30 @@ fn validate_optional_player_data_version(root: json::Node?) -> bool {
     return true;
 }
 
+fn plpers_is_obj(n: json::Node?) -> bool {
+    guard n else { return false; }
+    return match n.val {
+        Obj => true,
+        _ => false,
+    };
+}
+
+fn plpers_is_arr(n: json::Node?) -> bool {
+    guard n else { return false; }
+    return match n.val {
+        Arr => true,
+        _ => false,
+    };
+}
+
 fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
+    if raw.len == 0 || raw.len > PLPERS_MAX_JSON_BYTES { return false; }
     var doc:     json::Node[>..] = [];
     var decoded: u8[>..]         = [];
     let root, _ = json::parse(raw, doc, decoded);
     guard root else { return false; }
 
-    let is_obj = match root.val {
-        Obj => true,
-        _ => false,
-    };
-    if !is_obj { return false; }
+    if !plpers_is_obj(root) { return false; }
 
     // Fail-closed DataVersion 5023 guard: reject future (> 5023), ancient (< 1451), or malformed DataVersion
     // before mutating any field of `p`.
@@ -392,35 +411,39 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
         p.dim = dim_val as i32;
     }
 
-    p.x = clamp_f64(read_f64_pair(root, "X", "x", p.x), -30000000.0, 30000000.0);
-    p.y = clamp_f64(read_f64_pair(root, "Y", "y", p.y), -2048.0, 2048.0);
-    p.z = clamp_f64(read_f64_pair(root, "Z", "z", p.z), -30000000.0, 30000000.0);
-    p.yaw = clamp_f32(read_f64_pair(root, "Yaw", "yaw", p.yaw), -3.0e38, 3.0e38);
-    p.pitch = clamp_f32(read_f64_pair(root, "Pitch", "pitch", p.pitch), -90.0, 90.0);
+    p.x = clamp_f64(read_f64_pair(root, "X", "x", safe_num(p.x, 0.0)), -30000000.0, 30000000.0);
+    p.y = clamp_f64(read_f64_pair(root, "Y", "y", safe_num(p.y, 64.0)), -2048.0, 2048.0);
+    p.z = clamp_f64(read_f64_pair(root, "Z", "z", safe_num(p.z, 0.0)), -30000000.0, 30000000.0);
+    p.yaw = clamp_f32(read_f64_pair(root, "Yaw", "yaw", safe_num(p.yaw, 0.0)), -3.0e38, 3.0e38);
+    p.pitch = clamp_f32(read_f64_pair(root, "Pitch", "pitch", safe_num(p.pitch, 0.0)), -90.0, 90.0);
 
     // Restore non-instant status effects BEFORE clamping Health so Health Boost > 20.0 is preserved,
     // and unconditionally clear prior effects/absorption/max_health to prevent stale state leaks.
     player::clear_effects(p);
     let eff_node = json::member(root, "effects");
-    if eff_node {
+    if eff_node && plpers_is_arr(eff_node) {
         var elem = eff_node.first;
-        while elem {
-            let eid = read_i64_field(elem, "id", 0);
-            let amp = read_i64_field(elem, "amplifier", 0);
-            let dur = read_i64_field(elem, "duration", 0);
-            let sp_val, sp_ok = json::as_bool(json::member(elem, "show_particles"));
-            let show_p = if sp_ok { sp_val } else { true };
-            // Never execute instant heal/damage side effects during deserialization.
-            let is_instant = eid == player::EFFECT_INSTANT_HEALTH || eid == player::EFFECT_INSTANT_DAMAGE;
-            if !is_instant && eid > 0 && eid <= player::EFFECT_MAX && (dur == player::EFFECT_DURATION_INFINITE || dur > 0) {
-                let a = if amp < 0 { 0 } else if amp > 255 { 255 } else { amp };
-                if dur == player::EFFECT_DURATION_INFINITE {
-                    let _ = player::apply_effect_opts(p, eid as u8, a as u8, player::EFFECT_DURATION_INFINITE, show_p, true);
-                } else {
-                    let d = clamp_i32(dur, 1, 2147483647);
-                    let _ = player::apply_effect_opts(p, eid as u8, a as u8, d, show_p, false);
+        var eff_seen: i64 = 0;
+        while elem && eff_seen < PLPERS_MAX_ARRAY_ELEMS {
+            if plpers_is_obj(elem) {
+                let eid = read_i64_field(elem, "id", 0);
+                let amp = read_i64_field(elem, "amplifier", 0);
+                let dur = read_i64_field(elem, "duration", 0);
+                let sp_val, sp_ok = json::as_bool(json::member(elem, "show_particles"));
+                let show_p = if sp_ok { sp_val } else { true };
+                // Never execute instant heal/damage side effects during deserialization.
+                let is_instant = eid == player::EFFECT_INSTANT_HEALTH || eid == player::EFFECT_INSTANT_DAMAGE;
+                if !is_instant && eid > 0 && eid <= player::EFFECT_MAX && (dur == player::EFFECT_DURATION_INFINITE || dur > 0) {
+                    let a = if amp < 0 { 0 } else if amp > 255 { 255 } else { amp };
+                    if dur == player::EFFECT_DURATION_INFINITE {
+                        let _ = player::apply_effect_opts(p, eid as u8, a as u8, player::EFFECT_DURATION_INFINITE, show_p, true);
+                    } else {
+                        let d = clamp_i32(dur, 1, 2147483647);
+                        let _ = player::apply_effect_opts(p, eid as u8, a as u8, d, show_p, false);
+                    }
                 }
             }
+            eff_seen++;
             elem .= elem.next;
         }
     }
@@ -430,7 +453,7 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
         p.max_health = clamp_f32(mh_raw, 1.0, 1024.0);
     }
 
-    let hp = clamp_f32(read_f64_pair(root, "Health", "health", p.health), 0.0, 1024.0);
+    let hp = clamp_f32(read_f64_pair(root, "Health", "health", safe_num(p.health, 20.0)), 0.0, 1024.0);
     if hp <= 0.0 {
         // Preserve dead state on reconnect instead of reviving Health: 0 players.
         p.health = 0.0;
@@ -463,7 +486,7 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
 
     let food = read_i64_pair(root, "Food", "food", p.hunger_state.food);
     p.hunger_state.food = clamp_i32(food, 0, 20);
-    p.hunger_state.saturation = clamp_f32(read_f64_pair(root, "Saturation", "saturation", p.hunger_state.saturation), 0.0, 20.0);
+    p.hunger_state.saturation = clamp_f32(read_f64_pair(root, "Saturation", "saturation", safe_num(p.hunger_state.saturation, 0.0)), 0.0, 20.0);
     p.hunger_state.exhaustion = clamp_f32(read_f64_field(root, "exhaustion", 0.0), 0.0, 40.0);
 
     let gm_node = json::member(root, "gamemode");
@@ -497,6 +520,7 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
 
     let sel = read_i64_field(root, "selected_slot", p.selected_slot);
     if sel >= 0 && sel < 9 { p.selected_slot = sel as u8; }
+    else if p.selected_slot >= 9 { p.selected_slot = 0; }
 
     let air = read_i64_field(root, "air_supply", player::MAX_AIR_SUPPLY);
     p.air_supply = clamp_i32(air, -20, player::MAX_AIR_SUPPLY) as i16;
@@ -532,30 +556,32 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
 
     // LivingWorld Inventory object: {"Items":[{"ID":..,"Count":..,"Meta":..,"NBT":null},...],"HeldSlot":..}
     let lw_inv = json::member(root, "Inventory");
-    if lw_inv {
+    if plpers_is_obj(lw_inv) {
         let held = read_i64_field(lw_inv, "HeldSlot", p.selected_slot);
         if held >= 0 && held < 9 { p.selected_slot = held as u8; }
         let items_node = json::member(lw_inv, "Items");
-        if items_node {
+        if items_node && plpers_is_arr(items_node) {
             for i in player::INVENTORY_SIZE {
                 p.inventory[i] = item::empty_stack();
             }
             var elem = items_node.first;
             var slot_idx: i64 = 0;
             while elem && slot_idx < player::INVENTORY_SIZE {
-                let iid = read_i64_pair(elem, "ID", "id", 0);
-                let cnt = read_i64_pair(elem, "Count", "count", 0);
-                let dur = read_i64_pair(elem, "Meta", "durability", 0);
-                let pot = read_i64_pair(elem, "PotionID", "potion_id", -1);
-                if iid > 0 && iid <= 65535 && cnt > 0 {
-                    let c = clamp_item_count(iid as u16, cnt);
-                    let clamped_dur = if dur < -32768 { -32768 } else if dur > 32767 { 32767 } else { dur };
-                    p.inventory[slot_idx] = item::ItemStack {
-                        item_id:    iid as u16,
-                        count:      c,
-                        durability: clamped_dur as i16,
-                        potion_id:  clamp_potion_id(pot),
-                    };
+                if plpers_is_obj(elem) {
+                    let iid = read_i64_pair(elem, "ID", "id", 0);
+                    let cnt = read_i64_pair(elem, "Count", "count", 0);
+                    let dur = read_i64_pair(elem, "Meta", "durability", 0);
+                    let pot = read_i64_pair(elem, "PotionID", "potion_id", -1);
+                    if iid > 0 && iid <= 65535 && cnt > 0 {
+                        let c = clamp_item_count(iid as u16, cnt);
+                        let clamped_dur = if dur < -32768 { -32768 } else if dur > 32767 { 32767 } else { dur };
+                        p.inventory[slot_idx] = item::ItemStack {
+                            item_id:    iid as u16,
+                            count:      c,
+                            durability: clamped_dur as i16,
+                            potion_id:  clamp_potion_id(pot),
+                        };
+                    }
                 }
                 slot_idx++;
                 elem .= elem.next;
@@ -564,27 +590,29 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
     } else {
         // Legacy sparse lowercase inventory array fallback
         let inv_node = json::member(root, "inventory");
-        if inv_node {
+        if inv_node && plpers_is_arr(inv_node) {
             for i in player::INVENTORY_SIZE {
                 p.inventory[i] = item::empty_stack();
             }
             var elem = inv_node.first;
             var dense_idx: i64 = 0;
-            while elem {
-                let slot_val = read_i64_field(elem, "slot", dense_idx);
-                let iid = read_i64_field(elem, "id", 0);
-                let cnt = read_i64_field(elem, "count", 0);
-                let dur = read_i64_field(elem, "durability", 0);
-                let pot = read_i64_pair(elem, "PotionID", "potion_id", -1);
-                if slot_val >= 0 && slot_val < player::INVENTORY_SIZE && iid > 0 && iid <= 65535 && cnt > 0 {
-                    let c = clamp_item_count(iid as u16, cnt);
-                    let clamped_dur = if dur < -32768 { -32768 } else if dur > 32767 { 32767 } else { dur };
-                    p.inventory[slot_val] = item::ItemStack {
-                        item_id:    iid as u16,
-                        count:      c,
-                        durability: clamped_dur as i16,
-                        potion_id:  clamp_potion_id(pot),
-                    };
+            while elem && dense_idx < PLPERS_MAX_ARRAY_ELEMS {
+                if plpers_is_obj(elem) {
+                    let slot_val = read_i64_field(elem, "slot", dense_idx);
+                    let iid = read_i64_field(elem, "id", 0);
+                    let cnt = read_i64_field(elem, "count", 0);
+                    let dur = read_i64_field(elem, "durability", 0);
+                    let pot = read_i64_pair(elem, "PotionID", "potion_id", -1);
+                    if slot_val >= 0 && slot_val < player::INVENTORY_SIZE && iid > 0 && iid <= 65535 && cnt > 0 {
+                        let c = clamp_item_count(iid as u16, cnt);
+                        let clamped_dur = if dur < -32768 { -32768 } else if dur > 32767 { 32767 } else { dur };
+                        p.inventory[slot_val] = item::ItemStack {
+                            item_id:    iid as u16,
+                            count:      c,
+                            durability: clamped_dur as i16,
+                            potion_id:  clamp_potion_id(pot),
+                        };
+                    }
                 }
                 dense_idx++;
                 elem .= elem.next;
@@ -597,24 +625,28 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
         p.ender_chest[i] = item::empty_stack();
     }
     let ender_node = json::member(root, "EnderItems");
-    if ender_node {
+    if ender_node && plpers_is_arr(ender_node) {
         var elem = ender_node.first;
-        while elem {
-            let slot_val = read_i64_pair(elem, "Slot", "slot", -1);
-            let iid = read_i64_pair(elem, "ID", "id", 0);
-            let cnt = read_i64_pair(elem, "Count", "count", 0);
-            let dur = read_i64_pair(elem, "Meta", "durability", 0);
-            let pot = read_i64_pair(elem, "PotionID", "potion_id", -1);
-            if slot_val >= 0 && slot_val < player::ENDER_CHEST_SLOTS && iid > 0 && iid <= 65535 && cnt > 0 {
-                let c = clamp_item_count(iid as u16, cnt);
-                let clamped_dur = if dur < -32768 { -32768 } else if dur > 32767 { 32767 } else { dur };
-                p.ender_chest[slot_val] = item::ItemStack {
-                    item_id:    iid as u16,
-                    count:      c,
-                    durability: clamped_dur as i16,
-                    potion_id:  clamp_potion_id(pot),
-                };
+        var ender_seen: i64 = 0;
+        while elem && ender_seen < PLPERS_MAX_ARRAY_ELEMS {
+            if plpers_is_obj(elem) {
+                let slot_val = read_i64_pair(elem, "Slot", "slot", -1);
+                let iid = read_i64_pair(elem, "ID", "id", 0);
+                let cnt = read_i64_pair(elem, "Count", "count", 0);
+                let dur = read_i64_pair(elem, "Meta", "durability", 0);
+                let pot = read_i64_pair(elem, "PotionID", "potion_id", -1);
+                if slot_val >= 0 && slot_val < player::ENDER_CHEST_SLOTS && iid > 0 && iid <= 65535 && cnt > 0 {
+                    let c = clamp_item_count(iid as u16, cnt);
+                    let clamped_dur = if dur < -32768 { -32768 } else if dur > 32767 { 32767 } else { dur };
+                    p.ender_chest[slot_val] = item::ItemStack {
+                        item_id:    iid as u16,
+                        count:      c,
+                        durability: clamped_dur as i16,
+                        potion_id:  clamp_potion_id(pot),
+                    };
+                }
             }
+            ender_seen++;
             elem .= elem.next;
         }
     }
@@ -635,9 +667,9 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
         let rz, rz_ok = json::as_f64(json::member(root, "respawn_z"));
         if rx_ok && ry_ok && rz_ok && is_finite(rx) && is_finite(ry) && is_finite(rz) {
             p.has_respawn_point = true;
-            p.respawn_x = rx;
-            p.respawn_y = ry;
-            p.respawn_z = rz;
+            p.respawn_x = clamp_f64(rx, -30000000.0, 30000000.0);
+            p.respawn_y = clamp_f64(ry, -2048.0, 2048.0);
+            p.respawn_z = clamp_f64(rz, -30000000.0, 30000000.0);
             let rdim_val, rdim_ok = json::as_i64(json::member(root, "respawn_dim"));
             if rdim_ok && (rdim_val == -1 || rdim_val == 0 || rdim_val == 1) {
                 p.respawn_dim = rdim_val as i32;
@@ -672,7 +704,7 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
 }
 
 fn save_player_file(dir: const u8[:], filename: const u8[:], p: player::Player&) -> bool {
-    if !is_safe_player_filename(filename) { return false; }
+    if dir.len == 0 || !is_safe_player_filename(filename) { return false; }
     let _ = make_dir(dir);
     var path: u8[>..] = [];
     format(path, dir, "/", filename);
@@ -682,7 +714,7 @@ fn save_player_file(dir: const u8[:], filename: const u8[:], p: player::Player&)
 }
 
 fn load_player_file(dir: const u8[:], filename: const u8[:], p: player::Player&) -> bool {
-    if !is_safe_player_filename(filename) { return false; }
+    if dir.len == 0 || !is_safe_player_filename(filename) { return false; }
     var path: u8[>..] = [];
     format(path, dir, "/", filename);
     var raw: u8[>..] = [];

@@ -380,7 +380,8 @@ fn scheduled_tick_count(w: World&) -> i64 {
 
 fn schedule_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, delay_ticks: i64, kind: u8, priority: i8) {
     let prio = tick_priority_clamp(priority);
-    let due = w.age + (if delay_ticks > 0 { delay_ticks } else { 1 });
+    let d = if delay_ticks > 0 { delay_ticks } else { 1 };
+    let due = if w.age > 0 && d > 9223372036854775807 - w.age { 9223372036854775807 } else { w.age + d };
     let wid = world_sched_id(w);
     let key = WorldSchedKey { world_id: wid, dim: dim, x: x, y: y, z: z, kind: kind };
     // O(1) deduplication by (world_id, dim, x, y, z, kind)

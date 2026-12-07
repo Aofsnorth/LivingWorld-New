@@ -4,10 +4,11 @@
 // Mirrors LivingWorld internal/player/* (types, player, state, effects, armor, inventory, manager).
 //
 // Invariants:
-// - `Manager.players` is append-only during a session so player indices (`pidx`) remain stable;
-//   disconnected players set `online = false` rather than swap-removing slots.
-// - Skin buffers live in `Manager.skins` with free-list recycling (`skin_free`); `Player.skin_slot`
-//   is either -1 or a valid index in `[0, skins.len)` exclusively owned by that player.
+// - `Manager.players` never swap-removes slots so active player indices (`pidx`) remain stable;
+//   disconnected players set `online = false` and offline slots are recycled in-place by `add_player`.
+// - Skin buffers live in `Manager.skins` (capped at `MAX_SKIN_SLOTS`) with free-list recycling
+//   (`skin_free`); `Player.skin_slot` is either -1 or a valid index in `[0, skins.len)` exclusively
+//   owned by that player.
 // - Inventory is fixed 46 slots: [0..9) hotbar, [0..36) main, [36..40) armor, 45 offhand.
 // - Status effect IDs are 1..40 (`EFFECT_MAX = 40`, protocol ID = `effect_id - 1`).
 namespace player;
@@ -329,6 +330,26 @@ root struct Manager {
 
 // --- Pooled Player Skin/Cape Storage API (W5-PERF-03 ICR-02 / W6-MEM-01) ---
 
+const MAX_SKIN_SLOTS: i64 = 4096;
+
+fn pltyp_skin_slot_in_use(mgr: Manager&, slot: i32, exclude_pidx: i64) -> bool {
+    for i in mgr.players.len {
+        if i != exclude_pidx && mgr.players[i].skin_slot == slot {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn pltyp_skin_slot_in_free(mgr: Manager&, slot: i32) -> bool {
+    for i in mgr.skin_free.len {
+        if mgr.skin_free[i] == slot {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn reset_skin_data(sd: PlayerSkinData&) {
     sd.skin_tex_val.clear();
     sd.skin_tex_sig.clear();
@@ -348,12 +369,15 @@ fn reset_skin_data(sd: PlayerSkinData&) {
 }
 
 fn alloc_skin_slot(mgr: Manager&) -> i32 {
-    if mgr.skin_free.len > 0 {
+    while mgr.skin_free.len > 0 {
         let slot = mgr.skin_free.pop();
-        if slot >= 0 && slot < mgr.skins.len {
+        if slot >= 0 && slot < mgr.skins.len && !pltyp_skin_slot_in_use(mgr, slot, -1) {
             reset_skin_data(mgr.skins[slot]);
             return slot;
         }
+    }
+    if mgr.skins.len >= MAX_SKIN_SLOTS {
+        return -1;
     }
     let slot = mgr.skins.len as i32;
     mgr.skins.push(PlayerSkinData {});
@@ -368,25 +392,25 @@ fn has_skin_slot(mgr: Manager&, pidx: i64) -> bool {
 
 fn ensure_skin_slot(mgr: Manager&, pidx: i64) -> i32 {
     if pidx < 0 || pidx >= mgr.players.len { return -1; }
-    let p .= mgr.players[pidx];
-    let cur = p.skin_slot;
+    let cur = mgr.players[pidx].skin_slot;
     if cur >= 0 && cur < mgr.skins.len {
         return cur;
     }
     let slot = alloc_skin_slot(mgr);
-    p.skin_slot = slot;
+    mgr.players[pidx].skin_slot = slot;
     return slot;
 }
 
 fn release_skin_slot(mgr: Manager&, pidx: i64) {
     if pidx < 0 || pidx >= mgr.players.len { return; }
-    let p .= mgr.players[pidx];
-    let slot = p.skin_slot;
-    if slot >= 0 && slot < mgr.skins.len {
+    let slot = mgr.players[pidx].skin_slot;
+    mgr.players[pidx].skin_slot = -1;
+    if slot >= 0 && slot < mgr.skins.len
+        && !pltyp_skin_slot_in_use(mgr, slot, pidx)
+        && !pltyp_skin_slot_in_free(mgr, slot) {
         reset_skin_data(mgr.skins[slot]);
         mgr.skin_free.push(slot);
     }
-    p.skin_slot = -1;
 }
 
 fn set_skin_textures(mgr: Manager&, pidx: i64, tex_val: const u8[:], tex_sig: const u8[:]) -> i32 {
@@ -404,8 +428,8 @@ fn set_skin_textures(mgr: Manager&, pidx: i64, tex_val: const u8[:], tex_sig: co
 
 fn set_skin_rgba(mgr: Manager&, pidx: i64, rgba: const u8[:], width: u32, height: u32, slim: bool) -> i32 {
     if width == 0 || height == 0 || width > 256 || height > 256 { return -1; }
-    let expected = (width as u64) * height * 4;
-    if expected > 16384 || (rgba.len as u64) != expected { return -1; }
+    let expected = (width as i64) * height * 4;
+    if expected > 16384 || rgba.len != expected { return -1; }
     let slot = ensure_skin_slot(mgr, pidx);
     if slot < 0 || slot >= mgr.skins.len { return -1; }
     let sd .= mgr.skins[slot];
@@ -427,8 +451,8 @@ fn set_cape_rgba(
     cape_id: const u8[:],
 ) -> i32 {
     if width == 0 || height == 0 || width > 256 || height > 256 { return -1; }
-    let expected = (width as u64) * height * 4;
-    if expected > 8192 || (rgba.len as u64) != expected { return -1; }
+    let expected = (width as i64) * height * 4;
+    if expected > 8192 || rgba.len != expected { return -1; }
     let slot = ensure_skin_slot(mgr, pidx);
     if slot < 0 || slot >= mgr.skins.len { return -1; }
     let sd .= mgr.skins[slot];
@@ -474,5 +498,5 @@ fn cleared_fire_ticks_for() -> i32 {
 }
 
 fn initial_fire_ticks_for_edition() -> i32 {
-    return if !combat::is_bedrock_mechanics() { CLEARED_FIRE_TICKS_JAVA } else { CLEARED_FIRE_TICKS_BEDROCK };
+    return cleared_fire_ticks_for();
 }

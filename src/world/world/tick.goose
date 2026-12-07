@@ -108,7 +108,7 @@ fn tick_interval_ns(w: World&) -> i64 {
         return 0;
     }
     var rate: f64 = w.tick_rate;
-    if rate < 1.0 { rate = 1.0; }
+    if !is_finite(rate) || rate < 1.0 { rate = 1.0; }
     if rate > 10000.0 { rate = 10000.0; }
     return (1000000000.0 / rate) as i64;
 }
@@ -152,13 +152,14 @@ fn tick_budgeted(w: World&, max_scheduled: i32, max_light_chunks: i32) {
                 w.due_gravity.push(st);
             } else {
                 let cur = get_block_dim(w, st.dim, st.x, st.y, st.z);
-                if blocks::has_gravity(cur) && st.y > chunk::MIN_Y {
+                let min_y = chunk::dim_min_y(st.dim);
+                if blocks::has_gravity(cur) && st.y > min_y {
                     let ny = st.y - 1;
                     let below = get_block_dim(w, st.dim, st.x, ny, st.z);
                     if blocks::is_air_like(below) || blocks::is_fluid(below) {
                         set_block_dim(w, st.dim, st.x, st.y, st.z, blocks::AIR);
                         set_block_dim(w, st.dim, st.x, ny, st.z, cur);
-                        if ny > chunk::MIN_Y {
+                        if ny > min_y {
                             let next_below = get_block_dim(w, st.dim, st.x, ny - 1, st.z);
                             if blocks::is_air_like(next_below) || blocks::is_fluid(next_below) {
                                 schedule_tick(w, st.dim, st.x, ny, st.z, 2, TICK_KIND_GRAVITY, TICK_PRIORITY_NORMAL);

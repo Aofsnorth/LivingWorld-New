@@ -116,12 +116,20 @@ fn is_offhand_slot(slot: i64) -> bool {
     return slot == SLOT_OFFHAND || slot == SLOT_OFFHAND_LEGACY;
 }
 
+fn plinv_effective_max_stack(item_id: u16) -> u8 {
+    let total = item::count();
+    if item_id == item::ITEM_AIR || total <= 0 || item_id >= total {
+        return 0;
+    }
+    return item::max_stack(item_id);
+}
+
 fn stacks_can_merge(a: item::ItemStack, b: item::ItemStack) -> bool {
-    return !item::is_empty(a)
-        && !item::is_empty(b)
-        && a.item_id == b.item_id
-        && a.durability == b.durability
-        && a.potion_id == b.potion_id;
+    if item::is_empty(a) || item::is_empty(b) { return false; }
+    if a.item_id != b.item_id || a.durability != b.durability || a.potion_id != b.potion_id {
+        return false;
+    }
+    return plinv_effective_max_stack(a.item_id) > 1;
 }
 
 fn held_item(p: Player&) -> item::ItemStack {
@@ -186,7 +194,8 @@ fn can_place_in_slot(slot: i64, stack: item::ItemStack) -> bool {
     if is_armor_slot(slot) {
         return armor_item_matches_slot(stack.item_id, slot) && stack.count <= 1;
     }
-    return item::props(stack.item_id).id != item::ITEM_AIR;
+    let max_st = plinv_effective_max_stack(stack.item_id);
+    return max_st > 0 && stack.count <= max_st;
 }
 
 // Returns true if the player has at least one piece of gold armor equipped (Piglin neutrality).
@@ -257,20 +266,27 @@ fn swap_slots(p: Player&, slot_a: i64, slot_b: i64) -> bool {
 // Swaps a hotbar slot (0..8) with the canonical offhand slot (45), migrating legacy slot 40 if active.
 fn swap_hotbar_offhand(p: Player&, hotbar_slot: i64) -> bool {
     if !is_hotbar_slot(hotbar_slot) { return false; }
-    if item::is_empty(p.inventory[SLOT_OFFHAND]) && !item::is_empty(p.inventory[SLOT_OFFHAND_LEGACY]) {
-        p.inventory[SLOT_OFFHAND] = p.inventory[SLOT_OFFHAND_LEGACY];
+    let migrating_legacy = item::is_empty(p.inventory[SLOT_OFFHAND]) && !item::is_empty(p.inventory[SLOT_OFFHAND_LEGACY]);
+    let off_raw = if migrating_legacy { p.inventory[SLOT_OFFHAND_LEGACY] } else { p.inventory[SLOT_OFFHAND] };
+    let hot = if item::is_empty(p.inventory[hotbar_slot]) { item::empty_stack() } else { p.inventory[hotbar_slot] };
+    let off = if item::is_empty(off_raw) { item::empty_stack() } else { off_raw };
+    if !can_place_in_slot(hotbar_slot, off) || !can_place_in_slot(SLOT_OFFHAND, hot) {
+        return false;
+    }
+    p.inventory[hotbar_slot] = off;
+    p.inventory[SLOT_OFFHAND] = hot;
+    if migrating_legacy {
         p.inventory[SLOT_OFFHAND_LEGACY] = item::empty_stack();
     }
-    return swap_slots(p, hotbar_slot, SLOT_OFFHAND);
+    return true;
 }
 
 // Inserts `stack` into the player's main inventory (hotbar + main 0..35) and returns
 // the leftover count that did not fit (0 when the entire stack was inserted).
 fn give_item_remainder(p: Player&, stack: item::ItemStack) -> u8 {
     if item::is_empty(stack) { return 0; }
-    let pr = item::props(stack.item_id);
-    if pr.id == item::ITEM_AIR || pr.max_stack == 0 { return stack.count; }
-    let max_st = pr.max_stack;
+    let max_st = plinv_effective_max_stack(stack.item_id);
+    if max_st == 0 { return stack.count; }
     var rem: u8 = stack.count;
     // Pass 1: merge into existing compatible stacks (item_id, durability, and potion_id must match).
     if max_st > 1 {

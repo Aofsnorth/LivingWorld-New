@@ -52,22 +52,24 @@ fn can_support_block_dim(
     face:          i32,
     for_placement: bool,
 ) -> bool {
-    if y < chunk::MIN_Y || y > chunk::MAX_Y { return false; }
+    let min_y = chunk::dim_min_y(dim);
+    let max_y = chunk::dim_max_y(dim);
+    if y < min_y || y > max_y { return false; }
     if blocks::is_air_like(state) { return true; }
 
     _supp_place_name_buf.clear();
     blocks::append_name(state, _supp_place_name_buf);
-    let below = if y > chunk::MIN_Y { get_block_dim(w, dim, x, y - 1, z) } else { blocks::AIR };
-    let above = if y < chunk::MAX_Y { get_block_dim(w, dim, x, y + 1, z) } else { blocks::AIR };
+    let below = if y > min_y { get_block_dim(w, dim, x, y - 1, z) } else { blocks::AIR };
+    let above = if y < max_y { get_block_dim(w, dim, x, y + 1, z) } else { blocks::AIR };
 
     // 1. Saplings, mangrove propagules, and azaleas -> valid soil only
     if is_sapling_or_azalea_name(_supp_place_name_buf) {
-        return y > chunk::MIN_Y && is_valid_soil_block(below);
+        return y > min_y && is_valid_soil_block(below);
     }
 
     // 2. Bamboo -> valid soil, sand, red_sand, gravel, or bamboo
     if _supp_place_name_buf == "minecraft:bamboo" || _supp_place_name_buf == "minecraft:bamboo_sapling" {
-        if y <= chunk::MIN_Y { return false; }
+        if y <= min_y { return false; }
         if is_valid_soil_block(below) || below == blocks::SAND || below == blocks::RED_SAND || below == blocks::GRAVEL {
             return true;
         }

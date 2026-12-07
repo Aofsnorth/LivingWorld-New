@@ -91,7 +91,7 @@ fn try_react_lava_at(w: World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
         }
     }
 
-    if y > chunk::MIN_Y {
+    if y > chunk::dim_min_y(dim) {
         let below, bok = get_block_if_loaded_dim(w, dim, x, y - 1, z);
         if bok && below != blocks::AIR {
             ensure_lava_react_ids();
@@ -113,9 +113,11 @@ fn try_react_lava_at(w: World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
 }
 
 fn update_bubble_column_at(w: World&, dim: i32, x: i32, y: i32, z: i32) {
+    let min_y = chunk::dim_min_y(dim);
+    let max_y = chunk::dim_max_y(dim);
     // Walk down through water/bubble column blocks to find the supporting block.
     var base_y = y;
-    while base_y > chunk::MIN_Y {
+    while base_y > min_y {
         let cur, ok_c = get_block_if_loaded_dim(w, dim, x, base_y, z);
         if !ok_c { return; }
         if cur == blocks::WATER || blocks::is_bubble_column(cur) {
@@ -136,7 +138,7 @@ fn update_bubble_column_at(w: World&, dim: i32, x: i32, y: i32, z: i32) {
     };
 
     var cy = base_y + 1;
-    while cy <= chunk::MAX_Y {
+    while cy <= max_y {
         let blk, ok_u = get_block_if_loaded_dim(w, dim, x, cy, z);
         if !ok_u { break; }
         if desired != blocks::WATER {
@@ -175,7 +177,7 @@ fn is_snowy_top_state(id: u16) -> bool {
 // Vanilla SnowyDirtBlock.updateShape: sync snowy=true/false on grass_block, mycelium,
 // and podzol directly below (x, y, z) whenever the block above changes.
 fn sync_snowy_dirt_below_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, above: u16) {
-    if y <= chunk::MIN_Y { return; }
+    if y <= chunk::dim_min_y(dim) { return; }
     let below, ok = get_block_if_loaded_dim(w, dim, x, y - 1, z);
     if !ok { return; }
     let is_grass = below == blocks::GRASS_BLOCK || below == blocks::GRASS_BLOCK - 1;

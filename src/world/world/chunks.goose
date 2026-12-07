@@ -99,14 +99,18 @@ fn is_chunk_pending_async(w: World&, cx: i32, cz: i32) -> bool {
 
 // Schedule fluid ticks for exposed natural water/lava springs in freshly generated chunks.
 fn schedule_initial_chunk_springs(w: World&, dim: i32, idx: i64, cx: i32, cz: i32) {
+    let min_y = chunk::dim_min_y(dim);
+    let max_y = chunk::dim_max_y(dim);
     var queued: i32 = 0;
     for sec in chunk::SECTIONS {
         if queued >= 64 { return; }
         let is_uni, _ = chunk::is_section_uniform_block(w.chunks[idx], sec);
         if is_uni { continue; }
         let base_y = chunk::MIN_Y + sec * 16;
+        if base_y + 15 < min_y || base_y > max_y { continue; }
         for dy in 16 {
             let wy = base_y + (dy as i32);
+            if wy < min_y || wy > max_y { continue; }
             for lz in 16 {
                 for lx in 16 {
                     let b = chunk::get_block(w.chunks[idx], lx as i32, wy, lz as i32);
@@ -114,7 +118,7 @@ fn schedule_initial_chunk_springs(w: World&, dim: i32, idx: i64, cx: i32, cz: i3
                     let is_l = b == blocks::LAVA;
                     if !is_w && !is_l { continue; }
                     var exposed = false;
-                    if wy > chunk::MIN_Y {
+                    if wy > min_y {
                         let below = chunk::get_block(w.chunks[idx], lx as i32, wy - 1, lz as i32);
                         if blocks::is_air_like(below) { exposed = true; }
                     }
@@ -324,7 +328,7 @@ fn save_dirty_chunks(w: World&) -> i64 {
 // Attempts at most `max_chunks` dirty writes grouped by region (1 atomic write per region),
 // resuming the sweep on the next call if needed. Failed chunks remain dirty for retry.
 fn save_dirty_chunks_budgeted(w: World&, max_chunks: i64, budget_ns: i64) -> i64, bool {
-    if !w.persistence_on { return 0, false; }
+    if !w.persistence_on || max_chunks <= 0 { return 0, false; }
     let start_ns = clock_ns();
     var pending: i64[>..] = [];
     var more = false;

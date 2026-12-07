@@ -166,10 +166,11 @@ fn set_java_rng_seed(w: World&, seed: i64) {
 }
 
 checkfree inline fn floor_div16(v: i32) -> i32 {
-    return if v >= 0 { v / 16 } else { (v - 15) / 16 };
+    return if v >= 0 { v / 16 } else { (((v as i64) - 15) / 16) as i32 };
 }
 
 checkfree inline fn abs_i32(v: i32) -> i32 {
+    if v == -2147483648 { return 2147483647; }
     return if v < 0 { -v } else { v };
 }
 

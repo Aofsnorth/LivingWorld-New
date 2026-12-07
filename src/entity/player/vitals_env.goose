@@ -13,42 +13,63 @@ import entity.player.vitals_damage;
 
 import entity.player.vitals_spawn;
 
+const PLVE_COORD_LIMIT: f64 = 1000000000.0;
+const PLVE_I32_MAX:     i32 = 2147483647;
+
+fn plve_coords_finite(x: f64, y: f64, z: f64) -> bool {
+    return is_finite(x) && is_finite(y) && is_finite(z);
+}
+
+fn plve_floor_i32(v: f64) -> i32 {
+    if !is_finite(v) { return 0; }
+    if v > PLVE_COORD_LIMIT { return 1000000000; }
+    if v < -PLVE_COORD_LIMIT { return -1000000000; }
+    return floor(v) as i32;
+}
+
+fn plve_body_height(p: Player&) -> f64 {
+    return if p.sleeping { 0.2 } else if p.swimming || p.elytra_flying { 0.6 } else if p.sneaking { 1.5 } else { 1.8 };
+}
+
 // Returns true when Overworld rain/thunder reaches the player's sky-exposed column
 // in a rain-precipitating biome (never true in Nether/End, indoors, or in dry/snowy biomes).
 fn is_player_extinguished_by_rain(w: world::World&, p: Player&) -> bool {
-    if p.dim != world::DIM_OVERWORLD { return false; }
-    let bx = floor(p.x) as i32;
-    let bz = floor(p.z) as i32;
-    let feet_y = floor(p.y) as i32;
+    if p.dim != world::DIM_OVERWORLD || !plve_coords_finite(p.x, p.y, p.z) { return false; }
+    let bx = plve_floor_i32(p.x);
+    let bz = plve_floor_i32(p.z);
+    let feet_y = plve_floor_i32(p.y);
     if fire::is_raining_at(w, p.dim, bx, feet_y, bz) { return true; }
-    let head_height = if p.swimming { 0.6 } else if p.sneaking { 1.5 } else { 1.8 };
-    let top_y = floor(p.y + head_height) as i32;
+    let head_height = plve_body_height(p);
+    let top_y = plve_floor_i32(p.y + head_height);
     return top_y != feet_y && fire::is_raining_at(w, p.dim, bx, top_y, bz);
 }
 
 fn tick_player_motion_and_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
-    if uses_java_player_mechanics() && p.online && p.alive {
-        let bx = floor(p.x) as i32;
-        let by = floor(p.y) as i32;
-        let bz = floor(p.z) as i32;
-        let mid_y = floor(p.y + 0.9) as i32;
-        let head_y = floor(p.y + 1.62) as i32;
+    if uses_java_player_mechanics() && p.online && p.alive && is_finite(p.health) && p.health > 0.0
+        && plve_coords_finite(p.x, p.y, p.z) {
+        let bx = plve_floor_i32(p.x);
+        let by = plve_floor_i32(p.y);
+        let bz = plve_floor_i32(p.z);
+        let mid_y = plve_floor_i32(p.y + 0.9);
+        let head_y = plve_floor_i32(p.y + 1.62);
         let cx = world::floor_div16(bx);
         let cz = world::floor_div16(bz);
         let cidx = world::find_chunk_dim(w, p.dim, cx, cz);
+        let min_y = chunk::dim_min_y(p.dim);
+        let max_y = chunk::dim_max_y(p.dim);
         var feet_id: u16 = blocks::AIR;
         var mid_id:  u16 = blocks::AIR;
         var head_id: u16 = blocks::AIR;
-        if cidx >= 0 && cidx < w.chunks.len {
+        if cidx >= 0 && cidx < w.chunks.len && w.chunks[cidx].dim == p.dim {
             let c .= w.chunks[cidx];
             let lx = bx - cx * 16;
             let lz = bz - cz * 16;
-            if by >= chunk::MIN_Y && by <= chunk::MAX_Y {
+            if by >= min_y && by <= max_y {
                 feet_id = chunk::get_block(c, lx, by, lz);
             }
             mid_id = if mid_y == by {
                 feet_id
-            } else if mid_y >= chunk::MIN_Y && mid_y <= chunk::MAX_Y {
+            } else if mid_y >= min_y && mid_y <= max_y {
                 chunk::get_block(c, lx, mid_y, lz)
             } else {
                 blocks::AIR
@@ -57,7 +78,7 @@ fn tick_player_motion_and_environment(p: Player&, w: world::World&) -> EnvTickOu
                 mid_id
             } else if head_y == by {
                 feet_id
-            } else if head_y >= chunk::MIN_Y && head_y <= chunk::MAX_Y {
+            } else if head_y >= min_y && head_y <= max_y {
                 chunk::get_block(c, lx, head_y, lz)
             } else {
                 blocks::AIR
@@ -97,7 +118,7 @@ fn env_get_block_fast(
     sy:        i32,
     sz:        i32,
 ) -> u16 {
-    if sy < chunk::MIN_Y || sy > chunk::MAX_Y { return blocks::AIR; }
+    if sy < chunk::dim_min_y(dim) || sy > chunk::dim_max_y(dim) { return blocks::AIR; }
     if has_chunk && sx >= cx0 && sx <= cx1 && sz >= cz0 && sz <= cz1 {
         return chunk::get_block(w.chunks[cidx], sx - cx0, sy, sz - cz0);
     }
@@ -136,7 +157,13 @@ fn tick_player_environment_cached_chunk(
     cached_cz:       i32,
 ) -> EnvTickOutcome {
     var out = EnvTickOutcome {};
-    if !p.online || !p.alive || p.health <= 0.0 { return out; }
+    if !p.online || !p.alive || !is_finite(p.health) || p.health <= 0.0
+        || !plve_coords_finite(p.x, p.y, p.z) {
+        return out;
+    }
+    if !is_finite(p.fall_distance) || p.fall_distance < 0.0 {
+        p.fall_distance = 0.0;
+    }
 
     // 0. Void damage (below dimension min_y - 64: -128 Overworld, -64 Nether/End; 4 HP every 10 ticks except spectator).
     if p.y < void_damage_y_for_dim(p.dim) && p.gamemode != 3 {
@@ -178,8 +205,8 @@ fn tick_player_environment_cached_chunk(
         p.air_supply = MAX_AIR_SUPPLY;
     }
 
-    let bx = floor(p.x) as i32;
-    let bz = floor(p.z) as i32;
+    let bx = plve_floor_i32(p.x);
+    let bz = plve_floor_i32(p.z);
     let cx = if has_chunk_cache { cached_cx } else { world::floor_div16(bx) };
     let cz = if has_chunk_cache { cached_cz } else { world::floor_div16(bz) };
     let cidx = if has_chunk_cache { cached_cidx } else { world::find_chunk_dim(w, p.dim, cx, cz) };
@@ -189,10 +216,10 @@ fn tick_player_environment_cached_chunk(
     let cz0 = cz * 16;
     let cz1 = cz0 + 15;
 
-    let feet_y = floor(p.y) as i32;
-    let body_y = floor(p.y + 0.4) as i32;
+    let feet_y = plve_floor_i32(p.y);
+    let body_y = plve_floor_i32(p.y + 0.4);
     let eye_offset = if p.sleeping { 0.2 } else if p.swimming || p.elytra_flying { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
-    let eye_y = floor(p.y + eye_offset) as i32;
+    let eye_y = plve_floor_i32(p.y + eye_offset);
 
     let feet_id = if has_col_cache && feet_y == cached_feet_y {
         cached_feet_id
@@ -232,32 +259,32 @@ fn tick_player_environment_cached_chunk(
     var in_fire = false;
     var touching_cactus = false;
 
-    let w_min_x = floor(p.x - 0.29) as i32;
-    let w_max_x = floor(p.x + 0.29) as i32;
-    let w_min_z = floor(p.z - 0.29) as i32;
-    let w_max_z = floor(p.z + 0.29) as i32;
+    let w_min_x = plve_floor_i32(p.x - 0.29);
+    let w_max_x = plve_floor_i32(p.x + 0.29);
+    let w_min_z = plve_floor_i32(p.z - 0.29);
+    let w_max_z = plve_floor_i32(p.z + 0.29);
     let wy0 = feet_y;
     let wy1 = body_y;
-    let wy2 = floor(p.y + 1.2) as i32;
-    let wy3 = floor(p.y + 1.62) as i32;
+    let wy2 = plve_floor_i32(p.y + 1.2);
+    let wy3 = plve_floor_i32(p.y + 1.62);
 
-    let body_h = if p.sleeping { 0.2 } else if p.swimming || p.elytra_flying { 0.6 } else if p.sneaking { 1.5 } else { 1.8 };
-    let f_min_x = floor(p.x - 0.3) as i32;
-    let f_max_x = floor(p.x + 0.3) as i32;
+    let body_h = plve_body_height(p);
+    let f_min_x = plve_floor_i32(p.x - 0.3);
+    let f_max_x = plve_floor_i32(p.x + 0.3);
     let f_min_y = feet_y;
-    let f_max_y = floor(p.y + body_h - 0.001) as i32;
-    let f_min_z = floor(p.z - 0.3) as i32;
-    let f_max_z = floor(p.z + 0.3) as i32;
+    let f_max_y = plve_floor_i32(p.y + body_h - 0.001);
+    let f_min_z = plve_floor_i32(p.z - 0.3);
+    let f_max_z = plve_floor_i32(p.z + 0.3);
 
     let c_max_h = if body_h < 1.8 { body_h } else { 1.75 };
-    let c_min_x = if check_cactus { floor(p.x - 0.35) as i32 } else { f_min_x };
-    let c_max_x = if check_cactus { floor(p.x + 0.35) as i32 } else { f_max_x };
-    let c_min_y = if check_cactus { floor(p.y - 0.08) as i32 } else { feet_y };
-    let c_max_y_raw = if check_cactus { floor(p.y + c_max_h) as i32 } else { f_max_y };
+    let c_min_x = if check_cactus { plve_floor_i32(p.x - 0.35) } else { f_min_x };
+    let c_max_x = if check_cactus { plve_floor_i32(p.x + 0.35) } else { f_max_x };
+    let c_min_y = if check_cactus { plve_floor_i32(p.y - 0.08) } else { feet_y };
+    let c_max_y_raw = if check_cactus { plve_floor_i32(p.y + c_max_h) } else { f_max_y };
     var scan_max_y = if c_max_y_raw > f_max_y { c_max_y_raw } else { f_max_y };
     if wy3 > scan_max_y { scan_max_y = wy3; }
-    let c_min_z = if check_cactus { floor(p.z - 0.35) as i32 } else { f_min_z };
-    let c_max_z = if check_cactus { floor(p.z + 0.35) as i32 } else { f_max_z };
+    let c_min_z = if check_cactus { plve_floor_i32(p.z - 0.35) } else { f_min_z };
+    let c_max_z = if check_cactus { plve_floor_i32(p.z + 0.35) } else { f_max_z };
 
     var sx = c_min_x;
     while sx <= c_max_x {
@@ -313,6 +340,8 @@ fn tick_player_environment_cached_chunk(
 
     if in_water {
         p.fall_distance = 0.0;
+    } else if in_lava {
+        p.fall_distance *= 0.5;
     }
 
     // 1. Water swimming state transition (skip world lookups when not in water)
@@ -338,7 +367,7 @@ fn tick_player_environment_cached_chunk(
             p.breathing = false;
             out.meta_changed = true;
         }
-        p.air_supply--;
+        if p.air_supply > -20 { p.air_supply--; }
         if p.air_supply <= -20 {
             p.air_supply = 0;
             if w.drowning_damage && p.alive {
@@ -368,6 +397,9 @@ fn tick_player_environment_cached_chunk(
             } else if (p.air_supply % 12) == 0 {
                 out.meta_changed = true;
             }
+        } else if p.air_supply > MAX_AIR_SUPPLY {
+            p.air_supply = MAX_AIR_SUPPLY;
+            out.meta_changed = true;
         }
     }
 
@@ -394,10 +426,12 @@ fn tick_player_environment_cached_chunk(
     // 4. Lava contact damage & fire ignition (4 HP per 10 ticks + 15s fire)
     if in_lava {
         if !has_fire_res {
-            p.fire_ticks = 300;
-            if !p.on_fire {
-                p.on_fire = true;
-                out.meta_changed = true;
+            if !in_water && !eye_in_water {
+                if p.fire_ticks < 300 { p.fire_ticks = 300; }
+                if !p.on_fire {
+                    p.on_fire = true;
+                    out.meta_changed = true;
+                }
             }
             if p.lava_tick_cooldown > 0 { p.lava_tick_cooldown--; }
             if p.lava_tick_cooldown <= 0 {
@@ -412,6 +446,8 @@ fn tick_player_environment_cached_chunk(
                     }
                 }
             }
+        } else {
+            p.lava_tick_cooldown = 0;
         }
     } else {
         p.lava_tick_cooldown = 0;
@@ -444,6 +480,7 @@ fn tick_player_environment_cached_chunk(
         }
         if in_fire {
             if p.fire_ticks < 0 {
+                if p.fire_ticks < -20 { p.fire_ticks = -20; }
                 p.fire_ticks++;
                 if p.fire_ticks == 0 {
                     p.fire_ticks = 160;
@@ -458,7 +495,12 @@ fn tick_player_environment_cached_chunk(
                 // Java 26.3 BaseFireBlock draws an increment in [1, 2]
                 // from the level RNG after the normal burn decrement.
                 // The subsequent 8-second ignition extends, never shortens.
-                p.fire_ticks += 1 + w.rng_state.rand_int(2) as i32;
+                let fire_inc = 1 + w.rng_state.rand_int(2) as i32;
+                if p.fire_ticks > PLVE_I32_MAX - fire_inc {
+                    p.fire_ticks = PLVE_I32_MAX;
+                } else {
+                    p.fire_ticks += fire_inc;
+                }
                 if p.fire_ticks < 160 { p.fire_ticks = 160; }
             }
             if w.fire_damage && !has_fire_res && out.damage == 0.0 && p.alive {
@@ -527,7 +569,7 @@ fn tick_player_environment_cached_chunk(
 
     // 7. Magma block floor damage (1.0 HP every 10 ticks unless sneaking, Fire Resistance, or fire_damage disabled)
     if w.fire_damage && p.alive && p.invuln_ticks <= 0 && p.on_ground && !p.sneaking && !has_fire_res {
-        let under_y = floor(p.y - 0.08) as i32;
+        let under_y = plve_floor_i32(p.y - 0.08);
         var on_magma = false;
         var mx = f_min_x;
         while mx <= f_max_x && !on_magma {
@@ -560,7 +602,3 @@ fn tick_player_environment_cached_chunk(
     }
     return out;
 }
-
-// --- PL1: Java 26.3 Player Movement, Gravity, Friction, Swimming, Climbing, Elytra & T+1 Motion Sync ---
-
-// Vanilla Java 26.3 block slipperiness (BlockBehaviour.getFriction).

@@ -70,7 +70,7 @@ fn last_hurt_clear(entity_id: i32) {
 // (invuln_ticks > 0 && hurt_time > 0), a strictly stronger hit deals the positive delta.
 // Spawn/synthetic invulnerability (hurt_time <= 0) blocks all non-bypassing damage.
 fn can_override_iframe(p: Player&, incoming_raw: f64) -> bool {
-    if p.hurt_time <= 0 || incoming_raw <= 0.0 { return false; }
+    if p.hurt_time <= 0 || !is_finite(incoming_raw) || incoming_raw <= 0.0 { return false; }
     let prev_raw, has_prev = last_hurt_get(p.entity_id);
     return has_prev && incoming_raw > prev_raw;
 }
@@ -214,7 +214,7 @@ fn compact_expired_effects(p: Player&) {
 // Automatically removes EFFECT_ABSORPTION when the shield is depleted to 0.0.
 
 fn apply_absorbed_health_loss(p: Player&, amount: f32) -> f32 {
-    if amount <= 0.0 {
+    if !is_finite(amount) || amount <= 0.0 {
         p.last_damage_absorbed_only = false;
         return 0.0;
     }

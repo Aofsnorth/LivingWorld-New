@@ -85,7 +85,7 @@ fn advance_step_distance(p: Player&, old_x: f64, old_z: f64, nx: f64, nz: f64, o
     let dx = nx - old_x;
     let dz = nz - old_z;
     let hdist = sqrt(dx * dx + dz * dz);
-    if hdist <= 0.0001 || hdist > 4.0 {
+    if !is_finite(hdist) || hdist <= 0.0001 || hdist > 4.0 {
         return false;
     }
     p.step_dist += hdist;

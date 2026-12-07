@@ -92,10 +92,32 @@ fn dim_slot(dim: i32) -> i64 {
     return -1;
 }
 
+fn tbr_finite_pos(x: f64, y: f64, z: f64) -> bool {
+    return is_finite(x) && is_finite(y) && is_finite(z);
+}
+
+fn tbr_clamp_difficulty_u8(diff: i32) -> u8 {
+    if diff <= 0 { return 0; }
+    if diff >= 3 { return 3; }
+    return diff as u8;
+}
+
+fn tbr_inc_i32(v: i32&) {
+    if v < 2147483647 {
+        v++;
+    }
+}
+
+fn tbr_floor_coord_i32(v: f64, lo: f64, hi: f64) -> bool, i32 {
+    if !is_finite(v) || v < lo || v > hi {
+        return false, 0;
+    }
+    return true, floor(v) as i32;
+}
+
 fn start_ender_dragon_dim(st: BossRaidState&, previously_killed: bool, dim: i32) {
     st.dragon = boss::spawn_ender_dragon_dim(previously_killed, dim);
     st.has_dragon = true;
-    st.dragon_bar_added = false;
     st.dragon_last_ratio = -1.0;
     st.dragon_portal_y_synced = false;
     st.dragon_portal_seed = 0;
@@ -126,7 +148,7 @@ fn start_ender_dragon_for_world(st: BossRaidState&, w: world::World&, previously
 // so all modified blocks (20 inner end_portal basin blocks around the central bedrock pillar,
 // rim/base bedrock, and cardinal wall_torches) are recorded in w.block_changes for client broadcast.
 fn stamp_end_exit_podium(w: world::World&, dim: i32, podium_y: i32, active: bool) {
-    if dim != world::DIM_END {
+    if dim != world::DIM_END || podium_y < -64 || podium_y > 320 {
         return;
     }
     let blk_end_portal = blocks::id_by_name("minecraft:end_portal");
@@ -148,7 +170,7 @@ fn stamp_end_exit_podium(w: world::World&, dim: i32, podium_y: i32, active: bool
                         let is_torch = dy == 2 && ((dx == 0 && (dz == -1 || dz == 1)) || (dz == 0 && (dx == -1 || dx == 1)));
                         if !is_torch {
                             let pblk = worldgen::end_podium_block_at(dx, dy, dz, active, blk_end_portal);
-                            if pblk >= 0 {
+                            if pblk >= 0 && pblk <= 65535 {
                                 world::set_block_dim(w, dim, wx, wy, wz, pblk as u16);
                             }
                         }
@@ -192,7 +214,6 @@ fn try_respawn_ender_dragon(st: BossRaidState&, w: world::World&, portal_crystal
     let spawn_y: f64 = py + boss::DRAGON_SPAWN_Y_OFFSET;
     st.dragon.y = spawn_y;
     st.has_dragon = true;
-    st.dragon_bar_added = false;
     st.dragon_last_ratio = -1.0;
     st.exit_portal_ignited = false;
     stamp_end_exit_podium(w, world::DIM_END, py, false);
@@ -202,7 +223,6 @@ fn try_respawn_ender_dragon(st: BossRaidState&, w: world::World&, portal_crystal
 fn start_wither_dim(st: BossRaidState&, x: f64, y: f64, z: f64, dim: i32) {
     st.wither = boss::spawn_wither_dim(x, y, z, dim);
     st.has_wither = true;
-    st.wither_bar_added = false;
     st.wither_last_ratio = -1.0;
 }
 
@@ -213,7 +233,6 @@ fn start_wither(st: BossRaidState&, x: f64, y: f64, z: f64) {
 fn start_wither_summoned_dim(st: BossRaidState&, x: f64, y: f64, z: f64, dim: i32) {
     st.wither = boss::spawn_wither_summoned_dim(x, y, z, dim);
     st.has_wither = true;
-    st.wither_bar_added = false;
     st.wither_last_ratio = -1.0;
 }
 
@@ -248,7 +267,6 @@ fn start_village_raid_dim(
         dim,
     );
     if idx >= 0 {
-        st.raid_bar_added = false;
         st.raid_last_progress = -1.0;
         st.raid_last_status = 0;
     }
@@ -287,6 +305,14 @@ fn raid_status_code(st: raid::RaidStatus) -> u8 {
         Defeat => 4,
         Expired => 5,
     };
+}
+
+fn tbr_raid_title_code(st: raid::RaidStatus, raiders_remaining: i32) -> u8 {
+    let base = raid_status_code(st);
+    if base == 2 && raiders_remaining > 0 && raiders_remaining <= 2 {
+        return 6;
+    }
+    return base;
 }
 
 fn clamp_unit_ratio(v: f32) -> f32 {
@@ -335,31 +361,33 @@ fn sync_boss_and_raid_bars(
             st.dragon_bar_added = true;
             st.dragon_last_ratio = ratio;
             st.last_dragon_dim = ddim;
-            st.boss_bar_events++;
+            tbr_inc_i32(st.boss_bar_events);
         } else if ddim != st.last_dragon_dim {
             crossplay::broadcast_bossbar_remove_dim(jsrv, bsrv, pmgr, st.last_dragon_dim, BOSS_DRAGON_UUID, BOSS_DRAGON_ACTOR_ID);
-            st.boss_bar_events++;
+            tbr_inc_i32(st.boss_bar_events);
             crossplay::broadcast_bossbar_add_dim(
                 jsrv, bsrv, pmgr, ddim, BOSS_DRAGON_UUID, BOSS_DRAGON_ACTOR_ID, "Ender Dragon", ratio,
                 BOSS_COLOR_PINK, BOSS_OVERLAY_NONE, BOSS_FLAG_DRAGON,
             );
             st.dragon_last_ratio = ratio;
             st.last_dragon_dim = ddim;
-            st.boss_bar_events++;
+            tbr_inc_i32(st.boss_bar_events);
         } else if abs(ratio - st.dragon_last_ratio) > 0.001 {
             crossplay::broadcast_bossbar_update_health_dim(
                 jsrv, bsrv, pmgr, ddim, BOSS_DRAGON_UUID, BOSS_DRAGON_ACTOR_ID, "Ender Dragon", ratio,
                 BOSS_COLOR_PINK, BOSS_OVERLAY_NONE,
             );
             st.dragon_last_ratio = ratio;
-            st.boss_bar_events++;
+            tbr_inc_i32(st.boss_bar_events);
         }
     } else if st.dragon_bar_added {
         crossplay::broadcast_bossbar_remove_dim(jsrv, bsrv, pmgr, st.last_dragon_dim, BOSS_DRAGON_UUID, BOSS_DRAGON_ACTOR_ID);
         st.dragon_bar_added = false;
         st.dragon_last_ratio = -1.0;
         st.has_dragon = false;
-        st.boss_bar_events++;
+        tbr_inc_i32(st.boss_bar_events);
+    } else {
+        st.has_dragon = false;
     }
 
     // 2. Wither boss bar (per-dimension)
@@ -374,31 +402,33 @@ fn sync_boss_and_raid_bars(
             st.wither_bar_added = true;
             st.wither_last_ratio = ratio;
             st.last_wither_dim = wdim;
-            st.boss_bar_events++;
+            tbr_inc_i32(st.boss_bar_events);
         } else if wdim != st.last_wither_dim {
             crossplay::broadcast_bossbar_remove_dim(jsrv, bsrv, pmgr, st.last_wither_dim, BOSS_WITHER_UUID, BOSS_WITHER_ACTOR_ID);
-            st.boss_bar_events++;
+            tbr_inc_i32(st.boss_bar_events);
             crossplay::broadcast_bossbar_add_dim(
                 jsrv, bsrv, pmgr, wdim, BOSS_WITHER_UUID, BOSS_WITHER_ACTOR_ID, "Wither", ratio,
                 BOSS_COLOR_PURPLE, BOSS_OVERLAY_NONE, BOSS_FLAG_DARK_SKY,
             );
             st.wither_last_ratio = ratio;
             st.last_wither_dim = wdim;
-            st.boss_bar_events++;
+            tbr_inc_i32(st.boss_bar_events);
         } else if abs(ratio - st.wither_last_ratio) > 0.001 {
             crossplay::broadcast_bossbar_update_health_dim(
                 jsrv, bsrv, pmgr, wdim, BOSS_WITHER_UUID, BOSS_WITHER_ACTOR_ID, "Wither", ratio,
                 BOSS_COLOR_PURPLE, BOSS_OVERLAY_NONE,
             );
             st.wither_last_ratio = ratio;
-            st.boss_bar_events++;
+            tbr_inc_i32(st.boss_bar_events);
         }
     } else if st.wither_bar_added {
         crossplay::broadcast_bossbar_remove_dim(jsrv, bsrv, pmgr, st.last_wither_dim, BOSS_WITHER_UUID, BOSS_WITHER_ACTOR_ID);
         st.wither_bar_added = false;
         st.wither_last_ratio = -1.0;
         st.has_wither = false;
-        st.boss_bar_events++;
+        tbr_inc_i32(st.boss_bar_events);
+    } else {
+        st.has_wither = false;
     }
 
     // 3. Active Raid boss bar (raid::raid_boss_bar -> Java 9 / Bedrock 0x4A, per-dimension)
@@ -412,7 +442,7 @@ fn sync_boss_and_raid_bars(
     if active_ridx >= 0 {
         let bb = raid::raid_boss_bar(st.raid_mgr.raids[active_ridx]);
         let rprog = clamp_unit_ratio(bb.progress);
-        let scode = raid_status_code(st.raid_mgr.raids[active_ridx].status);
+        let scode = tbr_raid_title_code(st.raid_mgr.raids[active_ridx].status, bb.raiders_remaining);
         if !st.raid_bar_added {
             crossplay::broadcast_bossbar_add_dim(
                 jsrv, bsrv, pmgr, bb.dim, BOSS_RAID_UUID, BOSS_RAID_ACTOR_ID, bb.title_key, rprog,
@@ -422,10 +452,10 @@ fn sync_boss_and_raid_bars(
             st.raid_last_progress = rprog;
             st.raid_last_status = scode;
             st.last_raid_dim = bb.dim;
-            st.boss_bar_events++;
+            tbr_inc_i32(st.boss_bar_events);
         } else if bb.dim != st.last_raid_dim {
             crossplay::broadcast_bossbar_remove_dim(jsrv, bsrv, pmgr, st.last_raid_dim, BOSS_RAID_UUID, BOSS_RAID_ACTOR_ID);
-            st.boss_bar_events++;
+            tbr_inc_i32(st.boss_bar_events);
             crossplay::broadcast_bossbar_add_dim(
                 jsrv, bsrv, pmgr, bb.dim, BOSS_RAID_UUID, BOSS_RAID_ACTOR_ID, bb.title_key, rprog,
                 bb.color, bb.overlay, 0,
@@ -433,7 +463,7 @@ fn sync_boss_and_raid_bars(
             st.raid_last_progress = rprog;
             st.raid_last_status = scode;
             st.last_raid_dim = bb.dim;
-            st.boss_bar_events++;
+            tbr_inc_i32(st.boss_bar_events);
         } else {
             if abs(rprog - st.raid_last_progress) > 0.001 {
                 crossplay::broadcast_bossbar_update_health_dim(
@@ -441,14 +471,14 @@ fn sync_boss_and_raid_bars(
                     bb.color, bb.overlay,
                 );
                 st.raid_last_progress = rprog;
-                st.boss_bar_events++;
+                tbr_inc_i32(st.boss_bar_events);
             }
             if scode != st.raid_last_status {
                 crossplay::broadcast_bossbar_update_title_dim(
                     jsrv, bsrv, pmgr, bb.dim, BOSS_RAID_UUID, BOSS_RAID_ACTOR_ID, bb.title_key,
                 );
                 st.raid_last_status = scode;
-                st.boss_bar_events++;
+                tbr_inc_i32(st.boss_bar_events);
             }
         }
     } else if st.raid_bar_added {
@@ -456,13 +486,13 @@ fn sync_boss_and_raid_bars(
         st.raid_bar_added = false;
         st.raid_last_progress = -1.0;
         st.raid_last_status = 0;
-        st.boss_bar_events++;
+        tbr_inc_i32(st.boss_bar_events);
     }
 }
 
 fn find_target_player_in_dim(players: player::Manager&, dim: i32) -> bool, f64, f64, f64 {
     for &p in players.players {
-        if p.online && p.alive && p.dim == dim {
+        if p.online && p.alive && p.dim == dim && tbr_finite_pos(p.x, p.y, p.z) {
             return true, p.x, p.y, p.z;
         }
     }
@@ -471,15 +501,17 @@ fn find_target_player_in_dim(players: player::Manager&, dim: i32) -> bool, f64, 
 
 fn count_villagers_in_dim(mobs: mob::Store&, dim: i32) -> i32, f64, f64, f64 {
     var cnt: i32 = 0;
-    var vx:  f64 = 0.0;
-    var vy:  f64 = 64.0;
-    var vz:  f64 = 0.0;
+    var has_pos = false;
+    var vx: f64 = 0.0;
+    var vy: f64 = 64.0;
+    var vz: f64 = 0.0;
     for &m in mobs.mobs {
         if m.alive && m.species == mob::MOB_VILLAGER && m.dim == dim {
-            if cnt == 0 {
+            if !has_pos && tbr_finite_pos(m.x, m.y, m.z) {
                 vx = m.x;
                 vy = m.y;
                 vz = m.z;
+                has_pos = true;
             }
             cnt++;
         }
@@ -500,11 +532,15 @@ fn find_village_golem_cluster_dim(
     for i in mobs.mobs.len {
         let anchor .= mobs.mobs[i];
         if !anchor.alive || anchor.dim != dim || anchor.species != mob::MOB_VILLAGER { continue; }
+        let ok_ax, ax_i = tbr_floor_coord_i32(anchor.x, -30000000.0, 30000000.0);
+        let ok_ay, ay_i = tbr_floor_coord_i32(anchor.y, -64.0, 320.0);
+        let ok_az, az_i = tbr_floor_coord_i32(anchor.z, -30000000.0, 30000000.0);
+        if !ok_ax || !ok_ay || !ok_az { continue; }
         var cluster_cnt: i32 = 0;
         var has_panic = false;
         for j in mobs.mobs.len {
             let m .= mobs.mobs[j];
-            if !m.alive || m.dim != dim { continue; }
+            if !m.alive || m.dim != dim || !tbr_finite_pos(m.x, m.y, m.z) { continue; }
             let dx = m.x - anchor.x;
             let dy = m.y - anchor.y;
             let dz = m.z - anchor.z;
@@ -521,31 +557,29 @@ fn find_village_golem_cluster_dim(
         // Require a nearby bed within +/-4 blocks horizontally and +/-2 vertically as sleep evidence.
         var has_bed = false;
         var bname: u8[>..] = [];
-        let bx0 = (anchor.x as i32) - 4;
-        let by0 = (anchor.y as i32) - 1;
-        let bz0 = (anchor.z as i32) - 4;
+        let bx0 = ax_i - 4;
+        let by0 = ay_i - 1;
+        let bz0 = az_i - 4;
         var by = by0;
         while by <= by0 + 2 && !has_bed {
-            var bz = bz0;
-            while bz <= bz0 + 8 && !has_bed {
-                var bx = bx0;
-                while bx <= bx0 + 8 {
-                    let bid = world::get_block_dim(w, dim, bx, by, bz);
-                    if bid != blocks::AIR {
-                        bname.clear();
-                        blocks::append_name(bid, bname);
-                        if bname.len >= 4 && bname[bname.len - 4..] == "_bed" {
-                            has_bed = true;
-                            break;
+            if by >= -64 && by <= 319 {
+                var bz = bz0;
+                while bz <= bz0 + 8 && !has_bed {
+                    var bx = bx0;
+                    while bx <= bx0 + 8 {
+                        let bid = world::get_block_dim(w, dim, bx, by, bz);
+                        if bid != blocks::AIR {
+                            bname.clear();
+                            blocks::append_name(bid, bname);
+                            if bname.len >= 4 && bname[bname.len - 4..] == "_bed" {
+                                has_bed = true;
+                                break;
+                            }
                         }
+                        bx++;
                     }
-                    if false {
-                        has_bed = true;
-                        break;
-                    }
-                    bx++;
+                    bz++;
                 }
-                bz++;
             }
             by++;
         }
@@ -571,7 +605,7 @@ fn try_spawn_village_golem_in_dim(
     if vcnt >= mob::IRON_GOLEM_MIN_VILLAGERS && slept && panic_or_gossip {
         let gid = mob::try_spawn_village_iron_golem_dim(mobs, w, dim, vx, vy, vz, vcnt, slept, panic_or_gossip, st.rng_state);
         if gid >= 0 {
-            st.golems_spawned++;
+            tbr_inc_i32(st.golems_spawned);
         }
     }
 }
@@ -585,7 +619,7 @@ fn tick_boss_raid_and_spawners(
     java_srv:   java_proto::Server&,
     has_online: bool,
 ) {
-    let has_active_boss = (st.has_dragon && st.dragon.alive) || (st.has_wither && st.wither.alive);
+    var has_active_boss = (st.has_dragon && st.dragon.alive) || (st.has_wither && st.wither.alive);
     var has_active_raid = false;
     for &r in st.raid_mgr.raids {
         if r.active {
@@ -593,11 +627,21 @@ fn tick_boss_raid_and_spawners(
             break;
         }
     }
+    let pending_dragon_respawn = java_proto::has_pending_end_dragon_respawn();
     let run_spawners = has_online && rt.cfg.world.spawn_mobs;
-    let need_bars = st.has_dragon || st.dragon_bar_added || st.has_wither || st.wither_bar_added || st.raid_bar_added || has_active_raid;
+    var need_bars = st.has_dragon || st.dragon_bar_added || st.has_wither || st.wither_bar_added || st.raid_bar_added || has_active_raid;
     let check_raid_omen = has_online && !command::g_gamerules.disable_raids && mobs.mobs.len > 0;
-    if !has_active_boss && !has_active_raid && !need_bars && !run_spawners && !check_raid_omen {
+    if !has_active_boss && !has_active_raid && !need_bars && !run_spawners && !check_raid_omen && !pending_dragon_respawn {
         return;
+    }
+
+    if pending_dragon_respawn && (!st.has_dragon || !st.dragon.alive) {
+        let crystals = java_proto::consume_pending_end_dragon_respawn(w.seed);
+        if crystals > 0 && try_respawn_ender_dragon(st, w, crystals) {
+            flush_podium_block_changes(rt, w, players, java_srv);
+            has_active_boss = true;
+            need_bars = true;
+        }
     }
 
     // Single collapsed pass over players.players: per-dimension first alive target + Raid Omen presence.
@@ -610,13 +654,15 @@ fn tick_boss_raid_and_spawners(
     if has_active_boss || run_spawners || check_raid_omen {
         for &p in players.players {
             if !p.online || !p.alive { continue; }
-            has_target = true;
-            let ds = dim_slot(p.dim);
-            if ds >= 0 && !dim_has_player[ds] {
-                dim_has_player[ds] = true;
-                dim_px[ds] = p.x;
-                dim_py[ds] = p.y;
-                dim_pz[ds] = p.z;
+            if tbr_finite_pos(p.x, p.y, p.z) {
+                has_target = true;
+                let ds = dim_slot(p.dim);
+                if ds >= 0 && !dim_has_player[ds] {
+                    dim_has_player[ds] = true;
+                    dim_px[ds] = p.x;
+                    dim_py[ds] = p.y;
+                    dim_pz[ds] = p.z;
+                }
             }
             if check_raid_omen && !has_raid_omen_player {
                 if player::effect_amplifier(p, player::EFFECT_RAID_OMEN) >= 0 {
@@ -636,21 +682,23 @@ fn tick_boss_raid_and_spawners(
     let golem_due = run_spawners && has_target && (st.golem_check_ticks + 1 >= VILLAGE_GOLEM_CHECK_INTERVAL);
 
     // Single collapsed pass over mobs.mobs ONLY when a raid, Raid Omen player, due patrol, or golem check needs villager counts.
-    var villager_cnt: i32    = 0;
-    var dim_vcnt:     i32[3] = [0; 3];
-    var dim_vx:       f64[3] = [0.0; 3];
-    var dim_vy:       f64[3] = [64.0, 64.0, 64.0];
-    var dim_vz:       f64[3] = [0.0; 3];
+    var villager_cnt: i32     = 0;
+    var dim_vcnt:     i32[3]  = [0; 3];
+    var dim_vpos:     bool[3] = [false; 3];
+    var dim_vx:       f64[3]  = [0.0; 3];
+    var dim_vy:       f64[3]  = [64.0, 64.0, 64.0];
+    var dim_vz:       f64[3]  = [0.0; 3];
     if mobs.mobs.len > 0 && (has_raid_omen_player || has_active_raid || patrol_due || golem_due) {
         for &m in mobs.mobs {
             if m.alive && m.species == mob::MOB_VILLAGER {
                 villager_cnt++;
                 let ds = dim_slot(m.dim);
                 if ds >= 0 {
-                    if dim_vcnt[ds] == 0 {
+                    if !dim_vpos[ds] && tbr_finite_pos(m.x, m.y, m.z) {
                         dim_vx[ds] = m.x;
                         dim_vy[ds] = m.y;
                         dim_vz[ds] = m.z;
+                        dim_vpos[ds] = true;
                     }
                     dim_vcnt[ds]++;
                 }
@@ -686,12 +734,12 @@ fn tick_boss_raid_and_spawners(
             dtz = fz;
         }
         let fired_fb = boss::tick_dragon_dim(st.dragon, dtx, dty, dtz, d_has_tgt, st.rng_state, st.dragon.dim);
-        if fired_fb && d_has_tgt {
+        if fired_fb && d_has_tgt && tbr_finite_pos(st.dragon.x, st.dragon.y, st.dragon.z) {
             let fdx = dtx - st.dragon.x;
             let fdy = (dty + 1.0) - st.dragon.y;
             let fdz = dtz - st.dragon.z;
             let flen = sqrt(fdx * fdx + fdy * fdy + fdz * fdz);
-            if flen > 0.001 {
+            if is_finite(flen) && flen > 0.001 {
                 let spd = 1.0 / flen;
                 let _ = combat_sim::spawn_projectile_kind_dim(
                     combat_sim::g_projectiles,
@@ -738,7 +786,7 @@ fn tick_boss_raid_and_spawners(
             wtz = fz;
         }
         let sk, fired_skull, exploded = boss::tick_wither_dim(st.wither, wtx, wty, wtz, w_has_tgt, false, st.rng_state, st.wither.dim);
-        if fired_skull {
+        if fired_skull && tbr_finite_pos(sk.x, sk.y, sk.z) && tbr_finite_pos(sk.dx, sk.dy, sk.dz) {
             let eff_ticks = boss::wither_skull_effect_ticks(w.difficulty);
             let eff_id = if eff_ticks > 0 { player::EFFECT_WITHER } else { player::EFFECT_NONE };
             let eff_amp: u8 = if eff_ticks > 0 { 1 } else { 0 };
@@ -754,7 +802,7 @@ fn tick_boss_raid_and_spawners(
                 sk.dim,
             );
         }
-        if exploded {
+        if exploded && tbr_finite_pos(st.wither.x, st.wither.y, st.wither.z) {
             crossplay::broadcast_explosion_dim(
                 java_srv, rt.bedrock_srv, players, st.wither.dim,
                 st.wither.x, st.wither.y, st.wither.z, boss::WITHER_SPAWN_EXPLOSION_POWER,
@@ -763,6 +811,7 @@ fn tick_boss_raid_and_spawners(
     }
 
     // 2. Trigger & tick village raids when players carry Raid Omen near villagers (per-dimension).
+    let diff_u8 = tbr_clamp_difficulty_u8(w.difficulty);
     if has_raid_omen_player && villager_cnt > 0 {
         for &p in players.players {
             if !p.online || !p.alive { continue; }
@@ -794,13 +843,14 @@ fn tick_boss_raid_and_spawners(
                         omen_level,
                         p_vx, p_vy, p_vz,
                         p_vcnt,
-                        w.difficulty as u8,
+                        diff_u8,
                         p.dim,
                         p.dim,
                     );
                     if ridx >= 0 {
                         let _ = player::remove_effect(p, player::EFFECT_RAID_OMEN);
                         has_active_raid = true;
+                        need_bars = true;
                     }
                 }
             }
@@ -839,7 +889,7 @@ fn tick_boss_raid_and_spawners(
             let pat, spawned_pat = raid::try_spawn_patrol_dim(
                 st.patrol_spawner,
                 w.daytime,
-                w.difficulty as u8,
+                diff_u8,
                 1.0,
                 dim_vcnt[0] > 0,
                 command::g_gamerules.do_patrol_spawning,
@@ -848,17 +898,23 @@ fn tick_boss_raid_and_spawners(
                 world::DIM_OVERWORLD,
             );
             if spawned_pat {
+                var spawned_any = false;
                 for pm in pat.members {
-                    let _ = mob::spawn_by_name_dim(mobs, "pillager", pm.x, pm.y, pm.z, pm.dim);
+                    if mob::spawn_by_name_dim(mobs, "pillager", pm.x, pm.y, pm.z, pm.dim) >= 0 {
+                        spawned_any = true;
+                    }
                 }
-                st.patrols_spawned++;
+                if spawned_any {
+                    tbr_inc_i32(st.patrols_spawned);
+                }
             }
         }
 
         if has_ow_target && command::g_gamerules.do_trader_spawning {
             if villager::tick_wandering_trader_spawner(st.trader_spawner, st.rng_state) {
-                let _ = mob::spawn_by_name_dim(mobs, "wandering_trader", ow_tx + 8.0, ow_ty, ow_tz + 8.0, world::DIM_OVERWORLD);
-                st.traders_spawned++;
+                if mob::spawn_by_name_dim(mobs, "wandering_trader", ow_tx + 8.0, ow_ty, ow_tz + 8.0, world::DIM_OVERWORLD) >= 0 {
+                    tbr_inc_i32(st.traders_spawned);
+                }
             }
         }
 
@@ -871,7 +927,7 @@ fn tick_boss_raid_and_spawners(
                     let gid = mob::try_spawn_village_iron_golem_dim(
                         mobs, w, world::DIM_OVERWORLD, vx, vy, vz, vcnt, slept, panic_or_gossip, st.rng_state,
                     );
-                    if gid >= 0 { st.golems_spawned++; }
+                    if gid >= 0 { tbr_inc_i32(st.golems_spawned); }
                 }
             }
         }

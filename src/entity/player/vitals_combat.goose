@@ -135,7 +135,7 @@ fn apply_damage(p: Player&, raw_damage: f64, is_crit: bool, bypass_armor: bool) 
 // Vanilla 1.9+ attack cooldown progress & multiplier for the player's currently held weapon (with Haste/Fatigue).
 fn attack_cooldown_period_for_item(p: Player&, item_id: u16) -> f64 {
     let spd = combat::attack_speed(item_id) * attack_speed_multiplier(p);
-    if spd <= 0.0 { return 0.0; }
+    if !is_finite(spd) || spd <= 0.0 { return 0.0; }
     return 20.0 / spd;
 }
 
