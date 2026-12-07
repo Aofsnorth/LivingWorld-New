@@ -2,6 +2,7 @@
 // and advancement notifications (Java deltas, Bedrock toasts, XP rewards, chat announcements).
 namespace crossplay;
 
+import std;
 import math;
 import protocol.codec;
 import protocol.java;
@@ -89,6 +90,15 @@ fn reset_effect_sync_state() {
     g_effect_sync_entries.clear();
 }
 
+fn xpsp_sanitize_nonneg_f32(v: f32) -> f32 {
+    if !is_finite(v) || v < 0.0 { return 0.0; }
+    return v;
+}
+
+fn xpsp_coords_finite(x: f64, y: f64, z: f64) -> bool {
+    return is_finite(x) && is_finite(y) && is_finite(z);
+}
+
 // Encode and send Bedrock UpdateAttributes (0x1D) with `minecraft:absorption` to the owning peer,
 // updating `synced_absorption` and `synced_max_absorption` so mid-effect and clear deltas stay in sync.
 fn send_bedrock_absorption_update(
@@ -99,10 +109,11 @@ fn send_bedrock_absorption_update(
 ) {
     if pi < 0 || pi >= pmgr.players.len { return; }
     let peid = pmgr.players[pi].entity_id;
-    let raw_abs = pmgr.players[pi].absorption;
-    let raw_max = pmgr.players[pi].max_absorption;
-    let cur_abs: f32 = if raw_abs > 0.0 { raw_abs } else { 0.0 };
-    var attr_max: f32 = if raw_max > BEDROCK_ABSORPTION_DEF_MAX { raw_max } else { BEDROCK_ABSORPTION_DEF_MAX };
+    let cur_abs = xpsp_sanitize_nonneg_f32(pmgr.players[pi].absorption);
+    let safe_max = xpsp_sanitize_nonneg_f32(pmgr.players[pi].max_absorption);
+    pmgr.players[pi].absorption = cur_abs;
+    pmgr.players[pi].max_absorption = safe_max;
+    var attr_max: f32 = if safe_max > BEDROCK_ABSORPTION_DEF_MAX { safe_max } else { BEDROCK_ABSORPTION_DEF_MAX };
     if cur_abs > attr_max { attr_max = cur_abs; }
     let rid: i64 = peid;
     g_sync_battr_body.clear();
@@ -127,8 +138,8 @@ fn send_bedrock_absorption_update(
             break;
         }
     }
-    pmgr.players[pi].synced_absorption = raw_abs;
-    pmgr.players[pi].synced_max_absorption = raw_max;
+    pmgr.players[pi].synced_absorption = cur_abs;
+    pmgr.players[pi].synced_max_absorption = safe_max;
 }
 
 fn is_push_participant_at(pmgr: player::Manager&, i: i64) -> bool {
@@ -147,10 +158,11 @@ fn finalize_player_push_motion(
     lm_vz:    f64,
     tick:     u64,
 ) -> PlayerPushMotion {
+    if !is_finite(acc_x_in) || !is_finite(acc_z_in) { return PlayerPushMotion {}; }
     var acc_x = acc_x_in;
     var acc_z = acc_z_in;
     var push_mag = sqrt(acc_x * acc_x + acc_z * acc_z);
-    if push_mag < PLAYER_PUSH_MIN_EPS { return PlayerPushMotion {}; }
+    if !is_finite(push_mag) || push_mag < PLAYER_PUSH_MIN_EPS { return PlayerPushMotion {}; }
     if push_mag > PLAYER_PUSH_MAX_SPEED {
         let scale = PLAYER_PUSH_MAX_SPEED / push_mag;
         acc_x *= scale;
@@ -162,6 +174,7 @@ fn finalize_player_push_motion(
     var cur_vy: f64 = 0.0;
     var cur_vz: f64 = 0.0;
     if tick >= lm_tick && (tick - lm_tick) <= PLAYER_PUSH_MOVE_STALE {
+        if !xpsp_coords_finite(lm_vx, lm_vy, lm_vz) { return PlayerPushMotion {}; }
         cur_vx = lm_vx;
         cur_vy = lm_vy;
         cur_vz = lm_vz;
@@ -176,7 +189,7 @@ fn finalize_player_push_motion(
     var out_vx = cur_vx + acc_x;
     var out_vz = cur_vz + acc_z;
     let out_mag = sqrt(out_vx * out_vx + out_vz * out_vz);
-    if (out_mag - out_mag) != 0.0 { return PlayerPushMotion {}; }
+    if !is_finite(out_mag) || !is_finite(out_vx) || !is_finite(out_vz) { return PlayerPushMotion {}; }
     if out_mag > PLAYER_PUSH_TOTAL_MAX {
         let clamp_s = PLAYER_PUSH_TOTAL_MAX / out_mag;
         out_vx *= clamp_s;
@@ -204,6 +217,7 @@ fn compute_player_push_motion(pmgr: player::Manager&, idx: i64, tick: u64) -> Pl
     let pi_x = pi.x;
     let pi_y = pi.y;
     let pi_z = pi.z;
+    if !xpsp_coords_finite(pi_x, pi_y, pi_z) { return PlayerPushMotion {}; }
     let pi_dim = pi.dim;
     let pi_eid = pi.entity_id;
     let pi_lm_tick = pi.last_move_tick;
@@ -220,6 +234,7 @@ fn compute_player_push_motion(pmgr: player::Manager&, idx: i64, tick: u64) -> Pl
         let pj .= pmgr.players[j];
         if !pj.online || !pj.alive || pj.gamemode == GAMEMODE_SPECTATOR || pj.sleeping || pj.riding_entity_id > 0 { continue; }
         if pj.dim != pi_dim { continue; }
+        if !xpsp_coords_finite(pj.x, pj.y, pj.z) { continue; }
         if abs(pj.y - pi_y) >= PLAYER_PUSH_VERT_RANGE { continue; }
         let dx = pi_x - pj.x;
         let dz = pi_z - pj.z;
@@ -334,6 +349,10 @@ fn sync_player_effects(
             g_effect_sync_players[pi].entity_id = peid;
             g_effect_sync_players[pi].active = true;
         }
+        pmgr.players[pi].absorption = xpsp_sanitize_nonneg_f32(pmgr.players[pi].absorption);
+        pmgr.players[pi].max_absorption = xpsp_sanitize_nonneg_f32(pmgr.players[pi].max_absorption);
+        if !is_finite(pmgr.players[pi].synced_absorption) { pmgr.players[pi].synced_absorption = 0.0; }
+        if !is_finite(pmgr.players[pi].synced_max_absorption) { pmgr.players[pi].synced_max_absorption = 0.0; }
         if pmgr.players[pi].effects.len == 0 && pmgr.players[pi].synced_effect_mask == 0
             && pmgr.players[pi].absorption == pmgr.players[pi].synced_absorption && pmgr.players[pi].max_absorption == pmgr.players[pi].synced_max_absorption {
             continue;

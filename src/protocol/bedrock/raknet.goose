@@ -432,7 +432,7 @@ fn has_active_peers(s: Server&) -> bool {
 
 fn has_spawned_peers(s: Server&) -> bool {
     for i in s.peers.len {
-        if s.peers[i].active && s.peers[i].spawned && s.peers[i].port > 0 { return true; }
+        if s.peers[i].active && !s.peers[i].pending_disconnect && s.peers[i].spawned && s.peers[i].port > 0 { return true; }
     }
     return false;
 }
@@ -687,7 +687,7 @@ fn broadcast_weather(s: Server&, raining: bool, thundering: bool) {
 fn broadcast_game_packet(s: Server&, batch_payload: const u8[:]) {
     if s.udp_fd < 0 { return; }
     for i in s.peers.len {
-        if s.peers[i].active && s.peers[i].spawned && s.peers[i].port > 0 {
+        if s.peers[i].active && !s.peers[i].pending_disconnect && s.peers[i].spawned && s.peers[i].port > 0 {
             send_reliable(s, i, batch_payload);
         }
     }
@@ -696,7 +696,7 @@ fn broadcast_game_packet(s: Server&, batch_payload: const u8[:]) {
 fn broadcast_game_packet_except(s: Server&, exclude_idx: i64, batch_payload: const u8[:]) {
     if s.udp_fd < 0 { return; }
     for i in s.peers.len {
-        if i != exclude_idx && s.peers[i].active && s.peers[i].spawned && s.peers[i].port > 0 {
+        if i != exclude_idx && s.peers[i].active && !s.peers[i].pending_disconnect && s.peers[i].spawned && s.peers[i].port > 0 {
             send_reliable(s, i, batch_payload);
         }
     }
@@ -705,7 +705,7 @@ fn broadcast_game_packet_except(s: Server&, exclude_idx: i64, batch_payload: con
 fn broadcast_game_packet_dim(s: Server&, dim: i32, batch_payload: const u8[:]) {
     if s.udp_fd < 0 { return; }
     for i in s.peers.len {
-        if s.peers[i].active && s.peers[i].spawned && s.peers[i].port > 0 && s.peers[i].current_dim == dim {
+        if s.peers[i].active && !s.peers[i].pending_disconnect && s.peers[i].spawned && s.peers[i].port > 0 && s.peers[i].current_dim == dim {
             send_reliable(s, i, batch_payload);
         }
     }
@@ -714,7 +714,7 @@ fn broadcast_game_packet_dim(s: Server&, dim: i32, batch_payload: const u8[:]) {
 fn broadcast_game_packet_except_dim(s: Server&, dim: i32, exclude_idx: i64, batch_payload: const u8[:]) {
     if s.udp_fd < 0 { return; }
     for i in s.peers.len {
-        if i != exclude_idx && s.peers[i].active && s.peers[i].spawned && s.peers[i].port > 0 && s.peers[i].current_dim == dim {
+        if i != exclude_idx && s.peers[i].active && !s.peers[i].pending_disconnect && s.peers[i].spawned && s.peers[i].port > 0 && s.peers[i].current_dim == dim {
             send_reliable(s, i, batch_payload);
         }
     }
@@ -739,12 +739,13 @@ fn split_peer(peer: const u8[:]) -> const u8[:], i32 {
         host = host[1..host.len - 1];
     }
     let port_str = peer[colon + 1..];
+    if port_str.len == 0 { return host, 0; }
     var port: i32 = 0;
     for i in port_str.len {
         let c = port_str[i];
-        if c >= '0' && c <= '9' {
-            port = port * 10 + (c - '0');
-        }
+        if c < '0' || c > '9' { return host, 0; }
+        port = port * 10 + (c - '0');
+        if port > 65535 { return host, 0; }
     }
     return host, port;
 }

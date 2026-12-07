@@ -19,7 +19,6 @@ const DEFAULT_WORLDBORDER_DIAMETER: f64 = 59999968.0;
 const DEFAULT_WORLDBORDER_WARN_D:   i32 = 5;
 const DEFAULT_WORLDBORDER_WARN_T:   i32 = 15;
 const PL9_BOSS_ACTOR_ID_BASE:       i64 = 900000;
-const PL9_BEDROCK_PARTICLE_MAX_FAN: i32 = 8;
 
 struct Pl9SyncedObjective {
     name:         u8[..128] = "",
@@ -63,6 +62,7 @@ var g_pl9_bed_pkt:            u8[>..]                 = [];
 
 fn reset_pl9_protocol_sync() {
     reset_scoreboard_sync_cache();
+    reset_bossbar_sync_cache();
     g_pl9_last_obj_len = 0;
     g_pl9_last_score_len = 0;
     g_pl9_last_score_rev = 0;
@@ -81,6 +81,25 @@ fn reset_pl9_protocol_sync() {
     g_pl9_last_wb_diam = DEFAULT_WORLDBORDER_DIAMETER;
     g_pl9_last_wb_warn_d = DEFAULT_WORLDBORDER_WARN_D;
     g_pl9_last_wb_warn_t = DEFAULT_WORLDBORDER_WARN_T;
+    g_pl9_java_pkt.clear();
+    g_pl9_java_body.clear();
+    g_pl9_bed_pkt.clear();
+}
+
+fn xpp9_clamp_nonneg_i32(v: i32) -> i32 {
+    return if v < 0 { 0 } else { v };
+}
+
+fn xpp9_finite_f32(v: f64) -> f32 {
+    return if is_finite(v) { v as f32 } else { 0.0 };
+}
+
+fn xpp9_finite_nonneg_f32(v: f32) -> f32 {
+    return if is_finite(v) && v >= 0.0 { v } else { 0.0 };
+}
+
+fn xpp9_finite_pos_f32(v: f32, fallback: f32) -> f32 {
+    return if is_finite(v) && v > 0.0 { v } else { fallback };
 }
 
 fn pl9_bytes_eq(a: const u8[:], b: const u8[:]) -> bool {
@@ -314,12 +333,15 @@ fn pl9_sync_titles_targeted(jsrv: java_proto::Server&, bsrv: bedrock_proto::Serv
     if command::g_pl9_store.title_events.len > 0 {
         for ev in command::g_pl9_store.title_events {
             let is_targeted = has_pmgr && ev.target.len > 0 && !pl9_bytes_eq(ev.target, "@a");
+            let fade_in = xpp9_clamp_nonneg_i32(ev.fade_in);
+            let stay = xpp9_clamp_nonneg_i32(ev.stay);
+            let fade_out = xpp9_clamp_nonneg_i32(ev.fade_out);
             if ev.kind == "actionbar" {
                 if is_targeted {
                     g_pl9_java_pkt.clear();
-                    g_cui_jbody.clear();
-                    write_java_nbt_string_component(g_cui_jbody, ev.text);
-                    codec::frame_java_packet(g_pl9_java_pkt, JAVA_CB_PLAY_SET_ACTION_BAR, g_cui_jbody);
+                    g_pl9_java_body.clear();
+                    write_java_nbt_string_component(g_pl9_java_body, ev.text);
+                    codec::frame_java_packet(g_pl9_java_pkt, JAVA_CB_PLAY_SET_ACTION_BAR, g_pl9_java_body);
                     pl9_send_java_targeted(jsrv, pmgr, ev.target, g_pl9_java_pkt);
                     g_pl9_bed_pkt.clear();
                     bedrock_packets::encode_set_title(g_pl9_bed_pkt, bedrock_packets::TITLE_ACTIONBAR, ev.text, 0, ACTIONBAR_STAY_TICKS, 0);
@@ -330,11 +352,11 @@ fn pl9_sync_titles_targeted(jsrv: java_proto::Server&, bsrv: bedrock_proto::Serv
                 emitted++;
             } else if ev.kind == "title" {
                 g_pl9_java_pkt.clear();
-                g_cui_jbody.clear();
-                write_java_nbt_string_component(g_cui_jbody, ev.text);
-                codec::frame_java_packet(g_pl9_java_pkt, JAVA_CB_PLAY_SET_TITLE_TEXT, g_cui_jbody);
+                g_pl9_java_body.clear();
+                write_java_nbt_string_component(g_pl9_java_body, ev.text);
+                codec::frame_java_packet(g_pl9_java_pkt, JAVA_CB_PLAY_SET_TITLE_TEXT, g_pl9_java_body);
                 g_pl9_bed_pkt.clear();
-                bedrock_packets::encode_set_title(g_pl9_bed_pkt, bedrock_packets::TITLE_SET_TITLE, ev.text, ev.fade_in, ev.stay, ev.fade_out);
+                bedrock_packets::encode_set_title(g_pl9_bed_pkt, bedrock_packets::TITLE_SET_TITLE, ev.text, fade_in, stay, fade_out);
                 if is_targeted {
                     pl9_send_java_targeted(jsrv, pmgr, ev.target, g_pl9_java_pkt);
                     pl9_send_bedrock_targeted(bsrv, pmgr, ev.target, g_pl9_bed_pkt);
@@ -345,11 +367,11 @@ fn pl9_sync_titles_targeted(jsrv: java_proto::Server&, bsrv: bedrock_proto::Serv
                 emitted++;
             } else if ev.kind == "subtitle" {
                 g_pl9_java_pkt.clear();
-                g_cui_jbody.clear();
-                write_java_nbt_string_component(g_cui_jbody, ev.text);
-                codec::frame_java_packet(g_pl9_java_pkt, JAVA_CB_PLAY_SET_SUBTITLE_TEXT, g_cui_jbody);
+                g_pl9_java_body.clear();
+                write_java_nbt_string_component(g_pl9_java_body, ev.text);
+                codec::frame_java_packet(g_pl9_java_pkt, JAVA_CB_PLAY_SET_SUBTITLE_TEXT, g_pl9_java_body);
                 g_pl9_bed_pkt.clear();
-                bedrock_packets::encode_set_title(g_pl9_bed_pkt, bedrock_packets::TITLE_SET_SUBTITLE, ev.text, ev.fade_in, ev.stay, ev.fade_out);
+                bedrock_packets::encode_set_title(g_pl9_bed_pkt, bedrock_packets::TITLE_SET_SUBTITLE, ev.text, fade_in, stay, fade_out);
                 if is_targeted {
                     pl9_send_java_targeted(jsrv, pmgr, ev.target, g_pl9_java_pkt);
                     pl9_send_bedrock_targeted(bsrv, pmgr, ev.target, g_pl9_bed_pkt);
@@ -361,17 +383,17 @@ fn pl9_sync_titles_targeted(jsrv: java_proto::Server&, bsrv: bedrock_proto::Serv
             } else if ev.kind == "times" {
                 if is_targeted {
                     g_pl9_java_pkt.clear();
-                    g_cui_jbody.clear();
-                    binary::write_i32be(g_cui_jbody, ev.fade_in);
-                    binary::write_i32be(g_cui_jbody, ev.stay);
-                    binary::write_i32be(g_cui_jbody, ev.fade_out);
-                    codec::frame_java_packet(g_pl9_java_pkt, JAVA_CB_PLAY_SET_TITLES_ANIMATION, g_cui_jbody);
+                    g_pl9_java_body.clear();
+                    binary::write_i32be(g_pl9_java_body, fade_in);
+                    binary::write_i32be(g_pl9_java_body, stay);
+                    binary::write_i32be(g_pl9_java_body, fade_out);
+                    codec::frame_java_packet(g_pl9_java_pkt, JAVA_CB_PLAY_SET_TITLES_ANIMATION, g_pl9_java_body);
                     pl9_send_java_targeted(jsrv, pmgr, ev.target, g_pl9_java_pkt);
                     g_pl9_bed_pkt.clear();
-                    bedrock_packets::encode_set_title(g_pl9_bed_pkt, bedrock_packets::TITLE_SET_DURATIONS, "", ev.fade_in, ev.stay, ev.fade_out);
+                    bedrock_packets::encode_set_title(g_pl9_bed_pkt, bedrock_packets::TITLE_SET_DURATIONS, "", fade_in, stay, fade_out);
                     pl9_send_bedrock_targeted(bsrv, pmgr, ev.target, g_pl9_bed_pkt);
                 } else {
-                    broadcast_title(jsrv, bsrv, "", "", ev.fade_in, ev.stay, ev.fade_out);
+                    broadcast_title(jsrv, bsrv, "", "", fade_in, stay, fade_out);
                 }
                 emitted++;
             } else if ev.kind == "clear" || ev.kind == "reset" {
@@ -419,6 +441,8 @@ fn pl9_encode_sound_packets(
         let bed_sound = pl9_map_java_sound_to_bedrock(sound);
         bedrock_packets::encode_stop_sound(g_pl9_bed_pkt, bed_sound, sound.len == 0);
     } else {
+        let vol = xpp9_finite_nonneg_f32(volume);
+        let pit = xpp9_finite_pos_f32(pitch, 1.0);
         g_pl9_java_pkt.clear();
         java_packets::encode_sound(
             g_pl9_java_pkt,
@@ -427,8 +451,8 @@ fn pl9_encode_sound_packets(
             x,
             y,
             z,
-            volume,
-            pitch,
+            vol,
+            pit,
             0,
         );
         g_pl9_bed_pkt.clear();
@@ -439,8 +463,8 @@ fn pl9_encode_sound_packets(
             x as f32,
             y as f32,
             z as f32,
-            volume,
-            pitch,
+            vol,
+            pit,
         );
     }
 }
@@ -459,7 +483,7 @@ fn pl9_encode_java_particle(
 ) {
     let pid = if particle_id >= 0 { particle_id } else { java_packets::PARTICLE_TYPE_DAMAGE_INDICATOR };
     g_pl9_java_pkt.clear();
-    let sp = speed as f32;
+    let sp = xpp9_finite_f32(speed);
     java_packets::encode_level_particles_with_override(
         g_pl9_java_pkt,
         pid,
@@ -468,13 +492,13 @@ fn pl9_encode_java_particle(
         x,
         y,
         z,
-        dx as f32,
-        dy as f32,
-        dz as f32,
+        xpp9_finite_f32(dx),
+        xpp9_finite_f32(dy),
+        xpp9_finite_f32(dz),
         sp,
         sp,
         sp,
-        count,
+        xpp9_clamp_nonneg_i32(count),
     );
 }
 
@@ -612,15 +636,19 @@ fn pl9_sync_global_state(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
 
         var ri: i64 = 0;
         while ri < g_pl9_synced_scores.len {
-            if pl9_find_store_score(g_pl9_synced_scores[ri].holder, g_pl9_synced_scores[ri].objective) < 0 {
-                broadcast_scoreboard_reset_score(
-                    jsrv,
-                    bsrv,
-                    g_pl9_synced_scores[ri].scoreboard_id,
-                    g_pl9_synced_scores[ri].objective,
-                    g_pl9_synced_scores[ri].holder,
-                );
-                emitted++;
+            let obj_synced = pl9_find_synced_obj(g_pl9_synced_scores[ri].objective) >= 0;
+            if !obj_synced
+                || pl9_find_store_score(g_pl9_synced_scores[ri].holder, g_pl9_synced_scores[ri].objective) < 0 {
+                if obj_synced {
+                    broadcast_scoreboard_reset_score(
+                        jsrv,
+                        bsrv,
+                        g_pl9_synced_scores[ri].scoreboard_id,
+                        g_pl9_synced_scores[ri].objective,
+                        g_pl9_synced_scores[ri].holder,
+                    );
+                    emitted++;
+                }
                 let last = g_pl9_synced_scores.len - 1;
                 if ri != last { g_pl9_synced_scores[ri] = g_pl9_synced_scores[last]; }
                 let _ = g_pl9_synced_scores.pop();
@@ -630,6 +658,7 @@ fn pl9_sync_global_state(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
         }
         for si in command::g_pl9_store.scores.len {
             let sc = command::g_pl9_store.scores[si];
+            if pl9_find_synced_obj(sc.objective) < 0 { continue; }
             let idx = pl9_find_synced_score(sc.holder, sc.objective);
             if idx < 0 {
                 let sid = g_pl9_next_score_id;
@@ -709,11 +738,13 @@ fn pl9_sync_global_state(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
 
     // 6. /worldborder state (Java SetBorderSize for size changes, InitializeBorder for other changes)
     let wb = command::g_worldborder;
-    if is_finite(wb.center_x) && is_finite(wb.center_z) && is_finite(wb.diameter) {
+    if is_finite(wb.center_x) && is_finite(wb.center_z) && is_finite(wb.diameter) && wb.diameter > 0.0 {
+        let warn_d = xpp9_clamp_nonneg_i32(wb.warning_dist);
+        let warn_t = xpp9_clamp_nonneg_i32(wb.warning_time);
         let wb_other_changed = wb.center_x != g_pl9_last_wb_cx
             || wb.center_z != g_pl9_last_wb_cz
-            || wb.warning_dist != g_pl9_last_wb_warn_d
-            || wb.warning_time != g_pl9_last_wb_warn_t;
+            || warn_d != g_pl9_last_wb_warn_d
+            || warn_t != g_pl9_last_wb_warn_t;
         let wb_size_changed = wb.diameter != g_pl9_last_wb_diam;
         if wb_other_changed || wb_size_changed {
             g_pl9_java_pkt.clear();
@@ -725,8 +756,8 @@ fn pl9_sync_global_state(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
                     wb.center_x,
                     wb.center_z,
                     wb.diameter,
-                    wb.warning_dist,
-                    wb.warning_time,
+                    warn_d,
+                    warn_t,
                 );
                 if wb_size_changed {
                     java_packets::encode_set_border_size(g_pl9_java_pkt, wb.diameter);
@@ -736,8 +767,8 @@ fn pl9_sync_global_state(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
             g_pl9_last_wb_cx = wb.center_x;
             g_pl9_last_wb_cz = wb.center_z;
             g_pl9_last_wb_diam = wb.diameter;
-            g_pl9_last_wb_warn_d = wb.warning_dist;
-            g_pl9_last_wb_warn_t = wb.warning_time;
+            g_pl9_last_wb_warn_d = warn_d;
+            g_pl9_last_wb_warn_t = warn_t;
             emitted++;
         }
     }
@@ -848,6 +879,7 @@ fn sync_pl9_domain_store_dim(
     // 2. /playsound & /stopsound events (filtered by ev.dim and ev.target on both Java and Bedrock)
     if command::g_pl9_store.sound_events.len > 0 {
         for ev in command::g_pl9_store.sound_events {
+            if !ev.stop && (!is_finite(ev.x) || !is_finite(ev.y) || !is_finite(ev.z)) { continue; }
             pl9_encode_sound_packets(ev.stop, ev.sound, ev.source, ev.x, ev.y, ev.z, ev.volume, ev.pitch);
             if ev.target.len > 0 && !pl9_bytes_eq(ev.target, "@a") {
                 for ci in jsrv.conns.len {
@@ -881,6 +913,7 @@ fn sync_pl9_domain_store_dim(
     // 3. /particle events (filtered by ev.dim; respects Vanilla 32.0 normal / 512.0 force culling)
     if command::g_pl9_store.particle_events.len > 0 {
         for ev in command::g_pl9_store.particle_events {
+            if !is_finite(ev.x) || !is_finite(ev.y) || !is_finite(ev.z) { continue; }
             pl9_encode_java_particle(ev.particle_id, ev.force, ev.x, ev.y, ev.z, ev.dx, ev.dy, ev.dz, ev.speed, ev.count);
             if ev.range_filtered {
                 var sent_any = false;
@@ -948,6 +981,7 @@ fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
     // 2. /playsound & /stopsound events
     if command::g_pl9_store.sound_events.len > 0 {
         for ev in command::g_pl9_store.sound_events {
+            if !ev.stop && (!is_finite(ev.x) || !is_finite(ev.y) || !is_finite(ev.z)) { continue; }
             pl9_encode_sound_packets(ev.stop, ev.sound, ev.source, ev.x, ev.y, ev.z, ev.volume, ev.pitch);
             java_proto::broadcast_play(jsrv, g_pl9_java_pkt);
             bedrock_proto::broadcast_game_packet_dim(bsrv, ev.dim, g_pl9_bed_pkt);
@@ -959,6 +993,7 @@ fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
     // 3. /particle events (respects Vanilla 32.0 normal / 512.0 force distance culling)
     if command::g_pl9_store.particle_events.len > 0 {
         for ev in command::g_pl9_store.particle_events {
+            if !is_finite(ev.x) || !is_finite(ev.y) || !is_finite(ev.z) { continue; }
             pl9_encode_java_particle(ev.particle_id, ev.force, ev.x, ev.y, ev.z, ev.dx, ev.dy, ev.dz, ev.speed, ev.count);
             if ev.range_filtered {
                 var sent_any = false;

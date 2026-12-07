@@ -22,6 +22,7 @@ const SMOKER_LIT:               u16 = 24111; // facing=north, lit=true (24111..2
 const BLAST_FURNACE_LIT:        u16 = 24119; // facing=north, lit=true (24119..24126: N/S/W/E x lit=true/false)
 
 // Reusable non-aliasing scratch buffers for zero-allocation block & falling-block wire sync.
+var g_blk_update_jpkt:    u8[>..]                = [];
 var g_blk_update_bpkt:    u8[>..]                = [];
 var g_blk_update_l1_bpkt: u8[>..]                = [];
 var g_blk_relit:          world::DirtyChunk[>..] = [];
@@ -49,6 +50,23 @@ fn broadcast_block_change(
     bedrock_proto::broadcast_game_packet(bsrv, g_blk_update_l1_bpkt);
 }
 
+fn xpbl_send_bedrock_block_dim(
+    bsrv:            bedrock_proto::Server&,
+    dim:             i32,
+    x:               i32,
+    y:               i32,
+    z:               i32,
+    canonical_state: u16,
+) {
+    if bsrv.peers.len == 0 { return; }
+    g_blk_update_bpkt.clear();
+    bedrock_packets::encode_update_block(g_blk_update_bpkt, x, y, z, canonical_state);
+    bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_blk_update_bpkt);
+    g_blk_update_l1_bpkt.clear();
+    bedrock_packets::encode_update_block_layer1(g_blk_update_l1_bpkt, x, y, z, canonical_state);
+    bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_blk_update_l1_bpkt);
+}
+
 fn broadcast_block_change_dim(
     jsrv:            java_proto::Server&,
     bsrv:            bedrock_proto::Server&,
@@ -59,13 +77,12 @@ fn broadcast_block_change_dim(
     z:               i32,
     canonical_state: u16,
 ) {
-    java_proto::broadcast_block_update_dim(jsrv, pmgr, dim, x, y, z, canonical_state);
-    g_blk_update_bpkt.clear();
-    bedrock_packets::encode_update_block(g_blk_update_bpkt, x, y, z, canonical_state);
-    bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_blk_update_bpkt);
-    g_blk_update_l1_bpkt.clear();
-    bedrock_packets::encode_update_block_layer1(g_blk_update_l1_bpkt, x, y, z, canonical_state);
-    bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_blk_update_l1_bpkt);
+    if jsrv.conns.len > 0 {
+        g_blk_update_jpkt.clear();
+        java_packets::encode_block_update(g_blk_update_jpkt, x, y, z, canonical_state);
+        java_proto::broadcast_play_dim(jsrv, pmgr, dim, g_blk_update_jpkt);
+    }
+    xpbl_send_bedrock_block_dim(bsrv, dim, x, y, z, canonical_state);
 }
 
 // Drain relit chunks from Starlight 3x3 lighting and push refreshed chunks to Java clients
@@ -398,13 +415,12 @@ fn sync_furnace_block_states(
         let next_state, changed = furnace_next_visual_state(f.burn_ticks, cur);
         if !changed { continue; }
         world::set_block_dim(w, f.dim, f.x, f.y, f.z, next_state);
-        java_proto::broadcast_block_update(jsrv, f.x, f.y, f.z, next_state);
-        g_blk_update_bpkt.clear();
-        bedrock_packets::encode_update_block(g_blk_update_bpkt, f.x, f.y, f.z, next_state);
-        bedrock_proto::broadcast_game_packet_dim(bsrv, f.dim, g_blk_update_bpkt);
-        g_blk_update_l1_bpkt.clear();
-        bedrock_packets::encode_update_block_layer1(g_blk_update_l1_bpkt, f.x, f.y, f.z, next_state);
-        bedrock_proto::broadcast_game_packet_dim(bsrv, f.dim, g_blk_update_l1_bpkt);
+        if jsrv.conns.len > 0 {
+            g_blk_update_jpkt.clear();
+            java_packets::encode_block_update(g_blk_update_jpkt, f.x, f.y, f.z, next_state);
+            java_proto::broadcast_play(jsrv, g_blk_update_jpkt);
+        }
+        xpbl_send_bedrock_block_dim(bsrv, f.dim, f.x, f.y, f.z, next_state);
         transitions++;
     }
     return transitions;

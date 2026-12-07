@@ -138,6 +138,8 @@ fn sess_batch_begin() {
 fn sess_batch_flush_peer(s: Server&, peer_idx: i64) {
     if g_sess_batch_framed.len == 0 {
         g_sess_batch_pkts = 0;
+        g_sess_batch_has_dim = false;
+        g_sess_batch_dim = 0;
         return;
     }
     g_sess_batch_wire.clear();
@@ -150,11 +152,15 @@ fn sess_batch_flush_peer(s: Server&, peer_idx: i64) {
     send_reliable(s, peer_idx, g_sess_batch_wire);
     g_sess_batch_framed.clear();
     g_sess_batch_pkts = 0;
+    g_sess_batch_has_dim = false;
+    g_sess_batch_dim = 0;
 }
 
 fn sess_batch_flush_broadcast(s: Server&) {
     if g_sess_batch_framed.len == 0 {
         g_sess_batch_pkts = 0;
+        g_sess_batch_has_dim = false;
+        g_sess_batch_dim = 0;
         return;
     }
     g_sess_batch_wire.clear();
@@ -164,9 +170,15 @@ fn sess_batch_flush_broadcast(s: Server&) {
         g_sess_stat_tx_pkts_coalesced += (g_sess_batch_pkts - 1) as! u64;
     }
     g_sess_stat_tx_bytes_wire += g_sess_batch_wire.len as! u64;
-    broadcast_game_packet(s, g_sess_batch_wire);
+    if g_sess_batch_has_dim {
+        broadcast_game_packet_dim(s, g_sess_batch_dim, g_sess_batch_wire);
+    } else {
+        broadcast_game_packet(s, g_sess_batch_wire);
+    }
     g_sess_batch_framed.clear();
     g_sess_batch_pkts = 0;
+    g_sess_batch_has_dim = false;
+    g_sess_batch_dim = 0;
 }
 
 fn sess_batch_flush_broadcast_dim(s: Server&, dim: i32) {
@@ -211,6 +223,9 @@ fn sess_batch_push_raw_broadcast(s: Server&, framed_subpkt: const u8[:]) {
     if framed_subpkt.len == 0 { return; }
     g_sess_stat_tx_pkts_in++;
     g_sess_stat_tx_bytes_raw += framed_subpkt.len as! u64;
+    if g_sess_batch_pkts > 0 && g_sess_batch_has_dim {
+        sess_batch_flush_broadcast_dim(s, g_sess_batch_dim);
+    }
     if g_sess_batch_pkts > 0 && (g_sess_batch_pkts >= BEDROCK_TX_COALESCE_MAX_PKTS || g_sess_batch_framed.len + framed_subpkt.len > BEDROCK_TX_COALESCE_MAX_BYTES) {
         sess_batch_flush_broadcast(s);
     }
@@ -246,6 +261,7 @@ fn sess_batch_push_peer(s: Server&, peer_idx: i64, wrapped_pkt: const u8[:]) {
     g_sess_stat_tx_bytes_raw += wrapped_pkt.len as! u64;
     if wrapped_pkt.len >= 2 && wrapped_pkt[0] == bedrock_packets::RAK_GAME_BATCH && wrapped_pkt[1] == 0xFF {
         let inner = wrapped_pkt[2..];
+        if inner.len == 0 { return; }
         if g_sess_batch_pkts > 0 && (g_sess_batch_pkts >= BEDROCK_TX_COALESCE_MAX_PKTS || g_sess_batch_framed.len + inner.len > BEDROCK_TX_COALESCE_MAX_BYTES) {
             sess_batch_flush_peer(s, peer_idx);
         }
@@ -285,8 +301,12 @@ fn sess_batch_push_broadcast(s: Server&, wrapped_pkt: const u8[:]) {
     if wrapped_pkt.len == 0 { return; }
     g_sess_stat_tx_pkts_in++;
     g_sess_stat_tx_bytes_raw += wrapped_pkt.len as! u64;
+    if g_sess_batch_pkts > 0 && g_sess_batch_has_dim {
+        sess_batch_flush_broadcast_dim(s, g_sess_batch_dim);
+    }
     if wrapped_pkt.len >= 2 && wrapped_pkt[0] == bedrock_packets::RAK_GAME_BATCH && wrapped_pkt[1] == 0xFF {
         let inner = wrapped_pkt[2..];
+        if inner.len == 0 { return; }
         if g_sess_batch_pkts > 0 && (g_sess_batch_pkts >= BEDROCK_TX_COALESCE_MAX_PKTS || g_sess_batch_framed.len + inner.len > BEDROCK_TX_COALESCE_MAX_BYTES) {
             sess_batch_flush_broadcast(s);
         }
@@ -333,6 +353,7 @@ fn sess_batch_push_broadcast_dim(s: Server&, dim: i32, wrapped_pkt: const u8[:])
     }
     if wrapped_pkt.len >= 2 && wrapped_pkt[0] == bedrock_packets::RAK_GAME_BATCH && wrapped_pkt[1] == 0xFF {
         let inner = wrapped_pkt[2..];
+        if inner.len == 0 { return; }
         if g_sess_batch_pkts > 0 && (g_sess_batch_pkts >= BEDROCK_TX_COALESCE_MAX_PKTS || g_sess_batch_framed.len + inner.len > BEDROCK_TX_COALESCE_MAX_BYTES) {
             sess_batch_flush_broadcast_dim(s, dim);
         }
@@ -381,12 +402,17 @@ fn begin_chunk_tick(s: Server&) {
 }
 
 fn sess_chebyshev_dist(cx: i32, cz: i32, ref_cx: i32, ref_cz: i32) -> i32 {
-    var dx = cx - ref_cx;
+    let cxi:  i64 = cx;
+    let rcxi: i64 = ref_cx;
+    var dx = cxi - rcxi;
     if dx < 0 { dx = -dx; }
-    var dz = cz - ref_cz;
+    let czi:  i64 = cz;
+    let rczi: i64 = ref_cz;
+    var dz = czi - rczi;
     if dz < 0 { dz = -dz; }
-    if dx > dz { return dx; }
-    return dz;
+    let d = if dx > dz { dx } else { dz };
+    if d > 2147483647 { return 2147483647; }
+    return d as i32;
 }
 
 // Submits upcoming queued Overworld chunks to the non-blocking async SteelMC queue
@@ -397,7 +423,7 @@ fn prefetch_peer_chunks_async(s: Server&, peer_idx: i64, w: world::World&) {
     if dim != world::DIM_OVERWORLD || w.is_superflat { return; }
     let head = s.peers[peer_idx].chunk_q_head;
     let total = s.peers[peer_idx].chunk_q_cx.len;
-    if head >= total { return; }
+    if head < 0 || head >= total { return; }
     let limit = if head + BEDROCK_ASYNC_PREFETCH_LOOKAHEAD < total {
         head + BEDROCK_ASYNC_PREFETCH_LOOKAHEAD
     } else {
@@ -428,7 +454,7 @@ fn prune_stale_peer_chunks(s: Server&, peer_idx: i64, w: world::World&) {
     if peer_idx < 0 || peer_idx >= s.peers.len { return; }
     let head = s.peers[peer_idx].chunk_q_head;
     let orig_len = s.peers[peer_idx].chunk_q_cx.len;
-    if head >= orig_len { return; }
+    if head < 0 || head >= orig_len { return; }
     let dim = s.peers[peer_idx].current_dim;
     let ref_cx = s.peers[peer_idx].last_cx;
     let ref_cz = s.peers[peer_idx].last_cz;
@@ -483,9 +509,9 @@ fn prune_stale_peer_chunks(s: Server&, peer_idx: i64, w: world::World&) {
 }
 
 fn pump_peer_chunks(s: Server&, peer_idx: i64, w: world::World&, max_send: i32) {
-    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
+    if max_send <= 0 || peer_idx < 0 || peer_idx >= s.peers.len { return; }
     if !s.peers[peer_idx].active || !s.peers[peer_idx].spawned { return; }
-    if s.peers[peer_idx].chunk_q_head >= s.peers[peer_idx].chunk_q_cx.len { return; }
+    if s.peers[peer_idx].chunk_q_head < 0 || s.peers[peer_idx].chunk_q_head >= s.peers[peer_idx].chunk_q_cx.len { return; }
     g_sess_stat_pump_calls++;
     let t_start = clock_ns();
     // Prune stale queued chunks & cancel unneeded async requests whenever a peer moves across chunks.
@@ -693,7 +719,8 @@ fn clear_peer_open_dim(peer_idx: i64) {
 }
 
 fn peer_open_dim(s: Server&, peer_idx: i64) -> i32 {
-    if peer_idx >= 0 && peer_idx < 32 && peer_idx < s.peers.len
+    if peer_idx < 0 || peer_idx >= s.peers.len { return world::DIM_OVERWORLD; }
+    if peer_idx < 32
         && g_sess_open_dim_set[peer_idx]
         && g_sess_open_eid[peer_idx] == s.peers[peer_idx].entity_id
         && g_sess_open_wid[peer_idx] == s.peers[peer_idx].open_window_id
@@ -933,6 +960,8 @@ fn kick_player(s: Server&, pmgr: player::Manager&, username: const u8[:], reason
             if i < 32 {
                 g_sess_last_pump_ns[i] = 0;
                 g_sess_last_pump_eid[i] = 0;
+                g_sess_last_cx[i] = 0;
+                g_sess_last_cz[i] = 0;
             }
             // Live transport path: route through poll()'s pending_disconnect -> disconnect_bedrock_peer_with_world()
             // so the Disconnect packet flushes cleanly and full NetherNet/RakNet/persistence/vehicle/anticheat teardown runs.
@@ -1004,6 +1033,7 @@ fn kick_player(s: Server&, pmgr: player::Manager&, username: const u8[:], reason
             reset_peer_reasm(i);
             reset_peer_retx(i);
             reset_retx_window(i);
+            shrink_idle_peer_buffers(s);
             if was_nn && nn_slot >= 0 {
                 nethernet_release_slot(nn_slot);
             }

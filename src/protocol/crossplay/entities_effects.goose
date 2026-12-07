@@ -96,8 +96,11 @@ fn encode_entity_motion_crossplay(
     vz:        f64,
     tick:      u64,
 ) {
-    java_packets::encode_set_entity_motion(jout, entity_id, vx, vy, vz);
-    bedrock_packets::encode_set_actor_motion(bout, entity_id as! u64, vx as f32, vy as f32, vz as f32, tick);
+    let sx = if is_finite(vx) { vx } else { 0.0 };
+    let sy = if is_finite(vy) { vy } else { 0.0 };
+    let sz = if is_finite(vz) { vz } else { 0.0 };
+    java_packets::encode_set_entity_motion(jout, entity_id, sx, sy, sz);
+    bedrock_packets::encode_set_actor_motion(bout, entity_id as! u64, sx as f32, sy as f32, sz as f32, tick);
 }
 
 // Encode symmetric Java SetPassengers + Bedrock SetActorLink (0x29) mount/dismount packets.

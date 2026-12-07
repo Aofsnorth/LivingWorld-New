@@ -26,6 +26,8 @@ import protocol.bedrock.nethernet;
 import protocol.bedrock.handshake_packs;
 import protocol.bedrock.session;
 import protocol.bedrock.play;
+import protocol.bedrock.play_break;
+import protocol.bedrock.play_dimension;
 
 const MAX_UDP_DATAGRAMS_PER_TICK:    i32 = 128; // cap per-tick UDP recv loop so bursts cannot starve 20 Hz tick
 const POLL_UDP_RECV_BUDGET_NS:       i64 = 10000000; // 10ms cap for inbound UDP recv loop
@@ -143,6 +145,8 @@ fn ensure_peer_recv_win_owner(peer_idx: i64, s: Server&, host: const u8[:], port
         return;
     }
     rak_recv_window_reset(g_peer_recv_win[peer_idx]);
+    g_poll_ack_batches[peer_idx].count = 0;
+    g_peer_dc_since_ns[peer_idx] = 0;
     g_peer_recv_owner[peer_idx].valid = true;
     g_peer_recv_owner[peer_idx].server_port = s.port;
     g_peer_recv_owner[peer_idx].udp_fd = s.udp_fd;
@@ -275,6 +279,11 @@ fn disconnect_bedrock_peer(
         }
     }
     s.peers[peer_idx].active = false;
+    if pidx >= 0 && pidx < pmgr.players.len && s.peers[peer_idx].breaking {
+        clear_peer_crack(s, peer_idx, pmgr, pidx);
+    } else {
+        clear_peer_break_slot(peer_idx);
+    }
     s.peers[peer_idx].connected = false;
     s.peers[peer_idx].logged_in = false;
     s.peers[peer_idx].spawned = false;
@@ -298,9 +307,15 @@ fn disconnect_bedrock_peer(
     for gi in 9 { s.peers[peer_idx].craft_grid[gi] = item::empty_stack(); }
     s.peers[peer_idx].created_output = item::empty_stack();
     s.peers[peer_idx].breaking = false;
+    s.peers[peer_idx].break_x = 0;
+    s.peers[peer_idx].break_y = 0;
+    s.peers[peer_idx].break_z = 0;
     s.peers[peer_idx].break_ticks = 0;
     s.peers[peer_idx].break_elapsed = 0;
     s.peers[peer_idx].break_stage = -1;
+    s.peers[peer_idx].has_client_uuid = false;
+    s.peers[peer_idx].entity_id = 0;
+    s.peers[peer_idx].last_recv_ns = 0;
     s.peers[peer_idx].chunk_q_cx.clear();
     s.peers[peer_idx].chunk_q_cz.clear();
     s.peers[peer_idx].chunk_q_head = 0;
@@ -320,6 +335,7 @@ fn disconnect_bedrock_peer(
     s.peers[peer_idx].portal_cooldown = 0;
     s.peers[peer_idx].player_idx = -1;
     clear_peer_open_dim(peer_idx);
+    reset_peer_dim_ambience(peer_idx);
     reset_peer_reasm(peer_idx);
     reset_peer_retx(peer_idx);
     reset_retx_window(peer_idx);
@@ -429,6 +445,7 @@ fn handle_connected_payload(
 ) {
     if payload.len == 0 || peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return; }
     let pid = payload[0];
+    if s.peers[peer_idx].pending_disconnect && pid != bedrock_packets::RAK_DISCONNECT { return; }
     if pid == bedrock_packets::RAK_CONN_REQUEST && payload.len >= 17 {
         let req_time, ok_t = binary::read_i64be(payload, 9);
         if ok_t {
@@ -576,7 +593,7 @@ fn poll(
             if nn_peer_idx >= 0 && nn_peer_idx < s.peers.len && s.peers[nn_peer_idx].active {
                 s.peers[nn_peer_idx].last_recv_ns = time_ns();
             }
-            if g_poll_nn_msg.len > 0 && nn_peer_idx >= 0 {
+            if g_poll_nn_msg.len > 0 && nn_peer_idx >= 0 && nn_peer_idx < s.peers.len && s.peers[nn_peer_idx].active && !s.peers[nn_peer_idx].pending_disconnect {
                 handle_game_packet(s, nn_peer_idx, g_poll_nn_msg, w, pmgr, perms, drop_store, mobs, containers);
             }
             continue;
@@ -666,6 +683,8 @@ fn poll(
             s.peers[pidx].pending_disconnect = false;
             s.peers[pidx].last_recv_ns = time_ns();
             clear_peer_open_dim(pidx);
+            clear_peer_break_slot(pidx);
+            reset_peer_dim_ambience(pidx);
             reset_peer_reasm(pidx);
             reset_peer_retx(pidx);
             reset_retx_window(pidx);
@@ -693,6 +712,8 @@ fn poll(
             let peer_idx = if existing >= 0 { existing } else { ensure_peer_preauth(s, host, rport) };
             if peer_idx < 0 { continue; }
             if existing < 0 {
+                clear_peer_break_slot(peer_idx);
+                reset_peer_dim_ambience(peer_idx);
                 reset_retx_window(peer_idx);
                 reset_peer_recv_win(peer_idx);
                 reset_peer_pack_state(peer_idx);
@@ -717,7 +738,7 @@ fn poll(
             }
             var foff: i64 = 4;
             while foff < g_poll_data.len {
-                if !s.peers[peer_idx].active { break; }
+                if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect { break; }
                 let pf = bedrock_packets::parse_frameset_frame(g_poll_data, foff);
                 if !pf.ok { break; }
                 if pf.payload_len > 0 {
@@ -727,7 +748,7 @@ fn poll(
                     } else {
                         handle_connected_payload(s, peer_idx, frag, w, pmgr, perms, drop_store, mobs, containers);
                     }
-                    if !s.peers[peer_idx].active { break; }
+                    if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect { break; }
                 }
                 foff = pf.next_off;
             }
@@ -739,7 +760,10 @@ fn poll(
             flush_peer_ack_batch(s, pi);
         }
     }
-    if !has_active_peers(s) { return; }
+    if !has_active_peers(s) {
+        shrink_idle_peers(s);
+        return;
+    }
     // Retransmit any un-ACKed RakNet frames (prevents ReliableOrdered stalls on pause/packet loss),
     // disconnect closed/timed-out peers (DTLS close_notify/fatal, SCTP shutdown/abort, or 20s idle),
     // initiate Bedrock death -> Respawn handshake on player death, and pace queued chunk delivery.
@@ -781,6 +805,9 @@ fn poll(
         } else {
             PREAUTH_IDLE_TIMEOUT_NS
         };
+        if s.peers[pi].last_recv_ns > now_ns {
+            s.peers[pi].last_recv_ns = now_ns;
+        }
         if s.peers[pi].last_recv_ns > 0 && (now_ns - s.peers[pi].last_recv_ns) > idle_limit_ns {
             disconnect_bedrock_peer_with_world(s, pi, w, pmgr, drop_store, mobs, "timed out");
             continue;

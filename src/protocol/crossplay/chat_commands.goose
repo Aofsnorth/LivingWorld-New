@@ -23,6 +23,9 @@ const TELEPORT_GRACE_NS:               i64 = 1000000000;
 const CMD_BEDROCK_EYE_HEIGHT:          f64 = 1.62;
 const JAVA_ENTITY_EVENT_OP_BASE:       u8  = 24;
 const MAX_OP_LEVEL:                    u8  = 4;
+const XPCC_MAX_TEXT_BYTES:             i64 = 4096;
+const XPCC_MAX_WORLD_COORD:            f64 = 30000000.0;
+const XPCC_MAX_ANGLE:                  f32 = 360000.0;
 
 // Reusable module-level scratch buffers (distinct to prevent aliasing across concurrent packet builds).
 var g_cc_jpkt:  u8[>..] = [];
@@ -31,6 +34,59 @@ var g_cc_bpkt2: u8[>..] = [];
 var g_cc_bpkt3: u8[>..] = [];
 var g_cc_bpkt4: u8[>..] = [];
 
+fn xpcc_utf8_prefix_len(s: const u8[:], max_bytes: i64) -> i64 {
+    if max_bytes <= 0 { return 0; }
+    if s.len <= max_bytes { return s.len; }
+    var n = max_bytes;
+    while n > 0 && (s[n] & 0xC0) == 0x80 {
+        n--;
+    }
+    return n;
+}
+
+fn xpcc_valid_coord(v: f64) -> bool {
+    return v == v && v >= -XPCC_MAX_WORLD_COORD && v <= XPCC_MAX_WORLD_COORD;
+}
+
+fn xpcc_sanitize_angle(v: f32) -> f32 {
+    if v != v || v < -XPCC_MAX_ANGLE || v > XPCC_MAX_ANGLE { return 0.0; }
+    return v;
+}
+
+fn xpcc_clamp_xp_progress(v: f32) -> f32 {
+    if v != v || v < 0.0 { return 0.0; }
+    if v > 1.0 { return 1.0; }
+    return v;
+}
+
+fn xpcc_find_java_play_conn(jsrv: java_proto::Server&, eid: i32) -> i64 {
+    if eid < 0 { return -1; }
+    for i in jsrv.conns.len {
+        if jsrv.conns[i].fd >= 0
+            && !jsrv.conns[i].tx_error
+            && jsrv.conns[i].state == java_proto::ConnState.Play
+            && jsrv.conns[i].entity_id == eid
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn xpcc_find_bedrock_spawned_peer(bsrv: bedrock_proto::Server&, pidx: i64) -> i64 {
+    if pidx < 0 { return -1; }
+    for i in bsrv.peers.len {
+        if bsrv.peers[i].active
+            && !bsrv.peers[i].pending_disconnect
+            && bsrv.peers[i].spawned
+            && bsrv.peers[i].player_idx == pidx
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
 fn kick_player(
     jsrv:     java_proto::Server&,
     bsrv:     bedrock_proto::Server&,
@@ -38,8 +94,10 @@ fn kick_player(
     username: const u8[:],
     reason:   const u8[:],
 ) -> bool {
-    if java_proto::kick_player(jsrv, pmgr, username, reason) { return true; }
-    return bedrock_proto::kick_player(bsrv, pmgr, username, reason);
+    if username.len == 0 { return false; }
+    let rlen = xpcc_utf8_prefix_len(reason, XPCC_MAX_TEXT_BYTES);
+    if java_proto::kick_player(jsrv, pmgr, username, reason[..rlen]) { return true; }
+    return bedrock_proto::kick_player(bsrv, pmgr, username, reason[..rlen]);
 }
 
 fn sync_player_gamemode(
@@ -49,33 +107,30 @@ fn sync_player_gamemode(
     username: const u8[:],
     is_op:    bool,
 ) {
-    let pidx = player::find_by_name(pmgr, username);
+    let pidx = find_online_player_ci(pmgr, username);
     if pidx < 0 { return; }
     let p = pmgr.players[pidx];
     if !p.online { return; }
+    let gm = if p.gamemode < 0 || p.gamemode > 3 { 0 } else { p.gamemode };
     match p.edition {
         Java => {
-            g_cc_jpkt.clear();
-            java_packets::encode_game_event(g_cc_jpkt, JAVA_GAME_EVENT_CHANGE_GAMEMODE, p.gamemode);
-            java_packets::encode_player_abilities(g_cc_jpkt, p.gamemode);
-            for &c in jsrv.conns {
-                if c.fd >= 0 && c.entity_id == p.entity_id {
-                    java_proto::send_conn(c, g_cc_jpkt);
-                    break;
-                }
+            let ci = xpcc_find_java_play_conn(jsrv, p.entity_id);
+            if ci >= 0 {
+                g_cc_jpkt.clear();
+                java_packets::encode_game_event(g_cc_jpkt, JAVA_GAME_EVENT_CHANGE_GAMEMODE, gm);
+                java_packets::encode_player_abilities(g_cc_jpkt, gm);
+                java_proto::send_conn(jsrv.conns[ci], g_cc_jpkt);
             }
         },
         Bedrock => {
-            g_cc_bpkt.clear();
-            bedrock_packets::encode_set_player_game_type(g_cc_bpkt, p.gamemode);
-            g_cc_bpkt2.clear();
-            bedrock_packets::encode_update_abilities(g_cc_bpkt2, p.entity_id, p.gamemode, is_op);
-            for i in bsrv.peers.len {
-                if bsrv.peers[i].active && bsrv.peers[i].player_idx == pidx {
-                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt);
-                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt2);
-                    break;
-                }
+            let peer_idx = xpcc_find_bedrock_spawned_peer(bsrv, pidx);
+            if peer_idx >= 0 {
+                g_cc_bpkt.clear();
+                bedrock_packets::encode_set_player_game_type(g_cc_bpkt, gm);
+                g_cc_bpkt2.clear();
+                bedrock_packets::encode_update_abilities(g_cc_bpkt2, p.entity_id, gm, is_op);
+                bedrock_proto::send_reliable(bsrv, peer_idx, g_cc_bpkt);
+                bedrock_proto::send_reliable(bsrv, peer_idx, g_cc_bpkt2);
             }
         },
     }
@@ -91,6 +146,9 @@ fn send_bedrock_teleport_pkt(
     ppitch:   f32,
     pyaw:     f32,
 ) {
+    if eid < 0 || !xpcc_valid_coord(px) || !xpcc_valid_coord(py) || !xpcc_valid_coord(pz) { return; }
+    let safe_pitch = xpcc_sanitize_angle(ppitch);
+    let safe_yaw = xpcc_sanitize_angle(pyaw);
     g_cc_bpkt.clear();
     bedrock_packets::encode_move_player_teleport(
         g_cc_bpkt,
@@ -98,8 +156,8 @@ fn send_bedrock_teleport_pkt(
         px as f32,
         (py + CMD_BEDROCK_EYE_HEIGHT) as f32,
         pz as f32,
-        ppitch,
-        pyaw,
+        safe_pitch,
+        safe_yaw,
     );
     bedrock_proto::send_reliable(bsrv, peer_idx, g_cc_bpkt);
 }
@@ -111,29 +169,28 @@ fn sync_player_teleport(
     pmgr:     player::Manager&,
     username: const u8[:],
 ) {
-    let pidx = player::find_by_name(pmgr, username);
+    let pidx = find_online_player_ci(pmgr, username);
     if pidx < 0 { return; }
     let p = pmgr.players[pidx];
     if !p.online { return; }
+    if p.entity_id < 0 || !xpcc_valid_coord(p.x) || !xpcc_valid_coord(p.y) || !xpcc_valid_coord(p.z) { return; }
+    let pyaw = xpcc_sanitize_angle(p.yaw);
+    let ppitch = xpcc_sanitize_angle(p.pitch);
     player::mark_server_teleport(pmgr.players[pidx], p.x, p.y, p.z, TELEPORT_GRACE_NS);
     match p.edition {
         Java => {
-            g_cc_jpkt.clear();
-            java_packets::encode_sync_player_pos(g_cc_jpkt, p.x, p.y, p.z, p.yaw, p.pitch, JAVA_TELEPORT_SYNC_ID);
-            for &c in jsrv.conns {
-                if c.fd >= 0 && c.entity_id == p.entity_id {
-                    c.pending_teleport_id = JAVA_TELEPORT_SYNC_ID;
-                    java_proto::send_conn(c, g_cc_jpkt);
-                    break;
-                }
+            let ci = xpcc_find_java_play_conn(jsrv, p.entity_id);
+            if ci >= 0 {
+                g_cc_jpkt.clear();
+                java_packets::encode_sync_player_pos(g_cc_jpkt, p.x, p.y, p.z, pyaw, ppitch, JAVA_TELEPORT_SYNC_ID);
+                jsrv.conns[ci].pending_teleport_id = JAVA_TELEPORT_SYNC_ID;
+                java_proto::send_conn(jsrv.conns[ci], g_cc_jpkt);
             }
         },
         Bedrock => {
-            for i in bsrv.peers.len {
-                if bsrv.peers[i].active && bsrv.peers[i].player_idx == pidx {
-                    send_bedrock_teleport_pkt(bsrv, i, p.entity_id, p.x, p.y, p.z, p.pitch, p.yaw);
-                    break;
-                }
+            let peer_idx = xpcc_find_bedrock_spawned_peer(bsrv, pidx);
+            if peer_idx >= 0 {
+                send_bedrock_teleport_pkt(bsrv, peer_idx, p.entity_id, p.x, p.y, p.z, ppitch, pyaw);
             }
         },
     }
@@ -151,7 +208,7 @@ fn sync_player_teleport_dim(
     username: const u8[:],
     old_dim:  i32,
 ) {
-    let pidx = player::find_by_name(pmgr, username);
+    let pidx = find_online_player_ci(pmgr, username);
     if pidx < 0 { return; }
     if !pmgr.players[pidx].online { return; }
     let edition = pmgr.players[pidx].edition;
@@ -160,71 +217,70 @@ fn sync_player_teleport_dim(
     let px = pmgr.players[pidx].x;
     let py = pmgr.players[pidx].y;
     let pz = pmgr.players[pidx].z;
-    let pyaw = pmgr.players[pidx].yaw;
-    let ppitch = pmgr.players[pidx].pitch;
+    if eid < 0 || !xpcc_valid_coord(px) || !xpcc_valid_coord(py) || !xpcc_valid_coord(pz) { return; }
+    let pyaw = xpcc_sanitize_angle(pmgr.players[pidx].yaw);
+    let ppitch = xpcc_sanitize_angle(pmgr.players[pidx].pitch);
     let dim_changed = old_dim != new_dim;
     player::mark_server_teleport(pmgr.players[pidx], px, py, pz, TELEPORT_GRACE_NS);
     match edition {
         Java => {
             var conn_fd: i64 = -1;
-            for ci in jsrv.conns.len {
-                if jsrv.conns[ci].fd >= 0 && jsrv.conns[ci].entity_id == eid {
-                    conn_fd = jsrv.conns[ci].fd;
-                    let ncx = world::floor_div16(floor(px) as i32);
-                    let ncz = world::floor_div16(floor(pz) as i32);
-                    if dim_changed {
+            let ci = xpcc_find_java_play_conn(jsrv, eid);
+            if ci >= 0 {
+                conn_fd = jsrv.conns[ci].fd;
+                let ncx = world::floor_div16(floor(px) as i32);
+                let ncz = world::floor_div16(floor(pz) as i32);
+                if dim_changed {
+                    jsrv.conns[ci].last_cx = ncx;
+                    jsrv.conns[ci].last_cz = ncz;
+                    jsrv.conns[ci].loaded_chunks.clear();
+                    jsrv.conns[ci].chunk_queue.clear();
+                    jsrv.conns[ci].chunk_q_head = 0;
+                    jsrv.conns[ci].open_window_id = 0;
+                    jsrv.conns[ci].open_window_type = 0;
+                    pmgr.players[pidx].meta_dirty = true;
+                    let sea_level = if new_dim == world::DIM_OVERWORLD && w.is_superflat {
+                        JAVA_SUPERFLAT_SEA_LEVEL
+                    } else {
+                        java_packets::java_dimension_sea_level(new_dim)
+                    };
+                    g_cc_jpkt.clear();
+                    java_packets::encode_respawn_dim(g_cc_jpkt, java_packets::RespawnInfo {
+                        hashed_seed:       java_proto::respawn_seed_hash(w.seed),
+                        gamemode:          pmgr.players[pidx].gamemode,
+                        previous_gamemode: pmgr.players[pidx].previous_gamemode,
+                        is_flat:           new_dim == world::DIM_OVERWORLD && w.is_superflat,
+                        has_death_pos:     pmgr.players[pidx].has_last_death,
+                        death_pos:         pmgr.players[pidx].last_death_pos,
+                        death_dim:         pmgr.players[pidx].last_death_dim,
+                        sea_level:         sea_level,
+                        data_kept:         JAVA_RESPAWN_KEEP_ALL_DATA,
+                    }, new_dim);
+                    java_packets::encode_player_abilities(g_cc_jpkt, pmgr.players[pidx].gamemode);
+                    java_packets::encode_change_difficulty(g_cc_jpkt, jsrv.difficulty, false);
+                    java_packets::encode_sync_player_pos(g_cc_jpkt, px, py, pz, pyaw, ppitch, JAVA_TELEPORT_SYNC_ID);
+                    jsrv.conns[ci].pending_teleport_id = JAVA_TELEPORT_SYNC_ID;
+                    java_packets::encode_respawn_world_clocks(
+                        g_cc_jpkt,
+                        w.age,
+                        w.daytime,
+                        w.day_night_cycle && !w.always_day && !w.tick_frozen,
+                    );
+                    java_packets::encode_game_event(g_cc_jpkt, JAVA_GAME_EVENT_WAIT_CHUNKS, 0.0);
+                    java_proto::send_conn(jsrv.conns[ci], g_cc_jpkt);
+                    java_proto::update_chunk_window(jsrv, jsrv.conns[ci], ncx, ncz);
+                    java_proto::pump_chunk_queue_dim(jsrv.conns[ci], w, new_dim, JAVA_DIM_TP_CHUNK_BATCH);
+                } else {
+                    g_cc_jpkt.clear();
+                    java_packets::encode_sync_player_pos(g_cc_jpkt, px, py, pz, pyaw, ppitch, JAVA_TELEPORT_SYNC_ID);
+                    jsrv.conns[ci].pending_teleport_id = JAVA_TELEPORT_SYNC_ID;
+                    java_proto::send_conn(jsrv.conns[ci], g_cc_jpkt);
+                    if ncx != jsrv.conns[ci].last_cx || ncz != jsrv.conns[ci].last_cz {
                         jsrv.conns[ci].last_cx = ncx;
                         jsrv.conns[ci].last_cz = ncz;
-                        jsrv.conns[ci].loaded_chunks.clear();
-                        jsrv.conns[ci].chunk_queue.clear();
-                        jsrv.conns[ci].chunk_q_head = 0;
-                        jsrv.conns[ci].open_window_id = 0;
-                        jsrv.conns[ci].open_window_type = 0;
-                        pmgr.players[pidx].meta_dirty = true;
-                        let sea_level = if new_dim == world::DIM_OVERWORLD && w.is_superflat {
-                            JAVA_SUPERFLAT_SEA_LEVEL
-                        } else {
-                            java_packets::java_dimension_sea_level(new_dim)
-                        };
-                        g_cc_jpkt.clear();
-                        java_packets::encode_respawn_dim(g_cc_jpkt, java_packets::RespawnInfo {
-                            hashed_seed:       java_proto::respawn_seed_hash(w.seed),
-                            gamemode:          pmgr.players[pidx].gamemode,
-                            previous_gamemode: pmgr.players[pidx].previous_gamemode,
-                            is_flat:           new_dim == world::DIM_OVERWORLD && w.is_superflat,
-                            has_death_pos:     pmgr.players[pidx].has_last_death,
-                            death_pos:         pmgr.players[pidx].last_death_pos,
-                            death_dim:         pmgr.players[pidx].last_death_dim,
-                            sea_level:         sea_level,
-                            data_kept:         JAVA_RESPAWN_KEEP_ALL_DATA,
-                        }, new_dim);
-                        java_packets::encode_player_abilities(g_cc_jpkt, pmgr.players[pidx].gamemode);
-                        java_packets::encode_change_difficulty(g_cc_jpkt, jsrv.difficulty, false);
-                        java_packets::encode_sync_player_pos(g_cc_jpkt, px, py, pz, pyaw, ppitch, JAVA_TELEPORT_SYNC_ID);
-                        jsrv.conns[ci].pending_teleport_id = JAVA_TELEPORT_SYNC_ID;
-                        java_packets::encode_respawn_world_clocks(
-                            g_cc_jpkt,
-                            w.age,
-                            w.daytime,
-                            w.day_night_cycle && !w.always_day && !w.tick_frozen,
-                        );
-                        java_packets::encode_game_event(g_cc_jpkt, JAVA_GAME_EVENT_WAIT_CHUNKS, 0.0);
-                        java_proto::send_conn(jsrv.conns[ci], g_cc_jpkt);
                         java_proto::update_chunk_window(jsrv, jsrv.conns[ci], ncx, ncz);
                         java_proto::pump_chunk_queue_dim(jsrv.conns[ci], w, new_dim, JAVA_DIM_TP_CHUNK_BATCH);
-                    } else {
-                        g_cc_jpkt.clear();
-                        java_packets::encode_sync_player_pos(g_cc_jpkt, px, py, pz, pyaw, ppitch, JAVA_TELEPORT_SYNC_ID);
-                        jsrv.conns[ci].pending_teleport_id = JAVA_TELEPORT_SYNC_ID;
-                        java_proto::send_conn(jsrv.conns[ci], g_cc_jpkt);
-                        if ncx != jsrv.conns[ci].last_cx || ncz != jsrv.conns[ci].last_cz {
-                            jsrv.conns[ci].last_cx = ncx;
-                            jsrv.conns[ci].last_cz = ncz;
-                            java_proto::update_chunk_window(jsrv, jsrv.conns[ci], ncx, ncz);
-                            java_proto::pump_chunk_queue_dim(jsrv.conns[ci], w, new_dim, JAVA_DIM_TP_CHUNK_BATCH);
-                        }
                     }
-                    break;
                 }
             }
             if dim_changed {
@@ -260,19 +316,17 @@ fn sync_player_teleport_dim(
         Bedrock => {
             var remove_dim = old_dim;
             var peer_dim_changed = false;
-            for i in bsrv.peers.len {
-                if bsrv.peers[i].active && bsrv.peers[i].player_idx == pidx {
-                    let prev_peer_dim = bsrv.peers[i].current_dim;
-                    if prev_peer_dim != new_dim {
-                        remove_dim = prev_peer_dim;
-                        if bedrock_proto::initiate_bedrock_dimension_change(bsrv, i, w, pmgr, new_dim, px, py, pz, false) {
-                            peer_dim_changed = true;
-                        }
+            let peer_idx = xpcc_find_bedrock_spawned_peer(bsrv, pidx);
+            if peer_idx >= 0 {
+                let prev_peer_dim = bsrv.peers[peer_idx].current_dim;
+                if prev_peer_dim != new_dim {
+                    remove_dim = prev_peer_dim;
+                    if bedrock_proto::initiate_bedrock_dimension_change(bsrv, peer_idx, w, pmgr, new_dim, px, py, pz, false) {
+                        peer_dim_changed = true;
                     }
-                    if !peer_dim_changed {
-                        send_bedrock_teleport_pkt(bsrv, i, eid, px, py, pz, ppitch, pyaw);
-                    }
-                    break;
+                }
+                if !peer_dim_changed {
+                    send_bedrock_teleport_pkt(bsrv, peer_idx, eid, px, py, pz, ppitch, pyaw);
                 }
             }
             if remove_dim != new_dim {
@@ -296,7 +350,7 @@ fn sync_player_inventory_by_name(
     pmgr:     player::Manager&,
     username: const u8[:],
 ) {
-    let pidx = player::find_by_name(pmgr, username);
+    let pidx = find_online_player_ci(pmgr, username);
     if pidx < 0 || !pmgr.players[pidx].online { return; }
     match pmgr.players[pidx].edition {
         Java => { java_proto::sync_player_hotbar(jsrv, pmgr.players[pidx].entity_id, pmgr.players[pidx]); },
@@ -312,19 +366,20 @@ fn sync_player_xp_crossplay(
     username:   const u8[:],
     world_tick: u64,
 ) {
-    let pidx = player::find_by_name(pmgr, username);
+    let pidx = find_online_player_ci(pmgr, username);
     if pidx < 0 { return; }
     let p = pmgr.players[pidx];
-    if !p.online { return; }
+    if !p.online || p.entity_id < 0 { return; }
+    let progress = xpcc_clamp_xp_progress(p.xp_state.progress);
+    let level = if p.xp_state.level < 0 { 0 } else { p.xp_state.level };
+    let total_xp = if p.xp_state.total_xp < 0 { 0 } else { p.xp_state.total_xp };
     match p.edition {
         Java => {
-            g_cc_jpkt.clear();
-            java_packets::encode_set_experience(g_cc_jpkt, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
-            for &c in jsrv.conns {
-                if c.fd >= 0 && c.entity_id == p.entity_id {
-                    java_proto::send_conn(c, g_cc_jpkt);
-                    break;
-                }
+            let ci = xpcc_find_java_play_conn(jsrv, p.entity_id);
+            if ci >= 0 {
+                g_cc_jpkt.clear();
+                java_packets::encode_set_experience(g_cc_jpkt, progress, level, total_xp);
+                java_proto::send_conn(jsrv.conns[ci], g_cc_jpkt);
             }
         },
         Bedrock => {
@@ -332,8 +387,8 @@ fn sync_player_xp_crossplay(
             bedrock_packets::encode_update_xp_attributes(
                 g_cc_bpkt,
                 p.entity_id as! u64,
-                p.xp_state.level,
-                p.xp_state.progress,
+                level,
+                progress,
                 world_tick,
             );
             bedrock_proto::sync_player_xp_packet(bsrv, p.entity_id, g_cc_bpkt);
@@ -347,19 +402,20 @@ fn sync_player_xp(
     pmgr:     player::Manager&,
     username: const u8[:],
 ) {
-    let pidx = player::find_by_name(pmgr, username);
+    let pidx = find_online_player_ci(pmgr, username);
     if pidx < 0 { return; }
     let p = pmgr.players[pidx];
-    if !p.online { return; }
+    if !p.online || p.entity_id < 0 { return; }
+    let progress = xpcc_clamp_xp_progress(p.xp_state.progress);
+    let level = if p.xp_state.level < 0 { 0 } else { p.xp_state.level };
+    let total_xp = if p.xp_state.total_xp < 0 { 0 } else { p.xp_state.total_xp };
     match p.edition {
         Java => {
-            g_cc_jpkt.clear();
-            java_packets::encode_set_experience(g_cc_jpkt, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
-            for &c in jsrv.conns {
-                if c.fd >= 0 && c.entity_id == p.entity_id {
-                    java_proto::send_conn(c, g_cc_jpkt);
-                    break;
-                }
+            let ci = xpcc_find_java_play_conn(jsrv, p.entity_id);
+            if ci >= 0 {
+                g_cc_jpkt.clear();
+                java_packets::encode_set_experience(g_cc_jpkt, progress, level, total_xp);
+                java_proto::send_conn(jsrv.conns[ci], g_cc_jpkt);
             }
         },
         Bedrock => {},
@@ -377,6 +433,7 @@ fn eq_ci_name(a: const u8[:], b: const u8[:]) -> bool {
 }
 
 fn find_online_player_ci(pmgr: player::Manager&, username: const u8[:]) -> i64 {
+    if username.len == 0 { return -1; }
     let exact = player::find_by_name(pmgr, username);
     if exact >= 0 { return exact; }
     for i in pmgr.players.len {
@@ -410,36 +467,33 @@ fn sync_player_op_change(
     };
     match p.edition {
         Java => {
-            g_cc_jpkt.clear();
-            java_packets::encode_system_chat_colored(g_cc_jpkt, msg, if is_op { "yellow" } else { "gray" }, false);
-            // Vanilla Java EntityEvent op permission levels: 24 = OP 0 (/deop), 25..28 = OP 1..4 (/op)
-            java_packets::encode_entity_event(g_cc_jpkt, p.entity_id, JAVA_ENTITY_EVENT_OP_BASE + clamped);
-            java_packets::encode_commands_for_level(g_cc_jpkt, clamped);
-            for &c in jsrv.conns {
-                if c.fd >= 0 && c.entity_id == p.entity_id {
-                    java_proto::send_conn(c, g_cc_jpkt);
-                    break;
-                }
+            let ci = xpcc_find_java_play_conn(jsrv, p.entity_id);
+            if ci >= 0 {
+                let msg_len = xpcc_utf8_prefix_len(msg, XPCC_MAX_TEXT_BYTES);
+                g_cc_jpkt.clear();
+                java_packets::encode_system_chat_colored(g_cc_jpkt, msg[..msg_len], if is_op { "yellow" } else { "gray" }, false);
+                // Vanilla Java EntityEvent op permission levels: 24 = OP 0 (/deop), 25..28 = OP 1..4 (/op)
+                java_packets::encode_entity_event(g_cc_jpkt, p.entity_id, JAVA_ENTITY_EVENT_OP_BASE + clamped);
+                java_packets::encode_commands_for_level(g_cc_jpkt, clamped);
+                java_proto::send_conn(jsrv.conns[ci], g_cc_jpkt);
             }
         },
         Bedrock => {
-            g_cc_bpkt.clear();
-            bedrock_packets::encode_set_commands_enabled(g_cc_bpkt, true);
-            g_cc_bpkt2.clear();
-            bedrock_packets::encode_update_abilities(g_cc_bpkt2, p.entity_id, p.gamemode, is_op);
-            g_cc_bpkt3.clear();
-            bedrock_packets::encode_available_commands_for_level(g_cc_bpkt3, clamped);
-            g_cc_bpkt4.clear();
-            let op_i18n: const u8[:] = if is_op { "commands.op.message" } else { "commands.deop.message" };
-            bedrock_packets::encode_text_translation_key(g_cc_bpkt4, op_i18n);
-            for i in bsrv.peers.len {
-                if bsrv.peers[i].active && bsrv.peers[i].player_idx == pidx {
-                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt);
-                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt2);
-                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt3);
-                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt4);
-                    break;
-                }
+            let peer_idx = xpcc_find_bedrock_spawned_peer(bsrv, pidx);
+            if peer_idx >= 0 {
+                g_cc_bpkt.clear();
+                bedrock_packets::encode_set_commands_enabled(g_cc_bpkt, true);
+                g_cc_bpkt2.clear();
+                bedrock_packets::encode_update_abilities(g_cc_bpkt2, p.entity_id, p.gamemode, is_op);
+                g_cc_bpkt3.clear();
+                bedrock_packets::encode_available_commands_for_level(g_cc_bpkt3, clamped);
+                g_cc_bpkt4.clear();
+                let op_i18n: const u8[:] = if is_op { "commands.op.message" } else { "commands.deop.message" };
+                bedrock_packets::encode_text_translation_key(g_cc_bpkt4, op_i18n);
+                bedrock_proto::send_reliable(bsrv, peer_idx, g_cc_bpkt);
+                bedrock_proto::send_reliable(bsrv, peer_idx, g_cc_bpkt2);
+                bedrock_proto::send_reliable(bsrv, peer_idx, g_cc_bpkt3);
+                bedrock_proto::send_reliable(bsrv, peer_idx, g_cc_bpkt4);
             }
         },
     }
@@ -452,29 +506,28 @@ fn send_private_message(
     username: const u8[:],
     message:  const u8[:],
 ) {
+    if message.len == 0 { return; }
     let pidx = find_online_player_ci(pmgr, username);
     if pidx < 0 { return; }
     let p = pmgr.players[pidx];
     if !p.online { return; }
+    let msg_len = xpcc_utf8_prefix_len(message, XPCC_MAX_TEXT_BYTES);
+    if msg_len == 0 { return; }
     match p.edition {
         Java => {
-            g_cc_jpkt.clear();
-            java_packets::encode_system_chat(g_cc_jpkt, message, false);
-            for &c in jsrv.conns {
-                if c.fd >= 0 && c.entity_id == p.entity_id {
-                    java_proto::send_conn(c, g_cc_jpkt);
-                    break;
-                }
+            let ci = xpcc_find_java_play_conn(jsrv, p.entity_id);
+            if ci >= 0 {
+                g_cc_jpkt.clear();
+                java_packets::encode_system_chat(g_cc_jpkt, message[..msg_len], false);
+                java_proto::send_conn(jsrv.conns[ci], g_cc_jpkt);
             }
         },
         Bedrock => {
-            g_cc_bpkt.clear();
-            bedrock_packets::encode_text(g_cc_bpkt, BEDROCK_TEXT_SYSTEM, "", message);
-            for i in bsrv.peers.len {
-                if bsrv.peers[i].active && bsrv.peers[i].player_idx == pidx {
-                    bedrock_proto::send_reliable(bsrv, i, g_cc_bpkt);
-                    break;
-                }
+            let peer_idx = xpcc_find_bedrock_spawned_peer(bsrv, pidx);
+            if peer_idx >= 0 {
+                g_cc_bpkt.clear();
+                bedrock_packets::encode_text(g_cc_bpkt, BEDROCK_TEXT_SYSTEM, "", message[..msg_len]);
+                bedrock_proto::send_reliable(bsrv, peer_idx, g_cc_bpkt);
             }
         },
     }

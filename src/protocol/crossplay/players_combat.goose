@@ -35,6 +35,7 @@ const JAVA_EQUIP_CHESTPLATE:        u8  = 4;
 const JAVA_EQUIP_HELMET:            u8  = 5;
 const BEDROCK_WINDOW_MAINHAND:      u8  = 0;
 const BEDROCK_WINDOW_OFFHAND:       u8  = 119;
+const XPPC_COORD_CLAMP:             f64 = 30000000.0;
 
 // Reusable non-aliasing scratch buffers for zero-allocation combat packet encoding.
 var g_combat_jpkt:       u8[>..] = [];
@@ -42,11 +43,49 @@ var g_combat_bpkt:       u8[>..] = [];
 var g_combat_bdeath:     u8[>..] = [];
 var g_combat_bdeath_pkt: u8[>..] = [];
 
+fn xppc_runtime_id(entity_id: i32) -> u64 {
+    return if entity_id > 0 { entity_id as! u64 } else { 0 };
+}
+
+fn xppc_clamp_coord_f32(v: f64) -> f32 {
+    if !is_finite(v) { return 0.0; }
+    if v > XPPC_COORD_CLAMP { return XPPC_COORD_CLAMP as f32; }
+    if v < -XPPC_COORD_CLAMP { return -XPPC_COORD_CLAMP as f32; }
+    return v as f32;
+}
+
+fn xppc_is_death_key(s: const u8[:]) -> bool {
+    return s.len >= 6
+        && s[0] == 'd' && s[1] == 'e' && s[2] == 'a'
+        && s[3] == 't' && s[4] == 'h' && s[5] == '.';
+}
+
+fn xppc_death_attack_key(cause: const u8[:], fallback_cause: const u8[:]) -> const u8[:] {
+    if cause.len > 0 {
+        if xppc_is_death_key(cause) { return cause; }
+        return java_proto::death_translate_key_for_cause(cause);
+    }
+    if fallback_cause.len > 0 {
+        if xppc_is_death_key(fallback_cause) { return fallback_cause; }
+        return java_proto::death_translate_key_for_cause(fallback_cause);
+    }
+    return "death.attack.generic";
+}
+
+fn xppc_utf8_prefix_len(s: const u8[:], max_len: i64) -> i64 {
+    if s.len <= max_len { return s.len; }
+    var n = max_len;
+    while n > 0 && (s[n] & 0xC0) == 0x80 {
+        n--;
+    }
+    return n;
+}
+
 fn armor_sig(p: player::Player&) -> u64 {
-    let b: u64 = p.inventory[ARMOR_SLOT_BOOTS].item_id;
-    let l: u64 = p.inventory[ARMOR_SLOT_LEGGINGS].item_id;
-    let c: u64 = p.inventory[ARMOR_SLOT_CHESTPLATE].item_id;
-    let h: u64 = p.inventory[ARMOR_SLOT_HELMET].item_id;
+    let b: u64 = if p.inventory[ARMOR_SLOT_BOOTS].count > 0 { p.inventory[ARMOR_SLOT_BOOTS].item_id } else { 0 };
+    let l: u64 = if p.inventory[ARMOR_SLOT_LEGGINGS].count > 0 { p.inventory[ARMOR_SLOT_LEGGINGS].item_id } else { 0 };
+    let c: u64 = if p.inventory[ARMOR_SLOT_CHESTPLATE].count > 0 { p.inventory[ARMOR_SLOT_CHESTPLATE].item_id } else { 0 };
+    let h: u64 = if p.inventory[ARMOR_SLOT_HELMET].count > 0 { p.inventory[ARMOR_SLOT_HELMET].item_id } else { 0 };
     return b | (l << 16) | (c << 32) | (h << 48);
 }
 
@@ -74,7 +113,7 @@ fn encode_player_metadata_crossplay(
     java_packets::encode_player_metadata(jout, p);
     bedrock_packets::encode_set_actor_data_player(
         bout,
-        p.entity_id as! u64,
+        xppc_runtime_id(p.entity_id),
         p.air_supply,
         p.breathing,
         p.sneaking,
@@ -94,15 +133,17 @@ fn encode_combat_feedback_crossplay(
     is_crit:   bool,
     is_death:  bool,
 ) {
-    java_packets::encode_hurt_animation(jout, entity_id, hurt_yaw);
-    bedrock_packets::encode_actor_event(bout, entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
+    let safe_yaw: f32 = if is_finite(hurt_yaw) { hurt_yaw } else { 0.0 };
+    let rid = xppc_runtime_id(entity_id);
+    java_packets::encode_hurt_animation(jout, entity_id, safe_yaw);
+    bedrock_packets::encode_actor_event(bout, rid, bedrock_packets::ACTOR_EVENT_HURT, 0);
     if is_death {
         java_packets::encode_entity_event(jout, entity_id, java_packets::ENTITY_EVENT_DEATH);
-        bedrock_packets::encode_actor_event(bout, entity_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
+        bedrock_packets::encode_actor_event(bout, rid, bedrock_packets::ACTOR_EVENT_DEATH, 0);
     }
     if is_crit {
         java_packets::encode_animate_effect(jout, entity_id, JAVA_ANIMATE_CRIT);
-        bedrock_packets::encode_animate(bout, BEDROCK_ANIMATE_CRIT, entity_id as! u64, "");
+        bedrock_packets::encode_animate(bout, BEDROCK_ANIMATE_CRIT, rid, "");
     }
 }
 
@@ -113,12 +154,14 @@ fn broadcast_bedrock_player_hurt(
     is_fatal: bool,
     cause:    const u8[:],
 ) {
+    if bsrv.peers.len == 0 || p.entity_id <= 0 { return; }
+    let rid = xppc_runtime_id(p.entity_id);
     g_combat_bpkt.clear();
-    bedrock_packets::encode_actor_event(g_combat_bpkt, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
+    bedrock_packets::encode_actor_event(g_combat_bpkt, rid, bedrock_packets::ACTOR_EVENT_HURT, 0);
     bedrock_proto::broadcast_game_packet_dim(bsrv, p.dim, g_combat_bpkt);
     if is_fatal {
         g_combat_bdeath.clear();
-        bedrock_packets::encode_actor_event(g_combat_bdeath, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
+        bedrock_packets::encode_actor_event(g_combat_bdeath, rid, bedrock_packets::ACTOR_EVENT_DEATH, 0);
         bedrock_proto::broadcast_game_packet_dim(bsrv, p.dim, g_combat_bdeath);
         if p.edition == version::Edition.Bedrock {
             send_bedrock_death_info(bsrv, p, cause);
@@ -137,6 +180,7 @@ fn sync_player_contact_damage(
     cause: const u8[:],
 ) {
     if idx < 0 || idx >= pmgr.players.len { return; }
+    if !pmgr.players[idx].online { return; }
     java_proto::sync_player_contact_damage(jsrv, pmgr, idx, cause);
     let p .= pmgr.players[idx];
     broadcast_bedrock_player_hurt(bsrv, p, !p.alive || p.health <= 0.0, cause);
@@ -144,27 +188,23 @@ fn sync_player_contact_damage(
         bedrock_proto::sync_player_vitals(bsrv, p, tick, false, true);
     }
     p.pending_hurt = false;
+    p.pending_hurt_yaw = 0.0;
 }
 
 // Emit Bedrock DeathInfo (0xBD) to the dying Bedrock peer with canonical attack name and message list.
 fn send_bedrock_death_info(bsrv: bedrock_proto::Server&, p: player::Player&, cause: const u8[:]) {
-    let attack_name: const u8[:] = if cause.len > 0 {
-        cause
-    } else if p.last_damage_cause.len > 0 {
-        p.last_damage_cause
-    } else {
-        "death.attack.generic"
-    };
+    if bsrv.peers.len == 0 || p.entity_id <= 0 { return; }
+    let attack_name = xppc_death_attack_key(cause, p.last_damage_cause);
     var msg_list: u8[..64][..2] = [];
     if p.username.len > 0 {
         var name_buf: u8[..64] = "";
-        let nlen = if p.username.len > 64 { 64 } else { p.username.len };
+        let nlen = xppc_utf8_prefix_len(p.username, 64);
         for i in nlen { name_buf.push(p.username[i]); }
         msg_list.push(name_buf);
     }
     if p.pending_death_msg.len > 0 {
         var msg_buf: u8[..64] = "";
-        let mlen = if p.pending_death_msg.len > 64 { 64 } else { p.pending_death_msg.len };
+        let mlen = xppc_utf8_prefix_len(p.pending_death_msg, 64);
         for i in mlen { msg_buf.push(p.pending_death_msg[i]); }
         msg_list.push(msg_buf);
     }
@@ -190,6 +230,18 @@ fn sync_player_combat(
         if !pmgr.players[pi].online { continue; }
         if !pmgr.players[pi].pending_kb && !pmgr.players[pi].pending_hurt && !pmgr.players[pi].pending_crit && !pmgr.players[pi].pending_shield_block { continue; }
         let peid = pmgr.players[pi].entity_id;
+        if peid <= 0 {
+            pmgr.players[pi].pending_kb = false;
+            pmgr.players[pi].pending_kb_x = 0.0;
+            pmgr.players[pi].pending_kb_y = 0.0;
+            pmgr.players[pi].pending_kb_z = 0.0;
+            pmgr.players[pi].pending_hurt = false;
+            pmgr.players[pi].pending_hurt_yaw = 0.0;
+            pmgr.players[pi].pending_crit = false;
+            pmgr.players[pi].pending_shield_block = false;
+            continue;
+        }
+        let prid = xppc_runtime_id(peid);
         let pdim = pmgr.players[pi].dim;
         let pedition = pmgr.players[pi].edition;
         let pending_hurt = pmgr.players[pi].pending_hurt;
@@ -199,14 +251,14 @@ fn sync_player_combat(
             java_packets::encode_hurt_animation(g_combat_jpkt, peid, hurt_yaw);
             java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_combat_jpkt);
             g_combat_bpkt.clear();
-            bedrock_packets::encode_actor_event(g_combat_bpkt, peid as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
+            bedrock_packets::encode_actor_event(g_combat_bpkt, prid, bedrock_packets::ACTOR_EVENT_HURT, 0);
             bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_combat_bpkt);
             if !pmgr.players[pi].alive || pmgr.players[pi].health <= 0.0 {
                 g_combat_jpkt.clear();
                 java_packets::encode_entity_event(g_combat_jpkt, peid, java_packets::ENTITY_EVENT_DEATH);
                 java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_combat_jpkt);
                 g_combat_bdeath.clear();
-                bedrock_packets::encode_actor_event(g_combat_bdeath, peid as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
+                bedrock_packets::encode_actor_event(g_combat_bdeath, prid, bedrock_packets::ACTOR_EVENT_DEATH, 0);
                 bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_combat_bdeath);
                 if pedition == version::Edition.Bedrock {
                     let p .= pmgr.players[pi];
@@ -219,16 +271,29 @@ fn sync_player_combat(
             java_packets::encode_animate_effect(g_combat_jpkt, peid, JAVA_ANIMATE_CRIT);
             java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_combat_jpkt);
             g_combat_bpkt.clear();
-            bedrock_packets::encode_animate(g_combat_bpkt, BEDROCK_ANIMATE_CRIT, peid as! u64, "");
+            bedrock_packets::encode_animate(g_combat_bpkt, BEDROCK_ANIMATE_CRIT, prid, "");
             bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_combat_bpkt);
         }
         if pmgr.players[pi].pending_shield_block {
             g_combat_jpkt.clear();
             java_packets::encode_entity_event(g_combat_jpkt, peid, JAVA_ENTITY_EVENT_SHIELD_BLK);
             java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_combat_jpkt);
-            g_combat_bpkt.clear();
-            bedrock_packets::encode_play_sound(g_combat_bpkt, "item.shield.block", pmgr.players[pi].x as f32, pmgr.players[pi].y as f32, pmgr.players[pi].z as f32, 1.0, 1.0);
-            bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_combat_bpkt);
+            let sx = pmgr.players[pi].x;
+            let sy = pmgr.players[pi].y;
+            let sz = pmgr.players[pi].z;
+            if is_finite(sx) && is_finite(sy) && is_finite(sz) {
+                g_combat_bpkt.clear();
+                bedrock_packets::encode_play_sound(
+                    g_combat_bpkt,
+                    "item.shield.block",
+                    xppc_clamp_coord_f32(sx),
+                    xppc_clamp_coord_f32(sy),
+                    xppc_clamp_coord_f32(sz),
+                    1.0,
+                    1.0,
+                );
+                bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_combat_bpkt);
+            }
         }
         if pmgr.players[pi].pending_kb {
             if pmgr.players[pi].kb_grace_ticks < 10 { pmgr.players[pi].kb_grace_ticks = 10; }
@@ -241,7 +306,7 @@ fn sync_player_combat(
             g_combat_bpkt.clear();
             bedrock_packets::encode_set_actor_motion(
                 g_combat_bpkt,
-                peid as! u64,
+                prid,
                 kbx as f32,
                 kby as f32,
                 kbz as f32,
@@ -260,7 +325,11 @@ fn sync_player_combat(
             }
         }
         pmgr.players[pi].pending_kb = false;
+        pmgr.players[pi].pending_kb_x = 0.0;
+        pmgr.players[pi].pending_kb_y = 0.0;
+        pmgr.players[pi].pending_kb_z = 0.0;
         pmgr.players[pi].pending_hurt = false;
+        pmgr.players[pi].pending_hurt_yaw = 0.0;
         pmgr.players[pi].pending_crit = false;
         pmgr.players[pi].pending_shield_block = false;
     }

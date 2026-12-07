@@ -393,7 +393,8 @@ fn broadcast_shared_chest_slot_inner(
     }
     for i in bsrv.peers.len {
         let max_slots = if bsrv.peers[i].open_has_partner { DOUBLE_CHEST_SLOT_COUNT } else { CHEST_SLOT_COUNT };
-        if bsrv.peers[i].active && bsrv.peers[i].spawned && bsrv.peers[i].open_window_id == BEDROCK_WIN_CHEST
+        if bsrv.peers[i].active && !bsrv.peers[i].pending_disconnect && bsrv.peers[i].spawned
+            && bsrv.peers[i].open_window_id == BEDROCK_WIN_CHEST && !bsrv.peers[i].open_is_ender_chest
             && slot_idx < max_slots
             && (!filter_dim || bedrock_proto::peer_open_dim(bsrv, i) == dim)
             && bsrv.peers[i].open_bx == bx && bsrv.peers[i].open_by == by && bsrv.peers[i].open_bz == bz {
@@ -462,7 +463,7 @@ fn broadcast_shared_furnace_state(
         }
     }
     for i in bsrv.peers.len {
-        if bsrv.peers[i].active && bsrv.peers[i].spawned && bsrv.peers[i].open_window_id == BEDROCK_WIN_FURNACE
+        if bsrv.peers[i].active && !bsrv.peers[i].pending_disconnect && bsrv.peers[i].spawned && bsrv.peers[i].open_window_id == BEDROCK_WIN_FURNACE
             && bedrock_proto::peer_open_dim(bsrv, i) == f.dim && bsrv.peers[i].open_bx == f.x && bsrv.peers[i].open_by == f.y && bsrv.peers[i].open_bz == f.z {
             g_sync_bpkt.clear();
             bedrock_packets::encode_container_set_data(g_sync_bpkt, BEDROCK_WIN_FURNACE, java_furnace_prop_to_bedrock(2), f.cook_ticks);
@@ -516,7 +517,7 @@ fn broadcast_shared_container_close_inner(
         }
     }
     for i in bsrv.peers.len {
-        if bsrv.peers[i].active && bsrv.peers[i].spawned && bsrv.peers[i].open_window_id > 0
+        if bsrv.peers[i].active && !bsrv.peers[i].pending_disconnect && bsrv.peers[i].spawned && bsrv.peers[i].open_window_id > 0
             && (!filter_dim || bedrock_proto::peer_open_dim(bsrv, i) == dim)
             && bsrv.peers[i].open_bx == bx && bsrv.peers[i].open_by == by && bsrv.peers[i].open_bz == bz {
             let wid = bsrv.peers[i].open_window_id;

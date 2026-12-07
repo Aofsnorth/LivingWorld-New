@@ -36,6 +36,10 @@ const JCMD_PARSER_DIALOG:                 i32 = 58; // minecraft:dialog
 const JCMD_PARSER_SWING_ANIMATION:        i32 = 60; // minecraft:swing_animation
 const JCMD_PARSER_UUID:                   i32 = 61; // minecraft:uuid
 
+const JCMD_TYPE_MASK:        u8 = 0x03;
+const JCMD_TYPE_ROOT:        u8 = 0x00;
+const JCMD_TYPE_LITERAL:     u8 = 0x01;
+const JCMD_TYPE_ARGUMENT:    u8 = 0x02;
 const JCMD_FLAG_EXECUTABLE:  u8 = 0x04;
 const JCMD_FLAG_REDIRECT:    u8 = 0x08;
 const JCMD_FLAG_SUGGESTIONS: u8 = 0x10;
@@ -60,29 +64,72 @@ struct JavaCmdNode {
     suggestions_type: const u8[:] = "",
 }
 
-fn jcmd_set_redirect(nodes: JavaCmdNode[>..]&, idx: i32, target: i32) {
-    if idx >= 0 && idx < nodes.len && target >= 0 && target < nodes.len {
-        nodes[idx].flags = nodes[idx].flags | JCMD_FLAG_REDIRECT;
-        nodes[idx].redirect_node = target;
+fn jpcb_sanitize_parser_id(parser_id: i32) -> i32 {
+    if parser_id < 0 || parser_id > JCMD_PARSER_UUID {
+        return JCMD_PARSER_STRING;
     }
+    return parser_id;
+}
+
+fn jpcb_sanitize_prop_i32(parser_id: i32, prop_i32: i32) -> i32 {
+    if parser_id == JCMD_PARSER_STRING {
+        if prop_i32 < 0 || prop_i32 > 2 {
+            return 0;
+        }
+        return prop_i32;
+    }
+    if parser_id == JCMD_PARSER_ENTITY {
+        return prop_i32 & 0x03;
+    }
+    if parser_id == JCMD_PARSER_SCORE_HOLDER {
+        return prop_i32 & 0x01;
+    }
+    return prop_i32;
+}
+
+fn jcmd_set_redirect(nodes: JavaCmdNode[>..]&, idx: i32, target: i32) {
+    if idx < 0 || idx >= nodes.len || target < 0 || target >= nodes.len || idx == target {
+        return;
+    }
+    if (nodes[idx].flags & JCMD_TYPE_MASK) == JCMD_TYPE_ROOT {
+        return;
+    }
+    nodes[idx].flags = nodes[idx].flags | JCMD_FLAG_REDIRECT;
+    nodes[idx].redirect_node = target;
 }
 
 fn jcmd_set_suggestions(nodes: JavaCmdNode[>..]&, idx: i32, suggestion_id: const u8[:]) {
-    if idx >= 0 && idx < nodes.len && suggestion_id.len > 0 {
-        nodes[idx].flags = nodes[idx].flags | JCMD_FLAG_SUGGESTIONS;
-        nodes[idx].suggestions_type = suggestion_id;
+    if idx < 0 || idx >= nodes.len || suggestion_id.len == 0 {
+        return;
     }
+    if (nodes[idx].flags & JCMD_TYPE_MASK) != JCMD_TYPE_ARGUMENT {
+        return;
+    }
+    nodes[idx].flags = nodes[idx].flags | JCMD_FLAG_SUGGESTIONS;
+    nodes[idx].suggestions_type = suggestion_id;
 }
 
 fn jcmd_add_child(nodes: JavaCmdNode[>..]&, parent: i32, child: i32) {
-    if parent >= 0 && parent < nodes.len && nodes[parent].children.len < 128 {
-        nodes[parent].children.push(child);
+    if parent < 0 || parent >= nodes.len || child < 0 || child >= nodes.len || parent == child {
+        return;
     }
+    if (nodes[child].flags & JCMD_TYPE_MASK) == JCMD_TYPE_ROOT {
+        return;
+    }
+    if nodes[parent].children.len >= 128 {
+        return;
+    }
+    for ci in nodes[parent].children.len {
+        if nodes[parent].children[ci] == child {
+            return;
+        }
+    }
+    nodes[parent].children.push(child);
 }
 
 fn jcmd_add_lit(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
     let idx = nodes.len as i32;
-    let fl: u8 = if exec { 0x05 } else { 0x01 };
+    let fl: u8 = if exec { JCMD_TYPE_LITERAL | JCMD_FLAG_EXECUTABLE } else { JCMD_TYPE_LITERAL };
     nodes.push(JavaCmdNode { flags: fl, name: name, parser_id: -1, prop_i32: 0, prop_str: "" });
     jcmd_add_child(nodes, parent, idx);
     return idx;
@@ -98,12 +145,14 @@ fn jcmd_add_arg(
     exec:      bool,
 ) -> i32 {
     let idx = nodes.len as i32;
-    let fl: u8 = if exec { 0x06 } else { 0x02 };
+    let fl: u8 = if exec { JCMD_TYPE_ARGUMENT | JCMD_FLAG_EXECUTABLE } else { JCMD_TYPE_ARGUMENT };
+    let safe_parser = jpcb_sanitize_parser_id(parser_id);
+    let safe_prop = jpcb_sanitize_prop_i32(safe_parser, prop_i32);
     nodes.push(JavaCmdNode {
         flags:     fl,
         name:      name,
-        parser_id: parser_id,
-        prop_i32:  prop_i32,
+        parser_id: safe_parser,
+        prop_i32:  safe_prop,
         prop_str:  prop_str,
     });
     jcmd_add_child(nodes, parent, idx);
@@ -200,16 +249,30 @@ fn jcmd_add_res_or_tag_key(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8
 
 fn jcmd_add_float_min(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], min_val: f32, exec: bool) -> i32 {
     let idx = jcmd_add_arg(nodes, parent, name, JCMD_PARSER_FLOAT, 0, "", exec);
-    nodes[idx].bounds_flags = JCMD_BOUND_MIN;
-    nodes[idx].min_f32 = min_val;
+    if min_val == min_val {
+        nodes[idx].bounds_flags = JCMD_BOUND_MIN;
+        nodes[idx].min_f32 = min_val;
+    }
     return idx;
 }
 
 fn jcmd_add_float_bounds(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], min_val: f32, max_val: f32, exec: bool) -> i32 {
     let idx = jcmd_add_arg(nodes, parent, name, JCMD_PARSER_FLOAT, 0, "", exec);
-    nodes[idx].bounds_flags = JCMD_BOUND_MIN | JCMD_BOUND_MAX;
-    nodes[idx].min_f32 = min_val;
-    nodes[idx].max_f32 = max_val;
+    let min_ok = min_val == min_val;
+    let max_ok = max_val == max_val;
+    if min_ok && max_ok {
+        let lo = if min_val <= max_val { min_val } else { max_val };
+        let hi = if min_val <= max_val { max_val } else { min_val };
+        nodes[idx].bounds_flags = JCMD_BOUND_MIN | JCMD_BOUND_MAX;
+        nodes[idx].min_f32 = lo;
+        nodes[idx].max_f32 = hi;
+    } else if min_ok {
+        nodes[idx].bounds_flags = JCMD_BOUND_MIN;
+        nodes[idx].min_f32 = min_val;
+    } else if max_ok {
+        nodes[idx].bounds_flags = JCMD_BOUND_MAX;
+        nodes[idx].max_f32 = max_val;
+    }
     return idx;
 }
 
@@ -222,9 +285,11 @@ fn jcmd_add_int_min(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], mi
 
 fn jcmd_add_int_bounds(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], min_val: i32, max_val: i32, exec: bool) -> i32 {
     let idx = jcmd_add_arg(nodes, parent, name, JCMD_PARSER_INT, 0, "", exec);
+    let lo = if min_val <= max_val { min_val } else { max_val };
+    let hi = if min_val <= max_val { max_val } else { min_val };
     nodes[idx].bounds_flags = JCMD_BOUND_MIN | JCMD_BOUND_MAX;
-    nodes[idx].min_i32 = min_val;
-    nodes[idx].max_i32 = max_val;
+    nodes[idx].min_i32 = lo;
+    nodes[idx].max_i32 = hi;
     return idx;
 }
 
@@ -311,22 +376,36 @@ fn jcmd_add_heightmap(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], 
 
 fn jcmd_add_double_min(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], min_val: f64, exec: bool) -> i32 {
     let idx = jcmd_add_arg(nodes, parent, name, JCMD_PARSER_DOUBLE, 0, "", exec);
-    nodes[idx].bounds_flags = JCMD_BOUND_MIN;
-    nodes[idx].min_f64 = min_val;
+    if min_val == min_val {
+        nodes[idx].bounds_flags = JCMD_BOUND_MIN;
+        nodes[idx].min_f64 = min_val;
+    }
     return idx;
 }
 
 fn jcmd_add_double_bounds(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], min_val: f64, max_val: f64, exec: bool) -> i32 {
     let idx = jcmd_add_arg(nodes, parent, name, JCMD_PARSER_DOUBLE, 0, "", exec);
-    nodes[idx].bounds_flags = JCMD_BOUND_MIN | JCMD_BOUND_MAX;
-    nodes[idx].min_f64 = min_val;
-    nodes[idx].max_f64 = max_val;
+    let min_ok = min_val == min_val;
+    let max_ok = max_val == max_val;
+    if min_ok && max_ok {
+        let lo = if min_val <= max_val { min_val } else { max_val };
+        let hi = if min_val <= max_val { max_val } else { min_val };
+        nodes[idx].bounds_flags = JCMD_BOUND_MIN | JCMD_BOUND_MAX;
+        nodes[idx].min_f64 = lo;
+        nodes[idx].max_f64 = hi;
+    } else if min_ok {
+        nodes[idx].bounds_flags = JCMD_BOUND_MIN;
+        nodes[idx].min_f64 = min_val;
+    } else if max_ok {
+        nodes[idx].bounds_flags = JCMD_BOUND_MAX;
+        nodes[idx].max_f64 = max_val;
+    }
     return idx;
 }
 
 fn jcmd_add_time(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], min_ticks: i32, exec: bool) -> i32 {
     let idx = jcmd_add_arg(nodes, parent, name, JCMD_PARSER_TIME, 0, "", exec);
-    nodes[idx].min_i32 = min_ticks;
+    nodes[idx].min_i32 = if min_ticks < 0 { 0 } else { min_ticks };
     return idx;
 }
 

@@ -424,7 +424,7 @@ fn flush_cross_edition_events_core(
                 bedrock_packets::encode_text(g_sync_bpkt, bedrock_packets::TEXT_MESSAGE_ONLY, "", jc.text);
                 if jc.target_entity_id > 0 {
                     for i in bsrv.peers.len {
-                        if bsrv.peers[i].active && bsrv.peers[i].spawned && bsrv.peers[i].entity_id == jc.target_entity_id {
+                        if bsrv.peers[i].active && !bsrv.peers[i].pending_disconnect && bsrv.peers[i].spawned && bsrv.peers[i].entity_id == jc.target_entity_id {
                             bedrock_proto::send_reliable(bsrv, i, g_sync_bpkt);
                             break;
                         }

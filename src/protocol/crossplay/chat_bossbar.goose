@@ -199,6 +199,16 @@ fn clamp_boss_health(h: f32) -> f32 {
     return h;
 }
 
+fn xpbb_clamp_java_color(java_color: i32) -> i32 {
+    if java_color < 0 || java_color > JAVA_BOSS_COLOR_WHITE { return JAVA_BOSS_COLOR_PURPLE; }
+    return java_color;
+}
+
+fn xpbb_clamp_overlay(overlay: i32) -> i32 {
+    if overlay < 0 || overlay > 4 { return 0; }
+    return overlay;
+}
+
 fn encode_java_boss_add(
     out:        u8[>..]&,
     boss_uuid:  u8[16],
@@ -213,8 +223,8 @@ fn encode_java_boss_add(
     codec::write_i32(_cboss_jbody_buf, JAVA_BOSS_ACT_ADD);
     write_java_nbt_string_component(_cboss_jbody_buf, title);
     binary::write_f32be(_cboss_jbody_buf, clamp_boss_health(health));
-    codec::write_i32(_cboss_jbody_buf, java_color);
-    codec::write_i32(_cboss_jbody_buf, overlay);
+    codec::write_i32(_cboss_jbody_buf, xpbb_clamp_java_color(java_color));
+    codec::write_i32(_cboss_jbody_buf, xpbb_clamp_overlay(overlay));
     _cboss_jbody_buf.push(flags);
     codec::frame_java_packet(out, JAVA_CB_PLAY_BOSS_EVENT, _cboss_jbody_buf);
 }
@@ -246,8 +256,8 @@ fn encode_java_boss_update_style(out: u8[>..]&, boss_uuid: u8[16], java_color: i
     _cboss_jbody_buf.clear();
     for i in 16 { _cboss_jbody_buf.push(boss_uuid[i]); }
     codec::write_i32(_cboss_jbody_buf, JAVA_BOSS_ACT_UPDATE_STYLE);
-    codec::write_i32(_cboss_jbody_buf, java_color);
-    codec::write_i32(_cboss_jbody_buf, overlay);
+    codec::write_i32(_cboss_jbody_buf, xpbb_clamp_java_color(java_color));
+    codec::write_i32(_cboss_jbody_buf, xpbb_clamp_overlay(overlay));
     codec::frame_java_packet(out, JAVA_CB_PLAY_BOSS_EVENT, _cboss_jbody_buf);
 }
 
@@ -277,7 +287,7 @@ fn encode_bedrock_boss_event(
     codec::write_string(_cboss_bbody_buf, name);
     binary::write_f32le(_cboss_bbody_buf, clamp_boss_health(health));
     codec::write_u32(_cboss_bbody_buf, bedrock_color as! u32);
-    codec::write_u32(_cboss_bbody_buf, overlay as! u32);
+    codec::write_u32(_cboss_bbody_buf, xpbb_clamp_overlay(overlay) as! u32);
     bedrock_packets::wrap_game_batch(out, bedrock_packets::PK_BOSS_EVENT, _cboss_bbody_buf);
 }
 

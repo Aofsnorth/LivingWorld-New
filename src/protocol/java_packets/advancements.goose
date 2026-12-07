@@ -344,9 +344,11 @@ fn decode_seen_advancements(payload: const u8[:], out_tab: u8[>..]&) -> i32, boo
     let action, n1, ok1 = codec::read_i32(payload, 0);
     if !ok1 || action < 0 || action > 1 { return 0, false; }
     if action == 0 {
-        let tab, _, ok2 = codec::read_string(payload, n1, 256);
-        if !ok2 { return 0, false; }
+        let tab, n2, ok2 = codec::read_string(payload, n1, 256);
+        if !ok2 || n1 + n2 != payload.len { return 0, false; }
         out_tab.append(tab);
+    } else if n1 != payload.len {
+        return 0, false;
     }
     return action, true;
 }
