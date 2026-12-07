@@ -4907,12 +4907,13 @@ fn test_wave104g_parity() {
     assert(command::gamerule_set_bool(gr, r_idx, true));
     assert(command::gamerule_get_bool(gr, r_idx) && !gr.disable_raids);
 
-    // FG-11: azalea_leaves_flowered (18264..18267) reverse-maps to non-waterlogged 634/632.
+    // FG-11: azalea_leaves_flowered (18264..18267) reverse-maps to non-waterlogged 634/632
+    // (bit 0 = update_bit, bit 1 = persistent_bit).
     let az0, ok_az0 = blockconv::bedrock_to_canonical_renamed(18264);
     let az1, ok_az1 = blockconv::bedrock_to_canonical_renamed(18265);
     let az2, ok_az2 = blockconv::bedrock_to_canonical_renamed(18266);
     let az3, ok_az3 = blockconv::bedrock_to_canonical_renamed(18267);
-    assert(ok_az0 && az0 == 634 && ok_az1 && az1 == 632 && ok_az2 && az2 == 634 && ok_az3 && az3 == 632);
+    assert(ok_az0 && az0 == 634 && ok_az1 && az1 == 634 && ok_az2 && az2 == 632 && ok_az3 && az3 == 632);
 
     // FG-12: plugin::has_capability fail-closed on cap == 0 and unknown bits.
     assert(!plugin::has_capability(plugin::CAP_ALL_MASK, 0));

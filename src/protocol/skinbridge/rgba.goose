@@ -25,6 +25,7 @@ fn is_base_layer_uv(x: i32, y: i32) -> bool {
 }
 
 fn force_base_layer_opaque(buf: u8[>..]&) {
+    if buf.len < JAVA_SKIN_BYTES { return; }
     for y in JAVA_SKIN_DIM {
         for x in JAVA_SKIN_DIM {
             if is_base_layer_uv(x, y) {
@@ -41,6 +42,7 @@ fn compress_bedrock_skin_rgba(src: const u8[:], width: i32, height: i32, out: u8
     if width <= 0 || height <= 0 || width > MAX_SKIN_DIM || height > MAX_SKIN_DIM { return false; }
     let expected = (width as i64) * height * RGBA_CHANNELS;
     if src.len != expected { return false; }
+    out.clear();
 
     // Legacy 64x32 -> 64x64 official UV upgrade: top half 1:1, Right Leg -> Left Leg,
     // Right Arm -> Left Arm, and bottom-half overlay pixels stay transparent.
@@ -143,7 +145,7 @@ fn copy_uv_area(
     h:      i32,
     flip_x: bool,
 ) {
-    if w <= 0 || h <= 0 || w > MAX_SKIN_DIM || h > MAX_SKIN_DIM { return; }
+    if buf.len < JAVA_SKIN_BYTES || w <= 0 || h <= 0 || w > MAX_SKIN_DIM || h > MAX_SKIN_DIM { return; }
     for dy in h {
         let sy = src_y + dy;
         let ty = dst_y + dy;
@@ -256,7 +258,7 @@ fn normalize_java_skin_rgba(src: const u8[:], width: i32, height: i32, out: u8[>
 }
 
 fn fill_skin_rect(buf: u8[>..]&, x0: i32, y0: i32, w: i32, h: i32, r: u8, g: u8, b: u8, a: u8) {
-    if w <= 0 || h <= 0 || w > MAX_SKIN_DIM || h > MAX_SKIN_DIM { return; }
+    if buf.len < JAVA_SKIN_BYTES || w <= 0 || h <= 0 || w > MAX_SKIN_DIM || h > MAX_SKIN_DIM { return; }
     for dy in h {
         let y = y0 + dy;
         if y < 0 || y >= JAVA_SKIN_DIM { continue; }
@@ -351,5 +353,6 @@ fn normalize_java_skin_for_bedrock(src_rgba: const u8[:], width: i32, height: i3
 }
 
 fn encode_skin_png(rgba64: const u8[:], out_png: u8[>..]&) -> bool {
+    if rgba64.len != JAVA_SKIN_BYTES { return false; }
     return net::png_encode_rgba(rgba64, JAVA_SKIN_DIM, JAVA_SKIN_DIM, out_png);
 }

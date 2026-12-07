@@ -27,6 +27,43 @@ import server.tick_boss_raid;
 import server.extension_host;
 
 const EVICT_MAX_SCAN_PER_TICK: i64 = 128;
+const SVTP_COORD_LIMIT:        f64 = 1000000000.0;
+const SVTP_VIEW_DIST_MAX:      i32 = 1000000;
+const SVTP_AUTOSAVE_SEC_MAX:   i64 = 9223372036854775807 / TICKS_PER_SECOND;
+
+fn svtp_floor_i32(v: f64) -> i32 {
+    if !is_finite(v) { return 0; }
+    if v > SVTP_COORD_LIMIT { return 1000000000; }
+    if v < -SVTP_COORD_LIMIT { return -1000000000; }
+    return floor(v) as i32;
+}
+
+fn svtp_abs_diff_i32(a: i32, b: i32) -> i64 {
+    let d = (a as i64) - b;
+    return if d < 0 { -d } else { d };
+}
+
+fn svtp_ends_with(s: const u8[:], suffix: const u8[:]) -> bool {
+    if suffix.len == 0 || s.len < suffix.len { return false; }
+    let off = s.len - suffix.len;
+    for i in suffix.len {
+        if s[off + i] != suffix[i] { return false; }
+    }
+    return true;
+}
+
+fn svtp_tick_death_cause(p: player::Player&) -> const u8[:] {
+    if svtp_ends_with(p.pending_death_msg, " withered away") {
+        return "wither";
+    }
+    if svtp_ends_with(p.pending_death_msg, " starved to death") {
+        return "starve";
+    }
+    if p.hunger_state.food == 0 {
+        return "starve";
+    }
+    return "generic";
+}
 
 var g_pending_be_cmd_hp_eids:  i32[>..]                                 = [];
 var g_pending_java_falling:    java_proto::PendingFallingSummon[>..]    = [];
@@ -110,16 +147,29 @@ fn apply_console_command_result(
                 w.block_changes.clear();
             },
             SummonMob => {
-                if res.target_name == "falling_block" {
-                    let bstate = if res.block_id != blocks::AIR { res.block_id } else { blocks::SAND };
-                    let _ = falling::spawn_dim(g_falling, res.dim, floor(res.fx) as i32, floor(res.fy) as i32, floor(res.fz) as i32, bstate);
-                    crossplay::sync_new_falling_blocks_dim(java_srv, rt.bedrock_srv, players, g_falling);
+                if res.target_name == "falling_block" || res.target_name == "minecraft:falling_block" {
+                    if is_finite(res.fx) && is_finite(res.fy) && is_finite(res.fz) {
+                        let bstate = if res.block_id != blocks::AIR { res.block_id } else { blocks::SAND };
+                        let _ = falling::spawn_dim(
+                            g_falling,
+                            res.dim,
+                            svtp_floor_i32(res.fx),
+                            svtp_floor_i32(res.fy),
+                            svtp_floor_i32(res.fz),
+                            bstate,
+                        );
+                        crossplay::sync_new_falling_blocks_dim(java_srv, rt.bedrock_srv, players, g_falling);
+                    }
                 } else if res.target_name == "wither" || res.target_name == "minecraft:wither" {
-                    start_wither_summoned_dim(g_boss_raid, res.fx, res.fy, res.fz, res.dim);
+                    if is_finite(res.fx) && is_finite(res.fy) && is_finite(res.fz) {
+                        start_wither_summoned_dim(g_boss_raid, res.fx, res.fy, res.fz, res.dim);
+                    }
                 } else if res.target_name == "ender_dragon" || res.target_name == "minecraft:ender_dragon" {
                     start_ender_dragon_dim(g_boss_raid, false, res.dim);
                 } else {
-                    let _ = mob::spawn_by_name_dim(mobs, res.target_name, res.fx, res.fy, res.fz, res.dim);
+                    if is_finite(res.fx) && is_finite(res.fy) && is_finite(res.fz) {
+                        let _ = mob::spawn_by_name_dim(mobs, res.target_name, res.fx, res.fy, res.fz, res.dim);
+                    }
                 }
             },
             OpChange => {
@@ -140,7 +190,7 @@ fn apply_console_command_result(
                     || eid == 0;
                 if affects_hp && res.target_name.len > 0 {
                     let tidx = player::find_by_name(players, res.target_name);
-                    if tidx >= 0 && players.players[tidx].online {
+                    if tidx >= 0 && tidx < players.players.len && players.players[tidx].online {
                         match players.players[tidx].edition {
                             Java => {
                                 if eid != 0 || players.players[tidx].absorption == players.players[tidx].synced_absorption {
@@ -234,7 +284,7 @@ fn tick_command_instant_health(java_srv: java_proto::Server&, players: player::M
 }
 
 fn is_contact_damage_cause(cause: const u8[:]) -> bool {
-    return cause == "cactus" || cause == "hotFloor" || cause == "lava" || cause == "in_fire" || cause == "on_fire";
+    return cause == "cactus" || cause == "hotFloor" || cause == "lava" || cause == "in_fire" || cause == "on_fire" || cause == "fire";
 }
 
 fn tick_players_phase(
@@ -260,11 +310,7 @@ fn tick_players_phase(
                 java_proto::damage_trace_player(p, "environment:before");
             }
             if g_prev_hp[pi] > 0.0 {
-                let tick_cause: const u8[:] = if p.hunger_state.food == 0 {
-                    "starve"
-                } else {
-                    "generic"
-                };
+                let tick_cause = svtp_tick_death_cause(p);
                 if p.edition == version::Edition.Java {
                     java_proto::sync_player_env_fatal_damage(java_srv, players, pi, tick_cause);
                     crossplay::broadcast_bedrock_player_hurt(rt.bedrock_srv, p, true, tick_cause);
@@ -278,7 +324,7 @@ fn tick_players_phase(
                     java_proto::apply_player_death_drops(p);
                 }
                 p.death_ticks++;
-                if p.death_ticks == DEATH_POOF_TICKS && p.edition == version::Edition.Java {
+                if p.death_ticks == DEATH_POOF_TICKS {
                     let pdim = p.dim;
                     let peid = p.entity_id;
                     java_proto::sync_player_death_poof_dim(java_srv, players, pdim, peid);
@@ -398,11 +444,12 @@ fn tick_players_phase(
 }
 
 fn chunk_near_any_online_player(players: player::Manager&, dim: i32, cx: i32, cz: i32, keep_r: i32) -> bool {
+    let keep_r64 = keep_r as i64;
     for &p in players.players {
-        if !p.online || p.dim != dim { continue; }
-        let pcx = world::floor_div16(floor(p.x) as i32);
-        let pcz = world::floor_div16(floor(p.z) as i32);
-        if world::abs_i32(cx - pcx) <= keep_r && world::abs_i32(cz - pcz) <= keep_r {
+        if !p.online || p.dim != dim || !is_finite(p.x) || !is_finite(p.z) { continue; }
+        let pcx = world::floor_div16(svtp_floor_i32(p.x));
+        let pcz = world::floor_div16(svtp_floor_i32(p.z));
+        if svtp_abs_diff_i32(cx, pcx) <= keep_r64 && svtp_abs_diff_i32(cz, pcz) <= keep_r64 {
             return true;
         }
     }
@@ -484,9 +531,10 @@ fn tick_overworld_sleep_skip(
 }
 
 fn chunk_near_cached_players(dim: i32, cx: i32, cz: i32, keep_r: i32) -> bool {
+    let keep_r64 = keep_r as i64;
     for i in g_evict_pdim.len {
         if g_evict_pdim[i] != dim { continue; }
-        if world::abs_i32(cx - g_evict_pcx[i]) <= keep_r && world::abs_i32(cz - g_evict_pcz[i]) <= keep_r {
+        if svtp_abs_diff_i32(cx, g_evict_pcx[i]) <= keep_r64 && svtp_abs_diff_i32(cz, g_evict_pcz[i]) <= keep_r64 {
             return true;
         }
     }
@@ -500,15 +548,19 @@ fn evict_far_chunks_multiplayer_budgeted(
     max_chunks: i64,
     budget_ns:  i64,
 ) -> i64, bool {
+    if max_chunks <= 0 { return 0, false; }
+    if w.eviction_chunk_cursor < 0 {
+        w.eviction_chunk_cursor = 0;
+    }
     let start_ns = clock_ns();
     g_evict_pdim.clear();
     g_evict_pcx.clear();
     g_evict_pcz.clear();
     for &p in players.players {
-        if !p.online { continue; }
+        if !p.online || !is_finite(p.x) || !is_finite(p.z) { continue; }
         g_evict_pdim.push(p.dim);
-        g_evict_pcx.push(world::floor_div16(floor(p.x) as i32));
-        g_evict_pcz.push(world::floor_div16(floor(p.z) as i32));
+        g_evict_pcx.push(world::floor_div16(svtp_floor_i32(p.x)));
+        g_evict_pcz.push(world::floor_div16(svtp_floor_i32(p.z)));
     }
     var evicted:   i64 = 0;
     var attempted: i64 = 0;
@@ -602,7 +654,17 @@ fn tick_maintenance_phase(
                 );
                 evict_more = more;
             } else {
-                let keep_r = (if rt.cfg.java.view_distance > rt.cfg.bedrock.view_distance { rt.cfg.java.view_distance } else { rt.cfg.bedrock.view_distance }) + CHUNK_EVICT_KEEP_MARGIN;
+                var base_vd = if rt.cfg.java.view_distance > rt.cfg.bedrock.view_distance {
+                    rt.cfg.java.view_distance
+                } else {
+                    rt.cfg.bedrock.view_distance
+                };
+                if base_vd < 0 {
+                    base_vd = 0;
+                } else if base_vd > SVTP_VIEW_DIST_MAX {
+                    base_vd = SVTP_VIEW_DIST_MAX;
+                }
+                let keep_r = base_vd + CHUNK_EVICT_KEEP_MARGIN;
                 let _, more = evict_far_chunks_multiplayer_budgeted(w, players, keep_r, EVICT_MAX_CHUNKS_TICK, EVICT_BUDGET_NS);
                 evict_more = more;
             }
@@ -623,7 +685,12 @@ fn tick_maintenance_phase(
             apply_console_command_result(res, rt, w, players, mobs, perms, java_srv);
         }
     }
-    let autosave_ticks = rt.cfg.world.autosave_seconds * TICKS_PER_SECOND;
+    let autosave_secs = if rt.cfg.world.autosave_seconds > SVTP_AUTOSAVE_SEC_MAX {
+        SVTP_AUTOSAVE_SEC_MAX
+    } else {
+        rt.cfg.world.autosave_seconds
+    };
+    let autosave_ticks = if autosave_secs > 0 { autosave_secs * TICKS_PER_SECOND } else { 0 };
     if rt.cfg.world.persistence && command::g_autosave_enabled && autosave_ticks > 0 {
         if (rt.ticks_executed % autosave_ticks) == 0 {
             rt.autosave_pending = true;

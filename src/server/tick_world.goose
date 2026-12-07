@@ -50,6 +50,10 @@ var g_rt_seen_table:   RtSeenEntry[256] = [RtSeenEntry {}; 256];
 var g_rt_seen_gen:     u32              = 0;
 var g_rt_sim_distance: i32              = randomticks::DEFAULT_SIM_DISTANCE;
 
+fn svtw_coord_in_i32_range(v: f64) -> bool {
+    return is_finite(v) && v >= -2147483000.0 && v <= 2147483000.0;
+}
+
 fn has_online_player_in_dim(players: player::Manager&, dim: i32) -> bool {
     for &p in players.players {
         if p.online && p.dim == dim { return true; }
@@ -144,9 +148,9 @@ fn flush_pending_redstone_dispenses(drop_store: drops::Store&) {
         let pd = g_rs_dispenses[i];
         let dr = pd.result;
         if !dr.fired || dr.transferred_to_container || dr.item_id == item::ITEM_AIR { continue; }
-        let dx = (dr.target_x - pd.src_x) as f64;
-        let dy = (dr.target_y - pd.src_y) as f64;
-        let dz = (dr.target_z - pd.src_z) as f64;
+        let dx = (dr.target_x + 0.0) - pd.src_x;
+        let dy = (dr.target_y + 0.0) - pd.src_y;
+        let dz = (dr.target_z + 0.0) - pd.src_z;
         let sx = pd.src_x + 0.5 + dx * 0.7;
         let sy_off: f64 = if dy != 0.0 { -0.125 } else { -0.15625 };
         let sy = pd.src_y + 0.5 + dy * 0.7 + sy_off;
@@ -193,7 +197,7 @@ fn tick_due_fire(w: world::World&, players: player::Manager&) {
     if g_due_fire.len == 0 { return; }
     g_fire_players.clear();
     for &fp in players.players {
-        if fp.online {
+        if fp.online && svtw_coord_in_i32_range(fp.x) && svtw_coord_in_i32_range(fp.y) && svtw_coord_in_i32_range(fp.z) {
             g_fire_players.push(fire::PlayerPos {
                 dim: fp.dim,
                 x:   floor(fp.x) as i32,
@@ -321,7 +325,7 @@ fn tick_random_ticks_phase(
     g_rt_centers.clear();
     if players.players.len <= 1 {
         for &p in players.players {
-            if p.online {
+            if p.online && svtw_coord_in_i32_range(p.x) && svtw_coord_in_i32_range(p.z) {
                 g_rt_centers.push(randomticks::PlayerChunk {
                     cx:  world::floor_div16(floor(p.x) as i32),
                     cz:  world::floor_div16(floor(p.z) as i32),
@@ -338,7 +342,7 @@ fn tick_random_ticks_phase(
             g_rt_seen_gen = 1;
         }
         for &p in players.players {
-            if !p.online { continue; }
+            if !p.online || !svtw_coord_in_i32_range(p.x) || !svtw_coord_in_i32_range(p.z) { continue; }
             let pcx = world::floor_div16(floor(p.x) as i32);
             let pcz = world::floor_div16(floor(p.z) as i32);
             let hx:  u64 = pcx as! u32;
@@ -411,11 +415,13 @@ fn dispatch_anvil_impacts(
             if p.x >= imp.x - 0.3 && p.x <= imp.x + 1.3 && p.z >= imp.z - 0.3 && p.z <= imp.z + 1.3 && p.y >= imp.y - 1.8 && p.y <= imp.y + 1.1 {
                 let has_helmet = !item::is_empty(p.inventory[player::SLOT_HELMET]);
                 let dmg, helm_loss = falling::anvil_helmet_mitigation(imp.damage, has_helmet);
+                let dmg_f32 = dmg as f32;
+                if !is_finite(dmg_f32) || !(dmg_f32 > 0.0) { continue; }
                 if helm_loss > 0 {
                     let clamped_loss: i32 = if helm_loss > 65535 { 65535 } else { helm_loss };
                     let _ = item::damage_tool(p.inventory[player::SLOT_HELMET], clamped_loss as u16);
                 }
-                let died = player::apply_env_damage(p, dmg as f32, "falling_anvil", false);
+                let died = player::apply_env_damage(p, dmg_f32, "falling_anvil", false);
                 if p.edition == version::Edition.Java {
                     if died {
                         java_proto::sync_player_env_fatal_damage(java_srv, players, pi, "falling_anvil");
@@ -442,8 +448,11 @@ fn dispatch_anvil_impacts(
             if mx + hw >= imp.x && mx - hw <= imp.x + 1.0
                 && mz + hw >= imp.z && mz - hw <= imp.z + 1.0
                 && my + mh >= imp.y && my <= imp.y + 1.1 {
-                mobs.mobs[mi].invuln_ticks = 10;
-                let _ = mob::damage_mob(mobs, mi, imp.damage as f32);
+                let mob_dmg = imp.damage as f32;
+                if is_finite(mob_dmg) && mob_dmg > 0.0 {
+                    mobs.mobs[mi].invuln_ticks = 10;
+                    let _ = mob::damage_mob(mobs, mi, mob_dmg);
+                }
             }
         }
     }
@@ -478,7 +487,7 @@ fn snow_golem_biome_temp(w: world::World&, dim: i32, bx: i32, by: i32, bz: i32) 
     let cz = world::floor_div16(bz);
     let cidx = world::find_chunk_dim(w, dim, cx, cz);
     if cidx < 0 || cidx >= w.chunks.len { return 0.5; }
-    let biome = chunk::get_biome_3d(w.chunks[cidx], bx - cx * 16, by, bz - cz * 16);
+    let biome = chunk::get_biome_3d(w.chunks[cidx], bx & 15, by, bz & 15);
     // Vanilla Java 26.3 hot biomes (> 1.0 melt, > 0.8 no snow trail).
     if biome == terrain::BIOME_NETHER_WASTES
         || biome == terrain::BIOME_SOUL_SAND_VALLEY
@@ -536,6 +545,7 @@ fn drain_projectile_hits(
             let origin_y = players.players[pidx].y;
             let origin_z = players.players[pidx].z;
             if command::g_gamerules.do_mob_spawning && w.difficulty > 0
+                && is_finite(origin_x) && is_finite(origin_y) && is_finite(origin_z)
                 && combat_sim::ender_pearl_spawns_endermite(w.rng_state) {
                 let _ = mob::spawn_by_name_dim(mobs, "endermite", origin_x, origin_y, origin_z, hit.dim);
             }
@@ -572,7 +582,13 @@ fn drain_projectile_hits(
                 } else {
                     combat_sim::ENDER_PEARL_TELEPORT_DAMAGE
                 };
-                let died = player::apply_env_damage(players.players[pidx], raw_self as f32, "ender_pearl", false);
+                let self_dmg_raw = raw_self as f32;
+                let self_dmg = if is_finite(self_dmg_raw) && self_dmg_raw > 0.0 {
+                    self_dmg_raw
+                } else {
+                    combat_sim::ENDER_PEARL_TELEPORT_DAMAGE as f32
+                };
+                let died = player::apply_env_damage(players.players[pidx], self_dmg, "ender_pearl", false);
                 if players.players[pidx].edition == version::Edition.Java {
                     if died {
                         java_proto::sync_player_env_fatal_damage(java_srv, players, pidx, "ender_pearl");
@@ -636,25 +652,36 @@ fn tick_entities_phase(
         let sg_grief = command::g_gamerules.mob_griefing;
         let sg_melt_due = (w.age % mob::SNOW_GOLEM_MELT_INTERVAL) == 0;
         if sg_grief || sg_melt_due {
-            for &m in mobs.mobs {
-                if m.alive && m.species == mob::MOB_SNOW_GOLEM {
-                    let bx = floor(m.x) as i32;
-                    let by = floor(m.y) as i32;
-                    let bz = floor(m.z) as i32;
-                    let btemp = snow_golem_biome_temp(w, m.dim, bx, by, bz);
-                    var sg = mob::make_snow_golem_dim(m.entity_id, m.dim, m.x, m.y, m.z);
-                    sg.health = m.health;
-                    sg.alive = m.alive;
-                    if sg_grief {
-                        let _ = mob::tick_snow_golem_trail(sg, w, btemp, true);
-                    }
-                    if sg_melt_due {
-                        sg.melt_ticks = mob::SNOW_GOLEM_MELT_INTERVAL - 1;
-                        let in_rain = m.dim == world::DIM_OVERWORLD && fire::is_raining_at(w, m.dim, bx, by + 1, bz);
-                        let in_water = blocks::is_water(world::get_block_or_air_dim(w, m.dim, bx, by, bz));
-                        mob::tick_snow_golem_environment(sg, btemp, in_rain, in_water);
-                        m.health = sg.health;
-                        m.alive = sg.alive;
+            for mi in mobs.mobs.len {
+                if !mobs.mobs[mi].alive || mobs.mobs[mi].species != mob::MOB_SNOW_GOLEM { continue; }
+                let mx = mobs.mobs[mi].x;
+                let my = mobs.mobs[mi].y;
+                let mz = mobs.mobs[mi].z;
+                if !svtw_coord_in_i32_range(mx) || !svtw_coord_in_i32_range(my) || !svtw_coord_in_i32_range(mz) { continue; }
+                let mdim = mobs.mobs[mi].dim;
+                let prev_hp = mobs.mobs[mi].health;
+                let bx = floor(mx) as i32;
+                let by = floor(my) as i32;
+                let bz = floor(mz) as i32;
+                let btemp = snow_golem_biome_temp(w, mdim, bx, by, bz);
+                var sg = mob::make_snow_golem_dim(mobs.mobs[mi].entity_id, mdim, mx, my, mz);
+                sg.health = prev_hp;
+                sg.alive = true;
+                if sg_grief {
+                    let _ = mob::tick_snow_golem_trail(sg, w, btemp, true);
+                }
+                if sg_melt_due {
+                    sg.melt_ticks = mob::SNOW_GOLEM_MELT_INTERVAL - 1;
+                    let in_rain = mdim == world::DIM_OVERWORLD && fire::is_raining_at(w, mdim, bx, by + 1, bz);
+                    let in_water = blocks::is_water(world::get_block_or_air_dim(w, mdim, bx, by, bz));
+                    mob::tick_snow_golem_environment(sg, btemp, in_rain, in_water);
+                    if !sg.alive || (is_finite(prev_hp) && sg.health < prev_hp) {
+                        let melt_dmg: f32 = if is_finite(prev_hp) && sg.health < prev_hp {
+                            prev_hp - sg.health
+                        } else {
+                            1.0
+                        };
+                        let _ = mob::damage_mob(mobs, mi, melt_dmg);
                     }
                 }
             }

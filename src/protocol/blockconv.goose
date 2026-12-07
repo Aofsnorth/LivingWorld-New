@@ -225,8 +225,8 @@ fn canonical_to_bedrock_renamed(canonical: u16) -> u32, bool {
     if canonical >= 12954 && canonical <= 12961 { return 19918 + ((canonical - 12954) >> 1), true; } // piglin_head
     // 9. Remaining renamed / multi-block Bedrock equivalents
     if canonical >= 631 && canonical <= 658 {
-        let persistent: u32 = if (((canonical - 631) % 4) < 2) { 1 } else { 0 };
-        return 18264 + persistent, true; // flowering_azalea_leaves -> azalea_leaves_flowered
+        let persistent_bit: u32 = if (((canonical - 631) % 4) < 2) { 2 } else { 0 };
+        return 18264 + persistent_bit, true; // flowering_azalea_leaves -> azalea_leaves_flowered (bit 1 = persistent_bit)
     }
     if canonical == 2371 { return 1625, true; } // tall_seagrass[half=upper] -> seagrass[double_top]
     if canonical == 2372 { return 1626, true; } // tall_seagrass[half=lower] -> seagrass[double_bot]
@@ -272,7 +272,7 @@ fn bedrock_to_canonical_renamed(runtime_id: u32) -> u16, bool {
     if runtime_id == 10617 { return 35441, true; } // frog_spawn -> frogspawn
     if runtime_id == 7059 { return 16849, true; }  // undyed_shulker_box -> shulker_box[facing=up]
     if runtime_id >= 18264 && runtime_id <= 18267 {
-        return if (runtime_id & 1) == 1 { 632 } else { 634 }, true; // azalea_leaves_flowered (waterlogged=false)
+        return if (runtime_id & 2) != 0 { 632 } else { 634 }, true; // azalea_leaves_flowered (bit 1 = persistent_bit, waterlogged=false)
     }
     // Standing signs (oak + 10 overworld/bamboo + crimson/warped) -> waterlogged=false
     if runtime_id >= 14655 && runtime_id <= 14670 {

@@ -48,7 +48,8 @@ fn tick_player_entity_cramming(
     // Pass 1 (O(P)): identify eligible survival/adventure cramming victims and index all pushable players.
     for pi in p_len {
         let p .= players.players[pi];
-        if !p.online || !p.alive || p.gamemode == 3 || p.climbing || p.sleeping || p.riding_entity_id > 0 {
+        if !p.online || !p.alive || p.gamemode == 3 || p.climbing || p.sleeping || p.riding_entity_id > 0
+            || !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) {
             g_cram_player_body.push(-1);
             continue;
         }
@@ -73,7 +74,7 @@ fn tick_player_entity_cramming(
     // Pass 2 (O(M)): index living, non-ridden mobs once per tick (single def_by_id/hitbox lookup per mob).
     for mi in m_len {
         let m .= mobs.mobs[mi];
-        if !m.alive || !m.is_living || m.rider_entity_id > 0 { continue; }
+        if !m.alive || !m.is_living || m.rider_entity_id > 0 || !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z) { continue; }
         let def = mob::def_by_id(m.species);
         let mw, eh = mob::mob_hitbox_size(m, def);
         g_cram_scratch.bodies.push(spatial::Body {

@@ -23,11 +23,19 @@ const DEFAULT_MOB_EFFECT_FLAGS:  u8  = 0x06;
 var g_rs_changed: redstone::ChangedBlock[>..] = [];
 var g_rs_tnt:     redstone::ChangedBlock[>..] = [];
 
+fn jvtv_finite_f32(v: f32) -> f32 {
+    return if v == v && (v - v) == 0.0 { v } else { 0.0 };
+}
+
+fn jvtv_finite_f64(v: f64) -> f64 {
+    return if v == v && (v - v) == 0.0 { v } else { 0.0 };
+}
+
 // Legacy non-_dim wrapper (no pmgr; JavaConn lacks cached dim) — prefer broadcast_weather_dim.
 fn broadcast_weather(s: Server&, raining: bool, rain_level: f32, thunder_level: f32) {
     if s.conns.len == 0 { return; }
     g_transport_pkt.clear();
-    java_packets::encode_weather(g_transport_pkt, raining, rain_level, thunder_level);
+    java_packets::encode_weather(g_transport_pkt, raining, jvtv_finite_f32(rain_level), jvtv_finite_f32(thunder_level));
     broadcast_play(s, g_transport_pkt);
 }
 
@@ -35,7 +43,7 @@ fn broadcast_weather(s: Server&, raining: bool, rain_level: f32, thunder_level: 
 fn broadcast_weather_dim(s: Server&, pmgr: player::Manager&, dim: i32, raining: bool, rain_level: f32, thunder_level: f32) {
     if dim != world::DIM_OVERWORLD || s.conns.len == 0 { return; }
     g_transport_pkt.clear();
-    java_packets::encode_weather(g_transport_pkt, raining, rain_level, thunder_level);
+    java_packets::encode_weather(g_transport_pkt, raining, jvtv_finite_f32(rain_level), jvtv_finite_f32(thunder_level));
     broadcast_play_dim(s, pmgr, dim, g_transport_pkt);
 }
 
@@ -43,7 +51,7 @@ fn broadcast_weather_dim(s: Server&, pmgr: player::Manager&, dim: i32, raining: 
 fn broadcast_weather_levels(s: Server&, rain_changed: bool, rain_level: f32, thunder_changed: bool, thunder_level: f32) {
     if s.conns.len == 0 || (!rain_changed && !thunder_changed) { return; }
     g_transport_pkt.clear();
-    java_packets::encode_weather_levels(g_transport_pkt, rain_changed, rain_level, thunder_changed, thunder_level);
+    java_packets::encode_weather_levels(g_transport_pkt, rain_changed, jvtv_finite_f32(rain_level), thunder_changed, jvtv_finite_f32(thunder_level));
     broadcast_play(s, g_transport_pkt);
 }
 
@@ -51,7 +59,7 @@ fn broadcast_weather_levels(s: Server&, rain_changed: bool, rain_level: f32, thu
 fn broadcast_weather_levels_dim(s: Server&, pmgr: player::Manager&, dim: i32, rain_changed: bool, rain_level: f32, thunder_changed: bool, thunder_level: f32) {
     if dim != world::DIM_OVERWORLD || s.conns.len == 0 || (!rain_changed && !thunder_changed) { return; }
     g_transport_pkt.clear();
-    java_packets::encode_weather_levels(g_transport_pkt, rain_changed, rain_level, thunder_changed, thunder_level);
+    java_packets::encode_weather_levels(g_transport_pkt, rain_changed, jvtv_finite_f32(rain_level), thunder_changed, jvtv_finite_f32(thunder_level));
     broadcast_play_dim(s, pmgr, dim, g_transport_pkt);
 }
 
@@ -534,9 +542,9 @@ fn sync_player_vitals_by_idx_dim(s: Server&, pmgr: player::Manager&, pidx: i64, 
 }
 
 fn send_player_motion(s: Server&, entity_id: i32, vx: f64, vy: f64, vz: f64) {
-    if s.conns.len == 0 { return; }
+    if entity_id <= 0 || s.conns.len == 0 { return; }
     g_transport_pkt.clear();
-    java_packets::encode_set_entity_motion(g_transport_pkt, entity_id, vx, vy, vz);
+    java_packets::encode_set_entity_motion(g_transport_pkt, entity_id, jvtv_finite_f64(vx), jvtv_finite_f64(vy), jvtv_finite_f64(vz));
     for &c in s.conns {
         if c.fd >= 0 && c.player_idx >= 0 && c.entity_id == entity_id {
             match c.state {
@@ -578,12 +586,14 @@ fn send_mob_effect_flags(s: Server&, entity_id: i32, effect_id: i32, amplifier: 
 fn kick_player(s: Server&, pmgr: player::Manager&, username: const u8[:], reason: const u8[:]) -> bool {
     for &c in s.conns {
         if c.fd >= 0 && !c.tx_error && config::eq_ignore_case(c.username, username) {
-            g_transport_str.clear();
-            format(g_transport_str, "Kicked: ", reason);
-            g_transport_pkt.clear();
-            java_packets::encode_system_chat_colored(g_transport_pkt, g_transport_str, "red", false);
-            send_conn(c, g_transport_pkt);
-            flush_tx(c);
+            if c.state == ConnState.Play {
+                g_transport_str.clear();
+                format(g_transport_str, "Kicked: ", reason);
+                g_transport_pkt.clear();
+                java_packets::encode_system_chat_colored(g_transport_pkt, g_transport_str, "red", false);
+                send_conn(c, g_transport_pkt);
+                flush_tx(c);
+            }
             // Keep c.fd >= 0 with c.tx_error = true and ConnState.Closed so poll() routes through
             // disconnect_java_conn() on the next tick (cleaning online-auth/pack state, tx/rx/chunk
             // buffers, cursor/craft/enchant items, barrel close, persistence, boat dismount,

@@ -150,8 +150,78 @@ fn parse_i64_exact(s: const u8[:]) -> i64, bool {
     return acc as i64, true;
 }
 
+fn snbtp_check_list_push_budget(
+    doc:       NbtDoc&,
+    list_idx:  i64,
+    child_idx: i64,
+    err_out:   u8[>..]&,
+) -> bool {
+    if list_idx < 0 || list_idx >= doc.nodes.len || child_idx < 0 || child_idx >= doc.nodes.len {
+        return true;
+    }
+    let ln = doc.nodes[list_idx];
+    if ln.child_count == 0 { return true; }
+    let ctag = doc.nodes[child_idx].tag;
+    let etag = ln.elem_tag;
+    var extra: i64 = 0;
+    if etag != ctag {
+        if etag != TAG_COMPOUND { extra += ln.child_count; }
+        if ctag != TAG_COMPOUND || is_hetero_wrapper(doc, child_idx) { extra += 1; }
+    } else if etag == TAG_COMPOUND && is_hetero_wrapper(doc, child_idx) {
+        extra += 1;
+    }
+    if extra > 0 && doc.nodes.len + extra > SNBT_MAX_NODES {
+        format(err_out, "SNBT node budget exceeded (> ", SNBT_MAX_NODES, ")");
+        return false;
+    }
+    return true;
+}
+
+fn snbtp_is_int_syntax(s: const u8[:]) -> bool {
+    if s.len == 0 { return false; }
+    var i: i64 = 0;
+    if s[0] == '-' || s[0] == '+' { i = 1; }
+    if i >= s.len { return false; }
+    while i < s.len {
+        if s[i] < '0' || s[i] > '9' { return false; }
+        i++;
+    }
+    return true;
+}
+
+fn snbtp_is_float_syntax(s: const u8[:]) -> bool {
+    if s.len == 0 { return false; }
+    var i: i64 = 0;
+    if s[0] == '-' || s[0] == '+' { i = 1; }
+    if i >= s.len { return false; }
+    var digits: i64 = 0;
+    while i < s.len && s[i] >= '0' && s[i] <= '9' {
+        digits++;
+        i++;
+    }
+    if i < s.len && s[i] == '.' {
+        i++;
+        while i < s.len && s[i] >= '0' && s[i] <= '9' {
+            digits++;
+            i++;
+        }
+    }
+    if digits == 0 { return false; }
+    if i < s.len && (s[i] == 'e' || s[i] == 'E') {
+        i++;
+        if i < s.len && (s[i] == '-' || s[i] == '+') { i++; }
+        var exp_digits: i64 = 0;
+        while i < s.len && s[i] >= '0' && s[i] <= '9' {
+            exp_digits++;
+            i++;
+        }
+        if exp_digits == 0 { return false; }
+    }
+    return i == s.len;
+}
+
 fn parse_f64_exact(s: const u8[:]) -> f64, bool {
-    if s.len == 0 || s.len > SNBT_FLOAT_BUF_CAP { return 0.0, false; }
+    if s.len == 0 || s.len > SNBT_FLOAT_BUF_CAP || !snbtp_is_float_syntax(s) { return 0.0, false; }
     var buf: u8[..SNBT_FLOAT_BUF_CAP] = "";
     for c in s { buf.push(c); }
     let v, ok = parse_flt(buf);
@@ -175,67 +245,75 @@ fn parse_snbt_unquoted_token(tok: const u8[:], doc: NbtDoc&, err_out: u8[>..]&) 
     }
     let last = tok[tok.len - 1];
     let head = tok[..tok.len - 1];
-    if (last == 'b' || last == 'B') && head.len > 0 {
+    if (last == 'b' || last == 'B') && head.len > 0 && snbtp_is_int_syntax(head) {
         let v, ok = parse_i64_exact(head);
-        if ok {
-            if v < SNBT_I8_MIN || v > SNBT_I8_MAX {
-                err_out.append("SNBT byte literal out of range (-128..127)");
-                return -1, false;
-            }
-            return new_byte(doc, v as i8), true;
+        if !ok || v < SNBT_I8_MIN || v > SNBT_I8_MAX {
+            err_out.append("SNBT byte literal out of range (-128..127)");
+            return -1, false;
         }
+        return new_byte(doc, v as i8), true;
     }
-    if (last == 's' || last == 'S') && head.len > 0 {
+    if (last == 's' || last == 'S') && head.len > 0 && snbtp_is_int_syntax(head) {
         let v, ok = parse_i64_exact(head);
-        if ok {
-            if v < SNBT_I16_MIN || v > SNBT_I16_MAX {
-                err_out.append("SNBT short literal out of range (-32768..32767)");
-                return -1, false;
-            }
-            return new_short(doc, v as i16), true;
+        if !ok || v < SNBT_I16_MIN || v > SNBT_I16_MAX {
+            err_out.append("SNBT short literal out of range (-32768..32767)");
+            return -1, false;
         }
+        return new_short(doc, v as i16), true;
     }
-    if (last == 'i' || last == 'I') && head.len > 0 {
+    if (last == 'i' || last == 'I') && head.len > 0 && snbtp_is_int_syntax(head) {
         let v, ok = parse_i64_exact(head);
-        if ok {
-            if v < SNBT_I32_MIN || v > SNBT_I32_MAX {
-                err_out.append("SNBT int literal out of range");
-                return -1, false;
-            }
-            return new_int(doc, v as i32), true;
+        if !ok || v < SNBT_I32_MIN || v > SNBT_I32_MAX {
+            err_out.append("SNBT int literal out of range");
+            return -1, false;
         }
+        return new_int(doc, v as i32), true;
     }
-    if (last == 'l' || last == 'L') && head.len > 0 {
+    if (last == 'l' || last == 'L') && head.len > 0 && snbtp_is_int_syntax(head) {
         let v, ok = parse_i64_exact(head);
-        if ok { return new_long(doc, v), true; }
+        if !ok {
+            err_out.append("SNBT long literal out of i64 range");
+            return -1, false;
+        }
+        return new_long(doc, v), true;
     }
-    if (last == 'f' || last == 'F') && head.len > 0 {
+    if (last == 'f' || last == 'F') && head.len > 0 && snbtp_is_float_syntax(head) {
         let v, ok = parse_f64_exact(head);
-        if ok {
-            let fv = v as f32;
-            if !is_finite(fv) {
-                err_out.append("SNBT float literal out of f32 range");
-                return -1, false;
-            }
-            return new_float(doc, fv), true;
+        if !ok {
+            err_out.append("SNBT float literal out of f32 range");
+            return -1, false;
         }
+        let fv = v as f32;
+        if !is_finite(fv) {
+            err_out.append("SNBT float literal out of f32 range");
+            return -1, false;
+        }
+        return new_float(doc, fv), true;
     }
-    if (last == 'd' || last == 'D') && head.len > 0 {
+    if (last == 'd' || last == 'D') && head.len > 0 && snbtp_is_float_syntax(head) {
         let v, ok = parse_f64_exact(head);
-        if ok { return new_double(doc, v), true; }
+        if !ok {
+            err_out.append("SNBT double literal out of f64 range");
+            return -1, false;
+        }
+        return new_double(doc, v), true;
     }
     if has_float_syntax(tok) {
-        let fv, fok = parse_f64_exact(tok);
-        if fok { return new_double(doc, fv), true; }
-    } else {
-        let iv, iok = parse_i64_exact(tok);
-        if iok {
-            if iv < SNBT_I32_MIN || iv > SNBT_I32_MAX {
-                err_out.append("SNBT unsuffixed integer out of i32 range");
+        if snbtp_is_float_syntax(tok) {
+            let fv, fok = parse_f64_exact(tok);
+            if !fok {
+                err_out.append("SNBT double literal out of f64 range");
                 return -1, false;
             }
-            return new_int(doc, iv as i32), true;
+            return new_double(doc, fv), true;
         }
+    } else if snbtp_is_int_syntax(tok) {
+        let iv, iok = parse_i64_exact(tok);
+        if !iok || iv < SNBT_I32_MIN || iv > SNBT_I32_MAX {
+            err_out.append("SNBT unsuffixed integer out of i32 range");
+            return -1, false;
+        }
+        return new_int(doc, iv as i32), true;
     }
     if !check_snbt_string_budget(doc, tok.len, err_out) { return -1, false; }
     return new_string(doc, tok), true;
@@ -343,7 +421,7 @@ recursive fn parse_snbt_value(
     doc:     NbtDoc&,
     err_out: u8[>..]&,
 ) -> i64, bool {
-    if depth > MAX_NESTING_DEPTH {
+    if depth < 0 || depth > MAX_NESTING_DEPTH {
         format(err_out, "SNBT nesting depth limit exceeded (> ", MAX_NESTING_DEPTH, ")");
         return -1, false;
     }
@@ -460,6 +538,11 @@ recursive fn parse_snbt_value(
                     return -1, false;
                 }
                 pos++;
+                skip_snbt_ws(text, pos);
+                if pos < text.len && text[pos] == ']' {
+                    pos++;
+                    break;
+                }
             }
             if kind == 'B' {
                 return alloc_node(doc, NbtNode { tag: TAG_BYTE_ARRAY, data_off: start_b, data_len: doc.bytes.len - start_b }), true;
@@ -477,6 +560,7 @@ recursive fn parse_snbt_value(
         while true {
             let eidx, eok = parse_snbt_value(text, pos, depth + 1, doc, err_out);
             if !eok { return -1, false; }
+            if !snbtp_check_list_push_budget(doc, lidx, eidx, err_out) { return -1, false; }
             list_push(doc, lidx, eidx);
             skip_snbt_ws(text, pos);
             if pos >= text.len {

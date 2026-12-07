@@ -146,10 +146,10 @@ struct JavaMotionUpdate {
 }
 
 struct JavaMeleeVitals {
-    entity_id:  i32,
-    health:     f32,
-    food:       i32,
-    saturation: f32,
+    entity_id:  i32 = 0,
+    health:     f32 = 0.0,
+    food:       i32 = 0,
+    saturation: f32 = 0.0,
 }
 
 // Published player position shared by all Java locator bar receivers.
@@ -190,13 +190,46 @@ root struct Server {
 }
 
 fn parse_difficulty(s: const u8[:]) -> u8 {
-    if s == "peaceful" { return 0; }
-    if s == "easy" { return 1; }
-    if s == "hard" { return 3; }
+    if config::eq_ignore_case(s, "peaceful") { return 0; }
+    if config::eq_ignore_case(s, "easy") { return 1; }
+    if config::eq_ignore_case(s, "hard") { return 3; }
     return 2;
 }
 
+fn jvty_utf8_prefix_len(src: const u8[:], max_bytes: i64) -> i64 {
+    if max_bytes <= 0 { return 0; }
+    if src.len <= max_bytes { return src.len; }
+    var end = max_bytes;
+    while end > 0 && (src[end] & 0xC0) == 0x80 {
+        end--;
+    }
+    return end;
+}
+
 fn start(s: Server&, cfg: config::Config) -> bool {
+    if s.listen_fd >= 0 {
+        net::close(s.listen_fd);
+        s.listen_fd = -1;
+    }
+    for &c in s.conns {
+        if c.fd >= 0 {
+            net::close(c.fd);
+            c.fd = -1;
+            c.state = ConnState.Closed;
+        }
+    }
+    s.conns.clear();
+    s.waypoints.clear();
+    s.tick_count = 0;
+    s.pending_blocks.clear();
+    s.pending_chats.clear();
+    s.pending_effects.clear();
+    s.pending_contact_metadata.clear();
+    s.pending_air_metadata.clear();
+    s.pending_fire_flags.clear();
+    s.pending_motion.clear();
+    s.pending_melee_vitals.clear();
+    g_java_pending_chest_slots.clear();
     s.port = cfg.java.port;
     s.max_p = cfg.java.max_players;
     s.view_dist = cfg.java.view_distance;
@@ -214,8 +247,9 @@ fn start(s: Server&, cfg: config::Config) -> bool {
         if i < 128 { s.mineskin_api_key.push(cfg.java.mineskin_api_key[i]); }
     }
     s.motd.clear();
-    for i in cfg.motd.len {
-        if i < 128 { s.motd.push(cfg.motd[i]); }
+    let motd_len = jvty_utf8_prefix_len(cfg.motd, 128);
+    for i in motd_len {
+        s.motd.push(cfg.motd[i]);
     }
     s.listen_fd = net::tcp_listen(cfg.java.bind, cfg.java.port);
     if s.listen_fd < 0 {
@@ -258,10 +292,13 @@ fn append_slp_json_escaped(src: const u8[:], out: u8[>..]&) {
 }
 
 fn build_slp_json(s: Server&, online: i32, out: u8[>..]&) {
+    out.clear();
     let cur = version::current();
+    let safe_max = if s.max_p < 0 { 0 } else { s.max_p };
+    let safe_online = if online < 0 { 0 } else { online };
     var esc_builds: u8[>..] = [];
     var esc_motd:   u8[>..] = [];
     append_slp_json_escaped(cur.java_builds, esc_builds);
     append_slp_json_escaped(s.motd, esc_motd);
-    format(out, "{\"version\":{\"name\":\"LivingWorld ", esc_builds, "\",\"protocol\":", cur.java_protocol, "},\"players\":{\"max\":", s.max_p, ",\"online\":", online, "},\"description\":{\"text\":\"", esc_motd, "\"}}");
+    format(out, "{\"version\":{\"name\":\"LivingWorld ", esc_builds, "\",\"protocol\":", cur.java_protocol, "},\"players\":{\"max\":", safe_max, ",\"online\":", safe_online, "},\"description\":{\"text\":\"", esc_motd, "\"}}");
 }

@@ -168,7 +168,10 @@ fn update_perf(st: State&, ticks: i64, now_ns: i64) {
     var mspt = (dt_ns / dticks) / 100000;
     if mspt < 0 { mspt = 0; }
     // TPS in tenths of a tick/sec: (dticks * 10_000_000_000) / dt_ns, capped at 20.0 (200)
-    var tps = (dticks * 10000000000) / dt_ns;
+    var tps: i64 = 200;
+    if dticks < 900000000 {
+        tps = (dticks * 10000000000) / dt_ns;
+    }
     if tps < 0 { tps = 0; }
     if tps > 200 { tps = 200; }
     st.mspt_x10 = mspt;

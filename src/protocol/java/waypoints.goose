@@ -61,6 +61,22 @@ fn reset_waypoint_state() {
     g_waypoint_links.clear();
 }
 
+fn jvwp_is_finite(v: f64) -> bool {
+    return v == v && (v - v) == 0.0;
+}
+
+fn jvwp_pos_finite(x: f64, y: f64, z: f64) -> bool {
+    return jvwp_is_finite(x) && jvwp_is_finite(y) && jvwp_is_finite(z);
+}
+
+fn jvwp_floor_i32(v: f64) -> i32 {
+    if !jvwp_is_finite(v) { return 0; }
+    let f = floor(v);
+    if f <= -2147483648.0 { return -2147483648; }
+    if f >= 2147483647.0 { return 2147483647; }
+    return f as i32;
+}
+
 fn chunk_coord(v: i32) -> i32 {
     return if v >= 0 { v / 16 } else { (v - 15) / 16 };
 }
@@ -251,6 +267,9 @@ fn sync_receiver_target_link(
         }
         return 0;
     }
+    if !jvwp_pos_finite(rp.x, rp.y, rp.z) || !jvwp_pos_finite(tp.x, tp.y, tp.z) {
+        return 0;
+    }
     let dx = tp.x - rp.x;
     let dz = tp.z - rp.z;
     let dist_sq = dx * dx + dz * dz;
@@ -303,7 +322,7 @@ fn sync_receiver_target_link(
 }
 
 fn untrack_player_waypoint(s: Server&, pmgr: player::Manager&, idx: i64) {
-    if idx >= s.waypoints.len || !s.waypoints[idx].tracked { return; }
+    if idx < 0 || idx >= s.waypoints.len || idx >= pmgr.players.len || !s.waypoints[idx].tracked { return; }
     s.waypoints[idx].tracked = false;
     g_waypoint_pkt.clear();
     java_packets::encode_waypoint_untrack(g_waypoint_pkt, pmgr.players[idx].uuid);
@@ -329,22 +348,23 @@ fn untrack_player_waypoint(s: Server&, pmgr: player::Manager&, idx: i64) {
 
 fn publish_player_waypoint(s: Server&, pmgr: player::Manager&, idx: i64) -> i32 {
     ensure_waypoint_slots(s, pmgr);
+    if idx < 0 || idx >= pmgr.players.len || idx >= s.waypoints.len { return 0; }
     if !is_locator_bar_enabled(s) {
-        if idx < s.waypoints.len && s.waypoints[idx].tracked {
+        if s.waypoints[idx].tracked {
             untrack_player_waypoint(s, pmgr, idx);
         }
         return 0;
     }
     let p .= pmgr.players[idx];
     let state .= s.waypoints[idx];
-    if !is_waypoint_visible(p) {
+    if !is_waypoint_visible(p) || !jvwp_pos_finite(p.x, p.y, p.z) {
         untrack_player_waypoint(s, pmgr, idx);
         return 0;
     }
     if state.available_tick > s.tick_count { return 0; }
-    let x = floor(p.x) as i32;
-    let y = floor(p.y) as i32;
-    let z = floor(p.z) as i32;
+    let x = jvwp_floor_i32(p.x);
+    let y = jvwp_floor_i32(p.y);
+    let z = jvwp_floor_i32(p.z);
     state.tracked = true;
     state.x = x;
     state.y = y;
@@ -417,6 +437,7 @@ fn prepare_respawn_waypoints(s: Server&, pmgr: player::Manager&, idx: i64) {
     if !is_locator_bar_enabled(s) { return; }
     remove_player_waypoints(s, pmgr, idx);
     ensure_waypoint_slots(s, pmgr);
+    if idx < 0 || idx >= s.waypoints.len { return; }
     s.waypoints[idx].available_tick = s.tick_count + 1;
 }
 

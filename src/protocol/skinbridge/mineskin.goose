@@ -444,6 +444,7 @@ fn upload_mineskin_url(
     }
     let existing = cache_lookup(cache, sha256);
     if existing >= 0 {
+        out_body.clear();
         out_body.append(cache.entries[existing].value);
         return HTTP_STATUS_OK;
     }

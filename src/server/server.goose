@@ -46,8 +46,9 @@ var _srv_version_history_buf: u8[>..] = [];
 
 fn copy_srv_128(dst: u8[..128]&, src: const u8[:]) {
     dst.clear();
-    for i in src.len {
-        if i < 128 { dst.push(src[i]); }
+    let n = if src.len < 128 { src.len } else { 128 };
+    for i in n {
+        dst.push(src[i]);
     }
 }
 
@@ -58,6 +59,8 @@ fn init_server(
     perms: permission::Engine&,
 ) {
     rt.cfg = cfg;
+    rt.started = false;
+    rt.stopped = false;
     _srv_level_load_failed = false;
     _srv_level_load_err_buf.clear();
     _srv_version_history_buf.clear();
@@ -239,7 +242,7 @@ fn load_server_resource_packs(cfg: config::Config) {
     } else {
         _srv_pack_host_buf.clear();
         let host_bind: const u8[:] = if config::java_enabled(cfg) { cfg.java.bind } else { cfg.bedrock.bind };
-        if host_bind == "0.0.0.0" || host_bind == "::" || host_bind == "*" {
+        if host_bind.len == 0 || host_bind == "0.0.0.0" || host_bind == "::" || host_bind == "*" {
             if !net::local_ipv4(_srv_pack_host_buf) { _srv_pack_host_buf.append("127.0.0.1"); }
         } else {
             _srv_pack_host_buf.append(host_bind);
@@ -309,35 +312,33 @@ fn exec_command(
     return command::dispatch(sender, is_console, line, w, players, perms);
 }
 
-fn stop_server(
+fn svrt_stop_runtime_services(
     rt:       Runtime&,
-    w:        world::World&,
     java_srv: java_proto::Server&,
     plugins:  plugin::Bus&,
 ) {
-    if rt.stopped {
-        rt.started = false;
-        return;
-    }
+    let was_started = rt.started;
     rt.stopped = true;
     rt.started = false;
-    var ev = plugin::Event { kind: plugin::EventKind.ServerStop };
-    let _ = plugin::dispatch(plugins, ev);
-    let _ = plugin::dispatch(plugin::g_bus, ev);
+    if was_started {
+        var ev = plugin::Event { kind: plugin::EventKind.ServerStop };
+        let _ = plugin::dispatch(plugins, ev);
+        let _ = plugin::dispatch(plugin::g_bus, ev);
+    }
     ext_runtime_shutdown(g_ext_runtime);
 
     if config::java_enabled(rt.cfg) {
         java_proto::stop(java_srv);
     }
-    if resourcepack::g_pack_http_fd >= 0 {
-        resourcepack::stop_pack_http();
-    }
+    resourcepack::stop_pack_http();
     if config::bedrock_enabled(rt.cfg) {
         bedrock_proto::nethernet_stop();
         bedrock_proto::stop(rt.bedrock_srv);
     }
     world::shutdown_async_chunk_gen();
+}
 
+fn svrt_save_world_on_shutdown(rt: Runtime&, w: world::World&) {
     if rt.cfg.world.persistence && !_srv_level_load_failed {
         _srv_dim_dir_buf.clear();
         format(_srv_dim_dir_buf, rt.cfg.world.directory, "/dimensions");
@@ -364,6 +365,20 @@ fn stop_server(
     }
 }
 
+fn stop_server(
+    rt:       Runtime&,
+    w:        world::World&,
+    java_srv: java_proto::Server&,
+    plugins:  plugin::Bus&,
+) {
+    if rt.stopped {
+        rt.started = false;
+        return;
+    }
+    svrt_stop_runtime_services(rt, java_srv, plugins);
+    svrt_save_world_on_shutdown(rt, w);
+}
+
 fn run_loop(
     rt:         Runtime&,
     w:          world::World&,
@@ -377,6 +392,7 @@ fn run_loop(
     max_ticks:  i64,
 ) -> bool {
     if _srv_level_load_failed {
+        logging::tui_active = false;
         return start_server(rt, java_srv, plugins);
     }
     _srv_loop_dim_dir_buf.clear();
@@ -384,7 +400,18 @@ fn run_loop(
     if rt.cfg.world.persistence {
         let _ = container::load_file(_srv_loop_dim_dir_buf, containers);
     }
-    if !start_server(rt, java_srv, plugins) { return false; }
+    if !start_server(rt, java_srv, plugins) {
+        let was_tui = logging::tui_active;
+        logging::tui_active = false;
+        if was_tui {
+            logging::err("server", "Server failed to start (see bind/config errors)");
+        }
+        ext_runtime_shutdown(g_ext_runtime);
+        world::shutdown_async_chunk_gen();
+        rt.started = false;
+        rt.stopped = true;
+        return false;
+    }
     var tui_st = tui::State {};
     if rt.use_tui && max_ticks == 0 {
         if !tui::start(tui_st) {
@@ -407,6 +434,7 @@ fn run_loop(
                 apply_console_command_result(tui_res, rt, w, players, mobs, perms, java_srv);
             }
             tui_ns = clock_ns() - loop_start_ns;
+            if net::stop_requested() { break; }
         }
         tick_once(rt, w, players, mobs, drop_store, containers, perms, java_srv);
         let online = rt.last_online_count;
@@ -423,7 +451,7 @@ fn run_loop(
             tui::render(tui_st, rt.cfg, online, rt.ticks_executed);
             tui_ns += clock_ns() - render_start_ns;
         }
-        if max_ticks > 0 && rt.ticks_executed >= max_ticks {
+        if (max_ticks > 0 && rt.ticks_executed >= max_ticks) || net::stop_requested() {
             break;
         }
         // Fixed-cadence pacing (default 50.0ms / 20.0 Hz, adjustable via /tick rate & /tick sprint)
@@ -457,6 +485,7 @@ fn run_loop(
                         let rem_ms = (next_tick_ns - cur_ns) / 1000000;
                         if rem_ms <= 0 { break; }
                         sleep_ms(if rem_ms > slice_ms { slice_ms } else { rem_ms });
+                        if net::stop_requested() { break; }
                         let poll_start_ns = clock_ns();
                         if poll_start_ns >= next_tick_ns { break; }
                         if bedrock_on && rt.bedrock_srv.udp_fd >= 0 {
@@ -504,12 +533,18 @@ fn run_loop(
     if tui_st.active {
         tui::stop(tui_st);
     }
-    if rt.cfg.world.persistence {
+    svrt_stop_runtime_services(rt, java_srv, plugins);
+    if rt.cfg.world.persistence && !_srv_level_load_failed {
+        let _ = make_dir(rt.cfg.world.directory);
+        let _ = make_dir(_srv_loop_dim_dir_buf);
+        _srv_sub_dir_buf.clear();
+        format(_srv_sub_dir_buf, rt.cfg.world.directory, "/playerdata");
+        let _ = make_dir(_srv_sub_dir_buf);
         save_all_players(rt, players);
         if containers.dirty {
             let _ = container::save_file(_srv_loop_dim_dir_buf, containers);
         }
     }
-    stop_server(rt, w, java_srv, plugins);
+    svrt_save_world_on_shutdown(rt, w);
     return true;
 }

@@ -7,22 +7,34 @@ import protocol.java_packets.damage_feedback;
 import protocol.java.types;
 import protocol.java.transport_io;
 
+fn jvtq_finite_f64(v: f64) -> f64 {
+    return if v == v && (v - v) == 0.0 { v } else { 0.0 };
+}
+
+fn jvtq_finite_f32(v: f32) -> f32 {
+    return if v == v && (v - v) == 0.0 { v } else { 0.0 };
+}
+
 // Snapshot velocity at the authoritative event tick; tracker delivery is T+1.
 fn queue_player_motion(s: Server&, entity_id: i32, vx: f64, vy: f64, vz: f64, include_owner: bool) {
+    if entity_id <= 0 { return; }
+    let svx = jvtq_finite_f64(vx);
+    let svy = jvtq_finite_f64(vy);
+    let svz = jvtq_finite_f64(vz);
     for i in s.pending_motion.len {
         if s.pending_motion[i].entity_id == entity_id {
-            s.pending_motion[i].motion_x = vx;
-            s.pending_motion[i].motion_y = vy;
-            s.pending_motion[i].motion_z = vz;
+            s.pending_motion[i].motion_x = svx;
+            s.pending_motion[i].motion_y = svy;
+            s.pending_motion[i].motion_z = svz;
             s.pending_motion[i].include_owner = s.pending_motion[i].include_owner || include_owner;
             return;
         }
     }
     s.pending_motion.push(JavaMotionUpdate {
         entity_id:     entity_id,
-        motion_x:      vx,
-        motion_y:      vy,
-        motion_z:      vz,
+        motion_x:      svx,
+        motion_y:      svy,
+        motion_z:      svz,
         include_owner: include_owner,
     });
 }
@@ -130,6 +142,8 @@ fn flush_player_melee_vitals_dim(s: Server&, pmgr: player::Manager&) {
 }
 
 fn queue_player_air_metadata(s: Server&, p: player::Player&, include_health: bool) {
+    if p.entity_id <= 0 { return; }
+    let health = jvtq_finite_f32(p.health);
     // Do not retain tracker work when there is no Java play recipient.
     var has_recipient = false;
     for &c in s.conns {
@@ -142,7 +156,7 @@ fn queue_player_air_metadata(s: Server&, p: player::Player&, include_health: boo
     for i in s.pending_air_metadata.len {
         if s.pending_air_metadata[i].entity_id == p.entity_id {
             s.pending_air_metadata[i].air = p.air_supply;
-            s.pending_air_metadata[i].health = p.health;
+            s.pending_air_metadata[i].health = health;
             s.pending_air_metadata[i].include_health = s.pending_air_metadata[i].include_health || include_health;
             return;
         }
@@ -150,7 +164,7 @@ fn queue_player_air_metadata(s: Server&, p: player::Player&, include_health: boo
     s.pending_air_metadata.push(JavaAirMetadata {
         entity_id:      p.entity_id,
         air:            p.air_supply,
-        health:         p.health,
+        health:         health,
         include_health: include_health,
     });
 }
@@ -176,6 +190,7 @@ fn flush_player_air_metadata_dim(s: Server&, pmgr: player::Manager&) {
 // Environmental fire visual flags become dirty one tick after the burn
 // transition in the lava oracle, then are published by the next tracker tick.
 fn queue_player_fire_flags(s: Server&, p: player::Player&) {
+    if p.entity_id <= 0 { return; }
     var flags = java_packets::player_metadata_flags(p);
     var idx: i64 = -1;
     for i in s.pending_fire_flags.len {
@@ -194,6 +209,8 @@ fn queue_player_fire_flags(s: Server&, p: player::Player&) {
 }
 
 fn queue_player_health_metadata(s: Server&, p: player::Player&) {
+    if p.entity_id <= 0 { return; }
+    let health = jvtq_finite_f32(p.health);
     var idx: i64 = -1;
     for i in s.pending_contact_metadata.len {
         if s.pending_contact_metadata[i].entity_id == p.entity_id { idx = i; break; }
@@ -201,11 +218,11 @@ fn queue_player_health_metadata(s: Server&, p: player::Player&) {
     if idx < 0 {
         s.pending_contact_metadata.push(JavaContactMetadata {
             entity_id:      p.entity_id,
-            health:         p.health,
+            health:         health,
             include_health: true,
         });
     } else {
-        s.pending_contact_metadata[idx].health = p.health;
+        s.pending_contact_metadata[idx].health = health;
         s.pending_contact_metadata[idx].include_health = true;
     }
 }

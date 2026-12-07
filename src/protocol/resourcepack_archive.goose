@@ -139,7 +139,10 @@ fn safe_pack_member_name(name: const u8[:]) -> bool {
 
 fn unpack_pack_member(data: const u8[:], member: PackZipMember, max_bytes: i64, out: u8[>..]&) -> bool {
     out.clear();
-    if member.content_size > max_bytes { return false; }
+    if max_bytes < 0 || member.content_size < 0 || member.content_size > max_bytes { return false; }
+    if member.data_offset < 0 || member.packed_size < 0 || member.data_offset > data.len || member.packed_size > data.len - member.data_offset {
+        return false;
+    }
     let packed = data[member.data_offset..member.data_offset + member.packed_size];
     if member.method == 0 {
         if member.packed_size != member.content_size { return false; }
@@ -201,11 +204,17 @@ fn convert_pack_zip(
             out.clear();
             return report;
         }
-        if !write_zip_member(out, entries, path, bytes) { return report; }
+        if !write_zip_member(out, entries, path, bytes) {
+            out.clear();
+            return report;
+        }
         if path != "pack.png" && path != "pack_icon.png" { textures++; }
         report.copied++;
     }
-    if textures == 0 { return report; }
+    if textures == 0 {
+        out.clear();
+        return report;
+    }
     bytes.clear();
     if report.target == PackEdition.Bedrock {
         var uuid:   u8[>..] = [];
@@ -213,11 +222,18 @@ fn convert_pack_zip(
         content_pack_uuid(data, 1, uuid);
         content_pack_uuid(data, 2, module);
         build_bedrock_manifest_json("LivingWorld Converted Pack", "Converted from Java Edition", uuid, module, bytes);
-        if !write_zip_member(out, entries, "manifest.json", bytes) { return report; }
+        if !write_zip_member(out, entries, "manifest.json", bytes) {
+            out.clear();
+            return report;
+        }
     } else {
         build_java_pack_mcmeta("Converted from Bedrock Edition", 97, bytes);
-        if !write_zip_member(out, entries, "pack.mcmeta", bytes) { return report; }
+        if !write_zip_member(out, entries, "pack.mcmeta", bytes) {
+            out.clear();
+            return report;
+        }
     }
     report.ok = finish_zip(out, entries);
+    if !report.ok { out.clear(); }
     return report;
 }

@@ -141,6 +141,10 @@ recursive fn decode_payload_budgeted(
     doc:        NbtDoc&,
     err_out:    u8[>..]&,
 ) -> i64, bool {
+    if pos < 0 || pos > data.len {
+        err_out.append("invalid NBT read offset");
+        return -1, false;
+    }
     if depth > MAX_NESTING_DEPTH {
         format(err_out, "NBT nesting depth limit exceeded (> ", MAX_NESTING_DEPTH, ")");
         return -1, false;

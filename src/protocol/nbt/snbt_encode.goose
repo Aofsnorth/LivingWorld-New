@@ -48,9 +48,10 @@ fn write_snbt_key(out: u8[>..]&, key: const u8[:]) {
 }
 
 fn list_has_hetero_wrappers(doc: NbtDoc&, list_idx: i64) -> bool {
+    if list_idx < 0 || list_idx >= doc.nodes.len { return false; }
     if doc.nodes[list_idx].elem_tag != TAG_COMPOUND { return false; }
     var cur = doc.nodes[list_idx].first_child;
-    while cur >= 0 {
+    while cur >= 0 && cur < doc.nodes.len {
         if is_hetero_wrapper(doc, cur) { return true; }
         cur = doc.nodes[cur].next_sibling;
     }
@@ -115,6 +116,7 @@ recursive fn to_snbt_rec(doc: NbtDoc&, idx: i64, depth: i32, out: u8[>..]&) -> b
         var cur = n.first_child;
         var first = true;
         while cur >= 0 {
+            if cur >= doc.nodes.len { return false; }
             if !first { out.push(','); }
             first = false;
             let target = if unwrap && is_hetero_wrapper(doc, cur) { doc.nodes[cur].first_child } else { cur };
@@ -129,6 +131,7 @@ recursive fn to_snbt_rec(doc: NbtDoc&, idx: i64, depth: i32, out: u8[>..]&) -> b
         var cur = n.first_child;
         var first = true;
         while cur >= 0 {
+            if cur >= doc.nodes.len { return false; }
             if !first { out.push(','); }
             first = false;
             write_snbt_key(out, node_name(doc, cur));

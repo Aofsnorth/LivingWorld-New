@@ -201,21 +201,27 @@ recursive fn encode_payload(doc: NbtDoc&, idx: i64, fmt: u8, depth: i32, out: u8
     if n.tag == TAG_LIST {
         if n.child_count < 0 || n.child_count > MAX_ARRAY_LEN { return false; }
         let etag = if n.child_count == 0 { TAG_END } else { n.elem_tag };
+        if n.child_count > 0 && (etag == TAG_END || etag > TAG_LONG_ARRAY) { return false; }
         out.push(etag);
         write_fmt_i32(out, n.child_count as i32, fmt);
         var cur = n.first_child;
+        var emitted: i64 = 0;
         while cur >= 0 {
+            if cur >= doc.nodes.len || emitted >= n.child_count { return false; }
+            if doc.nodes[cur].tag != etag { return false; }
             let next_depth = if etag == TAG_COMPOUND || etag == TAG_LIST { depth + 1 } else { depth };
             if !encode_payload(doc, cur, fmt, next_depth, out) { return false; }
             cur = doc.nodes[cur].next_sibling;
+            emitted++;
         }
-        return true;
+        return emitted == n.child_count;
     }
     if n.tag == TAG_COMPOUND {
         var cur = n.first_child;
         while cur >= 0 {
             if cur >= doc.nodes.len { return false; }
             let cn = doc.nodes[cur];
+            if cn.tag == TAG_END || cn.tag > TAG_LONG_ARRAY { return false; }
             if cn.name_len < 0 || cn.name_len > MAX_STRING_LEN || cn.name_off < 0 || cn.name_off > doc.strings.len || cn.name_len > doc.strings.len - cn.name_off {
                 return false;
             }
