@@ -90,7 +90,11 @@ fn is_log_block(id: u16) -> bool {
     if blocks::is_air_like(id) || !blocks::is_solid(id) { return false; }
     g_rt_name_buf.clear();
     blocks::append_name(id, g_rt_name_buf);
-    return has_sub(g_rt_name_buf, "_log") || has_sub(g_rt_name_buf, "_wood") || has_sub(g_rt_name_buf, "_stem") || has_sub(g_rt_name_buf, "_hyphae");
+    if ends_with(g_rt_name_buf, "_log") || ends_with(g_rt_name_buf, "_wood") || ends_with(g_rt_name_buf, "_hyphae") {
+        return true;
+    }
+    return g_rt_name_buf == "minecraft:crimson_stem" || g_rt_name_buf == "minecraft:stripped_crimson_stem" ||
+           g_rt_name_buf == "minecraft:warped_stem" || g_rt_name_buf == "minecraft:stripped_warped_stem";
 }
 
 fn rt_is_overworld_wood_prefix(name: const u8[:]) -> bool {
@@ -207,6 +211,8 @@ fn is_mushroom_soil(name: const u8[:]) -> bool {
 
 // Bounded 6-block BFS checking whether a leaf block is connected to a log within 6 blocks.
 fn has_nearby_log_dim(w: world::World&, dim: i32, sx: i32, sy: i32, sz: i32) -> bool {
+    let min_y = chunk::dim_min_y(dim);
+    let max_y = chunk::dim_max_y(dim);
     g_rt_leaf_bfs_q.clear();
     g_rt_leaf_bfs_q.push(LeafNode { x: sx, y: sy, z: sz, dist: 0 });
     let dx6: i32[6] = [1, -1, 0, 0, 0, 0];
@@ -221,6 +227,7 @@ fn has_nearby_log_dim(w: world::World&, dim: i32, sx: i32, sy: i32, sz: i32) -> 
             let nx = cur.x + dx6[d];
             let ny = cur.y + dy6[d];
             let nz = cur.z + dz6[d];
+            if ny < min_y || ny > max_y { continue; }
             let nb, ok = world::get_block_if_loaded_dim(w, dim, nx, ny, nz);
             if !ok { return true; } // unloaded neighbor: assume supported to avoid false decay
             if is_log_block(nb) { return true; }
@@ -295,16 +302,22 @@ fn next_section_lcg_pos(state: u32&) -> i32, i32, i32 {
     return lx, ly, lz;
 }
 
+fn wrhp_is_prop_boundary(st: const u8[:], idx: i64) -> bool {
+    return idx == 0 || st[idx - 1] == '[' || st[idx - 1] == ',';
+}
+
 fn parse_uint_after(st: const u8[:], key_eq: const u8[:]) -> i32, bool {
     if key_eq.len == 0 || st.len <= key_eq.len { return 0, false; }
     var i: i64 = 0;
     while i + key_eq.len <= st.len {
-        if st[i..i + key_eq.len] == key_eq {
+        if wrhp_is_prop_boundary(st, i) && st[i..i + key_eq.len] == key_eq {
             var pos = i + key_eq.len;
             var val:    i32 = 0;
             var digits: i32 = 0;
             while pos < st.len && st[pos] >= '0' && st[pos] <= '9' {
-                val = val * 10 + (st[pos] - '0');
+                let digit: i32 = st[pos] - '0';
+                if val > (2147483647 - digit) / 10 { return 0, false; }
+                val = val * 10 + digit;
                 digits++;
                 pos++;
             }
@@ -320,7 +333,7 @@ fn replace_state_prop(st: const u8[:], key_eq: const u8[:], new_val: const u8[:]
     if key_eq.len == 0 || st.len <= key_eq.len { return false; }
     var i: i64 = 0;
     while i + key_eq.len <= st.len {
-        if st[i..i + key_eq.len] == key_eq {
+        if wrhp_is_prop_boundary(st, i) && st[i..i + key_eq.len] == key_eq {
             var end = i + key_eq.len;
             while end < st.len && st[end] != ',' && st[end] != ']' {
                 end++;
@@ -358,12 +371,16 @@ fn with_leaf_distance(id: u16, dist: i32) -> u16 {
 
 // Vanilla LeavesBlock.updateDistance: min(7, min over 6 orthogonal neighbors of (log ? 1 : leaf.distance + 1)).
 fn compute_leaf_distance_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> i32 {
+    let min_y = chunk::dim_min_y(dim);
+    let max_y = chunk::dim_max_y(dim);
     let dx6: i32[6] = [1, -1, 0, 0, 0, 0];
     let dy6: i32[6] = [0, 0, 1, -1, 0, 0];
     let dz6: i32[6] = [0, 0, 0, 0, 1, -1];
     var best: i32 = 7;
     for d in 6 {
-        let nb, ok = world::get_block_if_loaded_dim(w, dim, x + dx6[d], y + dy6[d], z + dz6[d]);
+        let ny = y + dy6[d];
+        if ny < min_y || ny > max_y { continue; }
+        let nb, ok = world::get_block_if_loaded_dim(w, dim, x + dx6[d], ny, z + dz6[d]);
         if !ok { return 1; } // unloaded neighbor: preserve leaf
         if is_log_block(nb) { return 1; }
         if blocks::is_leaves(nb) {
@@ -407,7 +424,7 @@ fn is_snowy_top(id: u16) -> bool {
 
 // Synchronizes grass_block/mycelium/podzol snowy property against the block directly above.
 fn sync_snowy_dirt_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
-    if y < chunk::MIN_Y || y >= chunk::MAX_Y { return false; }
+    if y < chunk::dim_min_y(dim) || y >= chunk::dim_max_y(dim) { return false; }
     let id, ok = world::get_block_if_loaded_dim(w, dim, x, y, z);
     if !ok { return false; }
     let above, aok = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
@@ -465,6 +482,7 @@ fn block_light_with_fallback_dim(w: world::World&, dim: i32, x: i32, y: i32, z: 
 // Vanilla WeatheringCopper oxidation stage:
 // 0 = unaffected, 1 = exposed, 2 = weathered, 3 = oxidized, -1 = not weathering (including waxed_*).
 fn copper_oxidation_stage(name: const u8[:]) -> i32 {
+    if !starts_with(name, "minecraft:") { return -1; }
     if starts_with(name, "minecraft:waxed_") { return -1; }
     if !has_sub(name, "copper") && !has_sub(name, "lightning_rod") { return -1; }
     if name == "minecraft:copper_ore" || name == "minecraft:deepslate_copper_ore" ||

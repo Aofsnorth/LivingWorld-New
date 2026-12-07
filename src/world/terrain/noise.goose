@@ -156,11 +156,15 @@ fn abandoned_camp_in_region(seed: i64, reg_x: i32, reg_z: i32) -> StructureLocat
 
 // Locates the nearest `abandoned_camp` candidate within `max_radius_chunks` of (origin_x, origin_z).
 fn locate_nearest_abandoned_camp(seed: i64, origin_x: i32, origin_z: i32, max_radius_chunks: i32) -> StructureLocation {
+    if max_radius_chunks <= 0 { return StructureLocation {}; }
+    let clamped_rad: i32 = if max_radius_chunks > 1000000 { 1000000 } else { max_radius_chunks };
     let ocx = origin_x >> 4;
     let ocz = origin_z >> 4;
-    let max_reg = (max_radius_chunks / ABANDONED_CAMP_SPACING) + 1;
+    let max_reg = (clamped_rad / ABANDONED_CAMP_SPACING) + 1;
     let base_rx = if ocx >= 0 { ocx / ABANDONED_CAMP_SPACING } else { (ocx - ABANDONED_CAMP_SPACING + 1) / ABANDONED_CAMP_SPACING };
     let base_rz = if ocz >= 0 { ocz / ABANDONED_CAMP_SPACING } else { (ocz - ABANDONED_CAMP_SPACING + 1) / ABANDONED_CAMP_SPACING };
+    let max_b = (clamped_rad as i64) * 16;
+    let max_d2 = max_b * max_b;
     var best = StructureLocation {};
     var best_d2: i64 = 9223372036854775807;
     var r:       i32 = 0;
@@ -172,11 +176,10 @@ fn locate_nearest_abandoned_camp(seed: i64, origin_x: i32, origin_z: i32, max_ra
                 if r == 0 || drx == -r || drx == r || drz == -r || drz == r {
                     let loc = abandoned_camp_in_region(seed, base_rx + drx, base_rz + drz);
                     if loc.found {
-                        let dx = (loc.block_x - origin_x) as i64;
-                        let dz = (loc.block_z - origin_z) as i64;
+                        let dx = (loc.block_x as i64) - origin_x;
+                        let dz = (loc.block_z as i64) - origin_z;
                         let d2 = dx * dx + dz * dz;
-                        let max_b = (max_radius_chunks as i64) * 16;
-                        if d2 <= max_b * max_b && d2 < best_d2 {
+                        if d2 <= max_d2 && d2 < best_d2 {
                             best_d2 = d2;
                             best = loc;
                         }

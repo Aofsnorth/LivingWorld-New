@@ -14,6 +14,10 @@ import world.redstone.components;
 import world.redstone.pistons;
 import world.redstone.devices;
 
+const wrsg_MAX_WIRE_COMPONENT: i64 = 256;
+const wrsg_MAX_REGION_VOLUME:  i64 = 4096;
+const wrsg_MAX_REGION_RUNS:    i32 = 64;
+
 // Module-level reusable scratch buffers for zero-allocation hot-path propagation (VP-PF03).
 var _rsprop_seeds_buf:        BlockPos[>..]     = [];
 var _rsprop_raw_wires_buf:    WirePos[>..]      = [];
@@ -44,6 +48,8 @@ checkfree fn find_wire_idx(wires: const WirePos[:], x: i32, y: i32, z: i32) -> i
 
 // Discovers all redstone wires connected to (wx, wy, wz) including step-up and step-down 1 block.
 fn collect_wire_component_dim(w: world::World&, dim: i32, seed_x: i32, seed_y: i32, seed_z: i32, wires: WirePos[>..]&) {
+    if wires.len >= wrsg_MAX_WIRE_COMPONENT { return; }
+    if !in_dim_y_bounds(dim, seed_y) { return; }
     if find_wire_idx(wires, seed_x, seed_y, seed_z) >= 0 { return; }
     if !is_redstone_wire(world::get_block_dim(w, dim, seed_x, seed_y, seed_z)) { return; }
 
@@ -52,22 +58,25 @@ fn collect_wire_component_dim(w: world::World&, dim: i32, seed_x: i32, seed_y: i
     wires.push(WirePos { x: seed_x, y: seed_y, z: seed_z, power: 0, n: cn0, e: ce0, s: cs0, w: cw0 });
 
     let hdirs: u8[4] = [DIR_NORTH, DIR_EAST, DIR_SOUTH, DIR_WEST];
-    while head < wires.len && wires.len < 256 {
+    while head < wires.len && wires.len < wrsg_MAX_WIRE_COMPONENT {
         let cur = wires[head];
         head++;
-        let above_opaque = is_opaque_conductor(world::get_block_dim(w, dim, cur.x, cur.y + 1, cur.z));
+        let has_above = in_dim_y_bounds(dim, cur.y + 1);
+        let has_below = in_dim_y_bounds(dim, cur.y - 1);
+        let above_opaque = has_above && is_opaque_conductor(world::get_block_dim(w, dim, cur.x, cur.y + 1, cur.z));
         for d in hdirs {
+            if wires.len >= wrsg_MAX_WIRE_COMPONENT { break; }
             let nx = cur.x + dir_dx(d);
             let nz = cur.z + dir_dz(d);
             let nb = world::get_block_dim(w, dim, nx, cur.y, nz);
 
             // Same-level wire
-            if is_redstone_wire(nb) && find_wire_idx(wires, nx, cur.y, nz) < 0 {
+            if wires.len < wrsg_MAX_WIRE_COMPONENT && is_redstone_wire(nb) && find_wire_idx(wires, nx, cur.y, nz) < 0 {
                 let cn, ce, cs, cw = compute_wire_connections_dim(w, dim, nx, cur.y, nz);
                 wires.push(WirePos { x: nx, y: cur.y, z: nz, power: 0, n: cn, e: ce, s: cs, w: cw });
             }
             // Step-up wire (blocked if block above cur is opaque or neighbor lacks a sturdy top face)
-            if !above_opaque && has_sturdy_top_face(nb) {
+            if wires.len < wrsg_MAX_WIRE_COMPONENT && has_above && !above_opaque && has_sturdy_top_face(nb) {
                 let nb_up = world::get_block_dim(w, dim, nx, cur.y + 1, nz);
                 if is_redstone_wire(nb_up) && find_wire_idx(wires, nx, cur.y + 1, nz) < 0 {
                     let cn, ce, cs, cw = compute_wire_connections_dim(w, dim, nx, cur.y + 1, nz);
@@ -75,7 +84,7 @@ fn collect_wire_component_dim(w: world::World&, dim: i32, seed_x: i32, seed_y: i
                 }
             }
             // Step-down wire (blocked if block at (nx, cur.y, nz) is opaque)
-            if !is_opaque_conductor(nb) {
+            if wires.len < wrsg_MAX_WIRE_COMPONENT && has_below && !is_opaque_conductor(nb) {
                 let nb_dn = world::get_block_dim(w, dim, nx, cur.y - 1, nz);
                 if is_redstone_wire(nb_dn) && find_wire_idx(wires, nx, cur.y - 1, nz) < 0 {
                     let cn, ce, cs, cw = compute_wire_connections_dim(w, dim, nx, cur.y - 1, nz);
@@ -175,6 +184,7 @@ fn propagate_collect_dim(
             if !can_survive_dim(w, dim, wp.x, wp.y, wp.z, cur) {
                 world::set_block_dim(w, dim, wp.x, wp.y, wp.z, blocks::AIR);
                 changed.push(ChangedBlock { x: wp.x, y: wp.y, z: wp.z, state: blocks::AIR });
+                let _ = notify_observers_dim(w, dim, wp.x, wp.y, wp.z);
                 push_unique_pos(_rsprop_broken_wires_buf, wp.x, wp.y, wp.z);
             } else {
                 _rsprop_wires_buf.push(wp);
@@ -244,6 +254,7 @@ fn propagate_collect_dim(
             if ok && next != cur {
                 world::set_block_dim(w, dim, wp.x, wp.y, wp.z, next);
                 changed.push(ChangedBlock { x: wp.x, y: wp.y, z: wp.z, state: next });
+                let _ = notify_observers_dim(w, dim, wp.x, wp.y, wp.z);
             }
         }
 
@@ -466,22 +477,27 @@ fn propagate_region_collect_dim(
     let min_z = if z1 <= z2 { z1 } else { z2 };
     let max_z = if z1 <= z2 { z2 } else { z1 };
 
-    let dx = (max_x - min_x + 1) as i64;
-    let dy = (max_y - min_y + 1) as i64;
-    let dz = (max_z - min_z + 1) as i64;
-    if dx <= 0 || dy <= 0 || dz <= 0 || dx * dy * dz > 4096 { return 0; }
+    let dx = (max_x as i64) - min_x + 1;
+    let dy = (max_y as i64) - min_y + 1;
+    let dz = (max_z as i64) - min_z + 1;
+    if dx <= 0 || dy <= 0 || dz <= 0 { return 0; }
+    if dx > wrsg_MAX_REGION_VOLUME || dy > wrsg_MAX_REGION_VOLUME || dz > wrsg_MAX_REGION_VOLUME { return 0; }
+    if dx * dy > wrsg_MAX_REGION_VOLUME || dx * dy * dz > wrsg_MAX_REGION_VOLUME { return 0; }
 
     _rsprop_seen_wires_buf.clear();
     _rsprop_local_chg_buf.clear();
     var total_lamps: i32 = 0;
     var runs:        i32 = 0;
 
-    var x = min_x;
-    while x <= max_x && runs < 64 {
-        var y = min_y;
-        while y <= max_y && runs < 64 {
-            var z = min_z;
-            while z <= max_z && runs < 64 {
+    var xi: i64 = 0;
+    while xi < dx && runs < wrsg_MAX_REGION_RUNS {
+        let x = (min_x + xi) as i32;
+        var yi: i64 = 0;
+        while yi < dy && runs < wrsg_MAX_REGION_RUNS {
+            let y = (min_y + yi) as i32;
+            var zi: i64 = 0;
+            while zi < dz && runs < wrsg_MAX_REGION_RUNS {
+                let z = (min_z + zi) as i32;
                 let blk = world::get_block_dim(w, dim, x, y, z);
                 var should_run = false;
                 if is_redstone_wire(blk) {
@@ -500,11 +516,11 @@ fn propagate_region_collect_dim(
                     }
                     runs++;
                 }
-                z++;
+                zi++;
             }
-            y++;
+            yi++;
         }
-        x++;
+        xi++;
     }
     return total_lamps;
 }

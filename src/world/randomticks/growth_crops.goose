@@ -37,8 +37,22 @@ fn find_sub(hay: const u8[:], needle: const u8[:]) -> i64 {
     return -1;
 }
 
+fn wrgc_find_prop_key(st: const u8[:], key_eq: const u8[:]) -> i64 {
+    if key_eq.len == 0 || st.len < key_eq.len { return -1; }
+    var i: i64 = 0;
+    while i + key_eq.len <= st.len {
+        if st[i..i + key_eq.len] == key_eq {
+            if i == 0 || st[i - 1] == 91 || st[i - 1] == 44 {
+                return i;
+            }
+        }
+        i++;
+    }
+    return -1;
+}
+
 fn parse_int_prop(st: const u8[:], key_eq: const u8[:], fallback: i32) -> i32 {
-    let pos = find_sub(st, key_eq);
+    let pos = wrgc_find_prop_key(st, key_eq);
     if pos < 0 { return fallback; }
     var i = pos + key_eq.len;
     if i >= st.len { return fallback; }
@@ -47,6 +61,7 @@ fn parse_int_prop(st: const u8[:], key_eq: const u8[:], fallback: i32) -> i32 {
     while i < st.len {
         let ch = st[i];
         if ch < 48 || ch > 57 { break; }
+        if val > 214748364 || (val == 214748364 && ch > 55) { return fallback; }
         val = val * 10 + (ch - 48);
         digits++;
         i++;
@@ -182,7 +197,7 @@ fn trample_farmland_dim(
     fall_distance: f32,
     mob_griefing:  bool,
 ) -> bool {
-    if !mob_griefing || fall_distance <= 0.5 { return false; }
+    if !mob_griefing || !(fall_distance > 0.5) { return false; }
     let id, ok = world::get_block_if_loaded_dim(w, dim, x, y, z);
     if !ok || !is_farmland_state(id) { return false; }
     let roll = (r.rand_int(10000) as f32) / 10000.0;
@@ -205,6 +220,41 @@ fn trample_farmland(
     return trample_farmland_dim(w, world::DIM_OVERWORLD, r, x, y, z, fall_distance, mob_griefing);
 }
 
+// Vanilla FarmBlock.isNearWater: checks FluidTags.WATER (water, waterlogged blocks, bubble columns) in 9x2x9.
+fn wrgc_has_nearby_water_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    var dz: i32 = -4;
+    while dz <= 4 {
+        var dx: i32 = -4;
+        while dx <= 4 {
+            var dy: i32 = 0;
+            while dy <= 1 {
+                let b, ok = world::get_block_if_loaded_dim(w, dim, x + dx, y + dy, z + dz);
+                if ok && has_water_fluid(b) { return true; }
+                dy++;
+            }
+            dx++;
+        }
+        dz++;
+    }
+    return false;
+}
+
+// Vanilla Level.isRainingAt: precipitation is rain only outside cold/snowy and dry biomes.
+fn wrgc_biome_has_rain(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cx = world::floor_div16(x);
+    let cz = world::floor_div16(z);
+    let cidx = world::find_chunk_dim(w, dim, cx, cz);
+    if cidx < 0 { return false; }
+    let biome = chunk::get_biome_3d(w.chunks[cidx], x - cx * 16, y, z - cz * 16);
+    if is_cold_biome(biome) { return false; }
+    g_crop_name_buf.clear();
+    blocks::append_biome_name(biome, g_crop_name_buf);
+    if has_sub(g_crop_name_buf, "desert") || has_sub(g_crop_name_buf, "savanna") || has_sub(g_crop_name_buf, "badlands") {
+        return false;
+    }
+    return true;
+}
+
 // Vanilla FarmBlock.randomTick: 4-block horizontal water radius / rain hydration, drying 7->0->dirt, solid-above -> dirt.
 fn tick_farmland_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let id, ok = world::get_block_if_loaded_dim(w, dim, x, y, z);
@@ -215,8 +265,8 @@ fn tick_farmland_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool
         return true;
     }
     let moisture = farmland_moisture(id);
-    let raining_here = dim == world::DIM_OVERWORLD && w.weather_state.phase != weather::Phase.Clear && is_exposed_to_sky_dim(w, dim, x, y + 1, z);
-    if has_nearby_water_dim(w, dim, x, y, z) || raining_here {
+    let raining_here = dim == world::DIM_OVERWORLD && w.weather_state.phase != weather::Phase.Clear && is_exposed_to_sky_dim(w, dim, x, y + 1, z) && wrgc_biome_has_rain(w, dim, x, y, z);
+    if wrgc_has_nearby_water_dim(w, dim, x, y, z) || raining_here {
         if moisture < 7 {
             world::set_block_dim(w, dim, x, y, z, blocks::FARMLAND + 7);
         }
@@ -226,12 +276,14 @@ fn tick_farmland_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool
         world::set_block_dim(w, dim, x, y, z, blocks::FARMLAND + ((moisture - 1) as u16));
         return true;
     }
-    if aok {
-        g_crop_name_buf.clear();
-        blocks::append_name(above, g_crop_name_buf);
-        if !is_farmland_maintaining_crop(g_crop_name_buf) {
-            world::set_block_dim(w, dim, x, y, z, blocks::DIRT);
-        }
+    if !aok {
+        world::set_block_dim(w, dim, x, y, z, blocks::DIRT);
+        return true;
+    }
+    g_crop_name_buf.clear();
+    blocks::append_name(above, g_crop_name_buf);
+    if !is_farmland_maintaining_crop(g_crop_name_buf) {
+        world::set_block_dim(w, dim, x, y, z, blocks::DIRT);
     }
     return true;
 }
@@ -274,7 +326,7 @@ fn sapling_wood_blocks(sapling_name: const u8[:]) -> u16, u16 {
 
 fn try_grow_sapling_tree_dim(w: world::World&, dim: i32, r: rng&, x: i32, y: i32, z: i32, sapling_name: const u8[:]) -> bool {
     let trunk_h: i32 = 4 + (r.rand_int(2) as i32); // 4 or 5 blocks
-    if y < chunk::dim_min_y(dim) || y + trunk_h + 2 > chunk::dim_max_y(dim) { return false; }
+    if y < chunk::dim_min_y(dim) || y > chunk::dim_max_y(dim) - (trunk_h + 1) { return false; }
     // Verify vertical clearance along trunk
     var dy: i32 = 1;
     while dy <= trunk_h + 1 {
@@ -344,7 +396,7 @@ fn advance_crop_age(id: u16, max_age: i32) -> u16, bool {
     while cur_age < max_age {
         g_crop_old_prop_buf.clear();
         format(g_crop_old_prop_buf, "age=", cur_age);
-        let pos = find_sub(g_crop_age_state_buf, g_crop_old_prop_buf);
+        let pos = wrgc_find_prop_key(g_crop_age_state_buf, g_crop_old_prop_buf);
         if pos >= 0 {
             let after_idx = pos + g_crop_old_prop_buf.len;
             let is_exact = after_idx >= g_crop_age_state_buf.len || g_crop_age_state_buf[after_idx] < 48 || g_crop_age_state_buf[after_idx] > 57;

@@ -35,20 +35,20 @@ fn update_comparator_with_containers_dim(
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_comparator(cur) { return 0; }
     let f = get_facing(cur);
+    if f == DIR_NONE { return 0; }
     let bx = x + dir_dx(f);
     let bz = z + dir_dz(f);
-    var sig = comparator_container_signal_dim(cstore, w, dim, bx, y, bz);
-    let back = world::get_block_dim(w, dim, bx, y, bz);
-    let bsig = copper_bulb_comparator_signal(back);
-    if bsig > sig { sig = bsig; }
-    if sig == 0 && is_opaque_conductor(back) {
-        let bx2 = bx + dir_dx(f);
-        let bz2 = bz + dir_dz(f);
-        sig = comparator_container_signal_dim(cstore, w, dim, bx2, y, bz2);
-        let bsig2 = copper_bulb_comparator_signal(world::get_block_dim(w, dim, bx2, y, bz2));
-        if bsig2 > sig { sig = bsig2; }
+    // Preserve 0 for empty/unlit analog blocks vs -1 for absent analog sources so
+    // an empty furnace/dispenser/unlit copper bulb does not leak through to (bx2, bz2).
+    var csig = comparator_container_signal_opt_dim(cstore, w, dim, bx, y, bz);
+    if csig < 0 {
+        let back = world::get_block_dim(w, dim, bx, y, bz);
+        if is_opaque_conductor(back) {
+            let bx2 = bx + dir_dx(f);
+            let bz2 = bz + dir_dz(f);
+            csig = comparator_container_signal_opt_dim(cstore, w, dim, bx2, y, bz2);
+        }
     }
-    let csig: i32 = sig;
     let out_p = compute_comparator_output_dim(w, dim, x, y, z, cur, csig);
     set_comparator_output(dim, x, y, z, out_p);
     let want_powered = out_p > 0;
@@ -179,17 +179,15 @@ fn press_pressure_plate_dim(
     is_mob_or_player: bool,
 ) -> bool {
     let cur = world::get_block_dim(w, dim, x, y, z);
-    if !is_pressure_plate(cur) { return false; }
+    if !is_pressure_plate(cur) || entity_count <= 0 { return false; }
 
     _rsint_name_buf.clear();
     blocks::append_name(cur, _rsint_name_buf);
 
     if _rsint_name_buf == "minecraft:light_weighted_pressure_plate" {
-        let target_p = if entity_count <= 0 { 0 } else if entity_count > 15 { 15 } else { entity_count };
-        if target_p > 0 {
-            set_plate_occupied(dim, x, y, z, true);
-            world::schedule_tick(w, dim, x, y, z, 10, world::TICK_KIND_REDSTONE, 0);
-        }
+        let target_p = if entity_count > 15 { 15 } else { entity_count };
+        set_plate_occupied(dim, x, y, z, true);
+        world::schedule_tick(w, dim, x, y, z, 10, world::TICK_KIND_REDSTONE, 0);
         let next, ok = set_prop_int(cur, "power", target_p);
         if ok {
             world::set_block_dim(w, dim, x, y, z, next);
@@ -200,16 +198,9 @@ fn press_pressure_plate_dim(
     }
 
     if _rsint_name_buf == "minecraft:heavy_weighted_pressure_plate" {
-        var target_p: i32 = 0;
-        if entity_count >= 150 {
-            target_p = 15;
-        } else if entity_count > 0 {
-            target_p = (entity_count + 9) / 10;
-        }
-        if target_p > 0 {
-            set_plate_occupied(dim, x, y, z, true);
-            world::schedule_tick(w, dim, x, y, z, 10, world::TICK_KIND_REDSTONE, 0);
-        }
+        let target_p = if entity_count >= 150 { 15 } else { (entity_count + 9) / 10 };
+        set_plate_occupied(dim, x, y, z, true);
+        world::schedule_tick(w, dim, x, y, z, 10, world::TICK_KIND_REDSTONE, 0);
         let next, ok = set_prop_int(cur, "power", target_p);
         if ok {
             world::set_block_dim(w, dim, x, y, z, next);
@@ -320,6 +311,32 @@ fn release_pressure_plate(
 
 // --- Player Right-Click Interaction ------------------------------------------------
 
+// Vanilla Java 26.3 ComparatorBlock.useWithoutItem -> refreshOutputState:
+// Immediately updates comparator output & powered state on mode toggle when rear input
+// does not depend on a block-entity container::Store; otherwise schedules a container refresh.
+fn wrsn_refresh_comparator_output_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, next_state: u16) {
+    let f = get_facing(next_state);
+    if f == DIR_NONE { return; }
+    if comparator_has_entity_container_rear_dim(w, dim, x, y, z, f) {
+        schedule_comparator_check_dim(w, dim, x, y, z);
+        return;
+    }
+    let want_out = compute_comparator_output_dim(w, dim, x, y, z, next_state, -1);
+    let cur_out = get_comparator_output(dim, x, y, z);
+    let want_powered = want_out > 0;
+    let cur_powered = get_prop_bool(next_state, "powered");
+    set_comparator_output(dim, x, y, z, want_out);
+    if want_powered != cur_powered {
+        let updated, uok = set_bool_prop(next_state, "powered", want_powered);
+        if uok { world::set_block_dim(w, dim, x, y, z, updated); }
+    }
+    if want_out != cur_out || want_powered != cur_powered {
+        let out_dir = dir_opposite(f);
+        let _ = propagate_from_dim(w, dim, x, y, z);
+        let _ = propagate_from_dim(w, dim, x + dir_dx(out_dir), y, z + dir_dz(out_dir));
+    }
+}
+
 // Player right-click interaction on redstone/interactive blocks (levers, buttons, doors,
 // trapdoors, fence gates, repeaters, comparators, daylight detectors, note blocks).
 // Returns true if the block state changed.
@@ -395,16 +412,24 @@ fn interact_block_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
         let next, ok = toggle_bool_prop(cur, "open");
         if ok {
             world::set_block_dim(w, dim, x, y, z, next);
-            // Sync the other half of a 2-block door to the exact same `open` state
+            // Sync the complementary half of a 2-block door to the exact same `open` state
             let now_open = get_prop_bool(next, "open");
             _rsint_st_buf.clear();
             blocks::append_canonical_state(cur, _rsint_st_buf);
-            let other_y = if has_sub(_rsint_st_buf, "half=lower") { y + 1 } else { y - 1 };
+            let is_lower = has_sub(_rsint_st_buf, "half=lower");
+            let other_y = if is_lower { y + 1 } else { y - 1 };
             let other = world::get_block_dim(w, dim, x, other_y, z);
             if is_door(other) {
-                let onext, ook = set_bool_prop(other, "open", now_open);
-                if ook { world::set_block_dim(w, dim, x, other_y, z, onext); }
-                let _ = notify_observers_dim(w, dim, x, other_y, z);
+                _rsint_st_buf.clear();
+                blocks::append_canonical_state(other, _rsint_st_buf);
+                let expected_half = if is_lower { "half=upper" } else { "half=lower" };
+                if has_sub(_rsint_st_buf, expected_half) {
+                    let onext, ook = set_bool_prop(other, "open", now_open);
+                    if ook {
+                        world::set_block_dim(w, dim, x, other_y, z, onext);
+                        let _ = notify_observers_dim(w, dim, x, other_y, z);
+                    }
+                }
             }
             let _ = notify_observers_dim(w, dim, x, y, z);
             return true;
@@ -442,14 +467,14 @@ fn interact_block_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
         let s1, ok1 = swap_state_prop(cur, "mode=compare", "mode=subtract");
         if ok1 {
             world::set_block_dim(w, dim, x, y, z, s1);
-            schedule_comparator_check_dim(w, dim, x, y, z);
+            wrsn_refresh_comparator_output_dim(w, dim, x, y, z, s1);
             let _ = notify_observers_dim(w, dim, x, y, z);
             return true;
         }
         let s2, ok2 = swap_state_prop(cur, "mode=subtract", "mode=compare");
         if ok2 {
             world::set_block_dim(w, dim, x, y, z, s2);
-            schedule_comparator_check_dim(w, dim, x, y, z);
+            wrsn_refresh_comparator_output_dim(w, dim, x, y, z, s2);
             let _ = notify_observers_dim(w, dim, x, y, z);
             return true;
         }

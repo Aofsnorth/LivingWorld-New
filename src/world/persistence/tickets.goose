@@ -16,6 +16,7 @@ const TICKET_LEVEL_UNLOADED:       i32 = 34;
 const PORTAL_TICKET_TTL_TICKS:  i64 = 300;
 const UNKNOWN_TICKET_TTL_TICKS: i64 = 1;
 const TICKET_MAX_COUNT:         i64 = 4096;
+const WPKT_I64_MAX:             i64 = 9223372036854775807;
 
 enum ChunkLoadStatus {
     Inaccessible,
@@ -79,11 +80,19 @@ fn player_ticket_level(sim_distance: i32) -> i32 {
     return TICKET_LEVEL_MAX_LOADED - clamped;
 }
 
+fn wpkt_is_expired(created_tick: i64, ttl_ticks: i64, now_tick: i64) -> bool {
+    if ttl_ticks <= 0 { return false; }
+    if created_tick > WPKT_I64_MAX - ttl_ticks { return false; }
+    return now_tick >= created_tick + ttl_ticks;
+}
+
 fn ticket_add_dim(tm: TicketManager&, dim: i32, kind: TicketKind, cx: i32, cz: i32, level: i32, now_tick: i64) {
     let ttl = ticket_default_ttl(kind);
     for &t in tm.tickets {
         if t.active && t.dim == dim && t.kind == kind && t.cx == cx && t.cz == cz {
-            if level < t.level { t.level = level; }
+            if wpkt_is_expired(t.created_tick, t.ttl_ticks, now_tick) || level < t.level {
+                t.level = level;
+            }
             t.created_tick = now_tick;
             t.ttl_ticks = ttl;
             return;
@@ -124,13 +133,14 @@ fn ticket_add(tm: TicketManager&, kind: TicketKind, cx: i32, cz: i32, level: i32
 }
 
 fn ticket_remove_dim(tm: TicketManager&, dim: i32, kind: TicketKind, cx: i32, cz: i32) -> bool {
+    var removed = false;
     for &t in tm.tickets {
         if t.active && t.dim == dim && t.kind == kind && t.cx == cx && t.cz == cz {
             t.active = false;
-            return true;
+            removed = true;
         }
     }
-    return false;
+    return removed;
 }
 
 fn ticket_remove(tm: TicketManager&, kind: TicketKind, cx: i32, cz: i32) -> bool {
@@ -140,8 +150,8 @@ fn ticket_remove(tm: TicketManager&, kind: TicketKind, cx: i32, cz: i32) -> bool
 fn ticket_purge_expired_dim(tm: TicketManager&, dim: i32, now_tick: i64) -> i32 {
     var removed: i32 = 0;
     for &t in tm.tickets {
-        if !t.active || t.dim != dim || t.ttl_ticks <= 0 { continue; }
-        if now_tick - t.created_tick >= t.ttl_ticks {
+        if !t.active || t.dim != dim { continue; }
+        if wpkt_is_expired(t.created_tick, t.ttl_ticks, now_tick) {
             t.active = false;
             removed++;
         }
@@ -152,8 +162,8 @@ fn ticket_purge_expired_dim(tm: TicketManager&, dim: i32, now_tick: i64) -> i32 
 fn ticket_purge_expired(tm: TicketManager&, now_tick: i64) -> i32 {
     var removed: i32 = 0;
     for &t in tm.tickets {
-        if !t.active || t.ttl_ticks <= 0 { continue; }
-        if now_tick - t.created_tick >= t.ttl_ticks {
+        if !t.active { continue; }
+        if wpkt_is_expired(t.created_tick, t.ttl_ticks, now_tick) {
             t.active = false;
             removed++;
         }
@@ -168,7 +178,7 @@ fn chunk_ticket_level_dim(tm: TicketManager&, dim: i32, cx: i32, cz: i32) -> i32
         let dist = chebyshev_dist(cx, cz, t.cx, t.cz);
         let eff = t.level + dist;
         if eff < best {
-            best = if eff < -2147483648 { -2147483648 } else { eff as i32 };
+            best = eff as i32;
         }
     }
     return best;

@@ -297,12 +297,115 @@ fn up_is_json_delim(b: u8) -> bool {
     return up_is_json_ws(b) || b == ',' || b == '}' || b == ']';
 }
 
+const wpug_MAX_JSON_DEPTH: i64 = 64;
+const wpug_KEY_MISSING:    i32 = 0;
+const wpug_KEY_UNIQUE:     i32 = 1;
+const wpug_KEY_DUPLICATE:  i32 = 2;
+
 fn up_is_plausible_json_object(raw: const u8[:]) -> bool {
     var start: i64 = 0;
     var end:   i64 = raw.len;
     while start < end && up_is_json_ws(raw[start]) { start++; }
     while end > start && up_is_json_ws(raw[end - 1]) { end--; }
-    return (end - start) >= 2 && raw[start] == '{' && raw[end - 1] == '}';
+    if (end - start) < 2 || raw[start] != '{' || raw[end - 1] != '}' {
+        return false;
+    }
+    var stack:   u8[64] = [0; 64];
+    var sp:      i64    = 0;
+    var in_str:  bool   = false;
+    var escaped: bool   = false;
+    var i:       i64    = start;
+    while i < end {
+        let b = raw[i];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == '\\' {
+                escaped = true;
+            } else if b == '"' {
+                in_str = false;
+            }
+        } else if b == '"' {
+            in_str = true;
+        } else if b == '{' || b == '[' {
+            if sp >= wpug_MAX_JSON_DEPTH { return false; }
+            stack[sp] = b;
+            sp++;
+        } else if b == '}' || b == ']' {
+            if sp <= 0 { return false; }
+            sp--;
+            let open = stack[sp];
+            if (b == '}' && open != '{') || (b == ']' && open != '[') {
+                return false;
+            }
+            if sp == 0 && i != end - 1 {
+                return false;
+            }
+        }
+        i++;
+    }
+    return !in_str && sp == 0;
+}
+
+fn wpug_find_unique_json_key_pos(text: const u8[:], key: const u8[:]) -> i64, i32 {
+    if key.len == 0 || text.len < key.len + 3 { return -1, wpug_KEY_MISSING; }
+    var i:         i64  = 0;
+    var depth:     i64  = 0;
+    var seen_root: bool = false;
+    var found_pos: i64  = -1;
+    while i < text.len {
+        let ch = text[i];
+        if ch == '{' || ch == '[' {
+            depth++;
+            if depth == 1 && ch == '{' { seen_root = true; }
+            i++;
+            continue;
+        }
+        if ch == '}' || ch == ']' {
+            depth--;
+            if seen_root && depth <= 0 { break; }
+            i++;
+            continue;
+        }
+        if ch != '"' {
+            i++;
+            continue;
+        }
+        let str_start = i + 1;
+        i++;
+        var escaped = false;
+        while i < text.len {
+            let b = text[i];
+            if escaped {
+                escaped = false;
+            } else if b == '\\' {
+                escaped = true;
+            } else if b == '"' {
+                break;
+            }
+            i++;
+        }
+        if i >= text.len { return -1, wpug_KEY_MISSING; }
+        let str_end = i;
+        i++;
+        if depth != 1 { continue; }
+        var pos = i;
+        while pos < text.len && up_is_json_ws(text[pos]) { pos++; }
+        if pos < text.len && text[pos] == ':' {
+            if (str_end - str_start) == key.len && text[str_start..str_end] == key {
+                pos++;
+                while pos < text.len && up_is_json_ws(text[pos]) { pos++; }
+                if found_pos >= 0 {
+                    return -1, wpug_KEY_DUPLICATE;
+                }
+                found_pos = pos;
+            }
+        }
+    }
+    if found_pos >= 0 {
+        return found_pos, wpug_KEY_UNIQUE;
+    }
+    return -1, wpug_KEY_MISSING;
 }
 
 fn find_json_key_pos(text: const u8[:], key: const u8[:]) -> i64 {
@@ -360,8 +463,10 @@ fn find_json_key_pos(text: const u8[:], key: const u8[:]) -> i64 {
 }
 
 fn extract_i64_field_checked(text: const u8[:], key: const u8[:]) -> i64, i32 {
-    var pos = find_json_key_pos(text, key);
-    if pos < 0 { return 0, UP_JSON_INT_MISSING; }
+    let key_pos, key_status = wpug_find_unique_json_key_pos(text, key);
+    if key_status == wpug_KEY_MISSING { return 0, UP_JSON_INT_MISSING; }
+    if key_status == wpug_KEY_DUPLICATE { return 0, UP_JSON_INT_MALFORMED; }
+    var pos = key_pos;
     var neg = false;
     if pos < text.len && text[pos] == '-' {
         neg = true;
@@ -404,8 +509,9 @@ fn extract_i64_field(text: const u8[:], key: const u8[:], fallback: i64) -> i64 
 }
 
 fn extract_bool_field_checked(text: const u8[:], key: const u8[:]) -> bool, i32 {
-    let pos = find_json_key_pos(text, key);
-    if pos < 0 { return false, UP_JSON_INT_MISSING; }
+    let pos, key_status = wpug_find_unique_json_key_pos(text, key);
+    if key_status == wpug_KEY_MISSING { return false, UP_JSON_INT_MISSING; }
+    if key_status == wpug_KEY_DUPLICATE { return false, UP_JSON_INT_MALFORMED; }
     if pos + 4 <= text.len && text[pos..pos + 4] == "true" && (pos + 4 == text.len || up_is_json_delim(text[pos + 4])) {
         return true, UP_JSON_INT_OK;
     }
@@ -421,9 +527,12 @@ fn extract_bool_field(text: const u8[:], key: const u8[:], fallback: bool) -> bo
     return val;
 }
 
-fn extract_array_slice(text: const u8[:], key: const u8[:]) -> const u8[:], bool {
-    var pos = find_json_key_pos(text, key);
-    if pos < 0 || pos >= text.len || text[pos] != '[' { return text[..0], false; }
+fn wpug_extract_array_slice_checked(text: const u8[:], key: const u8[:]) -> const u8[:], i32 {
+    let key_pos, key_status = wpug_find_unique_json_key_pos(text, key);
+    if key_status == wpug_KEY_MISSING { return text[..0], UP_JSON_INT_MISSING; }
+    if key_status == wpug_KEY_DUPLICATE { return text[..0], UP_JSON_INT_MALFORMED; }
+    var pos = key_pos;
+    if pos < 0 || pos >= text.len || text[pos] != '[' { return text[..0], UP_JSON_INT_MALFORMED; }
     let start = pos;
     pos++;
     var depth: i64 = 1;
@@ -446,12 +555,89 @@ fn extract_array_slice(text: const u8[:], key: const u8[:]) -> const u8[:], bool
         } else if b == ']' {
             depth--;
             if depth == 0 {
-                return text[start..pos + 1], true;
+                let end_pos = pos + 1;
+                if end_pos < text.len && !up_is_json_delim(text[end_pos]) {
+                    return text[..0], UP_JSON_INT_MALFORMED;
+                }
+                return text[start..end_pos], UP_JSON_INT_OK;
             }
         }
         pos++;
     }
-    return text[..0], false;
+    return text[..0], UP_JSON_INT_MALFORMED;
+}
+
+fn wpug_is_valid_json_string_array(arr: const u8[:]) -> bool {
+    if arr.len < 2 || arr[0] != '[' || arr[arr.len - 1] != ']' { return false; }
+    var i: i64 = 1;
+    let limit: i64 = arr.len - 1;
+    while i < limit && up_is_json_ws(arr[i]) { i++; }
+    if i == limit { return true; }
+    while i < limit {
+        if arr[i] != '"' { return false; }
+        i++;
+        var escaped = false;
+        while i < limit {
+            let b = arr[i];
+            if escaped {
+                escaped = false;
+            } else if b == '\\' {
+                escaped = true;
+            } else if b == '"' {
+                break;
+            }
+            i++;
+        }
+        if i >= limit || arr[i] != '"' { return false; }
+        i++;
+        while i < limit && up_is_json_ws(arr[i]) { i++; }
+        if i == limit { return true; }
+        if arr[i] != ',' { return false; }
+        i++;
+        while i < limit && up_is_json_ws(arr[i]) { i++; }
+        if i == limit { return false; }
+    }
+    return false;
+}
+
+fn wpug_json_array_has_string(arr: const u8[:], target: const u8[:]) -> bool {
+    if arr.len < 2 || arr[0] != '[' || arr[arr.len - 1] != ']' { return false; }
+    var i: i64 = 1;
+    let limit: i64 = arr.len - 1;
+    while i < limit {
+        while i < limit && up_is_json_ws(arr[i]) { i++; }
+        if i >= limit || arr[i] != '"' { return false; }
+        let str_start = i + 1;
+        i++;
+        var escaped = false;
+        while i < limit {
+            let b = arr[i];
+            if escaped {
+                escaped = false;
+            } else if b == '\\' {
+                escaped = true;
+            } else if b == '"' {
+                break;
+            }
+            i++;
+        }
+        if i >= limit || arr[i] != '"' { return false; }
+        let str_end = i;
+        if (str_end - str_start) == target.len && arr[str_start..str_end] == target {
+            return true;
+        }
+        i++;
+        while i < limit && up_is_json_ws(arr[i]) { i++; }
+        if i == limit { return false; }
+        if arr[i] != ',' { return false; }
+        i++;
+    }
+    return false;
+}
+
+fn extract_array_slice(text: const u8[:], key: const u8[:]) -> const u8[:], bool {
+    let slice, status = wpug_extract_array_slice_checked(text, key);
+    return slice, status == UP_JSON_INT_OK;
 }
 
 fn up_is_empty_json_array(arr: const u8[:]) -> bool {
@@ -594,12 +780,23 @@ fn upgrade_level_meta_json(
     };
     let raining = if rain_status == UP_JSON_INT_OK { rain_val } else { false };
     let thundering = if thun_status == UP_JSON_INT_OK { thun_val } else { false };
-    let hist_slice, has_hist = extract_array_slice(raw_json, "versionHistory");
+    let hist_slice, hist_status = wpug_extract_array_slice_checked(raw_json, "versionHistory");
+    if hist_status != UP_JSON_INT_MISSING && hist_status != UP_JSON_INT_OK {
+        err_out.append("refused corrupt versionHistory in level.json");
+        res.decision = UpgradeDecision.RefuseTooOld;
+        return res;
+    }
+    let has_hist = hist_status == UP_JSON_INT_OK;
+    if has_hist && !wpug_is_valid_json_string_array(hist_slice) {
+        err_out.append("refused corrupt versionHistory in level.json");
+        res.decision = UpgradeDecision.RefuseTooOld;
+        return res;
+    }
 
     out_json.clear();
     format(out_json, "{\"dataVersion\":", DATA_VERSION_26_3, ",\"minecraftVersion\":\"", MC_VERSION_26_3, "\",\"versionHistory\":");
     if has_hist && hist_slice.len >= 2 {
-        if contains_subslice(hist_slice, "\"26.3\"") {
+        if wpug_json_array_has_string(hist_slice, MC_VERSION_26_3) {
             out_json.append(hist_slice);
         } else if up_is_empty_json_array(hist_slice) {
             out_json.append("[\"26.3\"]");

@@ -356,11 +356,25 @@ fn tick_daylight_detector(w: world::World&, dim: i32, x: i32, y: i32, z: i32) ->
     return false;
 }
 
+fn wrst_cleanup_stale_pos(w: world::World&, dim: i32, x: i32, y: i32, z: i32, cur: u16) -> bool {
+    if !is_pressure_plate(cur) && g_active_plates.len > 0 {
+        set_plate_occupied(dim, x, y, z, false);
+    }
+    if !is_moving_piston(cur) {
+        if tick_moving_piston(w, dim, x, y, z) {
+            propagate_scheduled_dim(w, dim, x, y, z);
+            return true;
+        }
+    }
+    return false;
+}
+
 // Dispatches one due redstone tick; returns 1 if processed, 0 if skipped/unchanged,
 // or -1 when the block is a dispenser/dropper requiring container::Store dispatch.
 fn tick_scheduled_one(w: world::World&, st: world::ScheduledTick) -> i32 {
     let cur = world::get_block_dim(w, st.dim, st.x, st.y, st.z);
-    if blocks::is_air_like(cur) { return 0; }
+    let stale_changed = wrst_cleanup_stale_pos(w, st.dim, st.x, st.y, st.z, cur);
+    if blocks::is_air_like(cur) { return if stale_changed { 1 } else { 0 }; }
     _rstick_name_buf.clear();
     blocks::append_name(cur, _rstick_name_buf);
 
@@ -429,7 +443,7 @@ fn tick_scheduled_one(w: world::World&, st: world::ScheduledTick) -> i32 {
             return 1;
         }
     }
-    return 0;
+    return if stale_changed { 1 } else { 0 };
 }
 
 // Processes due TICK_KIND_REDSTONE events popped by world::tick (buttons, pressure plates,
@@ -459,7 +473,8 @@ fn tick_scheduled_with_containers(w: world::World&, containers: container::Store
         let st = _rstick_due_buf[i];
         let cur = world::get_block_dim(w, st.dim, st.x, st.y, st.z);
         if is_comparator(cur) {
-            if tick_comparator_with_containers(w, containers, st.dim, st.x, st.y, st.z) {
+            let stale_changed = wrst_cleanup_stale_pos(w, st.dim, st.x, st.y, st.z, cur);
+            if tick_comparator_with_containers(w, containers, st.dim, st.x, st.y, st.z) || stale_changed {
                 processed++;
             }
             continue;

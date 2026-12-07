@@ -16,6 +16,37 @@ import world.redstone.components;
 
 import world.redstone.pistons_resolve;
 
+const wrsp_I64_MAX:        i64 = 9223372036854775807;
+const wrsp_I32_MAX:        i32 = 2147483647;
+const wrsp_B36_MAX_WINDOW: i64 = 10;
+
+fn wrsp_b36_finish_tick(age: i64) -> i64 {
+    if age > wrsp_I64_MAX - PISTON_B36_TICKS {
+        return wrsp_I64_MAX;
+    }
+    return age + PISTON_B36_TICKS;
+}
+
+fn wrsp_b36_within_window(age: i64, finish_tick: i64) -> bool {
+    if finish_tick < age { return false; }
+    if age < 0 && finish_tick > wrsp_I64_MAX + age { return false; }
+    return finish_tick - age <= wrsp_B36_MAX_WINDOW;
+}
+
+fn wrsp_clear_piston_head_b36(dim: i32, px: i32, py: i32, pz: i32, extending: bool) {
+    for i in g_moving_pistons.len {
+        if g_moving_pistons[i].active &&
+           g_moving_pistons[i].is_head &&
+           g_moving_pistons[i].dim == dim &&
+           g_moving_pistons[i].piston_x == px &&
+           g_moving_pistons[i].piston_y == py &&
+           g_moving_pistons[i].piston_z == pz &&
+           g_moving_pistons[i].extending == extending {
+            g_moving_pistons[i].active = false;
+        }
+    }
+}
+
 fn register_moving_piston(
     dim:         i32,
     x:           i32,
@@ -150,7 +181,7 @@ fn has_active_b36_for_piston(w: world::World&, dim: i32, px: i32, py: i32, pz: i
         if e.active && e.dim == dim && e.piston_x == px && e.piston_y == py &&
            e.piston_z == pz && e.extending == extending {
             // Guard against stale entries from a reset world
-            if e.finish_tick <= w.age + 10 && e.finish_tick >= w.age {
+            if wrsp_b36_within_window(w.age, e.finish_tick) {
                 return true;
             }
         }
@@ -230,9 +261,9 @@ fn tick_moving_piston(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
             g_moving_pistons[idx].active = false;
             // If an extending piston's head B36 was overwritten/destroyed (e.g. /fill),
             // break the orphaned extended piston base to match Vanilla PistonHeadBlock.onRemove.
-            if e.is_head && e.extending && !is_piston_head(cur) {
+            if e.is_head && e.extending && !(is_piston_head(cur) && get_facing(cur) == e.facing) {
                 let pblk = world::get_block_dim(w, dim, e.piston_x, e.piston_y, e.piston_z);
-                if is_any_piston(pblk) && get_prop_bool(pblk, "extended") {
+                if is_any_piston(pblk) && get_prop_bool(pblk, "extended") && get_facing(pblk) == e.facing {
                     world::set_block_dim(w, dim, e.piston_x, e.piston_y, e.piston_z, blocks::AIR);
                     let _ = notify_observers_dim(w, dim, e.piston_x, e.piston_y, e.piston_z);
                     return true;
@@ -248,7 +279,7 @@ fn tick_moving_piston(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
     }
 
     let e = g_moving_pistons[idx];
-    if w.age < e.finish_tick && e.finish_tick <= w.age + 10 {
+    if w.age < e.finish_tick && wrsp_b36_within_window(w.age, e.finish_tick) {
         world::schedule_tick(w, dim, x, y, z, e.finish_tick - w.age, world::TICK_KIND_REDSTONE, 0);
         return false;
     }
@@ -268,7 +299,7 @@ fn is_piston_powered_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32, 
     if get_power_into_component_dim(w, dim, px, py, pz, facing) > 0 {
         return true;
     }
-    if get_power_into_component_dim(w, dim, px, py + 1, pz, DIR_DOWN) > 0 {
+    if py < wrsp_I32_MAX && get_power_into_component_dim(w, dim, px, py + 1, pz, DIR_DOWN) > 0 {
         return true;
     }
     return false;
@@ -323,7 +354,7 @@ fn try_extend_piston_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32, 
     }
 
     let b36_state, b36_ok = build_moving_piston_state(f, sticky);
-    let finish_tick = w.age + PISTON_B36_TICKS;
+    let finish_tick = wrsp_b36_finish_tick(w.age);
 
     // 2. Clear source positions to air first (so vacated cells become air)
     for bp in pslice {
@@ -456,7 +487,7 @@ fn try_retract_piston_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32,
 
             let pull_dir = dir_opposite(f);
             let b36_state, b36_ok = build_moving_piston_state(pull_dir, sticky);
-            let finish_tick = w.age + PISTON_B36_TICKS;
+            let finish_tick = wrsp_b36_finish_tick(w.age);
 
             for rev in pslice.len {
                 let i = pslice.len - 1 - rev;
@@ -506,8 +537,8 @@ fn update_piston_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32, chan
         let hy = py + dir_dy(f);
         let hz = pz + dir_dz(f);
         let hblk = world::get_block_dim(w, dim, hx, hy, hz);
-        if !is_moving_piston(hblk) && !is_piston_head(hblk) {
-            clear_piston_b36_entries(dim, px, py, pz, true);
+        if !is_moving_piston(hblk) && !(is_piston_head(hblk) && get_facing(hblk) == f) {
+            wrsp_clear_piston_head_b36(dim, px, py, pz, true);
             world::set_block_dim(w, dim, px, py, pz, blocks::AIR);
             changed.push(ChangedBlock { x: px, y: py, z: pz, state: blocks::AIR });
             let _ = notify_observers_dim(w, dim, px, py, pz);
