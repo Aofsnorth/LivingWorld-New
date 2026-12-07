@@ -4341,7 +4341,7 @@ fn test_wave104c_parity() {
     let stone_ps = java_proto::potion_slot_from_item(item::ItemStack { item_id: item::id_by_name("minecraft:stone"), count: 1, potion_id: -1 });
     assert(stone_ps.kind == container::PotionKind.Empty);
     let bottle_ps = java_proto::potion_slot_from_item(item::ItemStack { item_id: item::id_by_name("minecraft:glass_bottle"), count: 1, potion_id: -1 });
-    assert(bottle_ps.kind == container::PotionKind.Water);
+    assert(bottle_ps.kind == container::PotionKind.GlassBottle);
 
     // FC-2: Java coords/rot/teleport validation & RFC 8259 SLP JSON escaping.
     assert(java_proto::is_valid_java_coords(0.0, 64.0, 0.0));

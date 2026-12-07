@@ -246,6 +246,7 @@ fn frequency_passes_legacy_type_3(world_seed: i64, cx: i32, cz: i32, frequency: 
 
 // Exact Java ExclusionZone check (e.g., pillager_outpost excludes within 10 chunks of any village).
 fn has_structure_in_chunk_radius(world_seed: i64, cx: i32, cz: i32, radius: i32, other: RandomSpreadSpec) -> bool {
+    let one: f32 = 1.0;
     var dz = -radius;
     while dz <= radius {
         var dx = -radius;
@@ -253,7 +254,7 @@ fn has_structure_in_chunk_radius(world_seed: i64, cx: i32, cz: i32, radius: i32,
             let tx = cx + dx;
             let tz = cz + dz;
             let cand = random_spread_potential_chunk(world_seed, tx, tz, other);
-            if cand.cx == tx && cand.cz == tz {
+            if cand.cx == tx && cand.cz == tz && (other.frequency == one || frequency_passes(world_seed, tx, tz, other)) {
                 return true;
             }
             dx++;

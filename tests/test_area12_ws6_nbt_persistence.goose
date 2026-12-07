@@ -853,28 +853,28 @@ fn test_level_meta_json_edge_cases() {
     let m_ns, ok_ns = persistence::load_level_meta(path);
     assert(ok_ns && m_ns.seed == min_i64 && m_ns.daytime == 3000);
 
-    // 2. Negative dayTime edge cases
-    // Negative dayTime without lowercase daytime falls back to default 6000
+    // 2. Negative dayTime edge cases (BH-R1-150: Vanilla negative dayTime encodes frozen daylight cycle)
+    // Negative dayTime is preserved verbatim instead of falling back to 6000
     let neg_dt_json: const u8[:] = "{\"dataVersion\":5023,\"dayTime\":-500,\"seed\":42}";
     assert(write_file_atomic(path, neg_dt_json));
     let m_ndt, ok_ndt = persistence::load_level_meta(path);
-    assert(ok_ndt && m_ndt.daytime == 6000 && m_ndt.seed == 42);
+    assert(ok_ndt && m_ndt.daytime == -500 && m_ndt.seed == 42);
 
     up_out.clear();
     up_err.clear();
     let r_ndt = persistence_upgrade::upgrade_level_meta_json(neg_dt_json, true, up_out, up_err);
-    assert(r_ndt.ok && contains_bytes(up_out, "\"dayTime\":6000"));
+    assert(r_ndt.ok && contains_bytes(up_out, "\"dayTime\":-500"));
 
-    // Negative dayTime with valid lowercase daytime falls back to lowercase daytime
+    // Canonical camelCase dayTime takes precedence over lowercase daytime even when negative
     let neg_dt_fallback: const u8[:] = "{\"dataVersion\":5023,\"dayTime\":-1,\"daytime\":1800,\"seed\":42}";
     assert(write_file_atomic(path, neg_dt_fallback));
     let m_fb, ok_fb = persistence::load_level_meta(path);
-    assert(ok_fb && m_fb.daytime == 1800);
+    assert(ok_fb && m_fb.daytime == -1);
 
     up_out.clear();
     up_err.clear();
     let r_fb = persistence_upgrade::upgrade_level_meta_json(neg_dt_fallback, true, up_out, up_err);
-    assert(r_fb.ok && contains_bytes(up_out, "\"dayTime\":1800"));
+    assert(r_fb.ok && contains_bytes(up_out, "\"dayTime\":-1"));
 
     // 3. Whitespace after ':' (spaces, tabs, newlines) parsed cleanly
     let ws_after_colon: const u8[:] = "{\n  \"dataVersion\":  \t 5023,\n  \"dayTime\":\r\n 2400,\n  \"raining\":  true,\n  \"thundering\": \t false,\n  \"seed\":   -777\n}";

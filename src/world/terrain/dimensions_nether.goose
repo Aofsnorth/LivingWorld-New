@@ -2,7 +2,7 @@
 //
 // Public invariants:
 // - `dim_set` / `dim_set_if_air` silently ignore out-of-bounds `(lx, y, lz)` writes outside `[0..15] x [y_min..y_max]`.
-// - Spawn hub `[-32..31] x [-32..31]` always resolves to `BIOME_NETHER_WASTES`; fortress regions match `spec_nether_complexes()`.
+// - Spawn hub `[-32..31] x [-32..31]` always resolves to `BIOME_NETHER_WASTES`; Nether complex regions match `spec_nether_complexes()` with the 2:3 fortress/bastion split.
 namespace terrain;
 
 import std;
@@ -60,6 +60,7 @@ fn pick_nether_biome(seed: i64, wx: i32, wz: i32) -> u8 {
 }
 
 // Exact Java 26.3 `nether_complexes` RandomSpreadStructurePlacement (spacing=27, sep=4, salt=30084232).
+// Selects minecraft:fortress (weight 2/5, kind == 0) vs minecraft:bastion_remnant (weight 3/5, kind == 1).
 fn nether_fortress_in_region(seed: i64, reg_x: i32, reg_z: i32) -> StructureLocation {
     let cand = worldgen::random_spread_potential_chunk(
         seed,
@@ -72,7 +73,25 @@ fn nether_fortress_in_region(seed: i64, reg_x: i32, reg_z: i32) -> StructureLoca
     let bx = cx * 16 + 8;
     let bz = cz * 16 + 8;
     let biome = pick_nether_biome(seed, bx, bz);
-    return StructureLocation { found: true, chunk_x: cx, chunk_z: cz, block_x: bx, block_z: bz, biome: biome };
+    let is_fortress = worldgen::select_nether_complex_kind(seed, cx, cz) == 0;
+    return StructureLocation { found: is_fortress, chunk_x: cx, chunk_z: cz, block_x: bx, block_z: bz, biome: biome };
+}
+
+// Exact Java 26.3 `nether_complexes` bastion_remnant locator (weight 3/5, kind == 1, excludes basalt_deltas).
+fn bastion_remnant_in_region(seed: i64, reg_x: i32, reg_z: i32) -> StructureLocation {
+    let cand = worldgen::random_spread_potential_chunk(
+        seed,
+        reg_x * NETHER_FORTRESS_SPACING,
+        reg_z * NETHER_FORTRESS_SPACING,
+        worldgen::spec_nether_complexes(),
+    );
+    let cx = cand.cx;
+    let cz = cand.cz;
+    let bx = cx * 16 + 8;
+    let bz = cz * 16 + 8;
+    let biome = pick_nether_biome(seed, bx, bz);
+    let is_bastion = worldgen::select_nether_complex_kind(seed, cx, cz) == 1 && biome != BIOME_BASALT_DELTAS;
+    return StructureLocation { found: is_bastion, chunk_x: cx, chunk_z: cz, block_x: bx, block_z: bz, biome: biome };
 }
 
 fn is_exposed_to_air(c: chunk::Chunk&, lx: i32, y: i32, lz: i32) -> bool {
@@ -253,6 +272,7 @@ fn decorate_nether_fortress_region(
     blk_spawner: u16,
 ) {
     let hub = nether_fortress_in_region(seed, rx, rz);
+    if !hub.found { return; }
     let dx = cx - hub.chunk_x;
     let dz = cz - hub.chunk_z;
 
@@ -378,6 +398,66 @@ fn decorate_nether_fortress_region(
     }
 }
 
+fn decorate_bastion_remnant_region(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32, rx: i32, rz: i32) {
+    let hub = bastion_remnant_in_region(seed, rx, rz);
+    if !hub.found || cx != hub.chunk_x || cz != hub.chunk_z { return; }
+
+    let blk_pbb = blocks::id_by_name("minecraft:polished_blackstone_bricks");
+    let blk_bs = blocks::id_by_name("minecraft:blackstone");
+    let blk_gilded = blocks::id_by_name("minecraft:gilded_blackstone");
+    let blk_gold = blocks::id_by_name("minecraft:gold_block");
+    let wall_blk = if blk_pbb != blocks::AIR { blk_pbb } else { blk_bs };
+    if wall_blk == blocks::AIR { return; }
+
+    let bh = hash2d(seed ^ (NETHER_FORTRESS_SALT as! i64), rx, rz);
+    let base_y = 48 + (((bh >> 32) % 9) as i32);
+
+    var lz: i32 = 2;
+    while lz <= 13 {
+        var lx: i32 = 2;
+        while lx <= 13 {
+            dim_set(c, lx, base_y, lz, 5, 122, wall_blk);
+            dim_set(c, lx, base_y - 1, lz, 5, 122, wall_blk);
+            let on_wall = lx == 2 || lx == 13 || lz == 2 || lz == 13;
+            var hy: i32 = 1;
+            while hy <= 7 {
+                if on_wall {
+                    var blk = wall_blk;
+                    if blk_gilded != blocks::AIR && ((lx + lz + hy) & 7) == 0 {
+                        blk = blk_gilded;
+                    }
+                    dim_set(c, lx, base_y + hy, lz, 5, 122, blk);
+                } else {
+                    dim_set(c, lx, base_y + hy, lz, 5, 122, blocks::AIR);
+                }
+                hy++;
+            }
+            if on_wall && ((lx + lz) & 1) == 0 {
+                dim_set(c, lx, base_y + 8, lz, 5, 122, wall_blk);
+            }
+            lx++;
+        }
+        lz++;
+    }
+
+    build_fortress_pillar(c, 2, base_y - 2, 2, wall_blk);
+    build_fortress_pillar(c, 13, base_y - 2, 2, wall_blk);
+    build_fortress_pillar(c, 2, base_y - 2, 13, wall_blk);
+    build_fortress_pillar(c, 13, base_y - 2, 13, wall_blk);
+
+    var sz: i32 = 6;
+    while sz <= 9 {
+        var sx: i32 = 6;
+        while sx <= 9 {
+            let dais_blk = if blk_gold != blocks::AIR && sx >= 7 && sx <= 8 && sz >= 7 && sz <= 8 { blk_gold } else { wall_blk };
+            dim_set(c, sx, base_y + 1, sz, 5, 122, dais_blk);
+            sx++;
+        }
+        sz++;
+    }
+    dim_set(c, 8, base_y + 2, 8, 5, 122, blocks::CHEST);
+}
+
 fn decorate_nether_fortress(
     c:           chunk::Chunk&,
     seed:        i64,
@@ -391,7 +471,7 @@ fn decorate_nether_fortress(
     if blk_nb == blocks::AIR { return; }
     let base_rx = floor_div(cx, NETHER_FORTRESS_SPACING);
     let base_rz = floor_div(cz, NETHER_FORTRESS_SPACING);
-    // Query adjacent +/-1 fortress regions so +/-3-chunk bridge arms are not clipped at region borders.
+    // Query adjacent +/-1 complex regions so +/-3-chunk fortress bridge arms are not clipped at region borders.
     var drz: i32 = -1;
     while drz <= 1 {
         var drx: i32 = -1;
@@ -408,6 +488,7 @@ fn decorate_nether_fortress(
                 blk_stairs,
                 blk_spawner,
             );
+            decorate_bastion_remnant_region(c, seed, cx, cz, base_rx + drx, base_rz + drz);
             drx++;
         }
         drz++;

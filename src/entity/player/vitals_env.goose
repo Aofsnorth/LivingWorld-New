@@ -402,7 +402,7 @@ fn tick_player_environment_cached_chunk(
             if p.lava_tick_cooldown > 0 { p.lava_tick_cooldown--; }
             if p.lava_tick_cooldown <= 0 {
                 p.lava_tick_cooldown = 10;
-                if p.alive {
+                if w.fire_damage && p.alive {
                     let dealt = apply_damage_with_epf_cause(p, 4.0, false, false, 0, "lava");
                     if dealt > 0.0 {
                         out.drowning_only = false;
@@ -427,7 +427,7 @@ fn tick_player_environment_cached_chunk(
     // and burns visually until water extinguishes it.
     if java_mech {
         if p.fire_ticks > 0 && (!in_lava || has_fire_res) {
-            if p.alive && !has_fire_res && p.on_fire && (p.fire_ticks % 20) == 0 {
+            if w.fire_damage && p.alive && !has_fire_res && p.on_fire && (p.fire_ticks % 20) == 0 {
                 let dealt = apply_damage_with_epf_cause(p, 1.0, false, true, 0, "on_fire");
                 if dealt > 0.0 {
                     out.drowning_only = false;
@@ -461,7 +461,7 @@ fn tick_player_environment_cached_chunk(
                 p.fire_ticks += 1 + w.rng_state.rand_int(2) as i32;
                 if p.fire_ticks < 160 { p.fire_ticks = 160; }
             }
-            if !has_fire_res && out.damage == 0.0 && p.alive {
+            if w.fire_damage && !has_fire_res && out.damage == 0.0 && p.alive {
                 let dealt = apply_damage_with_epf_cause(p, 1.0, false, false, 0, "in_fire");
                 if dealt > 0.0 {
                     out.drowning_only = false;
@@ -485,7 +485,7 @@ fn tick_player_environment_cached_chunk(
                 p.on_fire = true;
                 out.meta_changed = true;
             }
-            if !has_fire_res && p.alive {
+            if w.fire_damage && !has_fire_res && p.alive {
                 let dealt = apply_damage_with_epf_cause(p, 1.0, false, false, 0, "in_fire");
                 if dealt > 0.0 {
                     out.drowning_only = false;
@@ -496,7 +496,7 @@ fn tick_player_environment_cached_chunk(
             }
         } else if p.fire_ticks > 0 {
             if !in_lava || has_fire_res { p.fire_ticks--; }
-            if !in_lava && (p.fire_ticks % 20) == 0 && !has_fire_res && p.alive {
+            if w.fire_damage && !in_lava && (p.fire_ticks % 20) == 0 && !has_fire_res && p.alive {
                 let dealt = apply_damage_with_epf_cause(p, 1.0, false, true, 0, "fire");
                 if dealt > 0.0 {
                     out.drowning_only = false;
@@ -525,8 +525,8 @@ fn tick_player_environment_cached_chunk(
         }
     }
 
-    // 7. Magma block floor damage (1.0 HP every 10 ticks unless sneaking or Fire Resistance)
-    if p.alive && p.invuln_ticks <= 0 && p.on_ground && !p.sneaking && !has_fire_res {
+    // 7. Magma block floor damage (1.0 HP every 10 ticks unless sneaking, Fire Resistance, or fire_damage disabled)
+    if w.fire_damage && p.alive && p.invuln_ticks <= 0 && p.on_ground && !p.sneaking && !has_fire_res {
         let under_y = floor(p.y - 0.08) as i32;
         var on_magma = false;
         var mx = f_min_x;

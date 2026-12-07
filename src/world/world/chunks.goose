@@ -268,8 +268,7 @@ fn ensure_chunk(w: World&, cx: i32, cz: i32) -> i64 {
 }
 
 fn chunk_region_coord(c: i32) -> i32 {
-    if c >= 0 { return c / 32; }
-    return -((-c + 31) / 32);
+    return persistence::floor_div32(c);
 }
 
 fn flush_dirty_indices_batched(w: World&, dirty: const i64[:]) -> i64 {

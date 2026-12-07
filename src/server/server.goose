@@ -391,10 +391,12 @@ fn run_loop(
             logging::tui_active = false;
         }
     }
-    let ms_ns:                 i64 = 1000000;
-    let stall_threshold_ns:    i64 = 250 * ms_ns;
-    let stall_log_interval_ns: i64 = 5000 * ms_ns;
-    var next_stall_log_ns: i64 = 0;
+    let ms_ns:                         i64 = 1000000;
+    let stall_threshold_ns:            i64 = 250 * ms_ns;
+    let stall_log_interval_ns:         i64 = 5000 * ms_ns;
+    let idle_nn_http_poll_interval_ns: i64 = 100 * ms_ns;
+    var next_stall_log_ns:         i64 = 0;
+    var next_idle_nn_http_poll_ns: i64 = 0;
     var next_tick_ns = clock_ns();
     while !net::stop_requested() {
         let loop_start_ns = clock_ns();
@@ -442,8 +444,9 @@ fn run_loop(
                     let java_on = config::java_enabled(rt.cfg);
                     let bedrock_on = config::bedrock_enabled(rt.cfg);
                     let nn_active = if bedrock_on { bedrock_proto::has_active_nethernet_activity() } else { false };
+                    var bedrock_active = bedrock_on && (rt.bedrock_srv.peers.len > 0 || nn_active);
                     let has_net_activity = online > 0
-                        || (bedrock_on && (rt.bedrock_srv.peers.len > 0 || nn_active))
+                        || bedrock_active
                         || (java_on && java_srv.conns.len > 0);
                     let subtick_budget_ns = next_tick_ns - now_after;
                     let slice_ms: i64 = if has_net_activity { 2 } else { 10 };
@@ -457,10 +460,14 @@ fn run_loop(
                         let poll_start_ns = clock_ns();
                         if poll_start_ns >= next_tick_ns { break; }
                         if bedrock_on && rt.bedrock_srv.udp_fd >= 0 {
-                            if rt.bedrock_srv.peers.len > 0 || bedrock_proto::has_active_nethernet_activity() {
+                            if bedrock_active {
                                 bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
-                            } else {
+                                next_idle_nn_http_poll_ns = poll_start_ns + idle_nn_http_poll_interval_ns;
+                                bedrock_active = rt.bedrock_srv.peers.len > 0 || bedrock_proto::has_active_nethernet_activity();
+                            } else if poll_start_ns >= next_idle_nn_http_poll_ns {
+                                next_idle_nn_http_poll_ns = poll_start_ns + idle_nn_http_poll_interval_ns;
                                 bedrock_proto::poll_nethernet_http(rt.bedrock_srv, players);
+                                bedrock_active = rt.bedrock_srv.peers.len > 0 || bedrock_proto::has_active_nethernet_activity();
                             }
                         }
                         if java_on && java_srv.conns.len > 0 {

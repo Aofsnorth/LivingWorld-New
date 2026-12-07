@@ -2903,7 +2903,7 @@ fn test_crypto04_bedrock_es384_fail_closed_login() {
 }
 
 fn test_bedrock_pending_disconnect_lifecycle() {
-    var srv = bedrock_proto::Server {};
+    var srv = bedrock_proto::Server { udp_fd: 1 };
     var w = world::World {};
     var pmgr = player::Manager {};
     var perms = permission::Engine {};
@@ -3381,11 +3381,11 @@ fn test_vp_w12_03_start_game_perm_and_world_metadata() {
     assert(bedrock_proto::spawn_wire_bedrock_generator(false) == bedrock_packets::BEDROCK_GEN_OVERWORLD);
     assert(bedrock_proto::spawn_wire_bedrock_generator(true) == bedrock_packets::BEDROCK_GEN_FLAT);
 
-    // 5. Legacy wrappers stay byte-identical to encode_start_game_full(..., is_op=true, diff=2, gen=1).
+    // 5. Legacy wrappers stay byte-identical to encode_start_game_full(..., is_op=false, diff=2, gen=1).
     var b_legacy: u8[>..] = [];
     var b_full:   u8[>..] = [];
     bedrock_packets::encode_start_game_with_weather_dim(b_legacy, 7, 0, 1.0, 65.0, 2.0, 12345, "LW", 0.25, 0.5, 1);
-    bedrock_packets::encode_start_game_full(b_full, 7, 0, 1.0, 65.0, 2.0, 12345, "LW", 0.25, 0.5, 1, true, 2, 1);
+    bedrock_packets::encode_start_game_full(b_full, 7, 0, 1.0, 65.0, 2.0, 12345, "LW", 0.25, 0.5, 1, false, 2, 1);
     assert(b_legacy == b_full);
 
     // 6. UpdateAbilities matches non-op permission level (no operatorCommands/teleport bits).

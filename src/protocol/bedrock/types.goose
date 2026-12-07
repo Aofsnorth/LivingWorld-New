@@ -250,6 +250,9 @@ fn shrink_idle_peer_buffers(s: Server&) {
     while g_retx.len > keep {
         let _ = g_retx.pop();
     }
+    while g_pack_state.len > keep {
+        let _ = g_pack_state.pop();
+    }
 }
 
 fn shrink_idle_peers(s: Server&) {
@@ -269,6 +272,9 @@ fn shrink_idle_peers(s: Server&) {
     while g_retx.len > keep {
         let _ = g_retx.pop();
     }
+    while g_pack_state.len > keep {
+        let _ = g_pack_state.pop();
+    }
 }
 
 fn reset_peer_reasm(idx: i64) {
@@ -280,6 +286,14 @@ fn reset_peer_reasm(idx: i64) {
 fn reset_peer_retx(idx: i64) {
     if idx < 0 || idx >= g_retx.len { return; }
     for j in RETX_SLOTS { g_retx[idx].entries[j].valid = false; }
+}
+
+fn reset_all_peer_side_tables(idx: i64) {
+    reset_peer_reasm(idx);
+    reset_peer_retx(idx);
+    reset_retx_window(idx);
+    reset_peer_recv_win(idx);
+    reset_peer_pack_state(idx);
 }
 
 fn start(s: Server&, cfg: config::Config) -> bool {
@@ -312,9 +326,13 @@ fn start(s: Server&, cfg: config::Config) -> bool {
 }
 
 fn stop(s: Server&) {
+    for i in RAKNET_MAX_PEERS {
+        reset_all_peer_side_tables(i);
+    }
     s.peers.clear();
     g_reasm.clear();
     g_retx.clear();
+    g_pack_state.clear();
     if s.udp_fd >= 0 {
         net::close(s.udp_fd);
         s.udp_fd = -1;
@@ -384,8 +402,7 @@ fn alloc_peer_slot(s: Server&, host: const u8[:], port: i32, alloc_buffers: bool
     if alloc_buffers {
         ensure_peer_buffers(idx);
     }
-    reset_peer_reasm(idx);
-    reset_peer_retx(idx);
+    reset_all_peer_side_tables(idx);
     return idx;
 }
 

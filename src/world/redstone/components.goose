@@ -11,6 +11,7 @@ import math;
 import gameplay.blocks;
 import gameplay.item;
 import gameplay.container;
+import gameplay.crafting;
 import world.world;
 import world.redstone.types;
 import world.redstone.power;
@@ -22,6 +23,118 @@ import world.redstone.components_diodes;
 var _rscomp_name_buf: u8[>..] = [];
 var _rscomp_st_buf:   u8[>..] = [];
 var _rscomp_val_buf:  u8[>..] = [];
+
+// Comparator-readable Brewing Stand & Crafter block-entity registries (BH-R1-041).
+struct ComparatorCrafterEntry {
+    dim:    i32                   = 0,
+    x:      i32                   = 0,
+    y:      i32                   = 0,
+    z:      i32                   = 0,
+    active: bool                  = true,
+    data:   crafting::CrafterData = crafting::CrafterData {},
+}
+
+var g_comp_brewing_stands: container::BrewingStandData[>..] = [];
+var g_comp_crafters:       ComparatorCrafterEntry[>..]      = [];
+
+fn find_comparator_brewing_stand_dim(dim: i32, x: i32, y: i32, z: i32) -> i64 {
+    for i in g_comp_brewing_stands.len {
+        if g_comp_brewing_stands[i].active && g_comp_brewing_stands[i].dim == dim
+            && g_comp_brewing_stands[i].x == x && g_comp_brewing_stands[i].y == y
+            && g_comp_brewing_stands[i].z == z {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn set_comparator_brewing_stand_dim(dim: i32, x: i32, y: i32, z: i32, b: container::BrewingStandData) {
+    var entry = b;
+    entry.dim = dim;
+    entry.x = x;
+    entry.y = y;
+    entry.z = z;
+    entry.active = true;
+    let idx = find_comparator_brewing_stand_dim(dim, x, y, z);
+    if idx >= 0 {
+        g_comp_brewing_stands[idx] = entry;
+        return;
+    }
+    for i in g_comp_brewing_stands.len {
+        if !g_comp_brewing_stands[i].active {
+            g_comp_brewing_stands[i] = entry;
+            return;
+        }
+    }
+    g_comp_brewing_stands.push(entry);
+}
+
+fn remove_comparator_brewing_stand_dim(dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let idx = find_comparator_brewing_stand_dim(dim, x, y, z);
+    if idx < 0 { return false; }
+    g_comp_brewing_stands[idx].active = false;
+    return true;
+}
+
+fn find_comparator_crafter_dim(dim: i32, x: i32, y: i32, z: i32) -> i64 {
+    for i in g_comp_crafters.len {
+        if g_comp_crafters[i].active && g_comp_crafters[i].dim == dim
+            && g_comp_crafters[i].x == x && g_comp_crafters[i].y == y
+            && g_comp_crafters[i].z == z {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn set_comparator_crafter_dim(dim: i32, x: i32, y: i32, z: i32, c: crafting::CrafterData) {
+    var data_copy = c;
+    data_copy.dim = dim;
+    let entry = ComparatorCrafterEntry {
+        dim:    dim,
+        x:      x,
+        y:      y,
+        z:      z,
+        active: true,
+        data:   data_copy,
+    };
+    let idx = find_comparator_crafter_dim(dim, x, y, z);
+    if idx >= 0 {
+        g_comp_crafters[idx] = entry;
+        return;
+    }
+    for i in g_comp_crafters.len {
+        if !g_comp_crafters[i].active {
+            g_comp_crafters[i] = entry;
+            return;
+        }
+    }
+    g_comp_crafters.push(entry);
+}
+
+fn remove_comparator_crafter_dim(dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let idx = find_comparator_crafter_dim(dim, x, y, z);
+    if idx < 0 { return false; }
+    g_comp_crafters[idx].active = false;
+    return true;
+}
+
+fn clear_comparator_workstations() {
+    g_comp_brewing_stands.clear();
+    g_comp_crafters.clear();
+}
+
+// Vanilla Java 26.3 comparator output (0..15) for a Brewing Stand via container::brewing_comparator_signal.
+fn comparator_brewing_stand_signal(b: container::BrewingStandData&) -> u8 {
+    let sig = container::brewing_comparator_signal(b);
+    return if sig <= 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
+}
+
+// Vanilla Java 26.3 comparator output (0..9) for a Crafter (occupied + disabled slots).
+fn comparator_crafter_signal(c: crafting::CrafterData&) -> u8 {
+    let sig = crafting::crafter_comparator_signal(c);
+    return if sig <= 0 { 0 } else if sig > 9 { 9 } else { sig as u8 };
+}
 
 fn comparator_blockstate_signal_checked(id: u16) -> u8, bool {
     let idx = id as i64;
@@ -220,7 +333,29 @@ fn comparator_container_signal_opt_dim(cstore: container::Store&, w: world::Worl
         return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig };
     }
 
+    let bsid = find_comparator_brewing_stand_dim(dim, x, y, z);
+    if bsid >= 0 {
+        let sig = container::brewing_comparator_signal(g_comp_brewing_stands[bsid]);
+        return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig };
+    }
+
+    let crid = find_comparator_crafter_dim(dim, x, y, z);
+    if crid >= 0 {
+        let sig = crafting::crafter_comparator_signal(g_comp_crafters[crid].data);
+        return if sig < 0 { 0 } else if sig > 9 { 9 } else { sig };
+    }
+
     let blk = world::get_block_dim(w, dim, x, y, z);
+    _rscomp_name_buf.clear();
+    blocks::append_name(blk, _rscomp_name_buf);
+    if _rscomp_name_buf == "minecraft:brewing_stand" {
+        var bottles: f64 = 0.0;
+        if get_prop_bool(blk, "has_bottle_0") { bottles += 1.0; }
+        if get_prop_bool(blk, "has_bottle_1") { bottles += 1.0; }
+        if get_prop_bool(blk, "has_bottle_2") { bottles += 1.0; }
+        let out: i32 = comparator_fullness_signal(bottles, 5, bottles > 0.0);
+        return out;
+    }
     let bs, has_bs = comparator_blockstate_signal_checked(blk);
     if has_bs {
         let out: i32 = bs;

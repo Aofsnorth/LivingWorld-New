@@ -2,6 +2,7 @@
 namespace bedrock_proto;
 
 import std;
+import core.access;
 import gameplay.blocks;
 import gameplay.item;
 import gameplay.loot;
@@ -27,10 +28,45 @@ import protocol.bedrock.session;
 import protocol.bedrock.play_inventory;
 
 // Module-level reusable scratch buffers for Bedrock cracking and block-breaking paths.
+const BBRK_DEFAULT_SPAWN_PROTECTION: i32 = 16;
+
 var g_bbrk_pkt:            u8[>..]                          = [];
 var g_bbrk_str:            u8[>..]                          = [];
 var g_bbrk_str2:           u8[>..]                          = [];
 var g_bbrk_campfire_drops: container::CampfireCookDrop[>..] = [];
+var g_bbrk_spawn_perms = permission::Engine {};
+
+fn bbrk_sync_spawn_perms_from_ops() {
+    g_bbrk_spawn_perms.users.clear();
+    for entry in access::g_ops.entries {
+        if entry.len > 0 {
+            permission::set_op(g_bbrk_spawn_perms, entry, true);
+        }
+    }
+}
+
+// Vanilla DedicatedServer.isUnderSpawnProtection via shared permission::Engine SSoT
+// (Overworld only; disabled when radius <= 0, no ops exist, or player has op_level >= 1).
+fn bbrk_is_spawn_protected(
+    w:        world::World&,
+    perms:    permission::Engine&,
+    dim:      i32,
+    username: const u8[:],
+    bx:       i32,
+    bz:       i32,
+    radius:   i32,
+) -> bool {
+    return permission::is_protected_spawn_block_in_dim(
+        perms,
+        username,
+        dim,
+        bx,
+        bz,
+        w.spawn_x,
+        w.spawn_z,
+        radius,
+    );
+}
 
 // Per-peer active break dimension & per-tick progress side-table (grows dynamically past 32 peers).
 var g_bbrk_dim:       i32[>..]  = [];
@@ -342,6 +378,37 @@ fn break_block_bedrock_with_sync(
     drop_store:     drops::Store&,
     containers:     container::Store&,
 ) {
+    bbrk_sync_spawn_perms_from_ops();
+    break_block_bedrock_with_perms(
+        s,
+        pidx,
+        bx,
+        by,
+        bz,
+        sync_tool_slot,
+        w,
+        pmgr,
+        g_bbrk_spawn_perms,
+        BBRK_DEFAULT_SPAWN_PROTECTION,
+        drop_store,
+        containers,
+    );
+}
+
+fn break_block_bedrock_with_perms(
+    s:                Server&,
+    pidx:             i64,
+    bx:               i32,
+    by:               i32,
+    bz:               i32,
+    sync_tool_slot:   bool,
+    w:                world::World&,
+    pmgr:             player::Manager&,
+    perms:            permission::Engine&,
+    spawn_protection: i32,
+    drop_store:       drops::Store&,
+    containers:       container::Store&,
+) {
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let pdim = pmgr.players[pidx].dim;
     if !bbrk_y_in_bounds(pdim, by) { return; }
@@ -356,7 +423,9 @@ fn break_block_bedrock_with_sync(
         return;
     }
     let reach_ok = bbrk_player_reach_ok(pmgr, pidx, bx, by, bz);
-    if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, pmgr.players[pidx].username, bx, by, bz, cur_blk) {
+    if !reach_ok
+        || bbrk_is_spawn_protected(w, perms, pdim, pmgr.players[pidx].username, bx, bz, spawn_protection)
+        || !plugin::emit_block(plugin::EventKind.BlockBreak, pmgr.players[pidx].username, bx, by, bz, cur_blk) {
         emit_block_change_dim(s, pdim, bx, by, bz, cur_blk);
         return;
     }
@@ -634,6 +703,42 @@ fn handle_bedrock_break_action_with_sync(
     drop_store:     drops::Store&,
     containers:     container::Store&,
 ) {
+    handle_bedrock_break_action_with_spawn_protection(
+        s,
+        peer_idx,
+        pidx,
+        act,
+        bx,
+        by,
+        bz,
+        face,
+        sync_tool_slot,
+        w,
+        pmgr,
+        perms,
+        BBRK_DEFAULT_SPAWN_PROTECTION,
+        drop_store,
+        containers,
+    );
+}
+
+fn handle_bedrock_break_action_with_spawn_protection(
+    s:                Server&,
+    peer_idx:         i64,
+    pidx:             i64,
+    act:              i32,
+    bx:               i32,
+    by:               i32,
+    bz:               i32,
+    face:             i32,
+    sync_tool_slot:   bool,
+    w:                world::World&,
+    pmgr:             player::Manager&,
+    perms:            permission::Engine&,
+    spawn_protection: i32,
+    drop_store:       drops::Store&,
+    containers:       container::Store&,
+) {
     if pidx < 0 || pidx >= pmgr.players.len || peer_idx < 0 || peer_idx >= s.peers.len { return; }
     let pdim = pmgr.players[pidx].dim;
     if act == bedrock_packets::PLAYER_ACTION_START_BREAK {
@@ -650,7 +755,9 @@ fn handle_bedrock_break_action_with_sync(
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
         let cur_blk = world::get_block_dim(w, pdim, bx, by, bz);
         if cur_blk == blocks::AIR { return; }
-        if pmgr.players[pidx].gamemode == 2 || pmgr.players[pidx].gamemode == 3 {
+        if pmgr.players[pidx].gamemode == 2
+            || pmgr.players[pidx].gamemode == 3
+            || bbrk_is_spawn_protected(w, perms, pdim, pmgr.players[pidx].username, bx, bz, spawn_protection) {
             clear_peer_crack(s, peer_idx, pmgr, pidx);
             emit_block_change_dim(s, pdim, bx, by, bz, cur_blk);
             return;
@@ -658,7 +765,7 @@ fn handle_bedrock_break_action_with_sync(
         let h = blocks::hardness(cur_blk);
         if pmgr.players[pidx].gamemode == 1 || h == 0.0 {
             clear_peer_crack(s, peer_idx, pmgr, pidx);
-            break_block_bedrock_with_sync(s, pidx, bx, by, bz, sync_tool_slot, w, pmgr, drop_store, containers);
+            break_block_bedrock_with_perms(s, pidx, bx, by, bz, sync_tool_slot, w, pmgr, perms, spawn_protection, drop_store, containers);
             return;
         }
         let bt = bedrock_break_ticks(w, pmgr.players[pidx], cur_blk);
@@ -697,7 +804,9 @@ fn handle_bedrock_break_action_with_sync(
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
         let cur_blk = world::get_block_dim(w, pdim, bx, by, bz);
         if cur_blk == blocks::AIR { return; }
-        if pmgr.players[pidx].gamemode == 2 || pmgr.players[pidx].gamemode == 3 {
+        if pmgr.players[pidx].gamemode == 2
+            || pmgr.players[pidx].gamemode == 3
+            || bbrk_is_spawn_protected(w, perms, pdim, pmgr.players[pidx].username, bx, bz, spawn_protection) {
             clear_peer_crack(s, peer_idx, pmgr, pidx);
             emit_block_change_dim(s, pdim, bx, by, bz, cur_blk);
             return;
@@ -751,7 +860,9 @@ fn handle_bedrock_break_action_with_sync(
             clear_peer_crack(s, peer_idx, pmgr, pidx);
             return;
         }
-        if pmgr.players[pidx].gamemode == 2 || pmgr.players[pidx].gamemode == 3 {
+        if pmgr.players[pidx].gamemode == 2
+            || pmgr.players[pidx].gamemode == 3
+            || bbrk_is_spawn_protected(w, perms, pdim, pmgr.players[pidx].username, bx, bz, spawn_protection) {
             clear_peer_crack(s, peer_idx, pmgr, pidx);
             return;
         }
@@ -831,7 +942,7 @@ fn handle_bedrock_break_action_with_sync(
                 && ((s.peers[peer_idx].break_elapsed as i64) + 1) >= s.peers[peer_idx].break_ticks;
             clear_peer_crack(s, peer_idx, pmgr, pidx);
             if ready_to_break {
-                break_block_bedrock_with_sync(s, pidx, ox, oy, oz, sync_tool_slot, w, pmgr, drop_store, containers);
+                break_block_bedrock_with_perms(s, pidx, ox, oy, oz, sync_tool_slot, w, pmgr, perms, spawn_protection, drop_store, containers);
             } else if !same_pos && bbrk_player_reach_ok(pmgr, pidx, bx, by, bz) {
                 resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
             }
@@ -850,7 +961,7 @@ fn handle_bedrock_break_action_with_sync(
         }
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
         clear_peer_crack(s, peer_idx, pmgr, pidx);
-        break_block_bedrock_with_sync(s, pidx, bx, by, bz, sync_tool_slot, w, pmgr, drop_store, containers);
+        break_block_bedrock_with_perms(s, pidx, bx, by, bz, sync_tool_slot, w, pmgr, perms, spawn_protection, drop_store, containers);
     } else if act == bedrock_packets::PLAYER_ACTION_PREDICT_DESTROY {
         if !pmgr.players[pidx].alive {
             clear_peer_crack(s, peer_idx, pmgr, pidx);
@@ -873,6 +984,11 @@ fn handle_bedrock_break_action_with_sync(
         let pred_blk = world::get_block_dim(w, pdim, bx, by, bz);
         if pred_blk == blocks::AIR {
             clear_peer_crack(s, peer_idx, pmgr, pidx);
+            return;
+        }
+        if bbrk_is_spawn_protected(w, perms, pdim, pmgr.players[pidx].username, bx, bz, spawn_protection) {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            emit_block_change_dim(s, pdim, bx, by, bz, pred_blk);
             return;
         }
         let pred_bt = bedrock_break_ticks(w, pmgr.players[pidx], pred_blk);
@@ -904,7 +1020,7 @@ fn handle_bedrock_break_action_with_sync(
         }
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
         clear_peer_crack(s, peer_idx, pmgr, pidx);
-        break_block_bedrock_with_sync(s, pidx, bx, by, bz, sync_tool_slot, w, pmgr, drop_store, containers);
+        break_block_bedrock_with_perms(s, pidx, bx, by, bz, sync_tool_slot, w, pmgr, perms, spawn_protection, drop_store, containers);
     } else if act == bedrock_packets::PLAYER_ACTION_MISSED_SWING {
         handle_bedrock_missed_swing(s, peer_idx, pmgr, pidx);
     } else if act == bedrock_packets::PLAYER_ACTION_JUMP {

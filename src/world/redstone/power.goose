@@ -93,7 +93,7 @@ fn emitted_power_in_dir_dim(
         return if to_dir == out_dir { 15 } else { 0 };
     }
 
-    if is_daylight_detector(id) || is_target_block(id) {
+    if is_daylight_detector(id) || is_target_block(id) || is_sculk_sensor_wire_block(id) {
         if strong_only { return 0; }
         let pv = get_prop_int(id, "power", 0);
         if pv <= 0 { return 0; }

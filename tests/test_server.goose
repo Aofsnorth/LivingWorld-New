@@ -208,6 +208,7 @@ fn test_headless_cross_edition_smoke() {
     cfg.java.view_distance = 1;
     cfg.bedrock.bind = "127.0.0.1";
     cfg.bedrock.port = 39432;
+    cfg.bedrock.auth_disabled = true;
 
     var w = world::World {};
     world::init(w, cfg.world, 12345);
@@ -218,10 +219,15 @@ fn test_headless_cross_edition_smoke() {
     var mobs = mob::Store {};
     var containers = container::Store {};
 
+    var saved_ops: u8[..64][>..] = [];
+    for e in access::g_ops.entries { saved_ops.push(e); }
+    access::g_ops.entries.clear();
+
     var jsrv = java_proto::Server {};
     var bsrv = bedrock_proto::Server {};
     assert(java_proto::start(jsrv, cfg));
     jsrv.spawn_protection = 0; // isolate smoke test from global access::g_ops left by earlier suites
+    access::g_ops.entries.clear();
     assert(bedrock_proto::start(bsrv, cfg));
 
     // --- 1. Java 26.3 (Protocol 777) headless client ---
@@ -377,8 +383,14 @@ fn test_headless_cross_edition_smoke() {
     var blogin_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(blogin_fs, 1, 1, 1, blogin_b);
     assert(net::udp_sendto(bcli, "127.0.0.1", 39432, blogin_fs) == blogin_fs.len);
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
-    let bidx = player::find_by_name(pmgr, "SmokeBedrock");
+    var bidx:   i64 = -1;
+    var btries: i32 = 0;
+    while bidx < 0 && btries < 2000 {
+        bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers);
+        bidx = player::find_by_name(pmgr, "SmokeBedrock");
+        if bidx < 0 && (btries % 25) == 24 { sleep_ms(1); }
+        btries++;
+    }
     assert(bidx >= 0);
 
     // Canonical Cereal empty/cached pack flow and stack acknowledgement.
@@ -394,12 +406,17 @@ fn test_headless_cross_edition_smoke() {
     var brp_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(brp_fs, 2, 2, 2, finished_batch);
     assert(net::udp_sendto(bcli, "127.0.0.1", 39432, brp_fs) == brp_fs.len);
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
     var rp_completed = false;
-    for pi in bsrv.peers.len {
-        if bsrv.peers[pi].active && bsrv.peers[pi].logged_in && bsrv.peers[pi].player_idx == bidx {
-            rp_completed = bsrv.peers[pi].start_game_sent;
+    var rptries: i32 = 0;
+    while !rp_completed && rptries < 2000 {
+        bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers);
+        for pi in bsrv.peers.len {
+            if bsrv.peers[pi].active && bsrv.peers[pi].logged_in && bsrv.peers[pi].player_idx == bidx {
+                rp_completed = bsrv.peers[pi].start_game_sent;
+            }
         }
+        if !rp_completed && (rptries % 25) == 24 { sleep_ms(1); }
+        rptries++;
     }
     assert(rp_completed);
 
@@ -433,32 +450,54 @@ fn test_headless_cross_edition_smoke() {
     // Bedrock Break & Place block
     world::set_block(w, 11, 4, 10, blocks::STONE);
     send_bedrock_use_item(bcli, 39432, 5, 2, 11, 4, 10, 1, 0); // BreakBlock
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    var brk_tries: i32 = 0;
+    while world::get_block(w, 11, 4, 10) != blocks::AIR && brk_tries < 1000 {
+        bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if world::get_block(w, 11, 4, 10) != blocks::AIR && (brk_tries % 25) == 24 { sleep_ms(1); }
+        brk_tries++;
+    }
     assert(world::get_block(w, 11, 4, 10) == blocks::AIR);
 
     world::set_block(w, 11, 3, 10, blocks::STONE);
     pmgr.players[bidx].inventory[0] = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 4 };
     send_bedrock_use_item(bcli, 39432, 6, 0, 11, 3, 10, 1, 0); // ClickBlock -> Place
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    var plc_tries: i32 = 0;
+    while world::get_block(w, 11, 4, 10) != blocks::COBBLESTONE && plc_tries < 1000 {
+        bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if world::get_block(w, 11, 4, 10) != blocks::COBBLESTONE && (plc_tries % 25) == 24 { sleep_ms(1); }
+        plc_tries++;
+    }
     assert(world::get_block(w, 11, 4, 10) == blocks::COBBLESTONE);
 
     // Bedrock Open Chest & Furnace
     let chests_before = containers.chests.len;
     world::set_block(w, 10, 4, 11, blocks::CHEST);
     send_bedrock_use_item(bcli, 39432, 7, 0, 10, 4, 11, 1, 0);
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    var ch_tries: i32 = 0;
+    while containers.chests.len <= chests_before && ch_tries < 1000 {
+        bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if containers.chests.len <= chests_before && (ch_tries % 25) == 24 { sleep_ms(1); }
+        ch_tries++;
+    }
     assert(containers.chests.len > chests_before);
 
     let furnaces_before = containers.furnaces.len;
     world::set_block(w, 11, 4, 11, blocks::FURNACE);
     send_bedrock_use_item(bcli, 39432, 8, 0, 11, 4, 11, 1, 0);
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    var fn_tries: i32 = 0;
+    while containers.furnaces.len <= furnaces_before && fn_tries < 1000 {
+        bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if containers.furnaces.len <= furnaces_before && (fn_tries % 25) == 24 { sleep_ms(1); }
+        fn_tries++;
+    }
     assert(containers.furnaces.len > furnaces_before);
 
     net::close(bcli);
     net::close(jcli);
     bedrock_proto::stop(bsrv);
     java_proto::stop(jsrv);
+    access::g_ops.entries.clear();
+    for e in saved_ops { access::g_ops.entries.push(e); }
 }
 
 fn test_fire_tick_wiring_icrs() {

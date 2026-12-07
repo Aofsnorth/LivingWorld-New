@@ -57,19 +57,48 @@ fn region_slot(cx: i32, cz: i32) -> u16 {
     return ((floor_mod32(cz) * 32) + floor_mod32(cx)) as u16;
 }
 
+fn meta_append_json_escaped(out: u8[>..]&, s: const u8[:]) {
+    let hex = "0123456789abcdef";
+    for i in s.len {
+        let b = s[i];
+        if b == '"' {
+            out.append("\\\"");
+        } else if b == '\\' {
+            out.append("\\\\");
+        } else if b == '\n' {
+            out.append("\\n");
+        } else if b == '\r' {
+            out.append("\\r");
+        } else if b == '\t' {
+            out.append("\\t");
+        } else if b == 0x08 {
+            out.append("\\b");
+        } else if b == 0x0C {
+            out.append("\\f");
+        } else if b < 0x20 {
+            out.append("\\u00");
+            out.push(hex[(b >> 4) & 0x0F]);
+            out.push(hex[b & 0x0F]);
+        } else {
+            out.push(b);
+        }
+    }
+}
+
 // Writes exact LivingWorld 26.3 level.json schema:
 // {"dataVersion":5023,"minecraftVersion":"26.3","versionHistory":["26.3"],"raining":false,"thundering":false,"dayTime":6000,"seed":...}
 fn save_level_meta(path: const u8[:], meta: LevelMeta) -> bool {
     let dv = if meta.data_version > 0 { meta.data_version } else { JAVA_26_3_DATA_VERSION };
-    let mc_ver: const u8[:] = if meta.minecraft_version.len > 0 { meta.minecraft_version } else { JAVA_26_3_MC_VERSION };
+    let mc_ver:        const u8[:] = if meta.minecraft_version.len > 0 { meta.minecraft_version } else { JAVA_26_3_MC_VERSION };
+    let fallback_hist: const u8[:] = if meta.upgraded_from_legacy { "[\"pre-5023\",\"26.3\"]" } else { "[\"26.3\"]" };
     var out: u8[>..] = [];
-    format(out, "{\"dataVersion\":", dv, ",\"minecraftVersion\":\"", mc_ver, "\",\"versionHistory\":");
-    if meta.version_history.len > 0 {
+    format(out, "{\"dataVersion\":", dv, ",\"minecraftVersion\":\"");
+    meta_append_json_escaped(out, mc_ver);
+    out.append("\",\"versionHistory\":");
+    if meta.version_history.len > 0 && meta_is_valid_json_array(meta.version_history) {
         out.append(meta.version_history);
-    } else if meta.upgraded_from_legacy {
-        out.append("[\"pre-5023\",\"26.3\"]");
     } else {
-        out.append("[\"26.3\"]");
+        out.append(fallback_hist);
     }
     out.append(",\"raining\":");
     out.append(if meta.raining { "true" } else { "false" });
@@ -101,9 +130,32 @@ fn meta_is_plausible_json_object(raw: const u8[:]) -> bool {
 
 fn meta_find_json_key_pos(text: const u8[:], key: const u8[:]) -> i64 {
     if key.len == 0 || text.len < key.len + 3 { return -1; }
-    var i: i64 = 0;
+    var obj_depth: i64 = 0;
+    var arr_depth: i64 = 0;
+    var i:         i64 = 0;
     while i < text.len {
-        if text[i] != '"' {
+        let ch = text[i];
+        if ch == '{' {
+            obj_depth++;
+            i++;
+            continue;
+        }
+        if ch == '}' {
+            if obj_depth > 0 { obj_depth--; }
+            i++;
+            continue;
+        }
+        if ch == '[' {
+            arr_depth++;
+            i++;
+            continue;
+        }
+        if ch == ']' {
+            if arr_depth > 0 { arr_depth--; }
+            i++;
+            continue;
+        }
+        if ch != '"' {
             i++;
             continue;
         }
@@ -124,13 +176,15 @@ fn meta_find_json_key_pos(text: const u8[:], key: const u8[:]) -> i64 {
         if i >= text.len { return -1; }
         let str_end = i;
         i++;
-        var pos = i;
-        while pos < text.len && meta_is_json_ws(text[pos]) { pos++; }
-        if pos < text.len && text[pos] == ':' {
-            if (str_end - str_start) == key.len && text[str_start..str_end] == key {
-                pos++;
-                while pos < text.len && meta_is_json_ws(text[pos]) { pos++; }
-                return pos;
+        if obj_depth == 1 && arr_depth == 0 {
+            var pos = i;
+            while pos < text.len && meta_is_json_ws(text[pos]) { pos++; }
+            if pos < text.len && text[pos] == ':' {
+                if (str_end - str_start) == key.len && text[str_start..str_end] == key {
+                    pos++;
+                    while pos < text.len && meta_is_json_ws(text[pos]) { pos++; }
+                    return pos;
+                }
             }
         }
     }
@@ -213,32 +267,213 @@ fn reject_level_meta(dv: i64, msg: const u8[:]) -> LevelMeta, bool {
     return rej, false;
 }
 
-fn extract_json_array(text: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
-    var pos = meta_find_json_key_pos(text, key);
-    if pos < 0 || pos >= text.len || text[pos] != '[' { return false; }
-    let start = pos;
-    pos++;
-    var in_str = false;
-    var escaped = false;
-    while pos < text.len {
-        let b = text[pos];
-        if in_str {
+fn meta_scan_json_value_end(text: const u8[:], start: i64, limit: i64) -> i64 {
+    if start < 0 || start >= limit { return -1; }
+    let first = text[start];
+    if first == '"' {
+        var pos = start + 1;
+        var escaped = false;
+        while pos < limit {
+            let b = text[pos];
             if escaped {
                 escaped = false;
             } else if b == '\\' {
                 escaped = true;
             } else if b == '"' {
-                in_str = false;
+                return pos + 1;
             }
-        } else if b == '"' {
-            in_str = true;
-        } else if b == ']' {
-            out.append(text[start..pos + 1]);
-            return true;
+            pos++;
         }
+        return -1;
+    }
+    if first == '[' || first == '{' {
+        var arr_depth: i64 = if first == '[' { 1 } else { 0 };
+        var obj_depth: i64 = if first == '{' { 1 } else { 0 };
+        var pos = start + 1;
+        var in_str = false;
+        var escaped = false;
+        while pos < limit {
+            let b = text[pos];
+            if in_str {
+                if escaped {
+                    escaped = false;
+                } else if b == '\\' {
+                    escaped = true;
+                } else if b == '"' {
+                    in_str = false;
+                }
+            } else if b == '"' {
+                in_str = true;
+            } else if b == '[' {
+                arr_depth++;
+            } else if b == ']' {
+                if arr_depth == 0 { return -1; }
+                arr_depth--;
+                if arr_depth == 0 && obj_depth == 0 { return pos + 1; }
+            } else if b == '{' {
+                obj_depth++;
+            } else if b == '}' {
+                if obj_depth == 0 { return -1; }
+                obj_depth--;
+                if arr_depth == 0 && obj_depth == 0 { return pos + 1; }
+            }
+            pos++;
+        }
+        return -1;
+    }
+    var pos = start;
+    while pos < limit && !meta_is_json_delim(text[pos]) {
         pos++;
     }
+    if pos == start { return -1; }
+    return pos;
+}
+
+fn meta_is_valid_json_array(src: const u8[:]) -> bool {
+    var start: i64 = 0;
+    var end:   i64 = src.len;
+    while start < end && meta_is_json_ws(src[start]) { start++; }
+    while end > start && meta_is_json_ws(src[end - 1]) { end--; }
+    if (end - start) < 2 || src[start] != '[' || src[end - 1] != ']' { return false; }
+    var pos = start + 1;
+    let inner_end = end - 1;
+    while pos < inner_end && meta_is_json_ws(src[pos]) { pos++; }
+    if pos == inner_end { return true; }
+    while pos < inner_end {
+        let val_end = meta_scan_json_value_end(src, pos, inner_end);
+        if val_end < 0 { return false; }
+        pos = val_end;
+        while pos < inner_end && meta_is_json_ws(src[pos]) { pos++; }
+        if pos == inner_end { return true; }
+        if src[pos] != ',' { return false; }
+        pos++;
+        while pos < inner_end && meta_is_json_ws(src[pos]) { pos++; }
+        if pos == inner_end { return false; }
+    }
     return false;
+}
+
+fn meta_copy_version_history_128(dst: u8[..128]&, src: const u8[:], fallback: const u8[:]) {
+    var s_start: i64 = 0;
+    var s_end:   i64 = src.len;
+    while s_start < s_end && meta_is_json_ws(src[s_start]) { s_start++; }
+    while s_end > s_start && meta_is_json_ws(src[s_end - 1]) { s_end--; }
+    if !meta_is_valid_json_array(src[s_start..s_end]) {
+        copy_to_128(dst, fallback);
+        return;
+    }
+    if (s_end - s_start) <= 128 {
+        copy_to_128(dst, src[s_start..s_end]);
+        return;
+    }
+    var starts: i64[>..] = [];
+    var ends:   i64[>..] = [];
+    var pos = s_start + 1;
+    let inner_end = s_end - 1;
+    while pos < inner_end && meta_is_json_ws(src[pos]) { pos++; }
+    while pos < inner_end {
+        let val_end = meta_scan_json_value_end(src, pos, inner_end);
+        if val_end < 0 {
+            copy_to_128(dst, fallback);
+            return;
+        }
+        starts.push(pos);
+        ends.push(val_end);
+        pos = val_end;
+        while pos < inner_end && meta_is_json_ws(src[pos]) { pos++; }
+        if pos < inner_end && src[pos] == ',' {
+            pos++;
+            while pos < inner_end && meta_is_json_ws(src[pos]) { pos++; }
+        }
+    }
+    var keep_from: i64 = starts.len;
+    var total_len: i64 = 2;
+    var idx = starts.len - 1;
+    while idx >= 0 {
+        let elem_len = ends[idx] - starts[idx];
+        let sep_len: i64 = if keep_from < starts.len { 1 } else { 0 };
+        if total_len + sep_len + elem_len > 128 {
+            break;
+        }
+        total_len += sep_len + elem_len;
+        keep_from = idx;
+        idx--;
+    }
+    if keep_from == starts.len {
+        copy_to_128(dst, fallback);
+        return;
+    }
+    dst.clear();
+    dst.push('[');
+    var k = keep_from;
+    while k < starts.len {
+        if k > keep_from { dst.push(','); }
+        var p = starts[k];
+        while p < ends[k] {
+            dst.push(src[p]);
+            p++;
+        }
+        k++;
+    }
+    dst.push(']');
+}
+
+fn meta_build_upgraded_history(hist: const u8[:], has_hist: bool, default_hist: const u8[:], out: u8[>..]&) {
+    out.clear();
+    if !has_hist || !meta_is_valid_json_array(hist) {
+        out.append(default_hist);
+        return;
+    }
+    var h_start: i64 = 0;
+    var h_end:   i64 = hist.len;
+    while h_start < h_end && meta_is_json_ws(hist[h_start]) { h_start++; }
+    while h_end > h_start && meta_is_json_ws(hist[h_end - 1]) { h_end--; }
+    var starts: i64[>..] = [];
+    var ends:   i64[>..] = [];
+    var pos = h_start + 1;
+    let inner_end = h_end - 1;
+    while pos < inner_end && meta_is_json_ws(hist[pos]) { pos++; }
+    if pos == inner_end {
+        out.append(default_hist);
+        return;
+    }
+    var has_target = false;
+    while pos < inner_end {
+        let val_end = meta_scan_json_value_end(hist, pos, inner_end);
+        if val_end < 0 {
+            out.append(default_hist);
+            return;
+        }
+        if hist[pos..val_end] == "\"26.3\"" {
+            has_target = true;
+        }
+        starts.push(pos);
+        ends.push(val_end);
+        pos = val_end;
+        while pos < inner_end && meta_is_json_ws(hist[pos]) { pos++; }
+        if pos < inner_end && hist[pos] == ',' {
+            pos++;
+            while pos < inner_end && meta_is_json_ws(hist[pos]) { pos++; }
+        }
+    }
+    out.push('[');
+    for k in starts.len {
+        if k > 0 { out.push(','); }
+        out.append(hist[starts[k]..ends[k]]);
+    }
+    if !has_target {
+        out.append(",\"26.3\"");
+    }
+    out.push(']');
+}
+
+fn extract_json_array(text: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
+    let pos = meta_find_json_key_pos(text, key);
+    if pos < 0 || pos >= text.len || text[pos] != '[' { return false; }
+    let end = meta_scan_json_value_end(text, pos, text.len);
+    if end < 0 { return false; }
+    out.append(text[pos..end]);
+    return true;
 }
 
 fn persist_legacy_level_meta_upgrade(save_path: const u8[:], m: LevelMeta&) -> bool {
@@ -311,7 +546,7 @@ fn load_level_meta(path: const u8[:]) -> LevelMeta, bool {
 
     var m = LevelMeta {};
     m.seed = if seed_status == META_JSON_OK { seed_val } else { 0 };
-    if dt_status == META_JSON_OK && dt_val >= 0 {
+    if dt_status == META_JSON_OK {
         m.daytime = dt_val;
     } else if dt_lo_status == META_JSON_OK {
         m.daytime = dt_lo_val;
@@ -327,17 +562,32 @@ fn load_level_meta(path: const u8[:]) -> LevelMeta, bool {
     let has_hist = extract_json_array(raw, "versionHistory", hist);
     if dv_status == META_JSON_MISSING || dv < JAVA_26_3_DATA_VERSION {
         // One-way metadata upgrade from legacy pre-5023 save to Java 26.3 (5023).
-        m.upgraded_from_legacy = true;
-        var new_hist: u8[>..] = [];
-        if dv_status == META_JSON_MISSING {
-            new_hist.append("[\"pre-5023\",\"26.3\"]");
-        } else {
-            format(new_hist, "[\"dv-", dv, "\",\"26.3\"]");
+        var bak_path: u8[>..] = [];
+        format(bak_path, path, ".bak");
+        if !write_file_atomic(bak_path, raw) {
+            var bmsg: u8[>..] = [];
+            format(bmsg, "failed to write pre-upgrade level.json backup: ", bak_path);
+            logging::err("persistence", bmsg);
+            if has_hist {
+                meta_copy_version_history_128(m.version_history, hist, "[\"26.3\"]");
+            }
+            m.data_version = if dv_status == META_JSON_OK { dv } else { 0 };
+            copy_to_128(m.error_msg, bmsg);
+            return m, false;
         }
-        copy_to_128(m.version_history, new_hist);
+        m.upgraded_from_legacy = true;
+        var default_hist: u8[>..] = [];
+        if dv_status == META_JSON_MISSING {
+            default_hist.append("[\"pre-5023\",\"26.3\"]");
+        } else {
+            format(default_hist, "[\"dv-", dv, "\",\"26.3\"]");
+        }
+        var new_hist: u8[>..] = [];
+        meta_build_upgraded_history(hist, has_hist, default_hist, new_hist);
+        meta_copy_version_history_128(m.version_history, new_hist, default_hist);
         if !persist_legacy_level_meta_upgrade(path, m) {
             if has_hist {
-                copy_to_128(m.version_history, hist);
+                meta_copy_version_history_128(m.version_history, hist, "[\"26.3\"]");
             } else {
                 m.version_history.clear();
             }
@@ -345,7 +595,7 @@ fn load_level_meta(path: const u8[:]) -> LevelMeta, bool {
             return m, false;
         }
     } else if has_hist {
-        copy_to_128(m.version_history, hist);
+        meta_copy_version_history_128(m.version_history, hist, "[\"26.3\"]");
     } else {
         copy_to_128(m.version_history, "[\"26.3\"]");
     }

@@ -7,7 +7,7 @@
 //   `1.0` at `y = -64`, `0.8..0.2` across `y = -63..-60`, `0.0` for `y >= -59` or `y < -64`.
 // - `surface_deepslate_probability(y)` matches `verticalGradient("minecraft:deepslate", absolute(0), absolute(8))`:
 //   `1.0` for `y in -64..0`, `(8 - y) / 8` for `y in 1..7`, `0.0` for `y >= 8` or `y < -64`.
-// - Pure deterministic evaluation using Vanilla positional random factories (`legacy_pos_from_hash` + `legacy_pos_at`).
+// - Pure deterministic evaluation using Vanilla Xoroshiro128++ positional random factories (`xoroshiro_pos_from_hash` + `xoroshiro_pos_at`).
 namespace worldgen;
 
 import std;
@@ -43,7 +43,7 @@ fn surface_deepslate_probability(y: i32) -> f64 {
     return (SURFACE_DEEPSLATE_MAX_Y - y) / 8.0;
 }
 
-// Deterministic Vanilla positional verticalGradient test for bedrock_floor.
+// Deterministic Vanilla positional verticalGradient test for bedrock_floor (Overworld uses XoroshiroRandomSource + MD5 fromHashOf).
 fn surface_should_place_bedrock_floor(world_seed: i64, x: i32, y: i32, z: i32) -> bool {
     let p = surface_bedrock_floor_probability(y);
     if p <= 0.0 {
@@ -52,15 +52,15 @@ fn surface_should_place_bedrock_floor(world_seed: i64, x: i32, y: i32, z: i32) -
     if p >= 1.0 {
         return true;
     }
-    var base = legacy_from_seed(world_seed);
-    let root_factory = legacy_fork_positional(base);
-    var named = legacy_pos_from_hash(root_factory, "minecraft:bedrock_floor");
-    let pos_factory = legacy_fork_positional(named);
-    var pr = legacy_pos_at(pos_factory, x, y, z);
-    return legacy_next_float(pr) < p;
+    var base = xoroshiro_from_seed(world_seed);
+    let root_factory = xoroshiro_fork_positional(base);
+    var named = xoroshiro_pos_from_hash(root_factory, "minecraft:bedrock_floor");
+    let pos_factory = xoroshiro_fork_positional(named);
+    var pr = xoroshiro_pos_at(pos_factory, x, y, z);
+    return xoroshiro_next_float(pr) < p;
 }
 
-// Deterministic Vanilla positional verticalGradient test for deepslate transition (Y=0..7).
+// Deterministic Vanilla positional verticalGradient test for deepslate transition (Y=0..7, XoroshiroRandomSource + MD5 fromHashOf).
 fn surface_should_place_deepslate(world_seed: i64, x: i32, y: i32, z: i32) -> bool {
     let p = surface_deepslate_probability(y);
     if p <= 0.0 {
@@ -69,12 +69,12 @@ fn surface_should_place_deepslate(world_seed: i64, x: i32, y: i32, z: i32) -> bo
     if p >= 1.0 {
         return true;
     }
-    var base = legacy_from_seed(world_seed);
-    let root_factory = legacy_fork_positional(base);
-    var named = legacy_pos_from_hash(root_factory, "minecraft:deepslate");
-    let pos_factory = legacy_fork_positional(named);
-    var pr = legacy_pos_at(pos_factory, x, y, z);
-    return legacy_next_float(pr) < p;
+    var base = xoroshiro_from_seed(world_seed);
+    let root_factory = xoroshiro_fork_positional(base);
+    var named = xoroshiro_pos_from_hash(root_factory, "minecraft:deepslate");
+    let pos_factory = xoroshiro_fork_positional(named);
+    var pr = xoroshiro_pos_at(pos_factory, x, y, z);
+    return xoroshiro_next_float(pr) < p;
 }
 
 struct SurfaceColumnContext {

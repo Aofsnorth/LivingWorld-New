@@ -57,42 +57,98 @@ fn tick_priority_from_i8(v: i8) -> TickPriority {
     return TickPriority.ExtremelyLow;
 }
 
+struct WorldChunkKey {
+    world_id: i64 = 0,
+    dim:      i32 = 0,
+    cx:       i32 = 0,
+    cz:       i32 = 0,
+}
+
+fn hash(k: WorldChunkKey) -> u64 {
+    var h = sched_mix64((k.world_id as! u64) ^ ((k.dim as! u64) << 16));
+    h = sched_mix64(h ^ ((k.cx as! u64) << 32) ^ (k.cz as! u64));
+    return h;
+}
+
+var g_dirty_light_index: dictionary<WorldChunkKey, i64> = dictionary<WorldChunkKey, i64> {};
+var g_relit_index:       dictionary<WorldChunkKey, i64> = dictionary<WorldChunkKey, i64> {};
+
 fn queue_dirty_light(w: World&, dim: i32, cx: i32, cz: i32) {
-    for d in w.dirty_light {
-        if d.dim == dim && d.cx == cx && d.cz == cz { return; }
+    let wid = world_sched_id(w);
+    if w.dirty_light.len == 0 && g_dirty_light_index.count > 4096 {
+        g_dirty_light_index.clear();
+        g_dirty_light_index.slots.clear();
     }
+    let key = WorldChunkKey { world_id: wid, dim: dim, cx: cx, cz: cz };
+    let slot = dict_probe(g_dirty_light_index, key);
+    if slot >= 0 && slot < g_dirty_light_index.slots.len {
+        let idx = g_dirty_light_index.slots[slot].val;
+        if idx >= 0 && idx < w.dirty_light.len {
+            let d = w.dirty_light[idx];
+            if d.dim == dim && d.cx == cx && d.cz == cz { return; }
+        }
+        let new_idx = w.dirty_light.len;
+        w.dirty_light.push(DirtyChunk { dim: dim, cx: cx, cz: cz });
+        g_dirty_light_index.slots[slot].val = new_idx;
+        return;
+    }
+    let new_idx = w.dirty_light.len;
     w.dirty_light.push(DirtyChunk { dim: dim, cx: cx, cz: cz });
+    let _ = insert(g_dirty_light_index, key, new_idx);
 }
 
 fn push_relit_unique(w: World&, dim: i32, cx: i32, cz: i32) {
-    for r in w.relit_chunks {
-        if r.dim == dim && r.cx == cx && r.cz == cz { return; }
+    let wid = world_sched_id(w);
+    if w.relit_chunks.len == 0 && g_relit_index.count > 4096 {
+        g_relit_index.clear();
+        g_relit_index.slots.clear();
     }
+    let key = WorldChunkKey { world_id: wid, dim: dim, cx: cx, cz: cz };
+    let slot = dict_probe(g_relit_index, key);
+    if slot >= 0 && slot < g_relit_index.slots.len {
+        let idx = g_relit_index.slots[slot].val;
+        if idx >= 0 && idx < w.relit_chunks.len {
+            let r = w.relit_chunks[idx];
+            if r.dim == dim && r.cx == cx && r.cz == cz { return; }
+        }
+        let new_idx = w.relit_chunks.len;
+        w.relit_chunks.push(DirtyChunk { dim: dim, cx: cx, cz: cz });
+        g_relit_index.slots[slot].val = new_idx;
+        return;
+    }
+    let new_idx = w.relit_chunks.len;
     w.relit_chunks.push(DirtyChunk { dim: dim, cx: cx, cz: cz });
+    let _ = insert(g_relit_index, key, new_idx);
 }
 
 fn drain_relit_chunks(w: World&, out: DirtyChunk[>..]&) {
-    for r in w.relit_chunks { out.push(r); }
+    if w.relit_chunks.len == 0 { return; }
+    let wid = world_sched_id(w);
+    for r in w.relit_chunks {
+        let _ = remove(g_relit_index, WorldChunkKey { world_id: wid, dim: r.dim, cx: r.cx, cz: r.cz });
+        out.push(r);
+    }
     w.relit_chunks.clear();
+    if g_relit_index.count == 0 && g_relit_index.slots.len > 256 {
+        g_relit_index.slots.clear();
+    }
 }
 
 fn drain_relit_chunks_budgeted(w: World&, out: DirtyChunk[>..]&, max_chunks: i32) {
     if max_chunks <= 0 || w.relit_chunks.len == 0 { return; }
     let limit: i64 = max_chunks;
-    let n = if limit < w.relit_chunks.len { limit } else { w.relit_chunks.len };
-    for i in n {
-        out.push(w.relit_chunks[i]);
+    if limit >= w.relit_chunks.len {
+        drain_relit_chunks(w, out);
+        return;
     }
-    if n >= w.relit_chunks.len {
-        w.relit_chunks.clear();
-    } else {
-        let rem = w.relit_chunks.len - n;
-        for i in rem {
-            w.relit_chunks[i] = w.relit_chunks[n + i];
-        }
-        for _ in n {
-            let _ = w.relit_chunks.pop();
-        }
+    let wid = world_sched_id(w);
+    for _ in limit {
+        let r = w.relit_chunks.pop();
+        let _ = remove(g_relit_index, WorldChunkKey { world_id: wid, dim: r.dim, cx: r.cx, cz: r.cz });
+        out.push(r);
+    }
+    if g_relit_index.count == 0 && g_relit_index.slots.len > 256 {
+        g_relit_index.slots.clear();
     }
 }
 
@@ -195,73 +251,113 @@ fn hash(k: WorldSchedKey) -> u64 {
     return h;
 }
 
-struct SchedMetaVal {
-    idx: i64 = 0,
-    seq: i64 = 0,
-}
+const SCHED_MAX_CAP: i64 = 4096;
 
-var g_next_sched_seq: i64                                     = 1;
-var g_sched_index:    dictionary<WorldSchedKey, SchedMetaVal> = dictionary<WorldSchedKey, SchedMetaVal> {};
+var g_next_sched_seq:  i64                            = 1;
+var g_sched_index:     dictionary<WorldSchedKey, i64> = dictionary<WorldSchedKey, i64> {};
+var g_sched_slot_wids: i64[>..<]                      = [];
+var g_sched_seqs:      i64[>..<]                      = [];
 
 fn sched_key_of(wid: i64, st: ScheduledTick) -> WorldSchedKey {
     return WorldSchedKey { world_id: wid, dim: st.dim, x: st.x, y: st.y, z: st.z, kind: st.kind };
 }
 
-fn sched_seq_of(wid: i64, st: ScheduledTick) -> i64 {
-    let slot = dict_probe(g_sched_index, sched_key_of(wid, st));
-    if slot >= 0 && slot < g_sched_index.slots.len {
-        return g_sched_index.slots[slot].val.seq;
+fn sched_seq_base(wid: i64) -> i64 {
+    var free_slot: i64 = -1;
+    for i in g_sched_slot_wids.len {
+        if g_sched_slot_wids[i] == wid {
+            return i * SCHED_MAX_CAP;
+        }
+        if g_sched_slot_wids[i] == 0 && free_slot < 0 {
+            free_slot = i;
+        }
     }
-    return 0;
+    if free_slot >= 0 {
+        g_sched_slot_wids[free_slot] = wid;
+        return free_slot * SCHED_MAX_CAP;
+    }
+    let slot = g_sched_slot_wids.len;
+    g_sched_slot_wids.push(wid);
+    let target_len = (slot + 1) * SCHED_MAX_CAP;
+    while g_sched_seqs.len < target_len {
+        g_sched_seqs.push(0);
+    }
+    return slot * SCHED_MAX_CAP;
 }
 
-fn sched_heap_less(wid: i64, a: ScheduledTick, b: ScheduledTick) -> bool {
+fn sched_release_world_slot(wid: i64) {
+    for i in g_sched_slot_wids.len {
+        if g_sched_slot_wids[i] == wid {
+            g_sched_slot_wids[i] = 0;
+            return;
+        }
+    }
+}
+
+fn sched_entry_less(a: ScheduledTick, seq_a: i64, b: ScheduledTick, seq_b: i64) -> bool {
     if a.due_tick != b.due_tick { return a.due_tick < b.due_tick; }
     if a.priority != b.priority { return a.priority < b.priority; }
-    return sched_seq_of(wid, a) < sched_seq_of(wid, b);
+    return seq_a < seq_b;
 }
 
-fn sched_swap(w: World&, wid: i64, a: i64, b: i64) {
-    let ka = sched_key_of(wid, w.scheduled[a]);
-    let kb = sched_key_of(wid, w.scheduled[b]);
-    let seq_a = sched_seq_of(wid, w.scheduled[a]);
-    let seq_b = sched_seq_of(wid, w.scheduled[b]);
-    let tmp_t = w.scheduled[a];
-    w.scheduled[a] = w.scheduled[b];
-    w.scheduled[b] = tmp_t;
-    let _ = insert(g_sched_index, kb, SchedMetaVal { idx: a, seq: seq_b });
-    let _ = insert(g_sched_index, ka, SchedMetaVal { idx: b, seq: seq_a });
+fn sched_index_set(wid: i64, st: ScheduledTick, idx: i64) {
+    let key = sched_key_of(wid, st);
+    let slot = dict_probe(g_sched_index, key);
+    if slot >= 0 && slot < g_sched_index.slots.len {
+        g_sched_index.slots[slot].val = idx;
+    } else {
+        let _ = insert(g_sched_index, key, idx);
+    }
 }
 
-fn sched_sift_up(w: World&, wid: i64, start: i64) {
+fn sched_sift_up(w: World&, wid: i64, base: i64, start: i64) {
     var i = start;
+    let item = w.scheduled[i];
+    let item_seq = g_sched_seqs[base + i];
     while i > 0 {
         let p = (i - 1) / 2;
-        if sched_heap_less(wid, w.scheduled[i], w.scheduled[p]) {
-            sched_swap(w, wid, i, p);
+        let parent = w.scheduled[p];
+        let parent_seq = g_sched_seqs[base + p];
+        if sched_entry_less(item, item_seq, parent, parent_seq) {
+            w.scheduled[i] = parent;
+            g_sched_seqs[base + i] = parent_seq;
+            sched_index_set(wid, parent, i);
             i = p;
         } else {
             break;
         }
     }
+    w.scheduled[i] = item;
+    g_sched_seqs[base + i] = item_seq;
+    sched_index_set(wid, item, i);
 }
 
-fn sched_sift_down(w: World&, wid: i64, start: i64) {
+fn sched_sift_down(w: World&, wid: i64, base: i64, start: i64) {
     var i = start;
+    let n = w.scheduled.len;
+    let item = w.scheduled[i];
+    let item_seq = g_sched_seqs[base + i];
     while true {
         let l = i * 2 + 1;
-        let r = i * 2 + 2;
-        var smallest = i;
-        if l < w.scheduled.len && sched_heap_less(wid, w.scheduled[l], w.scheduled[smallest]) {
-            smallest = l;
-        }
-        if r < w.scheduled.len && sched_heap_less(wid, w.scheduled[r], w.scheduled[smallest]) {
+        if l >= n { break; }
+        var smallest = l;
+        let r = l + 1;
+        if r < n && sched_entry_less(w.scheduled[r], g_sched_seqs[base + r], w.scheduled[l], g_sched_seqs[base + l]) {
             smallest = r;
         }
-        if smallest == i { break; }
-        sched_swap(w, wid, i, smallest);
+        let child = w.scheduled[smallest];
+        let child_seq = g_sched_seqs[base + smallest];
+        if !sched_entry_less(child, child_seq, item, item_seq) {
+            break;
+        }
+        w.scheduled[i] = child;
+        g_sched_seqs[base + i] = child_seq;
+        sched_index_set(wid, child, i);
         i = smallest;
     }
+    w.scheduled[i] = item;
+    g_sched_seqs[base + i] = item_seq;
+    sched_index_set(wid, item, i);
 }
 
 fn has_scheduled_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, kind: u8) -> bool {
@@ -269,7 +365,7 @@ fn has_scheduled_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, kind: u8) -> 
     let wid = world_sched_id(w);
     let slot = dict_probe(g_sched_index, WorldSchedKey { world_id: wid, dim: dim, x: x, y: y, z: z, kind: kind });
     if slot >= 0 && slot < g_sched_index.slots.len {
-        let idx = g_sched_index.slots[slot].val.idx;
+        let idx = g_sched_index.slots[slot].val;
         if idx >= 0 && idx < w.scheduled.len {
             let cur = w.scheduled[idx];
             return cur.dim == dim && cur.x == x && cur.y == y && cur.z == z && cur.kind == kind;
@@ -290,7 +386,7 @@ fn schedule_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, delay_ticks: i64, 
     // O(1) deduplication by (world_id, dim, x, y, z, kind)
     let slot = dict_probe(g_sched_index, key);
     if slot >= 0 && slot < g_sched_index.slots.len {
-        let idx = g_sched_index.slots[slot].val.idx;
+        let idx = g_sched_index.slots[slot].val;
         if idx >= 0 && idx < w.scheduled.len {
             let cur = w.scheduled[idx];
             if cur.dim == dim && cur.x == x && cur.y == y && cur.z == z && cur.kind == kind {
@@ -299,14 +395,15 @@ fn schedule_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, delay_ticks: i64, 
                     w.scheduled[idx].priority = prio;
                     let seq = g_next_sched_seq;
                     g_next_sched_seq++;
-                    let _ = insert(g_sched_index, key, SchedMetaVal { idx: idx, seq: seq });
-                    sched_sift_up(w, wid, idx);
+                    let base = sched_seq_base(wid);
+                    g_sched_seqs[base + idx] = seq;
+                    sched_sift_up(w, wid, base, idx);
                 }
                 return;
             }
         }
     }
-    if w.scheduled.len >= 4096 { return; }
+    if w.scheduled.len >= SCHED_MAX_CAP { return; }
     let entry = ScheduledTick {
         dim:      dim,
         x:        x,
@@ -319,9 +416,10 @@ fn schedule_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, delay_ticks: i64, 
     let idx = w.scheduled.len;
     let seq = g_next_sched_seq;
     g_next_sched_seq++;
+    let base = sched_seq_base(wid);
     w.scheduled.push(entry);
-    let _ = insert(g_sched_index, key, SchedMetaVal { idx: idx, seq: seq });
-    sched_sift_up(w, wid, idx);
+    g_sched_seqs[base + idx] = seq;
+    sched_sift_up(w, wid, base, idx);
 }
 
 fn schedule_tick_priority(
@@ -345,12 +443,19 @@ fn pop_scheduled_tick(w: World&) -> ScheduledTick, bool {
         g_last_popped_fire_world_id = wid;
     }
     let _ = remove(g_sched_index, sched_key_of(wid, top));
+    let base = sched_seq_base(wid);
+    let last_idx = w.scheduled.len - 1;
+    let last_seq = g_sched_seqs[base + last_idx];
     let last = w.scheduled.pop();
     if w.scheduled.len > 0 {
-        let last_seq = sched_seq_of(wid, last);
         w.scheduled[0] = last;
-        let _ = insert(g_sched_index, sched_key_of(wid, last), SchedMetaVal { idx: 0, seq: last_seq });
-        sched_sift_down(w, wid, 0);
+        g_sched_seqs[base] = last_seq;
+        sched_sift_down(w, wid, base, 0);
+    } else {
+        sched_release_world_slot(wid);
+        if g_sched_index.count == 0 && g_sched_index.slots.len > 256 {
+            g_sched_index.slots.clear();
+        }
     }
     return top, true;
 }

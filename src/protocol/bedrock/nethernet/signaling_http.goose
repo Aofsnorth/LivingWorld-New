@@ -454,8 +454,29 @@ fn nn_handle_http_request(s: Server&, conn: NetherNetHttpConn&, online: i32) {
     nn_queue_http_response(conn, "404 Not Found", "text/plain", "not found");
 }
 
+var g_nn_active_http_conns: i32 = 0;
+
+fn nn_close_http_conn(slot: i64) {
+    let fd = g_nn.conns[slot].fd;
+    if fd >= 0 {
+        net::close(fd);
+        g_nn.conns[slot].fd = -1;
+        if g_nn_active_http_conns > 0 {
+            g_nn_active_http_conns--;
+        }
+    }
+    g_nn.conns[slot].rx_buf.clear();
+    g_nn.conns[slot].tx_buf.clear();
+    g_nn.conns[slot].tx_off = 0;
+    g_nn.conns[slot].closing = false;
+    g_nn.conns[slot].last_active_ns = 0;
+}
+
 fn nethernet_poll_http(s: Server&, pmgr: player::Manager&) {
-    if g_nn.tcp_fd < 0 { return; }
+    if g_nn.tcp_fd < 0 {
+        g_nn_active_http_conns = 0;
+        return;
+    }
 
     // Accept new non-blocking HTTP signaling connections
     var accepted = 0;
@@ -476,14 +497,21 @@ fn nethernet_poll_http(s: Server&, pmgr: player::Manager&) {
             g_nn.conns[slot].tx_off = 0;
             g_nn.conns[slot].closing = false;
             g_nn.conns[slot].last_active_ns = time_ns();
+            g_nn_active_http_conns++;
         } else {
             net::close(cfd);
         }
         accepted++;
     }
 
+    if g_nn_active_http_conns <= 0 {
+        g_nn_active_http_conns = 0;
+        return;
+    }
+
     let now_ns = time_ns();
-    let online = player::online_count(pmgr);
+    var online:          i32 = -1;
+    var remaining_conns: i32 = 0;
     for i in NN_MAX_HTTP_CONNS {
         let fd = g_nn.conns[i].fd;
         if fd < 0 { continue; }
@@ -496,8 +524,7 @@ fn nethernet_poll_http(s: Server&, pmgr: player::Manager&) {
                 var tmp: u8[>..] = [];
                 let n = net::tcp_recv(fd, tmp, 4096);
                 if n < 0 {
-                    net::close(fd);
-                    g_nn.conns[i].fd = -1;
+                    nn_close_http_conn(i);
                     closed_fd = true;
                     break;
                 }
@@ -516,13 +543,11 @@ fn nethernet_poll_http(s: Server&, pmgr: player::Manager&) {
                 // Immediately reject TLS ClientHello (0x16) when running plain HTTP signaling
                 // so Bedrock 26.66 (Protocol 2225) clients fall back from HTTPS -> HTTP in <5ms instead of hanging.
                 if g_nn.conns[i].rx_buf.len > 0 && g_nn.conns[i].rx_buf[0] == 0x16 {
-                    net::close(fd);
-                    g_nn.conns[i].fd = -1;
-                    g_nn.conns[i].rx_buf.clear();
-                    g_nn.conns[i].tx_buf.clear();
-                    g_nn.conns[i].tx_off = 0;
-                    g_nn.conns[i].closing = false;
+                    nn_close_http_conn(i);
                     continue;
+                }
+                if online < 0 {
+                    online = player::online_count(pmgr);
                 }
                 nn_handle_http_request(s, g_nn.conns[i], online);
                 if !g_nn.conns[i].closing && g_nn.conns[i].rx_buf.len >= NN_HTTP_RX_CAP {
@@ -538,8 +563,7 @@ fn nethernet_poll_http(s: Server&, pmgr: player::Manager&) {
         if g_nn.conns[i].tx_off < g_nn.conns[i].tx_buf.len {
             let sent = net::tcp_send(fd, g_nn.conns[i].tx_buf[g_nn.conns[i].tx_off..]);
             if sent < 0 {
-                net::close(fd);
-                g_nn.conns[i].fd = -1;
+                nn_close_http_conn(i);
                 continue;
             }
             if sent > 0 {
@@ -550,12 +574,10 @@ fn nethernet_poll_http(s: Server&, pmgr: player::Manager&) {
 
         let idle_expired = g_nn.conns[i].last_active_ns > 0 && (now_ns - g_nn.conns[i].last_active_ns) > NN_HTTP_IDLE_TIMEOUT_NS;
         if (g_nn.conns[i].closing && g_nn.conns[i].tx_off >= g_nn.conns[i].tx_buf.len) || idle_expired {
-            net::close(fd);
-            g_nn.conns[i].fd = -1;
-            g_nn.conns[i].rx_buf.clear();
-            g_nn.conns[i].tx_buf.clear();
-            g_nn.conns[i].tx_off = 0;
-            g_nn.conns[i].closing = false;
+            nn_close_http_conn(i);
+            continue;
         }
+        remaining_conns++;
     }
+    g_nn_active_http_conns = remaining_conns;
 }

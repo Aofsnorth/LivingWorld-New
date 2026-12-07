@@ -551,7 +551,7 @@ fn upgrade_level_meta_json(
     }
 
     let seed = if seed_status == UP_JSON_INT_OK { seed_val } else { 0 };
-    let daytime = if dt1_status == UP_JSON_INT_OK && dt1_val >= 0 {
+    let daytime = if dt1_status == UP_JSON_INT_OK {
         dt1_val
     } else if dt2_status == UP_JSON_INT_OK {
         dt2_val

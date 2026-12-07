@@ -134,8 +134,9 @@ fn is_random_tickable_name(name: const u8[:]) -> bool {
 }
 
 fn is_random_tickable(st: u16, bname: u8[>..]&) -> bool {
-    // Fast-path common non-tickable terrain blocks
+    // Fast-path common non-tickable terrain blocks (Vanilla WaterFluid.isRandomlyTicking() is false)
     if blocks::is_air_like(st)
+        || blocks::is_water(st)
         || st == blocks::STONE
         || st == blocks::DEEPSLATE
         || st == blocks::DIRT
@@ -155,7 +156,6 @@ fn is_random_tickable(st: u16, bname: u8[>..]&) -> bool {
     // Fast-path common tickable blocks by state ID / range
     if blocks::is_leaves(st)
         || blocks::is_lava(st)
-        || st == blocks::WATER
         || st == blocks::GRASS_BLOCK
         || st == blocks::GRASS_BLOCK - 1
         || st == blocks::MYCELIUM

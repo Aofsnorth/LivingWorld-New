@@ -63,7 +63,7 @@ struct BedrockConfig {
     bind:                  u8[..32]  = "0.0.0.0",
     advertise_ip:          u8[..64]  = "",
     port:                  i32       = 19132,
-    auth_disabled:         bool      = true,
+    auth_disabled:         bool      = false,
     max_players:           i32       = 20,
     view_distance:         i32       = 10,
     resource_pack_path:    u8[..128] = "",

@@ -56,6 +56,7 @@ root struct World {
     day_night_cycle:             bool                  = true,
     natural_health_regeneration: bool                  = true,
     fall_damage:                 bool                  = true,
+    fire_damage:                 bool                  = true,
     drowning_damage:             bool                  = true,
     random_tick_speed:           i32                   = 3,
     always_day:                  bool                  = false,
@@ -115,6 +116,19 @@ fn difficulty_from_name(name: const u8[:]) -> i32 {
 }
 
 fn init(w: World&, cfg: config::WorldConfig, seed_override: i64) {
+    for i in w.chunks.len {
+        chunk::release_sections(w.chunks[i]);
+    }
+    w.chunks.clear();
+    w.chunk_index.clear();
+    w.scheduled.clear();
+    w.due_gravity.clear();
+    w.due_redstone.clear();
+    w.due_fluids.clear();
+    w.block_changes.clear();
+    w.pending_light_edits.clear();
+    w.dirty_light.clear();
+    w.relit_chunks.clear();
     w.seed = if seed_override != 0 { seed_override } else if cfg.seed != 0 { cfg.seed } else { 424242 };
     w.is_superflat = cfg.world_type == "superflat";
     w.day_night_cycle = cfg.day_night_cycle;

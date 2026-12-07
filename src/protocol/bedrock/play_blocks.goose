@@ -1,6 +1,7 @@
 // Bedrock Edition Protocol 2225 ClickBlock dispatch and block placement handlers.
 namespace bedrock_proto;
 
+import core.access;
 import gameplay.blocks;
 import gameplay.item;
 import entity.drops;
@@ -8,6 +9,7 @@ import entity.mob;
 import entity.combat_sim;
 import gameplay.container;
 import gameplay.anticheat;
+import gameplay.permission;
 import plugin.plugin;
 import world.world;
 import world.redstone;
@@ -33,8 +35,67 @@ struct BedrockClickDedup {
 var g_bedrock_last_click: BedrockClickDedup[32] = [BedrockClickDedup {}; 32];
 
 // Module-level reusable scratch buffers for zero-allocation Bedrock block-placement paths.
+const BEDROCK_DEFAULT_SPAWN_PROTECTION: i32 = 16;
+
 var g_bblk_bname: u8[>..] = [];
 var g_bblk_psnd:  u8[>..] = [];
+var g_bblk_spawn_perms = permission::Engine {};
+
+// Vanilla DedicatedServer.isUnderSpawnProtection via shared permission::Engine SSoT
+// (Overworld only; disabled when radius <= 0, no ops exist, or player has op_level >= 1).
+fn is_bedrock_spawn_protected_with_perms(
+    w:        world::World&,
+    perms:    permission::Engine&,
+    dim:      i32,
+    username: const u8[:],
+    bx:       i32,
+    bz:       i32,
+    radius:   i32,
+) -> bool {
+    return permission::is_protected_spawn_block_in_dim(
+        perms,
+        username,
+        dim,
+        bx,
+        bz,
+        w.spawn_x,
+        w.spawn_z,
+        radius,
+    );
+}
+
+fn sync_bedrock_spawn_perms_from_ops() {
+    g_bblk_spawn_perms.users.clear();
+    for entry in access::g_ops.entries {
+        if entry.len > 0 {
+            permission::set_op(g_bblk_spawn_perms, entry, true);
+        }
+    }
+}
+
+// Mirrors Java play_world_place.goose::is_java_spawn_protected (BH-R1-006 / ICR-PL08-03):
+// projects access::g_ops into a hoisted scratch Engine and delegates rule evaluation to
+// permission::is_protected_spawn_block_in_dim.
+fn is_bedrock_spawn_protected(
+    w:        world::World&,
+    dim:      i32,
+    username: const u8[:],
+    bx:       i32,
+    bz:       i32,
+) -> bool {
+    if BEDROCK_DEFAULT_SPAWN_PROTECTION <= 0 || dim != world::DIM_OVERWORLD { return false; }
+    if access::g_ops.entries.len == 0 { return false; }
+    sync_bedrock_spawn_perms_from_ops();
+    return is_bedrock_spawn_protected_with_perms(
+        w,
+        g_bblk_spawn_perms,
+        dim,
+        username,
+        bx,
+        bz,
+        BEDROCK_DEFAULT_SPAWN_PROTECTION,
+    );
+}
 
 fn handle_bedrock_click_block(
     s:           Server&,
@@ -68,6 +129,43 @@ fn handle_bedrock_click_block(
     drop_store:  drops::Store&,
     mobs:        mob::Store&,
     containers:  container::Store&,
+) {
+    sync_bedrock_spawn_perms_from_ops();
+    handle_bedrock_click_block_with_perms(
+        s,
+        peer_idx,
+        pidx,
+        bx,
+        by,
+        bz,
+        face,
+        hotbar_slot,
+        w,
+        pmgr,
+        drop_store,
+        mobs,
+        containers,
+        g_bblk_spawn_perms,
+        BEDROCK_DEFAULT_SPAWN_PROTECTION,
+    );
+}
+
+fn handle_bedrock_click_block_with_perms(
+    s:                Server&,
+    peer_idx:         i64,
+    pidx:             i64,
+    bx:               i32,
+    by:               i32,
+    bz:               i32,
+    face:             i32,
+    hotbar_slot:      i32,
+    w:                world::World&,
+    pmgr:             player::Manager&,
+    drop_store:       drops::Store&,
+    mobs:             mob::Store&,
+    containers:       container::Store&,
+    perms:            permission::Engine&,
+    spawn_protection: i32,
 ) {
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let gm = pmgr.players[pidx].gamemode;
@@ -145,7 +243,8 @@ fn handle_bedrock_click_block(
                     gm == 1,
                     pmgr.players[pidx].ac_profile,
                 );
-                if !tnt_reach_ok {
+                if !tnt_reach_ok
+                    || is_bedrock_spawn_protected_with_perms(w, perms, pdim, pmgr.players[pidx].username, bx, bz, spawn_protection) {
                     resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
                     resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
                     return;
@@ -238,6 +337,7 @@ fn handle_bedrock_click_block(
                 pmgr.players[pidx].ac_profile,
             );
             if !slab_reach_ok
+                || is_bedrock_spawn_protected_with_perms(w, perms, pdim, pmgr.players[pidx].username, bx, bz, spawn_protection)
                 || !player::can_place_block_at_dim(pmgr, pdim, bx, by, bz, merged_u16)
                 || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[pidx].username, bx, by, bz, merged_u16) {
                 resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
@@ -282,6 +382,17 @@ fn handle_bedrock_click_block(
             return;
         }
         let is_door = is_door_name(g_bblk_bname);
+        if is_bedrock_spawn_protected_with_perms(w, perms, pdim, pmgr.players[pidx].username, px, pz, spawn_protection) {
+            resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py, pz);
+            if (bx != px || by != py || bz != pz) && clicked_in_y {
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, bx, by, bz);
+            }
+            if (is_door || blocks::is_double_plant(base_place)) && py < max_y {
+                resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py + 1, pz);
+            }
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+            return;
+        }
         let existing = world::get_block_dim(w, pdim, px, py, pz);
         if blocks::is_replaceable(existing) {
             let resolved = blocks::resolve_placement_state(

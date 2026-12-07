@@ -549,6 +549,9 @@ fn is_brewing_ingredient(item_id: u16) -> bool {
 
 // Convert a hopper potion ItemStack into a BrewingStand PotionSlot (returns `ok = false` if not a bottle item).
 fn hopper_stack_to_potion_slot(st: item::ItemStack) -> PotionSlot, bool {
+    if is_named(st.item_id, "minecraft:glass_bottle") {
+        return PotionSlot { kind: PotionKind.GlassBottle }, true;
+    }
     let is_reg = is_named(st.item_id, "minecraft:potion");
     let is_spl = is_named(st.item_id, "minecraft:splash_potion");
     let is_lng = is_named(st.item_id, "minecraft:lingering_potion");
@@ -572,6 +575,7 @@ fn hopper_stack_to_potion_slot(st: item::ItemStack) -> PotionSlot, bool {
 // Convert a non-empty BrewingStand PotionSlot back into `(item_id, potion_id)` for hopper insertion.
 fn hopper_potion_slot_to_item(ps: PotionSlot) -> u16, i16 {
     if ps.kind == PotionKind.Empty { return item::ITEM_AIR, 0; }
+    if ps.kind == PotionKind.GlassBottle { return item::id_by_name("minecraft:glass_bottle"), -1; }
     let item_id = if ps.is_lingering {
         item::id_by_name("minecraft:lingering_potion")
     } else if ps.is_splash {

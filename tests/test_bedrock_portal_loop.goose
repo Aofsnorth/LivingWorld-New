@@ -30,6 +30,7 @@ fn setup_loop_peer(s: bedrock_proto::Server&, pmgr: player::Manager&, name: cons
     let peer_idx = bedrock_proto::ensure_peer(s, "127.0.0.1", port);
     assert(peer_idx >= 0);
     s.peers[peer_idx].connected = true;
+    s.peers[peer_idx].compression_enabled = true;
     s.peers[peer_idx].logged_in = true;
     s.peers[peer_idx].spawned = true;
     s.peers[peer_idx].player_idx = pidx;

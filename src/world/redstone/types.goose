@@ -361,6 +361,14 @@ const RSK_OPAQUE_COND:   u8 = 0x10;
 
 var g_rs_cache: u16[>..] = []; // high byte = flags, low byte = kind
 
+fn is_double_slab(id: u16) -> bool {
+    _rstypes_st_buf.clear();
+    _rstypes_val_buf.clear();
+    blocks::append_canonical_state(id, _rstypes_st_buf);
+    if !get_prop_value(_rstypes_st_buf, "type", _rstypes_val_buf) { return false; }
+    return _rstypes_val_buf == "double";
+}
+
 fn rs_ensure_cached(id: u16) -> u16 {
     let idx = id as i64;
     if idx < g_rs_cache.len {
@@ -400,9 +408,10 @@ fn rs_ensure_cached(id: u16) -> u16 {
         flags |= RS_REDSTONE_ANY;
     }
 
+    let is_half_slab = has_sub(_rstypes_name_buf, "slab") && !is_double_slab(id);
     if !blocks::is_air_like(id) && !blocks::is_fluid(id) && blocks::is_redstone_solid(id) &&
        id != blocks::GLASS && id != blocks::GLOWSTONE && id != blocks::ICE && id != blocks::TNT &&
-       !has_sub(_rstypes_name_buf, "glass") && !has_sub(_rstypes_name_buf, "leaves") && !has_sub(_rstypes_name_buf, "slab") &&
+       !has_sub(_rstypes_name_buf, "glass") && !has_sub(_rstypes_name_buf, "leaves") && !is_half_slab &&
        !has_sub(_rstypes_name_buf, "stairs") && !has_sub(_rstypes_name_buf, "fence") && !has_sub(_rstypes_name_buf, "wall") &&
        !has_sub(_rstypes_name_buf, "piston") && kind != RSK_OBSERVER && kind != RSK_REDSTONE_BLK && kind != RSK_BELL {
         kind |= RSK_OPAQUE_COND;

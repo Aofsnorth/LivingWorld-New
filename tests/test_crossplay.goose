@@ -786,6 +786,7 @@ fn test_bedrock_udp_raknet_ping() {
     var cfg = config::default_config();
     cfg.bedrock.bind = "127.0.0.1";
     cfg.bedrock.port = 39132;
+    cfg.bedrock.auth_disabled = true;
 
     var bsrv = bedrock_proto::Server {};
     var w = world::World {};

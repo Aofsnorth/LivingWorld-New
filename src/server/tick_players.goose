@@ -20,7 +20,6 @@ import entity.mob;
 import entity.boss;
 import protocol.java;
 import protocol.bedrock;
-import protocol.bedrock_packets;
 import protocol.crossplay;
 import plugin.plugin;
 import server.tick_state;
@@ -29,7 +28,6 @@ import server.extension_host;
 
 const EVICT_MAX_SCAN_PER_TICK: i64 = 128;
 
-var g_be_cmd_xp_pkt:           u8[>..]                                  = [];
 var g_pending_be_cmd_hp_eids:  i32[>..]                                 = [];
 var g_pending_java_falling:    java_proto::PendingFallingSummon[>..]    = [];
 var g_pending_bedrock_falling: bedrock_proto::PendingFallingSummon[>..] = [];
@@ -86,22 +84,7 @@ fn apply_console_command_result(
                 crossplay::sync_player_inventory_by_name(java_srv, rt.bedrock_srv, players, res.target_name);
             },
             XpChange => {
-                crossplay::sync_player_xp(java_srv, players, res.target_name);
-                if res.target_name.len > 0 {
-                    let xp_idx = player::find_by_name(players, res.target_name);
-                    if xp_idx >= 0 && players.players[xp_idx].online && players.players[xp_idx].edition == version::Edition.Bedrock {
-                        let xp_p .= players.players[xp_idx];
-                        g_be_cmd_xp_pkt.clear();
-                        bedrock_packets::encode_update_xp_attributes(
-                            g_be_cmd_xp_pkt,
-                            xp_p.entity_id as! u64,
-                            xp_p.xp_state.level,
-                            xp_p.xp_state.progress,
-                            w.age as! u64,
-                        );
-                        bedrock_proto::sync_player_xp_packet(rt.bedrock_srv, xp_p.entity_id, g_be_cmd_xp_pkt);
-                    }
-                }
+                crossplay::sync_player_xp_crossplay(java_srv, rt.bedrock_srv, players, res.target_name, w.age as! u64);
             },
             SetTime => {
                 crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);

@@ -382,10 +382,11 @@ fn handle_java_attack(
                     pmgr.players[pidx].sprinting = false;
                     pmgr.players[pidx].meta_dirty = true;
                 }
-                // Note: sync_player_melee_hit (unowned transport_melee.goose) hardcodes
-                // DAMAGE_TYPE_PLAYER_ATTACK and "player" death key; record_damage_cause carries
-                // "mace_smash" on Player.last_damage_cause for crossplay & state tracking.
-                let pvp_cause: const u8[:] = if is_mace_smash { "mace_smash" } else { "player" };
+                // BH-R1-178: Use canonical Java 26.3 damage cause "player_attack" (or "mace_smash")
+                // so death_translate_key_for_cause / damage_type_for_cause resolve death.attack.player
+                // and DAMAGE_TYPE_PLAYER_ATTACK instead of falling back to generic, while preserving
+                // attacker username attribution on Player.last_attacker.
+                let pvp_cause: const u8[:] = if is_mace_smash { "mace_smash" } else { "player_attack" };
                 player::record_damage_cause(pmgr.players[ti], pvp_cause, pmgr.players[pidx].username);
                 // Pass attacker world X/Z for vanilla 180-degree frontal shield blocking & axe disable.
                 let dealt, _ = player::apply_melee_damage_from(pmgr.players[ti], pvp_pre_crit_dmg, is_crit, held_id, atk_x, atk_z);

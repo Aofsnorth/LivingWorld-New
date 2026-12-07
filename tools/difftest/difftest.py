@@ -704,7 +704,6 @@ class Java263Bot:
                     eids.append(eid)
                 for eid in eids:
                     self.live_entity_ids.discard(eid)
-                    self.entities.pop(str(eid), None)
             except Exception as exc:
                 self._record_decode_error(pid, "remove_entities", exc, len(data))
         elif pid == 0x6A:  # SetHealth (106)
@@ -1522,13 +1521,13 @@ def _build_prev_scenario_block_cleanup_commands(
             mx0, mx1, mz0, mz1, m_min_y = main_box
             if mx0 <= fx0 and fx1 <= mx1 and mz0 <= fz0 and fz1 <= mz1:
                 top_y = min(top_y, m_min_y - 1)
-        if top_y < -59:
+        if top_y < -60:
             continue
         f_area = max(1, (fx1 - fx0 + 1) * (fz1 - fz0 + 1))
         f_max_dy = max(1, min(128, 16384 // f_area))
         y_cur = top_y
-        while y_cur >= -59:
-            y_lo = max(-59, y_cur - f_max_dy + 1)
+        while y_cur >= -60:
+            y_lo = max(-60, y_cur - f_max_dy + 1)
             c = f"fill {fx0} {y_lo} {fz0} {fx1} {y_cur} {fz1} minecraft:air"
             if c not in seen_cmds:
                 seen_cmds.add(c)

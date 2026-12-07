@@ -338,10 +338,16 @@ fn is_brewing_ingredient_item(item_id: u16) -> bool {
 fn potion_slot_from_item(stack: item::ItemStack) -> container::PotionSlot {
     if item::is_empty(stack) { return container::PotionSlot {}; }
     let nm = item::props(stack.item_id).name;
+    if nm == "minecraft:glass_bottle" {
+        return container::PotionSlot { kind: container::PotionKind.GlassBottle };
+    }
     let is_splash = nm == "minecraft:splash_potion";
     let is_lingering = nm == "minecraft:lingering_potion";
     let is_potion = nm == "minecraft:potion" || is_splash || is_lingering;
-    if is_potion && stack.potion_id >= 0 && stack.potion_id < container::POTION_REGISTRY_COUNT {
+    if !is_potion {
+        return container::PotionSlot {};
+    }
+    if stack.potion_id >= 0 && stack.potion_id < container::POTION_REGISTRY_COUNT {
         var ps = container::potion_slot_from_protocol_id(stack.potion_id);
         if ps.kind != container::PotionKind.Empty {
             ps.is_splash = is_splash;
@@ -349,11 +355,7 @@ fn potion_slot_from_item(stack: item::ItemStack) -> container::PotionSlot {
             return ps;
         }
     }
-    if !is_potion && nm != "minecraft:glass_bottle" {
-        return container::PotionSlot {};
-    }
-    // Untagged potion (potion_id < 0) or glass_bottle: PotionKind has no GlassBottle variant,
-    // so fall back to non-Empty Water to keep brewing_bottle_mask() occupied bits accurate.
+    // Untagged potion (potion_id < 0): fall back to non-Empty Water so brewing_bottle_mask() stays accurate.
     return container::PotionSlot {
         kind:         container::PotionKind.Water,
         is_splash:    is_splash,
