@@ -18,14 +18,31 @@ fn trim_ws(s: const u8[:]) -> const u8[:] {
     return s[a..b];
 }
 
+fn cfpr_is_quote_boundary(c: u8) -> bool {
+    return c == ' ' || c == '\t' || c == ':' || c == '[' || c == ',';
+}
+
 fn strip_comment(line: const u8[:]) -> const u8[:] {
     var in_double = false;
     var in_single = false;
+    var escaped = false;
     for i in line.len {
         let c = line[i];
-        if c == '"' && !in_single { in_double = !in_double; }
-        else if c == '\'' && !in_double { in_single = !in_single; }
-        if c == '#' && !in_double && !in_single { return line[..i]; }
+        if in_double {
+            if escaped { escaped = false; }
+            else if c == '\\' { escaped = true; }
+            else if c == '"' { in_double = false; }
+        } else if in_single {
+            if c == '\'' { in_single = false; }
+        } else {
+            if c == '"' && (i == 0 || cfpr_is_quote_boundary(line[i - 1])) {
+                in_double = true;
+            } else if c == '\'' && (i == 0 || cfpr_is_quote_boundary(line[i - 1])) {
+                in_single = true;
+            } else if c == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t') {
+                return line[..i];
+            }
+        }
     }
     return line;
 }
@@ -187,11 +204,16 @@ fn parse_bool(s: const u8[:], fallback: bool) -> bool {
 
 fn parse_yaml(text: const u8[:]) -> Config {
     var cfg = default_config();
-    var section: i32 = 0;    // 0=root, 1=world, 2=java, 3=bedrock, 4=mechanics, 5=resourcePacks, 6=extensions
-    var subsec:  i32 = 0;    // 0=none, 1=ops, 2=world.spawn, 3=world.weatherDurations, 100..111=extensions.providers
+    var section:         i32 = 0;    // 0=root, 1=world, 2=java, 3=bedrock, 4=mechanics, 5=resourcePacks, 6=extensions
+    var subsec:          i32 = 0;    // 0=none, 1=ops/pack, 2=world.spawn, 3=world.weatherDurations, 100..111=extensions.providers
+    var subsec_indent:   i64 = 0;
+    var provider_indent: i64 = 0;
     var saw_ops = false;
     var saw_ext_dir = false;
     var pos: i64 = 0;
+    if text.len >= 3 && text[0] == 0xEF && text[1] == 0xBB && text[2] == 0xBF {
+        pos = 3;
+    }
 
     while pos < text.len {
         var end = pos;
@@ -226,6 +248,8 @@ fn parse_yaml(text: const u8[:]) -> Config {
 
         if indent == 0 {
             subsec = 0;
+            subsec_indent = 0;
+            provider_indent = 0;
             if key == "world" { section = 1; continue; }
             if key == "java" { section = 2; continue; }
             if key == "bedrock" { section = 3; continue; }
@@ -241,7 +265,7 @@ fn parse_yaml(text: const u8[:]) -> Config {
                     cfg.default_op.clear();
                 }
                 // Handle inline empty/single-line ops list: ops: [Alice, Bob]
-                let raw_val = trim_ws(line[colon + 1..]);
+                let raw_val = trim_ws(setting[colon + 1..]);
                 if raw_val.len >= 2 && raw_val[0] == '[' && raw_val[raw_val.len - 1] == ']' {
                     let inner = raw_val[1..raw_val.len - 1];
                     var p: i64 = 0;
@@ -251,6 +275,7 @@ fn parse_yaml(text: const u8[:]) -> Config {
                         add_op(cfg, unquote(inner[p..comma]));
                         p = comma + 1;
                     }
+                    subsec = 0;
                 }
             } else if key == "serverName" { copy_limited64(cfg.server_name, val); }
             else if key == "motd" { copy_limited128(cfg.motd, val); }
@@ -267,9 +292,9 @@ fn parse_yaml(text: const u8[:]) -> Config {
                 else { copy_limited(cfg.mechanics_mode, "java"); }
             }
         } else if section == 1 {
-            if key == "spawn" && val.len == 0 { subsec = 2; continue; }
-            if key == "weatherDurations" && val.len == 0 { subsec = 3; continue; }
-            if indent <= 2 { subsec = 0; }
+            if key == "spawn" && val.len == 0 { subsec = 2; subsec_indent = indent; continue; }
+            if key == "weatherDurations" && val.len == 0 { subsec = 3; subsec_indent = indent; continue; }
+            if subsec != 0 && indent <= subsec_indent { subsec = 0; }
 
             if subsec == 2 {
                 if key == "x" { cfg.world.spawn_x = parse_f64(val, 0.0); }
@@ -330,7 +355,7 @@ fn parse_yaml(text: const u8[:]) -> Config {
             if key == "bind" { copy_limited32(cfg.bedrock.bind, val); }
             else if key == "advertiseIp" { copy_limited64(cfg.bedrock.advertise_ip, val); }
             else if key == "port" { cfg.bedrock.port = parse_i32_bounded(val, 1, 65535, 19132); }
-            else if key == "authDisabled" { cfg.bedrock.auth_disabled = parse_bool(val, true); }
+            else if key == "authDisabled" { cfg.bedrock.auth_disabled = parse_bool(val, false); }
             else if key == "maxPlayers" { cfg.bedrock.max_players = parse_i32_bounded(val, 1, 100000, 20); }
             else if key == "viewDistance" { cfg.bedrock.view_distance = parse_i32_bounded(val, 2, 32, 10); }
             else if key == "resourcePackPath" { copy_limited128(cfg.bedrock.resource_pack_path, val); }
@@ -342,10 +367,11 @@ fn parse_yaml(text: const u8[:]) -> Config {
                     copy_limited128(entry.path, val);
                     cfg.resource_packs.entries.push(entry);
                     subsec = 1;
+                    subsec_indent = indent;
                 } else {
                     subsec = 0;
                 }
-            } else if indent >= 6 && subsec == 1 && cfg.resource_packs.entries.len > 0 {
+            } else if subsec == 1 && indent > subsec_indent && cfg.resource_packs.entries.len > 0 {
                 let entry .= cfg.resource_packs.entries[cfg.resource_packs.entries.len - 1];
                 if key == "editions" {
                     entry.editions = if eq_ignore_case(val, "both") { PackAudience.Both }
@@ -359,8 +385,7 @@ fn parse_yaml(text: const u8[:]) -> Config {
                 if key == "directory" { copy_limited128(cfg.resource_packs.directory, val); }
                 else if key == "autoDiscover" { cfg.resource_packs.auto_discover = parse_bool(val, true); }
                 else if key == "javaHttpPort" {
-                    let port = parse_i64(val, cfg.resource_packs.java_http_port);
-                    if port > 0 && port <= 65535 { cfg.resource_packs.java_http_port = port as i32; }
+                    cfg.resource_packs.java_http_port = parse_i32_bounded(val, 1, 65535, cfg.resource_packs.java_http_port);
                 } else if key == "javaBaseUrl" { copy_limited128(cfg.resource_packs.java_base_url, val); }
             }
         } else if section == 4 {
@@ -369,16 +394,32 @@ fn parse_yaml(text: const u8[:]) -> Config {
                 else { copy_limited(cfg.mechanics_mode, "java"); }
             }
         } else if section == 6 {
-            if indent <= 2 {
+            if subsec >= 100 && indent <= subsec_indent {
                 subsec = 0;
-                if key == "providers" && val.len == 0 { subsec = 100; continue; }
+                provider_indent = 0;
+            }
+            if subsec == 0 {
+                if key == "providers" && val.len == 0 { subsec = 100; subsec_indent = indent; provider_indent = 0; continue; }
                 if key == "enabled" { cfg.extensions.enabled = parse_bool(val, false); }
                 else if key == "autoDiscover" { cfg.extensions.auto_discover = parse_bool(val, true); }
                 else if key == "directory" {
                     copy_limited128(cfg.extensions.directory, val);
                     saw_ext_dir = true;
                 }
-            } else if indent <= 4 && subsec >= 100 {
+            } else if subsec >= 101 && subsec <= 111 && indent > provider_indent && key == "enabled" {
+                if subsec == 101 { cfg.extensions.providers.native_enabled = parse_bool(val, false); }
+                else if subsec == 102 { cfg.extensions.providers.bukkit_enabled = parse_bool(val, false); }
+                else if subsec == 103 { cfg.extensions.providers.fabric_enabled = parse_bool(val, false); }
+                else if subsec == 104 { cfg.extensions.providers.forge_enabled = parse_bool(val, false); }
+                else if subsec == 105 { cfg.extensions.providers.nukkit_enabled = parse_bool(val, false); }
+                else if subsec == 106 { cfg.extensions.providers.pocketmine_enabled = parse_bool(val, false); }
+                else if subsec == 107 { cfg.extensions.providers.dragonfly_enabled = parse_bool(val, false); }
+                else if subsec == 108 { cfg.extensions.providers.endstone_enabled = parse_bool(val, false); }
+                else if subsec == 109 { cfg.extensions.providers.levilamina_enabled = parse_bool(val, false); }
+                else if subsec == 110 { cfg.extensions.providers.bedrock_addons_enabled = parse_bool(val, false); }
+                else if subsec == 111 { cfg.extensions.providers.java_data_packs_enabled = parse_bool(val, false); }
+            } else if subsec >= 100 && (subsec == 100 || indent <= provider_indent) {
+                provider_indent = indent;
                 if key == "native" {
                     subsec = 101;
                     if val.len > 0 { cfg.extensions.providers.native_enabled = parse_bool(val, false); }
@@ -412,19 +453,9 @@ fn parse_yaml(text: const u8[:]) -> Config {
                 } else if key == "javaDataPacks" {
                     subsec = 111;
                     if val.len > 0 { cfg.extensions.providers.java_data_packs_enabled = parse_bool(val, false); }
+                } else {
+                    subsec = 100;
                 }
-            } else if indent > 4 && subsec >= 101 && subsec <= 111 && key == "enabled" {
-                if subsec == 101 { cfg.extensions.providers.native_enabled = parse_bool(val, false); }
-                else if subsec == 102 { cfg.extensions.providers.bukkit_enabled = parse_bool(val, false); }
-                else if subsec == 103 { cfg.extensions.providers.fabric_enabled = parse_bool(val, false); }
-                else if subsec == 104 { cfg.extensions.providers.forge_enabled = parse_bool(val, false); }
-                else if subsec == 105 { cfg.extensions.providers.nukkit_enabled = parse_bool(val, false); }
-                else if subsec == 106 { cfg.extensions.providers.pocketmine_enabled = parse_bool(val, false); }
-                else if subsec == 107 { cfg.extensions.providers.dragonfly_enabled = parse_bool(val, false); }
-                else if subsec == 108 { cfg.extensions.providers.endstone_enabled = parse_bool(val, false); }
-                else if subsec == 109 { cfg.extensions.providers.levilamina_enabled = parse_bool(val, false); }
-                else if subsec == 110 { cfg.extensions.providers.bedrock_addons_enabled = parse_bool(val, false); }
-                else if subsec == 111 { cfg.extensions.providers.java_data_packs_enabled = parse_bool(val, false); }
             }
         }
     }

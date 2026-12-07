@@ -12,10 +12,12 @@ import std;
 
 const MAX_DECOMPRESS_BYTES:   i64 = 16777216; // 16 MiB strict decompression cap
 const DEFAULT_COMPRESS_LEVEL: i32 = 6;
-const MAX_HOST_LEN:           i64 = 79;
+const MAX_HOST_LEN:           i64 = 63;       // Matches LW_MAX_HOST_LEN (64) minus C NUL terminator
 const MAX_TCP_IO_BYTES:       i64 = 16777216; // 16 MiB strict TCP I/O cap
 const MAX_UDP_DATAGRAM_BYTES: i64 = 65507;
 const MAX_BATCH_BYTES:        i64 = 4194304;  // 4 MiB strict batch buffer cap
+const MAX_HTTP_HEADERS_BYTES: i64 = 8192;
+const MAX_HTTP_BODY_BYTES:    i64 = 4194304;  // 4 MiB strict HTTP request body cap
 const MAX_TCP_BATCH_READS:    i32 = 64;
 const MAX_UDP_BATCH_PKTS:     i32 = 64;
 const MIN_SOCK_BUF_BYTES:     i32 = 4096;
@@ -142,6 +144,13 @@ fn zlib_decompress(src: const u8[:], out: u8[>..]&) -> bool {
     return zlib_decompress_limit(src, MAX_DECOMPRESS_BYTES, out);
 }
 
+fn cnet_has_nul(s: const u8[:]) -> bool {
+    for i in s.len {
+        if s[i] == 0 { return true; }
+    }
+    return false;
+}
+
 // Safe optional HTTP/HTTPS request helpers (returns HTTP status code or -1 on error/unsupported).
 fn http_request(
     method:     const u8[:],
@@ -152,6 +161,8 @@ fn http_request(
     resp_out:   u8[>..]&,
 ) -> i32 {
     if method.len == 0 || method.len > 16 || url.len == 0 || url.len > 4096 { return -1; }
+    if headers.len > MAX_HTTP_HEADERS_BYTES || body.len > MAX_HTTP_BODY_BYTES { return -1; }
+    if cnet_has_nul(method) || cnet_has_nul(url) || cnet_has_nul(headers) { return -1; }
     let tmo = if timeout_ms > 0 { timeout_ms } else { 10000 };
     return http_request_raw(method, url, headers, body, tmo, resp_out);
 }
@@ -172,6 +183,8 @@ fn http_async_start(
     timeout_ms: i32,
 ) -> i64 {
     if method.len == 0 || method.len > 16 || url.len == 0 || url.len > 4096 { return -1; }
+    if headers.len > MAX_HTTP_HEADERS_BYTES || body.len > MAX_HTTP_BODY_BYTES { return -1; }
+    if cnet_has_nul(method) || cnet_has_nul(url) || cnet_has_nul(headers) { return -1; }
     let tmo = if timeout_ms > 0 { timeout_ms } else { 10000 };
     return http_async_start_raw(method, url, headers, body, tmo);
 }
@@ -213,7 +226,7 @@ fn read_u32_le(buf: const u8[:], off: i64) -> i64 {
 
 // Safe bounds-checked TCP socket wrappers.
 fn tcp_listen(host: const u8[:], port: i32) -> i64 {
-    if host.len > MAX_HOST_LEN || port < 0 || port > 65535 { return -1; }
+    if host.len > MAX_HOST_LEN || cnet_has_nul(host) || port < 0 || port > 65535 { return -1; }
     return tcp_listen_raw(host, port);
 }
 
@@ -229,7 +242,9 @@ fn tcp_peer_ip(fd: i64, out: u8[>..]&) -> bool {
 }
 
 fn tcp_connect(host: const u8[:], port: i32) -> i64 {
-    if host.len == 0 || host.len > MAX_HOST_LEN || port <= 0 || port > 65535 { return -1; }
+    if host.len == 0 || host.len > MAX_HOST_LEN || cnet_has_nul(host) || port <= 0 || port > 65535 {
+        return -1;
+    }
     return tcp_connect_raw(host, port);
 }
 
@@ -263,8 +278,8 @@ fn tcp_send_pair(fd: i64, first: const u8[:], second: const u8[:]) -> i64 {
 
 // Appends a length-prefixed frame ([u32_le len][payload]) into a TCP send batch buffer.
 fn tcp_batch_push(batch: u8[>..]&, payload: const u8[:]) -> bool {
-    if payload.len == 0 || payload.len > MAX_TCP_IO_BYTES { return false; }
-    if batch.len + 4 + payload.len > MAX_BATCH_BYTES { return false; }
+    if payload.len == 0 || batch.len > MAX_BATCH_BYTES - 4 { return false; }
+    if payload.len > MAX_BATCH_BYTES - 4 - batch.len { return false; }
     push_u32_le(batch, payload.len);
     batch.append(payload);
     return true;
@@ -278,7 +293,7 @@ fn tcp_send_batch(fd: i64, batch: const u8[:]) -> i64 {
 
 // Safe bounds-checked UDP socket wrappers.
 fn udp_bind(host: const u8[:], port: i32) -> i64 {
-    if host.len > MAX_HOST_LEN || port < 0 || port > 65535 { return -1; }
+    if host.len > MAX_HOST_LEN || cnet_has_nul(host) || port < 0 || port > 65535 { return -1; }
     return udp_bind_raw(host, port);
 }
 
@@ -317,7 +332,7 @@ fn udp_recv_batch_next(batch: const u8[:], cursor: i64) -> UdpBatchItem {
 }
 
 fn udp_sendto(fd: i64, host: const u8[:], port: i32, data: const u8[:]) -> i64 {
-    if fd < 0 || host.len == 0 || host.len > MAX_HOST_LEN { return -1; }
+    if fd < 0 || host.len == 0 || host.len > MAX_HOST_LEN || cnet_has_nul(host) { return -1; }
     if port <= 0 || port > 65535 { return -1; }
     if data.len == 0 || data.len > MAX_UDP_DATAGRAM_BYTES { return -1; }
     return udp_sendto_raw(fd, host, port, data);
@@ -325,10 +340,11 @@ fn udp_sendto(fd: i64, host: const u8[:], port: i32, data: const u8[:]) -> i64 {
 
 // Appends a framed datagram ([u16_le host_len][u16_le port_le][u32_le data_len][host][data]) into a UDP send batch.
 fn udp_send_batch_push(batch: u8[>..]&, host: const u8[:], port: i32, data: const u8[:]) -> bool {
-    if host.len == 0 || host.len > MAX_HOST_LEN { return false; }
+    if host.len == 0 || host.len > MAX_HOST_LEN || cnet_has_nul(host) { return false; }
     if port <= 0 || port > 65535 { return false; }
     if data.len == 0 || data.len > MAX_UDP_DATAGRAM_BYTES { return false; }
-    if batch.len + 8 + host.len + data.len > MAX_BATCH_BYTES { return false; }
+    if batch.len > MAX_BATCH_BYTES - 8 { return false; }
+    if host.len + data.len > MAX_BATCH_BYTES - 8 - batch.len { return false; }
     push_u16_le(batch, host.len as i32);
     push_u16_le(batch, port);
     push_u32_le(batch, data.len);

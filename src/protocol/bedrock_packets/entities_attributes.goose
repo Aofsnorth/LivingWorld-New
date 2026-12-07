@@ -145,14 +145,14 @@ fn encode_actor_event(out: u8[>..]&, runtime_id: u64, event_type: u8, event_data
 //   EffectType(VarInt32), Amplifier(VarInt32), Particles(bool), Duration(VarInt32),
 //   Tick(VarUInt64), Ambient(bool).
 fn encode_mob_effect(
-    out:          u8[>..]&,
-    runtime_id:   u64,
-    operation:    u8,
-    effect_type:  i32,
-    amplifier:    i32,
-    particles:    bool,
-    duration_sec: i32,
-    tick:         u64,
+    out:            u8[>..]&,
+    runtime_id:     u64,
+    operation:      u8,
+    effect_type:    i32,
+    amplifier:      i32,
+    particles:      bool,
+    duration_ticks: i32,
+    tick:           u64,
 ) {
     g_battr_body.clear();
     codec::write_i64(g_battr_body, runtime_id as! i64);
@@ -160,7 +160,7 @@ fn encode_mob_effect(
     codec::write_zigzag32(g_battr_body, effect_type);
     codec::write_zigzag32(g_battr_body, amplifier);
     g_battr_body.push(if particles { 1 } else { 0 });
-    codec::write_zigzag32(g_battr_body, duration_sec);
+    codec::write_zigzag32(g_battr_body, duration_ticks);
     codec::write_i64(g_battr_body, tick as! i64);
     g_battr_body.push(0); // Ambient = false
     wrap_game_batch(out, PK_MOB_EFFECT, g_battr_body);
@@ -206,7 +206,7 @@ fn is_valid_animate_action(action: u8) -> bool {
 }
 
 // Decode Bedrock Animate (0x2C): validates ActionType, EntityRuntimeID(VarUInt64), and—when
-// full Protocol 2225 fields follow—Data(f32le), Optional[SwingSource] (bounded <= 64B),
+// full Protocol 2225 fields follow—finite Data(f32le), Optional[SwingSource] (UTF-8, <= 64B),
 // non-optional HandSlot (0=Mainhand, 1=Offhand), and exact EOF. Returns (action_type, ok).
 fn decode_animate_action(payload: const u8[:]) -> u8, bool {
     if payload.len < 2 { return 0, false; }
@@ -218,19 +218,17 @@ fn decode_animate_action(payload: const u8[:]) -> u8, bool {
     if off == payload.len { return action, true; }
 
     // Full Protocol 2225 AnimatePacketPayload: Data(f32le), Optional[SwingSource], Hand(u8)
-    let _, ok_data = binary::read_f32le(payload, off);
-    if !ok_data { return 0, false; }
+    let anim_data, ok_data = binary::read_f32le(payload, off);
+    if !ok_data || !is_finite(anim_data) { return 0, false; }
     off += 4;
     if off >= payload.len { return 0, false; }
     let has_swing = payload[off];
     if has_swing > 1 { return 0, false; }
     off++;
     if has_swing == 1 {
-        let slen, n_sl, ok_sl = codec::read_i32(payload, off);
-        if !ok_sl || slen < 0 || slen > ANIMATE_MAX_SWING_SOURCE_LEN { return 0, false; }
-        let next_off = off + n_sl + slen;
-        if next_off > payload.len { return 0, false; }
-        off = next_off;
+        let _, n_sw, ok_sw = codec::read_string(payload, off, ANIMATE_MAX_SWING_SOURCE_LEN);
+        if !ok_sw { return 0, false; }
+        off += n_sw;
     }
     if off + 1 != payload.len { return 0, false; }
     if payload[off] > 1 { return 0, false; }

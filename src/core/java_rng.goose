@@ -219,7 +219,9 @@ fn set_seed(r: JavaRng&, seed: i64) {
 
 fn next(r: JavaRng&, bits: i32) -> i32 {
     r.state = (r.state * JAVA_LCG_MULT + JAVA_LCG_ADD) & JAVA_LCG_MASK;
-    let shift = (48 - bits) as u64;
+    if bits <= 0 { return 0; }
+    let b = if bits > 48 { 48 } else { bits };
+    let shift = (48 - b) as u64;
     return (r.state >> shift) as! i32;
 }
 
@@ -360,7 +362,10 @@ fn xoroshiro_next_long(r: XoroshiroRng&) -> i64 {
 }
 
 fn xoroshiro_next_bits(r: XoroshiroRng&, bits: i32) -> u64 {
-    return xoroshiro_next_u64(r) >> ((64 - bits) as u64);
+    let v = xoroshiro_next_u64(r);
+    if bits <= 0 { return 0; }
+    let b = if bits > 64 { 64 } else { bits };
+    return v >> ((64 - b) as u64);
 }
 
 fn xoroshiro_next_int_raw(r: XoroshiroRng&) -> i32 {

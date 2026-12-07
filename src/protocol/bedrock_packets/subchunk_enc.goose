@@ -100,16 +100,23 @@ fn subchunk_enc_select_bpb(palette_len: i32) -> u8 {
     return 16;
 }
 
+// Return true iff `bpb` is a valid Bedrock 26.66 non-zero PalettedStorage bit width.
+fn bpsu_is_valid_nonzero_bpb(bpb: u8) -> bool {
+    return bpb == 1 || bpb == 2 || bpb == 3 || bpb == 4 || bpb == 5 || bpb == 6 || bpb == 8 || bpb == 16;
+}
+
 // Return the exact number of 32-bit little-endian words for 4096 blocks at `bpb`.
 fn subchunk_enc_word_count(bpb: u8) -> i32 {
-    if bpb == 0 || bpb > 32 { return 0; }
+    if !bpsu_is_valid_nonzero_bpb(bpb) { return 0; }
     let bpw = 32 / (bpb as i32);
     return (4096 + bpw - 1) / bpw;
 }
 
 // Write a Bedrock 26.66 runtime PalettedStorage layer using the specified `bpb` (0/1/2/3/4/5/6/8/16).
 fn subchunk_enc_write_paletted_layer(out: u8[>..]&, bpb: u8, pal_len: i32) {
-    if bpb > 32 || pal_len < 0 || pal_len > SC_BLOCKS_PER_SUBCHUNK { return; }
+    if pal_len < 0 || pal_len > SC_BLOCKS_PER_SUBCHUNK { return; }
+    if bpb != 0 && !bpsu_is_valid_nonzero_bpb(bpb) { return; }
+    if pal_len > 1 && bpb < subchunk_enc_select_bpb(pal_len) { return; }
     if bpb == 0 || pal_len <= 1 {
         out.push(1); // (0 << 1) | 1: 0-bit single-value runtime palette
         let single_rid = if pal_len == 0 { blockconv::air_rid() } else { g_sc_palette[0] };
@@ -121,24 +128,24 @@ fn subchunk_enc_write_paletted_layer(out: u8[>..]&, bpb: u8, pal_len: i32) {
     if bpb == 8 {
         var i: i64 = 0;
         while i < SC_BLOCKS_PER_SUBCHUNK {
-            let word = g_sc_indices[i]
-                | ((g_sc_indices[i + 1] as u32) << 8)
-                | ((g_sc_indices[i + 2] as u32) << 16)
-                | ((g_sc_indices[i + 3] as u32) << 24);
+            let word = (g_sc_indices[i] & 0xFF)
+                | (((g_sc_indices[i + 1] & 0xFF) as u32) << 8)
+                | (((g_sc_indices[i + 2] & 0xFF) as u32) << 16)
+                | (((g_sc_indices[i + 3] & 0xFF) as u32) << 24);
             binary::write_u32le(out, word);
             i += 4;
         }
     } else if bpb == 4 {
         var i: i64 = 0;
         while i < SC_BLOCKS_PER_SUBCHUNK {
-            let word = g_sc_indices[i]
-                | ((g_sc_indices[i + 1] as u32) << 4)
-                | ((g_sc_indices[i + 2] as u32) << 8)
-                | ((g_sc_indices[i + 3] as u32) << 12)
-                | ((g_sc_indices[i + 4] as u32) << 16)
-                | ((g_sc_indices[i + 5] as u32) << 20)
-                | ((g_sc_indices[i + 6] as u32) << 24)
-                | ((g_sc_indices[i + 7] as u32) << 28);
+            let word = (g_sc_indices[i] & 0x0F)
+                | (((g_sc_indices[i + 1] & 0x0F) as u32) << 4)
+                | (((g_sc_indices[i + 2] & 0x0F) as u32) << 8)
+                | (((g_sc_indices[i + 3] & 0x0F) as u32) << 12)
+                | (((g_sc_indices[i + 4] & 0x0F) as u32) << 16)
+                | (((g_sc_indices[i + 5] & 0x0F) as u32) << 20)
+                | (((g_sc_indices[i + 6] & 0x0F) as u32) << 24)
+                | (((g_sc_indices[i + 7] & 0x0F) as u32) << 28);
             binary::write_u32le(out, word);
             i += 8;
         }
@@ -151,13 +158,14 @@ fn subchunk_enc_write_paletted_layer(out: u8[>..]&, bpb: u8, pal_len: i32) {
         }
     } else {
         let bpb_u32 = bpb as u32;
-        let bpw: i64 = 32 / (bpb as i32);
+        let bpw:  i64 = 32 / (bpb as i32);
+        let mask: u32 = ((1 as u32) << bpb_u32) - 1;
         var i: i64 = 0;
         while i < SC_BLOCKS_PER_SUBCHUNK {
             var word: u32 = 0;
             var k:    i64 = 0;
             while k < bpw && i < SC_BLOCKS_PER_SUBCHUNK {
-                word = word | ((g_sc_indices[i] as u32) << ((k as u32) * bpb_u32));
+                word = word | ((g_sc_indices[i] & mask) << ((k as u32) * bpb_u32));
                 i++;
                 k++;
             }
@@ -265,16 +273,10 @@ fn sc_write_waterlog_layer_from_cache(out: u8[>..]&) {
     g_sc_stats.waterlogged_layers++;
 }
 
-// Emit Layer-1 uniform all-waterlogged storage (for uniform waterlogged subchunks).
+// Emit Layer-1 uniform all-waterlogged storage (0-bit single-value runtime palette).
 fn sc_write_waterlog_layer_all_ones(out: u8[>..]&) {
-    let air_rid = blockconv::air_rid();
     let water_rid = blockconv::still_water_rid();
-    out.push((1 << 1) | 1);
-    for _ in SC_WATER_WORDS {
-        binary::write_u32le(out, 0xFFFFFFFF);
-    }
-    codec::write_zigzag32(out, 2);
-    codec::write_zigzag32(out, air_rid as! i32);
+    out.push(1); // (0 << 1) | 1: 0-bit single-value runtime palette
     codec::write_zigzag32(out, water_rid as! i32);
     g_sc_stats.waterlogged_layers++;
 }
@@ -340,6 +342,29 @@ fn sc_encode_v9_impl(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32, adaptive
         codec::write_zigzag32(out, first as! i32);
         if has_waterlogged {
             sc_write_waterlog_layer_all_ones(out);
+        }
+        if uni_blk >= BLOCK_ACTOR_MIN_STATE {
+            let actor_id = bedrock_block_actor_id(uni_blk);
+            if actor_id.len > 0 {
+                let base_x = c.cx * 16;
+                let base_z = c.cz * 16;
+                let bed_color = bedrock_bed_color(uni_blk);
+                for lx in 16 {
+                    for lz in 16 {
+                        for dy in 16 {
+                            write_bedrock_block_actor_nbt(
+                                out,
+                                actor_id,
+                                base_x + (lx as i32),
+                                base_y + (dy as i32),
+                                base_z + (lz as i32),
+                                bed_color,
+                            );
+                            g_sc_stats.block_actors_emitted++;
+                        }
+                    }
+                }
+            }
         }
         g_sc_stats.subchunks_encoded++;
         g_sc_stats.uniform_fast_paths++;
@@ -434,7 +459,7 @@ fn subchunk_enc_decode_v9_layer0(data: const u8[:], out_rids: u32[4096]&) -> i64
         return off + n, true;
     }
 
-    if bpb != 1 && bpb != 2 && bpb != 3 && bpb != 4 && bpb != 5 && bpb != 6 && bpb != 8 && bpb != 16 {
+    if !bpsu_is_valid_nonzero_bpb(bpb) {
         return 0, false;
     }
     let words = subchunk_enc_word_count(bpb) as i64;
@@ -444,8 +469,10 @@ fn subchunk_enc_decode_v9_layer0(data: const u8[:], out_rids: u32[4096]&) -> i64
     let words_off = off;
     off += words_bytes;
 
+    let bpb_u32 = bpb as u32;
+    let max_pal: i32 = if bpb == 16 { 4096 } else { ((1 as u32) << bpb_u32) as i32 };
     let pal_len, n_pl, ok_pl = codec::read_zigzag32(data, off);
-    if !ok_pl || pal_len <= 0 || pal_len > 4096 { return 0, false; }
+    if !ok_pl || pal_len <= 0 || pal_len > max_pal { return 0, false; }
     off += n_pl;
 
     // Reuse module-owned `g_sc_palette` scratch buffer (non-reentrant decoder) to avoid 16 KiB stack frame.
@@ -456,7 +483,6 @@ fn subchunk_enc_decode_v9_layer0(data: const u8[:], out_rids: u32[4096]&) -> i64
         off += n_r;
     }
 
-    let bpb_u32 = bpb as u32;
     let bpw:  i64 = 32 / (bpb as i32);
     let mask: u32 = ((1 as u32) << bpb_u32) - 1;
     var bi: i64 = 0;

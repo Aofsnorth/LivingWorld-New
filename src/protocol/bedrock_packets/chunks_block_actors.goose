@@ -10,6 +10,8 @@ import protocol.bedrock_packets.raknet;
 var g_ba_body: u8[>..] = [];
 
 const BLOCK_ACTOR_MIN_STATE: u16 = 665;
+const BPBA_MAX_ACTOR_ID_LEN: i64 = 32767;
+const BPBA_MAX_BED_COLOR:    i32 = 15;
 
 // Map canonical 26.3 block state ID to Bedrock BlockActor NBT "id", or "" if none.
 fn bedrock_block_actor_id(raw: u16) -> const u8[:] {
@@ -54,8 +56,8 @@ fn bedrock_bed_color(raw: u16) -> i32 {
     return idx;
 }
 
-// Write one Bedrock NetworkLittleEndian NBT BlockActor root compound (id, x, y, z, isMovable[, color]).
-fn write_bedrock_block_actor_nbt(out: u8[>..]&, actor_id: const u8[:], wx: i32, wy: i32, wz: i32, bed_color: i32) {
+// Write common Bedrock NetworkLittleEndian BlockActor NBT header (root compound, id, x, y, z, isMovable).
+fn bpba_write_nbt_header(out: u8[>..]&, actor_id: const u8[:], wx: i32, wy: i32, wz: i32) {
     out.push(NBT_TAG_COMPOUND);
     out.push(0); // empty root name (VarUInt32 = 0)
     out.push(NBT_TAG_STRING);
@@ -73,7 +75,13 @@ fn write_bedrock_block_actor_nbt(out: u8[>..]&, actor_id: const u8[:], wx: i32, 
     out.push(NBT_TAG_BYTE);
     codec::write_string(out, "isMovable");
     out.push(1);
-    if bed_color >= 0 {
+}
+
+// Write one Bedrock NetworkLittleEndian NBT BlockActor root compound (id, x, y, z, isMovable[, color]).
+fn write_bedrock_block_actor_nbt(out: u8[>..]&, actor_id: const u8[:], wx: i32, wy: i32, wz: i32, bed_color: i32) {
+    if actor_id.len == 0 || actor_id.len > BPBA_MAX_ACTOR_ID_LEN { return; }
+    bpba_write_nbt_header(out, actor_id, wx, wy, wz);
+    if bed_color >= 0 && bed_color <= BPBA_MAX_BED_COLOR {
         out.push(NBT_TAG_BYTE);
         codec::write_string(out, "color");
         out.push(bed_color as u8);
@@ -83,6 +91,7 @@ fn write_bedrock_block_actor_nbt(out: u8[>..]&, actor_id: const u8[:], wx: i32, 
 
 // Encode Bedrock BlockActorData (0x38) for dynamic block-entity placement/updates.
 fn encode_block_actor_data(out: u8[>..]&, x: i32, y: i32, z: i32, actor_id: const u8[:], bed_color: i32) {
+    if actor_id.len == 0 || actor_id.len > BPBA_MAX_ACTOR_ID_LEN { return; }
     g_ba_body.clear();
     codec::write_zigzag32(g_ba_body, x);
     codec::write_zigzag32(g_ba_body, y);
@@ -97,23 +106,7 @@ fn encode_bell_block_actor_data(out: u8[>..]&, x: i32, y: i32, z: i32, direction
     codec::write_zigzag32(g_ba_body, x);
     codec::write_zigzag32(g_ba_body, y);
     codec::write_zigzag32(g_ba_body, z);
-    g_ba_body.push(NBT_TAG_COMPOUND);
-    g_ba_body.push(0); // empty root name
-    g_ba_body.push(NBT_TAG_STRING);
-    codec::write_string(g_ba_body, "id");
-    codec::write_string(g_ba_body, "Bell");
-    g_ba_body.push(NBT_TAG_INT);
-    codec::write_string(g_ba_body, "x");
-    codec::write_zigzag32(g_ba_body, x);
-    g_ba_body.push(NBT_TAG_INT);
-    codec::write_string(g_ba_body, "y");
-    codec::write_zigzag32(g_ba_body, y);
-    g_ba_body.push(NBT_TAG_INT);
-    codec::write_string(g_ba_body, "z");
-    codec::write_zigzag32(g_ba_body, z);
-    g_ba_body.push(NBT_TAG_BYTE);
-    codec::write_string(g_ba_body, "isMovable");
-    g_ba_body.push(1);
+    bpba_write_nbt_header(g_ba_body, "Bell", x, y, z);
     g_ba_body.push(NBT_TAG_BYTE);
     codec::write_string(g_ba_body, "Ringing");
     g_ba_body.push(1);
@@ -133,23 +126,7 @@ fn encode_chest_pair_block_actor_data(out: u8[>..]&, x: i32, y: i32, z: i32, pai
     codec::write_zigzag32(g_ba_body, x);
     codec::write_zigzag32(g_ba_body, y);
     codec::write_zigzag32(g_ba_body, z);
-    g_ba_body.push(NBT_TAG_COMPOUND);
-    g_ba_body.push(0); // empty root name
-    g_ba_body.push(NBT_TAG_STRING);
-    codec::write_string(g_ba_body, "id");
-    codec::write_string(g_ba_body, "Chest");
-    g_ba_body.push(NBT_TAG_INT);
-    codec::write_string(g_ba_body, "x");
-    codec::write_zigzag32(g_ba_body, x);
-    g_ba_body.push(NBT_TAG_INT);
-    codec::write_string(g_ba_body, "y");
-    codec::write_zigzag32(g_ba_body, y);
-    g_ba_body.push(NBT_TAG_INT);
-    codec::write_string(g_ba_body, "z");
-    codec::write_zigzag32(g_ba_body, z);
-    g_ba_body.push(NBT_TAG_BYTE);
-    codec::write_string(g_ba_body, "isMovable");
-    g_ba_body.push(1);
+    bpba_write_nbt_header(g_ba_body, "Chest", x, y, z);
     g_ba_body.push(NBT_TAG_BYTE);
     codec::write_string(g_ba_body, "pairlead");
     if is_lead {

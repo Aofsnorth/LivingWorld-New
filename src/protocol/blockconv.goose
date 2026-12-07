@@ -85,6 +85,7 @@ const BR_HANGING_SIGN_BASES: u32[13] = [
 ];
 
 fn map_java_stairs_to_bedrock(off: u16, br_base: u32) -> u32 {
+    if off >= 80 { return br_base; }
     let facing_idx = off / 20; // 0=north, 1=south, 2=west, 3=east
     let rem = off % 20;
     let upside_down: u32 = if rem < 10 { 1 } else { 0 };
@@ -94,6 +95,7 @@ fn map_java_stairs_to_bedrock(off: u16, br_base: u32) -> u32 {
 }
 
 fn map_bedrock_stairs_to_java(off: u32, java_base: u16) -> u16 {
+    if off >= 40 { return blocks::AIR; }
     let shape = (off / 8) as u16;
     let rem = off % 8;
     let upside_down = rem / 4;
@@ -162,6 +164,7 @@ extern fn c_skin_resource_patch_len() -> i64 = "lw_br2225_skin_resource_patch_le
 extern fn c_append_skin_resource_patch(out: u8[>..]&) = "lw_br2225_append_skin_resource_patch";
 
 fn canonical_to_java(canonical: u16) -> i32 {
+    if canonical >= blocks::state_count() { return blocks::AIR; }
     return canonical;
 }
 

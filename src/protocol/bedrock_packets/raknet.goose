@@ -301,10 +301,12 @@ fn decompress_game_batch(batch: const u8[:], out_inner: u8[>..]&) -> bool {
         return net::flate_decompress_limit(batch[2..], RAK_MAX_DECOMPRESS_BYTES, out_inner);
     }
     if alg == 0xFF {
+        if batch.len - 2 > RAK_MAX_DECOMPRESS_BYTES { return false; }
         out_inner.append(batch[2..]);
         return true;
     }
     // Pre-NetworkSettings raw batch (no algorithm byte)
+    if batch.len - 1 > RAK_MAX_DECOMPRESS_BYTES { return false; }
     out_inner.append(batch[1..]);
     return true;
 }

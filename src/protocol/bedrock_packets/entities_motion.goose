@@ -11,16 +11,29 @@ import protocol.bedrock_packets.entities_items;
 // Module-level non-aliasing scratch buffer for 20 Hz movement/velocity packet bodies.
 var g_bmotion_body: u8[>..] = [];
 
+fn bpem_finite_f32(v: f32) -> f32 {
+    if !is_finite(v) { return 0.0; }
+    return v;
+}
+
+fn bpem_read_bool_byte(payload: const u8[:], off: i64) -> bool, bool {
+    if off < 0 || off >= payload.len { return false, false; }
+    let b = payload[off];
+    if b > 1 { return false, false; }
+    return b == 1, true;
+}
+
 // Exact Protocol 2225 MovePlayer (0x13) with Optional[TeleportData] before Tick.
 fn encode_move_player_tick(out: u8[>..]&, runtime_id: u64, x: f32, y: f32, z: f32, pitch: f32, yaw: f32, on_ground: bool, tick: u64) {
+    let safe_yaw = bpem_finite_f32(yaw);
     g_bmotion_body.clear();
     codec::write_i64(g_bmotion_body, runtime_id as! i64);
-    binary::write_f32le(g_bmotion_body, x);
-    binary::write_f32le(g_bmotion_body, y);
-    binary::write_f32le(g_bmotion_body, z);
-    binary::write_f32le(g_bmotion_body, pitch);
-    binary::write_f32le(g_bmotion_body, yaw);
-    binary::write_f32le(g_bmotion_body, yaw); // head yaw
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(x));
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(y));
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(z));
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(pitch));
+    binary::write_f32le(g_bmotion_body, safe_yaw);
+    binary::write_f32le(g_bmotion_body, safe_yaw); // head yaw
     g_bmotion_body.push(0); // mode = normal
     g_bmotion_body.push(if on_ground { 1 } else { 0 });
     codec::write_i64(g_bmotion_body, 0); // ridden entity runtime id
@@ -34,14 +47,15 @@ fn encode_move_player(out: u8[>..]&, runtime_id: u64, x: f32, y: f32, z: f32, pi
 }
 
 fn encode_move_player_teleport(out: u8[>..]&, runtime_id: u64, x: f32, eye_y: f32, z: f32, pitch: f32, yaw: f32) {
+    let safe_yaw = bpem_finite_f32(yaw);
     g_bmotion_body.clear();
     codec::write_i64(g_bmotion_body, runtime_id as! i64);
-    binary::write_f32le(g_bmotion_body, x);
-    binary::write_f32le(g_bmotion_body, eye_y);
-    binary::write_f32le(g_bmotion_body, z);
-    binary::write_f32le(g_bmotion_body, pitch);
-    binary::write_f32le(g_bmotion_body, yaw);
-    binary::write_f32le(g_bmotion_body, yaw);
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(x));
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(eye_y));
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(z));
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(pitch));
+    binary::write_f32le(g_bmotion_body, safe_yaw);
+    binary::write_f32le(g_bmotion_body, safe_yaw);
     g_bmotion_body.push(2); // MoveModeTeleport = 2
     g_bmotion_body.push(1); // OnGround = true
     codec::write_i64(g_bmotion_body, 0);
@@ -67,11 +81,11 @@ fn encode_move_actor_delta_pos(
     g_bmotion_body.clear();
     codec::write_i64(g_bmotion_body, runtime_id as! i64);
     g_bmotion_body.push(1); // Optional[PositionX] = present
-    binary::write_f32le(g_bmotion_body, x);
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(x));
     g_bmotion_body.push(1); // Optional[PositionY] = present
-    binary::write_f32le(g_bmotion_body, y);
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(y));
     g_bmotion_body.push(1); // Optional[PositionZ] = present
-    binary::write_f32le(g_bmotion_body, z);
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(z));
     g_bmotion_body.push(0); // Optional[RotationX] = absent
     g_bmotion_body.push(0); // Optional[RotationY] = absent
     g_bmotion_body.push(0); // Optional[RotationYHead] = absent
@@ -112,9 +126,9 @@ fn encode_move_actor_absolute_rot(
     g_bmotion_body.clear();
     codec::write_i64(g_bmotion_body, runtime_id as! i64);
     g_bmotion_body.push(if on_ground { 0x01 } else { 0x00 });
-    binary::write_f32le(g_bmotion_body, x);
-    binary::write_f32le(g_bmotion_body, y);
-    binary::write_f32le(g_bmotion_body, z);
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(x));
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(y));
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(z));
     g_bmotion_body.push(br_deg_to_angle_byte(pitch));
     g_bmotion_body.push(br_deg_to_angle_byte(yaw));
     g_bmotion_body.push(br_deg_to_angle_byte(head_yaw));
@@ -138,9 +152,9 @@ fn encode_move_actor_absolute(
 fn encode_set_actor_motion(out: u8[>..]&, runtime_id: u64, vx: f32, vy: f32, vz: f32, tick: u64) {
     g_bmotion_body.clear();
     codec::write_i64(g_bmotion_body, runtime_id as! i64);
-    binary::write_f32le(g_bmotion_body, vx);
-    binary::write_f32le(g_bmotion_body, vy);
-    binary::write_f32le(g_bmotion_body, vz);
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(vx));
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(vy));
+    binary::write_f32le(g_bmotion_body, bpem_finite_f32(vz));
     codec::write_i64(g_bmotion_body, tick as! i64);
     wrap_game_batch(out, PK_SET_ACTOR_MOTION, g_bmotion_body);
 }
@@ -280,8 +294,8 @@ fn decode_player_auth_input_strict(payload: const u8[:]) -> AuthInput, bool {
     var flags: u64 = 0;
     for _ in cnt {
         let fid, nf, okf = codec::read_zigzag32(payload, off);
-        if !okf { return a, false; }
-        if fid >= 0 && fid < 64 {
+        if !okf || fid < 0 { return a, false; }
+        if fid < 64 {
             flags = flags | ((1 as u64) << (fid as u64));
         }
         off += nf;
@@ -313,7 +327,8 @@ fn decode_player_auth_input_strict(payload: const u8[:]) -> AuthInput, bool {
 
     // #11 Optional[ItemInteractionData]
     if off + 1 <= payload.len {
-        let has_item_tx = payload[off] != 0;
+        let has_item_tx, ok_itx = bpem_read_bool_byte(payload, off);
+        if !ok_itx { return a, false; }
         off++;
         if has_item_tx {
             // PlayerInventoryAction prefix: LegacyRequestID(zz32), Optional[LegacySetItemSlots], Actions([]),
@@ -322,7 +337,8 @@ fn decode_player_auth_input_strict(payload: const u8[:]) -> AuthInput, bool {
             let _, nlr, oklr = codec::read_zigzag32(payload, off);
             if !oklr || off + nlr + 1 > payload.len { return a, false; }
             off += nlr;
-            let has_ls = payload[off] != 0;
+            let has_ls, ok_ls = bpem_read_bool_byte(payload, off);
+            if !ok_ls { return a, false; }
             off++;
             if has_ls {
                 let lcnt, nlc, oklc = codec::read_i32(payload, off);
@@ -332,8 +348,11 @@ fn decode_player_auth_input_strict(payload: const u8[:]) -> AuthInput, bool {
                     if off + 1 > payload.len { return a, false; }
                     off++; // ContainerID
                     let slen, nsl, oksl = codec::read_i32(payload, off);
-                    if !oksl || slen < 0 || off + nsl + slen > payload.len { return a, false; }
-                    off += nsl + slen;
+                    if !oksl || slen < 0 { return a, false; }
+                    off += nsl;
+                    let slen64: i64 = slen;
+                    if slen64 > payload.len - off { return a, false; }
+                    off += slen64;
                 }
             }
             let acnt, nac, okac = codec::read_i32(payload, off);
@@ -343,15 +362,15 @@ fn decode_player_auth_input_strict(payload: const u8[:]) -> AuthInput, bool {
                 let _, ns1, oks1 = codec::read_i32(payload, off);
                 if !oks1 { return a, false; }
                 off += ns1;
-                if off >= payload.len { return a, false; }
-                let hw = payload[off] != 0;
+                let hw, ok_hw = bpem_read_bool_byte(payload, off);
+                if !ok_hw { return a, false; }
                 off++;
                 if hw {
                     if off >= payload.len { return a, false; }
                     off++;
                 }
-                if off >= payload.len { return a, false; }
-                let hf = payload[off] != 0;
+                let hf, ok_hf = bpem_read_bool_byte(payload, off);
+                if !ok_hf { return a, false; }
                 off++;
                 if hf {
                     let _, nf, okf = codec::read_i32(payload, off);
@@ -417,7 +436,8 @@ fn decode_player_auth_input_strict(payload: const u8[:]) -> AuthInput, bool {
 
     // #12 Optional[ItemStackRequest]
     if off + 1 <= payload.len {
-        let has_stack_req = payload[off] != 0;
+        let has_stack_req, ok_hsr = bpem_read_bool_byte(payload, off);
+        if !ok_hsr { return a, false; }
         off++;
         if has_stack_req {
             let sr_off = off;
@@ -430,7 +450,8 @@ fn decode_player_auth_input_strict(payload: const u8[:]) -> AuthInput, bool {
 
     // #13 Optional[BlockActions]
     if off + 1 <= payload.len {
-        let has_blk_acts = payload[off] != 0;
+        let has_blk_acts, ok_hba = bpem_read_bool_byte(payload, off);
+        if !ok_hba { return a, false; }
         off++;
         if has_blk_acts {
             let bacnt, nba, okba = codec::read_i32(payload, off);
@@ -470,7 +491,8 @@ fn decode_player_auth_input_strict(payload: const u8[:]) -> AuthInput, bool {
     // #14 VehicleRotation [OPT], #15 ClientPredictedVehicle [OPT],
     // #16 AnalogMoveVector(Vec2), #17 CameraOrientation(Vec3), #18 RawMoveVector(Vec2).
     if off + 1 <= payload.len {
-        let has_vrot = payload[off] != 0;
+        let has_vrot, ok_hvrot = bpem_read_bool_byte(payload, off);
+        if !ok_hvrot { return a, false; }
         off++;
         if has_vrot {
             if off + 8 > payload.len { return a, false; }
@@ -481,7 +503,8 @@ fn decode_player_auth_input_strict(payload: const u8[:]) -> AuthInput, bool {
         }
     }
     if off + 1 <= payload.len {
-        let has_veh = payload[off] != 0;
+        let has_veh, ok_hveh = bpem_read_bool_byte(payload, off);
+        if !ok_hveh { return a, false; }
         off++;
         if has_veh {
             let _, nv, okv = codec::read_zigzag64(payload, off);
@@ -490,7 +513,7 @@ fn decode_player_auth_input_strict(payload: const u8[:]) -> AuthInput, bool {
         }
     }
     if off < payload.len {
-        if off + 28 > payload.len { return a, false; }
+        if off + 28 != payload.len { return a, false; }
         let amx, oamx = binary::read_f32le(payload, off);
         let amz, oamz = binary::read_f32le(payload, off + 4);
         let cx, ocx = binary::read_f32le(payload, off + 8);

@@ -204,16 +204,16 @@ fn copy_limited128(dst: u8[..128]&, src: const u8[:]) {
 fn add_op(cfg: Config&, username: const u8[:]) {
     let clean = trim_ws(username);
     if clean.len == 0 { return; }
+    var entry: u8[..32] = "";
+    copy_limited32(entry, clean);
     for existing in cfg.ops {
-        if eq_ignore_case(existing, clean) { return; }
+        if eq_ignore_case(existing, entry) { return; }
     }
     if cfg.ops.len < MAX_CONFIG_OPS {
-        var entry: u8[..32] = "";
-        copy_limited32(entry, clean);
         cfg.ops.push(entry);
     }
     if cfg.default_op.len == 0 {
-        copy_limited32(cfg.default_op, clean);
+        copy_limited32(cfg.default_op, entry);
     }
 }
 
