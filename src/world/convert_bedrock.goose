@@ -2,8 +2,10 @@
 //
 // Public invariants:
 // - LevelDB chunk keys are 9/10 bytes for Overworld (`dim_id == 0`) and 13/14 bytes for Nether/End (`dim_id != 0`).
-// - `decode_leveldat_header` strictly validates `storage_version == BEDROCK_LEVELDAT_STORAGE_VERSION (10)`,
-//   non-negative `payload_len`, and `8 + payload_len <= raw.len`.
+// - Subchunk keys (`has_subchunk == true`) require `tag == LDB_TAG_SUBCHUNK_PREFIX` and dimension-bounded `subchunk_y`
+//   (Overworld `-4..=19`, Nether `0..=7`, End `0..=15`); invalid inputs write nothing.
+// - `encode_leveldat_header` rejects negative `payload_len`; `decode_leveldat_header` strictly validates
+//   `storage_version == BEDROCK_LEVELDAT_STORAGE_VERSION (10)`, non-negative `payload_len`, and `8 + payload_len <= raw.len`.
 namespace worldconvert_bedrock;
 
 import std;
@@ -14,6 +16,14 @@ const BEDROCK_LEVELDAT_STORAGE_VERSION: i32         = 10;
 const BEDROCK_INVENTORY_VERSION:        const u8[:] = "1.26.66";
 const BEDROCK_CHUNK_VERSION:            u8          = 40;
 const BEDROCK_SUBCHUNK_VERSION:         u8          = 9;
+
+// Bedrock 26.66 (Protocol 2225) per-dimension subchunk Y bounds (inclusive)
+const BEDROCK_OVERWORLD_MIN_SUBCHUNK: i8 = -4; // Y = -64..-49
+const BEDROCK_OVERWORLD_MAX_SUBCHUNK: i8 = 19; // Y = 304..319
+const BEDROCK_NETHER_MIN_SUBCHUNK:    i8 = 0;  // Y = 0..15
+const BEDROCK_NETHER_MAX_SUBCHUNK:    i8 = 7;  // Y = 112..127
+const BEDROCK_END_MIN_SUBCHUNK:       i8 = 0;  // Y = 0..15
+const BEDROCK_END_MAX_SUBCHUNK:       i8 = 15; // Y = 240..255
 
 // Bedrock LevelDB chunk record tags
 const LDB_TAG_DATA_3D:         u8 = 43; // 0x2B (Heightmap + 3D Biomes)
@@ -31,6 +41,20 @@ fn java_dim_to_bedrock_dim(dim_id: i32) -> i32, bool {
     return 0, false;
 }
 
+// Validates Bedrock 26.66 subchunk Y index against per-dimension vertical bounds.
+fn is_valid_bedrock_subchunk_y(bdim: i32, subchunk_y: i8) -> bool {
+    if bdim == 0 {
+        return subchunk_y >= BEDROCK_OVERWORLD_MIN_SUBCHUNK && subchunk_y <= BEDROCK_OVERWORLD_MAX_SUBCHUNK;
+    }
+    if bdim == 1 {
+        return subchunk_y >= BEDROCK_NETHER_MIN_SUBCHUNK && subchunk_y <= BEDROCK_NETHER_MAX_SUBCHUNK;
+    }
+    if bdim == 2 {
+        return subchunk_y >= BEDROCK_END_MIN_SUBCHUNK && subchunk_y <= BEDROCK_END_MAX_SUBCHUNK;
+    }
+    return false;
+}
+
 // Encodes a canonical Bedrock LevelDB key:
 // Overworld (dim == 0): [cx:i32le][cz:i32le][tag:u8] (+ [subchunk_y:i8] if has_subchunk) -> 9 or 10 bytes
 // Nether/End (dim != 0): [cx:i32le][cz:i32le][bdim:i32le][tag:u8] (+ [subchunk_y:i8] if has_subchunk) -> 13 or 14 bytes
@@ -45,6 +69,9 @@ fn encode_leveldb_chunk_key(
 ) {
     let bdim, ok = java_dim_to_bedrock_dim(dim_id);
     if !ok { return; }
+    if has_subchunk && (tag != LDB_TAG_SUBCHUNK_PREFIX || !is_valid_bedrock_subchunk_y(bdim, subchunk_y)) {
+        return;
+    }
     binary::write_i32le(out, cx);
     binary::write_i32le(out, cz);
     if bdim != 0 {
@@ -62,6 +89,7 @@ struct BedrockLevelDatHeader {
 }
 
 fn encode_leveldat_header(payload_len: i32, out: u8[>..]&) {
+    if payload_len < 0 { return; }
     binary::write_i32le(out, BEDROCK_LEVELDAT_STORAGE_VERSION);
     binary::write_i32le(out, payload_len);
 }
@@ -93,7 +121,7 @@ fn java_meta_to_bedrock(m: persistence::LevelMeta) -> BedrockWorldMeta {
         time:            m.daytime,
         rain_level:      if m.raining { 1.0 } else { 0.0 },
         lightning_level: if m.thundering { 1.0 } else { 0.0 },
-        java_data_ver:   m.data_version,
+        java_data_ver:   if m.data_version > 0 { m.data_version } else { persistence::JAVA_26_3_DATA_VERSION },
     };
 }
 

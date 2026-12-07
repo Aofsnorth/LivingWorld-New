@@ -12,6 +12,13 @@ import gameplay.blocks;
 import world.chunk;
 import world.light.core;
 
+// Hard upper bound for incremental 3x3 BFS queues (> 48 * 48 * 384 = 884,736 cells).
+const MAX_LIGHT_BFS_QUEUE: i64 = 1048576;
+
+fn clamp_light_level(v: u8) -> u8 {
+    return if v > 15 { 15 } else { v };
+}
+
 // Incremental cross-chunk Darkness-BFS + Propagation-BFS relight for a single block change at
 // local (lx, y, lz) in center chunk `grid[4]`. Eliminates ghost light across chunk borders.
 // Sets bit `slot` (0..8) in `touched_mask` for every chunk whose light changed.
@@ -40,10 +47,10 @@ fn relight_block_change_3x3(
     if old_state == new_state {
         return false;
     }
-    let old_op = blocks::light_opacity(old_state);
-    let new_op = blocks::light_opacity(new_state);
-    let old_em = blocks::light_emission(old_state);
-    let new_em = blocks::light_emission(new_state);
+    let old_op = clamp_light_level(blocks::light_opacity(old_state));
+    let new_op = clamp_light_level(blocks::light_opacity(new_state));
+    let old_em = clamp_light_level(blocks::light_emission(old_state));
+    let new_em = clamp_light_level(blocks::light_emission(new_state));
     if old_op == new_op && old_em == new_em {
         return false;
     }
@@ -62,7 +69,7 @@ fn relight_block_change_3x3(
         g_rem_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: old_bl });
 
         var rhead: i64 = 0;
-        while rhead < g_rem_q.len {
+        while rhead < g_rem_q.len && rhead < MAX_LIGHT_BFS_QUEUE {
             let cur = g_rem_q[rhead];
             rhead++;
             if cur.level == 0 { continue; }
@@ -79,12 +86,14 @@ fn relight_block_change_3x3(
                 if nl < cur.level {
                     chunk::set_block_light_idx(cs[nci], nidx, 0);
                     touched_mask |= (1 as u16) << (slot as u16);
-                    g_rem_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
-                    let nem = blocks::light_emission(chunk::get_block_idx(cs[nci], nidx));
-                    if nem > 0 {
+                    if g_rem_q.len < MAX_LIGHT_BFS_QUEUE {
+                        g_rem_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
+                    }
+                    let nem = clamp_light_level(blocks::light_emission(chunk::get_block_idx(cs[nci], nidx)));
+                    if nem > 0 && g_emit_q.len < MAX_LIGHT_BFS_QUEUE {
                         g_emit_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nem });
                     }
-                } else {
+                } else if nl > 1 && g_blk_q.len < MAX_LIGHT_BFS_QUEUE {
                     g_blk_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
                 }
             }
@@ -93,13 +102,16 @@ fn relight_block_change_3x3(
 
     // Re-seed any surviving emitters inside the cleared region
     for emn in g_emit_q {
+        if emn.y < min_y || emn.y > max_y { continue; }
         let slot, nci, nlx, nlz = nb_resolve_slot(grid, emn.x, emn.z);
         if nci >= 0 && nci < cs.len && cs[nci].dim == center_dim {
             let nidx = chunk::block_index(nlx, emn.y, nlz);
             if chunk::try_raise_block_light_idx(cs[nci], nidx, emn.level) {
                 touched_mask |= (1 as u16) << (slot as u16);
             }
-            g_blk_q.push(emn);
+            if emn.level > 1 && g_blk_q.len < MAX_LIGHT_BFS_QUEUE {
+                g_blk_q.push(emn);
+            }
         }
     }
 
@@ -107,7 +119,9 @@ fn relight_block_change_3x3(
         if chunk::try_raise_block_light_idx(cs[center_idx], cidx, new_em) {
             touched_mask |= (1 as u16) << 4;
         }
-        g_blk_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: new_em });
+        if new_em > 1 && g_blk_q.len < MAX_LIGHT_BFS_QUEUE {
+            g_blk_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: new_em });
+        }
     }
 
     // If cell became more transparent (or stayed non-opaque), seed from its 6 neighbors
@@ -120,17 +134,17 @@ fn relight_block_change_3x3(
             let nci, nlx, nlz = nb_resolve(grid, nx, nz);
             if nci < 0 || nci >= cs.len || cs[nci].dim != center_dim { continue; }
             let nl = chunk::get_block_light_idx(cs[nci], chunk::block_index(nlx, ny, nlz));
-            if nl > 1 {
+            if nl > 1 && g_blk_q.len < MAX_LIGHT_BFS_QUEUE {
                 g_blk_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
             }
         }
     }
 
     var bhead: i64 = 0;
-    while bhead < g_blk_q.len {
+    while bhead < g_blk_q.len && bhead < MAX_LIGHT_BFS_QUEUE {
         let cur = g_blk_q[bhead];
         bhead++;
-        if cur.level <= 1 { continue; }
+        if cur.level <= 1 || cur.y < min_y || cur.y > max_y { continue; }
         let cci, clx, clz = nb_resolve(grid, cur.x, cur.z);
         if cci < 0 || cci >= cs.len || cs[cci].dim != center_dim { continue; }
         if chunk::get_block_light_idx(cs[cci], chunk::block_index(clx, cur.y, clz)) != cur.level { continue; }
@@ -149,7 +163,7 @@ fn relight_block_change_3x3(
             let next_lvl = cur.level - loss;
             if chunk::try_raise_block_light_idx(cs[nci], nidx, next_lvl) {
                 touched_mask |= (1 as u16) << (slot as u16);
-                if next_lvl > 1 {
+                if next_lvl > 1 && g_blk_q.len < MAX_LIGHT_BFS_QUEUE {
                     g_blk_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: next_lvl });
                 }
             }
@@ -177,7 +191,7 @@ fn relight_block_change_3x3(
                 g_rem_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: old_sl });
 
                 var srhead: i64 = 0;
-                while srhead < g_rem_q.len {
+                while srhead < g_rem_q.len && srhead < MAX_LIGHT_BFS_QUEUE {
                     let cur = g_rem_q[srhead];
                     srhead++;
                     if cur.level == 0 { continue; }
@@ -196,16 +210,18 @@ fn relight_block_change_3x3(
                         if should_clear {
                             chunk::set_sky_light_idx(cs[nci], nidx, 0);
                             touched_mask |= (1 as u16) << (slot as u16);
-                            g_rem_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
+                            if g_rem_q.len < MAX_LIGHT_BFS_QUEUE {
+                                g_rem_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
+                            }
                             // Re-seed cleared non-opaque top cells from implicit sky=15 above world top.
                             if ny == max_y {
-                                let top_op = blocks::light_opacity(chunk::get_block_idx(cs[nci], nidx));
-                                if top_op < 15 {
+                                let top_op = clamp_light_level(blocks::light_opacity(chunk::get_block_idx(cs[nci], nidx)));
+                                if top_op < 15 && g_emit_q.len < MAX_LIGHT_BFS_QUEUE {
                                     let top_sl = 15 - top_op;
                                     g_emit_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: top_sl });
                                 }
                             }
-                        } else {
+                        } else if nl > 1 && g_sky_q.len < MAX_LIGHT_BFS_QUEUE {
                             g_sky_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
                         }
                     }
@@ -213,13 +229,14 @@ fn relight_block_change_3x3(
             }
             // Restore implicit world-top sky sources cleared by darkness BFS.
             for emn in g_emit_q {
+                if emn.y < min_y || emn.y > max_y { continue; }
                 let slot, nci, nlx, nlz = nb_resolve_slot(grid, emn.x, emn.z);
                 if nci >= 0 && nci < cs.len && cs[nci].dim == center_dim {
                     let nidx = chunk::block_index(nlx, emn.y, nlz);
                     if chunk::try_raise_sky_light_idx(cs[nci], nidx, emn.level) {
                         touched_mask |= (1 as u16) << (slot as u16);
                     }
-                    if emn.level > 1 {
+                    if emn.level > 1 && g_sky_q.len < MAX_LIGHT_BFS_QUEUE {
                         g_sky_q.push(emn);
                     }
                 }
@@ -237,7 +254,7 @@ fn relight_block_change_3x3(
                     if chunk::try_raise_sky_light_idx(cs[center_idx], cidx, filtered) {
                         touched_mask |= (1 as u16) << 4;
                     }
-                    if filtered > 1 {
+                    if filtered > 1 && g_sky_q.len < MAX_LIGHT_BFS_QUEUE {
                         g_sky_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: filtered });
                     }
                 }
@@ -249,7 +266,7 @@ fn relight_block_change_3x3(
                     let nci, nlx, nlz = nb_resolve(grid, nx, nz);
                     if nci < 0 || nci >= cs.len || cs[nci].dim != center_dim { continue; }
                     let nl = chunk::get_sky_light_idx(cs[nci], chunk::block_index(nlx, ny, nlz));
-                    if nl > 1 {
+                    if nl > 1 && g_sky_q.len < MAX_LIGHT_BFS_QUEUE {
                         g_sky_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
                     }
                 }
@@ -267,7 +284,7 @@ fn relight_block_change_3x3(
                         if chunk::try_raise_sky_light_idx(cs[center_idx], col_idx, filtered) {
                             touched_mask |= (1 as u16) << 4;
                         }
-                        if filtered > 1 {
+                        if filtered > 1 && g_sky_q.len < MAX_LIGHT_BFS_QUEUE {
                             g_sky_q.push(LightNode { x: lx as i16, y: cy as i16, z: lz as i16, level: filtered });
                         }
                         break;
@@ -275,7 +292,9 @@ fn relight_block_change_3x3(
                     if chunk::try_raise_sky_light_idx(cs[center_idx], col_idx, 15) {
                         touched_mask |= (1 as u16) << 4;
                     }
-                    g_sky_q.push(LightNode { x: lx as i16, y: cy as i16, z: lz as i16, level: 15 });
+                    if g_sky_q.len < MAX_LIGHT_BFS_QUEUE {
+                        g_sky_q.push(LightNode { x: lx as i16, y: cy as i16, z: lz as i16, level: 15 });
+                    }
                     cy--;
                     col_idx -= 256;
                 }
@@ -286,7 +305,7 @@ fn relight_block_change_3x3(
                     if chunk::try_raise_sky_light_idx(cs[center_idx], cidx, filtered) {
                         touched_mask |= (1 as u16) << 4;
                     }
-                    if filtered > 1 {
+                    if filtered > 1 && g_sky_q.len < MAX_LIGHT_BFS_QUEUE {
                         g_sky_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: filtered });
                     }
                 }
@@ -299,17 +318,17 @@ fn relight_block_change_3x3(
                 let nci, nlx, nlz = nb_resolve(grid, nx, nz);
                 if nci < 0 || nci >= cs.len || cs[nci].dim != center_dim { continue; }
                 let nl = chunk::get_sky_light_idx(cs[nci], chunk::block_index(nlx, ny, nlz));
-                if nl > 1 {
+                if nl > 1 && g_sky_q.len < MAX_LIGHT_BFS_QUEUE {
                     g_sky_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
                 }
             }
         }
 
         var shead: i64 = 0;
-        while shead < g_sky_q.len {
+        while shead < g_sky_q.len && shead < MAX_LIGHT_BFS_QUEUE {
             let cur = g_sky_q[shead];
             shead++;
-            if cur.level <= 1 { continue; }
+            if cur.level <= 1 || cur.y < min_y || cur.y > max_y { continue; }
             let cci, clx, clz = nb_resolve(grid, cur.x, cur.z);
             if cci < 0 || cci >= cs.len || cs[cci].dim != center_dim { continue; }
             if chunk::get_sky_light_idx(cs[cci], chunk::block_index(clx, cur.y, clz)) != cur.level { continue; }
@@ -328,7 +347,7 @@ fn relight_block_change_3x3(
                 let next_lvl = cur.level - loss;
                 if chunk::try_raise_sky_light_idx(cs[nci], nidx, next_lvl) {
                     touched_mask |= (1 as u16) << (slot as u16);
-                    if next_lvl > 1 {
+                    if next_lvl > 1 && g_sky_q.len < MAX_LIGHT_BFS_QUEUE {
                         g_sky_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: next_lvl });
                     }
                 }

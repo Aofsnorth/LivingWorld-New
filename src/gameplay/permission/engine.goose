@@ -267,11 +267,10 @@ fn set_user_permission(eng: Engine&, username: const u8[:], node: const u8[:], a
 
 fn unset_user_permission(eng: Engine&, username: const u8[:], node: const u8[:]) -> bool {
     let idx = find_user_index(eng, username);
-    var norm: u8[..64] = "";
-    copy_norm64(norm, node);
-    if idx < 0 || norm.len == 0 { return false; }
+    let rule = make_rule(node, false);
+    if idx < 0 || rule.node.len == 0 { return false; }
     for i in eng.users[idx].permissions.len {
-        if eng.users[idx].permissions[i].node == norm {
+        if eng.users[idx].permissions[i].node == rule.node {
             let last = eng.users[idx].permissions.len - 1;
             if i != last {
                 eng.users[idx].permissions[i] = eng.users[idx].permissions[last];
@@ -480,5 +479,3 @@ fn prefix(eng: Engine&, username: const u8[:], out: u8[>..]&) -> bool {
     out.append(p);
     return out.len > 0;
 }
-
-// Serialize Engine state to formatted permissions.json document.

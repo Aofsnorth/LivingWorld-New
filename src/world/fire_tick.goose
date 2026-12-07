@@ -18,6 +18,7 @@ import world.world;
 import world.fire_flammability;
 
 fn is_infiniburn_block(dim: i32, block_id: u16) -> bool {
+    if blocks::is_air_like(block_id) { return false; }
     if block_id == blocks::NETHERRACK || block_id == blocks::MAGMA_BLOCK {
         return true;
     }
@@ -34,6 +35,7 @@ fn is_infiniburn_block(dim: i32, block_id: u16) -> bool {
 
 // Vanilla #soul_fire_base_blocks tag: soul_sand and soul_soil.
 fn is_soul_fire_base(block_id: u16) -> bool {
+    if blocks::is_air_like(block_id) { return false; }
     if block_id == blocks::SOUL_SAND { return true; }
     var name: u8[>..] = [];
     blocks::append_name(block_id, name);
@@ -53,11 +55,13 @@ fn fire_age(block_id: u16) -> i32 {
             var val: i32 = 0;
             var any = false;
             while pos < st.len && st[pos] >= 48 && st[pos] <= 57 {
-                val = val * 10 + (st[pos] - 48);
+                if val <= FIRE_MAX_AGE {
+                    val = val * 10 + (st[pos] - 48);
+                }
                 any = true;
                 pos++;
             }
-            if any { return val; }
+            if any { return clamp_age(val); }
             return 0;
         }
         i++;
@@ -108,7 +112,7 @@ fn fire_state_id(age: i32, east: bool, north: bool, south: bool, up: bool, west:
     );
     let sid = blocks::id_by_state_str(s);
     var out: u16 = 0;
-    if sid >= 0 {
+    if sid >= 0 && sid <= 65535 {
         out = sid as u16;
     } else {
         if g_fire_default_id == 0 {
@@ -247,7 +251,7 @@ fn is_humid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let cx = world::floor_div16(x);
     let cz = world::floor_div16(z);
     let cidx = world::find_chunk_dim(w, dim, cx, cz);
-    if cidx < 0 { return false; }
+    if cidx < 0 || cidx >= w.chunks.len { return false; }
     let biome = chunk::get_biome_3d(w.chunks[cidx], x - cx * 16, y, z - cz * 16);
     var bname: u8[>..] = [];
     blocks::append_biome_name(biome, bname);
@@ -260,7 +264,7 @@ fn is_raining_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let cx = world::floor_div16(x);
     let cz = world::floor_div16(z);
     let cidx = world::find_chunk_dim(w, dim, cx, cz);
-    if cidx < 0 { return false; }
+    if cidx < 0 || cidx >= w.chunks.len { return false; }
     let lx = x - cx * 16;
     let lz = z - cz * 16;
     let mb = chunk::motion_blocking_y(w.chunks[cidx], lx, lz);
@@ -325,11 +329,12 @@ fn try_burn_neighbor(
     let nb, ok = world::get_block_if_loaded_dim(w, dim, nx, ny, nz);
     if !ok || chance <= 0 { return; }
     // Vanilla FireBlock.checkBurnOut always consumes `random.nextInt(chance)` even when burn_odds == 0.
+    let safe_age = clamp_age(age);
     let burn = burn_odds_of(nb);
     if java_rng_next_int(r, chance) < burn {
         let tnt = is_tnt_block(nb);
-        if java_rng_next_int(r, age + 10) < 5 && !is_raining_at(w, dim, nx, ny, nz) {
-            let spread_age = clamp_age(age + java_rng_next_int(r, 5) / 4);
+        if java_rng_next_int(r, safe_age + 10) < 5 && !is_raining_at(w, dim, nx, ny, nz) {
+            let spread_age = clamp_age(safe_age + java_rng_next_int(r, 5) / 4);
             let fstate = fire_state_with_age(w, dim, nx, ny, nz, spread_age);
             world::set_block_dim(w, dim, nx, ny, nz, fstate);
             res.fires_spread++;
@@ -393,8 +398,7 @@ fn tick_fire_block(
     res.new_age = age;
 
     // 4. Rain extinguish check (non-infiniburn fire exposed to or adjacent to rain).
-    let near_rain = is_near_rain(w, dim, x, y, z);
-    if !infiniburn && near_rain && java_rng_next_float(r) < rain_extinguish_probability(age) {
+    if !infiniburn && is_near_rain(w, dim, x, y, z) && java_rng_next_float(r) < rain_extinguish_probability(age) {
         world::set_block_dim(w, dim, x, y, z, blocks::AIR);
         res.extinguished = true;
         return res;
@@ -437,6 +441,7 @@ fn tick_fire_block(
 
     // 8. Spread fire across 3x6x3 volume (dx in -1..1, dz in -1..1, dy in -1..4).
     let is_raining_world = dim == world::DIM_OVERWORLD && w.weather_state.phase != weather::Phase.Clear;
+    let diff = if w.difficulty < 0 { 0 } else if w.difficulty > 3 { 3 } else { w.difficulty };
     var dx: i32 = -1;
     while dx <= 1 {
         var dz: i32 = -1;
@@ -455,7 +460,7 @@ fn tick_fire_block(
                     if tok && blocks::is_air_like(target) {
                         let enc = max_neighbor_encouragement(w, dim, nx, ny, nz);
                         if enc > 0 {
-                            var spread_chance = (enc + 40 + w.difficulty * 7) / (age + 30);
+                            var spread_chance = (enc + 40 + diff * 7) / (age + 30);
                             if is_humid_at(w, dim, nx, ny, nz) { spread_chance /= 2; }
                             if spread_chance > 0
                                 && java_rng_next_int(r, threshold) <= spread_chance

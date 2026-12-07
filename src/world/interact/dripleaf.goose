@@ -24,6 +24,7 @@ const DRIPLEAF_FULL:     u8 = 3;
 const DRIPLEAF_UNSTABLE_TICKS: i64 = 10;
 const DRIPLEAF_PARTIAL_TICKS:  i64 = 10;
 const DRIPLEAF_FULL_TICKS:     i64 = 100;
+const DRIPLEAF_MAX_ACTIVE:     i64 = 128;
 
 struct DripleafEvent {
     x:             i32      = 0,
@@ -48,9 +49,8 @@ struct DripleafEntry {
     occupied:  bool = false,
 }
 
-var g_dripleafs:                 DripleafEntry[..128] = [];
-var g_big_dripleaf_default_id:   u16                  = 0;
-var g_big_dripleaf_default_init: bool                 = false;
+var g_dripleafs:               DripleafEntry[..128] = [];
+var g_big_dripleaf_default_id: u16                  = 0;
 
 fn reset_dripleaf_state() {
     g_dripleafs.clear();
@@ -62,9 +62,8 @@ fn dripleaf_active_count() -> i64 {
 
 fn is_big_dripleaf(id: u16) -> bool {
     if blocks::is_air_like(id) { return false; }
-    if !g_big_dripleaf_default_init {
+    if g_big_dripleaf_default_id == 0 {
         g_big_dripleaf_default_id = blocks::default_state_id(blocks::id_by_name("minecraft:big_dripleaf"));
-        g_big_dripleaf_default_init = true;
     }
     return g_big_dripleaf_default_id != 0 && blocks::default_state_id(id) == g_big_dripleaf_default_id;
 }
@@ -117,10 +116,32 @@ fn remove_dripleaf_entry(idx: i64) {
     let _ = g_dripleafs.pop();
 }
 
+fn upsert_dripleaf_entry(idx: i64, entry: DripleafEntry) {
+    if idx >= 0 && idx < g_dripleafs.len {
+        g_dripleafs[idx] = entry;
+        return;
+    }
+    if g_dripleafs.len < DRIPLEAF_MAX_ACTIVE {
+        g_dripleafs.push(entry);
+        return;
+    }
+    // Table is full: evict the earliest-expiring entry to avoid thrashing slot 0.
+    var evict_idx: i64 = 0;
+    var min_tick:  i64 = g_dripleafs[0].next_tick;
+    for i in g_dripleafs.len {
+        if g_dripleafs[i].next_tick < min_tick {
+            min_tick = g_dripleafs[i].next_tick;
+            evict_idx = i;
+        }
+    }
+    g_dripleafs[evict_idx] = entry;
+}
+
 fn copy_sound_str48(src: const u8[:]) -> u8[..48] {
     var out: u8[..48] = "";
     for i in src.len {
-        if i < 48 { out.push(src[i]); }
+        if i >= 48 { break; }
+        out.push(src[i]);
     }
     return out;
 }
@@ -229,18 +250,13 @@ fn step_big_dripleaf_dim(
                 next_tick: w.age + DRIPLEAF_UNSTABLE_TICKS,
                 occupied:  true,
             };
-            if idx >= 0 {
-                g_dripleafs[idx] = entry;
-            } else if g_dripleafs.len < 128 {
-                g_dripleafs.push(entry);
-            } else {
-                g_dripleafs[0] = entry;
-            }
+            upsert_dripleaf_entry(idx, entry);
             push_dripleaf_event(out_events, dim, x, y, z, next, true);
             return true;
         }
         if idx >= 0 {
-            g_dripleafs[idx].occupied = true;
+            g_dripleafs[idx].stage = cur_stage;
+            g_dripleafs[idx].occupied = cur_stage != DRIPLEAF_FULL;
         } else if cur_stage == DRIPLEAF_UNSTABLE || cur_stage == DRIPLEAF_PARTIAL {
             let delay = if cur_stage == DRIPLEAF_UNSTABLE { DRIPLEAF_UNSTABLE_TICKS } else { DRIPLEAF_PARTIAL_TICKS };
             let entry = DripleafEntry {
@@ -252,13 +268,29 @@ fn step_big_dripleaf_dim(
                 next_tick: w.age + delay,
                 occupied:  true,
             };
-            if g_dripleafs.len < 128 { g_dripleafs.push(entry); } else { g_dripleafs[0] = entry; }
+            upsert_dripleaf_entry(-1, entry);
+        } else if cur_stage == DRIPLEAF_FULL {
+            let entry = DripleafEntry {
+                dim:       dim,
+                x:         x,
+                y:         y,
+                z:         z,
+                stage:     DRIPLEAF_FULL,
+                next_tick: w.age + DRIPLEAF_FULL_TICKS,
+                occupied:  false,
+            };
+            upsert_dripleaf_entry(-1, entry);
         }
         return false;
     }
 
     // Player stepped off: reset immediately if unstable or partial; full tilt stays until 100-tick timer.
+    if cur_stage == DRIPLEAF_NONE {
+        if idx >= 0 { remove_dripleaf_entry(idx); }
+        return false;
+    }
     if idx >= 0 {
+        g_dripleafs[idx].stage = cur_stage;
         g_dripleafs[idx].occupied = false;
     } else if cur_stage == DRIPLEAF_FULL {
         let entry = DripleafEntry {
@@ -270,7 +302,7 @@ fn step_big_dripleaf_dim(
             next_tick: w.age + DRIPLEAF_FULL_TICKS,
             occupied:  false,
         };
-        if g_dripleafs.len < 128 { g_dripleafs.push(entry); } else { g_dripleafs[0] = entry; }
+        upsert_dripleaf_entry(-1, entry);
     }
     if cur_stage == DRIPLEAF_UNSTABLE || cur_stage == DRIPLEAF_PARTIAL {
         if idx >= 0 { remove_dripleaf_entry(idx); }
@@ -311,8 +343,9 @@ fn tick_big_dripleaf(w: world::World&, out_events: DripleafEvent[>..]&) -> i32 {
             i--;
             continue;
         }
+        let cur_stage = get_dripleaf_tilt_stage(cur);
         if is_dripleaf_powered_dim(w, e.dim, e.x, e.y, e.z) {
-            if get_dripleaf_tilt_stage(cur) != DRIPLEAF_NONE {
+            if cur_stage != DRIPLEAF_NONE {
                 let next, ok = redstone::set_prop_str(cur, "tilt", "none");
                 if ok {
                     world::set_block_dim(w, e.dim, e.x, e.y, e.z, next);
@@ -324,11 +357,16 @@ fn tick_big_dripleaf(w: world::World&, out_events: DripleafEvent[>..]&) -> i32 {
             i--;
             continue;
         }
+        if cur_stage == DRIPLEAF_NONE {
+            remove_dripleaf_entry(i);
+            i--;
+            continue;
+        }
         if w.age < e.next_tick {
             i--;
             continue;
         }
-        if e.stage == DRIPLEAF_UNSTABLE {
+        if cur_stage == DRIPLEAF_UNSTABLE {
             if !e.occupied {
                 let next, ok = redstone::set_prop_str(cur, "tilt", "none");
                 if ok {
@@ -349,7 +387,7 @@ fn tick_big_dripleaf(w: world::World&, out_events: DripleafEvent[>..]&) -> i32 {
                     remove_dripleaf_entry(i);
                 }
             }
-        } else if e.stage == DRIPLEAF_PARTIAL {
+        } else if cur_stage == DRIPLEAF_PARTIAL {
             if !e.occupied {
                 let next, ok = redstone::set_prop_str(cur, "tilt", "none");
                 if ok {
@@ -371,7 +409,7 @@ fn tick_big_dripleaf(w: world::World&, out_events: DripleafEvent[>..]&) -> i32 {
                     remove_dripleaf_entry(i);
                 }
             }
-        } else if e.stage == DRIPLEAF_FULL {
+        } else if cur_stage == DRIPLEAF_FULL {
             let next, ok = redstone::set_prop_str(cur, "tilt", "none");
             if ok {
                 world::set_block_dim(w, e.dim, e.x, e.y, e.z, next);

@@ -480,12 +480,12 @@ fn smooth_path_collinear_into(in_path: const Waypoint[:], out: Waypoint[>..<]&) 
         let a = in_path[i - 1];
         let b = in_path[i];
         let c = in_path[i + 1];
-        let dx1 = b.x - a.x;
-        let dy1 = b.y - a.y;
-        let dz1 = b.z - a.z;
-        let dx2 = c.x - b.x;
-        let dy2 = c.y - b.y;
-        let dz2 = c.z - b.z;
+        let dx1 = (b.x as i64) - a.x;
+        let dy1 = (b.y as i64) - a.y;
+        let dz1 = (b.z as i64) - a.z;
+        let dx2 = (c.x as i64) - b.x;
+        let dy2 = (c.y as i64) - b.y;
+        let dz2 = (c.z as i64) - b.z;
         if dx1 * dy2 - dy1 * dx2 == 0 && dx1 * dz2 - dz1 * dx2 == 0 && dy1 * dz2 - dz1 * dy2 == 0 {
             continue;
         }
@@ -506,12 +506,12 @@ fn smooth_path_collinear(in_path: const Waypoint[:]) -> Waypoint[>..] {
         let a = in_path[i - 1];
         let b = in_path[i];
         let c = in_path[i + 1];
-        let dx1 = b.x - a.x;
-        let dy1 = b.y - a.y;
-        let dz1 = b.z - a.z;
-        let dx2 = c.x - b.x;
-        let dy2 = c.y - b.y;
-        let dz2 = c.z - b.z;
+        let dx1 = (b.x as i64) - a.x;
+        let dy1 = (b.y as i64) - a.y;
+        let dz1 = (b.z as i64) - a.z;
+        let dx2 = (c.x as i64) - b.x;
+        let dy2 = (c.y as i64) - b.y;
+        let dz2 = (c.z as i64) - b.z;
         if dx1 * dy2 - dy1 * dx2 == 0 && dx1 * dz2 - dz1 * dx2 == 0 && dy1 * dz2 - dz1 * dy2 == 0 {
             continue;
         }
@@ -522,17 +522,22 @@ fn smooth_path_collinear(in_path: const Waypoint[:]) -> Waypoint[>..] {
 }
 
 const LOS_MAX_LOOKAHEAD: i64 = 16;
+const LOS_MAX_STEPS:     i32 = 1024;
 
 // Walks the horizontal segment between a and b (same Y) to verify every cell along the
 // bounding corridor is walkable without hazards, so line-of-sight pruning never cuts into walls.
 // Deduplicates consecutive (bx, bz) and margin cells to avoid 3x redundant evaluations per block.
 fn has_walkable_los_dim(w: world::World&, dim: i32, a: Waypoint, b: Waypoint, prof: NavProfile) -> bool {
     if a.y != b.y { return false; }
-    let dx: f64 = b.x - a.x;
-    let dz: f64 = b.z - a.z;
+    let dx_i = (b.x as i64) - a.x;
+    let dz_i = (b.z as i64) - a.z;
+    let dx = dx_i as f64;
+    let dz = dz_i as f64;
     let dist = sqrt(dx * dx + dz * dz);
     if dist < 0.001 { return true; }
-    let steps = (ceil(dist * 3.0) as i32) + 1;
+    let raw_steps = ceil(dist * 3.0) + 1.0;
+    if !is_finite(raw_steps) || raw_steps > LOS_MAX_STEPS { return false; }
+    let steps = raw_steps as i32;
     let y = a.y;
     var has_last = false;
     var last_bx:   i32 = 0;

@@ -350,11 +350,13 @@ checkfree fn get_section_block_at(c: Chunk&, sec: i32, off: i64) -> u16 {
         let pi = g_block_sec8[slot].data[o] as i64;
         return g_block_sec8[slot].pal[pi];
     }
+    assert(tier == BLOCK_TIER_16);
     assert(slot >= 0 && slot < g_block_sec16.len);
     return g_block_sec16[slot].data[o];
 }
 
 checkfree fn get_block_idx(c: Chunk&, idx: i64) -> u16 {
+    assert(idx >= 0 && idx < CHUNK_VOLUME);
     let sec = (idx >> 12) as i32;
     return get_section_block_at(c, sec, idx & 4095);
 }

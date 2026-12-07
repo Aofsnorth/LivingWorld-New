@@ -208,9 +208,7 @@ fn flammability_by_name(name: const u8[:]) -> Flammability {
     if name == "minecraft:target" {
         return Flammability { encouragement: 15, flammability: 20 };
     }
-    if name == "minecraft:scaffolding"
-        || name == "minecraft:bamboo"
-        || name == "minecraft:bamboo_sapling" {
+    if name == "minecraft:scaffolding" || name == "minecraft:bamboo" {
         return Flammability { encouragement: 60, flammability: 60 };
     }
 
@@ -313,5 +311,3 @@ fn is_tnt_block(block_id: u16) -> bool {
     blocks::append_name(block_id, name);
     return name == "minecraft:tnt";
 }
-
-// Infiniburn tags per dimension: netherrack & magma_block everywhere, plus bedrock in The End.

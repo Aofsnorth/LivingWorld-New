@@ -92,7 +92,8 @@ fn classify_tool_item(held_item: u16) -> blocks::ToolKind, u8, f64 {
     } else {
         let p = item::props(held_item);
         if match p.tool_kind { None => false, _ => true } {
-            let spd = if p.mine_speed > 1.0 { p.mine_speed as f64 } else { SPEED_HAND };
+            let raw_spd = p.mine_speed as f64;
+            let spd = if is_finite(raw_spd) && raw_spd > 1.0 { raw_spd } else { SPEED_HAND };
             return p.tool_kind, p.tool_tier, spd;
         }
         return blocks::ToolKind.None, TIER_HAND, SPEED_HAND;
@@ -109,7 +110,8 @@ fn classify_tool_item(held_item: u16) -> blocks::ToolKind, u8, f64 {
 
 // Vanilla correct-tool & tier harvest gating (returns false for unbreakable blocks or insufficient tier).
 fn can_harvest_with_item(block_id: u16, held_item: u16) -> bool {
-    if blocks::hardness(block_id) < 0.0 { return false; }
+    let h = blocks::hardness(block_id) as f64;
+    if !is_finite(h) || h < 0.0 { return false; }
     let kind, harvest_tier, _ = classify_tool_item(held_item);
     return blocks::can_harvest(block_id, kind, harvest_tier);
 }
@@ -120,17 +122,15 @@ fn effective_mine_speed(block_id: u16, ctx: MineContext) -> f64 {
     let kind, _, base_speed = classify_tool_item(ctx.held_item);
     let pref = blocks::preferred_tool(block_id);
     var speed: f64 = SPEED_HAND;
-    if tool_kind_matches(kind, pref) {
-        speed = base_speed;
-    } else if match kind { Shears => true, _ => false } {
+    if match kind { Shears => true, _ => false } {
         var bname: u8[>..] = [];
         blocks::append_name(block_id, bname);
         if bname == "minecraft:cobweb" || blocks::is_leaves(block_id) {
             speed = 15.0;
-        } else if ends_with(bname, "_wool") {
-            speed = 5.0;
         } else if bname == "minecraft:vine" || bname == "minecraft:glow_lichen" {
             speed = 2.0;
+        } else if ends_with(bname, "_wool") || tool_kind_matches(kind, pref) {
+            speed = base_speed;
         }
     } else if match kind { Sword => true, _ => false } {
         var bname: u8[>..] = [];
@@ -139,7 +139,11 @@ fn effective_mine_speed(block_id: u16, ctx: MineContext) -> f64 {
             speed = 15.0;
         } else if bname == "minecraft:bamboo" || bname == "minecraft:bamboo_sapling" {
             speed = 30.0;
+        } else if tool_kind_matches(kind, pref) {
+            speed = base_speed;
         }
+    } else if tool_kind_matches(kind, pref) {
+        speed = base_speed;
     }
     if speed > 1.0 && ctx.efficiency > 0 {
         let eff = ctx.efficiency as f64;
@@ -165,6 +169,7 @@ fn effective_mine_speed(block_id: u16, ctx: MineContext) -> f64 {
     if !ctx.on_ground {
         speed *= 0.2;
     }
+    if !is_finite(speed) || speed < 0.0 { return 0.0; }
     return speed;
 }
 
@@ -178,8 +183,11 @@ fn destroy_progress_per_tick(block_id: u16, ctx: MineContext) -> f64 {
     if h == 0.0 { return 1.0; }
     let can_harv = can_harvest_with_item(block_id, ctx.held_item);
     let speed = effective_mine_speed(block_id, ctx);
+    if !is_finite(speed) || speed <= 0.0 { return 0.0; }
     let divisor = if can_harv { 30.0 } else { 100.0 };
-    return speed / h / divisor;
+    let dp = speed / h / divisor;
+    if !is_finite(dp) { return if dp > 0.0 { 1.0 } else { 0.0 }; }
+    return dp;
 }
 
 // Exact number of ticks required to break `block_id` under `ctx` (-1 if unbreakable, 1 if instant).
@@ -239,6 +247,7 @@ fn update_stage_dim(t: Tracker&, dim: i32, breaker_id: i32, x: i32, y: i32, z: i
         t.entries[idx].z = z;
         t.entries[idx].stage = clamped;
         t.entries[idx].ticks_left = if clamped < 0 { 0 } else { 40 };
+        if clamped < 0 { t.entries[idx].elapsed_sec = 0.0; }
         return;
     }
     if clamped >= 0 {
@@ -263,7 +272,7 @@ fn update_stage(t: Tracker&, breaker_id: i32, x: i32, y: i32, z: i32, stage: i8)
 // Continue mining the same block in `dim` or switch to a new block with computed break duration.
 fn continue_or_switch_dim(t: Tracker&, dim: i32, breaker_id: i32, x: i32, y: i32, z: i32, total_seconds: f64) -> i8 {
     let idx = find_breaker(t, breaker_id);
-    if !is_finite(total_seconds) {
+    if !is_finite(total_seconds) || total_seconds < 0.0 {
         return if idx >= 0 { t.entries[idx].stage } else { -1 };
     }
     let dur = if total_seconds > 0.05 { total_seconds } else { 0.05 };
@@ -340,8 +349,9 @@ fn advance_stage(t: Tracker&, breaker_id: i32, dt_sec: f64) -> i8, bool, bool {
     var st = (frac * 10.0) as i32;
     if st < 0 { st = 0; }
     if st > 9 { st = 9; }
-    let changed = (st as i8) != t.entries[idx].stage;
-    t.entries[idx].stage = st as i8;
+    let st_i8 = st as i8;
+    let changed = st_i8 != t.entries[idx].stage;
+    t.entries[idx].stage = st_i8;
     return t.entries[idx].stage, changed, false;
 }
 
@@ -358,7 +368,10 @@ fn tick(t: Tracker&) {
     for &e in t.entries {
         if e.ticks_left > 0 {
             e.ticks_left--;
-            if e.ticks_left == 0 { e.stage = -1; }
+            if e.ticks_left == 0 {
+                e.stage = -1;
+                e.elapsed_sec = 0.0;
+            }
         }
     }
 }

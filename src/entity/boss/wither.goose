@@ -56,7 +56,7 @@ fn is_wither_invulnerable(w: Wither&) -> bool {
 // Vanilla Wither Armor activates at <= half HP (150 Java / 300 Bedrock) once spawn invuln ends:
 // deflects arrows/projectiles, forcing melee combat.
 fn is_wither_armored(w: Wither&) -> bool {
-    return w.alive && w.invuln_ticks <= 0 && is_finite(w.health) && is_finite(w.max_health) && w.health <= (w.max_health * 0.5);
+    return w.alive && w.invuln_ticks <= 0 && is_finite(w.health) && is_finite(w.max_health) && w.max_health > 0.0 && w.health <= (w.max_health * 0.5);
 }
 
 fn finalize_wither_death(w: Wither&) {
@@ -71,11 +71,11 @@ fn damage_wither(w: Wither&, amount: f32, is_projectile: bool) -> f32 {
     if !w.alive || !is_finite(amount) || !(amount > 0.0) || w.invuln_ticks > 0 {
         return 0.0;
     }
-    if is_projectile && is_wither_armored(w) {
-        return 0.0;
-    }
     if !is_finite(w.health) || !(w.health > 0.0) {
         finalize_wither_death(w);
+        return 0.0;
+    }
+    if is_projectile && is_wither_armored(w) {
         return 0.0;
     }
     let applied = if amount > w.health { w.health } else { amount };
@@ -87,21 +87,24 @@ fn damage_wither(w: Wither&, amount: f32, is_projectile: bool) -> f32 {
 }
 
 fn fire_wither_skull(w: Wither&, target_x: f64, target_y: f64, target_z: f64, is_blue: bool) -> WitherSkull {
-    let origin_y = w.y + WITHER_MAIN_HEAD_Y_OFFSET;
-    let dx = target_x - w.x;
+    let origin_valid = is_finite(w.x) && is_finite(w.y) && is_finite(w.z);
+    let origin_x = if is_finite(w.x) { w.x } else { 0.0 };
+    let origin_y = if is_finite(w.y) { w.y + WITHER_MAIN_HEAD_Y_OFFSET } else { WITHER_MAIN_HEAD_Y_OFFSET };
+    let origin_z = if is_finite(w.z) { w.z } else { 0.0 };
+    let dx = target_x - origin_x;
     let dy = target_y - origin_y;
-    let dz = target_z - w.z;
+    let dz = target_z - origin_z;
     let dist = sqrt(dx * dx + dy * dy + dz * dz);
-    let valid_dir = is_finite(dist) && dist > 0.0001;
+    let valid_dir = origin_valid && is_finite(dx) && is_finite(dy) && is_finite(dz) && is_finite(dist) && dist > 0.0001;
     let ndx = if valid_dir { dx / dist } else { 0.0 };
     let ndy = if valid_dir { dy / dist } else { 0.0 };
     let ndz = if valid_dir { dz / dist } else { 1.0 };
     w.shots_fired++;
     return WitherSkull {
         kind:            if is_blue { WitherSkullKind.Blue } else { WitherSkullKind.Black },
-        x:               w.x,
+        x:               origin_x,
         y:               origin_y,
-        z:               w.z,
+        z:               origin_z,
         dx:              ndx,
         dy:              ndy,
         dz:              ndz,
@@ -129,14 +132,22 @@ fn tick_wither(
 
     // 220-tick spawn invulnerability charging health (100->300 Java, 200->600 Bedrock), ending in power 7 explosion.
     if w.invuln_ticks > 0 {
+        if !is_finite(w.max_health) || !(w.max_health > 0.0) {
+            w.max_health = WITHER_MAX_HP;
+        }
         w.invuln_ticks--;
-        if (w.invuln_ticks % 10) == 0 && w.health < w.max_health {
+        if (w.invuln_ticks % 10) == 0 && is_finite(w.health) && w.health < w.max_health {
             let heal_step: f32 = if w.max_health > 400.0 { 20.0 } else { 10.0 };
             w.health += heal_step;
             if w.health > w.max_health { w.health = w.max_health; }
         }
         if w.invuln_ticks == 0 {
-            w.health = w.max_health;
+            if is_finite(w.max_health) && w.max_health > 0.0 {
+                w.health = w.max_health;
+            } else {
+                w.max_health = WITHER_MAX_HP;
+                w.health = WITHER_MAX_HP;
+            }
             w.spawn_exploded = true;
             return WitherSkull {}, false, true;
         }
@@ -157,7 +168,7 @@ fn tick_wither(
     w.regen_timer++;
     if w.regen_timer >= WITHER_REGEN_INTERVAL {
         w.regen_timer = 0;
-        if is_finite(w.health) && w.health > 0.0 && w.health < w.max_health {
+        if is_finite(w.health) && is_finite(w.max_health) && w.health > 0.0 && w.health < w.max_health {
             w.health += 1.0;
             if w.health > w.max_health { w.health = w.max_health; }
         }

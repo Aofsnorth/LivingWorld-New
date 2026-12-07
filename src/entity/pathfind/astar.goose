@@ -43,7 +43,11 @@ fn find_path_into_scratch_dim(
         return true, 0, false;
     }
 
-    let budget = if max_nodes > 0 { max_nodes } else { MAX_EXPAND };
+    const MAX_CALLER_BUDGET: i32 = 4096;
+    let raw_budget = if max_nodes > 0 { max_nodes } else { MAX_EXPAND };
+    let budget = if raw_budget > MAX_CALLER_BUDGET { MAX_CALLER_BUDGET } else { raw_budget };
+    let min_y = if dim == world::DIM_OVERWORLD { -64 } else { 0 };
+    let max_y = if dim == world::DIM_NETHER { 127 } else if dim == world::DIM_END { 255 } else { 319 };
     if sc.index.slots.len == 0 {
         sc.index.reserve(if budget < 256 { budget as i64 } else { 256 });
     }
@@ -207,6 +211,7 @@ fn find_path_into_scratch_dim(
             let dy_vert: i32[2] = [1, -1];
             for v in 2 {
                 let ny = cur.y + dy_vert[v];
+                if ny < min_y || ny > max_y { continue; }
                 let cv, okv = cell_cost_and_walkable_dim(w, dim, cur.x, ny, cur.z, prof, cur.x == gx && ny == gy && cur.z == gz);
                 if !okv { continue; }
                 let ng = cur.g_cost + cv + 0.25;

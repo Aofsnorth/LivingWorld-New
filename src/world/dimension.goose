@@ -4,7 +4,9 @@
 // Public invariants:
 // - Canonical vertical/scale specs: Overworld (`-64..319`, height `384`, logical `384`, sea `63`, scale `1.0`),
 //   Nether (`0..255`, height `256`, logical `128`, sea `32`, scale `8.0`), End (`0..255`, height `256`, logical `256`, sea `0`, scale `1.0`).
-// - `portal_transition` scales `(x, z)` by `from.scale / to.scale`, clamps Nether Y to `[34..120]` and Overworld Y to `[-63..318]`, and routes End to `end_spawn_platform()`.
+// - `portal_transition` scales `(x, z)` by `from.scale / to.scale`, sanitizes non-finite inputs,
+//   clamps horizontal coords to `[-29999968..29999968]` (world border minus 16-block margin),
+//   clamps Nether Y to `[34..120]` and Overworld Y to `[-63..318]`, and routes End to `end_spawn_platform()`.
 namespace dimension;
 
 import std;
@@ -58,12 +60,30 @@ fn dimension_id(k: DimensionKind) -> i32 {
     };
 }
 
+const WORLD_BORDER_MAX:       f64 = 29999984.0;
+const PORTAL_BORDER_MARGIN:   f64 = 16.0;
+const PORTAL_COORD_LIMIT:     f64 = WORLD_BORDER_MAX - PORTAL_BORDER_MARGIN;
+const PORTAL_COORD_BOUND_I32: i32 = 30000000;
+
+fn clamp_portal_coord(v: f64) -> f64 {
+    if !is_finite(v) { return 0.0; }
+    if v < -PORTAL_COORD_LIMIT { return -PORTAL_COORD_LIMIT; }
+    if v > PORTAL_COORD_LIMIT { return PORTAL_COORD_LIMIT; }
+    return v;
+}
+
 fn scale_coords(from: DimensionKind, to: DimensionKind, x: f64, z: f64) -> f64, f64 {
+    let sx_in = if is_finite(x) { x } else { 0.0 };
+    let sz_in = if is_finite(z) { z } else { 0.0 };
     let f_scale = spec(from).coordinate_scale;
     let t_scale = spec(to).coordinate_scale;
-    if f_scale == t_scale { return x, z; }
+    if f_scale == t_scale || t_scale <= 0.0 { return sx_in, sz_in; }
     let ratio = f_scale / t_scale;
-    return x * ratio, z * ratio;
+    let sx = sx_in * ratio;
+    let sz = sz_in * ratio;
+    let out_x = if is_finite(sx) { sx } else if sx_in < 0.0 { -PORTAL_COORD_LIMIT } else { PORTAL_COORD_LIMIT };
+    let out_z = if is_finite(sz) { sz } else if sz_in < 0.0 { -PORTAL_COORD_LIMIT } else { PORTAL_COORD_LIMIT };
+    return out_x, out_z;
 }
 
 // Computes target dimension & coordinates for a Nether or End portal transition.
@@ -73,8 +93,10 @@ fn portal_transition(from: DimensionKind, to: DimensionKind, x: f64, y: f64, z: 
         let ex, ey, ez = end_spawn_platform();
         return tid, ex, ey, ez;
     }
-    let tx, tz = scale_coords(from, to, x, z);
-    var ty = y;
+    let raw_tx, raw_tz = scale_coords(from, to, x, z);
+    let tx = clamp_portal_coord(raw_tx);
+    let tz = clamp_portal_coord(raw_tz);
+    var ty = if is_finite(y) { y } else { 64.0 };
     if tid == world::DIM_NETHER {
         if ty < 34.0 { ty = 34.0; }
         if ty > 120.0 { ty = 120.0; }
@@ -94,6 +116,15 @@ const NETHER_PORTAL_MIN_HEIGHT: i32 = 3;
 const NETHER_PORTAL_MAX_HEIGHT: i32 = 21;
 
 fn check_portal_axis_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, step_x: i32, step_z: i32) -> bool {
+    if !((step_x == 1 && step_z == 0) || (step_x == 0 && step_z == 1)) {
+        return false;
+    }
+    if x < -PORTAL_COORD_BOUND_I32 || x > PORTAL_COORD_BOUND_I32 || z < -PORTAL_COORD_BOUND_I32 || z > PORTAL_COORD_BOUND_I32 {
+        return false;
+    }
+    if y < chunk::MIN_Y || y > chunk::MAX_Y {
+        return false;
+    }
     if !blocks::is_air_like(world::get_block_dim(w, dim, x, y, z)) {
         return false;
     }
@@ -101,11 +132,11 @@ fn check_portal_axis_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, ste
     // 1. Scan downward to the bottom-most interior air block resting on obsidian.
     var bottom_y:   i32 = y;
     var down_steps: i32 = 0;
-    while down_steps < NETHER_PORTAL_MAX_HEIGHT && blocks::is_air_like(world::get_block_dim(w, dim, x, bottom_y - 1, z)) {
+    while down_steps < NETHER_PORTAL_MAX_HEIGHT && bottom_y > chunk::MIN_Y && blocks::is_air_like(world::get_block_dim(w, dim, x, bottom_y - 1, z)) {
         bottom_y -= 1;
         down_steps += 1;
     }
-    if world::get_block_dim(w, dim, x, bottom_y - 1, z) != blocks::OBSIDIAN {
+    if bottom_y <= chunk::MIN_Y || world::get_block_dim(w, dim, x, bottom_y - 1, z) != blocks::OBSIDIAN {
         return false;
     }
 
@@ -147,6 +178,9 @@ fn check_portal_axis_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, ste
     var height: i32 = 0;
     while height <= NETHER_PORTAL_MAX_HEIGHT {
         let cur_y: i32 = bottom_y + height;
+        if cur_y > chunk::MAX_Y {
+            return false;
+        }
         if world::get_block_dim(w, dim, left_x, cur_y, left_z) == blocks::OBSIDIAN {
             var top_i: i32 = 0;
             while top_i < width {

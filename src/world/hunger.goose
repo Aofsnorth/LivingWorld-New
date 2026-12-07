@@ -88,11 +88,25 @@ fn tick_with_mode(h: HungerState&, health: f32, max_health: f32, difficulty: i32
 
 fn tick_with_rules(h: HungerState&, health: f32, max_health: f32, difficulty: i32, bedrock_mode: bool, natural_regeneration: bool) -> HungerTickResult {
     var res = HungerTickResult {};
+    let diff = if difficulty < 0 { 0 } else if difficulty > 3 { 3 } else { difficulty };
+    if h.food < 0 { h.food = 0; } else if h.food > 20 { h.food = 20; }
+    let max_sat = h.food as f32;
+    if !is_finite(h.saturation) || h.saturation < 0.0 {
+        h.saturation = 0.0;
+    } else if h.saturation > max_sat {
+        h.saturation = max_sat;
+    }
+    if !is_finite(h.exhaustion) || h.exhaustion < 0.0 {
+        h.exhaustion = 0.0;
+    } else if h.exhaustion > 40.0 {
+        h.exhaustion = 40.0;
+    }
+    let health_ok = is_finite(health) && is_finite(max_health) && max_health > 0.0;
 
     // Peaceful: restore +1 food every 10 ticks and +1.0 HP every 20 ticks (when natural_regeneration is enabled).
-    if difficulty == 0 {
+    if diff == 0 {
         let need_food = h.food < 20;
-        let need_heal = natural_regeneration && health < max_health && health > 0.0;
+        let need_heal = natural_regeneration && health_ok && health < max_health && health > 0.0;
         if !need_food && !need_heal {
             h.tick_timer = 0;
             return res;
@@ -131,7 +145,7 @@ fn tick_with_rules(h: HungerState&, health: f32, max_health: f32, difficulty: i3
     //   f = min(saturation, 6.0), heal(f / 6.0), addExhaustion(f).
     // - Normal regen (food >= 18, or Bedrock mode): every 80 ticks, heal(1.0),
     //   addExhaustion(6.0 in Java / 3.0 in Bedrock).
-    if natural_regeneration && !bedrock_mode && h.food >= 20 && h.saturation > 0.0 && health < max_health && health > 0.0 {
+    if natural_regeneration && !bedrock_mode && health_ok && h.food >= 20 && h.saturation > 0.0 && health < max_health && health > 0.0 {
         h.tick_timer++;
         if h.tick_timer >= 10 {
             h.tick_timer = 0;
@@ -140,7 +154,7 @@ fn tick_with_rules(h: HungerState&, health: f32, max_health: f32, difficulty: i3
             add_exhaustion(h, f);
             res.changed = true;
         }
-    } else if natural_regeneration && h.food >= 18 && health < max_health && health > 0.0 {
+    } else if natural_regeneration && health_ok && h.food >= 18 && health < max_health && health > 0.0 {
         h.tick_timer++;
         if h.tick_timer >= 80 {
             h.tick_timer = 0;
@@ -153,8 +167,8 @@ fn tick_with_rules(h: HungerState&, health: f32, max_health: f32, difficulty: i3
         h.tick_timer++;
         if h.tick_timer >= 80 {
             h.tick_timer = 0;
-            let min_hp: f32 = if difficulty == 1 { 10.0 } else if difficulty == 2 { 1.0 } else { 0.0 };
-            if health > min_hp {
+            let min_hp: f32 = if diff == 1 { 10.0 } else if diff == 2 { 1.0 } else { 0.0 };
+            if health_ok && health > min_hp {
                 res.health_delta = -1.0;
                 res.changed = true;
             }

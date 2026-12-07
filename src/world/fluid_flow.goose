@@ -124,10 +124,12 @@ fn ensure_lava_react_ids() {
 
 fn try_react_lava(w: world::World&, dim: i32, x: i32, y: i32, z: i32, cur: u16) -> bool {
     if !is_lava_liquid(cur) { return false; }
+    let max_y = chunk::dim_max_y(dim);
     let dx5: i32[5] = [0, 1, -1, 0, 0];
     let dy5: i32[5] = [1, 0, 0, 0, 0];
     let dz5: i32[5] = [0, 0, 0, 1, -1];
     for d in 5 {
+        if dy5[d] > 0 && y >= max_y { continue; }
         let nb, nok = world::get_block_if_loaded_dim(w, dim, x + dx5[d], y + dy5[d], z + dz5[d]);
         if nok && is_opposite_fluid(nb, true) {
             let result = if cur == blocks::LAVA { blocks::OBSIDIAN } else { blocks::COBBLESTONE };
@@ -142,6 +144,7 @@ fn try_react_lava(w: world::World&, dim: i32, x: i32, y: i32, z: i32, cur: u16) 
             if g_soul_soil_id != blocks::AIR && below == g_soul_soil_id {
                 if g_blue_ice_id != blocks::AIR && g_basalt_id != blocks::AIR {
                     for d in 5 {
+                        if dy5[d] > 0 && y >= max_y { continue; }
                         let nb, nok = world::get_block_if_loaded_dim(w, dim, x + dx5[d], y + dy5[d], z + dz5[d]);
                         if nok && nb == g_blue_ice_id {
                             world::set_block_dim(w, dim, x, y, z, g_basalt_id);
@@ -299,7 +302,7 @@ fn compute_target_level(
             return FLUID_LEVEL_SOURCE;
         }
     }
-    if y + 1 <= chunk::MAX_Y {
+    if y < chunk::dim_max_y(dim) {
         let above, aok = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
         if aok && is_same_fluid(above, is_lava) && can_pass_through_wall(above, cur, 0, -1, 0) {
             return FLUID_LEVEL_FALLING;
@@ -337,7 +340,7 @@ fn spread_horizontally(
         let nz = z + dz4[d];
         let nb, nok = world::get_block_if_loaded_dim(w, dim, nx, y, nz);
         if !nok || !can_pass_through_wall(cur, nb, dx4[d], 0, dz4[d]) { continue; }
-        if is_opposite_fluid(nb, is_lava) || can_flow_into(nb, is_lava) {
+        if (!is_lava && is_opposite_fluid(nb, false)) || can_flow_into(nb, is_lava) {
             open[d] = true;
             if !is_source_of_same(nb, is_lava) {
                 let dist = slope_distance_bfs(w, dim, x, y, z, nx, nz, is_lava, max_depth);
@@ -384,13 +387,17 @@ fn tick_fluid_at_with_rules(w: world::World&, dim: i32, x: i32, y: i32, z: i32, 
     if is_lava && try_react_lava(w, dim, x, y, z, cur) {
         return true;
     }
+    var changed = false;
     if is_w && (cur == blocks::WATER || blocks::is_bubble_column(cur)) {
-        let _ = sync_bubble_column(w, dim, x, y, z);
+        if sync_bubble_column(w, dim, x, y, z) {
+            let refreshed, rok = world::get_block_if_loaded_dim(w, dim, x, y, z);
+            if rok { cur = refreshed; }
+            changed = true;
+        }
     }
 
     let dropoff = dropoff_for(dim, is_lava);
     var cur_lvl = fluid_level(cur, is_lava);
-    var changed = false;
 
     // 1. Update non-source level (strengthen, convert to infinite source, or drain).
     if !is_wl && cur_lvl != FLUID_LEVEL_SOURCE {

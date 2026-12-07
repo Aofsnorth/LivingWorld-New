@@ -284,6 +284,9 @@ fn damage_dragon(d: EnderDragon&, amount: f32, is_projectile: bool) -> f32 {
     let applied = if amount > d.health { d.health } else { amount };
     d.health -= applied;
     if d.phase == DragonPhase.Perching || d.phase == DragonPhase.BreathAttack {
+        if !is_finite(d.perch_damage_taken) || d.perch_damage_taken < 0.0 {
+            d.perch_damage_taken = 0.0;
+        }
         d.perch_damage_taken += applied;
         let perch_cap: f32 = if is_finite(d.max_health) && d.max_health > 0.0 { d.max_health * 0.25 } else { DRAGON_PERCH_DAMAGE_CAP };
         if d.perch_damage_taken >= perch_cap && d.health > 0.0 {
@@ -398,9 +401,10 @@ fn tick_dragon(d: EnderDragon&, target_x: f64, target_y: f64, target_z: f64, has
         d.heal_timer++;
         if d.heal_timer >= DRAGON_CRYSTAL_HEAL_INTERVAL {
             d.heal_timer = 0;
-            if d.health < d.max_health {
+            let max_hp: f32 = if is_finite(d.max_health) && d.max_health > 0.0 { d.max_health } else { DRAGON_MAX_HP };
+            if d.health < max_hp {
                 d.health += DRAGON_CRYSTAL_HEAL_AMOUNT;
-                if d.health > d.max_health { d.health = d.max_health; }
+                if d.health > max_hp { d.health = max_hp; }
             }
         }
     } else {
@@ -462,13 +466,13 @@ fn tick_dragon(d: EnderDragon&, target_x: f64, target_y: f64, target_z: f64, has
             }
         },
         Perching => {
-            if d.phase_ticks == 60 {
-                d.phase = DragonPhase.BreathAttack;
-                d.phase_ticks = 0;
-            } else if d.phase_ticks >= DRAGON_PERCH_MAX_TICKS {
+            if d.phase_ticks >= DRAGON_PERCH_MAX_TICKS {
                 d.phase = DragonPhase.Takeoff;
                 d.phase_ticks = 0;
                 d.perch_damage_taken = 0.0;
+            } else if d.phase_ticks >= 60 {
+                d.phase = DragonPhase.BreathAttack;
+                d.phase_ticks = 0;
             }
         },
         BreathAttack => {
