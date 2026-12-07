@@ -33,6 +33,29 @@ fn is_valid_combat_target(p: player::Player&) -> bool {
     return p.online && p.alive && p.health > 0.0 && p.gamemode != 1 && p.gamemode != 3;
 }
 
+// Vanilla LivingEntity.getVisibilityPercent: sneaking (0.8x) and invisibility (0.7 * max(armor_pct, 0.1)).
+fn target_visibility_scale(p: player::Player&) -> f64 {
+    var mod: f64 = 1.0;
+    if p.sneaking { mod *= 0.8; }
+    if player::has_effect(p, player::EFFECT_INVISIBILITY) {
+        var armor_pct: f64 = 0.0;
+        if !item::is_empty(p.inventory[player::SLOT_HELMET]) { armor_pct += 0.25; }
+        if !item::is_empty(p.inventory[player::SLOT_CHESTPLATE]) { armor_pct += 0.25; }
+        if !item::is_empty(p.inventory[player::SLOT_LEGGINGS]) { armor_pct += 0.25; }
+        if !item::is_empty(p.inventory[player::SLOT_BOOTS]) { armor_pct += 0.25; }
+        if armor_pct < 0.1 { armor_pct = 0.1; }
+        mod *= 0.7 * armor_pct;
+    }
+    return mod;
+}
+
+// Vanilla TargetingConditions.test: Math.max(follow_range * visibility_percent, 2.0).
+fn effective_follow_range(base_range: f64, p: player::Player&) -> f64 {
+    var eff = base_range * target_visibility_scale(p);
+    if eff < 2.0 { eff = 2.0; }
+    return eff;
+}
+
 fn is_spider_bright_daylight(m: MobEntity&, def: MobDef, w: world::World&, is_day: bool) -> bool {
     if !def.aggressive_at_night || !is_day || m.dim != world::DIM_OVERWORLD { return false; }
     return is_sky_exposed_dim(w, m.dim, m.x, m.y, m.z);
@@ -65,7 +88,8 @@ fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) 
         let dy = hy - ey;
         let dz = hz - ez;
         let dist_sq = dx * dx + dy * dy + dz * dz;
-        if dist_sq < 0.000001 || dist_sq > best_dist_sq { continue; }
+        let eff_gaze = effective_follow_range(GAZE_MAX_DIST, p);
+        if dist_sq < 0.000001 || dist_sq > eff_gaze * eff_gaze || dist_sq > best_dist_sq { continue; }
         let dist = sqrt(dist_sq);
         let yaw_r = p.yaw * DEG_TO_RAD;
         let pitch_r = p.pitch * DEG_TO_RAD;
@@ -277,23 +301,11 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
             if def.aggressive_unless_gold && player_wearing_gold_for_piglin(p) && !m.provoked {
                 continue;
             }
-            var mod: f64 = 1.0;
-            if p.sneaking { mod *= 0.8; }
-            if player::has_effect(p, player::EFFECT_INVISIBILITY) {
-                var armor_cnt: i32 = 0;
-                if !item::is_empty(p.inventory[player::SLOT_HELMET]) { armor_cnt++; }
-                if !item::is_empty(p.inventory[player::SLOT_CHESTPLATE]) { armor_cnt++; }
-                if !item::is_empty(p.inventory[player::SLOT_LEGGINGS]) { armor_cnt++; }
-                if !item::is_empty(p.inventory[player::SLOT_BOOTS]) { armor_cnt++; }
-                var armor_pct = (armor_cnt as f64) * 0.25;
-                if armor_pct < 0.1 { armor_pct = 0.1; }
-                mod *= 0.7 * armor_pct;
-            }
             let dx = p.x - mx;
             let dy = p.y - my;
             let dz = p.z - mz;
             let dist_sq = dx * dx + dy * dy + dz * dz;
-            let eff_r = def.follow_range * mod;
+            let eff_r = effective_follow_range(def.follow_range, p);
             if dist_sq > eff_r * eff_r || dist_sq >= best_dist_sq { continue; }
             let p_eye_y = p.y + (if p.sneaking { 1.27 } else { PLAYER_EYE_HEIGHT });
             if !has_line_of_sight_dim(w, m.dim, mx, m_eye_y, mz, p.x, p_eye_y, p.z) {
@@ -335,7 +347,7 @@ fn find_tempting_player(m: MobEntity&, def: MobDef, pmgr: player::Manager&) -> i
     var best_sq = TEMPT_RANGE_SQ;
     for i in pmgr.players.len {
         let p .= pmgr.players[i];
-        if !p.online || !p.alive || p.gamemode == 3 || p.dim != m.dim { continue; }
+        if !p.online || !p.alive || p.health <= 0.0 || p.gamemode == 3 || p.dim != m.dim { continue; }
         let dx = p.x - m.x;
         let dy = p.y - m.y;
         let dz = p.z - m.z;
@@ -356,6 +368,7 @@ fn enqueue_ranged_shot(s: Store&, idx: i64, def: MobDef, target_p: player::Playe
     if idx < 0 || idx >= s.mobs.len { return; }
     if s.pending_projectiles.len >= MAX_QUEUE_LEN { return; }
     let m .= s.mobs[idx];
+    if !is_valid_combat_target(target_p) || target_p.dim != m.dim { return; }
     let sx = m.x;
     let sy = m.y + mob_eye_height(m, def);
     let sz = m.z;

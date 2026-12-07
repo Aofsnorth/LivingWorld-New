@@ -297,7 +297,7 @@ fn mace_smash_bonus_damage(fall_distance: f64, density_level: i32) -> f64 {
     if density_level > 0 {
         bonus += 0.5 * density_level * fall_distance;
     }
-    return bonus;
+    return if !is_finite(bonus) || bonus < 0.0 { 0.0 } else { bonus };
 }
 
 // Vanilla 1.9+ sweep attack eligibility: sword held, cooldown > 0.9, on ground, not critical, not sprinting.

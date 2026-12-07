@@ -240,7 +240,9 @@ fn check_movement(dx: f64, dy: f64, dz: f64, on_ground: bool, creative: bool, pr
         return true;
     }
     let horiz = sqrt(dx * dx + dz * dz);
-    if !is_finite(horiz) || !is_finite(dy) || horiz > MAX_SPEED_PER_TICK {
+    let dist_sq = dx * dx + dy * dy + dz * dz;
+    if !is_finite(horiz) || !is_finite(dy) || !is_finite(dist_sq)
+        || horiz > MAX_SPEED_PER_TICK || dist_sq > MOVED_TOO_QUICKLY_MAX_SQ {
         if prof.violations < 2147483647 { prof.violations++; }
         return false;
     }

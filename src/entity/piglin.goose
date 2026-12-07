@@ -162,8 +162,10 @@ fn on_player_attack(p: PiglinState&, player_id: i64) {
 }
 
 fn roll_range(r: rng&, lo: i32, hi: i32) -> u8 {
-    if hi <= lo { return lo as u8; }
-    return (lo + (r.rand_int(hi - lo + 1) as i32)) as u8;
+    let min_v = if lo < 0 { 0 } else if lo > 255 { 255 } else { lo };
+    let max_v = if hi < min_v { min_v } else if hi > 255 { 255 } else { hi };
+    if max_v <= min_v { return min_v as u8; }
+    return (min_v + (r.rand_int(max_v - min_v + 1) as i32)) as u8;
 }
 
 fn make_barter(name: const u8[:], count: u8, fire_res: bool, soul_speed: bool) -> BarterResult {
@@ -203,7 +205,7 @@ fn roll_barter_loot(r: rng&) -> BarterResult {
 }
 
 fn give_gold_ingot(p: PiglinState&, item_id: u16) -> bool {
-    if p.is_baby || p.admiring_gold {
+    if p.is_baby || p.admiring_gold || item_id == item::ITEM_AIR {
         return false;
     }
     if item_id != item::ITEM_GOLD_INGOT && item_id != resolve_item("gold_ingot") {

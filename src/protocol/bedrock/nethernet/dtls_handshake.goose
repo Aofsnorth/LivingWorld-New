@@ -561,11 +561,17 @@ fn dtls_handle_client_hello(
     _dtlshs_msg_buf.push(2); // certificate_types_len = 2 (ecdsa_sign, rsa_sign)
     _dtlshs_msg_buf.push(TLS_CERT_TYPE_ECDSA_SIGN);
     _dtlshs_msg_buf.push(1); // rsa_sign
-    binary::write_u16be(_dtlshs_msg_buf, 8); // supported_signature_algorithms_len = 8 (P-384, P-256, RSA-SHA256, RSA-SHA384)
-    binary::write_u16be(_dtlshs_msg_buf, TLS_SIGALG_ECDSA_SECP384R1_SHA384);
+    binary::write_u16be(_dtlshs_msg_buf, 20); // supported_signature_algorithms_len = 20 (10 schemes)
+    binary::write_u16be(_dtlshs_msg_buf, TLS_SIGALG_ECDSA_SECP384R1_SHA384); // 0x0503 ecdsa_sha384
     binary::write_u16be(_dtlshs_msg_buf, 0x0403); // ecdsa_secp256r1_sha256 (WebRTC Bedrock default)
+    binary::write_u16be(_dtlshs_msg_buf, 0x0603); // ecdsa_secp521r1_sha512
+    binary::write_u16be(_dtlshs_msg_buf, 0x0804); // rsa_pss_rsae_sha256
+    binary::write_u16be(_dtlshs_msg_buf, 0x0805); // rsa_pss_rsae_sha384
+    binary::write_u16be(_dtlshs_msg_buf, 0x0806); // rsa_pss_rsae_sha512
     binary::write_u16be(_dtlshs_msg_buf, 0x0401); // rsa_pkcs1_sha256
     binary::write_u16be(_dtlshs_msg_buf, 0x0501); // rsa_pkcs1_sha384
+    binary::write_u16be(_dtlshs_msg_buf, 0x0601); // rsa_pkcs1_sha512
+    binary::write_u16be(_dtlshs_msg_buf, 0x0807); // ed25519
     binary::write_u16be(_dtlshs_msg_buf, 0); // certificate_authorities_len = 0
     dtls_append_handshake_msg(sess, DTLS_HS_CERTIFICATE_REQUEST, _dtlshs_msg_buf, true, reply_out);
 
@@ -730,7 +736,9 @@ fn dtls_handle_client_cert_verify(
     }
     if sess.client_pub_p384_set {
         if sigalg != TLS_SIGALG_ECDSA_SECP384R1_SHA384 {
-            logging::warn("bedrock", "NetherNet DTLS CertificateVerify unsupported signature algorithm");
+            _dtlshs_wlog_buf.clear();
+            format(_dtlshs_wlog_buf, "NetherNet DTLS CertificateVerify unsupported signature algorithm (p384=true, sigalg=", sigalg, ")");
+            logging::warn("bedrock", _dtlshs_wlog_buf);
             dtls_send_fatal_alert(sess, DTLS_ALERT_DECRYPT_ERROR, reply_out);
             sess.close_requested = true;
             return false;
@@ -753,9 +761,17 @@ fn dtls_handle_client_cert_verify(
             return false;
         }
     } else {
-        let supported_non_p384 = sigalg == 0x0403 || sigalg == 0x0401 || sigalg == 0x0501 || sigalg == 0x0601 || sigalg == 0x0804 || sigalg == 0x0805;
+        // RFC 5246 s7.4.1.4.1: In DTLS 1.2, 0x0503 means (hash=SHA384, sig=ECDSA) for any ECDSA
+        // curve (including P-256 certs when the server lists 0x0503 first in CertificateRequest).
+        let supported_non_p384 = sigalg == 0x0403 || sigalg == 0x0503 || sigalg == 0x0603 || sigalg == 0x0203
+            || sigalg == 0x0401 || sigalg == 0x0501 || sigalg == 0x0601 || sigalg == 0x0201
+            || sigalg == 0x0804 || sigalg == 0x0805 || sigalg == 0x0806
+            || sigalg == 0x0809 || sigalg == 0x080a || sigalg == 0x080b
+            || sigalg == 0x0807 || sigalg == 0x0808;
         if !supported_non_p384 {
-            logging::warn("bedrock", "NetherNet DTLS CertificateVerify unsupported signature algorithm");
+            _dtlshs_wlog_buf.clear();
+            format(_dtlshs_wlog_buf, "NetherNet DTLS CertificateVerify unsupported signature algorithm (p384=false, sigalg=", sigalg, ")");
+            logging::warn("bedrock", _dtlshs_wlog_buf);
             dtls_send_fatal_alert(sess, DTLS_ALERT_DECRYPT_ERROR, reply_out);
             sess.close_requested = true;
             return false;

@@ -57,7 +57,8 @@ fn xp_to_next_level(level: i32) -> i32 {
     if level < 0 { return 7; }
     if level <= 15 { return 2 * level + 7; }
     if level <= 30 { return 5 * level - 38; }
-    let v: i64 = 9 * (level as i64) - 158;
+    let li: i64 = level;
+    let v = 9 * li - 158;
     return if v > MAX_XP_I64 { MAX_XP_I32 } else { v as i32 };
 }
 
@@ -96,19 +97,29 @@ fn state_from_total_xp(total: i32) -> State {
     var prog: f32 = 0.0;
     if needed > 0 {
         prog = (into_level as f32) / needed;
-        if prog < 0.0 { prog = 0.0; }
-        else if prog >= 1.0 { prog = 0.9999; }
+        if !(prog >= 0.0) { prog = 0.0; }
+        else if prog >= 1.0 { prog = 0.9999999; }
     }
     return State { total_xp: total, level: lvl, progress: prog };
 }
 
 fn add_points(s: State, delta: i32) -> State {
-    if delta == 0 { return s; }
-    let total64: i64 = (s.total_xp as i64) + delta;
+    if delta == 0 {
+        if s.total_xp >= 0 && s.level >= 0 && s.level <= MAX_LEVEL_I32 && s.progress >= 0.0 && s.progress < 1.0 {
+            return s;
+        }
+        return restore_state(s.total_xp, s.level, s.progress);
+    }
+    let cur_total64: i64 = if s.total_xp < 0 { 0 } else { s.total_xp };
+    let total64 = cur_total64 + delta;
+    if total64 <= 0 { return State {}; }
     if total64 >= MAX_XP_I64 { return state_from_total_xp(MAX_XP_I32); }
-    let total: i32 = if total64 < 0 { 0 } else { total64 as i32 };
+    let total = total64 as i32;
     var lvl = if s.level < 0 { 0 } else if s.level > MAX_LEVEL_I32 { MAX_LEVEL_I32 } else { s.level };
-    var prog: f32 = s.progress + (delta as f32) / xp_to_next_level(lvl);
+    var base_prog: f32 = s.progress;
+    if !(base_prog >= 0.0) { base_prog = 0.0; }
+    else if base_prog >= 1.0 { base_prog = 0.9999999; }
+    var prog: f32 = base_prog + (delta as f32) / xp_to_next_level(lvl);
     while prog < 0.0 {
         let rem = prog * xp_to_next_level(lvl);
         if lvl <= 0 {
@@ -126,16 +137,23 @@ fn add_points(s: State, delta: i32) -> State {
         lvl++;
         prog = rem / xp_to_next_level(lvl);
     }
+    if !(prog >= 0.0) { prog = 0.0; }
+    else if prog >= 1.0 { prog = 0.9999999; }
     return State { total_xp: total, level: lvl, progress: prog };
 }
 
 fn add_levels(s: State, delta_levels: i32) -> State {
-    let target64: i64 = (s.level as i64) + delta_levels;
-    if target64 <= 0 { return State {}; }
+    let cur_lvl64: i64 = if s.level < 0 { 0 } else if s.level > MAX_LEVEL_I32 { MAX_LEVEL_I32 } else { s.level };
+    let target64 = cur_lvl64 + delta_levels;
+    if target64 < 0 { return State {}; }
     let target: i32 = if target64 > MAX_LEVEL_I32 { MAX_LEVEL_I32 } else { target64 as i32 };
     let base64 = total_xp_for_level_i64(target);
-    let clamped_prog: f64 = if s.progress < 0.0 { 0.0 } else if s.progress >= 1.0 { 0.9999999 } else { s.progress };
-    let extra64 = round(clamped_prog * xp_to_next_level(target)) as i64;
+    let clamped_prog: f64 = if !(s.progress >= 0.0) { 0.0 } else if s.progress >= 1.0 { 0.9999999 } else { s.progress };
+    let needed = xp_to_next_level(target);
+    let needed64: i64 = needed;
+    var extra64 = round(clamped_prog * needed) as i64;
+    if extra64 < 0 { extra64 = 0; }
+    else if extra64 >= needed64 { extra64 = needed64 - 1; }
     let sum64 = base64 + extra64;
     let total: i32 = if sum64 <= 0 { 0 } else if sum64 > MAX_XP_I64 { MAX_XP_I32 } else { sum64 as i32 };
     return state_from_total_xp(total);
@@ -170,7 +188,7 @@ fn pickup_xp(s: State, orb_xp: i32, mending_damage: i32) -> State, i32 {
 fn pickup_xp_mending_slots(s: State, orb_xp: i32, slot_damages: i32[>..]&, seed: u64) -> State, i32 {
     if orb_xp <= 0 { return s, 0; }
     var rem = orb_xp;
-    var total_repaired: i32 = 0;
+    var total_repaired64: i64 = 0;
     var rng = seed;
     while rem > 0 {
         var cand_count: u64 = 0;
@@ -197,11 +215,12 @@ fn pickup_xp_mending_slots(s: State, orb_xp: i32, slot_damages: i32[>..]&, seed:
         let dmg64: i64 = slot_damages[pick];
         let repaired = if max_repair64 < dmg64 { max_repair64 as i32 } else { slot_damages[pick] };
         slot_damages[pick] -= repaired;
-        total_repaired += repaired;
+        total_repaired64 += repaired;
         if repaired <= 0 { break; }
         let xp_used = repaired / 2;
         rem -= xp_used;
     }
+    let total_repaired: i32 = if total_repaired64 > MAX_XP_I64 { MAX_XP_I32 } else { total_repaired64 as i32 };
     if rem > 0 {
         return add_points(s, rem), total_repaired;
     }
@@ -215,12 +234,17 @@ fn restore_state(total_xp: i32, level: i32, progress: f32) -> State {
     var clamped_total = if total_xp < 0 { 0 } else { total_xp };
     var clamped_level = if level < 0 { 0 } else if level > MAX_LEVEL_I32 { MAX_LEVEL_I32 } else { level };
     var clamped_prog = progress;
-    if clamped_prog < 0.0 { clamped_prog = 0.0; }
-    if clamped_prog >= 1.0 { clamped_prog = 0.9999999; }
+    if !(clamped_prog >= 0.0) { clamped_prog = 0.0; }
+    else if clamped_prog >= 1.0 { clamped_prog = 0.9999999; }
     if clamped_level > 0 || clamped_prog > 0.0 {
         if clamped_total == 0 {
-            let base64: i64 = total_xp_for_level(clamped_level);
-            let extra64 = round((clamped_prog as f64) * xp_to_next_level(clamped_level)) as i64;
+            let base64 = total_xp_for_level_i64(clamped_level);
+            let clamped_prog64: f64 = clamped_prog;
+            let needed = xp_to_next_level(clamped_level);
+            let needed64: i64 = needed;
+            var extra64 = round(clamped_prog64 * needed) as i64;
+            if extra64 < 0 { extra64 = 0; }
+            else if extra64 >= needed64 { extra64 = needed64 - 1; }
             let sum64 = base64 + extra64;
             clamped_total = if sum64 <= 0 { 0 } else if sum64 > MAX_XP_I64 { MAX_XP_I32 } else { sum64 as i32 };
         }

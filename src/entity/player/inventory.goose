@@ -4,7 +4,7 @@
 // - `spawn_player` assigns monotonically increasing `entity_id` values and perturbs offline UUID
 //   bytes if an online player already holds the same UUID (preventing cross-edition collisions).
 // - `find_by_name` and `find_by_entity_id` only match players with `online == true` and return -1
-//   when absent; `held_item` clamps `selected_slot` to [0, 9).
+//   when absent; `held_item` returns an empty stack when `selected_slot` is outside [0, HOTBAR_SIZE).
 namespace player;
 
 import std;
@@ -100,22 +100,52 @@ fn online_count(mgr: Manager&) -> i32 {
 
 // --- Inventory & Armor Helpers ---
 
+fn is_valid_slot(slot: i64) -> bool {
+    return slot >= 0 && slot < INVENTORY_SIZE;
+}
+
+fn is_hotbar_slot(slot: i64) -> bool {
+    return slot >= 0 && slot < HOTBAR_SIZE;
+}
+
+fn is_armor_slot(slot: i64) -> bool {
+    return slot >= SLOT_BOOTS && slot <= SLOT_HELMET;
+}
+
+fn is_offhand_slot(slot: i64) -> bool {
+    return slot == SLOT_OFFHAND || slot == SLOT_OFFHAND_LEGACY;
+}
+
+fn stacks_can_merge(a: item::ItemStack, b: item::ItemStack) -> bool {
+    return !item::is_empty(a)
+        && !item::is_empty(b)
+        && a.item_id == b.item_id
+        && a.durability == b.durability
+        && a.potion_id == b.potion_id;
+}
+
 fn held_item(p: Player&) -> item::ItemStack {
-    let slot = p.selected_slot as i64;
-    if slot >= 0 && slot < 9 {
-        return p.inventory[slot];
+    if p.selected_slot < HOTBAR_SIZE {
+        let st = p.inventory[p.selected_slot];
+        if !item::is_empty(st) {
+            return st;
+        }
     }
-    return item::ItemStack {};
+    return item::empty_stack();
 }
 
 fn offhand_item(p: Player&) -> item::ItemStack {
     if !item::is_empty(p.inventory[SLOT_OFFHAND]) {
         return p.inventory[SLOT_OFFHAND];
     }
-    return p.inventory[SLOT_OFFHAND_LEGACY];
+    if !item::is_empty(p.inventory[SLOT_OFFHAND_LEGACY]) {
+        return p.inventory[SLOT_OFFHAND_LEGACY];
+    }
+    return item::empty_stack();
 }
 
 fn is_gold_armor_item(item_id: u16) -> bool {
+    if item_id == item::ITEM_AIR { return false; }
     let pr = item::props(item_id);
     if pr.name != "minecraft:air" {
         return starts_with(pr.name, "minecraft:golden_")
@@ -130,9 +160,13 @@ fn is_gold_armor_item(item_id: u16) -> bool {
 // Verifies an armor item belongs to the given equipment slot so e.g. boots placed
 // in a helmet slot do not grant defense, toughness, or Piglin gold neutrality.
 fn armor_item_matches_slot(item_id: u16, slot: i64) -> bool {
+    if !is_armor_slot(slot) || item_id == item::ITEM_AIR { return false; }
     let pr = item::props(item_id);
     if pr.name != "minecraft:air" {
-        if ends_with(pr.name, "_helmet") { return slot == SLOT_HELMET; }
+        if ends_with(pr.name, "_helmet") || pr.name == "minecraft:carved_pumpkin"
+            || ends_with(pr.name, "_skull") || ends_with(pr.name, "_head") {
+            return slot == SLOT_HELMET;
+        }
         if ends_with(pr.name, "_chestplate") || pr.name == "minecraft:elytra" { return slot == SLOT_CHESTPLATE; }
         if ends_with(pr.name, "_leggings") { return slot == SLOT_LEGGINGS; }
         if ends_with(pr.name, "_boots") { return slot == SLOT_BOOTS; }
@@ -143,6 +177,16 @@ fn armor_item_matches_slot(item_id: u16, slot: i64) -> bool {
     if item_id == ITEM_GOLD_LEGGINGS { return slot == SLOT_LEGGINGS; }
     if item_id == ITEM_GOLD_BOOTS { return slot == SLOT_BOOTS; }
     return false;
+}
+
+// Validates that `stack` may legally occupy player inventory `slot` (0..45).
+fn can_place_in_slot(slot: i64, stack: item::ItemStack) -> bool {
+    if !is_valid_slot(slot) { return false; }
+    if item::is_empty(stack) { return true; }
+    if is_armor_slot(slot) {
+        return armor_item_matches_slot(stack.item_id, slot) && stack.count <= 1;
+    }
+    return item::props(stack.item_id).id != item::ITEM_AIR;
 }
 
 // Returns true if the player has at least one piece of gold armor equipped (Piglin neutrality).
@@ -160,6 +204,7 @@ fn wearing_gold(p: Player&) -> bool {
 // Decides strictly from item::props when the ID is registered, falling back to canonical 26.3
 // golden armor IDs only when item.goose reports "minecraft:air".
 fn armor_piece_stats(item_id: u16) -> f64, f64 {
+    if item_id == item::ITEM_AIR { return 0.0, 0.0; }
     let pr = item::props(item_id);
     if pr.name != "minecraft:air" {
         return pr.armor_points, pr.armor_toughness;
@@ -197,38 +242,63 @@ fn armor_toughness(p: Player&) -> f64 {
 
 // --- Inventory Operations ---
 
+// Swaps two player inventory slots (0..45) after enforcing armor/slot placement rules.
+fn swap_slots(p: Player&, slot_a: i64, slot_b: i64) -> bool {
+    if !is_valid_slot(slot_a) || !is_valid_slot(slot_b) { return false; }
+    if slot_a == slot_b { return true; }
+    let a = if item::is_empty(p.inventory[slot_a]) { item::empty_stack() } else { p.inventory[slot_a] };
+    let b = if item::is_empty(p.inventory[slot_b]) { item::empty_stack() } else { p.inventory[slot_b] };
+    if !can_place_in_slot(slot_a, b) || !can_place_in_slot(slot_b, a) { return false; }
+    p.inventory[slot_a] = b;
+    p.inventory[slot_b] = a;
+    return true;
+}
+
+// Swaps a hotbar slot (0..8) with the canonical offhand slot (45), migrating legacy slot 40 if active.
+fn swap_hotbar_offhand(p: Player&, hotbar_slot: i64) -> bool {
+    if !is_hotbar_slot(hotbar_slot) { return false; }
+    if item::is_empty(p.inventory[SLOT_OFFHAND]) && !item::is_empty(p.inventory[SLOT_OFFHAND_LEGACY]) {
+        p.inventory[SLOT_OFFHAND] = p.inventory[SLOT_OFFHAND_LEGACY];
+        p.inventory[SLOT_OFFHAND_LEGACY] = item::empty_stack();
+    }
+    return swap_slots(p, hotbar_slot, SLOT_OFFHAND);
+}
+
 // Inserts `stack` into the player's main inventory (hotbar + main 0..35) and returns
 // the leftover count that did not fit (0 when the entire stack was inserted).
 fn give_item_remainder(p: Player&, stack: item::ItemStack) -> u8 {
     if item::is_empty(stack) { return 0; }
-    let max_st = item::props(stack.item_id).max_stack;
-    if max_st == 0 { return stack.count; }
-    var rem: i32 = stack.count;
+    let pr = item::props(stack.item_id);
+    if pr.id == item::ITEM_AIR || pr.max_stack == 0 { return stack.count; }
+    let max_st = pr.max_stack;
+    var rem: u8 = stack.count;
     // Pass 1: merge into existing compatible stacks (item_id, durability, and potion_id must match).
-    for i in MAIN_INVENTORY_SIZE {
-        if p.inventory[i].count > 0 && p.inventory[i].item_id == stack.item_id && p.inventory[i].durability == stack.durability && p.inventory[i].potion_id == stack.potion_id && p.inventory[i].count < max_st {
-            let space = (max_st as i32) - p.inventory[i].count;
-            let add = if rem < space { rem } else { space };
-            p.inventory[i].count = (p.inventory[i].count + add) as u8;
-            rem -= add;
-            if rem <= 0 { return 0; }
+    if max_st > 1 {
+        for i in MAIN_INVENTORY_SIZE {
+            if stacks_can_merge(p.inventory[i], stack) && p.inventory[i].count < max_st {
+                let space: u8 = max_st - p.inventory[i].count;
+                let add:   u8 = if rem < space { rem } else { space };
+                p.inventory[i].count += add;
+                rem -= add;
+                if rem == 0 { return 0; }
+            }
         }
     }
     // Pass 2: empty slots
     for i in MAIN_INVENTORY_SIZE {
         if item::is_empty(p.inventory[i]) {
-            let add = if rem < max_st { rem } else { max_st as i32 };
+            let add: u8 = if rem < max_st { rem } else { max_st };
             p.inventory[i] = item::ItemStack {
                 item_id:    stack.item_id,
-                count:      add as u8,
+                count:      add,
                 durability: stack.durability,
                 potion_id:  stack.potion_id,
             };
             rem -= add;
-            if rem <= 0 { return 0; }
+            if rem == 0 { return 0; }
         }
     }
-    return rem as u8;
+    return rem;
 }
 
 fn give_item(p: Player&, stack: item::ItemStack) -> bool {

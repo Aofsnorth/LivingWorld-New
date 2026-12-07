@@ -46,7 +46,8 @@ fn after_resistance(damage: f64, level: i32) -> f64 {
 // Vanilla critical hit multiplier (1.5x).
 fn critical(damage: f64) -> f64 {
     if !is_finite(damage) || !(damage > 0.0) { return 0.0; }
-    return damage * CRIT_DAMAGE_MULTIPLIER;
+    let out = damage * CRIT_DAMAGE_MULTIPLIER;
+    return if is_finite(out) { out } else { damage };
 }
 
 fn is_critical_hit(falling: bool, on_ground: bool, sprinting: bool, in_water: bool) -> bool {
@@ -143,24 +144,29 @@ fn knockback(
     kb_resistance: f64,
     on_ground:     bool,
 ) -> Vec3 {
-    if !is_finite(strength) || !is_finite(dir_x) || !is_finite(dir_z) { return vel; }
+    let base_vel = Vec3 {
+        x: if is_finite(vel.x) { vel.x } else { 0.0 },
+        y: if is_finite(vel.y) { vel.y } else { 0.0 },
+        z: if is_finite(vel.z) { vel.z } else { 0.0 },
+    };
+    if !is_finite(strength) || !is_finite(dir_x) || !is_finite(dir_z) { return base_vel; }
     var resist = if is_finite(kb_resistance) { kb_resistance } else { 0.0 };
     if resist < 0.0 { resist = 0.0; }
     if resist > 1.0 { resist = 1.0; }
     let eff = strength * (1.0 - resist);
     let d = sqrt(dir_x * dir_x + dir_z * dir_z);
-    if !is_finite(eff) || eff <= 0.0 || !is_finite(d) || d == 0.0 { return vel; }
+    if !is_finite(eff) || eff <= 0.0 || !is_finite(d) || d == 0.0 { return base_vel; }
     let px = (dir_x / d) * eff;
     let pz = (dir_z / d) * eff;
-    var ny = vel.y;
+    var ny = base_vel.y;
     if on_ground {
-        let up = vel.y / 2.0 + eff;
+        let up = base_vel.y / 2.0 + eff;
         ny = if up < KNOCKBACK_UPWARD_CAP { up } else { KNOCKBACK_UPWARD_CAP };
     }
     return Vec3 {
-        x: vel.x / 2.0 - px,
+        x: base_vel.x / 2.0 - px,
         y: ny,
-        z: vel.z / 2.0 - pz,
+        z: base_vel.z / 2.0 - pz,
     };
 }
 
@@ -218,12 +224,17 @@ fn pvp_knockback(
     kb_resistance:    f64,
     victim_on_ground: bool,
 ) -> Vec3 {
-    if !is_finite(attacker_yaw_deg) { return vel; }
+    let base_vel = Vec3 {
+        x: if is_finite(vel.x) { vel.x } else { 0.0 },
+        y: if is_finite(vel.y) { vel.y } else { 0.0 },
+        z: if is_finite(vel.z) { vel.z } else { 0.0 },
+    };
+    if !is_finite(attacker_yaw_deg) { return base_vel; }
     let rad = attacker_yaw_deg * DEG_TO_RAD_F32;
     let sx: f64 = java_sin_f32(rad);
     let cz: f64 = java_cos_f32(rad);
     // Base hit knockback (strength 0.4, dir from victim to attacker = (sin, -cos))
-    var out = knockback(vel, BASE_KNOCKBACK_STRENGTH, sx, -cz, kb_resistance, victim_on_ground);
+    var out = knockback(base_vel, BASE_KNOCKBACK_STRENGTH, sx, -cz, kb_resistance, victim_on_ground);
     let extra: f64 = (if sprinting { 1.0 } else { 0.0 }) + (if knockback_level > 0 { knockback_level } else { 0 });
     if extra > 0.0 {
         var resist = if is_finite(kb_resistance) { kb_resistance } else { 0.0 };

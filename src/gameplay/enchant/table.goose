@@ -7,7 +7,6 @@
 namespace enchant;
 
 import std;
-import gameplay.blocks;
 import gameplay.item;
 import gameplay.enchant.types;
 
@@ -138,7 +137,6 @@ fn is_anvil_enchantable(item_id: u16) -> bool {
     if item_enchantability(item_id) > 0 { return true; }
     return name == "minecraft:enchanted_book"
         || name == "minecraft:compass"
-        || name == "minecraft:recovery_compass"
         || is_anvil_only_durability_item(name)
         || is_head_or_skull_item(name);
 }
@@ -159,7 +157,7 @@ fn is_enchant_eligible(ench_id: u8, item_id: u16, via_anvil: bool) -> bool {
     if name == "minecraft:enchanted_book" {
         return via_anvil;
     }
-    if name == "minecraft:compass" || name == "minecraft:recovery_compass" {
+    if name == "minecraft:compass" {
         return via_anvil && ench_id == ENCH_VANISHING_CURSE;
     }
     if is_head_or_skull_item(name) {

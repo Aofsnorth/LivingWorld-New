@@ -62,6 +62,7 @@ fn can_start_elytra_glide(p: Player&, w: world::World&) -> bool {
     if !p.alive || p.on_ground || p.flying || p.swimming || p.gamemode == 3 {
         return false;
     }
+    if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) { return false; }
     if has_effect(p, EFFECT_LEVITATION) { return false; }
     if !is_wearing_usable_elytra(p) { return false; }
     if is_player_in_water_dim(w, p.dim, p.x, p.y, p.z) { return false; }
@@ -70,8 +71,13 @@ fn can_start_elytra_glide(p: Player&, w: world::World&) -> bool {
 
 // Vanilla Java 26.3 Elytra fall-flying velocity step (LivingEntity.updateFallFlyingMovement).
 fn tick_elytra_motion(p: Player&) {
-    let pitch_rad = p.pitch * 3.141592653589793 / 180.0;
-    let yaw_rad = p.yaw * 3.141592653589793 / 180.0;
+    if !is_finite(p.motion_x) { p.motion_x = 0.0; }
+    if !is_finite(p.motion_y) { p.motion_y = 0.0; }
+    if !is_finite(p.motion_z) { p.motion_z = 0.0; }
+    let pitch_deg: f64 = if is_finite(p.pitch) { p.pitch } else { 0.0 };
+    let yaw_deg:   f64 = if is_finite(p.yaw) { p.yaw } else { 0.0 };
+    let pitch_rad = pitch_deg * 3.141592653589793 / 180.0;
+    let yaw_rad = yaw_deg * 3.141592653589793 / 180.0;
     let look_x = -sin(yaw_rad) * cos(pitch_rad);
     let look_y = -sin(pitch_rad);
     let look_z = cos(yaw_rad) * cos(pitch_rad);
@@ -102,18 +108,23 @@ fn tick_elytra_motion(p: Player&) {
         vz += (look_z / horiz_look * horiz_vel - vz) * 0.1;
     }
 
-    p.motion_x = vx * 0.99;
-    p.motion_y = vy * 0.98;
-    p.motion_z = vz * 0.99;
+    let nx = vx * 0.99;
+    let ny = vy * 0.98;
+    let nz = vz * 0.99;
+    p.motion_x = if is_finite(nx) { nx } else { 0.0 };
+    p.motion_y = if is_finite(ny) { ny } else { 0.0 };
+    p.motion_z = if is_finite(nz) { nz } else { 0.0 };
     if p.motion_y > -0.5 { p.fall_distance = 0.0; }
 }
 
 // Effective horizontal move speed factor for sneaking (0.3x) and sprinting (1.3x).
 fn effective_move_speed_factor(p: Player&) -> f64 {
     var factor = movement_speed_multiplier(p);
+    if !is_finite(factor) || factor < 0.0 { return 0.0; }
+    let can_sprint_hunger = (p.gamemode != 0 && p.gamemode != 2) || hunger::can_sprint(p.hunger_state);
     if p.sneaking {
         factor *= 0.3;
-    } else if p.sprinting && hunger::can_sprint(p.hunger_state) && !has_effect(p, EFFECT_BLINDNESS) {
+    } else if p.sprinting && can_sprint_hunger && !has_effect(p, EFFECT_BLINDNESS) {
         factor *= 1.3;
     }
     return factor;
@@ -122,6 +133,10 @@ fn effective_move_speed_factor(p: Player&) -> f64 {
 // Tick authoritative Java 26.3 player deltaMovement & T+1 motion_dirty tracking.
 fn tick_player_motion(p: Player&, w: world::World&) {
     if !p.online || !p.alive { return; }
+    if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) { return; }
+    if !is_finite(p.motion_x) { p.motion_x = 0.0; }
+    if !is_finite(p.motion_y) { p.motion_y = 0.0; }
+    if !is_finite(p.motion_z) { p.motion_z = 0.0; }
     let prev_x = p.motion_x;
     let prev_y = p.motion_y;
     let prev_z = p.motion_z;
@@ -199,8 +214,9 @@ fn tick_player_motion(p: Player&, w: world::World&) {
         }
     }
 
-    if abs(p.motion_x) < 0.003 { p.motion_x = 0.0; }
-    if abs(p.motion_z) < 0.003 { p.motion_z = 0.0; }
+    if !is_finite(p.motion_x) || abs(p.motion_x) < 0.003 { p.motion_x = 0.0; }
+    if !is_finite(p.motion_y) { p.motion_y = 0.0; }
+    if !is_finite(p.motion_z) || abs(p.motion_z) < 0.003 { p.motion_z = 0.0; }
     if p.motion_x != prev_x || p.motion_y != prev_y || p.motion_z != prev_z {
         p.motion_dirty = true;
     }
@@ -226,6 +242,7 @@ fn tick_all(mgr: Manager&, difficulty: i32) {
 fn exhaust_player_move(p: Player&, dist: f32) {
     if !p.online || !p.alive || p.flying { return; }
     if p.gamemode != 0 && p.gamemode != 2 { return; }
+    if !is_finite(dist) || dist <= 0.0 { return; }
     hunger::exhaust_move(p.hunger_state, dist, p.sprinting, p.swimming);
 }
 
@@ -249,8 +266,29 @@ fn exhaust_player_break_block(p: Player&) {
 
 fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: bool) {
     mgr.tick_count++;
+    let diff:         i32 = if difficulty < 0 { 0 } else if difficulty > 3 { 3 } else { difficulty };
+    let starve_floor: f32 = if diff == 1 { 10.0 } else if diff == 2 { 1.0 } else { 0.0 };
     for &p in mgr.players {
         if !p.online || !p.alive { continue; }
+        if !is_finite(p.max_health) || p.max_health <= 0.0 { p.max_health = 20.0; }
+        if !is_finite(p.health) { p.health = p.max_health; }
+        if !is_finite(p.absorption) || p.absorption < 0.0 { p.absorption = 0.0; }
+        if p.hunger_state.food < 0 {
+            p.hunger_state.food = 0;
+        } else if p.hunger_state.food > 20 {
+            p.hunger_state.food = 20;
+        }
+        let max_sat = p.hunger_state.food as f32;
+        if !is_finite(p.hunger_state.saturation) || p.hunger_state.saturation < 0.0 {
+            p.hunger_state.saturation = 0.0;
+        } else if p.hunger_state.saturation > max_sat {
+            p.hunger_state.saturation = max_sat;
+        }
+        if !is_finite(p.hunger_state.exhaustion) || p.hunger_state.exhaustion < 0.0 {
+            p.hunger_state.exhaustion = 0.0;
+        } else if p.hunger_state.exhaustion > 40.0 {
+            p.hunger_state.exhaustion = 40.0;
+        }
         if p.invuln_ticks > 0 { p.invuln_ticks--; }
         if p.hurt_time > 0 { p.hurt_time--; }
         if p.kb_grace_ticks > 0 { p.kb_grace_ticks--; }
@@ -373,31 +411,34 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                 p.hunger_state,
                 p.health,
                 p.max_health,
-                difficulty,
+                diff,
                 combat::is_bedrock_mechanics(),
                 natural_regeneration,
             );
-            if hres.health_delta != 0.0 {
+            if is_finite(hres.health_delta) && hres.health_delta != 0.0 {
                 if hres.health_delta < 0.0 {
-                    if can_hunger && p.invuln_ticks <= 0 {
+                    if diff > 0 && can_hunger && p.invuln_ticks <= 0 && p.health > starve_floor {
                         // Vanilla Java 26.3: minecraft:starve is in #minecraft:bypasses_resistance.
-                        let sdmg: f32 = -hres.health_delta;
-                        if sdmg > 0.0 {
+                        let sdmg = -hres.health_delta;
+                        if is_finite(sdmg) && sdmg > 0.0 {
                             record_damage_cause(p, "starve", "");
                             let _ = apply_absorbed_health_loss(p, sdmg);
+                            if starve_floor > 0.0 && p.health < starve_floor {
+                                p.health = starve_floor;
+                            }
                             p.meta_dirty = true;
                             if p.health <= 0.0 {
                                 if !try_consume_totem_of_undying(p, "starve") {
                                     last_hurt_clear(p.entity_id);
                                     finalize_player_death(p);
                                 } else {
-                                    last_hurt_set(p.entity_id, -hres.health_delta);
+                                    last_hurt_set(p.entity_id, sdmg);
                                     p.invuln_ticks = combat::INVULN_TICKS;
                                     p.hurt_time = combat::HURT_TIME_TICKS;
                                     p.pending_hurt = true;
                                 }
                             } else {
-                                last_hurt_set(p.entity_id, -hres.health_delta);
+                                last_hurt_set(p.entity_id, sdmg);
                                 p.invuln_ticks = combat::INVULN_TICKS;
                                 p.hurt_time = combat::HURT_TIME_TICKS;
                                 p.pending_hurt = true;

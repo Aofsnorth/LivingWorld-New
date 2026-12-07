@@ -44,7 +44,7 @@ fn inspect_speed_scaled(ctx: PlayerCtx, ev: MoveEvent, speed_mult: f64) -> Check
     let airborne_or_jump = !ctx.on_ground || dy > 0.05;
     let base_limit = if ctx.sprinting || airborne_or_jump { 13.5 } else { 8.5 };
     let limit = base_limit * mult;
-    if speed > limit {
+    if !ctx.elytra_flying && speed > limit {
         let raw_vio = speed - limit;
         let vio = if is_finite(raw_vio) { raw_vio } else { 100.0 };
         var res = CheckResult { vio: vio, mitigate: Mitigation.Setback };
@@ -55,7 +55,9 @@ fn inspect_speed_scaled(ctx: PlayerCtx, ev: MoveEvent, speed_mult: f64) -> Check
     }
     // Enforce Vanilla Java 26.3 3D "moved too quickly" cap per tick so pure vertical
     // teleports (dx == 0, dz == 0, large dy) cannot bypass the horizontal speed check.
-    let ticks = if ev.dt > 0.05 { ev.dt / 0.05 } else { 1.0 };
+    // Cap ticks to 20.0 (1.0s) so huge finite ev.dt cannot overflow ticks -> +Inf (inv_ticks == 0).
+    let raw_ticks = if ev.dt > 0.05 { ev.dt / 0.05 } else { 1.0 };
+    let ticks = if is_finite(raw_ticks) && raw_ticks <= 20.0 { raw_ticks } else { 20.0 };
     let inv_ticks = 1.0 / ticks;
     let ptx = dx * inv_ticks;
     let pty = dy * inv_ticks;

@@ -105,7 +105,7 @@ fn base_waves_for_difficulty(difficulty: u8) -> u8 {
 
 fn total_waves_for(difficulty: u8, omen_level: u8) -> u8 {
     let base = base_waves_for_difficulty(difficulty);
-    if base == 0 { return 0; }
+    if base == 0 || omen_level == 0 { return 0; }
     if omen_level > 1 { return base + 1; }
     return base;
 }
@@ -132,6 +132,9 @@ fn raider_kind_name(kind: RaiderKind) -> const u8[:] {
 
 // Vanilla Java wave composition across waves 1..7 plus optional bonus wave.
 fn wave_composition(wave: u8, is_bonus: bool, difficulty: u8) -> WaveCounts {
+    if difficulty < DIFFICULTY_EASY || difficulty > DIFFICULTY_HARD {
+        return WaveCounts {};
+    }
     if is_bonus {
         // Vanilla Raid.getDefaultNumSpawns repeats final base wave (Easy=3, Normal=5, Hard=7) + bonus spawns.
         if difficulty == DIFFICULTY_EASY {
@@ -141,6 +144,9 @@ fn wave_composition(wave: u8, is_bonus: bool, difficulty: u8) -> WaveCounts {
             return WaveCounts { pillagers: 4, vindicators: 4, witches: 1, ravagers: 1, evokers: 1 };
         }
         return WaveCounts { pillagers: 3, vindicators: 5, witches: 1, ravagers: 2, evokers: 2 };
+    }
+    if wave == 0 {
+        return WaveCounts {};
     }
     if wave == 1 {
         let p: u8 = if difficulty == DIFFICULTY_EASY { 3 } else { 4 };
@@ -225,14 +231,16 @@ fn boss_bar_progress(r: Raid&) -> f32 {
     var cur:     f32 = 0.0;
     var max_sum: f32 = 0.0;
     for m in r.raiders {
-        max_sum += m.max_hp;
-        if m.alive && m.hp > 0.0 {
+        if is_finite(m.max_hp) && m.max_hp > 0.0 {
+            max_sum += m.max_hp;
+        }
+        if m.alive && is_finite(m.hp) && m.hp > 0.0 {
             cur += m.hp;
         }
     }
-    if max_sum <= 0.0 { return 0.0; }
+    if !is_finite(max_sum) || !(max_sum > 0.0) { return 0.0; }
     let ratio = cur / max_sum;
-    if ratio < 0.0 { return 0.0; }
+    if !is_finite(ratio) || !(ratio > 0.0) { return 0.0; }
     if ratio > 1.0 { return 1.0; }
     return ratio;
 }
@@ -257,6 +265,9 @@ fn try_trigger_raid_omen_dim(
         return -1;
     }
     if player_dim != village_dim {
+        return -1;
+    }
+    if !is_finite(px) || !is_finite(py) || !is_finite(pz) || !is_finite(village_x) || !is_finite(village_y) || !is_finite(village_z) {
         return -1;
     }
     let dx = px - village_x;
@@ -286,8 +297,8 @@ fn try_trigger_raid_omen_dim(
         let rdz = mgr.raids[i].center_z - village_z;
         let rd2 = rdx * rdx + rdy * rdy + rdz * rdz;
         if rd2 <= VILLAGE_RAID_RADIUS_SQ {
-            let combined:  u8 = mgr.raids[i].omen_level + clamped_omen;
-            let next_omen: u8 = if combined > 5 { 5 } else { combined };
+            let cur_omen:  u8 = if mgr.raids[i].omen_level > 5 { 5 } else { mgr.raids[i].omen_level };
+            let next_omen: u8 = if cur_omen + clamped_omen > 5 { 5 } else { cur_omen + clamped_omen };
             if next_omen > mgr.raids[i].omen_level {
                 mgr.raids[i].omen_level = next_omen;
                 let upgraded_total = total_waves_for(mgr.raids[i].difficulty, next_omen);
@@ -360,10 +371,10 @@ fn try_trigger_raid_omen(
 }
 
 fn damage_raider(r: Raid&, raider_idx: i32, attacker_player_id: i64, amount: f32) -> bool {
-    if r.status != RaidStatus.Ongoing || !(amount > 0.0) {
+    if !r.active || r.status != RaidStatus.Ongoing || !is_finite(amount) || !(amount > 0.0) {
         return false;
     }
-    if raider_idx < 0 || raider_idx >= (r.raiders.len as i32) {
+    if raider_idx < 0 || raider_idx >= r.raiders.len {
         return false;
     }
     if !r.raiders[raider_idx].alive {
@@ -401,17 +412,30 @@ fn tick_raid(r: Raid&, villagers_alive: i32) {
             r.omen_ticks_left--;
         }
         if r.omen_ticks_left <= 0 {
+            r.omen_ticks_left = 0;
             r.status = RaidStatus.Ongoing;
             let _ = spawn_next_wave(r);
         }
         return;
     }
-    if r.status != RaidStatus.Ongoing {
+
+    // Ongoing raid: grant victory before timeout if all waves are already cleared.
+    let alive = alive_raiders_count(r);
+    if alive == 0 && r.current_wave > 0 && r.current_wave >= r.total_waves {
+        r.status = RaidStatus.Victory;
         r.active = false;
+        r.hero_awarded = true;
+        var h_lvl = r.omen_level;
+        if h_lvl < 1 { h_lvl = 1; }
+        if h_lvl > 5 { h_lvl = 5; }
+        r.hero_level = h_lvl;
+        r.hero_duration_ticks = HERO_EFFECT_DURATION_TICKS;
         return;
     }
 
-    // Ongoing raid.
+    if r.elapsed_ticks < 0 {
+        r.elapsed_ticks = 0;
+    }
     r.elapsed_ticks++;
     if r.elapsed_ticks >= RAID_MAX_DURATION_TICKS {
         r.status = RaidStatus.Expired;
@@ -419,16 +443,8 @@ fn tick_raid(r: Raid&, villagers_alive: i32) {
         return;
     }
 
-    if alive_raiders_count(r) == 0 {
-        if r.current_wave > 0 && r.current_wave >= r.total_waves {
-            r.status = RaidStatus.Victory;
-            r.active = false;
-            r.hero_awarded = true;
-            r.hero_level = r.omen_level;
-            r.hero_duration_ticks = HERO_EFFECT_DURATION_TICKS;
-            return;
-        }
-        if r.wave_prep_ticks == 0 {
+    if alive == 0 {
+        if r.wave_prep_ticks <= 0 {
             r.wave_prep_ticks = WAVE_PREP_TICKS;
         } else {
             r.wave_prep_ticks--;
@@ -446,5 +462,3 @@ fn is_hero_of_village(r: Raid&, player_id: i64) -> bool {
     }
     return false;
 }
-
-// --- Raid Boss Bar ---

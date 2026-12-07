@@ -237,7 +237,9 @@ fn compensation(ctx: PlayerCtx) -> f64 {
 
 fn profile_add(prof: Profile&, check: i32, weighted: f64) -> f64 {
     if check < 0 || check >= (NUM_CHECKS as i32) { return 0.0; }
-    if !is_finite(weighted) || !(weighted > 0.0) { return prof.scores[check]; }
+    if !is_finite(weighted) || !(weighted > 0.0) {
+        return if is_finite(prof.scores[check]) { prof.scores[check] } else { 0.0 };
+    }
     let base = if is_finite(prof.scores[check]) && prof.scores[check] > 0.0 { prof.scores[check] } else { 0.0 };
     let next = base + weighted;
     prof.scores[check] = if is_finite(next) { next } else { 1000000000.0 };

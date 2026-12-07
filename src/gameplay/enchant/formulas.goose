@@ -178,7 +178,7 @@ fn total_protection_epf(
     var epf: i32 = 0;
     for s in armor_sets {
         for e in s.entries {
-            let lvl = e.level as i32;
+            let lvl: i32 = e.level;
             if e.id == ENCH_PROTECTION {
                 epf += protection_epf(lvl);
             } else if is_fall && e.id == ENCH_FEATHER_FALLING {

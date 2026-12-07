@@ -41,7 +41,10 @@ fn ensure_furnace(s: Store&, x: i32, y: i32, z: i32) -> i64 {
 fn ensure_furnace_kind_dim(s: Store&, dim: i32, x: i32, y: i32, z: i32, kind: FurnaceKind) -> i64 {
     let idx = find_furnace_dim(s, dim, x, y, z);
     if idx >= 0 {
-        s.furnaces[idx].kind = kind;
+        if s.furnaces[idx].kind != kind {
+            s.furnaces[idx].kind = kind;
+            s.dirty = true;
+        }
         return idx;
     }
     for i in s.furnaces.len {
@@ -448,7 +451,13 @@ fn peek_furnace_xp(s: Store&, furnace_idx: i64) -> f32 {
 fn extract_furnace_xp(s: Store&, furnace_idx: i64, r: rng&) -> i32 {
     if furnace_idx < 0 || furnace_idx >= s.furnaces.len { return 0; }
     let raw = s.furnaces[furnace_idx].stored_xp;
-    if raw <= 0.0 { return 0; }
+    if !(raw > 0.0) {
+        if raw != 0.0 {
+            s.furnaces[furnace_idx].stored_xp = 0.0;
+            s.dirty = true;
+        }
+        return 0;
+    }
     var whole = raw as i32;
     let frac = raw - whole;
     if frac > 0.0 && r.rand_int(10000) / 10000.0 < frac {
@@ -484,6 +493,8 @@ fn tick_furnaces(s: Store&) -> i32 {
 
         if f.burn_ticks > 0 {
             f.burn_ticks--;
+        } else if f.burn_ticks < 0 {
+            f.burn_ticks = 0;
         }
         if f.burn_ticks == 0 && can_smelt && !item::is_empty(f.fuel) {
             let bt = fuel_burn_ticks_for_kind(f.fuel.item_id, f.kind);
@@ -535,15 +546,20 @@ fn tick_furnaces(s: Store&) -> i32 {
                 s.dirty = true;
             }
         } else if !can_smelt {
-            f.cook_ticks = 0;
+            if f.cook_ticks != 0 {
+                f.cook_ticks = 0;
+                s.dirty = true;
+            }
         } else if f.cook_ticks > 0 {
             // Vanilla Java 26.3 AbstractFurnaceBlockEntity: cook progress decays by 2/tick when fuel runs out.
             f.cook_ticks = if f.cook_ticks > 2 { f.cook_ticks - 2 } else { 0 };
+            s.dirty = true;
         }
 
         let lit_after = f.burn_ticks > 0;
         f.lit_changed = lit_after != lit_before;
         f.was_lit = lit_after;
+        if f.lit_changed { s.dirty = true; }
     }
     return smelted;
 }

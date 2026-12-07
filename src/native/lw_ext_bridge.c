@@ -568,9 +568,23 @@ static int32_t lw_ext_os_spawn_stdio(char *cmd_mut, const char *wd_or_null, lw_e
     if (pid < 0) goto fail;
     if (pid == 0) {
         close(in_p[1]); close(out_p[0]); close(err_p[0]);
-        if (dup2(in_p[0], STDIN_FILENO) < 0 || dup2(out_p[1], STDOUT_FILENO) < 0) lw_ext_child_fail(err_p[1]);
-        if (in_p[0] != STDIN_FILENO && in_p[0] != STDOUT_FILENO) close(in_p[0]);
-        if (out_p[1] != STDIN_FILENO && out_p[1] != STDOUT_FILENO) close(out_p[1]);
+        /* Relocate err_p[1] and out_p[1] above fd 2 so dup2(..., 0/1) never clobbers them. */
+        if (err_p[1] == STDIN_FILENO || err_p[1] == STDOUT_FILENO) {
+            int moved = fcntl(err_p[1], F_DUPFD, 3);
+            if (moved < 0 || !lw_ext_fd_flag(moved, F_GETFD, F_SETFD, FD_CLOEXEC)) lw_ext_child_fail(err_p[1]);
+            close(err_p[1]);
+            err_p[1] = moved;
+        }
+        if (out_p[1] == STDIN_FILENO) {
+            int moved = fcntl(out_p[1], F_DUPFD, 3);
+            if (moved < 0) lw_ext_child_fail(err_p[1]);
+            close(out_p[1]);
+            out_p[1] = moved;
+        }
+        if (dup2(in_p[0], STDIN_FILENO) < 0) lw_ext_child_fail(err_p[1]);
+        if (in_p[0] != STDIN_FILENO) close(in_p[0]);
+        if (dup2(out_p[1], STDOUT_FILENO) < 0) lw_ext_child_fail(err_p[1]);
+        if (out_p[1] != STDOUT_FILENO) close(out_p[1]);
         if (wd_or_null != NULL && chdir(wd_or_null) != 0) lw_ext_child_fail(err_p[1]);
 #ifdef SIGPIPE
         (void)signal(SIGPIPE, SIG_DFL);
@@ -879,6 +893,7 @@ static int32_t lw_ext_begin_attach(int32_t handle) {
 }
 
 static int32_t lw_ext_finish_attach(int32_t handle, int32_t rc, lw_ext_proc_t *spawned) {
+    bool detach_spawned = false;
     lw_ext_lock();
     lw_ext_host_slot_t *s = lw_ext_resolve_locked(handle);
     if (s == NULL) {
@@ -886,9 +901,17 @@ static int32_t lw_ext_finish_attach(int32_t handle, int32_t rc, lw_ext_proc_t *s
         if (rc == LW_EXT_OK) lw_ext_proc_close_detached(spawned);
         return LW_EXT_ERR_INVALID_HANDLE;
     }
-    s->spawning = false; s->last_error = rc;
-    if (rc == LW_EXT_OK) { s->proc = *spawned; lw_ext_io_reset(&s->rings->io); }
+    s->spawning = false;
+    if (s->state == (uint8_t)LW_EXT_STATE_CIRCUIT_OPEN || s->state == (uint8_t)LW_EXT_STATE_STOPPED) {
+        detach_spawned = (rc == LW_EXT_OK);
+        rc = LW_EXT_ERR_CIRCUIT_OPEN;
+        s->last_error = rc;
+    } else {
+        s->last_error = rc;
+        if (rc == LW_EXT_OK) { s->proc = *spawned; lw_ext_io_reset(&s->rings->io); }
+    }
     lw_ext_unlock();
+    if (detach_spawned) lw_ext_proc_close_detached(spawned);
     return rc;
 }
 

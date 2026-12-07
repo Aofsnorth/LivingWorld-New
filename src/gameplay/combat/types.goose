@@ -122,7 +122,7 @@ fn damage_type_flags(raw_cause: const u8[:]) -> DamageTypeFlags {
         f.bypasses_enchantments = true;
         return f;
     }
-    if cause == "drown" || cause == "starve" || cause == "inWall" || cause == "in_wall"
+    if cause == "drown" || cause == "inWall" || cause == "in_wall"
         || cause == "wither" || cause == "magic" || cause == "indirect_magic" || cause == "freeze"
         || cause == "cramming" || cause == "fly_into_wall" || cause == "flyIntoWall"
         || cause == "dragon_breath" || cause == "outside_border" || cause == "generic" {

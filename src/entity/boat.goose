@@ -59,6 +59,14 @@ var g_next_eid:    i32             = BOAT_EID_START;
 var g_boats:       Boat[..128]     = [];
 var g_sync_events: SyncEvent[..64] = [];
 
+fn is_finite_f64(v: f64) -> bool {
+    return (v - v) == 0.0;
+}
+
+fn is_finite_f32(v: f32) -> bool {
+    return (v - v) == 0.0;
+}
+
 fn reset() {
     g_next_eid = BOAT_EID_START;
     g_boats.clear();
@@ -124,6 +132,9 @@ fn spawn_dim(
     yaw:           f32,
     origin:        u8,
 ) -> i32 {
+    if !is_finite_f64(x) || !is_finite_f64(y) || !is_finite_f64(z) || !is_finite_f32(yaw) {
+        return -1;
+    }
     var slot: i64 = -1;
     for i in g_boats.len {
         if !g_boats[i].alive {
@@ -137,18 +148,20 @@ fn spawn_dim(
     let eid = g_next_eid;
     g_next_eid++;
     let b = Boat {
-        entity_id:     eid,
-        item_id:       item_id,
-        is_chest_boat: is_chest_boat,
-        wood_variant:  wood_variant,
-        x:             x,
-        y:             y,
-        z:             z,
-        yaw:           yaw,
-        passenger_id:  -1,
-        damage:        0.0,
-        alive:         true,
-        dim:           dim,
+        entity_id:           eid,
+        item_id:             item_id,
+        is_chest_boat:       is_chest_boat,
+        wood_variant:        wood_variant,
+        x:                   x,
+        y:                   y,
+        z:                   z,
+        yaw:                 yaw,
+        passenger_id:        -1,
+        second_passenger_id: -1,
+        bubble_ticks:        0,
+        damage:              0.0,
+        alive:               true,
+        dim:                 dim,
     };
     if slot >= 0 {
         g_boats[slot] = b;
@@ -186,7 +199,7 @@ fn spawn(
 
 fn mount(bidx: i64, player_eid: i32, origin: u8) -> bool {
     if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive { return false; }
-    if player_eid <= 0 || g_boats[bidx].passenger_id > 0 { return false; }
+    if player_eid <= 0 || player_eid == g_boats[bidx].entity_id || g_boats[bidx].passenger_id > 0 { return false; }
     if find_by_passenger(player_eid) >= 0 { return false; }
     g_boats[bidx].passenger_id = player_eid;
     push_event(SyncEvent {
@@ -249,13 +262,13 @@ fn dismount_player(player_eid: i32, origin: u8) -> i32 {
     let bidx = find_by_passenger(player_eid);
     if bidx < 0 || bidx >= g_boats.len { return -1; }
     let eid = g_boats[bidx].entity_id;
-    let _ = dismount(bidx, player_eid, origin);
+    if !dismount(bidx, player_eid, origin) { return -1; }
     return eid;
 }
 
 fn move_to(bidx: i64, x: f64, y: f64, z: f64, yaw: f32, origin: u8) {
     if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive { return; }
-    if (x - x) != 0.0 || (y - y) != 0.0 || (z - z) != 0.0 || (yaw - yaw) != 0.0 { return; }
+    if !is_finite_f64(x) || !is_finite_f64(y) || !is_finite_f64(z) || !is_finite_f32(yaw) { return; }
     g_boats[bidx].x = x;
     g_boats[bidx].y = y;
     g_boats[bidx].z = z;
@@ -290,7 +303,7 @@ fn damage_boat(bidx: i64, amount: f32, instant_break: bool, origin: u8) -> bool,
     let bz = g_boats[bidx].z;
     let eid = g_boats[bidx].entity_id;
     let bdim = g_boats[bidx].dim;
-    let hit_amt: f32 = if amount > 0.0 { amount } else { 1.0 };
+    let hit_amt: f32 = if is_finite_f32(amount) && amount > 0.0 { amount } else { 1.0 };
     g_boats[bidx].damage += hit_amt * 10.0;
     if !instant_break && g_boats[bidx].damage < BOAT_BREAK_THRESHOLD {
         push_event(SyncEvent {
@@ -310,6 +323,8 @@ fn damage_boat(bidx: i64, amount: f32, instant_break: bool, origin: u8) -> bool,
     let drop_item = g_boats[bidx].item_id;
     g_boats[bidx].passenger_id = -1;
     g_boats[bidx].second_passenger_id = -1;
+    g_boats[bidx].bubble_ticks = 0;
+    g_boats[bidx].damage = 0.0;
     g_boats[bidx].alive = false;
     if old_second > 0 {
         push_event(SyncEvent {
@@ -396,17 +411,29 @@ fn boat_surface_friction(block_name: const u8[:]) -> f64 {
 
 // Vanilla AbstractBoat.floatBoat() invFriction by immersion status.
 fn boat_status_friction(status: BoatStatus, land_friction: f64) -> f64 {
+    let clamped_land: f64 = if !is_finite_f64(land_friction) {
+        BOAT_FRICTION_LAND
+    } else if land_friction < 0.0 {
+        0.0
+    } else if land_friction > 1.0 {
+        1.0
+    } else {
+        land_friction
+    };
     return match status {
         InWater => BOAT_FRICTION_WATER,
         UnderFlowingWater => BOAT_FRICTION_WATER,
         UnderWater => BOAT_FRICTION_UNDERWATER,
         InAir => BOAT_FRICTION_AIR,
-        OnLand => land_friction,
+        OnLand => clamped_land,
     };
 }
 
 // Vanilla AbstractBoat.floatBoat() vertical velocity step (gravity + buoyancy).
 fn boat_step_vy(status: BoatStatus, cur_vy: f64, boat_y: f64, water_level: f64) -> f64 {
+    if !is_finite_f64(cur_vy) || !is_finite_f64(boat_y) || !is_finite_f64(water_level) {
+        return 0.0;
+    }
     var vspeed:   f64 = -BOAT_GRAVITY;
     var buoyancy: f64 = 0.0;
     match status {
@@ -431,6 +458,10 @@ fn boat_step_vy(status: BoatStatus, cur_vy: f64, boat_y: f64, water_level: f64) 
 // Vanilla AbstractBoat.tick() damage decay (-1.0 per tick).
 fn tick_damage(bidx: i64) {
     if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive { return; }
+    if !is_finite_f32(g_boats[bidx].damage) {
+        g_boats[bidx].damage = 0.0;
+        return;
+    }
     if g_boats[bidx].damage > 0.0 {
         g_boats[bidx].damage -= 1.0;
         if g_boats[bidx].damage < 0.0 {
@@ -450,6 +481,7 @@ fn passenger_count(bidx: i64) -> i32 {
 // Mounts a second passenger in a regular boat (chest boats only allow 1 passenger in vanilla).
 fn mount_passenger(bidx: i64, entity_eid: i32, origin: u8) -> bool {
     if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive || entity_eid <= 0 { return false; }
+    if entity_eid == g_boats[bidx].entity_id { return false; }
     if find_by_passenger(entity_eid) >= 0 { return false; }
     if g_boats[bidx].passenger_id <= 0 {
         return mount(bidx, entity_eid, origin);

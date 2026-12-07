@@ -110,7 +110,6 @@ fn is_applicable_to_item(ench_id: u8, item_id: u16) -> bool {
     if ench_id == ENCH_VANISHING_CURSE {
         return is_durability_enchantable
             || name == "minecraft:compass"
-            || name == "minecraft:recovery_compass"
             || name == "minecraft:carved_pumpkin"
             || is_skull;
     }

@@ -232,7 +232,7 @@ fn is_protection_ench(id: u8) -> bool {
 
 // Vanilla Java 26.3 enchantment mutual-exclusion rules.
 fn are_compatible(a: u8, b: u8) -> bool {
-    if a == ENCH_NONE || b == ENCH_NONE { return false; }
+    if max_level(a) == 0 || max_level(b) == 0 { return false; }
     if a == b { return true; }
     // #minecraft:exclusive_set/mining
     if (a == ENCH_SILK_TOUCH && b == ENCH_FORTUNE) || (a == ENCH_FORTUNE && b == ENCH_SILK_TOUCH) {
