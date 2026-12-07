@@ -15,9 +15,9 @@ fn dmg_is_finite(v: f64) -> bool {
     return v == v && (v - v) == 0.0;
 }
 
-fn dmg_copy96(dst: u8[..96]&, src: const u8[:]) {
+fn dmgtype_copy160(dst: u8[..160]&, src: const u8[:]) {
     dst.clear();
-    let n = if src.len < 96 { src.len } else { 96 };
+    let n = if src.len < 160 { src.len } else { 160 };
     for i in n { dst.push(src[i]); }
 }
 
@@ -216,8 +216,9 @@ fn mob_matches_filter(m: mob::MobEntity&, f: SelectorFilter&, ox: f64, oy: f64, 
         let dy = m.y - oy;
         let dz = m.z - oz;
         let d = sqrt(dx * dx + dy * dy + dz * dz);
-        if f.has_dist_min && d < f.dist_min { return false; }
-        if f.has_dist_max && d > f.dist_max { return false; }
+        if !dmg_is_finite(d) { return false; }
+        if f.has_dist_min && !(d >= f.dist_min) { return false; }
+        if f.has_dist_max && !(d <= f.dist_max) { return false; }
     }
     return true;
 }
@@ -261,47 +262,57 @@ fn resolve_mob_targets_at_dim(
     if f.has_y { oy = f.oy; }
     if f.has_z { oz = f.oz; }
 
+    let sort_m = selector_effective_sort(f);
+    let is_dist_sort = sort_m == SELECTOR_SORT_NEAREST || sort_m == SELECTOR_SORT_FURTHEST;
+    let furthest = sort_m == SELECTOR_SORT_FURTHEST;
+
     var cand_idx:   i64[..64] = [];
     var cand_dist2: f64[..64] = [];
     for i in mobs.mobs.len {
         if !mob_matches_filter_dim(mobs.mobs[i], f, ox, oy, oz, exec_dim) { continue; }
-        if cand_idx.len >= 64 { break; }
-        let dx = mobs.mobs[i].x - ox;
-        let dy = mobs.mobs[i].y - oy;
-        let dz = mobs.mobs[i].z - oz;
-        cand_idx.push(i);
-        cand_dist2.push(dx * dx + dy * dy + dz * dz);
+        if is_dist_sort {
+            let dx = mobs.mobs[i].x - ox;
+            let dy = mobs.mobs[i].y - oy;
+            let dz = mobs.mobs[i].z - oz;
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if cand_idx.len < 64 {
+                var pos = cand_idx.len;
+                cand_idx.push(i);
+                cand_dist2.push(d2);
+                while pos > 0 && dist_comes_before(d2, cand_dist2[pos - 1], furthest) {
+                    cand_idx[pos] = cand_idx[pos - 1];
+                    cand_dist2[pos] = cand_dist2[pos - 1];
+                    pos--;
+                }
+                cand_idx[pos] = i;
+                cand_dist2[pos] = d2;
+            } else if dist_comes_before(d2, cand_dist2[63], furthest) {
+                var pos: i64 = 63;
+                while pos > 0 && dist_comes_before(d2, cand_dist2[pos - 1], furthest) {
+                    cand_idx[pos] = cand_idx[pos - 1];
+                    cand_dist2[pos] = cand_dist2[pos - 1];
+                    pos--;
+                }
+                cand_idx[pos] = i;
+                cand_dist2[pos] = d2;
+            }
+        } else if cand_idx.len < 64 {
+            cand_idx.push(i);
+        }
     }
     if cand_idx.len == 0 { return out, true; }
 
-    let sort_m = selector_effective_sort(f);
-    if sort_m == SELECTOR_SORT_NEAREST || sort_m == SELECTOR_SORT_FURTHEST {
-        var i: i64 = 1;
-        while i < cand_idx.len {
-            let ki = cand_idx[i];
-            let kd = cand_dist2[i];
-            var j = i - 1;
-            while j >= 0 {
-                let swap = if sort_m == SELECTOR_SORT_NEAREST {
-                    cand_dist2[j] > kd
-                } else {
-                    cand_dist2[j] < kd
-                };
-                if !swap { break; }
-                cand_idx[j + 1] = cand_idx[j];
-                cand_dist2[j + 1] = cand_dist2[j];
-                j--;
+    if sort_m == SELECTOR_SORT_RANDOM && cand_idx.len > 1 {
+        var si: i64 = 0;
+        while si < cand_idx.len - 1 {
+            let rem = cand_idx.len - si;
+            let pick = si + deterministic_pick_index(sender, rem);
+            if pick != si && pick >= 0 && pick < cand_idx.len {
+                let tmp = cand_idx[si];
+                cand_idx[si] = cand_idx[pick];
+                cand_idx[pick] = tmp;
             }
-            cand_idx[j + 1] = ki;
-            cand_dist2[j + 1] = kd;
-            i++;
-        }
-    } else if sort_m == SELECTOR_SORT_RANDOM && cand_idx.len > 1 {
-        let pick = deterministic_pick_index(sender, cand_idx.len);
-        if pick != 0 {
-            let tmp = cand_idx[0];
-            cand_idx[0] = cand_idx[pick];
-            cand_idx[pick] = tmp;
+            si++;
         }
     }
 
@@ -345,16 +356,16 @@ fn resolve_mob_targets(
 }
 
 struct ParsedDamageCmd {
-    amount:   f64      = 0.0,
-    dtype:    u8[..32] = "",
-    has_at:   bool     = false,
-    at_x:     f64      = 0.0,
-    at_y:     f64      = 0.0,
-    at_z:     f64      = 0.0,
-    has_by:   bool     = false,
-    by_tok:   u8[..96] = "",
-    has_from: bool     = false,
-    from_tok: u8[..96] = "",
+    amount:   f64       = 0.0,
+    dtype:    u8[..32]  = "",
+    has_at:   bool      = false,
+    at_x:     f64       = 0.0,
+    at_y:     f64       = 0.0,
+    at_z:     f64       = 0.0,
+    has_by:   bool      = false,
+    by_tok:   u8[..160] = "",
+    has_from: bool      = false,
+    from_tok: u8[..160] = "",
 }
 
 fn parse_damage_args(
@@ -365,7 +376,7 @@ fn parse_damage_args(
     res:    CommandResult&,
 ) -> ParsedDamageCmd, bool {
     var parsed = ParsedDamageCmd {};
-    if nargs < 2 {
+    if nargs < 2 || nargs >= args.tokens.len {
         let _ = fail_cmd(res, DAMAGE_USAGE);
         return parsed, false;
     }
@@ -424,7 +435,7 @@ fn parse_damage_args(
                 return parsed, false;
             }
             parsed.has_by = true;
-            dmg_copy96(parsed.by_tok, args.tokens[5]);
+            dmgtype_copy160(parsed.by_tok, args.tokens[5]);
             if nargs == 7 {
                 let fkw = lower_copy32(args.tokens[6]);
                 if fkw != "from" {
@@ -432,7 +443,7 @@ fn parse_damage_args(
                     return parsed, false;
                 }
                 parsed.has_from = true;
-                dmg_copy96(parsed.from_tok, args.tokens[7]);
+                dmgtype_copy160(parsed.from_tok, args.tokens[7]);
             }
         } else {
             let _ = fail_cmd(res, DAMAGE_USAGE);

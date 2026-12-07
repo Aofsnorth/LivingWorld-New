@@ -81,7 +81,14 @@ fn get_slot_enchants(entity_id: i32, slot: i64, item_id: u16) -> enchant::Enchan
 }
 
 fn apply_slot_enchant(entity_id: i32, slot: i64, item_id: u16, ench_id: u8, lvl: u8) -> bool {
+    if slot < 0 || slot >= player::INVENTORY_SIZE {
+        return false;
+    }
     if item_id == item::ITEM_AIR || ench_id == enchant::ENCH_NONE || lvl == 0 {
+        return false;
+    }
+    let max_lvl = enchant::max_level(ench_id);
+    if max_lvl == 0 || lvl > max_lvl {
         return false;
     }
     for i in g_slot_enchants.len {
@@ -280,6 +287,7 @@ fn is_known_item_component_key(key: const u8[:]) -> bool {
 
 // Validates 1.20.5+/26.3 item component bracket syntax and known component keys.
 fn validate_item_components(tok: const u8[:]) -> bool {
+    if tok.len > 192 { return false; }
     let lc = lower_copy192(tok);
     var lb: i64 = -1;
     for i in lc.len {
@@ -472,6 +480,34 @@ fn extract_potion_contents_id(tok: const u8[:]) -> u8[..96], bool {
     return out, true;
 }
 
+fn cmdinv_max_stack(iid: u16) -> i64 {
+    let raw_max: i64 = item::max_stack(iid);
+    if raw_max < 1 { return 1; }
+    if raw_max > 99 { return 99; }
+    return raw_max;
+}
+
+fn cmdinv_resolve_potion_proto(pot_canon: const u8[:]) -> i16 {
+    let resolved_pid = container::potion_id_by_name(pot_canon);
+    if resolved_pid >= 0 && resolved_pid <= 32767 {
+        return resolved_pid as i16;
+    }
+    return -1;
+}
+
+fn cmdinv_parse_slot_index(tok: const u8[:], max_idx: i64) -> i64, bool {
+    if tok.len == 0 || tok.len > 4 { return 0, false; }
+    var acc: i64 = 0;
+    for i in tok.len {
+        let c = tok[i];
+        if c < '0' || c > '9' { return 0, false; }
+        let d: i64 = c - '0';
+        acc = acc * 10 + d;
+        if acc > max_idx { return 0, false; }
+    }
+    return acc, true;
+}
+
 fn dispatch_player_inv(
     cmd:        const u8[:],
     args:       ArgList&,
@@ -492,8 +528,8 @@ fn dispatch_player_inv(
             return true;
         }
         var targets = TargetList {};
-        var item_tok: u8[..192] = "";
-        var cnt_tok:  u8[..96]  = "";
+        var item_tok:    u8[..192] = "";
+        var cnt_tok_idx: i64       = -1;
         if nargs == 1 {
             let sidx = find_player_ci(pmgr, sender);
             if sidx >= 0 { targets.indices.push(sidx); }
@@ -503,14 +539,14 @@ fn dispatch_player_inv(
             if ok_try && t_try.indices.len > 0 {
                 targets = t_try;
                 item_tok = copy_tok192(args.tokens[2]);
-                if nargs >= 3 { cnt_tok = args.tokens[3]; }
+                if nargs >= 3 { cnt_tok_idx = 3; }
             } else {
                 let direct_item = item::id_by_name(lower_copy96(strip_item_components(args.tokens[1])));
                 if direct_item != item::ITEM_AIR {
                     let sidx = find_player_ci(pmgr, sender);
                     if sidx >= 0 { targets.indices.push(sidx); }
                     item_tok = copy_tok192(args.tokens[1]);
-                    cnt_tok = args.tokens[2];
+                    cnt_tok_idx = 2;
                 }
             }
         }
@@ -540,24 +576,31 @@ fn dispatch_player_inv(
                 return true;
             }
             pot_canon = canonical_minecraft_id(pot_id);
-            let resolved_pid = container::potion_id_by_name(pot_canon);
-            if resolved_pid >= 0 { pot_proto = resolved_pid as i16; }
+            pot_proto = cmdinv_resolve_potion_proto(pot_canon);
         }
         var cnt: i64 = 1;
-        if cnt_tok.len > 0 {
-            let parsed, ok_cnt = parse_strict_i64(cnt_tok);
-            if !ok_cnt || parsed < 1 {
+        if cnt_tok_idx >= 0 && args.tokens[cnt_tok_idx].len > 0 {
+            let parsed, ok_cnt = parse_strict_i64(args.tokens[cnt_tok_idx]);
+            if !ok_cnt || parsed < 1 || parsed > 2147483647 {
                 res.ok = false;
                 set_out(res, "Invalid item count");
                 return true;
             }
             cnt = parsed;
         }
-        let raw_max:      i64 = item::max_stack(iid);
-        let max_st:       i64 = if raw_max < 1 { 1 } else { raw_max };
+        let max_st = cmdinv_max_stack(iid);
         let max_give_cnt: i64 = if max_st * 100 > 2304 { 2304 } else { max_st * 100 };
-        if cnt > max_give_cnt { cnt = max_give_cnt; }
+        if cnt > max_give_cnt {
+            res.ok = false;
+            set_out(res, "Item count exceeds maximum allowed");
+            return true;
+        }
         for pidx in targets.indices {
+            var pre_empty: bool[..36] = [];
+            for si in player::MAIN_INVENTORY_SIZE {
+                let st = pmgr.players[pidx].inventory[si];
+                pre_empty.push(st.item_id == item::ITEM_AIR || st.count == 0);
+            }
             var rem = cnt;
             var emitted_fake = false;
             while rem > 0 {
@@ -584,6 +627,14 @@ fn dispatch_player_inv(
                     if is_fake { emitted_fake = true; }
                 }
                 rem -= stack_cnt;
+            }
+            for si in pre_empty.len {
+                if pre_empty[si] {
+                    let st = pmgr.players[pidx].inventory[si];
+                    if st.item_id != item::ITEM_AIR && st.count > 0 {
+                        clear_slot_enchants(pmgr.players[pidx].entity_id, si);
+                    }
+                }
             }
             let _ = trigger_inventory_changed(g_advancements, pmgr.players[pidx].username, item_tok);
         }
@@ -745,8 +796,7 @@ fn dispatch_player_inv(
                     return fail_cmd(res, "Unknown potion type");
                 }
                 let pot_canon = canonical_minecraft_id(pot_id);
-                let resolved_pid = container::potion_id_by_name(pot_canon);
-                if resolved_pid >= 0 { filter_pot_proto = resolved_pid as i16; }
+                filter_pot_proto = cmdinv_resolve_potion_proto(pot_canon);
                 filter_pot = true;
             }
             filter_item = true;
@@ -755,15 +805,16 @@ fn dispatch_player_inv(
         var max_cnt: i32 = -1;
         if nargs >= 3 {
             let parsed, ok_m = parse_strict_i64(args.tokens[3]);
-            if !ok_m || parsed < 0 || parsed > 1000000 {
+            if !ok_m || parsed < 0 || parsed > 2147483647 {
                 return fail_cmd(res, "Invalid maxCount");
             }
             max_cnt = parsed as i32;
         }
-        var total_removed: i32 = 0;
+        var total_removed: i64 = 0;
         for pidx in targets.indices {
             var remaining = max_cnt;
             for si in player::INVENTORY_SIZE {
+                if max_cnt > 0 && remaining == 0 { break; }
                 let st = pmgr.players[pidx].inventory[si];
                 if st.item_id == item::ITEM_AIR || st.count == 0 { continue; }
                 if filter_item && st.item_id != filter_iid { continue; }
@@ -787,7 +838,7 @@ fn dispatch_player_inv(
             res.action = CommandActionKind.GiveItem;
             set_target(res, pmgr.players[targets.indices[0]].username);
         }
-        res.arg_i32 = total_removed;
+        res.arg_i32 = if total_removed > 2147483647 { 2147483647 } else { total_removed as i32 };
         var buf: u8[>..] = [];
         format(buf, "Cleared ", total_removed, " item(s)");
         set_out(res, buf);
@@ -799,7 +850,7 @@ fn dispatch_player_inv(
         if !check_perm_level(sender, is_console, perms, "item", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "item"); return true; }
         let mode = if nargs >= 1 { lower_copy32(args.tokens[1]) } else { lower_copy32("") };
         let valid_mode = mode == "replace" || mode == "override" || mode == "fill";
-        if nargs < 6 || !valid_mode || lower_copy32(args.tokens[2]) != "entity" || lower_copy32(args.tokens[5]) != "with" {
+        if nargs < 6 || nargs > 7 || !valid_mode || lower_copy32(args.tokens[2]) != "entity" || lower_copy32(args.tokens[5]) != "with" {
             return fail_cmd(res, "Usage: /item <replace|override|fill> entity <targets> <slot> with <item> [count]");
         }
         let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[3]);
@@ -824,11 +875,9 @@ fn dispatch_player_inv(
                 return fail_cmd(res, "Unknown potion type");
             }
             let pot_canon = canonical_minecraft_id(pot_id);
-            let resolved_pid = container::potion_id_by_name(pot_canon);
-            if resolved_pid >= 0 { pot_proto = resolved_pid as i16; }
+            pot_proto = cmdinv_resolve_potion_proto(pot_canon);
         }
-        let raw_max: i64 = item::max_stack(iid);
-        let max_st:  i64 = if raw_max < 1 { 1 } else if raw_max > 99 { 99 } else { raw_max };
+        let max_st = cmdinv_max_stack(iid);
         var cnt: i64 = 1;
         if nargs >= 7 {
             let parsed, ok_c = parse_strict_i64(args.tokens[7]);
@@ -839,8 +888,12 @@ fn dispatch_player_inv(
         }
         var modified: i32 = 0;
         for pidx in targets.indices {
-            let idx_slot = if slot_idx < 0 { pmgr.players[pidx].selected_slot as i64 } else { slot_idx };
-            if idx_slot < 0 || idx_slot >= player::INVENTORY_SIZE { continue; }
+            let idx_slot: i64 = if slot_idx < 0 { pmgr.players[pidx].selected_slot } else { slot_idx };
+            if slot_idx < 0 {
+                if idx_slot < 0 || idx_slot >= player::HOTBAR_SIZE { continue; }
+            } else if idx_slot < 0 || idx_slot >= player::INVENTORY_SIZE {
+                continue;
+            }
             if mode == "fill" {
                 let cur = pmgr.players[pidx].inventory[idx_slot];
                 if cur.item_id != item::ITEM_AIR && cur.count > 0 {
@@ -851,8 +904,10 @@ fn dispatch_player_inv(
             clear_slot_enchants(pmgr.players[pidx].entity_id, idx_slot);
             modified++;
         }
-        res.action = CommandActionKind.GiveItem;
-        set_target(res, pmgr.players[targets.indices[0]].username);
+        if modified > 0 {
+            res.action = CommandActionKind.GiveItem;
+            set_target(res, pmgr.players[targets.indices[0]].username);
+        }
         res.block_id = iid;
         res.arg_i32 = modified;
         var buf: u8[>..] = [];
@@ -865,17 +920,20 @@ fn dispatch_player_inv(
     // --- /enchant <targets> <enchantment> [level] -----------------------------------
     if cmd == "enchant" {
         if !check_perm_level(sender, is_console, perms, "enchant", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "enchant"); return true; }
-        if nargs < 2 {
+        if nargs < 2 || nargs > 3 {
             return fail_cmd(res, "Usage: /enchant <targets> <enchantment> [level]");
         }
         let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[1]);
         if !ok_sel || targets.indices.len == 0 {
             return fail_cmd(res, "No entity was found");
         }
+        if args.tokens[2].len > 96 {
+            return fail_cmd(res, "Unknown enchantment");
+        }
         let ench_lc = lower_copy96(args.tokens[2]);
         let ench = strip_minecraft_prefix(ench_lc);
         let ench_id = enchant::id_by_name(ench);
-        let max_lvl = enchant::max_level(ench_id) as i64;
+        let max_lvl: i64 = enchant::max_level(ench_id);
         if ench_id == enchant::ENCH_NONE || max_lvl <= 0 {
             return fail_cmd(res, "Unknown enchantment");
         }
@@ -892,8 +950,8 @@ fn dispatch_player_inv(
         var incompatible: i32 = 0;
         var conflict:     i32 = 0;
         for pidx in targets.indices {
-            let hslot = pmgr.players[pidx].selected_slot as i64;
-            if hslot < 0 || hslot >= player::INVENTORY_SIZE {
+            let hslot: i64 = pmgr.players[pidx].selected_slot;
+            if hslot < 0 || hslot >= player::HOTBAR_SIZE {
                 not_holding++;
                 continue;
             }
@@ -1072,6 +1130,7 @@ fn parse_spawn_angle(tok: const u8[:], base_yaw: f32) -> f32, bool {
 }
 
 fn resolve_item_slot_name(raw: const u8[:]) -> i64, bool {
+    if raw.len > 32 { return 0, false; }
     let s = lower_copy32(raw);
     if s == "weapon.mainhand" || s == "weapon" { return -1, true; }
     if s == "weapon.offhand" { return player::SLOT_OFFHAND, true; }
@@ -1080,16 +1139,16 @@ fn resolve_item_slot_name(raw: const u8[:]) -> i64, bool {
     if s == "armor.chest" { return player::SLOT_CHESTPLATE, true; }
     if s == "armor.head" { return player::SLOT_HELMET, true; }
     if s.len > 7 && s[..7] == "hotbar." {
-        let n, ok = parse_strict_i64(s[7..]);
-        if ok && n >= 0 && n <= 8 { return n, true; }
+        let n, ok = cmdinv_parse_slot_index(s[7..], 8);
+        if ok { return n, true; }
     }
     if s.len > 10 && s[..10] == "inventory." {
-        let n, ok = parse_strict_i64(s[10..]);
-        if ok && n >= 0 && n <= 26 { return 9 + n, true; }
+        let n, ok = cmdinv_parse_slot_index(s[10..], 26);
+        if ok { return 9 + n, true; }
     }
     if s.len > 10 && s[..10] == "container." {
-        let n, ok = parse_strict_i64(s[10..]);
-        if ok && n >= 0 && n <= 35 { return n, true; }
+        let n, ok = cmdinv_parse_slot_index(s[10..], 35);
+        if ok { return n, true; }
     }
     return 0, false;
 }

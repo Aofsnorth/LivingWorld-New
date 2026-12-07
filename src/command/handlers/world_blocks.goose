@@ -5,6 +5,7 @@ import std;
 import math;
 import gameplay.blocks;
 import gameplay.permission;
+import world.chunk;
 import world.world;
 import entity.player;
 import command.parser.parser;
@@ -215,16 +216,23 @@ fn place_oak_leaf_state(dist: i32) -> u16 {
     return blocks::OAK_LEAVES;
 }
 
+fn cmdblk_in_dim_y(dim: i32, y: i32) -> bool {
+    return y >= chunk::dim_min_y(dim) && y <= chunk::dim_max_y(dim);
+}
+
 // Places a standard Vanilla 26.3 oak tree feature (dirt base, 6-tall oak_log trunk,
 // and distance-accurate oak_leaves BlobFoliagePlacer canopy) at (x, y, z) in `dim`.
 fn place_oak_feature_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> i32 {
+    let min_y = chunk::dim_min_y(dim);
+    let max_y = chunk::dim_max_y(dim);
     var placed: i32 = 0;
-    if y > -64 {
+    if y - 1 >= min_y && y - 1 <= max_y {
         world::set_block_dim(w, dim, x, y - 1, z, blocks::DIRT);
         placed++;
     }
     for dy in 6 {
         let ty = y + (dy as i32);
+        if ty < min_y || ty > max_y { continue; }
         let cur = world::get_block_dim(w, dim, x, ty, z);
         if blocks::is_air_like(cur) || blocks::is_replaceable(cur) || blocks::is_leaves(cur) {
             world::set_block_dim(w, dim, x, ty, z, blocks::OAK_LOG);
@@ -233,6 +241,11 @@ fn place_oak_feature_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> 
     }
     var ly: i32 = 3;
     while ly <= 6 {
+        let cy = y + ly;
+        if cy < min_y || cy > max_y {
+            ly++;
+            continue;
+        }
         let rad: i32 = if ly <= 4 { 2 } else { 1 };
         var dz: i32 = -rad;
         while dz <= rad {
@@ -252,10 +265,10 @@ fn place_oak_feature_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> 
                     dx++;
                     continue;
                 }
-                let cur = world::get_block_dim(w, dim, x + dx, y + ly, z + dz);
+                let cur = world::get_block_dim(w, dim, x + dx, cy, z + dz);
                 if blocks::is_air_like(cur) || blocks::is_replaceable(cur) {
                     let dist = if ly == 6 { 1 + adx + adz } else { adx + adz };
-                    world::set_block_dim(w, dim, x + dx, y + ly, z + dz, place_oak_leaf_state(dist));
+                    world::set_block_dim(w, dim, x + dx, cy, z + dz, place_oak_leaf_state(dist));
                     placed++;
                 }
                 dx++;
@@ -323,6 +336,11 @@ fn dispatch_world_blocks(
             }
         }
         let sdim = sender_dim(pmgr, sender);
+        if !cmdblk_in_dim_y(sdim, y) {
+            res.ok = false;
+            set_out(res, "That position is out of this world!");
+            return true;
+        }
         let old_bid = world::get_block_dim(w, sdim, x, y, z);
         if mode == "keep" && old_bid != blocks::AIR {
             res.ok = false;
@@ -417,6 +435,11 @@ fn dispatch_world_blocks(
             return true;
         }
         let fdim = sender_dim(pmgr, sender);
+        if y1 < chunk::dim_min_y(fdim) || y2 > chunk::dim_max_y(fdim) {
+            res.ok = false;
+            set_out(res, "That position is out of this world!");
+            return true;
+        }
         let filter_def = if has_filter { blocks::default_state_id(filter_bid) } else { blocks::AIR };
         var placed: i64 = 0;
         var x = x1;
@@ -560,7 +583,7 @@ fn dispatch_world_blocks(
                 return true;
             }
             let rate_val, ok_r = parse_f64(args.tokens[2]);
-            if !ok_r || rate_val < 1.0 || rate_val > 10000.0 {
+            if !ok_r || !(rate_val >= 1.0 && rate_val <= 10000.0) {
                 res.ok = false;
                 set_out(res, "Tick rate must be between 1.0 and 10000.0");
                 return true;
@@ -653,16 +676,23 @@ fn dispatch_world_blocks(
             py = ny;
             pz = nz;
         }
+        let pdim = sender_dim(pmgr, sender);
+        if !cmdblk_in_dim_y(pdim, py) {
+            res.ok = false;
+            set_out(res, "That position is out of this world!");
+            return true;
+        }
         var placed: i32 = 0;
         if kind == "feature" && (g_wb_place_canon_id == "minecraft:oak" || g_wb_place_canon_id == "minecraft:fancy_oak") {
-            let pdim = sender_dim(pmgr, sender);
+            let min_y = chunk::dim_min_y(pdim);
+            let max_y = chunk::dim_max_y(pdim);
             placed = place_oak_feature_dim(w, pdim, px, py, pz);
             res.action = CommandActionKind.FillRegion;
             res.x1 = px - 2;
-            res.y1 = py - 1;
+            res.y1 = if py - 1 < min_y { min_y } else { py - 1 };
             res.z1 = pz - 2;
             res.x2 = px + 2;
-            res.y2 = py + 6;
+            res.y2 = if py + 6 > max_y { max_y } else { py + 6 };
             res.z2 = pz + 2;
             res.dim = pdim;
         }

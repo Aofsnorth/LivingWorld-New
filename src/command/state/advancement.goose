@@ -14,6 +14,10 @@ import command.data.advancement_data;
 
 import command.state.advancement_store;
 
+const ADV_MAX_STAT_ENTRIES: i64 = 16384;
+const ADV_STAT_I64_MAX:     i64 = 9223372036854775807;
+const ADV_STAT_I64_MIN:     i64 = (-9223372036854775807) - 1;
+
 struct StatEntry {
     username: u8[..32] = "",
     category: u8[..24] = "",
@@ -22,13 +26,21 @@ struct StatEntry {
 }
 
 root struct StatStore {
-    entries: StatEntry[>..] = [],
+    entries:      StatEntry[>..] = [],
+    evict_cursor: i64            = 0,
 }
 
 var g_stats = StatStore {};
 
 fn reset_stats() {
     g_stats.entries.clear();
+    g_stats.evict_cursor = 0;
+}
+
+fn adv_sat_add_i64(a: i64, b: i64) -> i64 {
+    if b > 0 && a > ADV_STAT_I64_MAX - b { return ADV_STAT_I64_MAX; }
+    if b < 0 && a < ADV_STAT_I64_MIN - b { return ADV_STAT_I64_MIN; }
+    return a + b;
 }
 
 fn copy_stat_24(dst: u8[..24]&, src: const u8[:]) {
@@ -83,21 +95,33 @@ fn stat_set(store: StatStore&, username: const u8[:], raw_cat: const u8[:], raw_
     copy_stat_24(rec.category, cat);
     copy_stat_64(rec.stat_id, sid);
     rec.value = val;
+    if store.entries.len >= ADV_MAX_STAT_ENTRIES {
+        if store.evict_cursor < 0 { store.evict_cursor = 0; }
+        let slot = store.evict_cursor % store.entries.len;
+        store.entries[slot] = rec;
+        store.evict_cursor = (slot + 1) % store.entries.len;
+        return;
+    }
     store.entries.push(rec);
 }
 
 fn stat_add(store: StatStore&, username: const u8[:], raw_cat: const u8[:], raw_id: const u8[:], delta: i64) {
-    let cur = stat_get(store, username, raw_cat, raw_id);
-    stat_set(store, username, raw_cat, raw_id, cur + delta);
+    let idx = stat_find(store, username, raw_cat, raw_id);
+    if idx >= 0 {
+        store.entries[idx].value = adv_sat_add_i64(store.entries[idx].value, delta);
+        return;
+    }
+    stat_set(store, username, raw_cat, raw_id, delta);
 }
 
 // Returns a 128-bit mask of advancements that have at least one granted criterion row for `username`.
 fn adv_partial_progress_masks(store: AdvancementStore&, username: const u8[:]) -> u64, u64 {
     var lo: u64 = 0;
     var hi: u64 = 0;
+    let uname = lower_copy32(username);
     for i in store.criteria.len {
         let idx = store.criteria[i].adv_idx as i64;
-        if idx >= 0 && idx < ADV_COUNT && eq_ci(store.criteria[i].username, username) {
+        if idx >= 0 && idx < ADV_COUNT && eq_ci(store.criteria[i].username, uname) {
             adv_or_bit(lo, hi, idx);
         }
     }
@@ -107,6 +131,7 @@ fn adv_partial_progress_masks(store: AdvancementStore&, username: const u8[:]) -
 // Returns a bitmask of canonical criteria indices (0..adv_criterion_count-1) granted for (username, adv_idx).
 fn adv_criterion_bitmask(store: AdvancementStore&, username: const u8[:], adv_idx: i64) -> u32 {
     let cnt = adv_criterion_count(adv_idx);
+    if cnt <= 0 { return 0; }
     var mask: u32 = 0;
     for ci in cnt {
         if ci >= 32 { break; }
@@ -115,6 +140,26 @@ fn adv_criterion_bitmask(store: AdvancementStore&, username: const u8[:], adv_id
         }
     }
     return mask;
+}
+
+fn adv_commit_criterion_trigger(
+    store:     AdvancementStore&,
+    username:  const u8[:],
+    adv_idx:   i64,
+    criterion: const u8[:],
+) -> i32 {
+    let lo_before, hi_before = adv_get_masks(store, username);
+    let had_before = adv_has_bit(lo_before, hi_before, adv_idx);
+    let granted_crit = adv_grant_criterion(store, username, adv_idx, criterion);
+    if granted_crit {
+        let pidx = ensure_adv_player(store, username);
+        store.players[pidx].trigger_count++;
+    }
+    let lo_after, hi_after = adv_get_masks(store, username);
+    if !had_before && adv_has_bit(lo_after, hi_after, adv_idx) {
+        return 1;
+    }
+    return 0;
 }
 
 // Strips Java 26.3 `[component=...]` suffix from an item token before matching.
@@ -184,16 +229,7 @@ fn trigger_inventory_changed(store: AdvancementStore&, username: const u8[:], ra
         || item_name == "netherite_leggings" || item_name == "netherite_boots"
     {
         // Vanilla Java 26.3: nether/netherite_armor requires all 4 netherite armor pieces.
-        let had_before = adv_has(store, username, "minecraft:nether/netherite_armor");
-        let granted_crit = adv_grant_criterion(store, username, 27, item_name);
-        if granted_crit {
-            let pidx = ensure_adv_player(store, username);
-            store.players[pidx].trigger_count++;
-        }
-        if !had_before && adv_has(store, username, "minecraft:nether/netherite_armor") {
-            return 1;
-        }
-        return 0;
+        return adv_commit_criterion_trigger(store, username, 27, item_name);
     }
     if item_name == "wither_skeleton_skull" {
         adv_or_bit(lo, hi, 28); // nether/get_wither_skull
@@ -251,16 +287,7 @@ fn trigger_inventory_changed(store: AdvancementStore&, username: const u8[:], ra
     }
     if item_name == "ochre_froglight" || item_name == "pearlescent_froglight" || item_name == "verdant_froglight" {
         // Vanilla Java 26.3: husbandry/froglights requires all 3 froglight variants.
-        let had_before = adv_has(store, username, "minecraft:husbandry/froglights");
-        let granted_crit = adv_grant_criterion(store, username, 121, item_name);
-        if granted_crit {
-            let pidx = ensure_adv_player(store, username);
-            store.players[pidx].trigger_count++;
-        }
-        if !had_before && adv_has(store, username, "minecraft:husbandry/froglights") {
-            return 1;
-        }
-        return 0;
+        return adv_commit_criterion_trigger(store, username, 121, item_name);
     }
 
     return adv_commit_trigger(store, username, lo, hi);

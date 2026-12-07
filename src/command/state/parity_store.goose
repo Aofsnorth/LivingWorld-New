@@ -101,6 +101,9 @@ root struct ParityCmdStore {
     transfer_events: TransferCmdEvent[>..] = [],
 }
 
+const PARST_MAX_TRIGGERS:  i64 = 4096;
+const PARST_MAX_FUNCTIONS: i64 = 4096;
+
 var g_parity_store = ParityCmdStore {};
 var g_datapacks_inited:     bool = false;
 var g_default_gamemode:     u8   = 0;
@@ -153,6 +156,9 @@ fn copy_p128(dst: u8[..128]&, src: const u8[:]) {
 fn ensure_default_datapacks() {
     if g_datapacks_inited { return; }
     g_datapacks_inited = true;
+    for dp in g_parity_store.datapacks {
+        if eq_ci(dp.name, "vanilla") { return; }
+    }
     var vp = DatapackEntry {};
     copy_p64(vp.name, "vanilla");
     vp.enabled = true;
@@ -196,6 +202,17 @@ fn parity_enable_trigger(player_name: const u8[:], objective: const u8[:]) {
             return;
         }
     }
+    if g_parity_store.triggers.len >= PARST_MAX_TRIGGERS {
+        for &t in g_parity_store.triggers {
+            if !t.enabled {
+                copy_p32(t.player, p_cmp);
+                copy_p32(t.objective, o_cmp);
+                t.enabled = true;
+                return;
+            }
+        }
+        return;
+    }
     var rec = TriggerAccess {};
     copy_p32(rec.player, p_cmp);
     copy_p32(rec.objective, o_cmp);
@@ -204,6 +221,8 @@ fn parity_enable_trigger(player_name: const u8[:], objective: const u8[:]) {
 }
 
 fn parity_register_function(id: const u8[:], cmd_line: const u8[:]) {
+    if id.len == 0 || cmd_line.len == 0 { return; }
+    if g_parity_store.functions.len >= PARST_MAX_FUNCTIONS { return; }
     var rec = FunctionEntry {};
     copy_p64(rec.id, id);
     copy_p128(rec.command_line, cmd_line);
@@ -221,7 +240,7 @@ fn parity_idle_timeout_minutes() -> i32 {
 fn parity_forceload_count(dim: i32) -> i32 {
     var cnt: i32 = 0;
     for fc in g_parity_store.forceloads {
-        if fc.dim == dim { cnt++; }
+        if fc.dim == dim && cnt < 2147483647 { cnt++; }
     }
     return cnt;
 }

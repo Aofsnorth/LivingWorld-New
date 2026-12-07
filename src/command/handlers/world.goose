@@ -284,6 +284,86 @@ fn resolve_world_biome_id(tok: const u8[:], out_name: u8[>..]&) -> u8, bool {
     return bid, true;
 }
 
+const CMDWLD_MAX_I64:           i64 = 9223372036854775807;
+const CMDWLD_MAX_WEATHER_TICKS: i64 = 1728000; // 86400s * 20 ticks/s
+
+fn cmdwld_norm_daytime(t: i64) -> i64 {
+    var m = t % 24000;
+    if m < 0 { m += 24000; }
+    return m;
+}
+
+fn cmdwld_parse_time_amount(tok: const u8[:], allow_negative: bool) -> i64, bool {
+    if tok.len == 0 { return 0, false; }
+    var mult: i64 = 1;
+    var num_end = tok.len;
+    let last = tok[tok.len - 1];
+    if last == 'd' || last == 'D' {
+        mult = 24000;
+        num_end = tok.len - 1;
+    } else if last == 's' || last == 'S' {
+        mult = 20;
+        num_end = tok.len - 1;
+    } else if last == 't' || last == 'T' {
+        mult = 1;
+        num_end = tok.len - 1;
+    }
+    if num_end == 0 { return 0, false; }
+    let n, ok = parse_strict_i64(tok[0..num_end]);
+    if !ok { return 0, false; }
+    if !allow_negative && n < 0 { return 0, false; }
+    let max_n = CMDWLD_MAX_I64 / mult;
+    if n > max_n || n < -max_n { return 0, false; }
+    return n * mult, true;
+}
+
+fn cmdwld_parse_weather_ticks(tok: const u8[:]) -> i32, bool {
+    if tok.len == 0 { return 0, false; }
+    var mult: i64 = 20;
+    var num_end = tok.len;
+    let last = tok[tok.len - 1];
+    if last == 'd' || last == 'D' {
+        mult = 24000;
+        num_end = tok.len - 1;
+    } else if last == 's' || last == 'S' {
+        mult = 20;
+        num_end = tok.len - 1;
+    } else if last == 't' || last == 'T' {
+        mult = 1;
+        num_end = tok.len - 1;
+    }
+    if num_end == 0 { return 0, false; }
+    let n, ok = parse_strict_i64(tok[0..num_end]);
+    if !ok || n < 1 { return 0, false; }
+    let max_n = CMDWLD_MAX_WEATHER_TICKS / mult;
+    if n > max_n { return 0, false; }
+    return (n * mult) as i32, true;
+}
+
+fn cmdwld_dim_y_bounds(dim: i32) -> i32, i32, bool {
+    if dim == world::DIM_OVERWORLD { return chunk::MIN_Y, chunk::MAX_Y, true; }
+    if dim == world::DIM_NETHER { return 0, 127, true; }
+    if dim == world::DIM_END { return 0, 255, true; }
+    return 0, 0, false;
+}
+
+fn cmdwld_is_finite_coord(v: f64) -> bool {
+    // NaN fails ordered comparisons; +/-Inf and out-of-world values fail range bounds.
+    return v >= -MAX_COORD_F64 && v <= MAX_COORD_F64;
+}
+
+fn cmdwld_validate_entity_pos(dim: i32, x: f64, y: f64, z: f64, block_aligned_y: bool) -> bool {
+    if !cmdwld_is_finite_coord(x) || !cmdwld_is_finite_coord(z) { return false; }
+    let min_y, max_y, ok_dim = cmdwld_dim_y_bounds(dim);
+    if !ok_dim { return false; }
+    let min_yf = min_y as f64;
+    let max_yf = (max_y + 1) as f64;
+    if block_aligned_y {
+        return y >= min_yf && y < max_yf;
+    }
+    return y >= min_yf && y <= max_yf;
+}
+
 fn dispatch_world(
     cmd:        const u8[:],
     args:       ArgList&,
@@ -299,12 +379,13 @@ fn dispatch_world(
     if cmd == "time" {
         if !check_perm_level(sender, is_console, perms, "time", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "time"); return true; }
         if nargs == 0 {
+            let tod = cmdwld_norm_daytime(w.daytime);
             g_cmd_world_buf.clear();
-            format(g_cmd_world_buf, "Current daytime: ", w.daytime);
-            res.arg_i64 = w.daytime;
+            format(g_cmd_world_buf, "Current daytime: ", tod);
+            res.arg_i64 = tod;
             set_out(res, g_cmd_world_buf);
             g_cmd_world_p0.clear();
-            format(g_cmd_world_p0, w.daytime);
+            format(g_cmd_world_p0, tod);
             set_i18n1(res, "commands.time.query.daytime", g_cmd_world_p0);
             return true;
         }
@@ -320,16 +401,21 @@ fn dispatch_world(
                 format(g_cmd_world_p0, w.age);
                 set_i18n1(res, "commands.time.query.gametime", g_cmd_world_p0);
             } else if qmode == "day" {
-                let day_num = w.age / 24000;
+                let day_num = if w.age >= 0 { w.age / 24000 } else { 0 };
                 res.arg_i64 = day_num;
                 format(g_cmd_world_buf, "Current day: ", day_num);
                 format(g_cmd_world_p0, day_num);
                 set_i18n1(res, "commands.time.query.day", g_cmd_world_p0);
-            } else {
-                res.arg_i64 = w.daytime;
-                format(g_cmd_world_buf, "Current daytime: ", w.daytime);
-                format(g_cmd_world_p0, w.daytime);
+            } else if qmode == "daytime" {
+                let tod = cmdwld_norm_daytime(w.daytime);
+                res.arg_i64 = tod;
+                format(g_cmd_world_buf, "Current daytime: ", tod);
+                format(g_cmd_world_p0, tod);
                 set_i18n1(res, "commands.time.query.daytime", g_cmd_world_p0);
+            } else {
+                res.ok = false;
+                set_out(res, "Usage: /time query <daytime|gametime|day>");
+                return true;
             }
             set_out(res, g_cmd_world_buf);
             return true;
@@ -340,7 +426,7 @@ fn dispatch_world(
                 set_out(res, "Usage: /time add <ticks>");
                 return true;
             }
-            let delta, ok = parse_strict_i64(args.tokens[2]);
+            let delta, ok = cmdwld_parse_time_amount(args.tokens[2], true);
             if !ok {
                 res.ok = false;
                 set_out(res, "Invalid tick amount");
@@ -348,9 +434,7 @@ fn dispatch_world(
             }
             let base_mod = w.daytime % 24000;
             let delta_mod = delta % 24000;
-            var next = (base_mod + delta_mod) % 24000;
-            if next < 0 { next += 24000; }
-            w.daytime = next;
+            w.daytime = cmdwld_norm_daytime(base_mod + delta_mod);
             res.action = CommandActionKind.SetTime;
             res.arg_i64 = w.daytime;
             g_cmd_world_buf.clear();
@@ -371,7 +455,14 @@ fn dispatch_world(
             }
             val_tok = args.tokens[2];
         }
-        let ticks, ok = parse_time_ticks(val_tok);
+        var ticks, ok = parse_time_ticks(val_tok);
+        if !ok {
+            let parsed_u, ok_u = cmdwld_parse_time_amount(val_tok, false);
+            if ok_u {
+                ticks = cmdwld_norm_daytime(parsed_u);
+                ok = true;
+            }
+        }
         if !ok {
             res.ok = false;
             set_out(res, "Usage: /time set <day|noon|night|midnight|ticks>");
@@ -397,41 +488,46 @@ fn dispatch_world(
             set_out(res, "Usage: /weather <clear|rain|thunder> [seconds]");
             return true;
         }
+        let mode = lower_copy32(args.tokens[1]);
+        let is_clear = mode == "clear" || mode == "sun" || mode == "sunny";
+        let is_rain = mode == "rain" || mode == "rainy";
+        let is_thunder = mode == "thunder" || mode == "storm" || mode == "thunderstorm";
+        if !is_clear && !is_rain && !is_thunder {
+            res.ok = false;
+            set_out(res, "Usage: /weather <clear|rain|thunder> [seconds]");
+            return true;
+        }
         var custom_ticks: i32 = -1;
         if nargs >= 2 {
-            let secs, ok_s = parse_strict_i64(args.tokens[2]);
-            if !ok_s || secs < 1 || secs > 86400 {
+            let parsed_ticks, ok_s = cmdwld_parse_weather_ticks(args.tokens[2]);
+            if !ok_s {
                 res.ok = false;
                 set_out(res, "Weather duration must be between 1 and 86400 seconds");
                 return true;
             }
-            custom_ticks = (secs * 20) as i32;
+            custom_ticks = parsed_ticks;
         }
-        let mode = lower_copy32(args.tokens[1]);
-        if mode == "clear" || mode == "sun" || mode == "sunny" {
+        if is_clear {
             let dur = if custom_ticks > 0 { custom_ticks } else { 12000 };
             weather::set_phase(w.weather_state, weather::Phase.Clear, dur);
             res.action = CommandActionKind.SetWeather;
             res.arg_i32 = 0;
             set_out(res, "Weather set to clear");
             set_i18n0(res, "commands.weather.clear");
-        } else if mode == "rain" || mode == "rainy" {
+        } else if is_rain {
             let dur = if custom_ticks > 0 { custom_ticks } else { 6000 };
             weather::set_phase(w.weather_state, weather::Phase.Rain, dur);
             res.action = CommandActionKind.SetWeather;
             res.arg_i32 = 1;
             set_out(res, "Weather set to rain");
             set_i18n0(res, "commands.weather.rain");
-        } else if mode == "thunder" || mode == "storm" || mode == "thunderstorm" {
+        } else {
             let dur = if custom_ticks > 0 { custom_ticks } else { 4000 };
             weather::set_phase(w.weather_state, weather::Phase.Thunder, dur);
             res.action = CommandActionKind.SetWeather;
             res.arg_i32 = 2;
             set_out(res, "Weather set to thunder");
             set_i18n0(res, "commands.weather.thunder");
-        } else {
-            res.ok = false;
-            set_out(res, "Usage: /weather <clear|rain|thunder> [seconds]");
         }
         return true;
     }
@@ -583,8 +679,14 @@ fn dispatch_world(
             return true;
         }
         let sum_tok = lower_copy32(args.tokens[1]);
+        if nargs == 2 || nargs == 3 {
+            res.ok = false;
+            set_out(res, "Usage: /summon <mob> [x y z]");
+            return true;
+        }
         if sum_tok == "falling_block" || sum_tok == "minecraft:falling_block" {
             var sx, sy, sz = sender_pos(pmgr, sender);
+            let dim = sender_dim(pmgr, sender);
             if nargs >= 4 {
                 let nx, ox = parse_coord_f64_centered(args.tokens[2], sx);
                 let ny, oy = parse_coord_f64(args.tokens[3], sy);
@@ -598,11 +700,16 @@ fn dispatch_world(
                 sy = ny;
                 sz = nz;
             }
+            if !cmdwld_validate_entity_pos(dim, sx, sy, sz, true) {
+                res.ok = false;
+                set_out(res, "Position out of world bounds");
+                return true;
+            }
             res.action = CommandActionKind.SummonMob;
             res.fx = sx;
             res.fy = sy;
             res.fz = sz;
-            res.dim = sender_dim(pmgr, sender);
+            res.dim = dim;
             res.block_id = blocks::SAND;
             res.arg_i32 = blocks::SAND;
             set_target(res, "falling_block");
@@ -634,6 +741,7 @@ fn dispatch_world(
             return true;
         }
         var sx, sy, sz = sender_pos(pmgr, sender);
+        let dim = sender_dim(pmgr, sender);
         if nargs >= 4 {
             let nx, ox = parse_coord_f64_centered(args.tokens[2], sx);
             let ny, oy = parse_coord_f64(args.tokens[3], sy);
@@ -647,12 +755,17 @@ fn dispatch_world(
             sy = ny;
             sz = nz;
         }
+        if !cmdwld_validate_entity_pos(dim, sx, sy, sz, false) {
+            res.ok = false;
+            set_out(res, "Position out of world bounds");
+            return true;
+        }
         res.action = CommandActionKind.SummonMob;
         res.arg_i32 = vid;
         res.fx = sx;
         res.fy = sy;
         res.fz = sz;
-        res.dim = sender_dim(pmgr, sender);
+        res.dim = dim;
         set_target(res, short_name);
         g_cmd_world_p0.clear();
         format(g_cmd_world_p0, "minecraft:", short_name);
@@ -673,6 +786,11 @@ fn dispatch_world(
             return true;
         }
         let sx, sy, sz = sender_pos(pmgr, sender);
+        if !cmdwld_is_finite_coord(sx) || !cmdwld_is_finite_coord(sy) || !cmdwld_is_finite_coord(sz) {
+            res.ok = false;
+            set_out(res, "Invalid coordinates for /fillbiome");
+            return true;
+        }
         let x1, ox1 = parse_coord_int(args.tokens[1], sx);
         let y1, oy1 = parse_coord_int(args.tokens[2], sy);
         let z1, oz1 = parse_coord_int(args.tokens[3], sz);
@@ -692,8 +810,12 @@ fn dispatch_world(
             return true;
         }
         let dim = sender_dim(pmgr, sender);
-        let dim_min_y = if dim == world::DIM_NETHER || dim == world::DIM_END { 0 } else { chunk::MIN_Y };
-        let dim_max_y = if dim == world::DIM_NETHER { 127 } else if dim == world::DIM_END { 255 } else { chunk::MAX_Y };
+        let dim_min_y, dim_max_y, ok_dim = cmdwld_dim_y_bounds(dim);
+        if !ok_dim {
+            res.ok = false;
+            set_out(res, "Unknown dimension");
+            return true;
+        }
         let min_x = min(x1, x2);
         let max_x = max(x1, x2);
         let min_y = max(min(y1, y2), dim_min_y);
@@ -765,13 +887,20 @@ fn dispatch_world(
                 return true;
             }
             let sx, _, sz = sender_pos(pmgr, sender);
-            let scx = world::floor_div16(sx as i32);
-            let scz = world::floor_div16(sz as i32);
+            if !cmdwld_is_finite_coord(sx) || !cmdwld_is_finite_coord(sz) {
+                res.ok = false;
+                set_out(res, "Position out of world bounds");
+                return true;
+            }
+            let bx = floor(sx) as i32;
+            let bz = floor(sz) as i32;
+            let scx = world::floor_div16(bx);
+            let scz = world::floor_div16(bz);
             let loc_dim = sender_dim(pmgr, sender);
             var found = false;
             var best_dist_sq: i64 = 257;
-            var fx:           i32 = sx as i32;
-            var fz:           i32 = sz as i32;
+            var fx:           i32 = bx;
+            var fz:           i32 = bz;
             for i in w.chunks.len {
                 let c .= w.chunks[i];
                 if c.dim != loc_dim { continue; }
@@ -806,10 +935,15 @@ fn dispatch_world(
             return true;
         }
         let sx, _, sz = sender_pos(pmgr, sender);
+        if !cmdwld_is_finite_coord(sx) || !cmdwld_is_finite_coord(sz) {
+            res.ok = false;
+            set_out(res, "Position out of world bounds");
+            return true;
+        }
         res.dim = sender_dim(pmgr, sender);
         set_extra(res, g_cmd_world_canon);
         g_cmd_world_buf.clear();
-        format(g_cmd_world_buf, "The nearest ", g_cmd_world_canon, " is at [", sx as i32, ", ~, ", sz as i32, "] (0 blocks away)");
+        format(g_cmd_world_buf, "The nearest ", g_cmd_world_canon, " is at [", floor(sx) as i32, ", ~, ", floor(sz) as i32, "] (0 blocks away)");
         set_out(res, g_cmd_world_buf);
         return true;
     }
@@ -830,6 +964,11 @@ fn dispatch_world(
         }
 
         let sx, sy, sz = sender_pos(pmgr, sender);
+        if !cmdwld_is_finite_coord(sx) || !cmdwld_is_finite_coord(sy) || !cmdwld_is_finite_coord(sz) {
+            res.ok = false;
+            set_out(res, "Position out of world bounds");
+            return true;
+        }
         let dim = sender_dim(pmgr, sender);
 
         var targets = TargetList {};
@@ -862,7 +1001,7 @@ fn dispatch_world(
             let nx, ox = parse_coord_f64(args.tokens[2], sx);
             let ny, oy = parse_coord_f64(args.tokens[3], sy);
             let nz, oz = parse_coord_f64(args.tokens[4], sz);
-            if !ox || !oy || !oz {
+            if !ox || !oy || !oz || !cmdwld_validate_entity_pos(dim, nx, ny, nz, false) {
                 res.ok = false;
                 set_out(res, "Invalid coordinates for /loot spawn");
                 return true;

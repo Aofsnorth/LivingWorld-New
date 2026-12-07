@@ -16,6 +16,11 @@ const MAX_DATA_KEY_LEN:         i64 = 64;
 const MAX_DATA_VAL_LEN:         i64 = 128;
 const MAX_DATA_COMPOUND_PAIRS:  i64 = 64;
 
+const CMDWB_MIN_DIAMETER: f64 = 1.0;
+const CMDWB_MAX_DIAMETER: f64 = 59999968.0;
+const CMDWB_MAX_CENTER:   f64 = 29999984.0;
+const CMDWB_MAX_I32:      i64 = 2147483647;
+
 struct WorldBorderState {
     center_x:      f64 = 0.0,
     center_z:      f64 = 0.0,
@@ -62,6 +67,28 @@ fn reset_world_cmd_state() {
     g_worldborder = WorldBorderState {};
     g_data_storage.entries.clear();
     g_block_data.entries.clear();
+}
+
+fn cmdwb_norm_zero(v: f64) -> f64 {
+    return if v == 0.0 { 0.0 } else { v };
+}
+
+fn cmdwb_safe_diameter(d: f64) -> f64 {
+    if !is_finite(d) { return CMDWB_MAX_DIAMETER; }
+    if d < CMDWB_MIN_DIAMETER { return CMDWB_MIN_DIAMETER; }
+    if d > CMDWB_MAX_DIAMETER { return CMDWB_MAX_DIAMETER; }
+    return d;
+}
+
+fn cmdwb_diameter_i32(d: f64) -> i32 {
+    let safe = cmdwb_safe_diameter(d);
+    return floor(safe + 0.5) as i32;
+}
+
+fn cmdwb_parse_nonneg_i32(tok: const u8[:]) -> i32, bool {
+    let v, ok = parse_strict_i64(tok);
+    if !ok || v < 0 || v > CMDWB_MAX_I32 { return 0, false; }
+    return v as i32, true;
 }
 
 fn copy_wb_64(dst: u8[..64]&, src: const u8[:]) {
@@ -224,84 +251,142 @@ fn dispatch_world_border_data(
         }
         let sub = lower_copy32(args.tokens[1]);
         if sub == "get" {
-            res.arg_i32 = g_worldborder.diameter as i32;
+            if nargs != 1 { return fail_cmd(res, "Usage: /worldborder get"); }
+            let cur_diam = cmdwb_safe_diameter(g_worldborder.diameter);
+            res.arg_i32 = cmdwb_diameter_i32(cur_diam);
             var buf: u8[>..] = [];
-            format(buf, "The world border is currently ", g_worldborder.diameter, " block(s) wide");
+            format(buf, "The world border is currently ", cur_diam, " block(s) wide");
             set_out(res, buf);
             return true;
         }
-        if sub == "set" && nargs >= 2 {
+        if sub == "set" {
+            if nargs < 2 || nargs > 3 {
+                return fail_cmd(res, "Usage: /worldborder set <distance> [time]");
+            }
             let dist, ok = parse_f64(args.tokens[2]);
-            if !ok || !(dist >= 1.0 && dist <= 59999968.0) {
+            if !ok || !is_finite(dist) || dist < CMDWB_MIN_DIAMETER || dist > CMDWB_MAX_DIAMETER {
                 return fail_cmd(res, "World border diameter must be between 1 and 59999968");
             }
+            var time_sec: i32 = 0;
+            if nargs == 3 {
+                let t, tok_ok = cmdwb_parse_nonneg_i32(args.tokens[3]);
+                if !tok_ok {
+                    return fail_cmd(res, "World border time must be a non-negative 32-bit integer");
+                }
+                time_sec = t;
+            }
             g_worldborder.diameter = dist;
-            res.arg_i32 = dist as i32;
+            res.arg_i32 = cmdwb_diameter_i32(dist);
             var buf: u8[>..] = [];
-            format(buf, "Set the world border to ", dist, " block(s) wide");
+            if time_sec > 0 {
+                format(buf, "Set the world border to ", dist, " block(s) wide over ", time_sec, " second(s)");
+            } else {
+                format(buf, "Set the world border to ", dist, " block(s) wide");
+            }
             set_out(res, buf);
             return true;
         }
-        if sub == "add" && nargs >= 2 {
+        if sub == "add" {
+            if nargs < 2 || nargs > 3 {
+                return fail_cmd(res, "Usage: /worldborder add <distance> [time]");
+            }
             let delta, ok = parse_f64(args.tokens[2]);
-            if !ok || !(delta == delta && (delta - delta) == 0.0) { return fail_cmd(res, "Invalid world border delta"); }
+            if !ok || !is_finite(delta) || delta < -CMDWB_MAX_DIAMETER || delta > CMDWB_MAX_DIAMETER {
+                return fail_cmd(res, "Invalid world border delta");
+            }
+            var time_sec: i32 = 0;
+            if nargs == 3 {
+                let t, tok_ok = cmdwb_parse_nonneg_i32(args.tokens[3]);
+                if !tok_ok {
+                    return fail_cmd(res, "World border time must be a non-negative 32-bit integer");
+                }
+                time_sec = t;
+            }
+            if !is_finite(g_worldborder.diameter) {
+                return fail_cmd(res, "Resulting world border diameter out of bounds");
+            }
             let next = g_worldborder.diameter + delta;
-            if !(next >= 1.0 && next <= 59999968.0) {
+            if !is_finite(next) || next < CMDWB_MIN_DIAMETER || next > CMDWB_MAX_DIAMETER {
                 return fail_cmd(res, "Resulting world border diameter out of bounds");
             }
             g_worldborder.diameter = next;
-            res.arg_i32 = next as i32;
+            res.arg_i32 = cmdwb_diameter_i32(next);
             var buf: u8[>..] = [];
-            format(buf, "Set the world border to ", next, " block(s) wide");
+            if time_sec > 0 {
+                format(buf, "Set the world border to ", next, " block(s) wide over ", time_sec, " second(s)");
+            } else {
+                format(buf, "Set the world border to ", next, " block(s) wide");
+            }
             set_out(res, buf);
             return true;
         }
-        if sub == "center" && nargs >= 3 {
+        if sub == "center" {
+            if nargs != 3 {
+                return fail_cmd(res, "Usage: /worldborder center <x> <z>");
+            }
             let bx, _, bz = sender_pos(pmgr, sender);
             let cx, ox = parse_coord_f64(args.tokens[2], bx);
             let cz, oz = parse_coord_f64(args.tokens[3], bz);
-            if !ox || !oz { return fail_cmd(res, "Invalid center coordinates"); }
-            g_worldborder.center_x = cx;
-            g_worldborder.center_z = cz;
-            res.fx = cx;
-            res.fz = cz;
+            if !ox || !oz || !is_finite(cx) || !is_finite(cz)
+                || cx < -CMDWB_MAX_CENTER || cx > CMDWB_MAX_CENTER
+                || cz < -CMDWB_MAX_CENTER || cz > CMDWB_MAX_CENTER {
+                return fail_cmd(res, "World border center must be between -29999984 and 29999984");
+            }
+            let clean_cx = cmdwb_norm_zero(cx);
+            let clean_cz = cmdwb_norm_zero(cz);
+            g_worldborder.center_x = clean_cx;
+            g_worldborder.center_z = clean_cz;
+            res.fx = clean_cx;
+            res.fz = clean_cz;
             var buf: u8[>..] = [];
-            format(buf, "Set the center of the world border to ", cx, ", ", cz);
+            format(buf, "Set the center of the world border to ", clean_cx, ", ", clean_cz);
             set_out(res, buf);
             return true;
         }
-        if sub == "damage" && nargs >= 3 {
+        if sub == "damage" {
+            if nargs != 3 {
+                return fail_cmd(res, "Usage: /worldborder damage <amount|buffer> <value>");
+            }
             let dsub = lower_copy32(args.tokens[2]);
+            if dsub != "amount" && dsub != "buffer" {
+                return fail_cmd(res, "Usage: /worldborder damage <amount|buffer> <value>");
+            }
             let v, ok = parse_f64(args.tokens[3]);
-            if !ok || !(v >= 0.0 && (v - v) == 0.0) { return fail_cmd(res, "Invalid damage value"); }
+            if !ok || !is_finite(v) || v < 0.0 {
+                return fail_cmd(res, "Invalid damage value");
+            }
+            let clean_v = cmdwb_norm_zero(v);
             if dsub == "amount" {
-                g_worldborder.damage_amount = v;
+                g_worldborder.damage_amount = clean_v;
                 set_out(res, "Set world border damage amount");
                 return true;
             }
-            if dsub == "buffer" {
-                g_worldborder.damage_buffer = v;
-                set_out(res, "Set world border damage buffer");
-                return true;
-            }
+            g_worldborder.damage_buffer = clean_v;
+            set_out(res, "Set world border damage buffer");
+            return true;
         }
-        if sub == "warning" && nargs >= 3 {
+        if sub == "warning" {
+            if nargs != 3 {
+                return fail_cmd(res, "Usage: /worldborder warning <distance|time> <value>");
+            }
             let wsub = lower_copy32(args.tokens[2]);
-            let v, ok = parse_strict_i64(args.tokens[3]);
-            if !ok || v < 0 { return fail_cmd(res, "Invalid warning value"); }
-            let clamped: i32 = if v > 2147483647 { 2147483647 } else { v as i32 };
+            if wsub != "distance" && wsub != "time" {
+                return fail_cmd(res, "Usage: /worldborder warning <distance|time> <value>");
+            }
+            let v, ok = cmdwb_parse_nonneg_i32(args.tokens[3]);
+            if !ok {
+                return fail_cmd(res, "Invalid warning value");
+            }
             if wsub == "distance" {
-                g_worldborder.warning_dist = clamped;
-                res.arg_i32 = clamped;
+                g_worldborder.warning_dist = v;
+                res.arg_i32 = v;
                 set_out(res, "Set world border warning distance");
                 return true;
             }
-            if wsub == "time" {
-                g_worldborder.warning_time = clamped;
-                res.arg_i32 = clamped;
-                set_out(res, "Set world border warning time");
-                return true;
-            }
+            g_worldborder.warning_time = v;
+            res.arg_i32 = v;
+            set_out(res, "Set world border warning time");
+            return true;
         }
         return fail_cmd(res, "Usage: /worldborder <get|set|add|center|damage|warning> ...");
     }

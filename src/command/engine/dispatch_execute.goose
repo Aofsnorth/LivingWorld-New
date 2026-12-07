@@ -307,6 +307,9 @@ fn dispatch_execute_impl(
                 if idx + 2 >= args.tokens.len { return fail_cmd(res, "Expected heightmap after 'positioned over'"); }
                 let hm_tok = args.tokens[idx + 2];
                 for &c in ctxs {
+                    if !is_finite(c.x) || !is_finite(c.z) || abs(c.x) > MAX_COORD_F64 || abs(c.z) > MAX_COORD_F64 {
+                        return fail_cmd(res, "Coordinates out of bounds in /execute positioned over");
+                    }
                     let hy, ok_hm = eval_heightmap_y(w, c.dim, floor(c.x) as i32, floor(c.z) as i32, hm_tok);
                     if !ok_hm { return fail_cmd(res, "Invalid heightmap in /execute positioned over"); }
                     c.y = hy;

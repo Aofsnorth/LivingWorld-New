@@ -50,6 +50,7 @@ fn wrap_i32_from_i64(v: i64) -> i32 {
 
 // Java Math.floorDiv(int, int); caller must guarantee b != 0.
 fn java_floor_div_i32(a: i32, b: i32) -> i32 {
+    if b == 0 { return 0; }
     let la = a as i64;
     let lb = b as i64;
     var q = la / lb;
@@ -62,6 +63,7 @@ fn java_floor_div_i32(a: i32, b: i32) -> i32 {
 
 // Java Math.floorMod(int, int); caller must guarantee b != 0.
 fn java_floor_mod_i32(a: i32, b: i32) -> i32 {
+    if b == 0 { return 0; }
     let la = a as i64;
     let lb = b as i64;
     var m = la % lb;
@@ -135,6 +137,35 @@ fn pl9_is_trigger_enabled(player_name: const u8[:], obj: const u8[:]) -> bool {
         }
     }
     return false;
+}
+
+fn cmdscore_purge_triggers_for_objective(obj: const u8[:]) {
+    var ti: i64 = 0;
+    while ti < g_parity_store.triggers.len {
+        if g_parity_store.triggers[ti].objective.len > 0 && eq_ci(g_parity_store.triggers[ti].objective, obj) {
+            let last = g_parity_store.triggers.len - 1;
+            if ti != last { g_parity_store.triggers[ti] = g_parity_store.triggers[last]; }
+            let _ = g_parity_store.triggers.pop();
+        } else {
+            ti++;
+        }
+    }
+}
+
+fn cmdscore_purge_triggers_for_holder(holder: const u8[:], obj: const u8[:]) {
+    var ti: i64 = 0;
+    while ti < g_parity_store.triggers.len {
+        if g_parity_store.triggers[ti].player.len > 0
+            && eq_ci(g_parity_store.triggers[ti].player, holder)
+            && (obj.len == 0 || eq_ci(g_parity_store.triggers[ti].objective, obj))
+        {
+            let last = g_parity_store.triggers.len - 1;
+            if ti != last { g_parity_store.triggers[ti] = g_parity_store.triggers[last]; }
+            let _ = g_parity_store.triggers.pop();
+        } else {
+            ti++;
+        }
+    }
 }
 
 fn is_valid_score_operation(op: const u8[:]) -> bool {
@@ -302,7 +333,7 @@ fn dispatch_player_meta_score(
                 }
             }
             let def_v = default_player_attribute_base(attr, pmgr.players[pidx]);
-            res.arg_i32 = def_v as i32;
+            res.arg_i32 = clamp_f64_to_i32(def_v);
             var buf: u8[>..] = [];
             format(buf, "Base value of ", attr, " for ", uname, " reset to ", def_v);
             set_out(res, buf);
@@ -605,6 +636,7 @@ fn dispatch_player_meta_score(
                         si++;
                     }
                 }
+                cmdscore_purge_triggers_for_objective(oname);
                 bump_score_rev();
                 res.arg_i32 = g_pl9_store.objectives.len as i32;
                 var buf: u8[>..] = [];
@@ -868,6 +900,7 @@ fn dispatch_player_meta_score(
                             si++;
                         }
                     }
+                    cmdscore_purge_triggers_for_holder(h, obj);
                 }
                 if removed_any { bump_score_rev(); }
                 res.arg_i32 = holders.len as i32;
@@ -910,7 +943,9 @@ fn dispatch_player_meta_score(
                 for hi in holders.len {
                     if !pl9_is_trigger_enabled(holders[hi], canon_obj) {
                         parity_enable_trigger(holders[hi], canon_obj);
-                        newly_enabled++;
+                        if pl9_is_trigger_enabled(holders[hi], canon_obj) {
+                            newly_enabled++;
+                        }
                     }
                 }
                 if newly_enabled == 0 {

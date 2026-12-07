@@ -236,7 +236,7 @@ fn parse_f64_range(val: const u8[:]) -> bool, f64, bool, f64, bool {
     let dd = find_dotdot(val);
     if dd < 0 {
         let exact, ok = parse_f64(val);
-        if !ok || exact < 0.0 { return false, 0.0, false, 0.0, false; }
+        if !ok || !is_finite(exact) || exact < 0.0 { return false, 0.0, false, 0.0, false; }
         return true, exact, true, exact, true;
     }
     var has_lo = false;
@@ -245,13 +245,13 @@ fn parse_f64_range(val: const u8[:]) -> bool, f64, bool, f64, bool {
     var hi: f64 = 0.0;
     if dd > 0 {
         let parsed, ok = parse_f64(val[..dd]);
-        if !ok || parsed < 0.0 { return false, 0.0, false, 0.0, false; }
+        if !ok || !is_finite(parsed) || parsed < 0.0 { return false, 0.0, false, 0.0, false; }
         has_lo = true;
         lo = parsed;
     }
     if dd + 2 < val.len {
         let parsed, ok = parse_f64(val[dd + 2..]);
-        if !ok || parsed < 0.0 { return false, 0.0, false, 0.0, false; }
+        if !ok || !is_finite(parsed) || parsed < 0.0 { return false, 0.0, false, 0.0, false; }
         has_hi = true;
         hi = parsed;
     }
@@ -265,7 +265,7 @@ fn parse_signed_f64_range(val: const u8[:], allow_wrap: bool) -> bool, f64, bool
     let dd = find_dotdot(val);
     if dd < 0 {
         let exact, ok = parse_f64(val);
-        if !ok { return false, 0.0, false, 0.0, false; }
+        if !ok || !is_finite(exact) { return false, 0.0, false, 0.0, false; }
         return true, exact, true, exact, true;
     }
     var has_lo = false;
@@ -274,13 +274,13 @@ fn parse_signed_f64_range(val: const u8[:], allow_wrap: bool) -> bool, f64, bool
     var hi: f64 = 0.0;
     if dd > 0 {
         let parsed, ok = parse_f64(val[..dd]);
-        if !ok { return false, 0.0, false, 0.0, false; }
+        if !ok || !is_finite(parsed) { return false, 0.0, false, 0.0, false; }
         has_lo = true;
         lo = parsed;
     }
     if dd + 2 < val.len {
         let parsed, ok = parse_f64(val[dd + 2..]);
-        if !ok { return false, 0.0, false, 0.0, false; }
+        if !ok || !is_finite(parsed) { return false, 0.0, false, 0.0, false; }
         has_hi = true;
         hi = parsed;
     }
@@ -338,9 +338,14 @@ fn wrap_degrees_180(deg: f64) -> f64 {
 
 fn pos_in_selector_box(px: f64, py: f64, pz: f64, ox: f64, oy: f64, oz: f64, f: SelectorFilter&) -> bool {
     if !f.has_dx && !f.has_dy && !f.has_dz { return true; }
+    if !is_finite(px) || !is_finite(py) || !is_finite(pz)
+        || !is_finite(ox) || !is_finite(oy) || !is_finite(oz) {
+        return false;
+    }
     let dx = if f.has_dx { f.dx } else { 0.0 };
     let dy = if f.has_dy { f.dy } else { 0.0 };
     let dz = if f.has_dz { f.dz } else { 0.0 };
+    if !is_finite(dx) || !is_finite(dy) || !is_finite(dz) { return false; }
     let min_x = if dx < 0.0 { ox + dx } else { ox };
     let max_x = (if dx < 0.0 { ox } else { ox + dx }) + 1.0;
     let min_y = if dy < 0.0 { oy + dy } else { oy };

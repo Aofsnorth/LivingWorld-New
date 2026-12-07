@@ -92,14 +92,14 @@ fn player_matches_filter(p: player::Player&, f: SelectorFilter&, ox: f64, oy: f6
     // Vanilla Java 26.3: @p, @r, @e, @n require living targets; @a and @s include dead online players.
     if !p.alive && (f.kind == 'p' || f.kind == 'r' || f.kind == 'e' || f.kind == 'n') { return false; }
     if f.has_type {
-        let is_player = f.entity_type == "player";
+        let is_player = eq_ci(f.entity_type, "player");
         if f.type_neg {
             if is_player { return false; }
         } else {
             if !is_player { return false; }
         }
         for nt in f.extra_neg_types {
-            if nt == "player" { return false; }
+            if eq_ci(nt, "player") { return false; }
         }
     }
     if f.has_name {
@@ -130,15 +130,56 @@ fn player_matches_filter(p: player::Player&, f: SelectorFilter&, ox: f64, oy: f6
     if !pos_in_selector_box(p.x, p.y, p.z, ox, oy, oz, f) { return false; }
     if !rot_matches_filter(p.yaw, p.pitch, f) { return false; }
     if f.has_dist_min || f.has_dist_max {
-        let dx = p.x - ox;
-        let dy = p.y - oy;
-        let dz = p.z - oz;
-        let d = sqrt(dx * dx + dy * dy + dz * dz);
-        if !is_finite(d) { return false; }
+        let d, ok_d = sel_euclid_dist(p.x, p.y, p.z, ox, oy, oz);
+        if !ok_d { return false; }
         if f.has_dist_min && !(d >= f.dist_min) { return false; }
         if f.has_dist_max && !(d <= f.dist_max) { return false; }
     }
     return true;
+}
+
+// Overflow-safe 3D Euclidean distance; returns (dist, true) for finite inputs or (0.0, false) on NaN/Inf.
+fn sel_euclid_dist(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64) -> f64, bool {
+    if !is_finite(ax) || !is_finite(ay) || !is_finite(az)
+        || !is_finite(bx) || !is_finite(by) || !is_finite(bz) {
+        return 0.0, false;
+    }
+    let dx = abs(ax - bx);
+    let dy = abs(ay - by);
+    let dz = abs(az - bz);
+    var m = dx;
+    if dy > m { m = dy; }
+    if dz > m { m = dz; }
+    if !is_finite(m) {
+        let hdx = abs(ax * 0.5 - bx * 0.5);
+        let hdy = abs(ay * 0.5 - by * 0.5);
+        let hdz = abs(az * 0.5 - bz * 0.5);
+        var hm = hdx;
+        if hdy > hm { hm = hdy; }
+        if hdz > hm { hm = hdz; }
+        if !is_finite(hm) || hm == 0.0 { return 0.0, false; }
+        let sx = hdx / hm;
+        let sy = hdy / hm;
+        let sz = hdz / hm;
+        return (hm * sqrt(sx * sx + sy * sy + sz * sz)) * 2.0, true;
+    }
+    if m == 0.0 { return 0.0, true; }
+    let sx = dx / m;
+    let sy = dy / m;
+    let sz = dz / m;
+    return m * sqrt(sx * sx + sy * sy + sz * sz), true;
+}
+
+fn sel_dist_comes_before(
+    cand_d:      f64,
+    cand_ok:     bool,
+    existing_d:  f64,
+    existing_ok: bool,
+    furthest:    bool,
+) -> bool {
+    if !cand_ok { return false; }
+    if !existing_ok { return true; }
+    return if furthest { cand_d > existing_d } else { cand_d < existing_d };
 }
 
 fn dist_comes_before(cand_d: f64, existing_d: f64, furthest: bool) -> bool {
@@ -208,6 +249,7 @@ fn resolve_targets_at_dim(
     if f.has_z { oz = f.oz; }
 
     if f.kind == 's' {
+        if f.has_limit && f.limit <= 0 { return out, true; }
         let sidx = find_player_ci(pmgr, sender);
         if sidx >= 0 && player_matches_filter_dim(pmgr.players[sidx], f, ox, oy, oz, exec_dim) {
             out.indices.push(sidx);
@@ -215,42 +257,63 @@ fn resolve_targets_at_dim(
         return out, true;
     }
 
-    // Determine effective sort mode & collect sorted top-64 across all matching players before capping.
+    // Determine effective sort mode & collect sorted top-64 (or reservoir-sampled 64 for random) before capping.
     let sort_m = selector_effective_sort(f);
     let is_dist_sort = sort_m == SELECTOR_SORT_NEAREST || sort_m == SELECTOR_SORT_FURTHEST;
     let furthest = sort_m == SELECTOR_SORT_FURTHEST;
 
-    var cand_idx:      i64[..64] = [];
-    var cand_dist2:    f64[..64] = [];
-    var total_matches: i64       = 0;
+    var cand_idx:      i64[..64]  = [];
+    var cand_dist:     f64[..64]  = [];
+    var cand_dist_ok:  bool[..64] = [];
+    var total_matches: i64        = 0;
     for i in pmgr.players.len {
         if !player_matches_filter_dim(pmgr.players[i], f, ox, oy, oz, exec_dim) { continue; }
         total_matches++;
         if is_dist_sort {
-            let dx = pmgr.players[i].x - ox;
-            let dy = pmgr.players[i].y - oy;
-            let dz = pmgr.players[i].z - oz;
-            let d2 = dx * dx + dy * dy + dz * dz;
+            let d, ok_d = sel_euclid_dist(
+                pmgr.players[i].x,
+                pmgr.players[i].y,
+                pmgr.players[i].z,
+                ox,
+                oy,
+                oz,
+            );
             if cand_idx.len < 64 {
                 var pos = cand_idx.len;
                 cand_idx.push(i);
-                cand_dist2.push(d2);
-                while pos > 0 && dist_comes_before(d2, cand_dist2[pos - 1], furthest) {
+                cand_dist.push(d);
+                cand_dist_ok.push(ok_d);
+                while pos > 0
+                    && sel_dist_comes_before(d, ok_d, cand_dist[pos - 1], cand_dist_ok[pos - 1], furthest) {
                     cand_idx[pos] = cand_idx[pos - 1];
-                    cand_dist2[pos] = cand_dist2[pos - 1];
+                    cand_dist[pos] = cand_dist[pos - 1];
+                    cand_dist_ok[pos] = cand_dist_ok[pos - 1];
                     pos--;
                 }
                 cand_idx[pos] = i;
-                cand_dist2[pos] = d2;
-            } else if dist_comes_before(d2, cand_dist2[63], furthest) {
+                cand_dist[pos] = d;
+                cand_dist_ok[pos] = ok_d;
+            } else if sel_dist_comes_before(d, ok_d, cand_dist[63], cand_dist_ok[63], furthest) {
                 var pos: i64 = 63;
-                while pos > 0 && dist_comes_before(d2, cand_dist2[pos - 1], furthest) {
+                while pos > 0
+                    && sel_dist_comes_before(d, ok_d, cand_dist[pos - 1], cand_dist_ok[pos - 1], furthest) {
                     cand_idx[pos] = cand_idx[pos - 1];
-                    cand_dist2[pos] = cand_dist2[pos - 1];
+                    cand_dist[pos] = cand_dist[pos - 1];
+                    cand_dist_ok[pos] = cand_dist_ok[pos - 1];
                     pos--;
                 }
                 cand_idx[pos] = i;
-                cand_dist2[pos] = d2;
+                cand_dist[pos] = d;
+                cand_dist_ok[pos] = ok_d;
+            }
+        } else if sort_m == SELECTOR_SORT_RANDOM {
+            if cand_idx.len < 64 {
+                cand_idx.push(i);
+            } else {
+                let r = (selector_next_u64(sender) % (total_matches as u64)) as i64;
+                if r < 64 {
+                    cand_idx[r] = i;
+                }
             }
         } else if cand_idx.len < 64 {
             cand_idx.push(i);
@@ -275,10 +338,15 @@ fn resolve_targets_at_dim(
 
     var max_out = cand_idx.len;
     if f.has_limit {
-        if f.limit < max_out { max_out = f.limit; }
+        if f.limit <= 0 {
+            max_out = 0;
+        } else if f.limit < max_out {
+            max_out = f.limit;
+        }
     } else if f.kind == 'p' || f.kind == 'r' || f.kind == 'n' {
         if max_out > 1 { max_out = 1; }
     }
+    if max_out > 64 { max_out = 64; }
 
     for i in max_out {
         out.indices.push(cand_idx[i]);

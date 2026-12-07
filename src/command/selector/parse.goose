@@ -36,10 +36,25 @@ fn push_unique_neg_i32(list: i32[..8]&, val: i32) -> bool {
     return true;
 }
 
+fn selp_strip_neg(val: const u8[:]) -> const u8[:], bool, bool {
+    if val.len == 0 { return val, false, false; }
+    if val[0] != '!' { return val, false, true; }
+    let rest = trim_slice(val[1..]);
+    if rest.len == 0 || rest[0] == '!' { return rest, true, false; }
+    return rest, true, true;
+}
+
+fn selp_parse_finite_f64(val: const u8[:]) -> f64, bool {
+    let v, ok = parse_f64(val);
+    if !ok || !is_finite(v) { return 0.0, false; }
+    return v, true;
+}
+
 fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8[:]) -> bool {
-    let key = lower_copy32(trim_slice(key_raw));
+    let key_trimmed = trim_slice(key_raw);
+    if key_trimmed.len == 0 || key_trimmed.len > 32 { return false; }
+    let key = lower_copy32(key_trimmed);
     let val = trim_slice(val_raw);
-    if key.len == 0 { return false; }
 
     if key == "tag" {
         var is_neg = false;
@@ -51,12 +66,9 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
             is_neg = true;
             is_empty = true;
         } else {
-            var v = val;
-            if v[0] == '!' {
-                is_neg = true;
-                v = v[1..];
-            }
-            if v.len == 0 { return false; }
+            let v, neg, ok_v = selp_strip_neg(val);
+            if !ok_v { return false; }
+            is_neg = neg;
             copy_u8_32(tag_val, v);
         }
         if !f.has_tag {
@@ -92,12 +104,9 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
             is_neg = true;
             is_empty = true;
         } else {
-            var v = val;
-            if v[0] == '!' {
-                is_neg = true;
-                v = v[1..];
-            }
-            if v.len == 0 { return false; }
+            let v, neg, ok_v = selp_strip_neg(val);
+            if !ok_v { return false; }
+            is_neg = neg;
             copy_u8_32(team_val, v);
         }
         if !f.has_team {
@@ -130,13 +139,8 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
     if val.len == 0 { return false; }
 
     if key == "name" {
-        var v = val;
-        var is_neg = false;
-        if v[0] == '!' {
-            is_neg = true;
-            v = v[1..];
-        }
-        if v.len == 0 { return false; }
+        let v, is_neg, ok_v = selp_strip_neg(val);
+        if !ok_v { return false; }
         var norm_name: u8[..32] = "";
         if v[0] == '"' || v[0] == '\'' {
             let unq, ok_q = parse_quoted_string(v);
@@ -163,12 +167,8 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
     }
 
     if key == "gamemode" || key == "m" {
-        var v = val;
-        var is_neg = false;
-        if v[0] == '!' {
-            is_neg = true;
-            v = v[1..];
-        }
+        let v, is_neg, ok_v = selp_strip_neg(val);
+        if !ok_v { return false; }
         let gm, ok = parse_gamemode(v);
         if !ok { return false; }
         if !f.has_gamemode {
@@ -189,13 +189,8 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
     }
 
     if key == "type" {
-        var v = val;
-        var is_neg = false;
-        if v[0] == '!' {
-            is_neg = true;
-            v = v[1..];
-        }
-        if v.len == 0 { return false; }
+        let v, is_neg, ok_v = selp_strip_neg(val);
+        if !ok_v { return false; }
         let lc = lower_copy96(v);
         if lc == "minecraft:" { return false; }
         let stripped = strip_minecraft_prefix(lc);
@@ -219,6 +214,7 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
     }
 
     if key == "distance" {
+        if f.has_dist_min || f.has_dist_max { return false; }
         let hlo, lo, hhi, hi, ok = parse_f64_range(val);
         if !ok { return false; }
         f.has_dist_min = hlo;
@@ -229,42 +225,48 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
     }
 
     if key == "x" {
-        let v, ok = parse_f64(val);
+        if f.has_x { return false; }
+        let v, ok = selp_parse_finite_f64(val);
         if !ok { return false; }
         f.has_x = true;
         f.ox = v;
         return true;
     }
     if key == "y" {
-        let v, ok = parse_f64(val);
+        if f.has_y { return false; }
+        let v, ok = selp_parse_finite_f64(val);
         if !ok { return false; }
         f.has_y = true;
         f.oy = v;
         return true;
     }
     if key == "z" {
-        let v, ok = parse_f64(val);
+        if f.has_z { return false; }
+        let v, ok = selp_parse_finite_f64(val);
         if !ok { return false; }
         f.has_z = true;
         f.oz = v;
         return true;
     }
     if key == "dx" {
-        let v, ok = parse_f64(val);
+        if f.has_dx { return false; }
+        let v, ok = selp_parse_finite_f64(val);
         if !ok { return false; }
         f.has_dx = true;
         f.dx = v;
         return true;
     }
     if key == "dy" {
-        let v, ok = parse_f64(val);
+        if f.has_dy { return false; }
+        let v, ok = selp_parse_finite_f64(val);
         if !ok { return false; }
         f.has_dy = true;
         f.dy = v;
         return true;
     }
     if key == "dz" {
-        let v, ok = parse_f64(val);
+        if f.has_dz { return false; }
+        let v, ok = selp_parse_finite_f64(val);
         if !ok { return false; }
         f.has_dz = true;
         f.dz = v;
@@ -272,14 +274,16 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
     }
 
     if key == "limit" || key == "c" {
+        if f.has_limit { return false; }
         let n, ok = parse_strict_i64(val);
-        if !ok || n < 1 { return false; }
+        if !ok || n < 1 || n > 2147483647 { return false; }
         f.has_limit = true;
         f.limit = if n > 64 { 64 } else { n as i32 };
         return true;
     }
 
     if key == "sort" {
+        if f.sort_mode != SELECTOR_SORT_DEFAULT { return false; }
         let sm = lower_copy32(val);
         if sm == "nearest" { f.sort_mode = SELECTOR_SORT_NEAREST; return true; }
         if sm == "furthest" { f.sort_mode = SELECTOR_SORT_FURTHEST; return true; }
@@ -289,6 +293,7 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
     }
 
     if key == "level" {
+        if f.has_level_min || f.has_level_max { return false; }
         let hlo, lo, hhi, hi, ok = parse_i32_range(val);
         if !ok || (hlo && lo < 0) || (hhi && hi < 0) { return false; }
         f.has_level_min = hlo;
@@ -299,6 +304,7 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
     }
 
     if key == "x_rotation" {
+        if f.has_xrot_min || f.has_xrot_max { return false; }
         let hlo, lo, hhi, hi, ok = parse_signed_f64_range(val, false);
         if !ok { return false; }
         f.has_xrot_min = hlo;
@@ -309,6 +315,7 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
     }
 
     if key == "y_rotation" {
+        if f.has_yrot_min || f.has_yrot_max { return false; }
         let hlo, lo, hhi, hi, ok = parse_signed_f64_range(val, true);
         if !ok { return false; }
         f.has_yrot_min = hlo;
@@ -358,20 +365,20 @@ fn parse_selector(token: const u8[:]) -> SelectorFilter, bool {
             }
             end++;
         }
+        if in_q != 0 { return f, false; }
         let part = trim_slice(inner[pos..end]);
-        if part.len > 0 {
-            var eq_idx: i64 = -1;
-            for i in part.len {
-                if part[i] == '=' {
-                    eq_idx = i;
-                    break;
-                }
+        if part.len == 0 { return f, false; }
+        var eq_idx: i64 = -1;
+        for i in part.len {
+            if part[i] == '=' {
+                eq_idx = i;
+                break;
             }
-            if eq_idx <= 0 { return f, false; }
-            let val_part: const u8[:] = if eq_idx + 1 < part.len { part[eq_idx + 1..] } else { "" };
-            if !apply_selector_kv(f, part[..eq_idx], val_part) {
-                return f, false;
-            }
+        }
+        if eq_idx <= 0 { return f, false; }
+        let val_part: const u8[:] = if eq_idx + 1 < part.len { part[eq_idx + 1..] } else { "" };
+        if !apply_selector_kv(f, part[..eq_idx], val_part) {
+            return f, false;
         }
         pos = end + 1;
     }

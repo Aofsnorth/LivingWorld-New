@@ -95,7 +95,7 @@ fn parse_coord_f64(tok: const u8[:], base: f64) -> f64, bool {
         if !ok { return 0.0, false; }
         v = parsed;
     }
-    if v < -MAX_COORD_F64 || v > MAX_COORD_F64 { return 0.0, false; }
+    if !is_finite(v) || v < -MAX_COORD_F64 || v > MAX_COORD_F64 { return 0.0, false; }
     return v, true;
 }
 
@@ -130,7 +130,7 @@ fn parse_coord_int(tok: const u8[:], base: f64) -> i32, bool {
             if !ok { return 0, false; }
             v = base + d;
         }
-        if v < -MAX_COORD_F64 || v > MAX_COORD_F64 { return 0, false; }
+        if !is_finite(v) || v < -MAX_COORD_F64 || v > MAX_COORD_F64 { return 0, false; }
         return floor(v) as i32, true;
     }
     let n, ok = parse_strict_i64(tok);
@@ -231,13 +231,13 @@ fn parse_i64_bounded(tok: const u8[:], min_val: i64, max_val: i64) -> i64, bool 
 // Brigadier FloatArgumentType / DoubleArgumentType with inclusive [min_val, max_val] bounds.
 fn parse_f32_bounded(tok: const u8[:], min_val: f32, max_val: f32) -> f32, bool {
     let v, ok = parse_f64(tok);
-    if !ok || v < min_val || v > max_val { return 0.0, false; }
+    if !ok || !is_finite(v) || v < min_val || v > max_val { return 0.0, false; }
     return v as f32, true;
 }
 
 fn parse_f64_bounded(tok: const u8[:], min_val: f64, max_val: f64) -> f64, bool {
     let v, ok = parse_f64(tok);
-    if !ok || v < min_val || v > max_val { return 0.0, false; }
+    if !ok || !is_finite(v) || v < min_val || v > max_val { return 0.0, false; }
     return v, true;
 }
 
@@ -350,7 +350,10 @@ fn parse_local_vec3(
     let rx = bx + fx * fwd_amt + ux * up_amt + lx * left_amt;
     let ry = by + fy * fwd_amt + uy * up_amt + ly * left_amt;
     let rz = bz + fz * fwd_amt + uz * up_amt + lz * left_amt;
-    if rx < -MAX_COORD_F64 || rx > MAX_COORD_F64 || ry < -MAX_COORD_F64 || ry > MAX_COORD_F64 || rz < -MAX_COORD_F64 || rz > MAX_COORD_F64 {
+    if !is_finite(rx) || !is_finite(ry) || !is_finite(rz)
+        || rx < -MAX_COORD_F64 || rx > MAX_COORD_F64
+        || ry < -MAX_COORD_F64 || ry > MAX_COORD_F64
+        || rz < -MAX_COORD_F64 || rz > MAX_COORD_F64 {
         return 0.0, 0.0, 0.0, false;
     }
     return rx, ry, rz, true;

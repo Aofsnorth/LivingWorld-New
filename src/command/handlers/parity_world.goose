@@ -114,7 +114,7 @@ recursive fn eval_expr_unary(s: const u8[:], pos: i64&, depth: i32) -> f64, bool
 fn eval_compute_expr(s: const u8[:]) -> f64, bool {
     var pos: i64 = 0;
     let v, ok = eval_expr_add(s, pos, 0);
-    if !ok { return 0.0, false; }
+    if !ok || !pw_is_finite(v) { return 0.0, false; }
     skip_expr_ws(s, pos);
     if pos != s.len { return 0.0, false; }
     return v, true;

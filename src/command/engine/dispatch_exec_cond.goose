@@ -187,18 +187,27 @@ fn parse_rot_coord(tok: const u8[:], base: f32) -> f32, bool {
     if tok[0] == '~' {
         if tok.len == 1 { return base, true; }
         let d, ok = parse_f64(tok[1..]);
-        if !ok { return 0.0, false; }
-        return (base + d) as f32, true;
+        if !ok || !is_finite(d) { return 0.0, false; }
+        let res = base + d;
+        if !is_finite(res) { return 0.0, false; }
+        return res as f32, true;
     }
     let v, ok = parse_f64(tok);
-    if !ok { return 0.0, false; }
+    if !ok || !is_finite(v) { return 0.0, false; }
     return v as f32, true;
 }
 
 fn compute_facing_rot(ox: f64, oy: f64, oz: f64, tx: f64, ty: f64, tz: f64) -> f32, f32 {
+    if !is_finite(ox) || !is_finite(oy) || !is_finite(oz)
+        || !is_finite(tx) || !is_finite(ty) || !is_finite(tz) {
+        return 0.0, 0.0;
+    }
     let dx = tx - ox;
     let dy = ty - oy;
     let dz = tz - oz;
+    if dx == 0.0 && dy == 0.0 && dz == 0.0 {
+        return 0.0, 0.0;
+    }
     let horiz = sqrt(dx * dx + dz * dz);
     let pitch = -(atan2(dy, horiz) * RAD_TO_DEG_CMD);
     let yaw = (atan2(dz, dx) * RAD_TO_DEG_CMD) - 90.0;
