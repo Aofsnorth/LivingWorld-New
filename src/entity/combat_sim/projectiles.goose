@@ -77,7 +77,7 @@ fn spawn_aimed_throwable_dim(
     if !has_projectile_slot(s) { return -1; }
     let id = alloc_proj_id(s);
     let slot = store_projectile_slot(s, Projectile {
-        id:     id, shooter: shooter, shooter_is_mob: shooter_is_mob, kind: kind,
+        id:     id, shooter: shooter, shooter_is_mob: shooter_is_mob, kind: sanitize_proj_kind(kind),
         x:      x, y: y, z: z, vx: vx, vy: vy, vz: vz,
         yaw:    yaw_deg as f32, pitch: pitch_deg as f32,
         damage: sanitize_proj_damage(damage), blast_power: sanitize_proj_blast(blast_power), dim: dim,
@@ -113,11 +113,17 @@ const PROJ_MOB_COARSE_PAD:    f64 = 8.5;
 const PROJ_MOB_COARSE_Y_DN:   f64 = 0.5;
 
 fn slab_axis(d_origin: f64, origin_delta: f64, half_extent: f64, t_min: f64&, t_max: f64&) -> bool {
+    if !is_finite(d_origin) || !is_finite(origin_delta) || !is_finite(half_extent) || half_extent < 0.0 {
+        return false;
+    }
     if abs(d_origin) < 0.000000001 {
         return abs(origin_delta) <= half_extent;
     }
     var t1 = (-origin_delta - half_extent) / d_origin;
     var t2 = (-origin_delta + half_extent) / d_origin;
+    if !is_finite(t1) || !is_finite(t2) {
+        return false;
+    }
     if t1 > t2 {
         let tmp = t1;
         t1 = t2;
@@ -163,11 +169,11 @@ fn apply_splash_instant_effect(p: player::Player&, eff_id: u8, amp: u8, scale: f
     if !is_finite(scale) || !(scale > 0.0) { return; }
     let shift = if amp > 20 { 20 } else { amp as i32 };
     if eff_id == player::EFFECT_INSTANT_HEALTH {
-        if !p.alive || p.health <= 0.0 { return; }
+        if !p.alive || !is_finite(p.health as f64) || !(p.health > 0.0) { return; }
         let heal = floor(scale * (4 << shift) + 0.5);
         if is_finite(heal) && heal > 0.0 {
             p.health += heal as f32;
-            if p.health > p.max_health { p.health = p.max_health; }
+            if is_finite(p.max_health as f64) && p.health > p.max_health { p.health = p.max_health; }
             p.last_damage_absorbed_only = false;
         }
         return;
@@ -379,6 +385,7 @@ fn push_projectile_hit(s: ProjectileStore&, hit: ProjectileHit) {
 }
 
 fn add_player_pending_kb(p: player::Player&, kx: f64, ky: f64, kz: f64) {
+    if !is_finite(kx) || !is_finite(ky) || !is_finite(kz) { return; }
     if p.pending_kb {
         p.pending_kb_x = (if is_finite(p.pending_kb_x) { p.pending_kb_x } else { 0.0 }) + kx;
         p.pending_kb_y = (if is_finite(p.pending_kb_y) { p.pending_kb_y } else { 0.0 }) + ky;
@@ -393,10 +400,15 @@ fn add_player_pending_kb(p: player::Player&, kx: f64, ky: f64, kz: f64) {
 
 fn wind_burst_radius_for(pr: const Projectile&) -> f64 {
     let bp = pr.blast_power as f64;
-    return if is_finite(bp) && bp > 0.0 { bp } else { WIND_CHARGE_BURST_RADIUS };
+    if !is_finite(bp) || !(bp > 0.0) { return WIND_CHARGE_BURST_RADIUS; }
+    let max_r = EXPLOSION_MAX_POWER as f64;
+    return if bp > max_r { max_r } else { bp };
 }
 
 fn wind_burst_impulse(cx: f64, cy: f64, cz: f64, ex: f64, ey: f64, ez: f64, eh: f64, radius: f64) -> bool, f64, f64, f64 {
+    if !is_finite(eh) || eh < 0.0 || !is_finite(radius) || !(radius > 0.0) {
+        return false, 0.0, 0.0, 0.0;
+    }
     let near_y = if cy < ey { ey } else if cy > ey + eh { ey + eh } else { cy };
     let dx = ex - cx;
     let dy = near_y - cy;
@@ -583,7 +595,7 @@ fn tick_projectiles_internal(
                 if projectile_already_pierced(pr, m.entity_id) { continue; }
                 let def = mob::def_by_id(m.species);
                 let mw, mh = mob::mob_hitbox_size(m, def);
-                if !is_finite(mw) || !is_finite(mh) { continue; }
+                if !is_finite(mw) || !is_finite(mh) || mw < 0.0 || mh < 0.0 { continue; }
                 let ex = mw * 0.5 + 0.3;
                 if m.x + ex < tick_min_x || m.x - ex > tick_max_x
                     || m.z + ex < tick_min_z || m.z - ex > tick_max_z
@@ -745,9 +757,6 @@ fn tick_projectiles_internal(
                                     p.on_fire = true;
                                 }
                             }
-                            if pr.kind == PROJ_FIREBALL && is_finite(pr.blast_power as f64) && pr.blast_power > 0.0 {
-                                fireball_explode_dim(w, pr_dim, pmgr, mstore, nx, ny, nz, pr.blast_power, check_mobs);
-                            }
                             // Knockback impulse along projectile travel direction
                             if has_dir && is_finite(kbx) && is_finite(kbz) {
                                 let push_y = if pr.punch_level > 0 { PUNCH_KB_UPWARD } else { 0.1 };
@@ -761,7 +770,9 @@ fn tick_projectiles_internal(
                     }
                     var burst_r: f64 = 0.0;
                     var burst_n: i32 = 0;
-                    if pr.kind == PROJ_WIND_CHARGE {
+                    if pr.kind == PROJ_FIREBALL && is_finite(pr.blast_power as f64) && pr.blast_power > 0.0 {
+                        fireball_explode_dim(w, pr_dim, pmgr, mstore, nx, ny, nz, pr.blast_power, check_mobs);
+                    } else if pr.kind == PROJ_WIND_CHARGE {
                         burst_r = wind_burst_radius_for(pr);
                         burst_n = apply_wind_charge_burst_dim(pmgr, mstore, pr_dim, nx, ny, nz, burst_r, check_mobs);
                     }
@@ -794,7 +805,7 @@ fn tick_projectiles_internal(
                     let def = mob::def_by_id(m.species);
                     let mw, mh = mob::mob_hitbox_size(m, def);
                     if !is_finite(m.x) || !is_finite(m.y) || !is_finite(m.z)
-                        || !is_finite(mw) || !is_finite(mh) {
+                        || !is_finite(mw) || !is_finite(mh) || mw < 0.0 || mh < 0.0 {
                         continue;
                     }
                     let m_hw = mw * 0.5 + 0.3;
@@ -831,6 +842,7 @@ fn tick_projectiles_internal(
                         if pr.kind == PROJ_SNOWBALL && m.species == mob::MOB_BLAZE {
                             dmg = 3.0;
                         }
+                        let dmg_f32: f32 = if dmg > ARROW_MAX_INT_DMG { ARROW_MAX_INT_DMG as f32 } else { dmg as f32 };
                         if pr.kind == PROJ_SPLASH_POTION {
                             if pr.potion_id >= 0 {
                                 apply_splash_potion_by_id_dim(pmgr, pr_dim, nx, ny, nz, pr.potion_id, pr.is_lingering, -1);
@@ -838,10 +850,10 @@ fn tick_projectiles_internal(
                                 apply_splash_potion_dim(pmgr, pr_dim, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, dmg, -1);
                             }
                             if dmg > 0.0 {
-                                let _, _, _ = mob::damage_mob_by_attacker(mstore, mi, pr.shooter, dmg as f32, 0.0, 0.0);
+                                let _, _, _ = mob::damage_mob_by_attacker(mstore, mi, pr.shooter, dmg_f32, 0.0, 0.0);
                             }
                         } else {
-                            let _, _, _ = mob::damage_mob_by_attacker(mstore, mi, pr.shooter, dmg as f32, kb_x, kb_z);
+                            let _, _, _ = mob::damage_mob_by_attacker(mstore, mi, pr.shooter, dmg_f32, kb_x, kb_z);
                             if (pr.flame || pr.kind == PROJ_FIREBALL) && !def.fire_immune {
                                 if mi < mstore.mobs.len && mstore.mobs[mi].entity_id == mob_eid && mstore.mobs[mi].alive {
                                     if mstore.mobs[mi].fire_ticks < FLAME_BURN_TICKS {
@@ -895,6 +907,9 @@ fn tick_projectiles_internal(
             pr.vy *= drag;
             pr.vz *= drag;
             pr.vy -= grav;
+            if !is_finite(pr.vx) || !is_finite(pr.vy) || !is_finite(pr.vz) {
+                pr.alive = false;
+            }
         }
     }
 

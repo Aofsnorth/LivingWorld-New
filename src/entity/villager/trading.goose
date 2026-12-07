@@ -114,7 +114,12 @@ fn reputation_for(v: Villager&, player_id: i64) -> i32 {
 fn effective_buy_a_cost(offer: TradeOffer, reputation: i32, hero_level: u8) -> u8 {
     let base: i32 = offer.buy_a_count;
     let base_f = base as f64;
-    let mult: f64 = if offer.price_multiplier > 0.0 { offer.price_multiplier } else { 0.0 };
+    let mult_raw = offer.price_multiplier as f64;
+    let mult: f64 = if is_finite(mult_raw) && mult_raw > 0.0 {
+        if mult_raw > 100.0 { 100.0 } else { mult_raw }
+    } else {
+        0.0
+    };
     var demand_adj: i64 = 0;
     if offer.demand > 0 {
         var raw_dem = floor(base_f * offer.demand * mult);
@@ -248,10 +253,14 @@ fn try_restock(v: Villager&, world_tick: i64) -> bool {
     if !v.has_workstation || !is_job_profession(v.profession) {
         return false;
     }
+    if !is_finite(v.x) || !is_finite(v.y) || !is_finite(v.z) {
+        return false;
+    }
     let dx = v.x - (v.workstation_x + 0.5);
     let dy = v.y - (v.workstation_y + 0.5);
     let dz = v.z - (v.workstation_z + 0.5);
-    if dx * dx + dy * dy + dz * dz > WORKSTATION_RANGE_SQ {
+    let dist_sq = dx * dx + dy * dy + dz * dz;
+    if !is_finite(dist_sq) || dist_sq > WORKSTATION_RANGE_SQ {
         return false;
     }
 

@@ -544,7 +544,8 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
     }
 
     // Shapeless fallback across original grid.
-    let total = (width as i64) * height;
+    let raw_total = (width as i64) * height;
+    let total = if raw_total < 0 { 0 } else if raw_total > grid.len { grid.len } else { raw_total };
     return match_shapeless(grid, total);
 }
 

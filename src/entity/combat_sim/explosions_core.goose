@@ -406,7 +406,7 @@ fn explode_internal_dim(
                             cached_is_air = blocks::is_air_like(bid);
                             if !cached_is_air {
                                 let bpr = blocks::props(bid);
-                                if bpr.hardness < 0.0 {
+                                if !is_finite(bpr.hardness) || bpr.hardness < 0.0 {
                                     break; // Bedrock / barrier / unbreakable stops the ray completely
                                 }
                                 cached_liquid = bpr.liquid;
@@ -417,7 +417,7 @@ fn explode_internal_dim(
                                 };
                                 // Vanilla ExplosionDamageCalculator.getBlockExplosionResistance:
                                 // max(block.getExplosionResistance(), fluid.getExplosionResistance()).
-                                if (blocks::is_water(bid) || blocks::is_lava(bid) || blocks::is_waterlogged(bid))
+                                if (blocks::is_fluid(bid) || blocks::is_water(bid) || blocks::is_lava(bid) || blocks::is_waterlogged(bid))
                                     && resist < FLUID_BLAST_RESISTANCE {
                                     resist = FLUID_BLAST_RESISTANCE;
                                 }
@@ -510,7 +510,8 @@ fn explode_internal_dim(
         } else {
             0.0
         };
-        if !(p.gamemode == 1 && p.flying) {
+        let creative_flying = p.gamemode == 1 && p.flying;
+        if !creative_flying {
             p.push_vx = (if is_finite(p.push_vx) { p.push_vx } else { 0.0 }) + kx;
             p.push_vy = (if is_finite(p.push_vy) { p.push_vy } else { 0.0 }) + ky;
             p.push_vz = (if is_finite(p.push_vz) { p.push_vz } else { 0.0 }) + kz;
@@ -526,7 +527,8 @@ fn explode_internal_dim(
             }
         }
         // Vanilla LivingEntity.hurtServer: higher-damage delta overrides during i-frames do not replay hurt animation/sound.
-        if !was_in_iframe && is_finite(dealt) && dealt > 0.0 {
+        let dealt_f32: f32 = if is_finite(dealt) && dealt > 0.0 { dealt as f32 } else { 0.0 };
+        if !was_in_iframe && dealt_f32 > 0.0 {
             p.pending_hurt = true;
             p.pending_hurt_yaw = 0.0;
         }
@@ -537,10 +539,10 @@ fn explode_internal_dim(
                 entity_id:  p.entity_id,
                 distance:   dist,
                 exposure:   exposure,
-                damage:     dealt as f32,
-                knock_x:    kx,
-                knock_y:    ky,
-                knock_z:    kz,
+                damage:     dealt_f32,
+                knock_x:    if creative_flying { 0.0 } else { kx },
+                knock_y:    if creative_flying { 0.0 } else { ky },
+                knock_z:    if creative_flying { 0.0 } else { kz },
             });
         }
     }
@@ -586,7 +588,7 @@ fn explode_internal_dim(
 
             let impact = (1.0 - (dist / radius)) * exposure;
             if !is_finite(impact) || !(impact > 0.0) { continue; }
-            let raw_dmg: f64 = compute_explosion_damage_with_exposure(clamped_power, dist, exposure);
+            let raw_dmg_f32 = compute_explosion_damage_with_exposure(clamped_power, dist, exposure);
             let m_eye = mob::mob_eye_height(m, def);
             let eye_off = if is_finite(m_eye) && m_eye >= 0.0 { m_eye } else { mh * 0.85 };
             let dir_x = mx - cx;
@@ -602,10 +604,15 @@ fn explode_internal_dim(
             let kz = nz * impact;
             if !is_finite(kx) || !is_finite(ky) || !is_finite(kz) { continue; }
 
-            let raw_dmg_f32 = raw_dmg as f32;
             let was_in_iframe = m.invuln_ticks > 0;
             let prev_last_hurt = m.last_hurt_dmg;
             let prev_kb_vy = if is_finite(m.kb_vy) { m.kb_vy } else { 0.0 };
+            if !def.no_knockback {
+                if !is_finite(m.kb_vx) { m.kb_vx = 0.0; }
+                if !is_finite(m.kb_vz) { m.kb_vz = 0.0; }
+                if !is_finite(m.vx) { m.vx = 0.0; }
+                if !is_finite(m.vz) { m.vz = 0.0; }
+            }
             let _, dealt_m, _ = mob::damage_mob_with_kb(mstore, mi, raw_dmg_f32, kx, kz);
             if mi < mstore.mobs.len && mstore.mobs[mi].entity_id == mob_eid && mstore.mobs[mi].alive && !def.no_knockback {
                 let ma .= mstore.mobs[mi];
@@ -621,7 +628,7 @@ fn explode_internal_dim(
                 0.0
             } else if was_in_iframe {
                 let delta = raw_dmg_f32 - prev_last_hurt;
-                if delta > 0.0 { delta } else { 0.0 }
+                if is_finite(delta) && delta > 0.0 { delta } else { 0.0 }
             } else {
                 raw_dmg_f32
             };
@@ -632,9 +639,9 @@ fn explode_internal_dim(
                     distance:  dist,
                     exposure:  exposure,
                     damage:    reported_dmg,
-                    knock_x:   kx,
-                    knock_y:   ky,
-                    knock_z:   kz,
+                    knock_x:   if def.no_knockback { 0.0 } else { kx },
+                    knock_y:   if def.no_knockback { 0.0 } else { ky },
+                    knock_z:   if def.no_knockback { 0.0 } else { kz },
                 });
             }
         }
@@ -647,7 +654,7 @@ fn explode_internal_dim(
         let bid = world::get_block_dim(w, dim, b.x, b.y, b.z);
         if blocks::is_air_like(bid) { continue; }
         let bpr = blocks::props(bid);
-        if bpr.hardness < 0.0 || bpr.liquid { continue; }
+        if !is_finite(bpr.hardness) || bpr.hardness < 0.0 || bpr.liquid { continue; }
         world::set_block_dim(w, dim, b.x, b.y, b.z, blocks::AIR);
         if bid == blocks::TNT {
             if res.tnt_ignitions.len < 64 {

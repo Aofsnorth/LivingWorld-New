@@ -15,6 +15,7 @@ const TICKET_LEVEL_UNLOADED:       i32 = 34;
 
 const PORTAL_TICKET_TTL_TICKS:  i64 = 300;
 const UNKNOWN_TICKET_TTL_TICKS: i64 = 1;
+const TICKET_MAX_COUNT:         i64 = 4096;
 
 enum ChunkLoadStatus {
     Inaccessible,
@@ -103,6 +104,9 @@ fn ticket_add_dim(tm: TicketManager&, dim: i32, kind: TicketKind, cx: i32, cz: i
             return;
         }
     }
+    if tm.tickets.len >= TICKET_MAX_COUNT {
+        return;
+    }
     tm.tickets.push(ChunkTicket {
         kind:         kind,
         cx:           cx,
@@ -163,7 +167,9 @@ fn chunk_ticket_level_dim(tm: TicketManager&, dim: i32, cx: i32, cz: i32) -> i32
         if !t.active || t.dim != dim { continue; }
         let dist = chebyshev_dist(cx, cz, t.cx, t.cz);
         let eff = t.level + dist;
-        if eff < best { best = eff as i32; }
+        if eff < best {
+            best = if eff < -2147483648 { -2147483648 } else { eff as i32 };
+        }
     }
     return best;
 }

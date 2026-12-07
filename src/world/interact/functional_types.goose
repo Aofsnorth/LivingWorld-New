@@ -62,18 +62,26 @@ struct LecternEntry {
     book_id: u16 = 0,
 }
 
-var g_jukebox_discs: JukeboxEntry[..64] = [];
-var g_lectern_books: LecternEntry[..64] = [];
+const FUNCTIONAL_STATE_CAP: i64 = 64;
+const RESULT_STR_CAP:       i64 = 64;
+
+var g_jukebox_discs:     JukeboxEntry[..64] = [];
+var g_lectern_books:     LecternEntry[..64] = [];
+var g_jukebox_evict_idx: i64                = 0;
+var g_lectern_evict_idx: i64                = 0;
 
 fn reset_functional_state() {
     g_jukebox_discs.clear();
     g_lectern_books.clear();
+    g_jukebox_evict_idx = 0;
+    g_lectern_evict_idx = 0;
 }
 
 fn copy_str64(src: const u8[:]) -> u8[..64] {
     var out: u8[..64] = "";
-    for i in src.len {
-        if i < 64 { out.push(src[i]); }
+    let limit = if src.len < RESULT_STR_CAP { src.len } else { RESULT_STR_CAP };
+    for i in limit {
+        out.push(src[i]);
     }
     return out;
 }
@@ -119,7 +127,7 @@ fn workstation_menu_info(block_name: const u8[:]) -> i32, u8, const u8[:], bool 
     return -1, 0, "", false;
 }
 
-// --- Note Block instrument & pitch ----------------------------------------------------------
+// --- Lectern book tracking & comparator signals ---------------------------------------------
 
 fn store_lectern_book_dim(dim: i32, x: i32, y: i32, z: i32, book_id: u16) {
     for i in g_lectern_books.len {
@@ -130,10 +138,12 @@ fn store_lectern_book_dim(dim: i32, x: i32, y: i32, z: i32, book_id: u16) {
         }
     }
     let entry = LecternEntry { dim: dim, x: x, y: y, z: z, book_id: book_id };
-    if g_lectern_books.len < 64 {
+    if g_lectern_books.len < FUNCTIONAL_STATE_CAP {
         g_lectern_books.push(entry);
-    } else {
-        g_lectern_books[0] = entry;
+    } else if g_lectern_books.len > 0 {
+        let slot = g_lectern_evict_idx % g_lectern_books.len;
+        g_lectern_books[slot] = entry;
+        g_lectern_evict_idx = (slot + 1) % g_lectern_books.len;
     }
 }
 
@@ -189,7 +199,10 @@ fn cauldron_comparator_level(id: u16) -> i32 {
     if bname == "minecraft:cauldron" { return 0; }
     if bname == "minecraft:lava_cauldron" { return 3; }
     if bname == "minecraft:water_cauldron" || bname == "minecraft:powder_snow_cauldron" {
-        return redstone::get_prop_int(id, "level", 1);
+        let lvl = redstone::get_prop_int(id, "level", 1);
+        if lvl < 0 { return 0; }
+        if lvl > 3 { return 3; }
+        return lvl;
     }
     return 0;
 }
@@ -201,13 +214,15 @@ fn cake_comparator_level(id: u16) -> i32 {
     if bname == "minecraft:cake" {
         let bites = redstone::get_prop_int(id, "bites", 0);
         let rem = 7 - bites;
-        return if rem > 0 { rem * 2 } else { 0 };
+        if rem <= 0 { return 0; }
+        if rem > 7 { return 14; }
+        return rem * 2;
     }
     if str_has_suffix(bname, "candle_cake") { return 14; }
     return 0;
 }
 
-// --- Doors, Trapdoors, Fence Gates & Beds (Java 26.3 parity) --------------------------------
+// --- Jukebox disc tracking ------------------------------------------------------------------
 
 fn store_jukebox_disc_dim(dim: i32, x: i32, y: i32, z: i32, disc_id: u16) {
     for i in g_jukebox_discs.len {
@@ -218,10 +233,12 @@ fn store_jukebox_disc_dim(dim: i32, x: i32, y: i32, z: i32, disc_id: u16) {
         }
     }
     let entry = JukeboxEntry { dim: dim, x: x, y: y, z: z, disc_id: disc_id };
-    if g_jukebox_discs.len < 64 {
+    if g_jukebox_discs.len < FUNCTIONAL_STATE_CAP {
         g_jukebox_discs.push(entry);
-    } else {
-        g_jukebox_discs[0] = entry;
+    } else if g_jukebox_discs.len > 0 {
+        let slot = g_jukebox_evict_idx % g_jukebox_discs.len;
+        g_jukebox_discs[slot] = entry;
+        g_jukebox_evict_idx = (slot + 1) % g_jukebox_discs.len;
     }
 }
 
@@ -265,7 +282,7 @@ fn swap_block_base_name(cur_id: u16, new_base_name: const u8[:]) -> u16, bool {
         target.append(st[brk..]);
     }
     let nid = blocks::id_by_state_str(target);
-    if nid >= 0 { return nid as u16, true; }
+    if nid >= 0 && nid <= 65535 { return nid as u16, true; }
     let def = blocks::id_by_name(new_base_name);
     if def != blocks::AIR { return def, true; }
     return cur_id, false;

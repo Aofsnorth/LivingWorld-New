@@ -5,7 +5,7 @@
 // - `GRASS_SPREAD_ATTEMPTS = 4`, `GRASS_SPREAD_MIN_LIGHT = 9`.
 // - `tick_spreading_snowy_dirt_world_dim` consumes `w.java_rng` (0 draws on decay or light < 9;
 //   exactly 4 x 3 = 12 draws in `(dx, dy, dz)` order when spreading).
-// - Strictly loaded-chunk-only neighbor reads; build-ceiling (`y >= chunk::MAX_Y`) treated as void air above.
+// - Strictly loaded-chunk-only neighbor reads; build-ceiling (`y >= chunk::dim_max_y(dim)`) treated as void air above.
 namespace randomticks;
 
 import std;
@@ -43,31 +43,38 @@ fn cached_sky_darkness(w: world::World&) -> i32 {
 }
 
 // Vanilla Level.getMaxLocalRawBrightness(pos):
-// Overworld: max(max(0, sky_light - sky_darkness), block_light); above world top (y > MAX_Y), sky_light = 15.
+// Overworld: max(max(0, sky_light - sky_darkness), block_light); above world top (y > dim_max_y), sky_light = 15.
 // Nether/End: block_light only (no sky light).
 // Used by SpreadingSnowyDirtBlock (grass/mycelium spread), which stops spreading at night
 // unless block light >= 9 (unlike crops which use raw brightness with skyDarken = 0).
 fn max_local_raw_brightness_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
-    if y > chunk::MAX_Y {
+    if y < chunk::dim_min_y(dim) { return 0; }
+    if y > chunk::dim_max_y(dim) {
         if dim != world::DIM_OVERWORLD { return 0; }
         let darken = cached_sky_darkness(w);
         return (if 15 > darken { 15 - darken } else { 0 }) as u8;
     }
-    let bl = world::get_block_light_if_loaded_dim(w, dim, x, y, z) as i32;
+    let bl = world::get_block_light_if_loaded_dim(w, dim, x, y, z);
     if dim != world::DIM_OVERWORLD {
-        return bl as u8;
+        return bl;
     }
-    let sl_raw = world::get_sky_light_if_loaded_dim(w, dim, x, y, z) as i32;
+    let sl_raw = world::get_sky_light_if_loaded_dim(w, dim, x, y, z);
     if sl_raw <= bl {
-        return bl as u8;
+        return bl;
     }
     let darken = cached_sky_darkness(w);
-    let sl = if sl_raw > darken { sl_raw - darken } else { 0 };
-    return (if sl > bl { sl } else { bl }) as u8;
+    let sl_i32 = sl_raw - darken;
+    let sl: u8 = if sl_i32 > 0 { sl_i32 as u8 } else { 0 };
+    return if sl > bl { sl } else { bl };
 }
 
 fn max_local_raw_brightness(w: world::World&, x: i32, y: i32, z: i32) -> u8 {
     return max_local_raw_brightness_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
+// Vanilla FluidTags.WATER: pure water (source or flowing), waterlogged blocks, or bubble columns.
+fn has_water_fluid(id: u16) -> bool {
+    return blocks::is_water(id) || blocks::is_waterlogged(id) || blocks::is_bubble_column(id);
 }
 
 // Vanilla FluidState.getAmount() == 8: water/lava source (level 0), falling full fluid (level >= 8),
@@ -75,11 +82,11 @@ fn max_local_raw_brightness(w: world::World&, x: i32, y: i32, z: i32) -> u8 {
 fn is_full_fluid(id: u16) -> bool {
     if blocks::is_waterlogged(id) || blocks::is_bubble_column(id) { return true; }
     if id >= blocks::WATER && id <= blocks::WATER + 15 {
-        let lvl = (id - blocks::WATER) as i32;
+        let lvl = id - blocks::WATER;
         return lvl == 0 || lvl >= 8;
     }
     if id >= blocks::LAVA && id <= blocks::LAVA + 15 {
-        let lvl = (id - blocks::LAVA) as i32;
+        let lvl = id - blocks::LAVA;
         return lvl == 0 || lvl >= 8;
     }
     return false;
@@ -104,7 +111,7 @@ fn can_be_grass_above(above: u16) -> bool {
 }
 
 fn can_be_grass_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
-    if y >= chunk::MAX_Y { return true; }
+    if y >= chunk::dim_max_y(dim) { return true; }
     let above, aok = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
     if !aok { return true; }
     return can_be_grass_above(above);
@@ -118,10 +125,10 @@ fn can_be_grass_at(w: world::World&, x: i32, y: i32, z: i32) -> bool {
 // Target dirt must satisfy canBeGrass AND must not have any water (FluidTags.WATER) directly above.
 fn can_propagate_grass_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     if !can_be_grass_at_dim(w, dim, x, y, z) { return false; }
-    if y >= chunk::MAX_Y { return true; }
+    if y >= chunk::dim_max_y(dim) { return true; }
     let above, aok = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
     if !aok { return false; }
-    return !blocks::is_water(above) && !blocks::is_waterlogged(above) && !blocks::is_bubble_column(above);
+    return !has_water_fluid(above);
 }
 
 fn can_propagate_grass_at(w: world::World&, x: i32, y: i32, z: i32) -> bool {
@@ -137,12 +144,9 @@ fn try_spread_grass_target_dim(w: world::World&, dim: i32, spread_base: u16, nx:
     let nb, nb_ok = world::get_block_if_loaded_dim(w, dim, nx, ny, nz);
     if !nb_ok || nb != blocks::DIRT { return false; }
     var snowy = false;
-    if ny < chunk::MAX_Y {
+    if ny < chunk::dim_max_y(dim) {
         let nabove, na_ok = world::get_block_if_loaded_dim(w, dim, nx, ny + 1, nz);
-        if !na_ok || !can_be_grass_above(nabove) { return false; }
-        if blocks::is_water(nabove) || blocks::is_waterlogged(nabove) || blocks::is_bubble_column(nabove) {
-            return false;
-        }
+        if !na_ok || !can_be_grass_above(nabove) || has_water_fluid(nabove) { return false; }
         snowy = is_snowy_top(nabove);
     }
     let placed = if snowy { spread_base - 1 } else { spread_base };
@@ -164,6 +168,9 @@ fn tick_spreading_snowy_dirt_java_rng_dim(
     z:   i32,
     id:  u16,
 ) -> i32 {
+    if y < chunk::dim_min_y(dim) || y > chunk::dim_max_y(dim) {
+        return 0;
+    }
     if !can_be_grass_at_dim(w, dim, x, y, z) {
         world::set_block_dim(w, dim, x, y, z, blocks::DIRT);
         return -1;
@@ -198,7 +205,12 @@ fn tick_spreading_snowy_dirt_world_in_chunk_dim(
     z:      i32,
     id:     u16,
 ) -> i32 {
-    if cidx < 0 || cidx >= w.chunks.len {
+    let min_y = chunk::dim_min_y(dim);
+    let max_y = chunk::dim_max_y(dim);
+    if y < min_y || y > max_y {
+        return 0;
+    }
+    if cidx < 0 || cidx >= w.chunks.len || w.chunks[cidx].dim != dim {
         return tick_spreading_snowy_dirt_world_dim(w, dim, x, y, z, id);
     }
     let lx = x - base_x;
@@ -206,36 +218,34 @@ fn tick_spreading_snowy_dirt_world_in_chunk_dim(
     if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 {
         return tick_spreading_snowy_dirt_world_dim(w, dim, x, y, z, id);
     }
-    if y < chunk::MAX_Y {
+    if y < max_y {
         let above = chunk::get_block(w.chunks[cidx], lx, y + 1, lz);
         if !can_be_grass_above(above) {
             world::set_block_dim(w, dim, x, y, z, blocks::DIRT);
             return -1;
         }
         let ab_idx = chunk::block_index(lx, y + 1, lz);
-        let bl = chunk::get_block_light_idx(w.chunks[cidx], ab_idx) as i32;
+        let bl = chunk::get_block_light_idx(w.chunks[cidx], ab_idx);
         if bl < GRASS_SPREAD_MIN_LIGHT {
             if dim != world::DIM_OVERWORLD {
                 return 0;
             }
-            let sl_raw = chunk::get_sky_light_idx(w.chunks[cidx], ab_idx) as i32;
+            let sl_raw = chunk::get_sky_light_idx(w.chunks[cidx], ab_idx);
             if sl_raw < GRASS_SPREAD_MIN_LIGHT {
                 return 0;
             }
             let darken = cached_sky_darkness(w);
-            let sl = if sl_raw > darken { sl_raw - darken } else { 0 };
-            if sl < GRASS_SPREAD_MIN_LIGHT {
+            if sl_raw - darken < GRASS_SPREAD_MIN_LIGHT {
                 return 0;
             }
         }
     } else {
-        // Above world top (y == MAX_Y): void air above always survives; sky light = 15 in Overworld.
+        // Above world top (y == max_y): void air above always survives; sky light = 15 in Overworld.
         if dim != world::DIM_OVERWORLD {
             return 0;
         }
         let darken = cached_sky_darkness(w);
-        let sl = if 15 > darken { 15 - darken } else { 0 };
-        if sl < GRASS_SPREAD_MIN_LIGHT {
+        if 15 - darken < GRASS_SPREAD_MIN_LIGHT {
             return 0;
         }
     }
@@ -249,17 +259,14 @@ fn tick_spreading_snowy_dirt_world_in_chunk_dim(
         let ny = y + java_rng::next_int(jr, 5) - 3;
         let nz = z + java_rng::next_int(jr, 3) - 1;
         if nx >= base_x && nx < base_x + 16 && nz >= base_z && nz < base_z + 16 {
-            if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+            if ny < min_y || ny > max_y { continue; }
             let nlx = nx - base_x;
             let nlz = nz - base_z;
             if chunk::get_block(w.chunks[cidx], nlx, ny, nlz) != blocks::DIRT { continue; }
             var snowy = false;
-            if ny < chunk::MAX_Y {
+            if ny < max_y {
                 let nabove = chunk::get_block(w.chunks[cidx], nlx, ny + 1, nlz);
-                if !can_be_grass_above(nabove) { continue; }
-                if blocks::is_water(nabove) || blocks::is_waterlogged(nabove) || blocks::is_bubble_column(nabove) {
-                    continue;
-                }
+                if !can_be_grass_above(nabove) || has_water_fluid(nabove) { continue; }
                 snowy = is_snowy_top(nabove);
             }
             let placed = if snowy { spread_base - 1 } else { spread_base };
@@ -298,6 +305,9 @@ fn tick_spreading_snowy_dirt_dim(
     z:   i32,
     id:  u16,
 ) -> i32 {
+    if y < chunk::dim_min_y(dim) || y > chunk::dim_max_y(dim) {
+        return 0;
+    }
     if !can_be_grass_at_dim(w, dim, x, y, z) {
         world::set_block_dim(w, dim, x, y, z, blocks::DIRT);
         return -1;

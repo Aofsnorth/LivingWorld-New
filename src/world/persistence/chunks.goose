@@ -109,6 +109,10 @@ fn decode_chunk_v5_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
         err_out.append("truncated chunk payload (< 5 bytes)");
         return false;
     }
+    if raw.len > LWR2_MAX_CHUNK_DECOMPRESS_BYTES {
+        err_out.append("chunk v5 payload exceeds max size");
+        return false;
+    }
     if raw[0] != CHUNK_FORMAT_VER_V5 {
         format(err_out, "unknown chunk format version ", raw[0], " (expected v5)");
         return false;
@@ -353,6 +357,10 @@ fn encode_chunk_v6(c: chunk::Chunk&, out: u8[>..]&) {
 fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&, err_out: u8[>..]&) -> bool {
     if raw.len < 5 {
         err_out.append("truncated chunk payload (< 5 bytes)");
+        return false;
+    }
+    if raw.len > LWR2_MAX_CHUNK_DECOMPRESS_BYTES {
+        err_out.append("chunk v6 payload exceeds max size");
         return false;
     }
     if raw[0] != CHUNK_FORMAT_VER_V6 {
@@ -642,6 +650,10 @@ fn encode_chunk_lwr2(c: chunk::Chunk&, out: u8[>..]&) {
 }
 
 fn decode_chunk_lwr2_checked(blob: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&, err_out: u8[>..]&) -> bool {
+    if blob.len > LWR2_MAX_CHUNK_DECOMPRESS_BYTES {
+        err_out.append("LWR2 chunk blob exceeds max size");
+        return false;
+    }
     if is_zlib_blob(blob) {
         g_pchk_dec_raw.clear();
         if !net::zlib_decompress_limit(blob, LWR2_MAX_CHUNK_DECOMPRESS_BYTES, g_pchk_dec_raw) {
@@ -649,10 +661,6 @@ fn decode_chunk_lwr2_checked(blob: const u8[:], cx: i32, cz: i32, c: chunk::Chun
             return false;
         }
         return decode_chunk_checked(g_pchk_dec_raw, cx, cz, c, err_out);
-    }
-    if blob.len > LWR2_MAX_CHUNK_DECOMPRESS_BYTES {
-        err_out.append("uncompressed LWR2 chunk blob exceeds max size");
-        return false;
     }
     return decode_chunk_checked(blob, cx, cz, c, err_out);
 }
@@ -729,7 +737,7 @@ fn parse_lwr2_index(raw: const u8[:], entries: RegionEntry[>..]&) -> bool {
         }
         prev_li = li32;
         let bl = blen as i64;
-        if bl > LWR2_MAX_CHUNK_DECOMPRESS_BYTES || bl > raw.len - data_pos {
+        if bl == 0 || bl > LWR2_MAX_CHUNK_DECOMPRESS_BYTES || bl > raw.len - data_pos {
             entries.clear();
             return false;
         }
@@ -773,6 +781,9 @@ fn save_region_chunk(dim_dir: const u8[:], c: chunk::Chunk&) -> bool {
 
     g_pchk_new_blob.clear();
     encode_chunk_lwr2(c, g_pchk_new_blob);
+    if g_pchk_new_blob.len == 0 || g_pchk_new_blob.len > LWR2_MAX_CHUNK_DECOMPRESS_BYTES {
+        return false;
+    }
 
     // Build sorted merged list (ascending by local index `li`, exact LivingWorld order)
     g_pchk_out_lis.clear();
@@ -875,6 +886,7 @@ fn save_region_chunks_batch(dim_dir: const u8[:], chunks: chunk::Chunk[>..]&, in
         let boff = g_pchk_batch_blobs.len;
         encode_chunk_lwr2(chunks[ci], g_pchk_batch_blobs);
         let blen = g_pchk_batch_blobs.len - boff;
+        if blen <= 0 || blen > LWR2_MAX_CHUNK_DECOMPRESS_BYTES { return 0; }
         // Overwrite if duplicate local slot already present in batch; else insert sorted by `li`.
         var dup: i64 = -1;
         for bi in g_pchk_batch_lis.len {
@@ -1007,14 +1019,21 @@ fn load_region_chunk_checked(dim_dir: const u8[:], cx: i32, cz: i32, c: chunk::C
 
     g_pchk_reg_raw.clear();
     if !read_file(g_pchk_path, g_pchk_reg_raw) {
-        err_out.append("region file not found");
+        if file_exists(g_pchk_path) {
+            err_out.append("failed to read region file");
+        } else {
+            err_out.append("region file not found");
+        }
         return false;
     }
 
     g_pchk_entries.clear();
     if !parse_lwr2_index(g_pchk_reg_raw, g_pchk_entries) {
-        quarantine_region(dim_dir, rx, rz);
-        err_out.append("corrupt LWR2 region index (quarantined)");
+        if quarantine_region(dim_dir, rx, rz) {
+            err_out.append("corrupt LWR2 region index (quarantined)");
+        } else {
+            err_out.append("corrupt LWR2 region index (quarantine failed)");
+        }
         return false;
     }
 

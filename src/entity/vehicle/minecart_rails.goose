@@ -218,6 +218,7 @@ fn is_activator_rail_state(block_state: u16) -> bool {
 }
 
 fn is_rail_powered(block_state: u16) -> bool {
+    if !is_rail_state(block_state) { return false; }
     g_mc_state_buf.clear();
     blocks::append_canonical_state(block_state, g_mc_state_buf);
     return str_has_sub(g_mc_state_buf, "powered=true");
@@ -228,6 +229,7 @@ fn is_powered_rail_powered(block_state: u16) -> bool {
 }
 
 fn set_rail_powered_state(block_state: u16, powered: bool) -> u16, bool {
+    if !is_rail_state(block_state) { return block_state, false; }
     var st: u8[>..] = [];
     blocks::append_canonical_state(block_state, st);
     let from_pat: const u8[:] = if powered { "powered=false" } else { "powered=true" };
@@ -246,7 +248,7 @@ fn set_rail_powered_state(block_state: u16, powered: bool) -> u16, bool {
         k++;
     }
     let nid = blocks::id_by_state_str(out);
-    if nid < 0 { return block_state, false; }
+    if nid < 0 || nid > 65535 { return block_state, false; }
     return nid as u16, true;
 }
 
@@ -407,9 +409,15 @@ fn is_safe_dismount_column(w: world::World&, dim: i32, bx: i32, by: i32, bz: i32
 // Vanilla DismountHelper-style safe dismount search: checks cardinal then diagonal adjacent
 // columns across dy = {0, +1, -1}, then the vehicle column at dy = {0, +1, +2}.
 fn find_safe_dismount_pos(w: world::World&, dim: i32, vx: f64, vy: f64, vz: f64) -> f64, f64, f64 {
-    let cx = floor(vx) as i32;
-    let cy = floor(vy) as i32;
-    let cz = floor(vz) as i32;
+    if !is_finite(vx) || !is_finite(vy) || !is_finite(vz) {
+        return 0.5, 65.0, 0.5;
+    }
+    let safe_vx = if vx < -30000000.0 { -30000000.0 } else if vx > 30000000.0 { 30000000.0 } else { vx };
+    let safe_vy = if vy < -30000000.0 { -30000000.0 } else if vy > 30000000.0 { 30000000.0 } else { vy };
+    let safe_vz = if vz < -30000000.0 { -30000000.0 } else if vz > 30000000.0 { 30000000.0 } else { vz };
+    let cx = floor(safe_vx) as i32;
+    let cy = floor(safe_vy) as i32;
+    let cz = floor(safe_vz) as i32;
     for d in 3 {
         let dy: i32 = match d {
             0 => 0,
@@ -452,17 +460,22 @@ fn find_safe_dismount_pos(w: world::World&, dim: i32, vx: f64, vy: f64, vz: f64)
         }
     }
     if blocks::is_solid(world::get_block_dim(w, dim, cx, cy, cz)) {
-        return vx, cy + 1.0, vz;
+        return safe_vx, cy + 1.0, safe_vz;
     }
-    return vx, vy + 0.5, vz;
+    return safe_vx, safe_vy + 0.5, safe_vz;
 }
 
 // Mount a player into a regular minecart in the same dimension. Returns true on success.
 fn mount_player(store: Store&, cart_id: i32, p: player::Player&) -> bool {
-    if p.entity_id <= 0 || !p.alive || p.health <= 0.0 || p.gamemode == 3 || p.sneaking { return false; }
+    if p.entity_id <= 0 || !p.alive || !is_finite(p.health) || p.health <= 0.0 || p.gamemode == 3 || p.sneaking {
+        return false;
+    }
     let idx = find_by_id(store, cart_id);
     if idx < 0 || idx >= store.items.len { return false; }
     if store.items[idx].dim != p.dim { return false; }
+    if !is_finite(store.items[idx].x) || !is_finite(store.items[idx].y) || !is_finite(store.items[idx].z) {
+        return false;
+    }
     let is_regular = match store.items[idx].kind {
         Regular => true,
         _ => false,
@@ -499,7 +512,7 @@ fn dismount_player(store: Store&, p: player::Player&) -> i32 {
         cart.rider_dirty = true;
     }
     p.riding_entity_id = -1;
-    if cart.dim == p.dim {
+    if cart.dim == p.dim && is_finite(cart.y) {
         p.y = cart.y + 0.5;
         p.fall_distance = 0.0;
     }
@@ -523,10 +536,12 @@ fn dismount_player_safe(store: Store&, w: world::World&, p: player::Player&) -> 
     }
     p.riding_entity_id = -1;
     if cdim == p.dim {
-        let sx, sy, sz = find_safe_dismount_pos(w, cdim, cx, cy, cz);
-        p.x = sx;
-        p.y = sy;
-        p.z = sz;
+        if is_finite(cx) && is_finite(cy) && is_finite(cz) {
+            let sx, sy, sz = find_safe_dismount_pos(w, cdim, cx, cy, cz);
+            p.x = sx;
+            p.y = sy;
+            p.z = sz;
+        }
         p.fall_distance = 0.0;
     }
     return vid;
@@ -543,6 +558,9 @@ fn nudge_from_rider(store: Store&, cart_id: i32, yaw_deg: f32, forward: bool, ba
     let dir: f64 = if forward { 1.0 } else { -1.0 };
     let ax = -sin(rad) * 0.015 * dir;
     let az = cos(rad) * 0.015 * dir;
+    if !is_finite(ax) || !is_finite(az) { return; }
+    if !is_finite(cart.vx) { cart.vx = 0.0; }
+    if !is_finite(cart.vz) { cart.vz = 0.0; }
     cart.vx += ax;
     cart.vz += az;
 }
@@ -567,7 +585,14 @@ fn attack_minecart(
     if idx < 0 || idx >= store.items.len { return false, false; }
     let cart .= store.items[idx];
 
-    let eff_dmg: f32 = if damage > 0.0 { damage * 10.0 } else { 10.0 };
+    if !is_finite(cart.hurt_damage) || cart.hurt_damage < 0.0 {
+        cart.hurt_damage = 0.0;
+    }
+    let eff_dmg: f32 = if is_finite(damage) && damage > 0.0 {
+        if damage >= MINECART_BREAK_DAMAGE { MINECART_BREAK_DAMAGE } else { damage * 10.0 }
+    } else {
+        10.0
+    };
     cart.hurt_time = 10;
     cart.hurt_damage += eff_dmg;
 
@@ -577,7 +602,7 @@ fn attack_minecart(
             for &p in pmgr.players {
                 if p.entity_id == rider_id && p.riding_entity_id == cart_id {
                     p.riding_entity_id = -1;
-                    if p.dim == cart.dim {
+                    if p.dim == cart.dim && is_finite(cart.y) {
                         p.y = cart.y + 0.5;
                         p.fall_distance = 0.0;
                     }
@@ -589,7 +614,7 @@ fn attack_minecart(
         if !creative {
             let iname = kind_to_item_name(cart.kind);
             let iid = item::id_by_name(iname);
-            if iid != item::ITEM_AIR {
+            if iid != item::ITEM_AIR && is_finite(cart.x) && is_finite(cart.y) && is_finite(cart.z) {
                 let _ = drops::spawn_dim(
                     drop_store,
                     cart.dim,

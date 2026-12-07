@@ -161,7 +161,9 @@ fn has_colon_namespace(s: const u8[:]) -> bool {
     if s.len < 3 { return false; }
     var colon_idx: i64 = -1;
     for i in s.len {
-        if s[i] == ':' {
+        let b = s[i];
+        if b <= ' ' || b >= 127 { return false; }
+        if b == ':' {
             if colon_idx >= 0 { return false; }
             colon_idx = i;
         }
@@ -305,9 +307,24 @@ fn up_is_plausible_json_object(raw: const u8[:]) -> bool {
 
 fn find_json_key_pos(text: const u8[:], key: const u8[:]) -> i64 {
     if key.len == 0 || text.len < key.len + 3 { return -1; }
-    var i: i64 = 0;
+    var i:         i64  = 0;
+    var depth:     i64  = 0;
+    var seen_root: bool = false;
     while i < text.len {
-        if text[i] != '"' {
+        let ch = text[i];
+        if ch == '{' || ch == '[' {
+            depth++;
+            if depth == 1 && ch == '{' { seen_root = true; }
+            i++;
+            continue;
+        }
+        if ch == '}' || ch == ']' {
+            depth--;
+            if seen_root && depth <= 0 { return -1; }
+            i++;
+            continue;
+        }
+        if ch != '"' {
             i++;
             continue;
         }
@@ -328,6 +345,7 @@ fn find_json_key_pos(text: const u8[:], key: const u8[:]) -> i64 {
         if i >= text.len { return -1; }
         let str_end = i;
         i++;
+        if depth != 1 { continue; }
         var pos = i;
         while pos < text.len && up_is_json_ws(text[pos]) { pos++; }
         if pos < text.len && text[pos] == ':' {
@@ -408,6 +426,7 @@ fn extract_array_slice(text: const u8[:], key: const u8[:]) -> const u8[:], bool
     if pos < 0 || pos >= text.len || text[pos] != '[' { return text[..0], false; }
     let start = pos;
     pos++;
+    var depth: i64 = 1;
     var in_str = false;
     var escaped = false;
     while pos < text.len {
@@ -422,12 +441,27 @@ fn extract_array_slice(text: const u8[:], key: const u8[:]) -> const u8[:], bool
             }
         } else if b == '"' {
             in_str = true;
+        } else if b == '[' {
+            depth++;
         } else if b == ']' {
-            return text[start..pos + 1], true;
+            depth--;
+            if depth == 0 {
+                return text[start..pos + 1], true;
+            }
         }
         pos++;
     }
     return text[..0], false;
+}
+
+fn up_is_empty_json_array(arr: const u8[:]) -> bool {
+    if arr.len < 2 || arr[0] != '[' || arr[arr.len - 1] != ']' { return false; }
+    var i: i64 = 1;
+    while i < arr.len - 1 {
+        if !up_is_json_ws(arr[i]) { return false; }
+        i++;
+    }
+    return true;
 }
 
 fn contains_subslice(haystack: const u8[:], needle: const u8[:]) -> bool {
@@ -468,7 +502,7 @@ fn upgrade_level_meta_json(
     } else if dv_status == UP_JSON_INT_OVERFLOW_POS || raw_dv > 2147483647 {
         2147483647
     } else if dv_status == UP_JSON_INT_OVERFLOW_NEG || raw_dv < -2147483648 {
-        -2147483648 as i32
+        -2147483648
     } else {
         raw_dv as i32
     };
@@ -567,7 +601,7 @@ fn upgrade_level_meta_json(
     if has_hist && hist_slice.len >= 2 {
         if contains_subslice(hist_slice, "\"26.3\"") {
             out_json.append(hist_slice);
-        } else if hist_slice.len == 2 {
+        } else if up_is_empty_json_array(hist_slice) {
             out_json.append("[\"26.3\"]");
         } else {
             out_json.append(hist_slice[..hist_slice.len - 1]);

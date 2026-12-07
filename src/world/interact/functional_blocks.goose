@@ -34,7 +34,12 @@ fn note_block_instrument_for_below(below_id: u16) -> const u8[:], const u8[:] {
     if bn == "minecraft:emerald_block" { return "bit", "note.bit"; }
     if bn == "minecraft:hay_block" { return "banjo", "note.banjo"; }
     if bn == "minecraft:glowstone" { return "pling", "note.pling"; }
-    if bn == "minecraft:sand" || bn == "minecraft:red_sand" || bn == "minecraft:gravel" || str_has_suffix(bn, "_concrete_powder") {
+    if bn == "minecraft:sand"
+        || bn == "minecraft:red_sand"
+        || bn == "minecraft:gravel"
+        || bn == "minecraft:suspicious_sand"
+        || bn == "minecraft:suspicious_gravel"
+        || str_has_suffix(bn, "_concrete_powder") {
         return "snare", "note.snare";
     }
     if bn == "minecraft:glass"
@@ -48,8 +53,13 @@ fn note_block_instrument_for_below(below_id: u16) -> const u8[:], const u8[:] {
     if str_has_suffix(bn, "_planks")
         || str_has_suffix(bn, "_log")
         || str_has_suffix(bn, "_wood")
+        || str_has_suffix(bn, "_stem")
+        || str_has_suffix(bn, "_hyphae")
         || str_has_suffix(bn, "_fence")
         || str_has_suffix(bn, "_fence_gate")
+        || bn == "minecraft:bamboo_block"
+        || bn == "minecraft:stripped_bamboo_block"
+        || bn == "minecraft:bamboo_mosaic"
         || bn == "minecraft:crafting_table"
         || bn == "minecraft:bookshelf"
         || bn == "minecraft:chiseled_bookshelf"
@@ -63,7 +73,14 @@ fn note_block_instrument_for_below(below_id: u16) -> const u8[:], const u8[:] {
         || bn == "minecraft:lectern"
         || bn == "minecraft:composter"
         || bn == "minecraft:beehive"
-        || bn == "minecraft:bee_nest" {
+        || bn == "minecraft:bee_nest"
+        || bn == "minecraft:cartography_table"
+        || bn == "minecraft:fletching_table"
+        || bn == "minecraft:loom"
+        || bn == "minecraft:smithing_table"
+        || bn == "minecraft:daylight_detector"
+        || bn == "minecraft:brown_mushroom_block"
+        || bn == "minecraft:red_mushroom_block" {
         return "bass", "note.bass";
     }
     if bn == "minecraft:stone"
@@ -74,10 +91,14 @@ fn note_block_instrument_for_below(below_id: u16) -> const u8[:], const u8[:] {
         || bn == "minecraft:diorite"
         || bn == "minecraft:andesite"
         || bn == "minecraft:obsidian"
+        || bn == "minecraft:crying_obsidian"
         || bn == "minecraft:bedrock"
         || bn == "minecraft:netherrack"
         || bn == "minecraft:blackstone"
+        || str_has_suffix(bn, "_blackstone")
         || bn == "minecraft:basalt"
+        || bn == "minecraft:polished_basalt"
+        || bn == "minecraft:smooth_basalt"
         || bn == "minecraft:tuff"
         || bn == "minecraft:calcite"
         || bn == "minecraft:end_stone"
@@ -87,6 +108,19 @@ fn note_block_instrument_for_below(below_id: u16) -> const u8[:], const u8[:] {
         || bn == "minecraft:dispenser"
         || bn == "minecraft:dropper"
         || bn == "minecraft:observer"
+        || bn == "minecraft:crafter"
+        || bn == "minecraft:stonecutter"
+        || bn == "minecraft:ender_chest"
+        || bn == "minecraft:enchanting_table"
+        || bn == "minecraft:respawn_anchor"
+        || bn == "minecraft:magma_block"
+        || bn == "minecraft:dripstone_block"
+        || bn == "minecraft:prismarine"
+        || bn == "minecraft:dark_prismarine"
+        || bn == "minecraft:quartz_block"
+        || bn == "minecraft:smooth_quartz"
+        || bn == "minecraft:purpur_block"
+        || bn == "minecraft:purpur_pillar"
         || str_has_suffix(bn, "_bricks")
         || str_has_suffix(bn, "_ore")
         || str_has_suffix(bn, "_terracotta")
@@ -97,8 +131,34 @@ fn note_block_instrument_for_below(below_id: u16) -> const u8[:], const u8[:] {
     return "harp", "note.harp";
 }
 
+fn note_block_mob_head_above(above_id: u16) -> const u8[:], const u8[:], const u8[:], bool {
+    if blocks::is_air_like(above_id) { return "", "", "", false; }
+    var an: u8[>..] = [];
+    blocks::append_name(above_id, an);
+    if an == "minecraft:zombie_head" {
+        return "zombie", "minecraft:block.note_block.imitate.zombie", "mob.zombie.say", true;
+    }
+    if an == "minecraft:skeleton_skull" {
+        return "skeleton", "minecraft:block.note_block.imitate.skeleton", "mob.skeleton.say", true;
+    }
+    if an == "minecraft:creeper_head" {
+        return "creeper", "minecraft:block.note_block.imitate.creeper", "mob.creeper.say", true;
+    }
+    if an == "minecraft:dragon_head" {
+        return "dragon", "minecraft:block.note_block.imitate.ender_dragon", "mob.enderdragon.growl", true;
+    }
+    if an == "minecraft:wither_skeleton_skull" {
+        return "wither_skeleton", "minecraft:block.note_block.imitate.wither_skeleton", "mob.wither.ambient", true;
+    }
+    if an == "minecraft:piglin_head" {
+        return "piglin", "minecraft:block.note_block.imitate.piglin", "mob.piglin.ambient", true;
+    }
+    return "", "", "", false;
+}
+
 fn note_block_pitch(note: i32) -> f32 {
-    return pow(2.0, (note - 12) / 12.0) as f32;
+    let clamped = if note < 0 { 0 } else if note > 24 { 24 } else { note };
+    return pow(2.0, (clamped - 12) / 12.0) as f32;
 }
 
 // --- Composter item classifier & vanilla Java 26.3 probabilities ----------------------------
@@ -107,18 +167,27 @@ fn composter_chance(iname: const u8[:]) -> f32 {
     if iname.len == 0 { return 0.0; }
     // 100% tier
     if iname == "minecraft:cake" || iname == "minecraft:pumpkin_pie" { return 1.0; }
-    // 85% tier
+    // 85% tier (checked before `_flower` suffix so torchflower stays 85%)
     if iname == "minecraft:baked_potato"
         || iname == "minecraft:bread"
         || iname == "minecraft:cookie"
         || iname == "minecraft:hay_block"
         || iname == "minecraft:flowering_azalea"
         || iname == "minecraft:nether_wart_block"
-        || iname == "minecraft:warped_wart_block" {
+        || iname == "minecraft:warped_wart_block"
+        || iname == "minecraft:torchflower"
+        || iname == "minecraft:pitcher_plant" {
         return 0.85;
+    }
+    // 30% suffix-exception overrides (must precede 65% `_flower` / `_roots` checks)
+    if iname == "minecraft:cactus_flower"
+        || iname == "minecraft:mangrove_roots"
+        || iname == "minecraft:hanging_roots" {
+        return 0.3;
     }
     // 65% tier
     if iname == "minecraft:apple"
+        || iname == "minecraft:azalea"
         || iname == "minecraft:beetroot"
         || iname == "minecraft:carrot"
         || iname == "minecraft:cocoa_beans"
@@ -127,8 +196,21 @@ fn composter_chance(iname: const u8[:]) -> f32 {
         || iname == "minecraft:lily_pad"
         || iname == "minecraft:melon"
         || iname == "minecraft:moss_block"
+        || iname == "minecraft:pale_moss_block"
         || iname == "minecraft:brown_mushroom"
         || iname == "minecraft:red_mushroom"
+        || iname == "minecraft:brown_mushroom_block"
+        || iname == "minecraft:red_mushroom_block"
+        || iname == "minecraft:mushroom_stem"
+        || iname == "minecraft:crimson_fungus"
+        || iname == "minecraft:warped_fungus"
+        || iname == "minecraft:nether_wart"
+        || iname == "minecraft:shroomlight"
+        || iname == "minecraft:sea_pickle"
+        || iname == "minecraft:spore_blossom"
+        || iname == "minecraft:wither_rose"
+        || iname == "minecraft:open_eyeblossom"
+        || iname == "minecraft:closed_eyeblossom"
         || iname == "minecraft:potato"
         || iname == "minecraft:pumpkin"
         || iname == "minecraft:carved_pumpkin"
@@ -151,12 +233,18 @@ fn composter_chance(iname: const u8[:]) -> f32 {
         || str_has_suffix(iname, "_roots") {
         return 0.65;
     }
-    // 50% tier
+    // 50% tier (checked before `_leaves` suffix so flowering_azalea_leaves stays 50%)
     if iname == "minecraft:cactus"
         || iname == "minecraft:dried_kelp_block"
+        || iname == "minecraft:flowering_azalea_leaves"
+        || iname == "minecraft:glow_lichen"
         || iname == "minecraft:melon_slice"
+        || iname == "minecraft:nether_sprouts"
         || iname == "minecraft:sugar_cane"
         || iname == "minecraft:tall_grass"
+        || iname == "minecraft:tall_dry_grass"
+        || iname == "minecraft:twisting_vines"
+        || iname == "minecraft:weeping_vines"
         || iname == "minecraft:vine" {
         return 0.5;
     }
@@ -169,7 +257,16 @@ fn composter_chance(iname: const u8[:]) -> f32 {
         || iname == "minecraft:kelp"
         || iname == "minecraft:seagrass"
         || iname == "minecraft:short_grass"
+        || iname == "minecraft:short_dry_grass"
+        || iname == "minecraft:bush"
+        || iname == "minecraft:firefly_bush"
+        || iname == "minecraft:leaf_litter"
+        || iname == "minecraft:wildflowers"
         || iname == "minecraft:moss_carpet"
+        || iname == "minecraft:pale_moss_carpet"
+        || iname == "minecraft:pale_hanging_moss"
+        || iname == "minecraft:mangrove_propagule"
+        || iname == "minecraft:pitcher_pod"
         || iname == "minecraft:sweet_berries"
         || iname == "minecraft:glow_berries"
         || iname == "minecraft:small_dripleaf" {
@@ -207,7 +304,7 @@ fn composter_try_fill_rng_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32
     blocks::append_name(cur, bname);
     if bname != "minecraft:composter" { return res; }
     let lvl = redstone::get_prop_int(cur, "level", 0);
-    if lvl >= 7 { return res; }
+    if lvl < 0 || lvl >= 7 { return res; }
     var iname: u8[>..] = [];
     if held_item != item::ITEM_AIR { item::append_name(held_item, iname); }
     let chance = composter_chance(iname);
@@ -252,12 +349,15 @@ fn interact_functional_blocks_part1(
     is_igniter:  bool,
 ) -> InteractResult {
     var res = InteractResult {};
-    // 1. Note Block: increment note 0..24, update instrument from block below, play pitched note
+    // 1. Note Block: increment note 0..24, update instrument from mob head above or block below, play if unblocked
     if bname == "minecraft:note_block" {
         let cur_note = redstone::get_prop_int(cur, "note", 0);
-        let next_note = (cur_note + 1) % 25;
+        let next_note = if cur_note < 0 || cur_note >= 24 { 0 } else { cur_note + 1 };
+        let above = world::get_block_dim(w, dim, x, y + 1, z);
+        let mh_inst, mh_jsnd, mh_bsnd, is_mob_head = note_block_mob_head_above(above);
         let below = world::get_block_dim(w, dim, x, y - 1, z);
-        let inst, b_inst = note_block_instrument_for_below(below);
+        let below_inst, below_bsnd = note_block_instrument_for_below(below);
+        let inst = if is_mob_head { mh_inst } else { below_inst };
         var updated = cur;
         let s1, ok1 = redstone::set_prop_int(updated, "note", next_note);
         if ok1 { updated = s1; }
@@ -268,9 +368,13 @@ fn interact_functional_blocks_part1(
             res.block_changed = true;
             res.new_state = updated;
         }
-        var jsnd: u8[>..] = [];
-        format(jsnd, "minecraft:block.note_block.", inst);
-        set_result_sound(res, jsnd, b_inst, 3.0, note_block_pitch(next_note));
+        if is_mob_head {
+            set_result_sound(res, mh_jsnd, mh_bsnd, 3.0, 1.0);
+        } else if blocks::is_air_like(above) {
+            var jsnd: u8[>..] = [];
+            format(jsnd, "minecraft:block.note_block.", below_inst);
+            set_result_sound(res, jsnd, below_bsnd, 3.0, note_block_pitch(next_note));
+        }
         res.handled = true;
         res.trigger_redstone = true;
         return res;
@@ -279,16 +383,18 @@ fn interact_functional_blocks_part1(
     // 2. Cake & Candle Cakes
     if bname == "minecraft:cake" {
         let bites = redstone::get_prop_int(cur, "bites", 0);
+        let cur_bites = if bites < 0 { 0 } else { bites };
         // Place candle on uneaten cake
-        if bites == 0 && (iname == "minecraft:candle" || str_has_suffix(iname, "_candle")) {
+        if cur_bites == 0 && (iname == "minecraft:candle" || str_has_suffix(iname, "_candle")) {
             var cc_name: u8[>..] = [];
             format(cc_name, iname, "_cake[lit=false]");
             let cc_id = blocks::id_by_state_str(cc_name);
             if cc_id >= 0 {
-                world::set_block_dim(w, dim, x, y, z, cc_id as u16);
+                let cc_state = cc_id as u16;
+                world::set_block_dim(w, dim, x, y, z, cc_state);
                 res.handled = true;
                 res.block_changed = true;
-                res.new_state = cc_id as u16;
+                res.new_state = cc_state;
                 res.consume_held = true;
                 set_result_sound(res, "minecraft:block.cake.add_candle", "use.candle", 1.0, 1.0);
                 return res;
@@ -296,8 +402,8 @@ fn interact_functional_blocks_part1(
         }
         if player_food < 20 || creative {
             var next_st: u16 = blocks::AIR;
-            if bites < 6 {
-                let nb, ok = redstone::set_prop_int(cur, "bites", bites + 1);
+            if cur_bites < 6 {
+                let nb, ok = redstone::set_prop_int(cur, "bites", cur_bites + 1);
                 if ok { next_st = nb; }
             }
             world::set_block_dim(w, dim, x, y, z, next_st);
@@ -323,8 +429,10 @@ fn interact_functional_blocks_part1(
                 res.new_state = next;
                 if iname == "minecraft:fire_charge" {
                     res.consume_held = true;
+                    set_result_sound(res, "minecraft:item.firecharge.use", "mob.ghast.fireball", 1.0, 1.0);
+                } else {
+                    set_result_sound(res, "minecraft:item.flintandsteel.use", "fire.ignite", 1.0, 1.0);
                 }
-                set_result_sound(res, "minecraft:item.flintandsteel.use", "fire.ignite", 1.0, 1.0);
                 return res;
             }
         }
@@ -352,6 +460,7 @@ fn interact_functional_blocks_part1(
             res.new_state = next_st;
             res.add_food = 2;
             res.add_saturation = 0.4;
+            res.trigger_redstone = true;
             if cid != item::ITEM_AIR {
                 res.give_item_id = cid;
                 res.give_item_count = 1;
@@ -389,7 +498,7 @@ fn interact_functional_blocks_part1(
                 set_result_sound(res, "minecraft:block.composter.ready", "block.composter.ready", 1.0, 1.0);
                 return res;
             }
-        } else if lvl < 7 && is_compostable_item(iname) {
+        } else if lvl >= 0 && lvl < 7 && is_compostable_item(iname) {
             let next_lvl = if lvl + 1 >= 7 { 8 } else { lvl + 1 };
             let next, ok = redstone::set_prop_int(cur, "level", next_lvl);
             if ok {

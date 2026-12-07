@@ -125,6 +125,7 @@ const RANGED_WIND_CHARGE: u8 = 8;
 const ENDER_PEARL_COOLDOWN_TICKS: i64 = 20;  // 1.0s (EnderpearlItem)
 const WIND_CHARGE_COOLDOWN_TICKS: i64 = 10;  // 0.5s (WindChargeItem)
 const PROJ_COOLDOWN_MAX_ENTRIES:  i64 = 512;
+const PROJ_COOLDOWN_MAX_TICK:     i64 = 9223372036854775807;
 
 struct ProjItemCooldown {
     entity_id:  i32 = 0,
@@ -150,7 +151,11 @@ fn projectile_cooldown_remaining(cs: ProjectileCooldownStore&, entity_id: i32, p
     for i in cs.entries.len {
         let e = cs.entries[i];
         if e.entity_id == entity_id && e.proj_kind == proj_kind {
-            return if now_tick < e.ready_tick { e.ready_tick - now_tick } else { 0 };
+            if now_tick >= e.ready_tick { return 0; }
+            if now_tick < 0 && e.ready_tick > PROJ_COOLDOWN_MAX_TICK + now_tick {
+                return PROJ_COOLDOWN_MAX_TICK;
+            }
+            return e.ready_tick - now_tick;
         }
     }
     return 0;
@@ -168,7 +173,11 @@ fn start_projectile_cooldown(
     duration_ticks: i64,
 ) {
     if duration_ticks <= 0 { return; }
-    let ready_tick = now_tick + duration_ticks;
+    let ready_tick = if now_tick > 0 && duration_ticks > PROJ_COOLDOWN_MAX_TICK - now_tick {
+        PROJ_COOLDOWN_MAX_TICK
+    } else {
+        now_tick + duration_ticks
+    };
     var expired_idx: i64 = -1;
     var oldest_idx:  i64 = 0;
     for i in cs.entries.len {
@@ -209,7 +218,17 @@ fn sanitize_proj_kind(kind: u8) -> u8 {
 }
 
 fn sanitize_proj_damage(damage: f64) -> f64 {
-    return if is_finite(damage) && damage > 0.0 { damage } else { 0.0 };
+    if !is_finite(damage) || !(damage > 0.0) { return 0.0; }
+    return if damage > ARROW_MAX_INT_DMG { ARROW_MAX_INT_DMG } else { damage };
+}
+
+fn is_valid_proj_pos_vel(x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> bool {
+    if !is_finite(x) || !is_finite(y) || !is_finite(z)
+        || !is_finite(vx) || !is_finite(vy) || !is_finite(vz) {
+        return false;
+    }
+    return is_finite(vx * vx + vy * vy + vz * vz)
+        && is_finite(x + vx) && is_finite(y + vy) && is_finite(z + vz);
 }
 
 fn sanitize_proj_blast(blast_power: f32) -> f32 {
@@ -272,10 +291,9 @@ fn store_projectile_slot(s: ProjectileStore&, pr: Projectile) -> i64 {
     return idx;
 }
 
-// Dimension-aware arrow projectile spawner. Returns -1 on non-finite input or store cap.
+// Dimension-aware arrow projectile spawner. Returns -1 on non-finite/overflowing input or store cap.
 fn spawn_projectile_dim(s: ProjectileStore&, shooter: i32, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, damage: f64, dim: i32) -> i32 {
-    if !is_finite(x) || !is_finite(y) || !is_finite(z)
-        || !is_finite(vx) || !is_finite(vy) || !is_finite(vz) {
+    if !is_valid_proj_pos_vel(x, y, z, vx, vy, vz) {
         return -1;
     }
     if !has_projectile_slot(s) { return -1; }
@@ -319,8 +337,7 @@ fn spawn_projectile_kind_dim(
     effect_ticks:   i32,
     dim:            i32,
 ) -> i32 {
-    if !is_finite(x) || !is_finite(y) || !is_finite(z)
-        || !is_finite(vx) || !is_finite(vy) || !is_finite(vz) {
+    if !is_valid_proj_pos_vel(x, y, z, vx, vy, vz) {
         return -1;
     }
     if !has_projectile_slot(s) { return -1; }
@@ -393,6 +410,11 @@ fn spawn_projectile_aimed_dim(
         || !is_finite(yaw_deg) || !is_finite(pitch_deg) {
         return -1;
     }
+    let yaw_f32 = yaw_deg as f32;
+    let pitch_f32 = pitch_deg as f32;
+    if !is_finite(yaw_f32 as f64) || !is_finite(pitch_f32 as f64) {
+        return -1;
+    }
     let safe_kind = sanitize_proj_kind(kind);
     let safe_blast = sanitize_proj_blast(blast_power);
     let spd = if shooter_is_mob && safe_kind == PROJ_WIND_CHARGE {
@@ -405,7 +427,7 @@ fn spawn_projectile_aimed_dim(
     let vx = -sin(yr) * cos(pr) * spd;
     let vy = -sin(pr) * spd;
     let vz = cos(yr) * cos(pr) * spd;
-    if !is_finite(vx) || !is_finite(vy) || !is_finite(vz) { return -1; }
+    if !is_valid_proj_pos_vel(x, y, z, vx, vy, vz) { return -1; }
     if !has_projectile_slot(s) { return -1; }
     let id = alloc_proj_id(s);
     let safe_ticks = if effect_ticks > 0 { effect_ticks } else { 0 };
@@ -420,8 +442,8 @@ fn spawn_projectile_aimed_dim(
         vx:             vx,
         vy:             vy,
         vz:             vz,
-        yaw:            yaw_deg as f32,
-        pitch:          pitch_deg as f32,
+        yaw:            yaw_f32,
+        pitch:          pitch_f32,
         damage:         sanitize_proj_damage(damage),
         blast_power:    safe_blast,
         effect_id:      effect_id,
@@ -473,6 +495,11 @@ fn spawn_thrown_potion_dim(
         || !is_finite(yaw_deg) || !is_finite(pitch_deg) {
         return -1;
     }
+    let yaw_f32 = yaw_deg as f32;
+    let pitch_f32 = pitch_deg as f32;
+    if !is_finite(yaw_f32 as f64) || !is_finite(pitch_f32 as f64) {
+        return -1;
+    }
     let spd = THROWN_POTION_PLAYER_SPEED;
     let yr = yaw_deg * DEG_TO_RAD;
     let pr = pitch_deg * DEG_TO_RAD;
@@ -485,7 +512,7 @@ fn spawn_thrown_potion_dim(
     let vx = (dx / dlen) * spd;
     let vy = (dy / dlen) * spd;
     let vz = (dz / dlen) * spd;
-    if !is_finite(vx) || !is_finite(vy) || !is_finite(vz) { return -1; }
+    if !is_valid_proj_pos_vel(x, y, z, vx, vy, vz) { return -1; }
     if !has_projectile_slot(s) { return -1; }
     let id = alloc_proj_id(s);
     let slot = store_projectile_slot(s, Projectile {
@@ -498,8 +525,8 @@ fn spawn_thrown_potion_dim(
         vx:           vx,
         vy:           vy,
         vz:           vz,
-        yaw:          yaw_deg as f32,
-        pitch:        pitch_deg as f32,
+        yaw:          yaw_f32,
+        pitch:        pitch_f32,
         damage:       0.0,
         potion_id:    potion_id,
         is_lingering: is_lingering,
@@ -537,8 +564,7 @@ fn spawn_tipped_arrow_dim(
     potion_id: i16,
     dim:       i32,
 ) -> i32 {
-    if !is_finite(x) || !is_finite(y) || !is_finite(z)
-        || !is_finite(vx) || !is_finite(vy) || !is_finite(vz) {
+    if !is_valid_proj_pos_vel(x, y, z, vx, vy, vz) {
         return -1;
     }
     if !has_projectile_slot(s) { return -1; }
@@ -580,6 +606,7 @@ fn spawn_tipped_arrow(
 fn drain_mob_projectiles(mstore: mob::Store&, pstore: ProjectileStore&) -> i32 {
     var spawned: i32 = 0;
     for q in mstore.pending_projectiles {
+        if q.ranged_kind == mob::RANGED_NONE { continue; }
         let pkind = match q.ranged_kind {
             mob::RANGED_ARROW => PROJ_ARROW,
             mob::RANGED_ARROW_SLOWNESS => PROJ_ARROW,
@@ -603,5 +630,3 @@ fn drain_mob_projectiles(mstore: mob::Store&, pstore: ProjectileStore&) -> i32 {
     mstore.pending_projectiles.clear();
     return spawned;
 }
-
-// --- 4-Substep Slab-Method Swept AABB Intersection (1:1 with projectile.go) ---

@@ -224,10 +224,10 @@ fn crafter_pulse(c: CrafterData&, redstone_powered: bool) -> item::ItemStack, bo
     let out, ok, rem_cnt = craft_once_with_remainders(c.slots, 3, 3, rems[..]);
     if ok {
         if rem_cnt > 0 && !g_crafter_rem_inited { crafter_init_remainder_ids(); }
-        var total_rems: i32 = rem_cnt;
+        var total_rems: i32 = if rem_cnt > 9 { 9 } else if rem_cnt < 0 { 0 } else { rem_cnt };
         var bowls_seen: i32 = 0;
         var bi:         i32 = 0;
-        while bi < rem_cnt {
+        while bi < total_rems {
             if g_crafter_id_bowl != item::ITEM_AIR && rems[bi].item_id == g_crafter_id_bowl {
                 bowls_seen++;
             }
@@ -301,10 +301,10 @@ fn crafter_pulse_eject(
     res.drop = drop;
 
     if rem_cnt > 0 && !g_crafter_rem_inited { crafter_init_remainder_ids(); }
-    var total_rems: i32 = rem_cnt;
+    var total_rems: i32 = if rem_cnt > 9 { 9 } else if rem_cnt < 0 { 0 } else { rem_cnt };
     var bowls_seen: i32 = 0;
     var bi:         i32 = 0;
-    while bi < rem_cnt {
+    while bi < total_rems {
         if g_crafter_id_bowl != item::ITEM_AIR && rems[bi].item_id == g_crafter_id_bowl {
             bowls_seen++;
         }

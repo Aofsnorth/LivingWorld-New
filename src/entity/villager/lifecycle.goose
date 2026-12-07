@@ -70,7 +70,11 @@ fn decay_gossip(v: Villager&) {
 
 // Vanilla villager food point values for breeding: Bread=4, Carrot/Potato/Beetroot=1.
 fn villager_food_points(bread: i32, carrots: i32, potatoes: i32, beetroots: i32) -> i32 {
-    return bread * 4 + carrots + potatoes + beetroots;
+    let b = if bread > 0 { bread } else { 0 };
+    let c = if carrots > 0 { carrots } else { 0 };
+    let p = if potatoes > 0 { potatoes } else { 0 };
+    let r = if beetroots > 0 { beetroots } else { 0 };
+    return b * 4 + c + p + r;
 }
 
 fn can_breed_villagers(food_a: i32, food_b: i32, cooldown_a: i32, cooldown_b: i32, unclaimed_beds: i32) -> bool {
