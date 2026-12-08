@@ -41,6 +41,13 @@ fn encode_set_container_data(out: u8[>..]&, window_id: i32, property: i16, value
     codec::frame_java_packet(out, CB_PLAY_SET_DATA, g_cont_body);
 }
 
+// Clientbound ContainerClose (Protocol 777 ID 17 / 0x11): window_id (VarInt)
+fn encode_container_close(out: u8[>..]&, window_id: i32) {
+    g_cont_body.clear();
+    codec::write_i32(g_cont_body, window_id);
+    codec::frame_java_packet(out, CB_PLAY_CONTAINER_CLOSE, g_cont_body);
+}
+
 // Clientbound OpenScreen (Protocol 777 ID 60): window_id (VarInt), window_type (VarInt), title (Network NBT TAG_STRING)
 fn encode_open_screen(out: u8[>..]&, window_id: i32, window_type: i32, title: const u8[:]) {
     g_cont_body.clear();

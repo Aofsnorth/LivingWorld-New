@@ -259,6 +259,7 @@ fn update_repeater_state_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32,
 
     if !can_survive_dim(w, dim, x, y, z, cur) {
         world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+        queue_popped_drop_dim(dim, x, y, z, cur);
         changed.push(ChangedBlock { x: x, y: y, z: z, state: blocks::AIR });
         return true;
     }

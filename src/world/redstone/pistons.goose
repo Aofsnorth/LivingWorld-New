@@ -7,6 +7,7 @@ namespace redstone;
 
 import std;
 import gameplay.blocks;
+import gameplay.combat;
 import world.world;
 import world.redstone.types;
 import world.redstone.power;
@@ -299,6 +300,9 @@ fn is_piston_powered_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32, 
     if get_power_into_component_dim(w, dim, px, py, pz, facing) > 0 {
         return true;
     }
+    if combat::is_bedrock_mechanics() {
+        return false;
+    }
     if py < wrsp_I32_MAX && get_power_into_component_dim(w, dim, px, py + 1, pz, DIR_DOWN) > 0 {
         return true;
     }
@@ -433,8 +437,8 @@ fn try_retract_piston_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32,
     let hy = py + dy;
     let hz = pz + dz;
 
-    // 1-tick / 2-game-tick pulse block spitting: extension B36 is still in flight!
-    if has_active_b36_for_piston(w, dim, px, py, pz, true) {
+    // 1-tick / 2-game-tick pulse block spitting (Java-only; Bedrock pistons do not spit blocks).
+    if !combat::is_bedrock_mechanics() && has_active_b36_for_piston(w, dim, px, py, pz, true) {
         let _ = finalize_piston_b36(w, dim, px, py, pz, true, true, changed);
         let shblk = world::get_block_dim(w, dim, hx, hy, hz);
         if is_piston_head(shblk) && get_facing(shblk) == f {

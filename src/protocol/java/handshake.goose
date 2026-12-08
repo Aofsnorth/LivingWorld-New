@@ -17,6 +17,7 @@ import core.config;
 import core.access;
 import core.logging;
 import core.auth;
+import gameplay.combat;
 import gameplay.item;
 import gameplay.anticheat;
 import entity.drops;
@@ -649,6 +650,9 @@ fn send_initial_play(
     java_packets::encode_update_advancements_initial(g_jhs_play_wire, merged_adv_lo, merged_adv_hi, clock_ns() / 1000000);
     java_packets::encode_player_info_add_pooled(g_jhs_play_wire, pmgr, c.player_idx);
     java_packets::encode_player_metadata(g_jhs_play_wire, pmgr.players[c.player_idx]);
+    if combat::is_bedrock_mechanics() {
+        java_packets::encode_player_attack_speed_attribute(g_jhs_play_wire, p.entity_id, 1024.0);
+    }
     send_conn(c, g_jhs_play_wire);
 
     // Queue full viewDistance nearest-first and send the immediate spawn batch (3x3 = 9 chunks)

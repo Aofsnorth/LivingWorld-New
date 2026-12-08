@@ -142,6 +142,36 @@ fn add_points(s: State, delta: i32) -> State {
     return State { total_xp: total, level: lvl, progress: prog };
 }
 
+// Vanilla Java 26.3 ServerPlayer.setExperienceLevels: updates `level` without mutating `total_xp` or `progress`.
+fn set_levels(s: State, level: i32) -> State {
+    let cur_total = if s.total_xp < 0 { 0 } else { s.total_xp };
+    let lvl = if level < 0 { 0 } else if level > MAX_LEVEL_I32 { MAX_LEVEL_I32 } else { level };
+    var prog: f32 = s.progress;
+    if !(prog >= 0.0) { prog = 0.0; }
+    else if prog >= 1.0 { prog = 0.9999999; }
+    return State { total_xp: cur_total, level: lvl, progress: prog };
+}
+
+// Vanilla Java 26.3 ServerPlayer.setExperiencePoints / ExperienceCommand.Type.POINTS.set:
+// updates `progress` within the current level without mutating `total_xp` or `level`.
+// Returns false when `points > xp_to_next_level(level)` (matching Vanilla ERROR_SET_POINTS_INVALID).
+fn set_points(s: State, points: i32) -> State, bool {
+    let cur_total = if s.total_xp < 0 { 0 } else { s.total_xp };
+    let cur_lvl = if s.level < 0 { 0 } else if s.level > MAX_LEVEL_I32 { MAX_LEVEL_I32 } else { s.level };
+    let needed = xp_to_next_level(cur_lvl);
+    if points < 0 || points > needed {
+        return s, false;
+    }
+    var prog: f32 = 0.0;
+    if needed > 0 {
+        let max_prog: f32 = ((needed - 1) as f32) / needed;
+        prog = (points as f32) / needed;
+        if !(prog >= 0.0) { prog = 0.0; }
+        else if prog > max_prog { prog = max_prog; }
+    }
+    return State { total_xp: cur_total, level: cur_lvl, progress: prog }, true;
+}
+
 fn add_levels(s: State, delta_levels: i32) -> State {
     let cur_lvl64: i64 = if s.level < 0 { 0 } else if s.level > MAX_LEVEL_I32 { MAX_LEVEL_I32 } else { s.level };
     let target64 = cur_lvl64 + delta_levels;

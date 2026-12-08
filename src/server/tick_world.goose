@@ -6,6 +6,7 @@ import core.config;
 import core.version;
 import gameplay.blocks;
 import gameplay.item;
+import gameplay.loot;
 import gameplay.container;
 import command.command;
 import world.chunk;
@@ -30,11 +31,12 @@ import server.tick_state;
 import server.tick_boss_raid;
 
 // Reusable module-level scratch buffers for scheduled redstone drain queues (zero per-tick heap allocs).
-var g_rs_tnt_ignitions:   redstone::TntIgnition[>..]       = [];
-var g_rs_dispenses:       redstone::PendingDispense[>..]   = [];
-var g_rs_released_plates: redstone::ReleasedPlate[>..]     = [];
-var g_rs_plate_name_buf:  u8[>..]                          = [];
-var g_campfire_drops:     container::CampfireCookDrop[>..] = [];
+var g_rs_tnt_ignitions:   redstone::TntIgnition[>..]        = [];
+var g_rs_dispenses:       redstone::PendingDispense[>..]    = [];
+var g_rs_released_plates: redstone::ReleasedPlate[>..]      = [];
+var g_rs_popped_drops:    redstone::PoppedRedstoneDrop[>..] = [];
+var g_rs_plate_name_buf:  u8[>..]                           = [];
+var g_campfire_drops:     container::CampfireCookDrop[>..]  = [];
 
 // Generation-stamped O(1) dedup table for unique random-tick player chunks (VP-PF02 PF-03).
 const RT_SEEN_SLOTS: i64 = 256;
@@ -170,6 +172,24 @@ fn flush_pending_redstone_dispenses(drop_store: drops::Store&) {
         );
     }
     g_rs_dispenses.clear();
+}
+
+fn flush_pending_redstone_popped_drops(w: world::World&, drop_store: drops::Store&) {
+    if !redstone::has_pending_popped_drops() { return; }
+    g_rs_popped_drops.clear();
+    let _ = redstone::drain_pending_popped_drops(g_rs_popped_drops);
+    if !command::g_gamerules.do_tile_drops {
+        g_rs_popped_drops.clear();
+        return;
+    }
+    for i in g_rs_popped_drops.len {
+        let pd = g_rs_popped_drops[i];
+        let pld = loot::eval_block_loot(pd.old_state, false, 0, w.rng_state);
+        if !item::is_empty(pld.stack) {
+            let _ = drops::spawn_dim(drop_store, pd.dim, pd.x + 0.5, pd.y + 0.5, pd.z + 0.5, pld.stack);
+        }
+    }
+    g_rs_popped_drops.clear();
 }
 
 fn flush_pending_campfire_drops(drop_store: drops::Store&) {
@@ -317,6 +337,7 @@ fn tick_random_ticks_phase(
     tick_start_ns: i64,
 ) {
     flush_pending_redstone_dispenses(drop_store);
+    flush_pending_redstone_popped_drops(w, drop_store);
     flush_pending_campfire_drops(drop_store);
     if !(has_online && w.random_tick_speed > 0 && w.chunks.len > 0 && (clock_ns() - tick_start_ns) < RANDOM_TICK_BUDGET_NS) {
         return;
@@ -646,6 +667,7 @@ fn tick_entities_phase(
     tick_start_ns: i64,
 ) {
     flush_pending_redstone_dispenses(drop_store);
+    flush_pending_redstone_popped_drops(w, drop_store);
     flush_pending_campfire_drops(drop_store);
     if mobs.mobs.len > 0 {
         if has_online && mobs.has_new_mobs {

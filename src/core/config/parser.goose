@@ -210,6 +210,8 @@ fn parse_yaml(text: const u8[:]) -> Config {
     var provider_indent: i64 = 0;
     var saw_ops = false;
     var saw_ext_dir = false;
+    var saw_mechanics_mode = false;
+    var saw_spawn_mode = false;
     var pos: i64 = 0;
     if text.len >= 3 && text[0] == 0xEF && text[1] == 0xBB && text[2] == 0xBF {
         pos = 3;
@@ -288,6 +290,7 @@ fn parse_yaml(text: const u8[:]) -> Config {
                 }
             } else if key == "defaultGamemode" { cfg.default_gamemode = parse_i32_bounded(val, 0, 3, 0); }
             else if key == "mechanics_mode" || key == "mechanicsMode" {
+                saw_mechanics_mode = true;
                 if eq_ignore_case(val, "bedrock") { copy_limited(cfg.mechanics_mode, "bedrock"); }
                 else { copy_limited(cfg.mechanics_mode, "java"); }
             }
@@ -321,7 +324,8 @@ fn parse_yaml(text: const u8[:]) -> Config {
                 else if key == "autosaveSeconds" { cfg.world.autosave_seconds = parse_i32_bounded(val, 0, 86400, 300); }
                 else if key == "difficulty" { copy_limited(cfg.world.difficulty, val); }
                 else if key == "spawnMobs" { cfg.world.spawn_mobs = parse_bool(val, true); }
-                else if key == "spawnMode" {
+                else if key == "spawnMode" || key == "spawn_mode" {
+                    saw_spawn_mode = true;
                     if eq_ignore_case(val, "bedrock") { copy_limited(cfg.world.spawn_mode, "bedrock"); }
                     else { copy_limited(cfg.world.spawn_mode, "java"); }
                 }
@@ -390,6 +394,7 @@ fn parse_yaml(text: const u8[:]) -> Config {
             }
         } else if section == 4 {
             if key == "mode" {
+                saw_mechanics_mode = true;
                 if eq_ignore_case(val, "bedrock") { copy_limited(cfg.mechanics_mode, "bedrock"); }
                 else { copy_limited(cfg.mechanics_mode, "java"); }
             }
@@ -458,6 +463,12 @@ fn parse_yaml(text: const u8[:]) -> Config {
                 }
             }
         }
+    }
+    // ELM-01: bedrock-only server mode auto-defaults mechanics_mode and world.spawn_mode to "bedrock"
+    // unless explicitly configured in YAML (env overrides below still win).
+    if cfg.server_mode == SERVER_MODE_BEDROCK {
+        if !saw_mechanics_mode { copy_limited(cfg.mechanics_mode, "bedrock"); }
+        if !saw_spawn_mode { copy_limited(cfg.world.spawn_mode, "bedrock"); }
     }
     apply_env_overrides(cfg);
     return cfg;

@@ -1,7 +1,21 @@
-// M1 server mode & extensions configuration tests (W2-09).
+// M1 server mode, Edition x Logic modes (ELM-01..06), RPC-01/02, and extensions config tests.
 import std;
+import os;
 import lw from "../src";
 import lw.core.config;
+import lw.core.version;
+import lw.gameplay.blocks;
+import lw.gameplay.combat;
+import lw.gameplay.enchant;
+import lw.world.world;
+import lw.world.redstone;
+import lw.entity.player;
+import lw.entity.boss;
+import lw.protocol.codec;
+import lw.protocol.java_packets;
+import lw.protocol.resourcepack;
+import lw.protocol.resourcepack_auto;
+import lw.server.tick_boss_raid;
 
 fn test_parse_and_name_server_mode() {
     assert(config::parse_server_mode("crossplay") == config::SERVER_MODE_CROSSPLAY);
@@ -117,6 +131,181 @@ fn test_plugins_dir_fallback() {
     assert(cfg_exp2.extensions.directory == "./modern_ext");
 }
 
+fn test_edition_logic_modes_and_pack_skip() {
+    // ELM-01: 4-mode matrix config auto-default + explicit override preservation.
+    let cfg_br_auto = config::parse_yaml("serverMode: bedrock\n");
+    assert(cfg_br_auto.server_mode == config::SERVER_MODE_BEDROCK);
+    assert(cfg_br_auto.mechanics_mode == "bedrock");
+    assert(cfg_br_auto.world.spawn_mode == "bedrock");
+
+    let cfg_br_override_top = config::parse_yaml(
+        "server_mode: bedrock\nmechanics_mode: java\nworld:\n  spawn_mode: java\n",
+    );
+    assert(cfg_br_override_top.server_mode == config::SERVER_MODE_BEDROCK);
+    assert(cfg_br_override_top.mechanics_mode == "java");
+    assert(cfg_br_override_top.world.spawn_mode == "java");
+
+    let cfg_br_override_sec = config::parse_yaml(
+        "serverMode: bedrock\nmechanics:\n  mode: java\nworld:\n  spawnMode: java\n",
+    );
+    assert(cfg_br_override_sec.mechanics_mode == "java");
+    assert(cfg_br_override_sec.world.spawn_mode == "java");
+
+    let cfg_java = config::parse_yaml("serverMode: java\n");
+    assert(cfg_java.mechanics_mode == "java");
+    assert(cfg_java.world.spawn_mode == "java");
+
+    let cfg_xp_java = config::parse_yaml("serverMode: crossplay\n");
+    assert(cfg_xp_java.mechanics_mode == "java");
+    assert(cfg_xp_java.world.spawn_mode == "java");
+
+    let cfg_xp_br = config::parse_yaml(
+        "serverMode: crossplay\nmechanicsMode: bedrock\nworld:\n  spawnMode: bedrock\n",
+    );
+    assert(cfg_xp_br.server_mode == config::SERVER_MODE_CROSSPLAY);
+    assert(cfg_xp_br.mechanics_mode == "bedrock");
+    assert(cfg_xp_br.world.spawn_mode == "bedrock");
+
+    // ELM-04: Sharpness bonus, Redstone QC, and Wither HP toggle cleanly with mechanics_mode.
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 99);
+    let _ = world::ensure_chunk(w, 0, 0);
+    // Place redstone block diagonally above (y+1, x+1) so QC triggers in Java mode only.
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+    world::set_block(w, 4, -59, 4, blocks::AIR);
+    world::set_block(w, 5, -58, 4, rb);
+
+    var br_state = server::BossRaidState {};
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "AttrBot", version::Edition.Java, 0.5, -60.0, 0.5, 0);
+
+    // Java logic mode
+    combat::set_bedrock_mechanics(false);
+    assert(enchant::sharpness_bonus(5) == 3.0);
+    assert(redstone::is_qc_powered_dim(w, world::DIM_OVERWORLD, 4, -59, 4));
+    assert(redstone::is_piston_powered_dim(w, world::DIM_OVERWORLD, 4, -59, 4, redstone::DIR_NORTH));
+    server::start_wither_dim(br_state, 0.0, 70.0, 0.0, world::DIM_OVERWORLD);
+    assert(br_state.wither.max_health == boss::WITHER_MAX_HP);
+    server::start_wither_summoned_dim(br_state, 0.0, 70.0, 0.0, world::DIM_OVERWORLD);
+    assert(br_state.wither.max_health == boss::WITHER_MAX_HP);
+
+    // ELM-03: Java respawn attributes carry 3 entries in Java logic, 4 (+attack_speed=1024) in Bedrock logic.
+    var pkt_java: u8[>..] = [];
+    java_packets::encode_respawn_player_attributes(pkt_java, pmgr.players[pidx], true);
+    let jlen, joff1, jok1 = codec::read_i32(pkt_java, 0);
+    let jpid, joff2, jok2 = codec::read_i32(pkt_java, joff1);
+    let jeid, joff3, jok3 = codec::read_i32(pkt_java, joff1 + joff2);
+    let jcnt, _, jok4 = codec::read_i32(pkt_java, joff1 + joff2 + joff3);
+    assert(jok1 && jok2 && jok3 && jok4 && jlen > 0 && jpid == java_packets::CB_PLAY_UPDATE_ATTRIBUTES && jeid == pmgr.players[pidx].entity_id && jcnt == 3);
+
+    // Bedrock logic mode
+    combat::set_bedrock_mechanics(true);
+    assert(enchant::sharpness_bonus(5) == 6.25);
+    assert(!redstone::is_qc_powered_dim(w, world::DIM_OVERWORLD, 4, -59, 4));
+    assert(!redstone::is_piston_powered_dim(w, world::DIM_OVERWORLD, 4, -59, 4, redstone::DIR_NORTH));
+    server::start_wither_dim(br_state, 0.0, 70.0, 0.0, world::DIM_OVERWORLD);
+    assert(br_state.wither.max_health == boss::WITHER_BEDROCK_MAX_HP);
+    server::start_wither_summoned_dim(br_state, 0.0, 70.0, 0.0, world::DIM_OVERWORLD);
+    assert(br_state.wither.max_health == boss::WITHER_BEDROCK_MAX_HP);
+
+    var pkt_br: u8[>..] = [];
+    java_packets::encode_respawn_player_attributes(pkt_br, pmgr.players[pidx], true);
+    let blen, boff1, bok1 = codec::read_i32(pkt_br, 0);
+    let bpid, boff2, bok2 = codec::read_i32(pkt_br, boff1);
+    let beid, boff3, bok3 = codec::read_i32(pkt_br, boff1 + boff2);
+    let bcnt, _, bok4 = codec::read_i32(pkt_br, boff1 + boff2 + boff3);
+    assert(bok1 && bok2 && bok3 && bok4 && blen > 0 && bpid == java_packets::CB_PLAY_UPDATE_ATTRIBUTES && beid == pmgr.players[pidx].entity_id && bcnt == 4);
+
+    var pkt_as: u8[>..] = [];
+    java_packets::encode_player_attack_speed_attribute(pkt_as, pmgr.players[pidx].entity_id, 1024.0);
+    let alen, aoff1, aok1 = codec::read_i32(pkt_as, 0);
+    let apid, aoff2, aok2 = codec::read_i32(pkt_as, aoff1);
+    let aeid, aoff3, aok3 = codec::read_i32(pkt_as, aoff1 + aoff2);
+    let acnt, aoff4, aok4 = codec::read_i32(pkt_as, aoff1 + aoff2 + aoff3);
+    let aattr, _, aok5 = codec::read_i32(pkt_as, aoff1 + aoff2 + aoff3 + aoff4);
+    assert(aok1 && aok2 && aok3 && aok4 && aok5 && alen > 0 && apid == java_packets::CB_PLAY_UPDATE_ATTRIBUTES && aeid == pmgr.players[pidx].entity_id && acnt == 1 && aattr == java_packets::ATTRIBUTE_ATTACK_SPEED);
+
+    // RPC-01 & ELM-02: edition-aware pack skipping + Boss Cooldown pack suppression under Bedrock mechanics.
+    let tmp_dir = ".cache/tmp/test_elm_packs";
+    let norm_dir = ".cache/tmp/test_elm_packs/regular_pack";
+    let boss_dir = ".cache/tmp/test_elm_packs/boss_cd_pack";
+    let norm_zip = ".cache/tmp/test_elm_packs/regular_pack.mcpack";
+    let boss_zip = ".cache/tmp/test_elm_packs/boss_cd_pack.mcpack";
+    resourcepack::make_dir_all(".cache/tmp/test_elm_packs/regular_pack/textures/blocks");
+    resourcepack::make_dir_all(boss_dir);
+
+    var norm_manifest: u8[>..] = [];
+    resourcepack::build_bedrock_manifest_json(
+        "ELM Test Pack",
+        "Regular",
+        "11111111-2222-4333-8444-555555555555",
+        "66666666-7777-4888-8999-aaaaaaaaaaaa",
+        norm_manifest,
+    );
+    assert(write_file(".cache/tmp/test_elm_packs/regular_pack/manifest.json", norm_manifest));
+    assert(write_file(".cache/tmp/test_elm_packs/regular_pack/textures/blocks/stone.png", "PNG_STONE_TILE"));
+    var norm_bytes: u8[>..] = [];
+    assert(resourcepack::pack_dir_to_zip(norm_dir, norm_bytes));
+    assert(write_file(norm_zip, norm_bytes));
+
+    var boss_manifest: u8[>..] = [];
+    resourcepack::build_bedrock_manifest_json(
+        "Boss Cooldown Pack",
+        "Cooldown",
+        resourcepack::BOSS_COOLDOWN_PACK_UUID,
+        "99999999-aaaa-4bbb-8ccc-dddddddddddd",
+        boss_manifest,
+    );
+    assert(write_file(".cache/tmp/test_elm_packs/boss_cd_pack/manifest.json", boss_manifest));
+    var boss_bytes: u8[>..] = [];
+    assert(resourcepack::pack_dir_to_zip(boss_dir, boss_bytes));
+    assert(write_file(boss_zip, boss_bytes));
+    assert(resourcepack::is_boss_cooldown_archive(boss_bytes));
+    assert(!resourcepack::is_boss_cooldown_archive(norm_bytes));
+
+    var entry = config::ResourcePackConfig {};
+    config::copy_limited128(entry.path, norm_zip);
+    entry.editions = config::PackAudience.Both;
+
+    // Bedrock-only mode: skips Java conversion (0 java_only packs, 1 bedrock pack).
+    var reg_br = resourcepack::Registry {};
+    resourcepack::prepare_local_pack_for_editions(reg_br, entry, "http://127.0.0.1:25567", false, true);
+    assert(reg_br.packs.len == 1 && !reg_br.packs[0].java_only);
+
+    // Java-only mode: skips Bedrock registration (1 java_only pack, 0 bedrock packs).
+    var reg_jv = resourcepack::Registry {};
+    resourcepack::prepare_local_pack_for_editions(reg_jv, entry, "http://127.0.0.1:25567", true, false);
+    assert(reg_jv.packs.len == 1 && reg_jv.packs[0].java_only);
+
+    // Crossplay mode: registers both converted Java pack and native Bedrock pack.
+    var reg_both = resourcepack::Registry {};
+    resourcepack::prepare_local_pack_for_editions(reg_both, entry, "http://127.0.0.1:25567", true, true);
+    assert(reg_both.packs.len == 2 && reg_both.packs[0].java_only && !reg_both.packs[1].java_only);
+
+    // Boss Cooldown pack: suppressed when Bedrock mechanics are active, loaded when Java mechanics are active.
+    var boss_entry = config::ResourcePackConfig {};
+    config::copy_limited128(boss_entry.path, boss_zip);
+    boss_entry.editions = config::PackAudience.Both;
+
+    var reg_boss_br = resourcepack::Registry {};
+    combat::set_bedrock_mechanics(true);
+    resourcepack::prepare_local_pack_for_editions(reg_boss_br, boss_entry, "http://127.0.0.1:25567", true, true);
+    assert(reg_boss_br.packs.len == 0);
+
+    var reg_boss_jv = resourcepack::Registry {};
+    combat::set_bedrock_mechanics(false);
+    resourcepack::prepare_local_pack_for_editions(reg_boss_jv, boss_entry, "http://127.0.0.1:25567", true, true);
+    assert(reg_boss_jv.packs.len == 1 && !reg_boss_jv.packs[0].java_only && resourcepack::has_boss_cooldown_pack(reg_boss_jv));
+
+    let _ = delete_file(norm_zip);
+    let _ = delete_file(boss_zip);
+    let _ = delete_file(".cache/tmp/test_elm_packs/regular_pack/textures/blocks/stone.png");
+    let _ = delete_file(".cache/tmp/test_elm_packs/regular_pack/manifest.json");
+    let _ = delete_file(".cache/tmp/test_elm_packs/boss_cd_pack/manifest.json");
+    let _ = tmp_dir;
+    combat::set_bedrock_mechanics(false);
+}
+
 fn main() {
     print("=== M1 Server Modes & Extensions Config Tests ===");
     test_parse_and_name_server_mode();
@@ -124,5 +313,6 @@ fn main() {
     test_default_zero_overhead_extensions();
     test_yaml_server_mode_and_extensions();
     test_plugins_dir_fallback();
+    test_edition_logic_modes_and_pack_skip();
     print("[PASS] test_server_modes");
 }

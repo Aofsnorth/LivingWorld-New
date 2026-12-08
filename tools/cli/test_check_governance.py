@@ -40,11 +40,17 @@ def _write_tree(root: Path, files: dict[str, str]) -> None:
 
 
 def _make_valid_fixture(root: Path) -> None:
+    std_routes = "\n".join(
+        f"- [{Path(rel).name}]({rel})"
+        for rel in check_governance.REQUIRED_FILES
+        if rel != "AGENTS.md"
+    )
     files: dict[str, str] = {
         "AGENTS.md": (
             "# LivingWorld-New Agent Guide\n\n"
             "- [Governance](docs/standards/01-governance-and-agent-contract.md#top)\n"
-            "- [Migration Map](docs/standards/MIGRATION_MAP.md)\n"
+            f"{std_routes}\n"
+            "- [Core Scope](src/core/AGENTS.md)\n"
             "- [External](https://example.com/docs)\n"
             "- [Email](mailto:dev@example.com)\n"
             "- [Self Anchor](#livingworld-new-agent-guide)\n"
@@ -52,6 +58,15 @@ def _make_valid_fixture(root: Path) -> None:
             "```markdown\n"
             "[fenced-ignored](also-missing.md)\n"
             "```\n"
+        ),
+        "docs/standards/02-architecture-and-code-design.md": (
+            "# Architecture\n\n"
+            "Back to [AGENTS.md](../../AGENTS.md).\n\n"
+            "| Layer (`src/<layer>/`) | Allowed cross-layer Goose dependencies (`check_deps.py`) | Role |\n"
+            "|---|---|---|\n"
+            "| `core` | `frozenset()` (None) | Leaf |\n"
+            "| `plugin` | `frozenset()` (None) | Leaf |\n"
+            "| `command` | `core`, `plugin`, `gameplay`, `world`, `entity` | Domain |\n"
         ),
         "docs/standards/MIGRATION_MAP.md": (
             "# Migration Map\n\n"
@@ -126,7 +141,12 @@ class CheckGovernanceTests(unittest.TestCase):
                 {
                     "docs/standards/02-architecture-and-code-design.md": (
                         "# Architecture\n\n"
-                        "Obey AGENTS.md Section 2 at all times.\n"
+                        "Obey AGENTS.md Section 2 at all times.\n\n"
+                        "| Layer (`src/<layer>/`) | Allowed cross-layer Goose dependencies (`check_deps.py`) | Role |\n"
+                        "|---|---|---|\n"
+                        "| `core` | `frozenset()` (None) | Leaf |\n"
+                        "| `plugin` | `frozenset()` (None) | Leaf |\n"
+                        "| `command` | `core`, `plugin`, `gameplay`, `world`, `entity` | Domain |\n"
                     )
                 },
             )
@@ -203,6 +223,74 @@ ALLOWED_CROSS_LAYER_DEPS = {
                 if v.kind == "check_deps_docstring_mismatch"
             ]
             self.assertEqual(len(mismatches), 2)
+
+    def test_catches_broken_markdown_heading_anchor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_valid_fixture(root)
+            _write_tree(
+                root,
+                {
+                    "docs/adr/ADR-0003-anchor.md": (
+                        "# ADR Anchor\n\n"
+                        "See [Bad Anchor](../standards/02-architecture-and-code-design.md#nonexistent-heading).\n"
+                    )
+                },
+            )
+            report = check_governance.check_governance(root)
+            self.assertFalse(report.ok)
+            self.assertIn("broken_anchor", {v.kind for v in report.violations})
+
+    def test_catches_missing_root_routes_and_scoped_discoverability(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_valid_fixture(root)
+            _write_tree(
+                root,
+                {
+                    "src/world/AGENTS.md": "# World Scope\n\nBack to [AGENTS.md](../../AGENTS.md).\n",
+                    "AGENTS.md": (
+                        "# LivingWorld-New\n\n"
+                        "- [Governance](docs/standards/01-governance-and-agent-contract.md)\n"
+                        "- [Core](src/core/AGENTS.md)\n"
+                    ),
+                },
+            )
+            report = check_governance.check_governance(root)
+            self.assertFalse(report.ok)
+            kinds = {v.kind for v in report.violations}
+            self.assertIn("root_agents_missing_route", kinds)
+            self.assertIn("root_agents_missing_scoped_route", kinds)
+
+    def test_catches_architecture_matrix_drift_against_check_deps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_valid_fixture(root)
+            _write_tree(
+                root,
+                {
+                    "docs/standards/02-architecture-and-code-design.md": (
+                        "# Architecture\n\n"
+                        "Back to [AGENTS.md](../../AGENTS.md).\n\n"
+                        "| Layer (`src/<layer>/`) | Allowed cross-layer Goose dependencies (`check_deps.py`) | Role |\n"
+                        "|---|---|---|\n"
+                        "| `core` | `frozenset()` (None) | Leaf |\n"
+                        "| `plugin` | `core` | Wrong! |\n"
+                        "| `command` | `core`, `gameplay`, `world`, `entity` | Missing plugin! |\n"
+                    )
+                },
+            )
+            report = check_governance.check_governance(root)
+            self.assertFalse(report.ok)
+            mismatches = [
+                v for v in report.violations if v.kind == "architecture_matrix_mismatch"
+            ]
+            self.assertEqual(len(mismatches), 2)
+
+    def test_live_repository_passes_governance(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        report = check_governance.check_governance(repo_root)
+        self.assertTrue(report.ok, msg=check_governance.format_report(report))
 
     def test_run_ci_wires_governance_check_after_dag_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

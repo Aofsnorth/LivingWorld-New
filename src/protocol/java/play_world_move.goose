@@ -372,10 +372,14 @@ fn validate_java_move(
         p.last_move_ns = now_ns;
         return false;
     }
+    // Vanilla Java 26.3 ServerGamePacketListenerImpl.handlePlayerPositionChange (offsets 243-251):
+    // skips "moved too quickly!" and movement speed enforcement when level.tickRateManager().runsNormally()
+    // is false (i.e. server is tick-frozen and not actively stepping a tick).
+    let sim_running = !world::is_simulation_paused(w);
     // Vanilla Java 26.3 ServerGamePacketListenerImpl.handlePlayerPositionChange "moved too quickly!"
     // snap-back: on dedicated servers, applies across all gamemodes (including Creative/Spectator/flying)
     // whenever (dist_sq - deltaMovement.lengthSqr()) exceeds 100.0 block^2/packet (300.0 when elytra flying).
-    if !just_acked_tp && !p.ac_profile.exempt {
+    if sim_running && !just_acked_tp && !p.ac_profile.exempt {
         let mdx = nx - p.x;
         let mdy = ny - p.y;
         let mdz = nz - p.z;
@@ -396,7 +400,7 @@ fn validate_java_move(
         || p.ac_profile.exempt
         || p.flying
         || p.elytra_flying;
-    if !just_acked_tp && !ac_exempt {
+    if sim_running && !just_acked_tp && !ac_exempt {
         var move_dt: f64 = 0.05;
         if p.last_move_ns > 0 && now_ns > p.last_move_ns {
             let real_dt = ((now_ns - p.last_move_ns) as f64) / 1000000000.0;

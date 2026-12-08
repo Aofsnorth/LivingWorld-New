@@ -336,7 +336,8 @@ def _check_root_agents(root: Path, report: GovernanceReport) -> None:
     root_agents = root / "AGENTS.md"
     if not root_agents.is_file():
         return
-    line_count = len(root_agents.read_text(encoding="utf-8").splitlines())
+    text = root_agents.read_text(encoding="utf-8")
+    line_count = len(text.splitlines())
     if line_count > ROOT_AGENTS_MAX_LINES:
         report.violations.append(
             Violation(
@@ -349,6 +350,44 @@ def _check_root_agents(root: Path, report: GovernanceReport) -> None:
                 ),
             )
         )
+
+    linked_targets = {
+        (root_agents.parent / target).resolve()
+        for _, target in _iter_markdown_links(text)
+    }
+
+    for rel in REQUIRED_FILES:
+        if rel == "AGENTS.md":
+            continue
+        req_path = (root / Path(*rel.split("/"))).resolve()
+        if req_path.is_file() and req_path not in linked_targets:
+            report.violations.append(
+                Violation(
+                    kind="root_agents_missing_route",
+                    file="AGENTS.md",
+                    line=1,
+                    message=f"Root AGENTS.md must route to required governance document '{rel}'.",
+                )
+            )
+
+    src_dir = root / "src"
+    if src_dir.is_dir():
+        for scoped in sorted(src_dir.rglob("AGENTS.md")):
+            if not scoped.is_file():
+                continue
+            if scoped.resolve() not in linked_targets:
+                rel_scoped = _rel_posix(scoped, root)
+                report.violations.append(
+                    Violation(
+                        kind="root_agents_missing_scoped_route",
+                        file="AGENTS.md",
+                        line=1,
+                        message=(
+                            f"Root AGENTS.md must link to scoped subsystem guide '{rel_scoped}' "
+                            "for discoverability."
+                        ),
+                    )
+                )
 
 
 def _check_scoped_agents(root: Path, report: GovernanceReport) -> None:
@@ -592,6 +631,89 @@ def _check_deps_docstring(root: Path, report: GovernanceReport) -> None:
                 )
 
 
+def _parse_arch_table_deps(arch_text: str) -> dict[str, set[str]]:
+    """Parse layer -> allowed cross-layer deps from the §8.2 Markdown table in 02-architecture."""
+    parsed: dict[str, set[str]] = {}
+    in_table = False
+    for line in arch_text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            if in_table and parsed:
+                break
+            continue
+        cells = [c.strip() for c in stripped.strip("|").split("|")]
+        if len(cells) < 2:
+            continue
+        first_lower = cells[0].lower()
+        if first_lower.startswith("layer") or set(cells[0].replace("-", "").replace(":", "").strip()) == set():
+            if first_lower.startswith("layer"):
+                in_table = True
+            continue
+        if not in_table:
+            continue
+        m_layer = re.match(r"^`([a-z_]+)`$", cells[0])
+        if not m_layer:
+            continue
+        layer = m_layer.group(1)
+        deps_cell = cells[1]
+        if "frozenset()" in deps_cell or "(none)" in deps_cell.lower():
+            parsed[layer] = set()
+        else:
+            parsed[layer] = set(re.findall(r"`([a-z_]+)`", deps_cell))
+    return parsed
+
+
+def _check_architecture_matrix(root: Path, report: GovernanceReport) -> None:
+    check_deps_path = root / "tools" / "cli" / "check_deps.py"
+    arch_path = root / "docs" / "standards" / "02-architecture-and-code-design.md"
+    if not check_deps_path.is_file() or not arch_path.is_file():
+        return
+    try:
+        tree = ast.parse(check_deps_path.read_text(encoding="utf-8"), filename="tools/cli/check_deps.py")
+    except SyntaxError:
+        return
+    allowed = _extract_allowed_cross_layer_deps(tree)
+    if allowed is None:
+        return
+
+    documented = _parse_arch_table_deps(arch_path.read_text(encoding="utf-8"))
+    if not documented:
+        report.violations.append(
+            Violation(
+                kind="architecture_matrix_mismatch",
+                file="docs/standards/02-architecture-and-code-design.md",
+                line=1,
+                message="Could not locate the §8.2 Layer dependency table to verify against ALLOWED_CROSS_LAYER_DEPS.",
+            )
+        )
+        return
+
+    for layer, expected_deps in sorted(allowed.items()):
+        if layer not in documented:
+            report.violations.append(
+                Violation(
+                    kind="architecture_matrix_mismatch",
+                    file="docs/standards/02-architecture-and-code-design.md",
+                    line=1,
+                    message=f"Layer '{layer}' from ALLOWED_CROSS_LAYER_DEPS is missing from §8.2 table.",
+                )
+            )
+            continue
+        doc_deps = documented[layer]
+        if doc_deps != expected_deps:
+            report.violations.append(
+                Violation(
+                    kind="architecture_matrix_mismatch",
+                    file="docs/standards/02-architecture-and-code-design.md",
+                    line=1,
+                    message=(
+                        f"Layer '{layer}' deps in §8.2 table ({sorted(doc_deps)}) "
+                        f"do not match ALLOWED_CROSS_LAYER_DEPS ({sorted(expected_deps)})."
+                    ),
+                )
+            )
+
+
 def check_governance(root: Path) -> GovernanceReport:
     root = root.resolve()
     report = GovernanceReport(root=str(root))
@@ -607,6 +729,7 @@ def check_governance(root: Path) -> GovernanceReport:
     _check_root_agents(root, report)
     _check_scoped_agents(root, report)
     _check_deps_docstring(root, report)
+    _check_architecture_matrix(root, report)
     return report
 
 

@@ -10,9 +10,9 @@
 |---|---|
 | **Document Role** | Authoritative V1 → V2 Strict-Superset & Zero-Loss Requirement Migration Map |
 | **Migration Standard** | `plan/Add-Agents.md` Phase 1 (§1.4 Architecture Reconciliation) & Phase 2 (§2.1 Strict Superset, §2.2 Eliminate Governance Debt) |
-| **Source Baseline (V1)** | Root [`AGENTS.md`](../../AGENTS.md) (§§1–6) and modular standards `docs/standards/01..08` (§§0–58) |
-| **Target Constitution (V2)** | Root [`AGENTS.md`](../../AGENTS.md), [`01-governance-and-agent-contract.md`](01-governance-and-agent-contract.md) through [`08-docs-review-dod-and-references.md`](08-docs-review-dod-and-references.md), scoped high-hazard `AGENTS.md` files, and `tools/cli/check_governance.py` |
-| **Reconciliation Date** | `2026-12-05` |
+| **Source Baseline (V1)** | Root [`AGENTS.md`](../../AGENTS.md) (§§1–6) and modular standards `docs/standards/01..08` (§§0–58) — immutable Git baselines: monolithic V1 `c7cd3e3`, modularized V1 `be4614c` |
+| **Target Constitution (V2)** | Root [`AGENTS.md`](../../AGENTS.md), [`01-governance-and-agent-contract.md`](01-governance-and-agent-contract.md) through [`08-docs-review-dod-and-references.md`](08-docs-review-dod-and-references.md), scoped high-hazard `AGENTS.md` files, and `tools/cli/check_governance.py` — V2 upgrade commit `2cb2b6b` |
+| **Reconciliation Date** | `2026-12-05` (V2.1 immutable SHA & matrix check hardened `2026-12-08`) |
 | **Zero-Loss Invariant** | 100% of valid V1 requirements (§§0–58 + root `AGENTS.md` §§1–6) remain discoverable and enforceable in V2; zero silent deletions. |
 
 ---

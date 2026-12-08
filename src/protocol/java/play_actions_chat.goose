@@ -760,7 +760,9 @@ fn handle_java_chat_cmd(
                 } else {
                     broadcast_block_update_dim(s, pmgr, res.dim, res.x1, res.y1, res.z1, res.block_id);
                 }
-                trigger_redstone_and_tnt_dim(s, w, pmgr, res.dim, res.x1, res.y1, res.z1);
+                if res.arg_i32 == 0 {
+                    trigger_redstone_and_tnt_dim(s, w, pmgr, res.dim, res.x1, res.y1, res.z1);
+                }
             },
             FillRegion => {
                 for bc in w.block_changes {

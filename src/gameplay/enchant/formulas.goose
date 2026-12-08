@@ -7,6 +7,7 @@
 namespace enchant;
 
 import std;
+import gameplay.combat.types;
 import gameplay.enchant.types;
 
 const MAX_ENCHANT_LEVEL_CLAMP:              i32 = 255;
@@ -27,9 +28,10 @@ fn clamp_ench_lvl(lvl: i32) -> i32 {
     return if lvl > MAX_ENCHANT_LEVEL_CLAMP { MAX_ENCHANT_LEVEL_CLAMP } else { lvl };
 }
 
-// Vanilla Sharpness bonus damage: 0.5 * level + 0.5 for level >= 1.
+// Vanilla Sharpness bonus damage: Java = 0.5 * level + 0.5, Bedrock = 1.25 * level for level >= 1.
 fn sharpness_bonus(lvl: i32) -> f64 {
     if lvl <= 0 { return 0.0; }
+    if combat::is_bedrock_mechanics() { return 1.25 * lvl; }
     return 0.5 * lvl + 0.5;
 }
 

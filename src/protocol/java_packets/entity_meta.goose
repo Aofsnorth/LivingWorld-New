@@ -2,6 +2,7 @@
 namespace java_packets;
 
 import binary;
+import gameplay.combat;
 import gameplay.item;
 import entity.player;
 import entity.mob;
@@ -166,10 +167,19 @@ fn write_player_entity_range(out: u8[>..]&, creative: bool) {
     write_player_attribute(out, ATTRIBUTE_ENTITY_INTERACTION_RANGE, 3.0, modifier, 2.0);
 }
 
+fn encode_player_attack_speed_attribute(out: u8[>..]&, entity_id: i32, attack_speed: f64) {
+    g_jp_meta_body.clear();
+    codec::write_i32(g_jp_meta_body, entity_id);
+    codec::write_i32(g_jp_meta_body, 1);
+    write_player_attribute(g_jp_meta_body, ATTRIBUTE_ATTACK_SPEED, attack_speed);
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_ATTRIBUTES, g_jp_meta_body);
+}
+
 fn encode_respawn_player_attributes(out: u8[>..]&, p: player::Player&, pairing: bool) {
     g_jp_meta_body.clear();
     codec::write_i32(g_jp_meta_body, p.entity_id);
-    codec::write_i32(g_jp_meta_body, 3);
+    let bedrock_logic = combat::is_bedrock_mechanics();
+    codec::write_i32(g_jp_meta_body, if bedrock_logic { 4 } else { 3 });
     let creative = p.gamemode == 1;
     let speed: f32 = DEFAULT_WALKING_SPEED;
     if pairing { write_player_entity_range(g_jp_meta_body, creative); }
@@ -177,6 +187,9 @@ fn encode_respawn_player_attributes(out: u8[>..]&, p: player::Player&, pairing: 
     if !pairing { write_player_entity_range(g_jp_meta_body, creative); }
     let modifier: const u8[:] = if creative { "minecraft:creative_mode_block_range" } else { "" };
     write_player_attribute(g_jp_meta_body, ATTRIBUTE_BLOCK_INTERACTION_RANGE, 4.5, modifier, 0.5);
+    if bedrock_logic {
+        write_player_attribute(g_jp_meta_body, ATTRIBUTE_ATTACK_SPEED, 1024.0);
+    }
     codec::frame_java_packet(out, CB_PLAY_UPDATE_ATTRIBUTES, g_jp_meta_body);
 }
 

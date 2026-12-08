@@ -140,7 +140,8 @@ fn pwi_close_prior_container(
     if !keep_same_barrel {
         close_open_barrel_for_conn(s, c, w, pmgr);
     }
-    var has_transient = c.open_window_id > 0 || c.drag_active || !item::is_empty(c.cursor);
+    let prev_wid = c.open_window_id;
+    var has_transient = prev_wid > 0 || c.drag_active || !item::is_empty(c.cursor);
     if !has_transient {
         for i in 9 {
             if !item::is_empty(c.craft_grid[i]) {
@@ -159,6 +160,11 @@ fn pwi_close_prior_container(
     }
     if has_transient {
         handle_container_close(c, pmgr, drop_store);
+    }
+    if prev_wid > 0 {
+        g_pwi_pkt.clear();
+        java_packets::encode_container_close(g_pwi_pkt, prev_wid);
+        send_conn(c, g_pwi_pkt);
     }
 }
 

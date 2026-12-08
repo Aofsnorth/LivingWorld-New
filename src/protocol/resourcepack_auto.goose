@@ -6,6 +6,7 @@ import os;
 import core.auth;
 import core.config;
 import core.logging;
+import gameplay.combat;
 import protocol.resourcepack;
 import protocol.resourcepack_archive;
 import protocol.resourcepack_cooldown;
@@ -95,8 +96,28 @@ fn log_pack_result(path: const u8[:], edition: PackEdition, success: bool, skipp
     else { logging::warn("resourcepack", message); }
 }
 
-fn prepare_local_pack(reg: Registry&, entry: config::ResourcePackConfig, java_base_url: const u8[:]) {
+fn is_boss_cooldown_archive(archive: const u8[:]) -> bool {
+    var manifest_buf: u8[>..] = [];
+    var pack_uuid:    u8[>..] = [];
+    if !extract_zip_manifest(archive, manifest_buf) || !extract_manifest_uuid(manifest_buf, pack_uuid) {
+        return false;
+    }
+    let p_ub, p_ok = parse_uuid_bytes(pack_uuid);
+    let b_ub, b_ok = parse_uuid_bytes(BOSS_COOLDOWN_PACK_UUID);
+    return p_ok && b_ok && uuid_bytes_eq(p_ub, b_ub);
+}
+
+fn prepare_local_pack_for_editions(
+    reg:           Registry&,
+    entry:         config::ResourcePackConfig,
+    java_base_url: const u8[:],
+    java_on:       bool,
+    bedrock_on:    bool,
+) {
     if entry.editions == config::PackAudience.Disabled || entry.path == COOLDOWN_PACK_PATH { return; }
+    let want_java = java_on && entry.editions != config::PackAudience.Bedrock;
+    let want_bedrock = bedrock_on && entry.editions != config::PackAudience.Java;
+    if !want_java && !want_bedrock { return; }
     if !is_safe_rel_path(entry.path) {
         log_pack_result(entry.path, PackEdition.Unknown, false);
         return;
@@ -117,16 +138,12 @@ fn prepare_local_pack(reg: Registry&, entry: config::ResourcePackConfig, java_ba
     // enter either edition via generic conversion/discovery.
     if is_reserved_cooldown_archive(original) { return; }
 
-    var manifest_buf: u8[>..] = [];
-    var pack_uuid:    u8[>..] = [];
-    var is_boss_cooldown_pack = false;
-    if extract_zip_manifest(original, manifest_buf) && extract_manifest_uuid(manifest_buf, pack_uuid) {
-        let p_ub, p_ok = parse_uuid_bytes(pack_uuid);
-        let b_ub, b_ok = parse_uuid_bytes(BOSS_COOLDOWN_PACK_UUID);
-        is_boss_cooldown_pack = p_ok && b_ok && uuid_bytes_eq(p_ub, b_ub);
-    }
+    let is_boss_cooldown_pack = is_boss_cooldown_archive(original);
 
-    if entry.editions != config::PackAudience.Bedrock && !is_boss_cooldown_pack {
+    // ELM-02: Do not push Java-cooldown BossEvent UI pack under Bedrock-native combat mechanics.
+    if is_boss_cooldown_pack && combat::is_bedrock_mechanics() { return; }
+
+    if want_java && !is_boss_cooldown_pack {
         if source == PackEdition.Java {
             log_pack_result(entry.path, source, register_hosted_java_zip(reg, original, java_base_url, entry.required));
         } else {
@@ -136,7 +153,7 @@ fn prepare_local_pack(reg: Registry&, entry: config::ResourcePackConfig, java_ba
             log_pack_result(entry.path, PackEdition.Java, ok, report.skipped);
         }
     }
-    if entry.editions != config::PackAudience.Java {
+    if want_bedrock {
         let bedrock_base: const u8[:] = if pack_http_running() { java_base_url } else { "" };
         if source == PackEdition.Bedrock {
             let bed_required = entry.required || is_boss_cooldown_pack;
@@ -152,6 +169,10 @@ fn prepare_local_pack(reg: Registry&, entry: config::ResourcePackConfig, java_ba
             log_pack_result(entry.path, PackEdition.Bedrock, ok, report.skipped);
         }
     }
+}
+
+fn prepare_local_pack(reg: Registry&, entry: config::ResourcePackConfig, java_base_url: const u8[:]) {
+    prepare_local_pack_for_editions(reg, entry, java_base_url, true, true);
 }
 
 fn rp_normalize_rel_path(raw: const u8[:], out: u8[>..]&) {
@@ -196,10 +217,15 @@ fn is_explicit_pack_path(candidate: const u8[:], entries: const config::Resource
     return false;
 }
 
-fn discover_local_packs(
-    reg: Registry&, settings: config::ResourcePacksConfig, java_base_url: const u8[:], excluded_path: const u8[:],
+fn discover_local_packs_for_editions(
+    reg:           Registry&,
+    settings:      config::ResourcePacksConfig,
+    java_base_url: const u8[:],
+    excluded_path: const u8[:],
+    java_on:       bool,
+    bedrock_on:    bool,
 ) {
-    if !settings.auto_discover { return; }
+    if !settings.auto_discover || (!java_on && !bedrock_on) { return; }
     var listing: u8[>..] = [];
     if !list_dir(settings.directory, listing) { return; }
     var base_dir = settings.directory[..];
@@ -233,6 +259,12 @@ fn discover_local_packs(
         }
         var entry = config::ResourcePackConfig {};
         config::copy_limited128(entry.path, path);
-        prepare_local_pack(reg, entry, java_base_url);
+        prepare_local_pack_for_editions(reg, entry, java_base_url, java_on, bedrock_on);
     }
+}
+
+fn discover_local_packs(
+    reg: Registry&, settings: config::ResourcePacksConfig, java_base_url: const u8[:], excluded_path: const u8[:],
+) {
+    discover_local_packs_for_editions(reg, settings, java_base_url, excluded_path, true, true);
 }

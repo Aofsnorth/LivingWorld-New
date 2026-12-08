@@ -363,6 +363,7 @@ fn dispatch_world_blocks(
         res.z1 = z;
         res.dim = sdim;
         res.block_id = world::get_block_dim(w, sdim, x, y, z);
+        res.arg_i32 = if mode == "strict" { 1 } else { 0 };
         g_wb_out_buf.clear();
         format(g_wb_out_buf, "Set block at ", x, " ", y, " ", z);
         set_out(res, g_wb_out_buf);

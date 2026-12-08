@@ -8,6 +8,7 @@ import world.world;
 import world.terrain;
 import world.worldgen.end;
 import gameplay.blocks;
+import gameplay.combat;
 import command.command;
 import entity.player;
 import entity.mob;
@@ -221,7 +222,7 @@ fn try_respawn_ender_dragon(st: BossRaidState&, w: world::World&, portal_crystal
 }
 
 fn start_wither_dim(st: BossRaidState&, x: f64, y: f64, z: f64, dim: i32) {
-    st.wither = boss::spawn_wither_dim(x, y, z, dim);
+    st.wither = boss::spawn_wither_edition_dim(x, y, z, combat::is_bedrock_mechanics(), dim);
     st.has_wither = true;
     st.wither_last_ratio = -1.0;
 }
@@ -232,6 +233,10 @@ fn start_wither(st: BossRaidState&, x: f64, y: f64, z: f64) {
 
 fn start_wither_summoned_dim(st: BossRaidState&, x: f64, y: f64, z: f64, dim: i32) {
     st.wither = boss::spawn_wither_summoned_dim(x, y, z, dim);
+    if combat::is_bedrock_mechanics() {
+        st.wither.max_health = boss::WITHER_BEDROCK_MAX_HP;
+        st.wither.health = boss::WITHER_BEDROCK_MAX_HP;
+    }
     st.has_wither = true;
     st.wither_last_ratio = -1.0;
 }

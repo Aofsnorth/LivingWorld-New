@@ -249,12 +249,12 @@ fn load_server_resource_packs(cfg: config::Config) {
         }
         format(_srv_pack_base_buf, "http://", _srv_pack_host_buf, ":", settings.java_http_port);
     }
-    for entry in settings.entries {
-        resourcepack::prepare_local_pack(resourcepack::g_packs, entry, _srv_pack_base_buf);
-    }
-    resourcepack::discover_local_packs(resourcepack::g_packs, settings, _srv_pack_base_buf, cfg.bedrock.resource_pack_path);
     let java_on = config::java_enabled(cfg);
     let bedrock_on = config::bedrock_enabled(cfg);
+    for entry in settings.entries {
+        resourcepack::prepare_local_pack_for_editions(resourcepack::g_packs, entry, _srv_pack_base_buf, java_on, bedrock_on);
+    }
+    resourcepack::discover_local_packs_for_editions(resourcepack::g_packs, settings, _srv_pack_base_buf, cfg.bedrock.resource_pack_path, java_on, bedrock_on);
     if bedrock_on {
         load_server_bedrock_pack(cfg.bedrock);
     }
@@ -289,6 +289,7 @@ fn load_server_bedrock_pack(cfg: config::BedrockConfig) {
         var archive: u8[>..] = [];
         if resourcepack::read_pack_archive(cfg.resource_pack_path, archive)
             && !resourcepack::is_reserved_cooldown_archive(archive)
+            && !(combat::is_bedrock_mechanics() && resourcepack::is_boss_cooldown_archive(archive))
             && resourcepack::register_native_bedrock_zip(resourcepack::g_packs, archive, cfg.resource_pack_subpack, false) {
             format(_srv_log_buf, "Loaded Bedrock resource pack: ", cfg.resource_pack_path);
             if cfg.resource_pack_subpack.len > 0 { format(_srv_log_buf, " (subpack ", cfg.resource_pack_subpack, ")"); }

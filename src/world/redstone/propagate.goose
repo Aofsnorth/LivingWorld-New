@@ -183,6 +183,7 @@ fn propagate_collect_dim(
             let cur = world::get_block_dim(w, dim, wp.x, wp.y, wp.z);
             if !can_survive_dim(w, dim, wp.x, wp.y, wp.z, cur) {
                 world::set_block_dim(w, dim, wp.x, wp.y, wp.z, blocks::AIR);
+                queue_popped_drop_dim(dim, wp.x, wp.y, wp.z, cur);
                 changed.push(ChangedBlock { x: wp.x, y: wp.y, z: wp.z, state: blocks::AIR });
                 let _ = notify_observers_dim(w, dim, wp.x, wp.y, wp.z);
                 push_unique_pos(_rsprop_broken_wires_buf, wp.x, wp.y, wp.z);
@@ -361,6 +362,7 @@ fn propagate_collect_dim(
             } else if is_comparator(blk) {
                 if !can_survive_dim(w, dim, tx, ty, tz, blk) {
                     world::set_block_dim(w, dim, tx, ty, tz, blocks::AIR);
+                    queue_popped_drop_dim(dim, tx, ty, tz, blk);
                     set_comparator_output(dim, tx, ty, tz, 0);
                     changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: blocks::AIR });
                     push_unique_pos(_rsprop_seeds_buf, tx, ty, tz);

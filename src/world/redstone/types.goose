@@ -44,6 +44,38 @@ struct ChangedBlock {
     state: u16,
 }
 
+const MAX_POPPED_REDSTONE_DROPS: i64 = 256;
+
+struct PoppedRedstoneDrop {
+    dim:       i32,
+    x:         i32,
+    y:         i32,
+    z:         i32,
+    old_state: u16,
+}
+
+var g_rs_popped_drops: PoppedRedstoneDrop[>..] = [];
+
+fn queue_popped_drop_dim(dim: i32, x: i32, y: i32, z: i32, old_state: u16) {
+    if blocks::is_air_like(old_state) { return; }
+    if g_rs_popped_drops.len < MAX_POPPED_REDSTONE_DROPS {
+        g_rs_popped_drops.push(PoppedRedstoneDrop { dim: dim, x: x, y: y, z: z, old_state: old_state });
+    }
+}
+
+fn has_pending_popped_drops() -> bool {
+    return g_rs_popped_drops.len > 0;
+}
+
+fn drain_pending_popped_drops(out: PoppedRedstoneDrop[>..]&) -> i64 {
+    let n = g_rs_popped_drops.len;
+    for d in g_rs_popped_drops {
+        out.push(d);
+    }
+    g_rs_popped_drops.clear();
+    return n;
+}
+
 struct WirePos {
     x:     i32,
     y:     i32,

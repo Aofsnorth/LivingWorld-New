@@ -94,6 +94,7 @@ const PLAYER_INFO_ACTION_ALL:      u8 = 0xFF;
 // Registry IDs from the official Java 26.3 attribute report & effect feedback colors
 const ATTRIBUTE_ARMOR:                    i32 = 1;
 const ATTRIBUTE_ATTACK_DAMAGE:            i32 = 3;
+const ATTRIBUTE_ATTACK_SPEED:             i32 = 5;
 const ATTRIBUTE_BLOCK_INTERACTION_RANGE:  i32 = 8;
 const ATTRIBUTE_ENTITY_INTERACTION_RANGE: i32 = 13;
 const ATTRIBUTE_FLYING_SPEED:             i32 = 15;
@@ -235,6 +236,7 @@ const CB_PLAY_CHUNK_BATCH_FIN:         i32 = 11;
 const CB_PLAY_CHUNK_BATCH_START:       i32 = 12;
 const CB_PLAY_CLEAR_TITLES:            i32 = 14;
 const CB_PLAY_COMMANDS:                i32 = 16;
+const CB_PLAY_CONTAINER_CLOSE:         i32 = 17;
 const CB_PLAY_SET_CONTENT:             i32 = 18;
 const CB_PLAY_SET_DATA:                i32 = 19;
 const CB_PLAY_SET_SLOT:                i32 = 20;

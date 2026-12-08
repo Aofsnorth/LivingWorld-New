@@ -197,6 +197,9 @@ fn tick_once(
     if command::has_pending_give_drops() {
         command::flush_pending_give_drops(drop_store);
     }
+    if redstone::has_pending_popped_drops() {
+        flush_pending_redstone_popped_drops(w, drop_store);
+    }
     let online_cnt, has_bedrock_player, has_pending_combat = scan_player_presence(players);
     rt.last_online_count = online_cnt;
     let has_online = online_cnt > 0;

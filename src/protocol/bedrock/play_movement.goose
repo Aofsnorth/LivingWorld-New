@@ -258,9 +258,12 @@ fn handle_player_auth_input(
         let solid_below = if dst_loaded { is_solid_ground_at_dim(w, ac_dim, dst_x, dst_y, dst_z) } else { false };
         on_ground = !ascending && solid_below && (flag_vert_coll || dst_y <= prev_y + 0.02);
 
+        // Vanilla Java 26.3 ServerGamePacketListenerImpl.handlePlayerPositionChange (offsets 243-251):
+        // skip "moved too quickly!" and speed setback while tick-frozen and not stepping.
+        let sim_running = !world::is_simulation_paused(w);
         // Vanilla Java 26.3 "moved too quickly!" 3D cap across all gamemodes (100.0 block^2/tick,
         // 300.0 when elytra gliding, scaled by clamped server-bounded tick_delta in [1, 5]).
-        if !just_acked_tp && !pmgr.players[pidx].ac_profile.exempt {
+        if sim_running && !just_acked_tp && !pmgr.players[pidx].ac_profile.exempt {
             let mdx = dst_x - prev_x;
             let mdy = dst_y - prev_y;
             let mdz = dst_z - prev_z;
@@ -317,7 +320,7 @@ fn handle_player_auth_input(
                 if ac_mult < 2.5 { ac_mult = 2.5; }
             }
         }
-        if !just_acked_tp && !anticheat::check_player_move_dt_dim(
+        if sim_running && !just_acked_tp && !anticheat::check_player_move_dt_dim(
             pmgr.players[pidx].username,
             ac_dim,
             prev_x,

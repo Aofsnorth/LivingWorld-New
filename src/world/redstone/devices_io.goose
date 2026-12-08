@@ -8,6 +8,7 @@ namespace redstone;
 
 import std;
 import gameplay.blocks;
+import gameplay.combat;
 import gameplay.item;
 import gameplay.container;
 import world.chunk;
@@ -170,6 +171,7 @@ fn comparator_hopper_signal(h: container::HopperData&) -> u8 {
 fn is_qc_powered_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     if !in_dim_y_bounds(dim, y) { return false; }
     if get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0 { return true; }
+    if combat::is_bedrock_mechanics() { return false; }
     if !in_dim_y_bounds(dim, y + 1) { return false; }
     return get_power_into_component_dim(w, dim, x, y + 1, z, DIR_NONE) > 0;
 }

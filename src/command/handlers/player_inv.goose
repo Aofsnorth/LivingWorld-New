@@ -733,6 +733,7 @@ fn dispatch_player_inv(
             if val64 > max_lvl64 { val = experience::MAX_LEVEL_I32; }
             else if val64 < -max_lvl64 { val = -experience::MAX_LEVEL_I32; }
         }
+        var any_xp_updated = false;
         for pidx in targets.indices {
             var next = pmgr.players[pidx].xp_state;
             if sub == "add" {
@@ -741,14 +742,25 @@ fn dispatch_player_inv(
                 } else {
                     next = experience::add_points(next, val);
                 }
+                pmgr.players[pidx].xp_state = next;
+                any_xp_updated = true;
             } else {
                 if is_levels {
-                    next = experience::state_from_total_xp(experience::total_xp_for_level(val));
+                    pmgr.players[pidx].xp_state = experience::set_levels(next, val);
+                    any_xp_updated = true;
                 } else {
-                    next = experience::state_from_total_xp(val);
+                    let updated, ok_pts = experience::set_points(next, val);
+                    if ok_pts {
+                        pmgr.players[pidx].xp_state = updated;
+                        any_xp_updated = true;
+                    }
                 }
             }
-            pmgr.players[pidx].xp_state = next;
+        }
+        if !any_xp_updated {
+            res.ok = false;
+            set_out(res, "Cannot set experience points higher than max for current level");
+            return true;
         }
         let first_p = targets.indices[0];
         let fxp = pmgr.players[first_p].xp_state;

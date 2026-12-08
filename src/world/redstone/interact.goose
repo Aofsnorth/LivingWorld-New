@@ -449,6 +449,7 @@ fn interact_block_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
     if has_sub(_rsint_name_buf, "repeater") {
         if !can_survive_dim(w, dim, x, y, z, cur) {
             world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+            queue_popped_drop_dim(dim, x, y, z, cur);
             let _ = notify_observers_dim(w, dim, x, y, z);
             let _ = propagate_from_dim(w, dim, x, y, z);
             return true;

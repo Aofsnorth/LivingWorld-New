@@ -228,6 +228,7 @@ fn tick_repeater(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     if !is_repeater(cur) { return false; }
     if !can_survive_dim(w, dim, x, y, z, cur) {
         world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+        queue_popped_drop_dim(dim, x, y, z, cur);
         propagate_diode_dim(w, dim, x, y, z, dir_opposite(get_facing(cur)));
         return true;
     }
@@ -267,6 +268,7 @@ fn tick_comparator_core(w: world::World&, dim: i32, x: i32, y: i32, z: i32, cont
     if !is_comparator(cur) { return false; }
     if !can_survive_dim(w, dim, x, y, z, cur) {
         world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+        queue_popped_drop_dim(dim, x, y, z, cur);
         set_comparator_output(dim, x, y, z, 0);
         propagate_diode_dim(w, dim, x, y, z, dir_opposite(get_facing(cur)));
         return true;

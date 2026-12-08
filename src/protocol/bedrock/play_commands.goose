@@ -306,6 +306,9 @@ fn handle_bedrock_command_request(
                 } else {
                     emit_block_change_dim(s, res.dim, res.x1, res.y1, res.z1, res.block_id);
                 }
+                if res.arg_i32 == 0 {
+                    trigger_redstone_and_tnt_dim(s, w, pmgr, res.dim, res.x1, res.y1, res.z1);
+                }
             },
             FillRegion => {
                 for bc in w.block_changes {

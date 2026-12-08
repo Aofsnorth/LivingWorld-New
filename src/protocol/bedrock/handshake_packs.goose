@@ -10,6 +10,7 @@ namespace bedrock_proto;
 import std;
 import os;
 import core.logging;
+import gameplay.combat;
 import world.world;
 import entity.player;
 import protocol.resourcepack;
@@ -433,7 +434,7 @@ fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:]
             return;
         }
         s.peers[peer_idx].start_game_sent = true;
-        s.peers[peer_idx].cooldown_hud_enabled = resourcepack::has_boss_cooldown_pack(resourcepack::g_packs);
+        s.peers[peer_idx].cooldown_hud_enabled = !combat::is_bedrock_mechanics() && resourcepack::has_boss_cooldown_pack(resourcepack::g_packs);
         s.peers[peer_idx].cooldown_hud_active = false;
         s.peers[peer_idx].cooldown_hud_step = -1;
         logging::info("bedrock", "ResourcePackClientResponse resourcepackstackfinished -> sending StartGame sequence");

@@ -10,6 +10,7 @@ import lw.core.config;
 import lw.core.version;
 import lw.core.access;
 import lw.gameplay.blocks;
+import lw.gameplay.experience;
 import lw.gameplay.item;
 import lw.gameplay.anticheat;
 import lw.gameplay.permission;
@@ -18,6 +19,7 @@ import lw.entity.falling;
 import lw.gameplay.container;
 import lw.world.world;
 import lw.world.fire;
+import lw.world.redstone;
 import lw.command.command;
 import lw.entity.player;
 import lw.entity.player.persistence;
@@ -49,6 +51,7 @@ fn run_all() {
     test_save_off_and_incremental_player_autosave();
     test_java_pose_reach_and_spawn_protection();
     test_java263_give_mob_spawn_and_join_chat_parity();
+    test_java263_xp_set_and_container_close_parity();
     test_headless_cross_edition_smoke();
     print("[PASS] test_server");
 }
@@ -1239,5 +1242,123 @@ fn test_java263_give_mob_spawn_and_join_chat_parity() {
     net::close(srv_joiner);
     net::close(cli_watcher);
     net::close(srv_watcher);
+    net::close(lfd);
+}
+
+fn test_java263_xp_set_and_container_close_parity() {
+    // 1. /xp set levels & points preserve total_xp (Java 26.3 ServerPlayer.setExperienceLevels/Points).
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 26302);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op(perms, "XpBot", true);
+    let pidx = player::spawn_player(pmgr, "XpBot", version::Edition.Java, 0.5, -60.0, 0.5, 0);
+
+    let r1 = command::dispatch("XpBot", false, "/xp add @s 1395 points", w, pmgr, perms);
+    assert(r1.ok && pmgr.players[pidx].xp_state.level == 30 && pmgr.players[pidx].xp_state.total_xp == 1395);
+
+    let r2 = command::dispatch("XpBot", false, "/xp set @s 0 points", w, pmgr, perms);
+    assert(r2.ok && pmgr.players[pidx].xp_state.level == 30 && pmgr.players[pidx].xp_state.total_xp == 1395);
+
+    let r3 = command::dispatch("XpBot", false, "/xp set @s 0 levels", w, pmgr, perms);
+    assert(r3.ok && pmgr.players[pidx].xp_state.level == 0 && pmgr.players[pidx].xp_state.total_xp == 1395);
+
+    // Out-of-range points (> xp_to_next_level(0) == 7) fails without mutating state.
+    let r_bad = command::dispatch("XpBot", false, "/xp set @s 99 points", w, pmgr, perms);
+    assert(!r_bad.ok && pmgr.players[pidx].xp_state.level == 0 && pmgr.players[pidx].xp_state.total_xp == 1395);
+
+    let r4 = command::dispatch("XpBot", false, "/xp add @s 352 points", w, pmgr, perms);
+    assert(r4.ok && pmgr.players[pidx].xp_state.level == 16 && pmgr.players[pidx].xp_state.total_xp == 1747);
+
+    // 2. Switching containers emits CB_PLAY_CONTAINER_CLOSE (0x11) for prev_wid before closing state.
+    let lfd = net::tcp_listen("127.0.0.1", 39442);
+    assert(lfd >= 0);
+    let cli = net::tcp_connect("127.0.0.1", 39442);
+    assert(cli >= 0);
+    var srv:   i64 = -1;
+    var tries: i32 = 0;
+    while srv < 0 && tries < 500 {
+        srv = net::tcp_accept(lfd);
+        if srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(srv >= 0);
+
+    var jsrv = java_proto::Server {};
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    srv,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            pidx,
+        entity_id:             pmgr.players[pidx].entity_id,
+        compression_threshold: -1,
+        open_window_id:        3,
+        open_window_type:      2,
+    });
+    var dstore = drops::Store {};
+    java_proto::pwi_close_prior_container(jsrv, jsrv.conns[0], w, pmgr, dstore, false);
+    java_proto::flush_all_tx(jsrv);
+    assert(jsrv.conns[0].open_window_id == 0);
+
+    var rx: u8[>..] = [];
+    tries = 0;
+    var found_close = false;
+    var close_wid: i32 = -1;
+    while !found_close && tries < 500 {
+        let _ = net::tcp_recv(cli, rx, 2048);
+        var pos: i64 = 0;
+        while pos < rx.len {
+            let flen, o1, ok1 = codec::read_i32(rx, pos);
+            if !ok1 || flen <= 0 || pos + o1 + flen > rx.len { break; }
+            let fpid, o2, ok2 = codec::read_i32(rx, pos + o1);
+            if ok2 && fpid == java_packets::CB_PLAY_CONTAINER_CLOSE {
+                let fwid, _, ok3 = codec::read_i32(rx, pos + o1 + o2);
+                if ok3 {
+                    found_close = true;
+                    close_wid = fwid;
+                    break;
+                }
+            }
+            pos += o1 + flen;
+        }
+        if !found_close { sleep_ms(1); }
+        tries++;
+    }
+    assert(found_close && close_wid == 3);
+
+    // 3. Vanilla Java 26.3 ServerGamePacketListenerImpl.handlePlayerPositionChange (offsets 243-251):
+    // skips "moved too quickly!" snap-back while tick-frozen (runsNormally() == false).
+    pmgr.players[pidx].gamemode = 0;
+    pmgr.players[pidx].x = 0.5;
+    pmgr.players[pidx].y = -60.0;
+    pmgr.players[pidx].z = 0.5;
+    pmgr.players[pidx].tp_pending = false;
+    w.tick_frozen = false;
+    w.tick_step_remaining = 0;
+    assert(!java_proto::validate_java_move(jsrv.conns[0], 2.5, 64.0, 2.5, 0.0, 0.0, true, w, pmgr));
+    pmgr.players[pidx].tp_pending = false;
+    jsrv.conns[0].pending_teleport_id = 0;
+    w.tick_frozen = true;
+    w.tick_step_remaining = 0;
+    assert(java_proto::validate_java_move(jsrv.conns[0], 2.5, 64.0, 2.5, 0.0, 0.0, true, w, pmgr));
+    w.tick_frozen = false;
+
+    // 4. Unsupported redstone_wire and repeater break on neighbor propagation and spawn item drops.
+    let _ = world::ensure_chunk(w, 0, 0);
+    let wire_id = blocks::id_by_name("minecraft:redstone_wire");
+    let rep_id = blocks::id_by_name("minecraft:repeater");
+    world::set_block(w, 11, 64, 6, wire_id);
+    world::set_block(w, 12, 64, 6, rep_id);
+    var rs_chg: redstone::ChangedBlock[>..] = [];
+    var rs_tnt: redstone::ChangedBlock[>..] = [];
+    dstore.items.clear();
+    let _ = redstone::propagate_collect_dim(w, world::DIM_OVERWORLD, 13, 64, 6, rs_chg, rs_tnt);
+    server::flush_pending_redstone_popped_drops(w, dstore);
+    assert(world::get_block(w, 11, 64, 6) == blocks::AIR);
+    assert(world::get_block(w, 12, 64, 6) == blocks::AIR);
+    assert(dstore.items.len == 2);
+
+    net::close(cli);
+    net::close(srv);
     net::close(lfd);
 }
