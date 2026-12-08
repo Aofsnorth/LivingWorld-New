@@ -264,14 +264,16 @@ fn double_chest_get_slot(s: Store&, primary_idx: i64, partner_idx: i64, slot: i3
         }
         return s.chests[primary_idx].slots[slot];
     }
+    if primary_idx < 0 || primary_idx >= s.chests.len || !s.chests[primary_idx].active {
+        return item::empty_stack();
+    }
     if partner_idx < 0 || partner_idx >= s.chests.len || !s.chests[partner_idx].active {
         return item::empty_stack();
     }
     if primary_idx == partner_idx {
         return item::empty_stack();
     }
-    if primary_idx >= 0 && primary_idx < s.chests.len
-        && s.chests[primary_idx].dim != s.chests[partner_idx].dim {
+    if s.chests[primary_idx].dim != s.chests[partner_idx].dim {
         return item::empty_stack();
     }
     return s.chests[partner_idx].slots[slot - 27];
@@ -294,14 +296,16 @@ fn double_chest_set_slot(
         s.dirty = true;
         return true;
     }
+    if primary_idx < 0 || primary_idx >= s.chests.len || !s.chests[primary_idx].active {
+        return false;
+    }
     if partner_idx < 0 || partner_idx >= s.chests.len || !s.chests[partner_idx].active {
         return false;
     }
     if primary_idx == partner_idx {
         return false;
     }
-    if primary_idx >= 0 && primary_idx < s.chests.len
-        && s.chests[primary_idx].dim != s.chests[partner_idx].dim {
+    if s.chests[primary_idx].dim != s.chests[partner_idx].dim {
         return false;
     }
     s.chests[partner_idx].slots[slot - 27] = stack;

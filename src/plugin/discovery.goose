@@ -581,6 +581,13 @@ fn disc_json_read_int(src: const u8[:], pos: i64&, out_val: i64&) -> bool {
         if acc <= 4294967295 { acc = acc * 10 + digit; }
         pos++;
     }
+    if pos < src.len {
+        let next = src[pos];
+        if next != 32 && next != 9 && next != 10 && next != 13 && next != 44 && next != 125 && next != 93 {
+            pos = saved;
+            return false;
+        }
+    }
     out_val = if neg { -acc } else { acc };
     return true;
 }
@@ -635,17 +642,25 @@ fn disc_parse_pack_json(text: const u8[:], is_bedrock: bool, out: DiskExtensionM
     let section_key: const u8[:] = if is_bedrock { "header" } else { "pack" };
     while disc_json_next_kv(text, pos, key) {
         var iv: i64 = 0;
-        if is_bedrock && disc_eq_ci(key, "format_version") && disc_json_read_int(text, pos, iv) && iv > 0 {
-            out.api_version.clear();
-            disc_append_uint_32(out.api_version, iv);
+        if is_bedrock && disc_eq_ci(key, "format_version") {
+            if disc_json_read_int(text, pos, iv) {
+                if iv > 0 {
+                    out.api_version.clear();
+                    disc_append_uint_32(out.api_version, iv);
+                }
+            } else if !disc_json_skip_value(text, pos) { break; }
         } else if disc_eq_ci(key, section_key) && pos < text.len && text[pos] == 123 {
             found = true;
             pos++;
             while disc_json_next_kv(text, pos, key) {
                 var pf: i64 = 0;
-                if !is_bedrock && disc_eq_ci(key, "pack_format") && disc_json_read_int(text, pos, pf) && pf > 0 {
-                    out.api_version.clear();
-                    disc_append_uint_32(out.api_version, pf);
+                if !is_bedrock && disc_eq_ci(key, "pack_format") {
+                    if disc_json_read_int(text, pos, pf) {
+                        if pf > 0 {
+                            out.api_version.clear();
+                            disc_append_uint_32(out.api_version, pf);
+                        }
+                    } else if !disc_json_skip_value(text, pos) { break; }
                 } else if ((is_bedrock && disc_eq_ci(key, "name")) || (!is_bedrock && disc_eq_ci(key, "description")))
                     && pos < text.len && text[pos] == 34 {
                     if disc_json_read_str(text, pos, val, true) && val.len > 0 { copy_ext_64(out.name, val); }
@@ -657,8 +672,9 @@ fn disc_parse_pack_json(text: const u8[:], is_bedrock: bool, out: DiskExtensionM
                         if pos < text.len && text[pos] == 44 { pos++; continue; }
                         if pos >= text.len || text[pos] == 93 { if pos < text.len { pos++; } break; }
                         var v: i64 = 0;
-                        if disc_json_read_int(text, pos, v) && v >= 0 && parts.len < 4 { parts.push(v); }
-                        else if !disc_json_skip_value(text, pos) { break; }
+                        if disc_json_read_int(text, pos, v) {
+                            if v >= 0 && parts.len < 4 { parts.push(v); }
+                        } else if !disc_json_skip_value(text, pos) { break; }
                     }
                     if parts.len >= 3 {
                         out.version.clear();
@@ -693,10 +709,12 @@ fn disc_parse_json_ext_meta(text: const u8[:], out: DiskExtensionMeta&) -> bool 
             else if unsafe_path { return false; }
         } else if disc_eq_ci(key, "capabilityMask") || disc_eq_ci(key, "capability_mask") {
             var iv: i64 = 0;
-            if disc_json_read_int(text, pos, iv) && iv >= 0 && iv <= 4294967295 {
-                out.capability_mask = iv as u32;
-                out.has_cap_mask = true;
-                saw = true;
+            if disc_json_read_int(text, pos, iv) {
+                if iv >= 0 && iv <= 4294967295 {
+                    out.capability_mask = iv as u32;
+                    out.has_cap_mask = true;
+                    saw = true;
+                }
             } else if !disc_json_skip_value(text, pos) { break; }
         } else if disc_eq_ci(key, "ipc") && pos < text.len && text[pos] == 123 {
             pos++;

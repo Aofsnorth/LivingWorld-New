@@ -271,7 +271,13 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
     for &p in mgr.players {
         if !p.online || !p.alive { continue; }
         if !is_finite(p.max_health) || p.max_health <= 0.0 { p.max_health = 20.0; }
-        if !is_finite(p.health) { p.health = p.max_health; }
+        if !is_finite(p.health) {
+            p.health = p.max_health;
+            p.meta_dirty = true;
+        } else if p.health > p.max_health {
+            p.health = p.max_health;
+            p.meta_dirty = true;
+        }
         if !is_finite(p.absorption) || p.absorption < 0.0 { p.absorption = 0.0; }
         if p.hunger_state.food < 0 {
             p.hunger_state.food = 0;
@@ -316,7 +322,8 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                 any_expired = true;
                 continue;
             }
-            let shift: i32 = if eff.amplifier > 5 { 5 } else { eff.amplifier };
+            let amp:   i32 = eff.amplifier;
+            let shift: i32 = if amp > 5 { 5 } else { amp };
             if eff.effect_id == EFFECT_REGEN {
                 var iv = 50 >> shift;
                 if iv < 1 { iv = 1; }
@@ -325,6 +332,7 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                     p.health += 1.0;
                     if p.health > p.max_health { p.health = p.max_health; }
                     p.last_damage_absorbed_only = false;
+                    p.meta_dirty = true;
                 }
             } else if eff.effect_id == EFFECT_POISON {
                 var iv = 25 >> shift;
@@ -380,14 +388,12 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                 }
             } else if eff.effect_id == EFFECT_HUNGER {
                 if can_hunger {
-                    var lvl: i32 = eff.amplifier;
-                    lvl += 1;
+                    let lvl: i32 = amp + 1;
                     hunger::add_exhaustion(p.hunger_state, 0.005 * lvl);
                 }
             } else if eff.effect_id == EFFECT_SATURATION {
                 if p.gamemode != 3 {
-                    var lvl: i32 = eff.amplifier;
-                    lvl += 1;
+                    let lvl: i32 = amp + 1;
                     hunger::eat(p.hunger_state, lvl, 2.0 * lvl);
                 }
             }
@@ -449,10 +455,11 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                     p.health += hres.health_delta;
                     if p.health > p.max_health { p.health = p.max_health; }
                     p.last_damage_absorbed_only = false;
+                    p.meta_dirty = true;
                 }
-                if p.health <= 0.0 && p.alive {
-                    finalize_player_death(p);
-                }
+            }
+            if p.health <= 0.0 && p.alive {
+                finalize_player_death(p);
             }
         }
     }

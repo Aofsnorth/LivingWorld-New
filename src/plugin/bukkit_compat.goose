@@ -106,7 +106,7 @@ fn bk_is_doc_marker(t: const u8[:]) -> bool {
 fn bk_unquote(s: const u8[:]) -> const u8[:] {
     let t = bk_trim(s);
     if t.len >= 2 && ((t[0] == '"' && t[t.len - 1] == '"') || (t[0] == '\'' && t[t.len - 1] == '\'')) {
-        return t[1..t.len - 1];
+        return bk_trim(t[1..t.len - 1]);
     }
     return t;
 }
@@ -277,7 +277,7 @@ fn parse_bukkit_plugin_yml(text: const u8[:], is_paper: bool, out: BukkitPluginM
 // ==================== Universal Extension Manifest Translation ====================
 
 fn bukkit_meta_to_manifest(meta: BukkitPluginMeta&, out: ExtensionManifest&) -> bool {
-    if meta.name.len == 0 || meta.version.len == 0 || meta.main_class.len == 0 {
+    if bk_trim(meta.name).len == 0 || bk_trim(meta.version).len == 0 || bk_trim(meta.main_class).len == 0 {
         return false;
     }
 

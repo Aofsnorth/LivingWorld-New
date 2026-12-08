@@ -998,7 +998,7 @@ fn test_enchanting() {
     var comb_mut = combined;
     assert(enchant::get_level(comb_mut, enchant::ENCH_SHARPNESS) == 4); // 3 + 3 -> 4
     assert(enchant::get_level(comb_mut, enchant::ENCH_LOOTING) == 2);
-    assert(anvil_cost == 6); // 4 + 2
+    assert(anvil_cost == 8); // Sharpness IV (4*1) + Looting II (2*2)
 
     assert(!enchant::are_compatible(enchant::ENCH_SILK_TOUCH, enchant::ENCH_FORTUNE));
     assert(!enchant::are_compatible(enchant::ENCH_INFINITY, enchant::ENCH_MENDING));

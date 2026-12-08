@@ -95,10 +95,11 @@ fn damage_type_flags(raw_cause: const u8[:]) -> DamageTypeFlags {
     if cause == "starve" {
         f.bypasses_armor = true;
         f.bypasses_shield = true;
+        f.bypasses_enchantments = true;
         f.bypasses_resistance = true;
         return f;
     }
-    if cause == "fall" {
+    if cause == "fall" || cause == "ender_pearl" || cause == "stalagmite" {
         f.bypasses_armor = true;
         f.bypasses_shield = true;
         f.is_fall = true;
@@ -116,6 +117,11 @@ fn damage_type_flags(raw_cause: const u8[:]) -> DamageTypeFlags {
         f.is_fire = true;
         return f;
     }
+    if cause == "fireball" || cause == "unattributed_fireball" {
+        f.is_fire = true;
+        f.is_projectile = true;
+        return f;
+    }
     if cause == "sonic_boom" {
         f.bypasses_armor = true;
         f.bypasses_shield = true;
@@ -125,20 +131,25 @@ fn damage_type_flags(raw_cause: const u8[:]) -> DamageTypeFlags {
     if cause == "drown" || cause == "inWall" || cause == "in_wall"
         || cause == "wither" || cause == "magic" || cause == "indirect_magic" || cause == "freeze"
         || cause == "cramming" || cause == "fly_into_wall" || cause == "flyIntoWall"
-        || cause == "dragon_breath" || cause == "outside_border" || cause == "generic" {
+        || cause == "dragon_breath" || cause == "outside_border" || cause == "generic"
+        || cause == "dry_out" {
         f.bypasses_armor = true;
         f.bypasses_shield = true;
         return f;
     }
-    if cause == "cactus" || cause == "sweet_berry_bush" || cause == "lightning_bolt" {
+    if cause == "cactus" || cause == "sweet_berry_bush" || cause == "lightning_bolt"
+        || cause == "falling_anvil" || cause == "falling_stalactite" {
         f.bypasses_shield = true;
         return f;
     }
-    if cause == "explosion" || cause == "player_explosion" {
+    if cause == "explosion" || cause == "player_explosion"
+        || cause == "bad_respawn_point" || cause == "fireworks" {
         f.is_explosion = true;
         return f;
     }
-    if cause == "projectile" || cause == "arrow" || cause == "trident" {
+    if cause == "projectile" || cause == "arrow" || cause == "trident"
+        || cause == "mob_projectile" || cause == "wither_skull"
+        || cause == "thrown" || cause == "wind_charge" {
         f.is_projectile = true;
         return f;
     }

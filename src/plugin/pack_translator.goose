@@ -76,7 +76,7 @@ fn pt_ends_with(src: const u8[:], suffix: const u8[:]) -> bool {
 fn pt_has_traversal(path: const u8[:]) -> bool {
     var i: i64 = 0;
     while i < path.len {
-        if path[i] == 92 { return true; }
+        if path[i] == 0 || path[i] == 92 { return true; }
         if path[i] == 46 && i + 1 < path.len && path[i + 1] == 46 { return true; }
         i++;
     }
@@ -139,24 +139,30 @@ fn normalize_java_to_bedrock_texture(java_path: const u8[:], out: u8[..128]&) ->
     }
     var sub_start = ns_end + tex_prefix.len;
     var sub_end = java_path.len;
-    if pt_ends_with(java_path, ".png") && sub_end - sub_start > 4 {
+    if pt_ends_with(java_path, ".png") && sub_end - sub_start >= 4 {
         sub_end = sub_end - 4;
     }
-    if sub_end <= sub_start { return false; }
+    if sub_end <= sub_start || java_path[sub_start] == 47 || java_path[sub_end - 1] == 47 {
+        return false;
+    }
 
-    if !pt_append_128(out, "textures/") { return false; }
+    if !pt_append_128(out, "textures/") { out.clear(); return false; }
     if !bytes_eq(ns_buf, "minecraft") {
-        if !pt_append_128(out, ns_buf) || !pt_append_128(out, "/") { return false; }
+        if !pt_append_128(out, ns_buf) || !pt_append_128(out, "/") { out.clear(); return false; }
     }
     let rem = sub_end - sub_start;
     if rem >= 5 && java_path[sub_start] == 105 && java_path[sub_start + 1] == 116 && java_path[sub_start + 2] == 101 && java_path[sub_start + 3] == 109 && java_path[sub_start + 4] == 47 {
-        if !pt_append_128(out, "items/") { return false; }
+        if !pt_append_128(out, "items/") { out.clear(); return false; }
         sub_start = sub_start + 5;
     } else if rem >= 6 && java_path[sub_start] == 98 && java_path[sub_start + 1] == 108 && java_path[sub_start + 2] == 111 && java_path[sub_start + 3] == 99 && java_path[sub_start + 4] == 107 && java_path[sub_start + 5] == 47 {
-        if !pt_append_128(out, "blocks/") { return false; }
+        if !pt_append_128(out, "blocks/") { out.clear(); return false; }
         sub_start = sub_start + 6;
     }
-    return pt_append_range_128(out, java_path, sub_start, sub_end);
+    if !pt_append_range_128(out, java_path, sub_start, sub_end) {
+        out.clear();
+        return false;
+    }
+    return true;
 }
 
 // Converts `textures/<subpath>[.png]` -> `assets/<default_ns>/textures/<mapped_subpath>.png`.
@@ -173,24 +179,30 @@ fn normalize_bedrock_to_java_texture(
     if !pt_starts_with(bedrock_path, "textures/") { return false; }
     var sub_start: i64 = 9;
     var sub_end = bedrock_path.len;
-    if pt_ends_with(bedrock_path, ".png") && sub_end - sub_start > 4 {
+    if pt_ends_with(bedrock_path, ".png") && sub_end - sub_start >= 4 {
         sub_end = sub_end - 4;
     }
-    if sub_end <= sub_start { return false; }
+    if sub_end <= sub_start || bedrock_path[sub_start] == 47 || bedrock_path[sub_end - 1] == 47 {
+        return false;
+    }
 
     if !pt_append_128(out, "assets/") || !pt_append_128(out, default_ns) || !pt_append_128(out, "/textures/") {
+        out.clear();
         return false;
     }
     let rem = sub_end - sub_start;
     if rem >= 6 && bedrock_path[sub_start] == 105 && bedrock_path[sub_start + 1] == 116 && bedrock_path[sub_start + 2] == 101 && bedrock_path[sub_start + 3] == 109 && bedrock_path[sub_start + 4] == 115 && bedrock_path[sub_start + 5] == 47 {
-        if !pt_append_128(out, "item/") { return false; }
+        if !pt_append_128(out, "item/") { out.clear(); return false; }
         sub_start = sub_start + 6;
     } else if rem >= 7 && bedrock_path[sub_start] == 98 && bedrock_path[sub_start + 1] == 108 && bedrock_path[sub_start + 2] == 111 && bedrock_path[sub_start + 3] == 99 && bedrock_path[sub_start + 4] == 107 && bedrock_path[sub_start + 5] == 115 && bedrock_path[sub_start + 6] == 47 {
-        if !pt_append_128(out, "block/") { return false; }
+        if !pt_append_128(out, "block/") { out.clear(); return false; }
         sub_start = sub_start + 7;
     }
-    if !pt_append_range_128(out, bedrock_path, sub_start, sub_end) { return false; }
-    return pt_append_128(out, ".png");
+    if !pt_append_range_128(out, bedrock_path, sub_start, sub_end) || !pt_append_128(out, ".png") {
+        out.clear();
+        return false;
+    }
+    return true;
 }
 
 // ==================== Sound Key Mapper ====================
@@ -200,9 +212,9 @@ fn map_java_sound_to_bedrock(ns: const u8[:], java_sound_key: const u8[:], out: 
     out.clear();
     if !is_valid_namespace(ns) || java_sound_key.len == 0 { return false; }
     if !bytes_eq(ns, "minecraft") {
-        if !pt_append_64(out, ns) || !pt_append_64(out, ".") { return false; }
+        if !pt_append_64(out, ns) || !pt_append_64(out, ".") { out.clear(); return false; }
     }
-    if out.len + java_sound_key.len > 64 { return false; }
+    if out.len + java_sound_key.len > 64 { out.clear(); return false; }
     for i in java_sound_key.len {
         let ch = ascii_lower(java_sound_key[i]);
         if ch == 47 || ch == 58 {
@@ -233,7 +245,7 @@ fn map_bedrock_sound_to_java(
         return pt_append_64(out_key, bedrock_sound_key);
     }
     for i in dot { out_ns.push(ascii_lower(bedrock_sound_key[i])); }
-    if !is_valid_namespace(out_ns) { return false; }
+    if !is_valid_namespace(out_ns) { out_ns.clear(); return false; }
     return pt_append_range_64(out_key, bedrock_sound_key, dot + 1, bedrock_sound_key.len);
 }
 
@@ -271,12 +283,15 @@ fn translate_java_lang_key_to_bedrock(java_key: const u8[:], out: u8[..64]&) -> 
     let ns_len = dot2 - kind_off;
     if ns_len > 32 { return false; }
     for j in ns_len { ns_buf.push(java_key[kind_off + j]); }
-    if !pt_append_64(out, bed_prefix) { return false; }
+    if !pt_append_64(out, bed_prefix) { out.clear(); return false; }
     if !bytes_eq(ns_buf, "minecraft") {
-        if !pt_append_64(out, ns_buf) || !pt_append_64(out, ":") { return false; }
+        if !pt_append_64(out, ns_buf) || !pt_append_64(out, ":") { out.clear(); return false; }
     }
-    if !pt_append_range_64(out, java_key, dot2 + 1, java_key.len) { return false; }
-    return pt_append_64(out, ".name");
+    if !pt_append_range_64(out, java_key, dot2 + 1, java_key.len) || !pt_append_64(out, ".name") {
+        out.clear();
+        return false;
+    }
+    return true;
 }
 
 // Translates Bedrock `.lang` key (`item/tile/entity.<ns>:<id>.name`) to Java `en_us.json` key.
@@ -308,14 +323,26 @@ fn translate_bedrock_lang_key_to_java(bedrock_key: const u8[:], out: u8[..64]&) 
         if bedrock_key[i] == 58 { colon = i; break; }
         i++;
     }
-    if !pt_append_64(out, java_prefix) { return false; }
-    if colon > off && colon < body_end - 1 {
-        if !pt_append_range_64(out, bedrock_key, off, colon) { return false; }
-        if !pt_append_64(out, ".") { return false; }
-        return pt_append_range_64(out, bedrock_key, colon + 1, body_end);
+    if !pt_append_64(out, java_prefix) { out.clear(); return false; }
+    if colon >= 0 {
+        if colon <= off || colon >= body_end - 1 {
+            out.clear();
+            return false;
+        }
+        if !pt_append_range_64(out, bedrock_key, off, colon)
+            || !pt_append_64(out, ".")
+            || !pt_append_range_64(out, bedrock_key, colon + 1, body_end)
+        {
+            out.clear();
+            return false;
+        }
+        return true;
     }
-    if !pt_append_64(out, "minecraft.") { return false; }
-    return pt_append_range_64(out, bedrock_key, off, body_end);
+    if !pt_append_64(out, "minecraft.") || !pt_append_range_64(out, bedrock_key, off, body_end) {
+        out.clear();
+        return false;
+    }
+    return true;
 }
 
 // ==================== Plan Table Operations ====================
@@ -353,6 +380,9 @@ fn register_pack_model(
     if custom_model_data <= 0 || java_model_path.len > 96 || bedrock_attachable.len > 96 {
         return REG_ERR_INVALID_ARG;
     }
+    if pt_has_traversal(java_model_path) || pt_has_traversal(bedrock_attachable) {
+        return REG_ERR_INVALID_ARG;
+    }
     if find_pack_model_by_id(plan, ns, key) >= 0 || find_pack_model_by_cmd(plan, base_item, custom_model_data) >= 0 {
         return REG_ERR_DUPLICATE;
     }
@@ -377,6 +407,9 @@ fn register_pack_sound(
     pitch:         f32,
 ) -> i32 {
     if java_event.len == 0 || java_event.len > 64 || bedrock_event.len == 0 || bedrock_event.len > 64 || sound_path.len > 96 {
+        return REG_ERR_INVALID_ARG;
+    }
+    if pt_has_traversal(sound_path) {
         return REG_ERR_INVALID_ARG;
     }
     for i in plan.sounds.len {

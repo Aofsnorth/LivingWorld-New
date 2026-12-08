@@ -59,11 +59,13 @@ struct CmdRoute {
 }
 
 struct CoexistenceArbiter {
-    subs:            EventSub[..256] = [],
-    sub_count:       u16             = 0,
-    routes:          CmdRoute[..128] = [],
-    route_count:     u16             = 0,
-    collision_count: u32             = 0,
+    subs:                    EventSub[..256] = [],
+    sub_count:               u16             = 0,
+    routes:                  CmdRoute[..128] = [],
+    route_count:             u16             = 0,
+    collision_count:         u32             = 0,
+    dispatch_overflow_count: u32             = 0,
+    last_plan_dropped:       u16             = 0,
 }
 
 // ==================== Internal Helpers ====================
@@ -94,7 +96,10 @@ fn coex_normalize_cmd(dst: u8[..64]&, raw: const u8[:]) -> bool {
             || c == '_'
             || c == '-'
             || c == '.';
-        if !ok { return false; }
+        if !ok {
+            dst.clear();
+            return false;
+        }
         dst.push(c);
     }
     return dst.len > 0;
@@ -182,14 +187,11 @@ fn unsubscribe_owner(arb: CoexistenceArbiter&, owner_idx: u16) -> u32 {
     return removed;
 }
 
-fn coex_insert_plan(chosen: EventSub[..64]&, s: EventSub) {
-    if chosen.len < MAX_DISPATCH_PLAN {
-        chosen.push(s);
-    } else if coex_sub_less(s, chosen[chosen.len - 1]) {
-        chosen[chosen.len - 1] = s;
-    } else {
-        return;
+fn coex_insert_plan(chosen: EventSub[..256]&, s: EventSub) -> bool {
+    if chosen.len >= MAX_EVENT_SUBS {
+        return false;
     }
+    chosen.push(s);
     var j = chosen.len - 1;
     while j > 0 && coex_sub_less(chosen[j], chosen[j - 1]) {
         let tmp = chosen[j - 1];
@@ -197,6 +199,7 @@ fn coex_insert_plan(chosen: EventSub[..64]&, s: EventSub) {
         chosen[j] = tmp;
         j--;
     }
+    return true;
 }
 
 fn plan_event_dispatch(
@@ -207,19 +210,28 @@ fn plan_event_dispatch(
 ) -> u16 {
     out_owners.clear();
     out_providers.clear();
+    arb.last_plan_dropped = 0;
 
-    var chosen: EventSub[..64] = [];
+    var chosen: EventSub[..256] = [];
     for i in arb.subs.len {
         let s = arb.subs[i];
         if !s.active || s.event_kind != event_kind || s.priority > PRIO_MONITOR { continue; }
-        coex_insert_plan(chosen, s);
+        let _ = coex_insert_plan(chosen, s);
     }
 
-    for i in chosen.len {
+    var limit: i64 = chosen.len;
+    if limit > MAX_DISPATCH_PLAN {
+        let dropped = (chosen.len - MAX_DISPATCH_PLAN) as u16;
+        arb.last_plan_dropped = dropped;
+        arb.dispatch_overflow_count = arb.dispatch_overflow_count + dropped;
+        limit = MAX_DISPATCH_PLAN;
+    }
+
+    for i in limit {
         out_owners.push(chosen[i].owner_idx);
         out_providers.push(chosen[i].provider);
     }
-    return chosen.len as u16;
+    return limit as u16;
 }
 
 // Builds a full priority-ordered dispatch plan preserving `ignore_cancelled` and
@@ -230,12 +242,51 @@ fn plan_event_dispatch_full(
     out_steps:  DispatchStep[..64]&,
 ) -> u16 {
     out_steps.clear();
+    arb.last_plan_dropped = 0;
 
-    var chosen: EventSub[..64] = [];
+    var chosen: EventSub[..256] = [];
     for i in arb.subs.len {
         let s = arb.subs[i];
         if !s.active || s.event_kind != event_kind || s.priority > PRIO_MONITOR { continue; }
-        coex_insert_plan(chosen, s);
+        let _ = coex_insert_plan(chosen, s);
+    }
+
+    var limit: i64 = chosen.len;
+    if limit > MAX_DISPATCH_PLAN {
+        let dropped = (chosen.len - MAX_DISPATCH_PLAN) as u16;
+        arb.last_plan_dropped = dropped;
+        arb.dispatch_overflow_count = arb.dispatch_overflow_count + dropped;
+        limit = MAX_DISPATCH_PLAN;
+    }
+
+    for i in limit {
+        let s = chosen[i];
+        out_steps.push(DispatchStep {
+            owner_idx:        s.owner_idx,
+            provider:         s.provider,
+            priority:         s.priority,
+            ignore_cancelled: s.ignore_cancelled,
+            read_only:        s.priority == PRIO_MONITOR,
+        });
+    }
+    return limit as u16;
+}
+
+// Builds an untruncated priority-ordered dispatch plan up to `MAX_EVENT_SUBS` (256),
+// avoiding the 64-slot cap of `plan_event_dispatch_full`.
+fn plan_event_dispatch_all(
+    arb:        CoexistenceArbiter&,
+    event_kind: u8,
+    out_steps:  DispatchStep[..256]&,
+) -> u16 {
+    out_steps.clear();
+    arb.last_plan_dropped = 0;
+
+    var chosen: EventSub[..256] = [];
+    for i in arb.subs.len {
+        let s = arb.subs[i];
+        if !s.active || s.event_kind != event_kind || s.priority > PRIO_MONITOR { continue; }
+        let _ = coex_insert_plan(chosen, s);
     }
 
     for i in chosen.len {
@@ -390,7 +441,7 @@ fn unregister_cmd_routes_for_owner(arb: CoexistenceArbiter&, owner_idx: u16) -> 
 
             if was_primary {
                 for j in arb.routes.len {
-                    if arb.routes[j].active && coex_eq(arb.routes[j].cmd, arb.routes[i].cmd) {
+                    if arb.routes[j].active && arb.routes[j].owner_idx != owner_idx && coex_eq(arb.routes[j].cmd, arb.routes[i].cmd) {
                         arb.routes[j].is_primary = true;
                         break;
                     }

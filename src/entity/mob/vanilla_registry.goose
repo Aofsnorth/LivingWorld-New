@@ -641,7 +641,7 @@ fn vanilla_entity_move_speed(vanilla_id: i32) -> f64 {
         11 => 0.3,    // bee
         14 => 0.23,   // blaze
         16 => 0.25,   // bogged
-        17 => 0.6,    // breeze
+        17 => 0.63,   // breeze
         19 => 0.09,   // camel
         20 => 0.09,   // camel_husk
         21 => 0.3,    // cat
@@ -658,11 +658,11 @@ fn vanilla_entity_move_speed(vanilla_id: i32) -> f64 {
         44 => 0.7,    // ender_dragon
         47 => 0.5,    // evoker
         55 => 0.3,    // fox
-        56 => 0.25,   // frog
+        56 => 1.0,    // frog
         59 => 0.05,   // happy_ghast
         60 => 0.5,    // giant
         62 => 0.7,    // glow_squid
-        63 => 0.4,    // goat
+        63 => 0.2,    // goat
         64 => 0.5,    // guardian
         65 => 0.3,    // hoglin
         67 => 0.225,  // horse
@@ -675,7 +675,7 @@ fn vanilla_entity_move_speed(vanilla_id: i32) -> f64 {
         89 => 1.0,    // nautilus
         92 => 0.3,    // ocelot
         97 => 0.15,   // panda
-        99 => 0.4,    // parrot
+        99 => 0.2,    // parrot
         100 => 0.7,   // phantom
         102 => 0.35,  // piglin
         103 => 0.35,  // piglin_brute
@@ -686,7 +686,7 @@ fn vanilla_entity_move_speed(vanilla_id: i32) -> f64 {
         114 => 0.23,  // sheep
         115 => 0.0,   // shulker
         119 => 0.2,   // skeleton_horse
-        122 => 0.09,  // sniffer
+        122 => 0.1,   // sniffer
         124 => 0.2,   // snow_golem
         127 => 0.3,   // spider
         130 => 0.7,   // squid
@@ -703,7 +703,7 @@ fn vanilla_entity_move_speed(vanilla_id: i32) -> f64 {
         152 => 0.3,   // wolf
         153 => 0.3,   // zoglin
         154 => 0.23,  // zombie
-        155 => 0.2,   // zombie_horse
+        155 => 0.225, // zombie_horse
         156 => 1.1,   // zombie_nautilus
         157 => 0.23,  // zombie_villager
         158 => 0.23,  // zombified_piglin
@@ -814,8 +814,11 @@ fn vanilla_entity_dimensions(vanilla_id: i32) -> f64, f64, f64 {
 fn vanilla_entity_xp_drop(vanilla_id: i32) -> i32 {
     if !is_vanilla_entity_living(vanilla_id) { return 0; }
     return match vanilla_id {
+        2 => 0,     // allay
         5 => 0,     // armor_stand
         10 => 0,    // bat
+        14 => 10,   // blaze
+        17 => 10,   // breeze
         28 => 0,    // copper_golem
         31 => 0,    // creaking
         41 => 10,   // elder_guardian
@@ -827,6 +830,7 @@ fn vanilla_entity_xp_drop(vanilla_id: i32) -> i32 {
         84 => 0,    // mannequin
         103 => 20,  // piglin_brute
         112 => 20,  // ravager
+        115 => 5,   // shulker
         124 => 0,   // snow_golem
         133 => 1,   // sulfur_cube (1 + nextInt(2))
         134 => 0,   // tadpole
@@ -835,6 +839,7 @@ fn vanilla_entity_xp_drop(vanilla_id: i32) -> i32 {
         145 => 0,   // wandering_trader
         146 => 5,   // warden
         149 => 50,  // wither
+        159 => 0,   // player
         _ => if is_vanilla_entity_hostile(vanilla_id) { 5 } else { 2 },
     };
 }

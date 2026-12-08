@@ -110,6 +110,7 @@ fn is_applicable_to_item(ench_id: u8, item_id: u16) -> bool {
     if ench_id == ENCH_VANISHING_CURSE {
         return is_durability_enchantable
             || name == "minecraft:compass"
+            || name == "minecraft:recovery_compass"
             || name == "minecraft:carved_pumpkin"
             || is_skull;
     }
@@ -171,14 +172,42 @@ fn is_applicable_to_item(ench_id: u8, item_id: u16) -> bool {
     return false;
 }
 
+// Vanilla Java 26.3 per-level anvil item cost multiplier for each enchantment.
+fn anvil_item_multiplier(ench_id: u8) -> i32 {
+    return match ench_id {
+        ENCH_PROTECTION => 1,
+        ENCH_FEATHER_FALLING => 1,
+        ENCH_SHARPNESS => 1,
+        ENCH_EFFICIENCY => 1,
+        ENCH_POWER => 1,
+        ENCH_LOYALTY => 1,
+        ENCH_PIERCING => 1,
+        ENCH_QUICK_CHARGE => 1,
+        ENCH_DENSITY => 1,
+        ENCH_LUNGE => 1,
+        ENCH_THORNS => 4,
+        ENCH_SILK_TOUCH => 4,
+        ENCH_INFINITY => 4,
+        ENCH_BINDING_CURSE => 4,
+        ENCH_VANISHING_CURSE => 4,
+        ENCH_CHANNELING => 4,
+        ENCH_BREACH => 4,
+        ENCH_SOUL_SPEED => 8,
+        ENCH_SWIFT_SNEAK => 8,
+        ENCH_WIND_BURST => 8,
+        _ => 2,
+    };
+}
+
 // Combine two EnchantSets using vanilla anvil rules (equal levels promote +1 up to cap;
-// incompatible sacrifice enchants are skipped). Returns (combined_set, xp_level_cost).
+// incompatible sacrifice enchants incur +1 conflict cost and are skipped). Returns (combined_set, xp_level_cost).
 fn anvil_combine(base: EnchantSet, sacrifice: EnchantSet) -> EnchantSet, i32 {
     var out = base;
     var cost: i32 = 0;
     for s in sacrifice.entries {
         let cap = max_level(s.id);
         if cap == 0 || s.level == 0 { continue; }
+        let mult = anvil_item_multiplier(s.id);
         let cur = get_level(out, s.id);
         if cur > 0 {
             var next_i: i32 = if cur == s.level {
@@ -192,12 +221,23 @@ fn anvil_combine(base: EnchantSet, sacrifice: EnchantSet) -> EnchantSet, i32 {
             let next = next_i as u8;
             if next > cur {
                 let _ = set_enchant(out, s.id, next);
-                cost += next_i;
             }
+            cost += next_i * mult;
         } else {
             let clamped = if s.level > cap { cap } else { s.level };
             if set_enchant(out, s.id, clamped) {
-                cost += clamped;
+                cost += clamped * mult;
+            } else {
+                var incompatible = false;
+                for e in out.entries {
+                    if !are_compatible(e.id, s.id) {
+                        incompatible = true;
+                        break;
+                    }
+                }
+                if incompatible {
+                    cost += 1;
+                }
             }
         }
     }

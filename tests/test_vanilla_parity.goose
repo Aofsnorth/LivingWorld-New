@@ -362,9 +362,9 @@ fn test_vanilla_mob_stats() {
     assert(mob::vanilla_entity_max_health(146) == 500.0 && mob::vanilla_entity_move_speed(146) == 0.3);  // warden
     assert(mob::vanilla_entity_max_health(31) == 1.0 && mob::vanilla_entity_move_speed(31) == 0.4);      // creaking
     assert(mob::vanilla_entity_max_health(19) == 32.0 && mob::vanilla_entity_move_speed(19) == 0.09);    // camel
-    assert(mob::vanilla_entity_max_health(122) == 14.0 && mob::vanilla_entity_move_speed(122) == 0.09);  // sniffer
+    assert(mob::vanilla_entity_max_health(122) == 14.0 && mob::vanilla_entity_move_speed(122) == 0.1);   // sniffer
     assert(mob::vanilla_entity_max_health(4) == 12.0 && mob::vanilla_entity_move_speed(4) == 0.14);      // armadillo
-    assert(mob::vanilla_entity_max_health(56) == 10.0 && mob::vanilla_entity_move_speed(56) == 0.25);    // frog
+    assert(mob::vanilla_entity_max_health(56) == 10.0 && mob::vanilla_entity_move_speed(56) == 1.0);     // frog
     assert(mob::vanilla_entity_max_health(59) == 20.0 && mob::vanilla_entity_move_speed(59) == 0.05);    // happy_ghast
     assert(mob::vanilla_entity_max_health(65) == 40.0 && mob::vanilla_entity_move_speed(65) == 0.3);     // hoglin
     assert(mob::vanilla_entity_max_health(153) == 40.0 && mob::vanilla_entity_move_speed(153) == 0.3);   // zoglin
@@ -372,13 +372,13 @@ fn test_vanilla_mob_stats() {
     assert(mob::vanilla_entity_max_health(2) == 20.0 && mob::vanilla_entity_move_speed(2) == 0.1);       // allay
     assert(mob::vanilla_entity_max_health(7) == 14.0 && mob::vanilla_entity_move_speed(7) == 1.0);       // axolotl
     assert(mob::vanilla_entity_max_health(62) == 10.0 && mob::vanilla_entity_move_speed(62) == 0.7);     // glow_squid
-    assert(mob::vanilla_entity_max_health(63) == 10.0 && mob::vanilla_entity_move_speed(63) == 0.4);     // goat
+    assert(mob::vanilla_entity_max_health(63) == 10.0 && mob::vanilla_entity_move_speed(63) == 0.2);     // goat
     assert(mob::vanilla_entity_max_health(47) == 24.0 && mob::vanilla_entity_move_speed(47) == 0.5);     // evoker
     assert(mob::vanilla_entity_max_health(144) == 24.0 && mob::vanilla_entity_move_speed(144) == 0.35);  // vindicator
     assert(mob::vanilla_entity_max_health(142) == 14.0 && mob::vanilla_entity_move_speed(142) == 1.0);   // vex
     assert(mob::vanilla_entity_max_health(36) == 10.0 && mob::vanilla_entity_move_speed(36) == 1.2);     // dolphin
     assert(mob::vanilla_entity_max_health(141) == 30.0 && mob::vanilla_entity_move_speed(141) == 0.25);  // turtle
-    assert(mob::vanilla_entity_max_health(99) == 6.0 && mob::vanilla_entity_move_speed(99) == 0.4);      // parrot
+    assert(mob::vanilla_entity_max_health(99) == 6.0 && mob::vanilla_entity_move_speed(99) == 0.2);      // parrot
     assert(mob::vanilla_entity_max_health(67) == 53.0 && mob::vanilla_entity_move_speed(67) == 0.225);   // horse
     assert(mob::vanilla_entity_max_health(37) == 53.0 && mob::vanilla_entity_move_speed(37) == 0.175);   // donkey
     assert(mob::vanilla_entity_max_health(88) == 53.0 && mob::vanilla_entity_move_speed(88) == 0.175);   // mule
