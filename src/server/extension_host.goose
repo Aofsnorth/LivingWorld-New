@@ -27,6 +27,7 @@ import plugin.bridge;
 
 const EXT_DEFAULT_TICK_BUDGET_NS:  i64 = 2000000; // 2 ms max per-tick extension budget
 const EXT_BREAKER_COOLDOWN_TICKS:  u64 = 200;     // 10 s recovery cooldown at 20 TPS
+const svex_U64_MAX:                u64 = 18446744073709551615;
 const EXT_MAX_SIDECARS:            i64 = 16;      // Fixed-capacity discovered sidecar table
 const EXT_SIDECAR_POLL_MAX_FRAMES: u32 = 8;       // Bounded per-tick IPC frames per sidecar
 const EXT_SIDECAR_STAGED:          u8  = 0;       // Discovered, not yet spawned
@@ -658,7 +659,11 @@ fn ext_host_record_fault(rt: ExtensionRuntime&, owner_idx: u16, current_tick: u6
     let thresh = if rt.manager.fault_threshold > 0 { rt.manager.fault_threshold } else { plugin::DEFAULT_FAULT_THRESHOLD };
     if rt.breakers[idx].fault_streak >= thresh && !rt.breakers[idx].tripped {
         rt.breakers[idx].tripped = true;
-        rt.breakers[idx].cooldown_until_tick = current_tick + EXT_BREAKER_COOLDOWN_TICKS;
+        rt.breakers[idx].cooldown_until_tick = if current_tick > svex_U64_MAX - EXT_BREAKER_COOLDOWN_TICKS {
+            svex_U64_MAX
+        } else {
+            current_tick + EXT_BREAKER_COOLDOWN_TICKS
+        };
         rt.circuit_trips++;
         if plugin::valid_ext_idx(rt.manager, idx) {
             rt.breakers[idx].saved_state = rt.manager.records[idx].state;
