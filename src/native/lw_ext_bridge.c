@@ -636,7 +636,7 @@ static int32_t lw_ext_os_connect_tcp(uint16_t port, lw_ext_proc_t *out) {
         struct pollfd pfd = { fd, POLLOUT, 0 };
         int so_err = 0;
         socklen_t opt_len = (socklen_t)sizeof(so_err);
-        if (errno != EINPROGRESS || poll(&pfd, (nfds_t)1, LW_EXT_TCP_CONNECT_MS) <= 0 ||
+        if ((errno != EINPROGRESS && errno != EINTR) || poll(&pfd, (nfds_t)1, LW_EXT_TCP_CONNECT_MS) <= 0 ||
             (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 ||
             getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &opt_len) != 0 || so_err != 0) {
             close(fd); return LW_EXT_ERR_SPAWN_FAILED;
@@ -686,7 +686,8 @@ static int32_t lw_ext_os_is_alive(lw_ext_proc_t *p) {
     if (p->kind == (uint8_t)LW_EXT_TRANSPORT_STDIO) {
         if (p->proc_exited || p->child_pid <= 0) return 0;
         int st = 0;
-        pid_t r = waitpid(p->child_pid, &st, WNOHANG);
+        pid_t r;
+        do { r = waitpid(p->child_pid, &st, WNOHANG); } while (r < 0 && errno == EINTR);
         if (r == 0) return 1;
         if (r == p->child_pid || (r < 0 && errno == ECHILD)) {
             p->proc_exited = true; p->child_pid = (pid_t)-1; return 0;
@@ -695,7 +696,8 @@ static int32_t lw_ext_os_is_alive(lw_ext_proc_t *p) {
     }
     if (p->kind == (uint8_t)LW_EXT_TRANSPORT_TCP && p->tcp_fd >= 0) {
         uint8_t probe = 0u;
-        ssize_t n = recv(p->tcp_fd, &probe, 1u, MSG_PEEK);
+        ssize_t n;
+        do { n = recv(p->tcp_fd, &probe, 1u, MSG_PEEK); } while (n < 0 && errno == EINTR);
         return (n > 0 || (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))) ? 1 : 0;
     }
     return 0;

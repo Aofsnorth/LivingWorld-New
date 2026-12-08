@@ -178,8 +178,8 @@ fn rp_catalog_register(
 
     let needs_java = edition == PackTargetEdition.JAVA_26_3 || edition == PackTargetEdition.BOTH;
     let needs_bedrock = edition == PackTargetEdition.BEDROCK_26_66 || edition == PackTargetEdition.BOTH;
-    if needs_java && !rp_is_valid_sha1_hex(sha1_hex) { return RP_ERR_INVALID_SHA1; }
-    if needs_bedrock && !rp_is_valid_uuid(uuid) { return RP_ERR_INVALID_UUID; }
+    if (needs_java || sha1_hex.len > 0) && !rp_is_valid_sha1_hex(sha1_hex) { return RP_ERR_INVALID_SHA1; }
+    if (needs_bedrock || uuid.len > 0) && !rp_is_valid_uuid(uuid) { return RP_ERR_INVALID_UUID; }
 
     if rp_catalog_find(cat, pack_id) >= 0 { return RP_ERR_DUPLICATE; }
     if cat.packs.len >= RP_CATALOG_MAX_PACKS { return RP_ERR_FULL; }

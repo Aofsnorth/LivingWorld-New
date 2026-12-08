@@ -399,6 +399,7 @@ int32_t lw_http_async_poll(int64_t job_id, gs_rref resp_out) {
         LONG st = InterlockedCompareExchange(&j->state, 0, 0);
         if (st == 0 || st == 3 || j->job_id != job_id) continue;
         if (st == 1) return -2;
+        if (InterlockedCompareExchange(&j->state, 3, 2) != 2) return -2;
         int32_t status = j->status;
         if (j->resp_buf) {
             if (j->resp_len > 0) gs_bld_append(resp_out, j->resp_buf, (size_t)j->resp_len);
@@ -612,7 +613,7 @@ int32_t lw_tui_poll_key(void) {
 }
 
 void lw_tui_write(lw_sl_u8 data) {
-    if (data.len > 0) {
+    if (data.len > 0 && data.data) {
         fwrite(data.data, 1, (size_t)data.len, stdout);
         fflush(stdout);
     }

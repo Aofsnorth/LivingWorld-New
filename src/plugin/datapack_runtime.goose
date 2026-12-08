@@ -194,6 +194,11 @@ fn dpr_compact_exec_queue(rt: DatapackRuntime&) {
 }
 
 fn datapack_queue_function(rt: DatapackRuntime&, func_id: const u8[:], budget_used: i32&) -> i32 {
+    if budget_used < 0 { budget_used = 0; }
+    if budget_used >= DP_MAX_CMDS_PER_TICK {
+        rt.stats.tick_budget_hits += 1;
+        return 0;
+    }
     let root_idx = datapack_find_function(rt, func_id);
     if root_idx < 0 {
         rt.stats.missing_function_hits += 1;
@@ -215,7 +220,7 @@ fn datapack_queue_function(rt: DatapackRuntime&, func_id: const u8[:], budget_us
         let line_idx: i64 = stack[top].next_line;
         let cur_depth = stack[top].depth;
 
-        if f_idx < 0 || f_idx >= rt.functions.len || line_idx >= rt.functions[f_idx].script.lines.len {
+        if f_idx < 0 || f_idx >= rt.functions.len || line_idx < 0 || line_idx >= rt.functions[f_idx].script.lines.len {
             stack.pop();
             continue;
         }
@@ -230,7 +235,8 @@ fn datapack_queue_function(rt: DatapackRuntime&, func_id: const u8[:], budget_us
                 break;
             }
             budget_used += 1;
-            if (cur_depth as i32) + 1 >= DP_MAX_CALL_DEPTH {
+            let cur_depth_i32: i32 = cur_depth;
+            if cur_depth_i32 + 1 >= DP_MAX_CALL_DEPTH {
                 rt.stats.depth_limit_hits += 1;
                 continue;
             }
@@ -301,11 +307,13 @@ fn datapack_run_tick_tag(rt: DatapackRuntime&) -> i32 {
 }
 
 fn datapack_pending_commands(rt: DatapackRuntime&) -> i64 {
+    if rt.exec_head < 0 { return rt.exec_queue.len; }
     if rt.exec_head >= rt.exec_queue.len { return 0; }
     return rt.exec_queue.len - rt.exec_head;
 }
 
 fn datapack_pop_exec_command(rt: DatapackRuntime&, out_cmd: DatapackExecItem&) -> bool {
+    if rt.exec_head < 0 { rt.exec_head = 0; }
     if rt.exec_head >= rt.exec_queue.len {
         rt.exec_queue.clear();
         rt.exec_head = 0;

@@ -199,6 +199,27 @@ fn ba_parse_int(src: const u8[:], pos: i64&, out_val: i32&) -> bool {
     return true;
 }
 
+fn plba_advance_comma(src: const u8[:], pos: i64&, close_ch: u8) -> i32 {
+    ba_skip_ws(src, pos);
+    if pos < src.len && src[pos] == 44 {
+        pos++;
+        ba_skip_ws(src, pos);
+        if pos >= src.len || src[pos] == close_ch { return -1; }
+        return 1;
+    }
+    return 0;
+}
+
+fn plba_is_safe_script_entry(path: const u8[:]) -> bool {
+    if path.len == 0 || path[0] == 47 || path[0] == 92 || path[path.len - 1] == 47 { return false; }
+    for i in path.len {
+        let c = path[i];
+        if c < 32 || c == 92 || c == 58 { return false; }
+        if (c == 46 || c == 47) && i + 1 < path.len && path[i + 1] == c { return false; }
+    }
+    return true;
+}
+
 fn ba_skip_value(src: const u8[:], pos: i64&, depth: i32) -> bool {
     if depth > BA_MAX_JSON_DEPTH { return false; }
     ba_skip_ws(src, pos);
@@ -209,6 +230,7 @@ fn ba_skip_value(src: const u8[:], pos: i64&, depth: i32) -> bool {
         return ba_parse_str_ex(src, pos, dummy, 128, false);
     }
     if first != 123 && first != 91 {
+        if first == 44 || first == 125 || first == 93 || first == 58 { return false; }
         while pos < src.len {
             let c = src[pos];
             if ba_is_ws(c) || c == 44 || c == 125 || c == 93 { return true; }
@@ -216,7 +238,9 @@ fn ba_skip_value(src: const u8[:], pos: i64&, depth: i32) -> bool {
         }
         return true;
     }
-    var nest: i32 = 0;
+    var stack: u8[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    var nest:  i64    = 0;
+    let limit: i64 = BA_MAX_JSON_DEPTH - depth;
     while pos < src.len {
         let c = src[pos];
         if c == 34 {
@@ -225,11 +249,12 @@ fn ba_skip_value(src: const u8[:], pos: i64&, depth: i32) -> bool {
             continue;
         }
         if c == 123 || c == 91 {
+            if nest >= limit || nest >= 16 { return false; }
+            stack[nest] = if c == 123 { 125 } else { 93 };
             nest++;
-            if depth + nest > BA_MAX_JSON_DEPTH { return false; }
         } else if c == 125 || c == 93 {
+            if nest <= 0 || stack[nest - 1] != c { return false; }
             nest--;
-            if nest < 0 { return false; }
             if nest == 0 { pos++; return true; }
         }
         pos++;
@@ -250,14 +275,9 @@ fn ba_parse_version_array(src: const u8[:], pos: i64&, out: BedrockAddonManifest
         if idx >= 3 || v < 0 || v > 65535 { return false; }
         parts[idx] = v;
         idx++;
-        ba_skip_ws(src, pos);
-        if pos < src.len && src[pos] == 44 {
-            pos++;
-            ba_skip_ws(src, pos);
-            if pos >= src.len || src[pos] == 93 { return false; }
-            continue;
-        }
-        break;
+        let sep = plba_advance_comma(src, pos, 93);
+        if sep < 0 { return false; }
+        if sep == 0 { break; }
     }
     if pos >= src.len || src[pos] != 93 || idx != 3 { return false; }
     pos++;
@@ -288,9 +308,9 @@ fn ba_parse_header(src: const u8[:], pos: i64&, out: BedrockAddonManifest&) -> b
         } else {
             if !ba_skip_value(src, pos, 2) { return false; }
         }
-        ba_skip_ws(src, pos);
-        if pos < src.len && src[pos] == 44 { pos++; continue; }
-        break;
+        let sep = plba_advance_comma(src, pos, 125);
+        if sep < 0 { return false; }
+        if sep == 0 { break; }
     }
     if pos >= src.len || src[pos] != 125 { return false; }
     pos++;
@@ -319,9 +339,9 @@ fn ba_parse_modules(src: const u8[:], pos: i64&, out: BedrockAddonManifest&) -> 
             } else {
                 if !ba_skip_value(src, pos, 3) { return false; }
             }
-            ba_skip_ws(src, pos);
-            if pos < src.len && src[pos] == 44 { pos++; continue; }
-            break;
+            let inner_sep = plba_advance_comma(src, pos, 125);
+            if inner_sep < 0 { return false; }
+            if inner_sep == 0 { break; }
         }
         if pos >= src.len || src[pos] != 125 { return false; }
         pos++;
@@ -332,13 +352,14 @@ fn ba_parse_modules(src: const u8[:], pos: i64&, out: BedrockAddonManifest&) -> 
         } else if bytes_eq_ignore_case(mod_type, "script") || bytes_eq_ignore_case(mod_type, "javascript") {
             out.has_script_module = true;
             if mod_entry.len > 0 {
+                if !plba_is_safe_script_entry(mod_entry) { return false; }
                 out.script_entry.clear();
                 for i in mod_entry.len { out.script_entry.push(mod_entry[i]); }
             }
         }
-        ba_skip_ws(src, pos);
-        if pos < src.len && src[pos] == 44 { pos++; continue; }
-        break;
+        let outer_sep = plba_advance_comma(src, pos, 93);
+        if outer_sep < 0 { return false; }
+        if outer_sep == 0 { break; }
     }
     if pos >= src.len || src[pos] != 93 { return false; }
     pos++;
@@ -378,15 +399,15 @@ fn ba_parse_dependencies(src: const u8[:], pos: i64&, out: BedrockAddonManifest&
             } else {
                 if !ba_skip_value(src, pos, 3) { return false; }
             }
-            ba_skip_ws(src, pos);
-            if pos < src.len && src[pos] == 44 { pos++; continue; }
-            break;
+            let inner_sep = plba_advance_comma(src, pos, 125);
+            if inner_sep < 0 { return false; }
+            if inner_sep == 0 { break; }
         }
         if pos >= src.len || src[pos] != 125 { return false; }
         pos++;
-        ba_skip_ws(src, pos);
-        if pos < src.len && src[pos] == 44 { pos++; continue; }
-        break;
+        let outer_sep = plba_advance_comma(src, pos, 93);
+        if outer_sep < 0 { return false; }
+        if outer_sep == 0 { break; }
     }
     if pos >= src.len || src[pos] != 93 { return false; }
     pos++;
@@ -415,9 +436,9 @@ fn parse_bedrock_manifest_json(json_text: const u8[:], out: BedrockAddonManifest
         } else {
             if !ba_skip_value(json_text, pos, 1) { return false; }
         }
-        ba_skip_ws(json_text, pos);
-        if pos < json_text.len && json_text[pos] == 44 { pos++; continue; }
-        break;
+        let sep = plba_advance_comma(json_text, pos, 125);
+        if sep < 0 { return false; }
+        if sep == 0 { break; }
     }
     if pos >= json_text.len || json_text[pos] != 125 { return false; }
     pos++;

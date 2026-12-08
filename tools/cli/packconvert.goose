@@ -8,6 +8,10 @@ import lw.protocol.resourcepack;
 fn main() {
     let argv = args();
     if argv.len >= 3 && argv[1] != "java" && argv[1] != "bedrock" {
+        if argv[1].len == 0 || argv[2].len == 0 {
+            write_stderr("packconvert: source and destination directories must be non-empty\n");
+            return;
+        }
         let rep = resourcepack::convert_dir(argv[1], argv[2]);
         if !rep.ok {
             write_stderr("packconvert: failed (source directory must contain pack.mcmeta or manifest.json)\n");
@@ -24,11 +28,16 @@ fn main() {
         return;
     }
 
+    if argv.len == 2 && argv[1] != "java" && argv[1] != "bedrock" {
+        write_stderr("Usage: packconvert <src_dir> <dst_dir> | packconvert <java|bedrock> [pack_name]\n");
+        return;
+    }
+
     let mode: const u8[:] = if argv.len > 1 { argv[1] } else { "bedrock" };
     let name: const u8[:] = if argv.len > 2 { argv[2] } else { "LivingWorld Pack" };
     var out: u8[>..] = [];
     if mode == "java" {
-        resourcepack::build_java_pack_mcmeta(name, 55, out);
+        resourcepack::build_java_pack_mcmeta(name, 0, out);
     } else {
         resourcepack::build_bedrock_manifest_json(
             name,

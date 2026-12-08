@@ -80,7 +80,7 @@ extern "C" {
 
 #ifndef LW_CRYPTO_FFI_TYPES_DEFINED
 #define LW_CRYPTO_FFI_TYPES_DEFINED
-#ifndef GOOSE_H
+#if !defined(GOOSE_H) && !defined(GOOSE_H_TEST_SHIM)
 typedef void *gs_rref;
 #endif
 typedef struct lw_csl_u8_s {

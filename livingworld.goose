@@ -21,13 +21,17 @@ extern fn exit_process(code: i32) = "exit";
 
 fn main() {
     let argv = args();
-    var config_path: u8[..128] = "config/config.yml";
+    var config_path: u8[>..] = [];
+    format(config_path, "config/config.yml");
     var show_version = false;
     var debug_chunks = false;
     var no_tui = false;
     var bench_metrics = false;
     var bench_profile = false;
     var max_ticks: i64 = 0;
+    var cli_config_missing = false;
+    var cli_ticks_missing = false;
+    var cli_ticks_invalid = false;
     var cli_mode_set = false;
     var cli_mode:     u8       = config::SERVER_MODE_CROSSPLAY;
     var cli_mode_raw: u8[..64] = "";
@@ -49,15 +53,28 @@ fn main() {
             bench_profile = true;
         } else if a == "--trace-damage" {
             java_proto::g_damage_trace_enabled = true;
-        } else if a == "--config" && i + 1 < argv.len {
-            i++;
-            config_path.clear();
-            let p = argv[i];
-            let n = if p.len < 128 { p.len } else { 128 };
-            for k in n { config_path.push(p[k]); }
-        } else if a == "--ticks" && i + 1 < argv.len {
-            i++;
-            max_ticks = config::parse_i64(argv[i], 0);
+        } else if a == "--config" {
+            if i + 1 < argv.len && argv[i + 1].len > 0 {
+                i++;
+                cli_config_missing = false;
+                config_path.clear();
+                format(config_path, argv[i]);
+            } else {
+                cli_config_missing = true;
+            }
+        } else if a == "--ticks" {
+            if i + 1 < argv.len {
+                i++;
+                let parsed = config::parse_i64(argv[i], -1);
+                if parsed < 0 {
+                    cli_ticks_invalid = true;
+                } else {
+                    max_ticks = parsed;
+                    cli_ticks_invalid = false;
+                }
+            } else {
+                cli_ticks_missing = true;
+            }
         } else if a == "--mode" {
             if i + 1 < argv.len {
                 i++;
@@ -85,6 +102,24 @@ fn main() {
         version::print_version_matrix(lw::LW_APP_VERSION, lw::LW_BUILD_DATE);
         return;
     }
+    if cli_config_missing {
+        logging::err("Server", "missing value for --config");
+        flush_stdout();
+        exit_process(1);
+        return;
+    }
+    if cli_ticks_missing {
+        logging::err("Server", "missing value for --ticks (expected non-negative integer)");
+        flush_stdout();
+        exit_process(1);
+        return;
+    }
+    if cli_ticks_invalid {
+        logging::err("Server", "invalid --ticks value (expected non-negative integer)");
+        flush_stdout();
+        exit_process(1);
+        return;
+    }
     if cli_mode_missing {
         logging::err("Server", "missing value for --mode (expected: java, bedrock, or crossplay)");
         flush_stdout();
@@ -100,7 +135,12 @@ fn main() {
         return;
     }
 
-    let _ = net::init();
+    if net::init() != 0 {
+        logging::err("Server", "failed to initialize network subsystem");
+        flush_stdout();
+        exit_process(1);
+        return;
+    }
 
     // Capture startup logs into the TUI ring buffer before alt-screen enters
     // (1:1 parity with LivingWorld RunTUI setting logStore before s.Start()).
@@ -148,5 +188,9 @@ fn main() {
     rt.use_tui = want_tui;
     rt.bench_metrics = bench_metrics;
     rt.bench_profile = bench_profile;
-    let _ = server::run_loop(rt, w, players, mobs, drop_store, containers, perms, java_srv, plugins, max_ticks);
+    if !server::run_loop(rt, w, players, mobs, drop_store, containers, perms, java_srv, plugins, max_ticks) {
+        flush_stdout();
+        exit_process(1);
+        return;
+    }
 }
