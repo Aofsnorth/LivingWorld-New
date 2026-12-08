@@ -889,7 +889,7 @@ fn dispatch_parity_ops_non_fn(
         return fail_cmd(res, "Unknown /test subcommand");
     }
 
-    // --- /publish [allowCommands] [gamemode] [port] & /unpublish --------------------
+    // --- /publish [allowCommands] [port] & /unpublish (Bedrock form also advertises [gamemode] [port]) ---
     if cmd == "publish" {
         if !check_perm_level(sender, is_console, perms, "publish", permission::OP_LEVEL_OWNER, false) {
             res = deny(res, "publish");
@@ -905,9 +905,17 @@ fn dispatch_parity_ops_non_fn(
             else { return fail_cmd(res, "Expected true or false for allowCommands in /publish"); }
         }
         if nargs >= 2 {
-            let g, ok_g = parse_gamemode(args.tokens[2]);
-            if !ok_g { return fail_cmd(res, "Unknown gamemode in /publish"); }
-            gm = g as u8;
+            let p64, ok_p = parse_strict_i64(args.tokens[2]);
+            if ok_p {
+                if p64 < 0 || p64 > 65535 { return fail_cmd(res, "Invalid port in /publish"); }
+                port = p64 as i32;
+            } else {
+                let g, ok_g = parse_gamemode(args.tokens[2]);
+                if !ok_g {
+                    return fail_cmd(res, if nargs >= 3 { "Unknown gamemode in /publish" } else { "Invalid port in /publish" });
+                }
+                gm = g as u8;
+            }
         }
         if nargs >= 3 {
             let p64, ok_p = parse_strict_i64(args.tokens[3]);

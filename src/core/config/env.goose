@@ -1,8 +1,8 @@
 // Environment variable overrides, ops.txt merging, and config file loader.
 //
 // Public invariants:
-// - Precedence order: `default_config()` -> YAML file -> sibling `ops.txt` merge -> `LIVINGWORLD_*`
-//   (falling back to `LW_*`) environment overrides; empty env values are ignored.
+// - Precedence order: defaults, YAML, environment, then CLI mode. Empty environment values are ignored.
+// - The effective listener mode determines defaults for omitted mechanics and spawn modes.
 // - `load_or_create_file` atomically writes default YAML only when the config file cannot be read.
 // - `ensure_parent_dir` skips bare Windows drive roots (`X:`).
 namespace config;
@@ -90,8 +90,24 @@ fn apply_env_kv(cfg: Config&, key: const u8[:], val: const u8[:]) -> bool {
     return false;
 }
 
-// Apply both LIVINGWORLD_* (1:1 Go parity) and LW_* environment variable overrides.
-fn apply_env_overrides(cfg: Config&) {
+fn apply_startup_overrides(
+    cfg:                Config&,
+    cli_mode:           u8,
+    saw_mechanics_mode: bool = false,
+    saw_spawn_mode:     bool = false,
+) {
+    _env_val_buf.clear();
+    if read_env_pair("LIVINGWORLD_SERVER_MODE", "LW_SERVER_MODE", _env_val_buf) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_SERVER_MODE", _env_val_buf);
+    }
+    if cli_mode != SERVER_MODE_INVALID {
+        cfg.server_mode = cli_mode;
+    }
+    if cfg.server_mode == SERVER_MODE_BEDROCK {
+        if !saw_mechanics_mode { copy_limited(cfg.mechanics_mode, "bedrock"); }
+        if !saw_spawn_mode { copy_limited(cfg.world.spawn_mode, "bedrock"); }
+    }
+
     _env_val_buf.clear();
     if read_env_pair("LIVINGWORLD_SERVER_NAME", "LW_SERVER_NAME", _env_val_buf) {
         let _ = apply_env_kv(cfg, "LIVINGWORLD_SERVER_NAME", _env_val_buf);
@@ -136,10 +152,6 @@ fn apply_env_overrides(cfg: Config&) {
     _env_val_buf.clear();
     if read_env_pair("LIVINGWORLD_MECHANICS_MODE", "LW_MECHANICS_MODE", _env_val_buf) {
         let _ = apply_env_kv(cfg, "LIVINGWORLD_MECHANICS_MODE", _env_val_buf);
-    }
-    _env_val_buf.clear();
-    if read_env_pair("LIVINGWORLD_SERVER_MODE", "LW_SERVER_MODE", _env_val_buf) {
-        let _ = apply_env_kv(cfg, "LIVINGWORLD_SERVER_MODE", _env_val_buf);
     }
     _env_val_buf.clear();
     if read_env_pair("LIVINGWORLD_EXTENSIONS_ENABLED", "LW_EXTENSIONS_ENABLED", _env_val_buf) {
@@ -211,9 +223,9 @@ fn default_yaml(out: u8[>..]&) {
     out.append("pluginsDir: \"\"\n\n");
     out.append("# Default gamemode for first-time players: 0=survival, 1=creative, 2=adventure, 3=spectator\n");
     out.append("defaultGamemode: 0\n\n");
-    out.append("# Server-wide combat & gameplay mechanics mode: java (default) | bedrock\n");
-    out.append("mechanics:\n");
-    out.append("  mode: java # java | bedrock\n\n");
+    out.append("# Default mechanics are Bedrock for Bedrock-only servers and Java otherwise.\n");
+    out.append("# mechanics:\n");
+    out.append("#   mode: java # java | bedrock\n\n");
     out.append("# Operators / admins (also mirrored to ops.txt)\n");
     out.append("ops: []\n\n");
     out.append("world:\n");
@@ -230,7 +242,8 @@ fn default_yaml(out: u8[>..]&) {
     out.append("  autosaveSeconds: 300\n");
     out.append("  difficulty: normal # peaceful | easy | normal | hard\n");
     out.append("  spawnMobs: true\n");
-    out.append("  spawnMode: java # java | bedrock\n");
+    out.append("  # Default spawning is Bedrock for Bedrock-only servers and Java otherwise.\n");
+    out.append("  # spawnMode: java # java | bedrock\n");
     out.append("  dayNightCycle: true\n");
     out.append("  alwaysDay: false\n");
     out.append("  weatherCycle: true\n");
@@ -295,30 +308,29 @@ fn write_default_file(path: const u8[:]) -> bool {
     return write_file_atomic(path, _env_yaml_buf);
 }
 
-fn load_file(path: const u8[:]) -> Config, bool {
+fn load_file(path: const u8[:], cli_mode: u8 = SERVER_MODE_INVALID) -> Config, bool {
     _env_content_buf.clear();
     if !read_file(path, _env_content_buf) {
         var def_cfg = default_config();
         _env_ops_path_buf.clear();
         derive_ops_path(path, _env_ops_path_buf);
         let _ = merge_ops_file(def_cfg, _env_ops_path_buf);
-        apply_env_overrides(def_cfg);
+        apply_startup_overrides(def_cfg, cli_mode);
         return def_cfg, false;
     }
-    var cfg = parse_yaml(_env_content_buf);
+    var cfg = parse_yaml(_env_content_buf, cli_mode);
     for zi in _env_content_buf.len { _env_content_buf[zi] = 0; }
     _env_content_buf.clear();
     _env_ops_path_buf.clear();
     derive_ops_path(path, _env_ops_path_buf);
     let _ = merge_ops_file(cfg, _env_ops_path_buf);
-    apply_env_overrides(cfg);
     return cfg, true;
 }
 
 // Loads config from path; if missing, auto-creates a default YAML file (and parent dirs) first.
 // Returns (config, loaded_from_disk, created_new_file).
-fn load_or_create_file(path: const u8[:]) -> Config, bool, bool {
-    let cfg, ok = load_file(path);
+fn load_or_create_file(path: const u8[:], cli_mode: u8 = SERVER_MODE_INVALID) -> Config, bool, bool {
+    let cfg, ok = load_file(path, cli_mode);
     if ok {
         return cfg, true, false;
     }
@@ -328,7 +340,7 @@ fn load_or_create_file(path: const u8[:]) -> Config, bool, bool {
         return cfg, false, false;
     }
     if write_default_file(path) {
-        let created_cfg, created_ok = load_file(path);
+        let created_cfg, created_ok = load_file(path, cli_mode);
         return created_cfg, created_ok, true;
     }
     return cfg, false, false;

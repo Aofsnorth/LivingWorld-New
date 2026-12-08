@@ -111,6 +111,7 @@ fn effect_id_from_protocol(protocol_id: i32) -> u8 {
 }
 
 fn has_effect(p: Player&, effect_id: u8) -> bool {
+    if effect_id == EFFECT_NONE || effect_id > EFFECT_MAX { return false; }
     for eff in p.effects {
         if eff.effect_id == effect_id && (eff.infinite || eff.duration_ticks > 0) {
             return true;
@@ -121,6 +122,7 @@ fn has_effect(p: Player&, effect_id: u8) -> bool {
 
 // Returns 0-based amplifier if active, or -1 if absent.
 fn effect_amplifier(p: Player&, effect_id: u8) -> i32 {
+    if effect_id == EFFECT_NONE || effect_id > EFFECT_MAX { return -1; }
     for eff in p.effects {
         if eff.effect_id == effect_id && (eff.infinite || eff.duration_ticks > 0) {
             return eff.amplifier;

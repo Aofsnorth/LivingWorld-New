@@ -100,6 +100,14 @@ fn write_translate_component_params(out: u8[>..]&, key: const u8[:], params: con
     end_compound(out);
 }
 
+fn write_translate_component_ints(out: u8[>..]&, key: const u8[:], params: const i32[:]) {
+    begin_network_compound(out);
+    begin_list(out, "with", TAG_INT, params.len as i32);
+    for value in params { binary::write_i32be(out, value); }
+    write_string(out, "translate", key);
+    end_compound(out);
+}
+
 fn write_byte_array(out: u8[>..]&, name: const u8[:], vals: const i8[:]) {
     write_tag_header(out, TAG_BYTE_ARRAY, name);
     binary::write_i32be(out, vals.len as i32);

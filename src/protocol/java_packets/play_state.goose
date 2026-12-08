@@ -450,6 +450,18 @@ fn encode_system_chat_translate_params(
     codec::frame_java_packet(out, CB_PLAY_SYSTEM_CHAT, g_play_state_body);
 }
 
+fn encode_system_chat_translate_ints(
+    out:     u8[>..]&,
+    key:     const u8[:],
+    params:  const i32[:],
+    overlay: bool,
+) {
+    g_play_state_body.clear();
+    nbt::write_translate_component_ints(g_play_state_body, key, params);
+    g_play_state_body.push(if overlay { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_SYSTEM_CHAT, g_play_state_body);
+}
+
 fn encode_login_compression(out: u8[>..]&, threshold: i32) {
     g_play_state_body.clear();
     codec::write_i32(g_play_state_body, threshold);

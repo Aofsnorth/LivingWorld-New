@@ -633,7 +633,11 @@ fn handle_java_chat_cmd(
     if trace_command { damage_trace_command(c.username, cmd_str, false, pmgr); }
     if res.i18n_key.len > 0 {
         _chat_pkt_buf.clear();
-        java_packets::encode_system_chat_translate_params(_chat_pkt_buf, res.i18n_key, res.i18n_params, false);
+        if res.i18n_int_params.len > 0 {
+            java_packets::encode_system_chat_translate_ints(_chat_pkt_buf, res.i18n_key, res.i18n_int_params, false);
+        } else {
+            java_packets::encode_system_chat_translate_params(_chat_pkt_buf, res.i18n_key, res.i18n_params, false);
+        }
         send_conn(c, _chat_pkt_buf);
     } else if res.output.len > 0 {
         _chat_pkt_buf.clear();

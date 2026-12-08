@@ -2377,14 +2377,14 @@ fn test_boats_board_steer_dismount_break_crossplay() {
     assert(pmgr.players[jp_idx].riding_entity_id == -1);
     assert(boat::g_boats[bidx0].passenger_id == -1);
 
-    // Survival bare-hand attacks via SB_PLAY_ATTACK (4 full-charge hits -> break + drop oak boat)
+    // Survival bare-hand attacks via SB_PLAY_ATTACK (5 full-charge hits -> > 40.0 damage -> break + drop oak boat)
     var atk_payload: u8[>..] = [];
     codec::write_i32(atk_payload, boat_eid);
     let drops_before = drops::active_count(drop_store);
-    for hit in 4 {
+    for hit in 5 {
         pmgr.players[jp_idx].attack_ticks = 40;
         java_proto::handle_packet(jsrv, jc, java_packets::SB_PLAY_ATTACK, atk_payload, w, pmgr, perms, drop_store, mobs, containers);
-        if hit < 3 {
+        if hit < 4 {
             assert(boat::find_by_entity_id(boat_eid) >= 0);
         }
     }

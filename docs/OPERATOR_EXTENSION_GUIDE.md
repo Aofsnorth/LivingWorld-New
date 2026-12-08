@@ -28,6 +28,8 @@ Configuration loads in strict order (`src/core/config/env.goose` and `livingworl
 
 Invalid `serverMode` or `--mode` values fail closed at startup with an error log before any sockets are bound.
 
+When mechanics and spawn modes are omitted, Bedrock-only listeners use Bedrock rules. Java-only and crossplay listeners use Java rules. The effective listener mode follows `--mode`, then `LIVINGWORLD_SERVER_MODE` or `LW_SERVER_MODE`, then YAML. Explicit mechanics and spawn settings override these defaults.
+
 ### Common CLI & Environment Examples
 
 ```bash
@@ -117,6 +119,8 @@ Third-party language ecosystems run **out-of-process** as supervised sidecar hos
 - **Framing**: 4-byte little-endian unsigned length prefix (`<I`, `1 <= len <= 16384` bytes, `LW_EXT_MAX_FRAME_BYTES`) + compact UTF-8 JSON envelope (`{"abi":1,"type":"...","seq":N,"body":{}}`).
 - **Limits**: Ring capacity `64` (`LW_EXT_RING_CAP`), max concurrent hosts `16` (`LW_EXT_MAX_HOSTS`).
 - **Envelope types**: `hello`, `discover`, `lifecycle`, `event_dispatch`/`event_result`, `command_dispatch`/`command_result`, `host_action`, and `heartbeat`.
+
+The Bedrock JavaScript sidecar becomes active after acknowledging a successful add-on load. Startup allows up to three seconds per add-on for this reply. An add-on that rejects loading or times out is reported as failed, and its process is closed.
 
 ### Available Reference Bridges (`tools/hosts/`)
 

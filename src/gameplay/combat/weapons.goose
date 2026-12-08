@@ -83,12 +83,12 @@ fn bedrock_weapon_damage(item_name: const u8[:]) -> f64 {
     if name == "iron_hoe" { return 4.0; }
     if name == "diamond_hoe" { return 5.0; }
     if name == "netherite_hoe" { return 6.0; }
-    // Spears
-    if name == "wooden_spear" || name == "golden_spear" { return 1.0; }
-    if name == "stone_spear" || name == "copper_spear" { return 2.0; }
-    if name == "iron_spear" { return 3.0; }
-    if name == "diamond_spear" { return 4.0; }
-    if name == "netherite_spear" { return 5.0; }
+    // Spears (Bedrock jab attacks deal one additional damage vs. Java Edition)
+    if name == "wooden_spear" || name == "golden_spear" { return 2.0; }
+    if name == "stone_spear" || name == "copper_spear" { return 3.0; }
+    if name == "iron_spear" { return 4.0; }
+    if name == "diamond_spear" { return 5.0; }
+    if name == "netherite_spear" { return 6.0; }
     // Special weapons
     if name == "trident" { return 9.0; }
     if name == "mace" { return 6.0; }

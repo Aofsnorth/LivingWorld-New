@@ -38,6 +38,7 @@ import lw.server.tick_state;
 import lw.server.tick_boss_raid;
 import lw.server.tick_world;
 import lw.server.tick_players;
+import test_core;
 
 fn run_all() {
     test_plugin_bus();
@@ -52,6 +53,7 @@ fn run_all() {
     test_java_pose_reach_and_spawn_protection();
     test_java263_give_mob_spawn_and_join_chat_parity();
     test_java263_xp_set_and_container_close_parity();
+    test_java263_command_feedback();
     test_headless_cross_edition_smoke();
     print("[PASS] test_server");
 }
@@ -1358,28 +1360,49 @@ fn test_java263_xp_set_and_container_close_parity() {
     assert(world::get_block(w, 12, 64, 6) == blocks::AIR);
     assert(dstore.items.len == 2);
 
-    // 5. Java 26.3 translatable NBT system chat for commands with i18n_key (/setblock, /fill, /tick).
-    let sb_res = command::dispatch("XpBot", false, "/setblock 2 64 2 minecraft:stone", w, pmgr, perms);
-    assert(sb_res.ok && sb_res.i18n_key == "commands.setblock.success" && sb_res.i18n_params.len == 3);
-    assert(sb_res.i18n_params[0] == "2" && sb_res.i18n_params[1] == "64" && sb_res.i18n_params[2] == "2");
-    var tr_pkt: u8[>..] = [];
-    java_packets::encode_system_chat_translate_params(tr_pkt, sb_res.i18n_key, sb_res.i18n_params, false);
-    let tr_len, tr_o1, tr_ok1 = codec::read_i32(tr_pkt, 0);
-    let tr_pid, _, tr_ok2 = codec::read_i32(tr_pkt, tr_o1);
-    assert(tr_ok1 && tr_ok2 && tr_len > 0 && tr_pid == java_packets::CB_PLAY_SYSTEM_CHAT);
-    var found_key = false;
-    let needle = "commands.setblock.success";
-    if tr_pkt.len >= needle.len {
-        for ti in tr_pkt.len - needle.len + 1 {
-            if tr_pkt[ti..ti + needle.len] == needle {
-                found_key = true;
-                break;
-            }
-        }
-    }
-    assert(found_key);
-
     net::close(cli);
     net::close(srv);
     net::close(lfd);
+}
+
+fn assert_java263_numeric_command_chat(res: const command::CommandResult&, expected_body_hex: const u8[:]) {
+    assert(res.ok && res.i18n_int_params.len > 0);
+    var packet: u8[>..] = [];
+    java_packets::encode_system_chat_translate_ints(packet, res.i18n_key, res.i18n_int_params, false);
+    let frame_len, frame_off, frame_ok = codec::read_i32(packet, 0);
+    let packet_id, id_len, id_ok = codec::read_i32(packet, frame_off);
+    assert(frame_ok && id_ok && frame_len == packet.len - frame_off && packet_id == java_packets::CB_PLAY_SYSTEM_CHAT);
+    var expected_body: u8[>..] = [];
+    test_core::decode_hex(expected_body_hex, expected_body);
+    assert(packet[frame_off + id_len..] == expected_body);
+}
+
+fn test_java263_command_feedback() {
+    var cfg = config::WorldConfig {};
+    cfg.world_type = "superflat";
+    cfg.persistence = false;
+    var w = world::World {};
+    world::init(w, cfg, 12345);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+
+    // Packet bodies from Java 26.3 ClientboundSystemChatPacket.STREAM_CODEC
+    // encoding the official SetBlockCommand, FillCommand and TickCommand replies.
+    let setblock = command::dispatch("", true, "/setblock 2 -60 5 minecraft:stone", w, pmgr, perms);
+    assert(setblock.i18n_params.len == 3);
+    assert(setblock.i18n_params[0] == "2" && setblock.i18n_params[1] == "-60" && setblock.i18n_params[2] == "5");
+    assert_java263_numeric_command_chat(setblock,
+        "0a09000477697468030000000300000002ffffffc4000000050800097472616e736c6174650019636f6d6d616e64732e736574626c6f636b2e737563636573730000");
+
+    let fill = command::dispatch("", true, "/fill 20 -60 20 26 -60 24 minecraft:stone", w, pmgr, perms);
+    assert(fill.i18n_params.len == 1 && fill.i18n_params[0] == "35");
+    assert_java263_numeric_command_chat(fill,
+        "0a090004776974680300000001000000230800097472616e736c6174650015636f6d6d616e64732e66696c6c2e737563636573730000");
+
+    let freeze = command::dispatch("", true, "/tick freeze", w, pmgr, perms);
+    assert(freeze.ok && freeze.i18n_int_params.len == 0 && freeze.i18n_params.len == 0);
+    let step = command::dispatch("", true, "/tick step 2", w, pmgr, perms);
+    assert(step.i18n_params.len == 1 && step.i18n_params[0] == "2");
+    assert_java263_numeric_command_chat(step,
+        "0a090004776974680300000001000000020800097472616e736c617465001a636f6d6d616e64732e7469636b2e737465702e737563636573730000");
 }

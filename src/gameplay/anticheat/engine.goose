@@ -94,6 +94,7 @@ fn record_check_outcome(
     out:   Outcome[>..]&,
 ) -> bool {
     if check < 0 || check >= (NUM_CHECKS as i32) { return false; }
+    if sidx < 0 || sidx >= eng.slots.len { return false; }
     if !is_finite(res.vio) || !(res.vio > 0.0) { return false; }
     let cc = eng.cfg.checks[check];
     if cc.disabled { return false; }

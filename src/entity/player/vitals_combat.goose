@@ -445,7 +445,8 @@ fn update_movement_at_ns_rules(
             && eff_fall > combat::VANILLA_FALL_SAFE_BLOCKS
             && (p.gamemode == 0 || p.gamemode == 2)
             && !has_effect(p, EFFECT_SLOW_FALLING) {
-            let raw = combat::vanilla_fall_damage(eff_fall, 0);
+            // Vanilla 26.3 LivingEntity.calculateFallDamage floors (fall + 1E-6 - safeFall); ceil overstates fractional falls.
+            let raw = floor(eff_fall + 0.000001 - combat::VANILLA_FALL_SAFE_BLOCKS);
             let ff_epf = if p.feather_falling_level > 0 { p.feather_falling_level * 3 } else { 0 };
             fall_dmg = apply_damage_with_epf_cause(p, raw, false, true, ff_epf, "fall");
         }

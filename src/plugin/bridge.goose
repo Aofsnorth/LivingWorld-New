@@ -251,7 +251,7 @@ const SIDECAR_ACT_SET_BLOCK:    u8  = 3;
 const SIDECAR_ACT_SPAWN_ENTITY: u8  = 4;
 const SIDECAR_MAX_LIVE_HOSTS:   i64 = 16;
 const SIDECAR_MAX_ACTIONS:      i64 = 64;
-const SIDECAR_CHAT_WAIT_MS:     i32 = 25;
+const SIDECAR_CHAT_WAIT_NS:     i64 = 25000000;
 
 struct SidecarAction {
     kind:   u8        = SIDECAR_ACT_NONE,
@@ -320,15 +320,16 @@ fn br_append_json_escaped(out: u8[>..]&, s: const u8[:]) {
     }
 }
 
-fn bridge_build_load_addon_json(addon_path: const u8[:], out: u8[>..]&) {
+fn bridge_build_load_addon_json(addon_path: const u8[:], out: u8[>..]&) -> u64 {
     out.clear();
     g_sidecar_rpc_seq += 1;
     format(out, "{\"abi\":1,\"type\":\"load_addon\",\"seq\":", g_sidecar_rpc_seq, ",\"provider\":\"lw.host\",\"body\":{\"path\":\"");
     br_append_json_escaped(out, addon_path);
     out.append("\"}}");
+    return g_sidecar_rpc_seq;
 }
 
-fn bridge_build_chat_event_json(actor: const u8[:], message: const u8[:], out: u8[>..]&) {
+fn bridge_build_chat_event_json(actor: const u8[:], message: const u8[:], out: u8[>..]&) -> u64 {
     out.clear();
     g_sidecar_rpc_seq += 1;
     format(out, "{\"abi\":1,\"type\":\"dispatch_event\",\"seq\":", g_sidecar_rpc_seq, ",\"provider\":\"lw.host\",\"body\":{\"event\":\"chatSend\",\"phase\":\"both\",\"payload\":{\"sender\":{\"id\":\"");
@@ -338,6 +339,7 @@ fn bridge_build_chat_event_json(actor: const u8[:], message: const u8[:], out: u
     out.append("\"},\"message\":\"");
     br_append_json_escaped(out, message);
     out.append("\"}}}");
+    return g_sidecar_rpc_seq;
 }
 
 fn br_ws(c: u8) -> bool {
@@ -458,6 +460,45 @@ fn br_slice_eq(a: const u8[:], b: const u8[:]) -> bool {
     if a.len != b.len { return false; }
     for i in a.len { if a[i] != b[i] { return false; } }
     return true;
+}
+
+fn br_object_field(src: const u8[:], start: i64, key: const u8[:]) -> i64 {
+    var pos = br_skip_ws(src, start);
+    if pos >= src.len || src[pos] != 123 { return -1; }
+    pos += 1;
+    var name: u8[..256] = "";
+    while pos < src.len {
+        if !br_parse_json_str_256(src, pos, name, pos) { return -1; }
+        pos = br_skip_ws(src, pos);
+        if pos >= src.len || src[pos] != 58 { return -1; }
+        pos = br_skip_ws(src, pos + 1);
+        if br_slice_eq(name, key) { return pos; }
+        pos = br_skip_ws(src, br_skip_json_val(src, pos));
+        if pos >= src.len || src[pos] != 44 { return -1; }
+        pos += 1;
+    }
+    return -1;
+}
+
+fn br_field_is(src: const u8[:], pos: i64, value: const u8[:]) -> bool {
+    return pos >= 0 && pos < src.len && br_slice_eq(src[pos..br_skip_json_val(src, pos)], value);
+}
+
+fn br_reply_type(frame: const u8[:], seq: u64) -> i64 {
+    if frame.len > BRIDGE_MAX_FRAME_BYTES || !br_field_is(frame, br_object_field(frame, 0, "abi"), "1") { return -1; }
+    var seq_text: u8[>..] = [];
+    format(seq_text, seq);
+    if !br_field_is(frame, br_object_field(frame, 0, "seq"), seq_text) { return -1; }
+    return br_object_field(frame, 0, "type");
+}
+
+// Returns 1 for a successful load, -1 for a rejected load, and 0 for unrelated replies.
+fn bridge_load_addon_reply(frame: const u8[:], seq: u64) -> i32 {
+    let type_pos = br_reply_type(frame, seq);
+    if br_field_is(frame, type_pos, "\"error\"") { return -1; }
+    if !br_field_is(frame, type_pos, "\"load_addon_result\"") { return 0; }
+    let body = br_object_field(frame, 0, "body");
+    return if body >= 0 && br_field_is(frame, br_object_field(frame, body, "ok"), "true") { 1 } else { -1 };
 }
 
 fn br_copy_64(dst: u8[..64]&, src: const u8[:]) {
@@ -600,25 +641,29 @@ fn bridge_dispatch_chat_event(actor: const u8[:], message: const u8[:]) -> bool 
     if g_live_sidecar_handles.len == 0 { return true; }
     var req:   u8[>..] = [];
     var reply: u8[>..] = [];
-    bridge_build_chat_event_json(actor, message, req);
+    let seq = bridge_build_chat_event_json(actor, message, req);
     var cancelled_any = false;
     for i in g_live_sidecar_handles.len {
         let h = g_live_sidecar_handles[i];
         if h <= 0 || lw_ext_host_is_alive(h) <= 0 { continue; }
         if lw_ext_host_push_outbound(h, req) != BRIDGE_OK { continue; }
         var got_reply = false;
-        for attempt in SIDECAR_CHAT_WAIT_MS {
-            let _ = lw_ext_host_poll_io(h, 4);
+        let start_ns = clock_ns();
+        while clock_ns() - start_ns < SIDECAR_CHAT_WAIT_NS {
+            if lw_ext_host_poll_io(h, 4) < 0 { break; }
             reply.clear();
             while lw_ext_host_pop_inbound(h, reply) == BRIDGE_OK {
                 var cflag = false;
                 let _ = bridge_parse_inbound_frame(reply, cflag);
-                if cflag { cancelled_any = true; }
-                got_reply = true;
+                let type_pos = br_reply_type(reply, seq);
+                if br_field_is(reply, type_pos, "\"dispatch_event_result\"") || br_field_is(reply, type_pos, "\"event_result\"") {
+                    if cflag { cancelled_any = true; }
+                    got_reply = true;
+                }
                 reply.clear();
             }
             if got_reply { break; }
-            if attempt + 1 < SIDECAR_CHAT_WAIT_MS { sleep_ms(1); }
+            sleep_ms(1);
         }
     }
     return !cancelled_any;

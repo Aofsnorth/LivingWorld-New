@@ -305,7 +305,7 @@ fn damage_boat(bidx: i64, amount: f32, instant_break: bool, origin: u8) -> bool,
     let bdim = g_boats[bidx].dim;
     let hit_amt: f32 = if is_finite_f32(amount) && amount > 0.0 { amount } else { 1.0 };
     g_boats[bidx].damage += hit_amt * 10.0;
-    if !instant_break && g_boats[bidx].damage < BOAT_BREAK_THRESHOLD {
+    if !instant_break && g_boats[bidx].damage <= BOAT_BREAK_THRESHOLD {
         push_event(SyncEvent {
             kind:      EV_HURT,
             origin:    origin,

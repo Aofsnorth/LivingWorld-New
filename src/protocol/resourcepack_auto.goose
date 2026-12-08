@@ -108,8 +108,8 @@ fn is_boss_cooldown_archive(archive: const u8[:]) -> bool {
     return p_ok && b_ok && uuid_bytes_eq(p_ub, b_ub);
 }
 
-const RP_CACHE_DIR:        const u8[:] = ".cache/resourcepacks";
-const RP_CACHE_SAMPLE_LEN: i64         = 65536;
+const RP_CACHE_DIR:    const u8[:] = ".cache/resourcepacks";
+const RP_CACHE_HEADER: const u8[:] = "v2\n";
 
 var g_rp_cache_hits:   i64 = 0;
 var g_rp_cache_misses: i64 = 0;
@@ -117,18 +117,6 @@ var g_rp_cache_misses: i64 = 0;
 fn rp_cache_reset_stats() {
     g_rp_cache_hits = 0;
     g_rp_cache_misses = 0;
-}
-
-fn rp_cache_fingerprint(data: const u8[:]) -> u32, u32, u32 {
-    if data.len == 0 { return 0, 0, 0; }
-    let head_end = if data.len < RP_CACHE_SAMPLE_LEN { data.len } else { RP_CACHE_SAMPLE_LEN };
-    let crc_head = net::crc32(data[..head_end]);
-    let mid_start = if data.len > RP_CACHE_SAMPLE_LEN { (data.len - RP_CACHE_SAMPLE_LEN) / 2 } else { 0 };
-    let mid_end = if mid_start + RP_CACHE_SAMPLE_LEN < data.len { mid_start + RP_CACHE_SAMPLE_LEN } else { data.len };
-    let crc_mid = net::crc32(data[mid_start..mid_end]);
-    let tail_start = if data.len > RP_CACHE_SAMPLE_LEN { data.len - RP_CACHE_SAMPLE_LEN } else { 0 };
-    let crc_tail = net::crc32(data[tail_start..]);
-    return crc_head, crc_mid, crc_tail;
 }
 
 fn rp_cache_paths(rel_path: const u8[:], target_tag: const u8[:], meta_out: u8[>..]&, zip_out: u8[>..]&) {
@@ -154,30 +142,25 @@ fn rp_cache_paths(rel_path: const u8[:], target_tag: const u8[:], meta_out: u8[>
 
 fn rp_cache_parse_i64_line(text: const u8[:], pos: i64&) -> i64, bool {
     var i = pos;
-    if i >= text.len { return 0, false; }
+    if i >= text.len || text[i] == '\n' { return 0, false; }
     var acc: i64 = 0;
-    var digits = 0;
-    while i < text.len && text[i] != '\n' && text[i] != '\r' {
+    while i < text.len && text[i] != '\n' {
         let ch = text[i];
         if ch < '0' || ch > '9' { return 0, false; }
         let d: i64 = ch - '0';
         if acc > (9223372036854775807 - d) / 10 { return 0, false; }
         acc = acc * 10 + d;
-        digits++;
         i++;
     }
-    while i < text.len && (text[i] == '\r' || text[i] == '\n') { i++; }
-    pos = i;
-    return acc, digits > 0;
+    if i == text.len { return 0, false; }
+    pos = i + 1;
+    return acc, true;
 }
 
 fn rp_cache_try_load(
     rel_path:    const u8[:],
     target_tag:  const u8[:],
-    src_len:     i64,
-    crc_head:    u32,
-    crc_mid:     u32,
-    crc_tail:    u32,
+    source_hash: const u8[:],
     rem_budget:  i64,
     out_zip:     u8[>..]&,
     out_skipped: i64&,
@@ -189,22 +172,25 @@ fn rp_cache_try_load(
     rp_cache_paths(rel_path, target_tag, meta_path, zip_path);
     if !file_exists(meta_path) || !file_exists(zip_path) { return false; }
     var meta: u8[>..] = [];
-    let mn = read_file(meta_path, 0, 256, meta);
-    if mn < 10 || meta.len < 3 || meta[0] != 'v' || meta[1] != '1' || meta[2] != '\n' { return false; }
-    var pos: i64 = 3;
-    let c_len, ok1 = rp_cache_parse_i64_line(meta, pos);
-    let c_h, ok2 = rp_cache_parse_i64_line(meta, pos);
-    let c_m, ok3 = rp_cache_parse_i64_line(meta, pos);
-    let c_t, ok4 = rp_cache_parse_i64_line(meta, pos);
-    let c_sk, ok5 = rp_cache_parse_i64_line(meta, pos);
-    if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 { return false; }
-    if c_len != src_len || c_h != crc_head || c_m != crc_mid || c_t != crc_tail {
+    let meta_cap = 256;
+    let mn = read_file(meta_path, 0, meta_cap + 1, meta);
+    let source_hash_start = RP_CACHE_HEADER.len;
+    let source_hash_end = source_hash_start + PACK_SHA256_HEX_LEN;
+    let zip_hash_start = source_hash_end + 1;
+    let zip_hash_end = zip_hash_start + PACK_SHA256_HEX_LEN;
+    if mn <= zip_hash_end || mn > meta_cap || mn != meta.len
+        || meta[..source_hash_start] != RP_CACHE_HEADER
+        || meta[source_hash_end] != '\n' || meta[zip_hash_end] != '\n'
+        || meta[source_hash_start..source_hash_end] != source_hash {
         return false;
     }
+    var pos = zip_hash_end + 1;
+    let zip_size, size_ok = rp_cache_parse_i64_line(meta, pos);
+    let skipped, skipped_ok = rp_cache_parse_i64_line(meta, pos);
     let cap = if rem_budget < MAX_PACK_ARCHIVE_BYTES { rem_budget } else { MAX_PACK_ARCHIVE_BYTES };
-    if cap <= 0 { return false; }
-    let zn = read_file(zip_path, 0, cap + 1, out_zip);
-    if zn < 22 || zn > cap || out_zip.len > cap {
+    if !size_ok || !skipped_ok || pos != meta.len || zip_size < 22 || zip_size > cap { return false; }
+    let zn = read_file(zip_path, 0, zip_size + 1, out_zip);
+    if zn != zip_size || out_zip.len != zip_size {
         out_zip.clear();
         return false;
     }
@@ -212,42 +198,59 @@ fn rp_cache_try_load(
         out_zip.clear();
         return false;
     }
-    out_skipped = c_sk;
+    var zip_hash: u8[>..] = [];
+    net::sha256_hex(out_zip, zip_hash);
+    if zip_hash != meta[zip_hash_start..zip_hash_end] {
+        out_zip.clear();
+        return false;
+    }
+    out_skipped = skipped;
     return true;
 }
 
 fn rp_cache_store(
-    rel_path:   const u8[:],
-    target_tag: const u8[:],
-    src_len:    i64,
-    crc_head:   u32,
-    crc_mid:    u32,
-    crc_tail:   u32,
-    skipped:    i64,
-    zip_bytes:  const u8[:],
+    rel_path:    const u8[:],
+    target_tag:  const u8[:],
+    source_hash: const u8[:],
+    skipped:     i64,
+    zip_bytes:   const u8[:],
 ) {
     if zip_bytes.len < 22 || zip_bytes.len > MAX_PACK_ARCHIVE_BYTES { return; }
+    var zip_hash: u8[>..] = [];
+    net::sha256_hex(zip_bytes, zip_hash);
     make_dir_all(RP_CACHE_DIR);
     var meta_path: u8[>..] = [];
     var zip_path:  u8[>..] = [];
     rp_cache_paths(rel_path, target_tag, meta_path, zip_path);
     if !write_file_atomic(zip_path, zip_bytes) { return; }
     var meta: u8[>..] = [];
-    format(
-        meta,
-        "v1\n",
-        src_len,
-        "\n",
-        crc_head,
-        "\n",
-        crc_mid,
-        "\n",
-        crc_tail,
-        "\n",
-        skipped,
-        "\n",
-    );
+    // Bind the ZIP to its metadata even if the two atomic writes are interrupted.
+    format(meta, RP_CACHE_HEADER, source_hash, "\n", zip_hash, "\n", zip_bytes.len, "\n", skipped, "\n");
     let _ = write_file_atomic(meta_path, meta);
+}
+
+fn rp_convert_pack_cached(
+    path:       const u8[:],
+    original:   const u8[:],
+    members:    const PackZipMember[:],
+    source:     PackEdition,
+    rem_budget: i64,
+    converted:  u8[>..]&,
+) -> bool, i64 {
+    let target_tag = if source == PackEdition.Java { "bedrock" } else { "java" };
+    var source_hash: u8[>..] = [];
+    net::sha256_hex(original, source_hash);
+    var skipped: i64 = 0;
+    if rp_cache_try_load(path, target_tag, source_hash, rem_budget, converted, skipped) {
+        g_rp_cache_hits++;
+        return true, skipped;
+    }
+    g_rp_cache_misses++;
+    let report = convert_pack_zip(original, members, source, converted);
+    if report.ok {
+        rp_cache_store(path, target_tag, source_hash, report.skipped, converted);
+    }
+    return report.ok, report.skipped;
 }
 
 fn prepare_local_pack_for_editions(
@@ -286,27 +289,12 @@ fn prepare_local_pack_for_editions(
     // ELM-02: Do not push Java-cooldown BossEvent UI pack under Bedrock-native combat mechanics.
     if is_boss_cooldown_pack && combat::is_bedrock_mechanics() { return; }
 
-    let crc_h, crc_m, crc_t = rp_cache_fingerprint(original);
-
     if want_java && !is_boss_cooldown_pack {
         if source == PackEdition.Java {
             log_pack_result(entry.path, source, register_hosted_java_zip(reg, original, java_base_url, entry.required));
         } else {
             var converted: u8[>..] = [];
-            var skipped:   i64     = 0;
-            var conv_ok = false;
-            if rp_cache_try_load(entry.path, "java", original.len, crc_h, crc_m, crc_t, pack_blob_remaining(reg), converted, skipped) {
-                g_rp_cache_hits++;
-                conv_ok = true;
-            } else {
-                g_rp_cache_misses++;
-                let report = convert_pack_zip(original, members, source, converted);
-                conv_ok = report.ok;
-                skipped = report.skipped;
-                if conv_ok {
-                    rp_cache_store(entry.path, "java", original.len, crc_h, crc_m, crc_t, skipped, converted);
-                }
-            }
+            let conv_ok, skipped = rp_convert_pack_cached(entry.path, original, members, source, pack_blob_remaining(reg), converted);
             let ok = conv_ok && register_hosted_java_zip(reg, converted, java_base_url, entry.required);
             log_pack_result(entry.path, PackEdition.Java, ok, skipped);
         }
@@ -322,20 +310,7 @@ fn prepare_local_pack_for_editions(
             );
         } else {
             var converted: u8[>..] = [];
-            var skipped:   i64     = 0;
-            var conv_ok = false;
-            if rp_cache_try_load(entry.path, "bedrock", original.len, crc_h, crc_m, crc_t, pack_blob_remaining(reg), converted, skipped) {
-                g_rp_cache_hits++;
-                conv_ok = true;
-            } else {
-                g_rp_cache_misses++;
-                let report = convert_pack_zip(original, members, source, converted);
-                conv_ok = report.ok;
-                skipped = report.skipped;
-                if conv_ok {
-                    rp_cache_store(entry.path, "bedrock", original.len, crc_h, crc_m, crc_t, skipped, converted);
-                }
-            }
+            let conv_ok, skipped = rp_convert_pack_cached(entry.path, original, members, source, pack_blob_remaining(reg), converted);
             let ok = conv_ok && register_native_bedrock_zip(reg, converted, "", entry.required, bedrock_base);
             log_pack_result(entry.path, PackEdition.Bedrock, ok, skipped);
         }

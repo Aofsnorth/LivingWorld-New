@@ -234,7 +234,7 @@ fn encode_ely_tex_val(skin_url: const u8[:], cape_url: const u8[:], slim: bool, 
     if slim {
         g_sf_ely_pl.append("\",\"metadata\":{\"model\":\"slim\"}}");
     } else {
-        g_sf_ely_pl.append("\"}}");
+        g_sf_ely_pl.append("\"}");
     }
     if cape_url.len > 0 {
         g_sf_ely_pl.append(",\"CAPE\":{\"url\":\"");

@@ -4,7 +4,7 @@
 // - Total, panic-free parsers: invalid integers, floats, or booleans return caller-provided `fallback`.
 // - `parse_i64` guards against signed 64-bit overflow (including `i64::MIN`); `parse_f64` caps exponent loops at 308.
 // - `parse_yaml` starts from `default_config()`, caps `resource_packs.entries` at 32, normalizes
-//   `mechanics_mode`/`spawn_mode` to `"bedrock"` or `"java"`, and applies environment overrides last.
+//   `mechanics_mode`/`spawn_mode` and resolves startup overrides.
 namespace config;
 
 import std;
@@ -202,7 +202,7 @@ fn parse_bool(s: const u8[:], fallback: bool) -> bool {
     return fallback;
 }
 
-fn parse_yaml(text: const u8[:]) -> Config {
+fn parse_yaml(text: const u8[:], cli_mode: u8 = SERVER_MODE_INVALID) -> Config {
     var cfg = default_config();
     var section:         i32 = 0;    // 0=root, 1=world, 2=java, 3=bedrock, 4=mechanics, 5=resourcePacks, 6=extensions
     var subsec:          i32 = 0;    // 0=none, 1=ops/pack, 2=world.spawn, 3=world.weatherDurations, 100..111=extensions.providers
@@ -464,12 +464,6 @@ fn parse_yaml(text: const u8[:]) -> Config {
             }
         }
     }
-    // ELM-01: bedrock-only server mode auto-defaults mechanics_mode and world.spawn_mode to "bedrock"
-    // unless explicitly configured in YAML (env overrides below still win).
-    if cfg.server_mode == SERVER_MODE_BEDROCK {
-        if !saw_mechanics_mode { copy_limited(cfg.mechanics_mode, "bedrock"); }
-        if !saw_spawn_mode { copy_limited(cfg.world.spawn_mode, "bedrock"); }
-    }
-    apply_env_overrides(cfg);
+    apply_startup_overrides(cfg, cli_mode, saw_mechanics_mode, saw_spawn_mode);
     return cfg;
 }

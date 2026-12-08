@@ -32,6 +32,7 @@ const EXT_BREAKER_COOLDOWN_TICKS:  u64 = 200;     // 10 s recovery cooldown at 2
 const svex_U64_MAX:                u64 = 18446744073709551615;
 const EXT_MAX_SIDECARS:            i64 = 16;      // Fixed-capacity discovered sidecar table
 const EXT_SIDECAR_POLL_MAX_FRAMES: u32 = 8;       // Bounded per-tick IPC frames per sidecar
+const EXT_JS_LOAD_TIMEOUT_NS:      i64 = 3000000000;
 const EXT_SIDECAR_STAGED:          u8  = 0;       // Discovered, not yet spawned
 const EXT_SIDECAR_RUNNING:         u8  = 1;       // Active stdio subprocess attached
 const EXT_SIDECAR_FAILED:          u8  = 2;       // Spawn or IPC failed (host_handle == -1)
@@ -458,6 +459,29 @@ fn ext_sidecar_build_cmd(desc: const SidecarDescriptor&, out_cmd: u8[>..]&, err_
     return plugin::BRIDGE_OK;
 }
 
+fn ext_load_js_addon(handle: i32, addon_root: const u8[:]) -> const u8[:] {
+    var request: u8[>..] = [];
+    var reply:   u8[>..] = [];
+    let seq = plugin::bridge_build_load_addon_json(addon_root, request);
+    if plugin::lw_ext_host_push_outbound(handle, request) != plugin::BRIDGE_OK { return "failed to send JavaScript add-on load request"; }
+    let start_ns = clock_ns();
+    while clock_ns() - start_ns < EXT_JS_LOAD_TIMEOUT_NS {
+        if plugin::lw_ext_host_poll_io(handle, 4) < 0 { return "JavaScript add-on IPC failed during load"; }
+        while plugin::lw_ext_host_pop_inbound(handle, reply) == plugin::BRIDGE_OK {
+            let result = plugin::bridge_load_addon_reply(reply, seq);
+            if result < 0 { return "JavaScript sidecar rejected add-on load"; }
+            if result > 0 {
+                var cancelled = false;
+                let _ = plugin::bridge_parse_inbound_frame(reply, cancelled);
+                return "";
+            }
+        }
+        if plugin::lw_ext_host_is_alive(handle) <= 0 { return "JavaScript sidecar exited during add-on load"; }
+        sleep_ms(5);
+    }
+    return "JavaScript add-on load timed out";
+}
+
 // Fail-safe stdio spawn for a staged sidecar; guarded against double-spawn (`host_handle >= 0`).
 fn ext_host_spawn_sidecar(rt: ExtensionRuntime&, sidecar_idx: i64) -> bool {
     if sidecar_idx < 0 || sidecar_idx >= rt.sidecars.len || !rt.sidecars[sidecar_idx].active || rt.sidecars[sidecar_idx].host_handle >= 0 { return false; }
@@ -470,6 +494,14 @@ fn ext_host_spawn_sidecar(rt: ExtensionRuntime&, sidecar_idx: i64) -> bool {
     let rc = plugin::lw_ext_host_spawn_stdio(handle, cmdline, rt.sidecars[sidecar_idx].root_path);
     if rc != plugin::BRIDGE_OK { ext_sidecar_close_handle(handle); ext_sidecar_fail(rt, sidecar_idx, rc, "failed to spawn sidecar stdio process"); return false; }
     if plugin::lw_ext_host_is_alive(handle) <= 0 { ext_sidecar_close_handle(handle); ext_sidecar_fail(rt, sidecar_idx, plugin::BRIDGE_ERR_EOF, "sidecar exited immediately on startup"); return false; }
+    if plugin::disc_eq_ci(rt.sidecars[sidecar_idx].protocol, "lw.js_script_host") && rt.sidecars[sidecar_idx].data_file.len > 0 {
+        let load_error = ext_load_js_addon(handle, rt.sidecars[sidecar_idx].data_file);
+        if load_error.len > 0 {
+            ext_sidecar_close_handle(handle);
+            ext_sidecar_fail(rt, sidecar_idx, plugin::BRIDGE_ERR_SPAWN_FAILED, load_error);
+            return false;
+        }
+    }
     rt.sidecars[sidecar_idx].host_handle = handle;
     rt.sidecars[sidecar_idx].spawned = true;
     rt.sidecars[sidecar_idx].status = EXT_SIDECAR_RUNNING;
@@ -477,23 +509,6 @@ fn ext_host_spawn_sidecar(rt: ExtensionRuntime&, sidecar_idx: i64) -> bool {
     rt.sidecars[sidecar_idx].last_error.clear();
     rt.sidecars_running++;
     plugin::bridge_register_live_host(handle);
-    if plugin::disc_eq_ci(rt.sidecars[sidecar_idx].protocol, "lw.js_script_host") && rt.sidecars[sidecar_idx].data_file.len > 0 {
-        var load_req: u8[>..] = [];
-        var load_rep: u8[>..] = [];
-        plugin::bridge_build_load_addon_json(rt.sidecars[sidecar_idx].data_file, load_req);
-        if plugin::lw_ext_host_push_outbound(handle, load_req) == plugin::BRIDGE_OK {
-            for attempt in 40 {
-                let _ = plugin::lw_ext_host_poll_io(handle, 4);
-                load_rep.clear();
-                if plugin::lw_ext_host_pop_inbound(handle, load_rep) == plugin::BRIDGE_OK {
-                    var cflag = false;
-                    let _ = plugin::bridge_parse_inbound_frame(load_rep, cflag);
-                    break;
-                }
-                if attempt + 1 < 40 { sleep_ms(5); }
-            }
-        }
-    }
     var imsg: u8[>..] = [];
     format(imsg, "Sidecar spawned: ", rt.sidecars[sidecar_idx].id, " (handle=", handle, ", runtime=", rt.sidecars[sidecar_idx].runtime, ")");
     logging::info("extensions", imsg);

@@ -3,6 +3,12 @@
 > **Program Targets (re-verified 2026-12-07 against `main @ 3fee7e9` + VP Waves 1–8 working tree)**: Java `26.3` (protocol `777`, data version `5023`, data pack `121.0`, resource pack `97.1`) and Bedrock `26.66` (`1.26.66`, protocol `2225`, `Mojang/bedrock-protocol-docs` tag `v1.26.66`).
 > **Rules**: `AGENTS.md` + `docs/SUBAGENT_RULES.md`. Every WP has its brief + final report in `docs/work/<WP>.md`.
 
+## 2026-12-08 — Server Startup Follow-Up
+
+- JavaScript add-ons wait for a successful load reply before becoming active. Chat cancellation uses the matching event reply. The regression covers delayed initialization, cancellation, and a rejected import. The Windows job for `0a5cb55` failed the original cancellation test. [GitHub Actions job](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/48007196828/job/147276162572)
+- Omitted mechanics and spawn rules follow the final listener mode after YAML, environment, and CLI resolution. Explicit rules retain their precedence.
+- Conversion cache metadata now records SHA-256 digests of the source and converted ZIP and the exact converted size. The startup test verifies a warm hit and regeneration after archive truncation, same-length archive corruption, and a same-length source change.
+
 ## 2026-12-08 — Native Crypto Deduplication & Hardening (`CRYPTO-03/05`), Pack Cache (`RPC-03`), Live Extensions (`EXT-01..04`) & Java Translatable Command Chat
 
 - **Native Crypto Deduplication & Verification (`CRYPTO-03`, `CRYPTO-05`)**:

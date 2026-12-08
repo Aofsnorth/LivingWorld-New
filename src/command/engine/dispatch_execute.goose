@@ -98,6 +98,16 @@ fn unwrap_return_cmd(
     }
 }
 
+// Narrow an i64 command result to the i32 stored by /execute store result with an
+// explicit range invariant (Java (int)-cast wrap), then a checked conversion.
+fn wrap_i64_to_i32(v: i64) -> i32 {
+    let low = v & 4294967295;
+    if low >= 2147483648 {
+        return (low - 4294967296) as i32;
+    }
+    return low as i32;
+}
+
 fn dispatch_execute_impl(
     cmd:        const u8[:],
     args:       ArgList&,
@@ -671,7 +681,7 @@ fn dispatch_execute_impl(
                 rval = if sub_res.arg_i32 != 0 {
                     sub_res.arg_i32
                 } else if sub_res.arg_i64 != 0 {
-                    sub_res.arg_i64 as! i32
+                    wrap_i64_to_i32(sub_res.arg_i64)
                 } else {
                     0
                 };

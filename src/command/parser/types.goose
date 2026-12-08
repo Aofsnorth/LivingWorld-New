@@ -65,29 +65,32 @@ struct ExecOverride {
 
 var g_exec_override = ExecOverride {};
 
+const MAX_I18N_PARAMS: i64 = 4;
+
 struct CommandResult {
-    ok:             bool              = true,
-    request_stop:   bool              = false,
-    output:         u8[..512]         = "",
-    i18n_key:       u8[..64]          = "",
-    i18n_params:    u8[..64][..4]     = [],
-    extra_i18n_key: u8[..64]          = "",
-    action:         CommandActionKind = CommandActionKind.None,
-    target_name:    u8[..32]          = "",
-    extra_text:     u8[..160]         = "",
-    arg_i32:        i32               = 0,
-    arg_i64:        i64               = 0,
-    block_id:       u16               = 0,
-    x1:             i32               = 0,
-    y1:             i32               = 0,
-    z1:             i32               = 0,
-    x2:             i32               = 0,
-    y2:             i32               = 0,
-    z2:             i32               = 0,
-    fx:             f64               = 0.0,
-    fy:             f64               = 0.0,
-    fz:             f64               = 0.0,
-    dim:            i32               = 0,
+    ok:              bool                        = true,
+    request_stop:    bool                        = false,
+    output:          u8[..512]                   = "",
+    i18n_key:        u8[..64]                    = "",
+    i18n_params:     u8[..64][..MAX_I18N_PARAMS] = [],
+    i18n_int_params: i32[..MAX_I18N_PARAMS]      = [],
+    extra_i18n_key:  u8[..64]                    = "",
+    action:          CommandActionKind           = CommandActionKind.None,
+    target_name:     u8[..32]                    = "",
+    extra_text:      u8[..160]                   = "",
+    arg_i32:         i32                         = 0,
+    arg_i64:         i64                         = 0,
+    block_id:        u16                         = 0,
+    x1:              i32                         = 0,
+    y1:              i32                         = 0,
+    z1:              i32                         = 0,
+    x2:              i32                         = 0,
+    y2:              i32                         = 0,
+    z2:              i32                         = 0,
+    fx:              f64                         = 0.0,
+    fy:              f64                         = 0.0,
+    fz:              f64                         = 0.0,
+    dim:             i32                         = 0,
 }
 
 struct ArgList {
@@ -110,27 +113,30 @@ fn copy_i18n64(src: const u8[:]) -> u8[..64] {
 fn set_i18n0(res: CommandResult&, key: const u8[:]) {
     res.i18n_key = copy_i18n64(key);
     res.i18n_params.clear();
+    res.i18n_int_params.clear();
 }
 
 fn set_i18n1(res: CommandResult&, key: const u8[:], p0: const u8[:]) {
-    res.i18n_key = copy_i18n64(key);
-    res.i18n_params.clear();
+    set_i18n0(res, key);
     res.i18n_params.push(copy_i18n64(p0));
 }
 
 fn set_i18n2(res: CommandResult&, key: const u8[:], p0: const u8[:], p1: const u8[:]) {
-    res.i18n_key = copy_i18n64(key);
-    res.i18n_params.clear();
+    set_i18n0(res, key);
     res.i18n_params.push(copy_i18n64(p0));
     res.i18n_params.push(copy_i18n64(p1));
 }
 
-fn set_i18n3(res: CommandResult&, key: const u8[:], p0: const u8[:], p1: const u8[:], p2: const u8[:]) {
-    res.i18n_key = copy_i18n64(key);
-    res.i18n_params.clear();
-    res.i18n_params.push(copy_i18n64(p0));
-    res.i18n_params.push(copy_i18n64(p1));
-    res.i18n_params.push(copy_i18n64(p2));
+fn set_i18n_ints(res: CommandResult&, key: const u8[:], params: const i32[:]) {
+    set_i18n0(res, key);
+    let count = if params.len < MAX_I18N_PARAMS { params.len } else { MAX_I18N_PARAMS };
+    var arg_text: u8[>..] = [];
+    for value in params[..count] {
+        res.i18n_int_params.push(value);
+        arg_text.clear();
+        format(arg_text, value);
+        res.i18n_params.push(copy_i18n64(arg_text));
+    }
 }
 
 fn set_extra_i18n(res: CommandResult&, key: const u8[:]) {

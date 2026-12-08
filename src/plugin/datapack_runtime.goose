@@ -451,11 +451,47 @@ fn parse_function_tag_json(json_text: const u8[:], tag_kind: u8, rt: DatapackRun
                     i = vn;
                     if val.len > 0 && val.len <= DP_MAX_ID_LEN && !dp_has_traversal(val) {
                         var fid: u8[..64] = "";
-                        if val[0] == 35 {
-                            dpr_copy_64(fid, val[1..]);
-                        } else {
+                        // '#' prefix marks a vanilla TagEntry tag reference, not a
+                        // function id; stripping it would run an unrelated function.
+                        if val[0] != 35 {
                             dpr_copy_64(fid, val);
                         }
+                        if fid.len > 0 && datapack_add_tag_entry(rt, tag_kind, fid) {
+                            added += 1;
+                        }
+                    }
+                } else if json_text[i] == 123 {
+                    // Vanilla TagEntry object form: {"id": "ns:fn", "required": false}
+                    var oj:      i64       = i + 1;
+                    var oid:     u8[..128] = "";
+                    var have_id: bool      = false;
+                    var obj_bad: bool      = false;
+                    while oj < json_text.len {
+                        oj = dp_skip_ws(json_text, oj);
+                        if oj >= json_text.len || json_text[oj] == 125 { break; }
+                        var on2: i64 = oj;
+                        if !dp_parse_json_str(json_text, oj, key, on2) { obj_bad = true; break; }
+                        oj = dp_skip_ws(json_text, on2);
+                        if oj >= json_text.len || json_text[oj] != 58 { obj_bad = true; break; }
+                        oj = dp_skip_ws(json_text, oj + 1);
+                        if dpr_eq(key, "id") && oj < json_text.len && json_text[oj] == 34 {
+                            var on3: i64 = oj;
+                            if !dp_parse_json_str(json_text, oj, oid, on3) { obj_bad = true; break; }
+                            have_id = true;
+                            oj = on3;
+                        } else {
+                            var osn: i64 = oj;
+                            if !dp_skip_json_val_checked(json_text, oj, osn) { obj_bad = true; break; }
+                            oj = osn;
+                        }
+                        oj = dp_skip_ws(json_text, oj);
+                        if oj < json_text.len && json_text[oj] == 44 { oj += 1; }
+                    }
+                    if obj_bad || oj >= json_text.len || json_text[oj] != 125 { break; }
+                    i = oj + 1;
+                    if have_id && oid.len > 0 && oid.len <= DP_MAX_ID_LEN && !dp_has_traversal(oid) && oid[0] != 35 {
+                        var fid: u8[..64] = "";
+                        dpr_copy_64(fid, oid);
                         if fid.len > 0 && datapack_add_tag_entry(rt, tag_kind, fid) {
                             added += 1;
                         }

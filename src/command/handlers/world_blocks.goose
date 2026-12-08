@@ -367,13 +367,8 @@ fn dispatch_world_blocks(
         g_wb_out_buf.clear();
         format(g_wb_out_buf, "Set block at ", x, " ", y, " ", z);
         set_out(res, g_wb_out_buf);
-        var px_s: u8[>..] = [];
-        var py_s: u8[>..] = [];
-        var pz_s: u8[>..] = [];
-        format(px_s, x);
-        format(py_s, y);
-        format(pz_s, z);
-        set_i18n3(res, "commands.setblock.success", px_s, py_s, pz_s);
+        let msg_params: i32[3] = [x, y, z];
+        set_i18n_ints(res, "commands.setblock.success", msg_params);
         return true;
     }
 
@@ -500,9 +495,8 @@ fn dispatch_world_blocks(
         g_wb_out_buf.clear();
         format(g_wb_out_buf, "Filled ", placed, " block(s)");
         set_out(res, g_wb_out_buf);
-        var cnt_s: u8[>..] = [];
-        format(cnt_s, placed);
-        set_i18n1(res, "commands.fill.success", cnt_s);
+        let msg_params: i32[1] = [res.arg_i32];
+        set_i18n_ints(res, "commands.fill.success", msg_params);
         return true;
     }
 
@@ -587,9 +581,8 @@ fn dispatch_world_blocks(
             g_wb_out_buf.clear();
             format(g_wb_out_buf, "Stepping ", step_ticks, " tick(s)");
             set_out(res, g_wb_out_buf);
-            var st_s: u8[>..] = [];
-            format(st_s, step_ticks);
-            set_i18n1(res, "commands.tick.step.success", st_s);
+            let msg_params: i32[1] = [step_ticks];
+            set_i18n_ints(res, "commands.tick.step.success", msg_params);
             return true;
         }
         if sub == "rate" {

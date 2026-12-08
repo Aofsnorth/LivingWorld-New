@@ -76,21 +76,21 @@ fn selector_effective_sort(f: SelectorFilter&) -> u8 {
     return SELECTOR_SORT_ARBITRARY;
 }
 
-// Vanilla Java EntitySelector.isWorldLimited(): coordinate (x/y/z), volume (dx/dy/dz),
-// distance, or distance-based sort (nearest/furthest, including default @p/@n) restrict
-// selection to the execution dimension; plain @a/@r/@e remain cross-dimensional.
+// Vanilla Java EntitySelectorParser: setWorldLimited() is called only by the distance
+// and coordinate/volume options (x/y/z, dx/dy/dz); the sort option (nearest/furthest,
+// including the default @p/@n order) does NOT set it, so plain @p/@n remain cross-dimensional.
 fn selector_is_world_limited(f: SelectorFilter&) -> bool {
     if f.has_dist_min || f.has_dist_max { return true; }
     if f.has_dx || f.has_dy || f.has_dz { return true; }
     if f.has_x || f.has_y || f.has_z { return true; }
-    let sort_m = selector_effective_sort(f);
-    return sort_m == SELECTOR_SORT_NEAREST || sort_m == SELECTOR_SORT_FURTHEST;
+    return false;
 }
 
 fn player_matches_filter(p: player::Player&, f: SelectorFilter&, ox: f64, oy: f64, oz: f64) -> bool {
     if !p.online { return false; }
-    // Vanilla Java 26.3: @p, @r, @e, @n require living targets; @a and @s include dead online players.
-    if !p.alive && (f.kind == 'p' || f.kind == 'r' || f.kind == 'e' || f.kind == 'n') { return false; }
+    // Vanilla Java 26.3 EntitySelectorParser.parseSelector(): the Entity::isAlive predicate
+    // is added only for @e and @n; @p, @r, @a and @s have no alive predicate (dead online players included).
+    if !p.alive && (f.kind == 'e' || f.kind == 'n') { return false; }
     if f.has_type {
         let is_player = eq_ci(f.entity_type, "player");
         if f.type_neg {

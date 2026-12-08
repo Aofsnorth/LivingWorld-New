@@ -153,7 +153,8 @@ fn main() {
     format(banner, "LivingWorld v", lw::LW_APP_VERSION, " (build: ", lw::LW_BUILD_DATE, ")");
     logging::info("Server", banner);
 
-    let loaded_cfg, ok, created = config::load_or_create_file(config_path);
+    let mode_override = if cli_mode_set { cli_mode } else { config::SERVER_MODE_INVALID };
+    let loaded_cfg, ok, created = config::load_or_create_file(config_path, mode_override);
     var cfg = loaded_cfg;
     if created {
         var cmsg: u8[>..] = [];
@@ -163,9 +164,6 @@ fn main() {
         logging::warn("Server", "failed to load or generate config file, using built-in defaults");
     }
     cfg.java.debug_chunks = debug_chunks;
-    if cli_mode_set {
-        cfg.server_mode = cli_mode;
-    }
     if cfg.server_mode == config::SERVER_MODE_INVALID {
         logging::tui_active = false;
         logging::err("Server", "invalid serverMode in configuration (expected: java, bedrock, or crossplay)");

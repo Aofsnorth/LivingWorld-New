@@ -19,9 +19,9 @@ fn tp_is_finite(v: f64) -> bool {
 
 fn cmdpl_coords_in_bounds(x: f64, y: f64, z: f64) -> bool {
     if !tp_is_finite(x) || !tp_is_finite(y) || !tp_is_finite(z) { return false; }
-    if x < -MAX_COORD_F64 || x > MAX_COORD_F64 { return false; }
-    if z < -MAX_COORD_F64 || z > MAX_COORD_F64 { return false; }
-    if y < -CMDPL_MAX_TP_Y || y > CMDPL_MAX_TP_Y { return false; }
+    if x < -MAX_COORD_F64 || x >= MAX_COORD_F64 { return false; }
+    if z < -MAX_COORD_F64 || z >= MAX_COORD_F64 { return false; }
+    if y < -CMDPL_MAX_TP_Y || y >= CMDPL_MAX_TP_Y { return false; }
     return true;
 }
 
@@ -248,15 +248,7 @@ fn dispatch_player(
                 return true;
             }
             let first_p = targets.indices[0];
-            var bx = pmgr.players[first_p].x;
-            var by = pmgr.players[first_p].y;
-            var bz = pmgr.players[first_p].z;
-            if targets.indices.len > 1 || g_exec_override.active {
-                let sx, sy, sz = sender_pos(pmgr, sender);
-                bx = sx;
-                by = sy;
-                bz = sz;
-            }
+            let bx, by, bz = sender_pos(pmgr, sender);
             let nx, ox = parse_coord_f64(args.tokens[2], bx);
             let ny, oy = parse_coord_f64(args.tokens[3], by);
             let nz, oz = parse_coord_f64(args.tokens[4], bz);
@@ -269,13 +261,7 @@ fn dispatch_player(
             var nyaw:   f64 = 0.0;
             var npitch: f64 = 0.0;
             if nargs == 6 {
-                var byaw = pmgr.players[first_p].yaw;
-                var bpitch = pmgr.players[first_p].pitch;
-                if targets.indices.len > 1 || g_exec_override.active {
-                    let syaw, spitch = sender_rot(pmgr, sender);
-                    byaw = syaw;
-                    bpitch = spitch;
-                }
+                let byaw, bpitch = sender_rot(pmgr, sender);
                 let yv, oyaw = parse_coord_f64(args.tokens[5], byaw);
                 let pv, opitch = parse_coord_f64(args.tokens[6], bpitch);
                 if !oyaw || !opitch || !tp_is_finite(yv) || !tp_is_finite(pv) {

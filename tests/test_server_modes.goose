@@ -140,6 +140,33 @@ fn test_plugins_dir_fallback() {
     assert(cfg_exp2.extensions.directory == "./modern_ext");
 }
 
+fn test_cli_edition_mode_defaults() {
+    let bedrock = config::parse_yaml("serverMode: crossplay\n", config::SERVER_MODE_BEDROCK);
+    assert(bedrock.server_mode == config::SERVER_MODE_BEDROCK);
+    assert(bedrock.mechanics_mode == "bedrock" && bedrock.world.spawn_mode == "bedrock");
+
+    let java = config::parse_yaml("serverMode: bedrock\n", config::SERVER_MODE_JAVA);
+    assert(java.server_mode == config::SERVER_MODE_JAVA);
+    assert(java.mechanics_mode == "java" && java.world.spawn_mode == "java");
+
+    let explicit_mechanics = config::parse_yaml(
+        "serverMode: crossplay\nmechanicsMode: java\n",
+        config::SERVER_MODE_BEDROCK,
+    );
+    assert(explicit_mechanics.mechanics_mode == "java" && explicit_mechanics.world.spawn_mode == "bedrock");
+
+    let explicit_spawn = config::parse_yaml(
+        "serverMode: crossplay\nworld:\n  spawnMode: java\n",
+        config::SERVER_MODE_BEDROCK,
+    );
+    assert(explicit_spawn.mechanics_mode == "bedrock" && explicit_spawn.world.spawn_mode == "java");
+
+    var generated: u8[>..] = [];
+    config::default_yaml(generated);
+    let generated_bedrock = config::parse_yaml(generated, config::SERVER_MODE_BEDROCK);
+    assert(generated_bedrock.mechanics_mode == "bedrock" && generated_bedrock.world.spawn_mode == "bedrock");
+}
+
 fn test_edition_logic_modes_and_pack_skip() {
     // ELM-01: 4-mode matrix config auto-default + explicit override preservation.
     let cfg_br_auto = config::parse_yaml("serverMode: bedrock\n");
@@ -282,7 +309,7 @@ fn test_edition_logic_modes_and_pack_skip() {
     assert(reg_br.packs.len == 1 && !reg_br.packs[0].java_only);
 
     // Java-only mode: skips Bedrock registration (1 java_only pack, 0 bedrock packs).
-    // Also verifies RPC-03 on-disk conversion cache (cold miss -> warm hit -> mutated pack invalidates).
+    // Also verifies cold and warm reads from the on-disk conversion cache.
     resourcepack::rp_cache_reset_stats();
     var c_meta: u8[>..] = [];
     var c_zip:  u8[>..] = [];
@@ -302,15 +329,33 @@ fn test_edition_logic_modes_and_pack_skip() {
     assert(resourcepack::g_rp_cache_hits == 1 && resourcepack::g_rp_cache_misses == 1);
     assert(reg_both.packs[0].uuid == reg_jv.packs[0].uuid && reg_both.packs[0].size == reg_jv.packs[0].size);
 
-    // Mutating the source pack invalidates the cached conversion and regenerates cleanly.
-    assert(write_file(".cache/tmp/test_elm_packs/regular_pack/textures/blocks/stone.png", "PNG_STONE_TILE_V2_UPDATED"));
+    // A truncated cached ZIP still has a ZIP header and must be regenerated.
+    var cached_zip: u8[>..] = [];
+    assert(read_file(c_zip, 0, reg_jv.packs[0].size, cached_zip) == reg_jv.packs[0].size);
+    assert(cached_zip.len > 22 && write_file(c_zip, cached_zip[..cached_zip.len - 1]));
+    var reg_recovered = resourcepack::Registry {};
+    resourcepack::prepare_local_pack_for_editions(reg_recovered, entry, "http://127.0.0.1:25567", true, false);
+    assert(resourcepack::g_rp_cache_misses == 2 && resourcepack::g_rp_cache_hits == 1);
+    assert(reg_recovered.packs.len == 1 && reg_recovered.packs[0].uuid == reg_jv.packs[0].uuid);
+
+    // A mismatched ZIP of the expected size must also be regenerated.
+    cached_zip[cached_zip.len - 1] ^= 1;
+    assert(write_file(c_zip, cached_zip));
+    var reg_mismatch = resourcepack::Registry {};
+    resourcepack::prepare_local_pack_for_editions(reg_mismatch, entry, "http://127.0.0.1:25567", true, false);
+    assert(resourcepack::g_rp_cache_misses == 3 && resourcepack::g_rp_cache_hits == 1);
+    assert(reg_mismatch.packs.len == 1 && reg_mismatch.packs[0].uuid == reg_jv.packs[0].uuid);
+
+    // A same-length source change invalidates the cache.
+    assert(write_file(".cache/tmp/test_elm_packs/regular_pack/textures/blocks/stone.png", "PNG_STONE_EDIT"));
     var norm_bytes_v2: u8[>..] = [];
     assert(resourcepack::pack_dir_to_zip(norm_dir, norm_bytes_v2));
+    assert(norm_bytes_v2.len == norm_bytes.len);
     assert(write_file(norm_zip, norm_bytes_v2));
     var reg_jv_v2 = resourcepack::Registry {};
     resourcepack::prepare_local_pack_for_editions(reg_jv_v2, entry, "http://127.0.0.1:25567", true, false);
     assert(reg_jv_v2.packs.len == 1 && reg_jv_v2.packs[0].java_only);
-    assert(resourcepack::g_rp_cache_misses == 2 && resourcepack::g_rp_cache_hits == 1);
+    assert(resourcepack::g_rp_cache_misses == 4 && resourcepack::g_rp_cache_hits == 1);
     assert(reg_jv_v2.packs[0].uuid != reg_jv.packs[0].uuid);
     let _ = delete_file(c_meta);
     let _ = delete_file(c_zip);
@@ -426,7 +471,7 @@ fn test_ext01_to_ext04_live_datapack_and_js_sidecar() {
     ));
     assert(write_file(
         ".cache/tmp/test_ext_live_js/demo_js/scripts/main.js",
-        "import { world } from \"@minecraft/server\";\nworld.beforeEvents.chatSend.subscribe((ev) => {\n  if (ev.message === \"!oldalpha test\") {\n    ev.cancel = true;\n    world.getDimension(\"overworld\").setBlockType({ x: 9, y: 64, z: 9 }, \"minecraft:lapis_block\");\n  }\n});\n",
+        "import { world } from \"@minecraft/server\";\nawait new Promise((resolve) => setTimeout(resolve, 500));\nworld.beforeEvents.chatSend.subscribe((ev) => {\n  if (ev.message === \"!oldalpha test\") {\n    ev.cancel = true;\n    world.getDimension(\"overworld\").setBlockType({ x: 9, y: 64, z: 9 }, \"minecraft:lapis_block\");\n  }\n});\n",
     ));
 
     var cfg_js = config::default_config();
@@ -445,6 +490,14 @@ fn test_ext01_to_ext04_live_datapack_and_js_sidecar() {
         assert(!plugin::emit_message(plugin::EventKind.Chat, "Steve", "!oldalpha test"));
         server::flush_ext_sidecar_actions_and_datapacks(rt, w, pmgr, perms, mobs, jsrv, false);
         assert(world::get_block(w, 9, 64, 9) == lapis_id);
+        assert(server::ext_host_stop_sidecar(server::g_ext_runtime, 0));
+        assert(write_file(".cache/tmp/test_ext_live_js/demo_js/scripts/main.js", "throw new Error('Test add-on load failure');\n"));
+        assert(!server::ext_host_spawn_sidecar(server::g_ext_runtime, 0));
+        assert(server::g_ext_runtime.sidecars[0].status == server::EXT_SIDECAR_FAILED);
+        assert(server::g_ext_runtime.sidecars[0].last_error == "JavaScript sidecar rejected add-on load");
+        assert(server::g_ext_runtime.sidecars_running == 0);
+    } else {
+        assert(server::g_ext_runtime.sidecars[0].last_error == "failed to spawn sidecar stdio process");
     }
 
     server::ext_runtime_shutdown(server::g_ext_runtime);
@@ -465,6 +518,7 @@ fn main() {
     test_default_zero_overhead_extensions();
     test_yaml_server_mode_and_extensions();
     test_plugins_dir_fallback();
+    test_cli_edition_mode_defaults();
     test_edition_logic_modes_and_pack_skip();
     test_ext01_to_ext04_live_datapack_and_js_sidecar();
     print("[PASS] test_server_modes");

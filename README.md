@@ -388,11 +388,14 @@ Server settings are loaded from [`config/config.yml`](./config/config.yml) and c
 | `LW_DIFFICULTY` | `world.difficulty` | `peaceful` in the checked-in config | The auto-generated config uses `normal`. Supported values are `peaceful`, `easy`, `normal`, and `hard`. |
 | `LW_ONLINE_MODE` | `java.onlineMode` | `false` | Enable Mojang session authentication & encryption for Java clients |
 | `LW_SKIN_MODE` | `java.skinSource` | `auto` | Skin lookup provider (`auto`, `mojang`, `ely`, `off`, `none`) |
-| — | `mechanics.mode` | `java` | Combat/gameplay mechanics profile: `java` (attack cooldown) or `bedrock` (Bedrock-oriented combat/damage/regen without cooldown; parity unverified) |
+| `LW_MECHANICS_MODE` | `mechanics.mode` | `bedrock` in Bedrock-only mode, `java` otherwise | Gameplay rules follow the effective listener mode when the setting is omitted. |
+| `LW_SPAWN_MODE` | `world.spawnMode` | `bedrock` in Bedrock-only mode, `java` otherwise | Selects the mob spawning rules. |
 
 ### Resource Packs for Both Editions
 
 Place a Java ZIP, Bedrock `.mcpack`, or unpacked pack in the top level of `packs/`. LivingWorld discovers the source edition from its manifest at startup, serves the native pack, and converts supported PNG texture paths for the other edition. The source archive stays intact. Edition-specific UI, fonts, animations, models, shaders, sounds, scripts, and subpack overlays need edition-native assets.
+
+Converted archives are reused from `.cache/resourcepacks/` when both the source and cached archive match their saved SHA-256 digests.
 
 ```yaml
 resourcePacks:

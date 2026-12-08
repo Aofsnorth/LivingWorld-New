@@ -153,6 +153,7 @@ fn lava_and_fire_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World
             if !is_finite(m.health) { m.health = 0.0; }
             let _ = damage_mob(s, idx, LAVA_DAMAGE);
             if idx >= s.mobs.len || !s.mobs[idx].alive { return true; }
+            s.mobs[idx].invuln_ticks = 10;
         }
     }
     if m.fire_ticks > 0 {
@@ -344,6 +345,7 @@ fn cactus_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> b
     if !touching { return false; }
     let _ = damage_mob(s, idx, 1.0);
     if idx >= s.mobs.len { return true; }
+    if s.mobs[idx].alive { s.mobs[idx].invuln_ticks = 10; }
     return !s.mobs[idx].alive;
 }
 

@@ -21,7 +21,7 @@ fn mgol_coord_in_i32_range(v: f64) -> bool {
 const IRON_GOLEM_REPAIR_HEAL:    f32 = 25.0;
 const IRON_GOLEM_FLING_VY:       f64 = 0.4;
 const IRON_GOLEM_BASE_DAMAGE:    f32 = 15.0;
-const IRON_GOLEM_SPAWN_HALF_XZ:  i32 = 8; // 16x13x16 box: dx in [-8..7], dy in [-6..6], dz in [-8..7]
+const IRON_GOLEM_SPAWN_HALF_XZ:  i32 = 8; // Vanilla SpawnUtil: dx,dz in [-8..8] inclusive, dy in [-6..6]
 const IRON_GOLEM_SPAWN_HALF_Y:   i32 = 6;
 const IRON_GOLEM_DETECT_DIST_SQ: f64 = 256.0; // 16 blocks
 const IRON_GOLEM_SPAWN_ATTEMPTS: i32 = 10;
@@ -179,8 +179,8 @@ fn try_spawn_village_iron_golem_dim(
         return -1;
     }
     for _ in IRON_GOLEM_SPAWN_ATTEMPTS {
-        let sx = base_x + ((r.rand_int(16) as i32) - IRON_GOLEM_SPAWN_HALF_XZ);
-        let sz = base_z + ((r.rand_int(16) as i32) - IRON_GOLEM_SPAWN_HALF_XZ);
+        let sx = base_x + ((r.rand_int(17) as i32) - IRON_GOLEM_SPAWN_HALF_XZ);
+        let sz = base_z + ((r.rand_int(17) as i32) - IRON_GOLEM_SPAWN_HALF_XZ);
         // Scan vertical column within [-6..+6] (13 blocks tall) for first valid floor.
         for dy_off in 13 {
             let sy = base_y + (IRON_GOLEM_SPAWN_HALF_Y - (dy_off as i32));

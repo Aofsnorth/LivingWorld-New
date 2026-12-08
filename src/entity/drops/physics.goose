@@ -430,7 +430,8 @@ fn tick_world(s: Store&, w: world::World&) {
         if !d.alive { continue; }
         d.age_ticks++;
         if d.pickup_delay > 0 { d.pickup_delay--; }
-        if d.age_ticks >= DESPAWN_TICKS || d.y < VOID_Y {
+        if d.age_ticks >= DESPAWN_TICKS || !is_finite(d.x) || !is_finite(d.y) || !is_finite(d.z)
+            || !is_finite(d.vx) || !is_finite(d.vy) || !is_finite(d.vz) || d.y < VOID_Y {
             d.alive = false;
             continue;
         }
@@ -494,7 +495,8 @@ fn tick_world(s: Store&, w: world::World&) {
         if !o.alive { continue; }
         o.age_ticks++;
         if o.pickup_delay > 0 { o.pickup_delay--; }
-        if o.age_ticks >= DESPAWN_TICKS || o.y < VOID_Y {
+        if o.age_ticks >= DESPAWN_TICKS || !is_finite(o.x) || !is_finite(o.y) || !is_finite(o.z)
+            || !is_finite(o.vx) || !is_finite(o.vy) || !is_finite(o.vz) || o.y < VOID_Y {
             o.alive = false;
             continue;
         }

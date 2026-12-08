@@ -9,8 +9,9 @@
 //   shaded spawns sample `sl <= nextInt(8)`), except Slimes: swamp at night (`Y=51..69`,
 //   `block_light <= 7`, `bl <= nextInt(8)`, moon `surface_slime_spawn_chance` = `quarters / 8`)
 //   or Java slime chunks (`Y < 40`, any block light, gated by `is_night || sl == 0`).
-// - Nether hostiles use Vanilla 26.3 block-light limits (<=7 general, <=11 zombified piglin/blaze,
-//   any for ghast/magma cube); End hostiles require `block_light == 0`.
+// - Nether hostiles use Vanilla 26.3 block-light limits (<=7 general; any-light for ghast/magma cube/
+//   piglin/zombified piglin/blaze, ghast gated 1/20, piglin & zombified piglin excluded on
+//   nether_wart_block ground); End hostiles require `block_light == 0`.
 // - Drowned spawn strictly inside loaded water columns (`is_water(feet) && is_water(head)`)
 //   in river (`Y < 63`, 1/15 roll), ocean & dripstone_caves (`Y < 58`, 1/40 roll).
 // - Phantom uses Vanilla 26.3 PhantomSpawner: `doInsomnia` gate, 60..120s timer,
@@ -127,8 +128,8 @@ fn can_place_in_sphere_dim(w: world::World&, pmgr: player::Manager&, dim: i32, x
 // Vanilla 26.3 species-aware hostile light check by dimension.
 fn can_hostile_species_light_dim(dim: i32, sp: u8, bl: u8, sl: u8, is_dark_sky: bool) -> bool {
     if dim == world::DIM_NETHER {
-        if sp == mob::MOB_GHAST || sp == mob::MOB_MAGMA_CUBE { return true; }
-        if sp == mob::MOB_ZOMBIFIED_PIGLIN || sp == mob::MOB_BLAZE { return bl <= 11; }
+        if sp == mob::MOB_GHAST || sp == mob::MOB_MAGMA_CUBE || sp == mob::MOB_PIGLIN { return true; }
+        if sp == mob::MOB_ZOMBIFIED_PIGLIN || sp == mob::MOB_BLAZE { return true; }
         return bl <= 7;
     }
     if dim == world::DIM_END { return bl == 0; }
@@ -403,6 +404,11 @@ fn spawn_hostile_pack_dim(
         }
         if sp == mob::MOB_ENDERMAN && !mspw_has_headroom_dim(w, dim, ox, sy, oz, 2) { continue; }
         if sp == mob::MOB_GHAST && !mspw_has_headroom_dim(w, dim, ox, sy, oz, 3) { continue; }
+        if sp == mob::MOB_PIGLIN || sp == mob::MOB_ZOMBIFIED_PIGLIN {
+            let og, ok_og = world::get_block_if_loaded_dim(w, dim, ox, sy - 1, oz);
+            let wart_blk = blocks::id_by_name("minecraft:nether_wart_block");
+            if !ok_og || (wart_blk != 0 && og == wart_blk) { continue; }
+        }
         if can_place_in_sphere_dim(w, pmgr, dim, ox + 0.5, sy, oz + 0.5) && is_valid_spawn_col_dim(w, dim, ox, sy, oz) {
             let _ = mob::spawn_natural_dim(mstore, dim, sp, ox + 0.5, sy, oz + 0.5, r);
             added++;
@@ -430,6 +436,7 @@ fn try_spawn_ground_hostile_dim(
         let sp = if dim == world::DIM_OVERWORLD { pick_hostile_species_at(w, r, biome, ground, cx, cz, sy, bl, sl, is_night) }
             else { pick_hostile_species(r, biome, ground) };
         if !can_hostile_species_light_dim(dim, sp, bl, sl, is_night) { return 0; }
+        if sp == mob::MOB_GHAST && r.rand_int(20) != 0 { return 0; }
         let pack = roll_hostile_pack_size(r, dim, biome, sp, sy);
         return spawn_hostile_pack_dim(w, dim, pmgr, mstore, r, sx, sy, sz, sp, pack, is_night, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, spawned_total, spawned_hostile);
     }
@@ -534,7 +541,7 @@ fn try_spawn_phantom_for_player(
 
     let ox = px + (r.rand_int(21) as i32) - 10;
     let oz = pz + (r.rand_int(21) as i32) - 10;
-    let oy = py + 25 + (r.rand_int(10) as i32);
+    let oy = py + 20 + (r.rand_int(15) as i32);
     if oy <= chunk::dim_min_y(p_dim) || oy >= chunk::dim_max_y(p_dim) { return 0; }
 
     let cx = world::floor_div16(ox);
