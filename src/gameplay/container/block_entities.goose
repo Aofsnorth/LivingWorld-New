@@ -46,7 +46,9 @@ fn container_comparator_signal(slots: const item::ItemStack[:]) -> i32 {
     if non_empty == 0 { return 0; }
     let avg = total_fill / slots.len;
     let sig = (1.0 + avg * 14.0) as i32;
-    return if sig > MAX_COMPARATOR_SIGNAL { MAX_COMPARATOR_SIGNAL } else { sig };
+    if sig < 0 { return 0; }
+    if sig > MAX_COMPARATOR_SIGNAL { return MAX_COMPARATOR_SIGNAL; }
+    return sig;
 }
 
 // --- CG7: Jukebox & Lectern ---
@@ -63,20 +65,14 @@ fn jukebox_disc_comparator_signal(item_id: u16) -> i32 {
     if name == "minecraft:music_disc_far" { return 5; }
     if name == "minecraft:music_disc_mall" { return 6; }
     if name == "minecraft:music_disc_mellohi" { return 7; }
-    if name == "minecraft:music_disc_stal" { return 8; }
-    if name == "minecraft:music_disc_strad" { return 9; }
-    if name == "minecraft:music_disc_ward" { return 10; }
-    if name == "minecraft:music_disc_11" { return 11; }
-    if name == "minecraft:music_disc_wait" { return 12; }
-    if name == "minecraft:music_disc_pigstep" { return 13; }
-    if name == "minecraft:music_disc_otherside" || name == "minecraft:music_disc_creator_music_box"
-        || name == "minecraft:music_disc_precipice" {
-        return 14;
-    }
-    if name == "minecraft:music_disc_5" || name == "minecraft:music_disc_relic"
-        || name == "minecraft:music_disc_creator" || item::has_prefix(name, "minecraft:music_disc_") {
-        return 15;
-    }
+    if name == "minecraft:music_disc_stal" || name == "minecraft:music_disc_bounce" { return 8; }
+    if name == "minecraft:music_disc_strad" || name == "minecraft:music_disc_lava_chicken" { return 9; }
+    if name == "minecraft:music_disc_ward" || name == "minecraft:music_disc_tears" { return 10; }
+    if name == "minecraft:music_disc_11" || name == "minecraft:music_disc_creator_music_box" { return 11; }
+    if name == "minecraft:music_disc_wait" || name == "minecraft:music_disc_creator" { return 12; }
+    if name == "minecraft:music_disc_pigstep" || name == "minecraft:music_disc_precipice" { return 13; }
+    if name == "minecraft:music_disc_otherside" || name == "minecraft:music_disc_relic" { return 14; }
+    if name == "minecraft:music_disc_5" || item::has_prefix(name, "minecraft:music_disc_") { return 15; }
     return 0;
 }
 
@@ -102,22 +98,50 @@ fn composter_chance_percent(item_id: u16) -> i32 {
     if name == "minecraft:cake" || name == "minecraft:pumpkin_pie" { return 100; }
     if name == "minecraft:baked_potato" || name == "minecraft:bread" || name == "minecraft:cookie"
         || name == "minecraft:hay_block" || name == "minecraft:nether_wart_block"
-        || name == "minecraft:warped_wart_block" || name == "minecraft:flowering_azalea" {
+        || name == "minecraft:warped_wart_block" || name == "minecraft:flowering_azalea"
+        || name == "minecraft:red_mushroom_block" || name == "minecraft:brown_mushroom_block"
+        || name == "minecraft:torchflower" || name == "minecraft:pitcher_plant" {
         return 85;
     }
-    if name == "minecraft:apple" || name == "minecraft:carrot" || name == "minecraft:potato"
-        || name == "minecraft:wheat" || name == "minecraft:pumpkin" || name == "minecraft:melon"
+    if name == "minecraft:apple" || name == "minecraft:beetroot" || name == "minecraft:carrot"
+        || name == "minecraft:potato" || name == "minecraft:wheat" || name == "minecraft:pumpkin"
+        || name == "minecraft:carved_pumpkin" || name == "minecraft:melon"
         || name == "minecraft:cocoa_beans" || name == "minecraft:red_mushroom"
-        || name == "minecraft:brown_mushroom" {
+        || name == "minecraft:brown_mushroom" || name == "minecraft:crimson_fungus"
+        || name == "minecraft:warped_fungus" || name == "minecraft:lily_pad"
+        || name == "minecraft:sea_pickle" || name == "minecraft:shroomlight"
+        || name == "minecraft:nether_wart" || name == "minecraft:crimson_roots"
+        || name == "minecraft:warped_roots" || name == "minecraft:moss_block"
+        || name == "minecraft:azalea" || name == "minecraft:big_dripleaf"
+        || name == "minecraft:spore_blossom" || name == "minecraft:fern"
+        || name == "minecraft:large_fern" || name == "minecraft:mushroom_stem"
+        || name == "minecraft:dandelion" || name == "minecraft:poppy"
+        || name == "minecraft:blue_orchid" || name == "minecraft:allium"
+        || name == "minecraft:azure_bluet" || name == "minecraft:red_tulip"
+        || name == "minecraft:orange_tulip" || name == "minecraft:white_tulip"
+        || name == "minecraft:pink_tulip" || name == "minecraft:oxeye_daisy"
+        || name == "minecraft:cornflower" || name == "minecraft:lily_of_the_valley"
+        || name == "minecraft:wither_rose" || name == "minecraft:sunflower"
+        || name == "minecraft:lilac" || name == "minecraft:rose_bush"
+        || name == "minecraft:peony" || name == "minecraft:open_eyeblossom"
+        || name == "minecraft:closed_eyeblossom" {
         return 65;
     }
     if name == "minecraft:dried_kelp_block" || name == "minecraft:melon_slice"
-        || name == "minecraft:vine" || name == "minecraft:cactus" || name == "minecraft:sugar_cane" {
+        || name == "minecraft:vine" || name == "minecraft:cactus" || name == "minecraft:sugar_cane"
+        || name == "minecraft:flowering_azalea_leaves" || name == "minecraft:tall_grass"
+        || name == "minecraft:nether_sprouts" || name == "minecraft:twisting_vines"
+        || name == "minecraft:weeping_vines" || name == "minecraft:glow_lichen" {
         return 50;
     }
     if name == "minecraft:wheat_seeds" || name == "minecraft:melon_seeds" || name == "minecraft:pumpkin_seeds"
-        || name == "minecraft:beetroot_seeds" || name == "minecraft:kelp" || name == "minecraft:dried_kelp"
+        || name == "minecraft:beetroot_seeds" || name == "minecraft:torchflower_seeds"
+        || name == "minecraft:pitcher_pod" || name == "minecraft:kelp" || name == "minecraft:dried_kelp"
         || name == "minecraft:sweet_berries" || name == "minecraft:glow_berries"
+        || name == "minecraft:short_grass" || name == "minecraft:seagrass"
+        || name == "minecraft:hanging_roots" || name == "minecraft:moss_carpet"
+        || name == "minecraft:small_dripleaf" || name == "minecraft:pink_petals"
+        || name == "minecraft:mangrove_propagule" || name == "minecraft:mangrove_roots"
         || item::has_suffix(name, "_sapling") || item::has_suffix(name, "_leaves") {
         return 30;
     }
@@ -266,6 +290,9 @@ fn tick_campfires(s: Store&, out_drops: CampfireCookDrop[>..]&) -> i32 {
         for slot in CAMPFIRE_SLOTS {
             if item::is_empty(s.campfires[i].items[slot]) { continue; }
             if lit {
+                if s.campfires[i].cook_ticks[slot] < 0 {
+                    s.campfires[i].cook_ticks[slot] = 0;
+                }
                 s.campfires[i].cook_ticks[slot] += 1;
                 if s.campfires[i].cook_ticks[slot] >= CAMPFIRE_COOK_TICKS {
                     let raw_id = s.campfires[i].items[slot].item_id;
@@ -286,6 +313,8 @@ fn tick_campfires(s: Store&, out_drops: CampfireCookDrop[>..]&) -> i32 {
             } else if s.campfires[i].cook_ticks[slot] > 0 {
                 let next = s.campfires[i].cook_ticks[slot] - CAMPFIRE_COOLDOWN_STEP;
                 s.campfires[i].cook_ticks[slot] = if next < 0 { 0 } else { next };
+            } else if s.campfires[i].cook_ticks[slot] < 0 {
+                s.campfires[i].cook_ticks[slot] = 0;
             }
         }
     }

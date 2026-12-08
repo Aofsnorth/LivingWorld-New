@@ -141,10 +141,17 @@ fn decode_p384_spki_b64(spki_b64: const u8[:], out_pub96: u8[>..]&) -> bool {
 fn verify_bedrock_jwt_es384(jwt: const u8[:], spki_b64: const u8[:]) -> bool {
     let dot1, dot2, ok = split_jwt_parts_ex(jwt, true);
     if !ok { return false; }
+    if dot2 - (dot1 + 1) > MAX_JWT_PART_LEN { return false; }
+    if jwt.len - (dot2 + 1) > MAX_JWT_HDR_LEN { return false; }
     g_bauth_unused_x5u.clear();
     if !validate_jwt_header(jwt[..dot1], true, g_bauth_unused_x5u) { return false; }
     g_bauth_verify_pub96.clear();
     if !decode_p384_spki_b64(spki_b64, g_bauth_verify_pub96) { return false; }
+    if g_bauth_unused_x5u.len > 0 {
+        var hdr_pub96: u8[>..] = [];
+        if !decode_p384_spki_b64(g_bauth_unused_x5u, hdr_pub96) { return false; }
+        if hdr_pub96 != g_bauth_verify_pub96 { return false; }
+    }
     g_bauth_verify_sig.clear();
     if !decode_jwt_part(jwt[dot2 + 1..], g_bauth_verify_sig) { return false; }
     if g_bauth_verify_sig.len != ES384_SIG_LEN { return false; }
@@ -232,6 +239,9 @@ fn verify_cert_chain_link(
     if is_intermediate {
         let ca, ok_ca = json::as_bool(json::member(proot, "certificateAuthority"));
         if !ok_ca || !ca { return false; }
+    } else if json::member(proot, "certificateAuthority") {
+        let ca, ok_ca = json::as_bool(json::member(proot, "certificateAuthority"));
+        if !ok_ca || ca { return false; }
     }
 
     let ipk, ok_ipk = json::as_string(json::member(proot, "identityPublicKey"));
@@ -253,13 +263,14 @@ fn snapshot_chain_jwts(
     starts:     i64[8]&,
     ends:       i64[8]&,
 ) -> i64, bool {
+    if !aucr_is_json_arr(chain_node) { return 0, false; }
     guard chain_node else { return 0, false; }
     var count: i64 = 0;
     var cur = chain_node.first;
     while cur {
         if count >= MAX_CERT_CHAIN_LEN { return 0, false; }
         let jwt_s, ok_s = json::as_string(cur);
-        if !ok_s || jwt_s.len == 0 { return 0, false; }
+        if !ok_s || jwt_s.len == 0 || jwt_s.len > MAX_LOGIN_CHAIN_BYTES { return 0, false; }
         starts[count] = flat.len;
         flat.append(jwt_s);
         ends[count] = flat.len;
@@ -323,6 +334,7 @@ fn parse_bedrock_jwt_identity(jwt: const u8[:], out_display_name: u8[>..]&, out_
     g_bauth_id_dec.clear();
     let root, _ = json::parse(g_bauth_id_pay, doc, g_bauth_id_dec);
     guard root else { return false; }
+    if !check_jwt_time_claims(root) { return false; }
 
     // Modern 1.26.x OIDC claims (xname, xid)
     let xname, has_xname = json::as_string(json::member(root, "xname"));
@@ -457,13 +469,20 @@ fn parse_bedrock_client_data_jwt(
     g_bauth_cd_dec.clear();
     let root, _ = json::parse(g_bauth_cd_pay, doc, g_bauth_cd_dec);
     guard root else { return false; }
+    if !check_jwt_time_claims(root) { return false; }
 
     let sid, ok_sid = json::as_string(json::member(root, "SkinId"));
     if ok_sid { copy_s128(out_cd.skin_id, sid); }
     let sw, ok_sw = json::as_i64(json::member(root, "SkinImageWidth"));
-    if ok_sw { out_cd.skin_width = sw as i32; }
+    if ok_sw {
+        if sw < 0 || sw > 4096 { return false; }
+        out_cd.skin_width = sw as i32;
+    }
     let sh, ok_sh = json::as_i64(json::member(root, "SkinImageHeight"));
-    if ok_sh { out_cd.skin_height = sh as i32; }
+    if ok_sh {
+        if sh < 0 || sh > 4096 { return false; }
+        out_cd.skin_height = sh as i32;
+    }
     let scol, ok_scol = json::as_string(json::member(root, "SkinColor"));
     if ok_scol { copy_s16(out_cd.skin_color, scol); }
     let arm, ok_arm = json::as_string(json::member(root, "ArmSize"));
@@ -477,9 +496,15 @@ fn parse_bedrock_client_data_jwt(
     let cid, ok_cid = json::as_string(json::member(root, "CapeId"));
     if ok_cid { copy_s64(out_cd.cape_id, cid); }
     let cw, ok_cw = json::as_i64(json::member(root, "CapeImageWidth"));
-    if ok_cw { out_cd.cape_width = cw as i32; }
+    if ok_cw {
+        if cw < 0 || cw > 4096 { return false; }
+        out_cd.cape_width = cw as i32;
+    }
     let ch, ok_ch = json::as_i64(json::member(root, "CapeImageHeight"));
-    if ok_ch { out_cd.cape_height = ch as i32; }
+    if ok_ch {
+        if ch < 0 || ch > 4096 { return false; }
+        out_cd.cape_height = ch as i32;
+    }
     let cdata, ok_cdata = json::as_string(json::member(root, "CapeData"));
     if ok_cdata && cdata.len > 0 && cdata.len <= 131072 {
         let _ = base64url_decode(cdata, out_cape_rgba);
@@ -543,18 +568,15 @@ fn parse_oidc_token_jwt(tok_s: const u8[:], out_id: BedrockIdentityData&) -> boo
     guard troot else { return false; }
     if !check_jwt_time_claims(troot) { return false; }
 
-    var got_identity = false;
     let xname, ok_xn = json::as_string(json::member(troot, "xname"));
+    if !ok_xn || xname.len == 0 { return false; }
     let xid, ok_xi = json::as_string(json::member(troot, "xid"));
     let cpk, ok_cpk = json::as_string(json::member(troot, "cpk"));
     let leguuid, ok_lu = json::as_string(json::member(troot, "leguuid"));
     let mid, ok_mid = json::as_string(json::member(troot, "mid"));
     let tid, ok_tid = json::as_string(json::member(troot, "tid"));
-    if ok_xn && xname.len > 0 {
-        copy_s32(out_id.display_name, xname);
-        out_id.is_oidc = true;
-        got_identity = true;
-    }
+    copy_s32(out_id.display_name, xname);
+    out_id.is_oidc = true;
     if ok_xi && xid.len > 0 { copy_s32(out_id.xuid, xid); }
     if ok_cpk && cpk.len > 0 { copy_s192(out_id.client_pub_b64, cpk); }
     if ok_mid && mid.len > 0 { copy_s32(out_id.playfab_id, mid); }
@@ -566,7 +588,7 @@ fn parse_oidc_token_jwt(tok_s: const u8[:], out_id: BedrockIdentityData&) -> boo
         bedrock_identity_from_xuid(g_bauth_xid_tmp, g_bauth_uuid_tmp);
         copy_s40(out_id.identity_uuid, g_bauth_uuid_tmp);
     }
-    return got_identity;
+    return true;
 }
 
 // Parse stringified JSON `Certificate` (`{"chain":[...]}`) using disjoint scratch buffers.
@@ -615,10 +637,11 @@ fn parse_bedrock_login_payload_with_cape(
     let root, _ = json::parse(g_bauth_login_chain, doc, g_bauth_login_dec);
     guard root else { return false; }
 
-    let atype, ok_at = json::as_i64(json::member(root, "AuthenticationType"));
-    if ok_at {
+    let atype_node = json::member(root, "AuthenticationType");
+    if atype_node {
+        let atype, ok_at = json::as_i64(json::member(root, "AuthenticationType"));
+        if !ok_at || (atype != 0 && atype != 2) { return false; } // Reject Guest (1) or unknown AuthenticationType
         out_id.auth_type = atype as i32;
-        if atype == 1 { return false; } // Guest authentication unsupported (gophertunnel request.go:277)
     }
 
     // Copy Token and Certificate/chain out of `root` before invoking sub-parsers that clear scratch buffers (§5.1).
@@ -644,9 +667,8 @@ fn parse_bedrock_login_payload_with_cape(
 
     var got_identity = false;
     if g_bauth_login_tok.len > 0 {
-        if parse_oidc_token_jwt(g_bauth_login_tok, out_id) {
-            got_identity = true;
-        }
+        if !parse_oidc_token_jwt(g_bauth_login_tok, out_id) { return false; }
+        got_identity = true;
     }
 
     // Parse Certificate (stringified JSON {"chain":[...]}) or direct {"chain":[...]}.
@@ -676,7 +698,7 @@ fn parse_bedrock_login_payload_with_cape(
         let raw_len_i, ok2 = read_le32(conn_req, raw_off);
         if !ok2 || raw_len_i < 0 { return false; }
         let raw_len = raw_len_i as i64;
-        if raw_len > MAX_LOGIN_RAW_TOKEN_BYTES || raw_off + 4 + raw_len > conn_req.len { return false; }
+        if raw_len > MAX_LOGIN_RAW_TOKEN_BYTES || raw_off + 4 + raw_len != conn_req.len { return false; }
         if raw_len > 0 {
             if !parse_bedrock_client_data_jwt(
                 conn_req[raw_off + 4..raw_off + 4 + raw_len], out_cd, out_skin_rgba, out_cape_rgba,

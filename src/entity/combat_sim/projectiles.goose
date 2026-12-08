@@ -65,7 +65,7 @@ fn spawn_aimed_throwable_dim(
     speed: f64, damage: f64, blast_power: f32, dim: i32,
 ) -> i32 {
     if !is_finite(x) || !is_finite(y) || !is_finite(z)
-        || !is_finite(yaw_deg) || !is_finite(pitch_deg) || !is_finite(speed) {
+        || !is_finite(yaw_deg) || !is_finite(pitch_deg) || !is_finite(speed) || speed < 0.0 {
         return -1;
     }
     let yr = yaw_deg * DEG_TO_RAD;
@@ -74,12 +74,16 @@ fn spawn_aimed_throwable_dim(
     let vy = -sin(pr) * speed;
     let vz = cos(yr) * cos(pr) * speed;
     if !is_finite(vx) || !is_finite(vy) || !is_finite(vz) { return -1; }
+    let yaw_f32 = yaw_deg as f32;
+    let pitch_f32 = pitch_deg as f32;
+    let safe_yaw:   f32 = if is_finite(yaw_f32 as f64) { yaw_f32 } else { 0.0 };
+    let safe_pitch: f32 = if is_finite(pitch_f32 as f64) { pitch_f32 } else { 0.0 };
     if !has_projectile_slot(s) { return -1; }
     let id = alloc_proj_id(s);
     let slot = store_projectile_slot(s, Projectile {
         id:     id, shooter: shooter, shooter_is_mob: shooter_is_mob, kind: sanitize_proj_kind(kind),
         x:      x, y: y, z: z, vx: vx, vy: vy, vz: vz,
-        yaw:    yaw_deg as f32, pitch: pitch_deg as f32,
+        yaw:    safe_yaw, pitch: safe_pitch,
         damage: sanitize_proj_damage(damage), blast_power: sanitize_proj_blast(blast_power), dim: dim,
     });
     return if slot >= 0 { id } else { -1 };
@@ -236,7 +240,7 @@ fn apply_splash_potion_dim(
                 }
             }
         }
-        if safe_dmg > 0.0 {
+        if safe_dmg > 0.0 && p.gamemode != 1 {
             let dealt = player::apply_damage_with_epf_cause(p, safe_dmg * scale, false, true, 0, "magic");
             if is_finite(dealt) && dealt > 0.0 {
                 p.pending_hurt = true;
@@ -530,11 +534,11 @@ fn tick_projectiles_internal(
             pr.alive = false;
             continue;
         }
-        pr.age_ticks++;
-        if pr.age_ticks > PROJ_MAX_AGE {
+        if pr.age_ticks < 0 || pr.age_ticks >= PROJ_MAX_AGE {
             pr.alive = false;
             continue;
         }
+        pr.age_ticks++;
 
         // Resolve and latch dimension on the first simulation tick so later shooter
         // portal travel, respawn, disconnect, or despawn cannot pull projectiles across dims.
@@ -558,6 +562,11 @@ fn tick_projectiles_internal(
         let end_x = pr.x + pr.vx;
         let end_y = pr.y + pr.vy;
         let end_z = pr.z + pr.vz;
+        if !is_finite(sub_dx) || !is_finite(sub_dy) || !is_finite(sub_dz)
+            || !is_finite(end_x) || !is_finite(end_y) || !is_finite(end_z) {
+            pr.alive = false;
+            continue;
+        }
         let tick_min_x = if pr.x < end_x { pr.x } else { end_x };
         let tick_max_x = if pr.x > end_x { pr.x } else { end_x };
         let tick_min_y = if pr.y < end_y { pr.y } else { end_y };

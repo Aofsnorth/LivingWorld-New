@@ -256,7 +256,7 @@ fn dispatch_extensions(
     }
 
     var buf: u8[>..] = [];
-    if nargs == 0 {
+    if nargs <= 0 || args.tokens.len < 2 {
         format_extensions_summary(g_ext_mgr, g_ext_cfg, buf);
         set_out(res, buf);
         return true;
@@ -284,7 +284,7 @@ fn dispatch_extensions(
         return true;
     }
     if sub == "info" {
-        if nargs < 2 {
+        if nargs < 2 || args.tokens.len < 3 {
             return fail_cmd(res, "Usage: /extensions info <id>");
         }
         let idx = plugin::find_extension(g_ext_mgr, args.tokens[2]);

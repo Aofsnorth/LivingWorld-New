@@ -33,7 +33,12 @@ fn resolve_single_player_source(
         let _ = fail_cmd(res, "Only one entity is allowed, but the provided selector allows more than one");
         return -1, false;
     }
-    return targets.indices[0], true;
+    let idx = targets.indices[0];
+    if idx < 0 || idx >= pmgr.players.len {
+        let _ = fail_cmd(res, "No entity was found");
+        return -1, false;
+    }
+    return idx, true;
 }
 
 // Resolve a single entity (player OR mob), handling @n by picking the single nearest entity across both.
@@ -61,6 +66,14 @@ fn resolve_single_entity_with_mobs(
             if f.has_z { oz = f.oz; }
             let pi = p_targets.indices[0];
             let mi = m_targets.indices[0];
+            if pi < 0 || pi >= pmgr.players.len {
+                if mi >= 0 && mi < mobs.mobs.len { return false, mi, true; }
+                let _ = fail_cmd(res, "No entity was found");
+                return false, -1, false;
+            }
+            if mi < 0 || mi >= mobs.mobs.len {
+                return true, pi, true;
+            }
             let pdx = pmgr.players[pi].x - ox;
             let pdy = pmgr.players[pi].y - oy;
             let pdz = pmgr.players[pi].z - oz;
@@ -69,6 +82,8 @@ fn resolve_single_entity_with_mobs(
             let mdz = mobs.mobs[mi].z - oz;
             let pd2 = pdx * pdx + pdy * pdy + pdz * pdz;
             let md2 = mdx * mdx + mdy * mdy + mdz * mdz;
+            if !dmg_is_finite(pd2) && dmg_is_finite(md2) { return false, mi, true; }
+            if !dmg_is_finite(md2) { return true, pi, true; }
             var sort_m = f.sort_mode;
             if sort_m == SELECTOR_SORT_DEFAULT && f.kind == 'n' {
                 sort_m = SELECTOR_SORT_NEAREST;
@@ -94,9 +109,19 @@ fn resolve_single_entity_with_mobs(
         return false, -1, false;
     }
     if p_targets.indices.len == 1 {
-        return true, p_targets.indices[0], true;
+        let pi = p_targets.indices[0];
+        if pi < 0 || pi >= pmgr.players.len {
+            let _ = fail_cmd(res, "No entity was found");
+            return false, -1, false;
+        }
+        return true, pi, true;
     }
-    return false, m_targets.indices[0], true;
+    let mi = m_targets.indices[0];
+    if mi < 0 || mi >= mobs.mobs.len {
+        let _ = fail_cmd(res, "No entity was found");
+        return false, -1, false;
+    }
+    return false, mi, true;
 }
 
 fn apply_damage_to_player(
@@ -114,7 +139,12 @@ fn apply_damage_to_player(
     } else {
         parsed.amount
     };
-    if !p.alive || !dmg_is_finite(eff_amount) || eff_amount <= 0.0 {
+    if !p.alive || !dmg_is_finite(p.health) || p.health <= 0.0 || !dmg_is_finite(eff_amount) || !(eff_amount > 0.0) {
+        return fail_cmd(res, "Unable to apply damage");
+    }
+    let amt_clamped = if eff_amount > 1.0e30 { 1.0e30 } else { eff_amount };
+    let amt_f32 = amt_clamped as f32;
+    if !dmg_is_finite(amt_f32) || !(amt_f32 > 0.0) {
         return fail_cmd(res, "Unable to apply damage");
     }
 
@@ -122,10 +152,10 @@ fn apply_damage_to_player(
     let bypass_armor = damage_type_bypasses_armor(parsed.dtype);
 
     if !bypass_invuln {
-        // Allow strictly stronger hits during active hurt I-frames (delta damage handled by apply_damage_with_epf).
+        // Allow strictly stronger hits during active hurt I-frames (delta damage handled by apply_damage_with_epf_cause).
         if p.gamemode == 1
             || p.gamemode == 3
-            || (p.invuln_ticks > 0 && !player::can_override_iframe(p, eff_amount)) {
+            || (p.invuln_ticks > 0 && !player::can_override_iframe(p, amt_clamped)) {
             return fail_cmd(res, "Unable to apply damage");
         }
         if damage_type_is_fire(parsed.dtype) && player::has_effect(p, player::EFFECT_FIRE_RESISTANCE) {
@@ -134,23 +164,24 @@ fn apply_damage_to_player(
     }
 
     if bypass_invuln {
-        let amt_clamped = if eff_amount > 1.0e30 { 1.0e30 } else { eff_amount };
         if p.gamemode == 3 {
             // #minecraft:bypasses_invulnerability (out_of_world, generic_kill) damages spectators in Java 26.3.
             p.gamemode = 1;
-            let _ = player::apply_env_damage(p, amt_clamped as f32, parsed.dtype, true);
+            let _ = player::apply_env_damage(p, amt_f32, parsed.dtype, true);
             p.gamemode = 3;
         } else {
-            let _ = player::apply_env_damage(p, amt_clamped as f32, parsed.dtype, true);
+            let _ = player::apply_env_damage(p, amt_f32, parsed.dtype, true);
         }
         if attacker_name.len > 0 {
             player::record_damage_cause(p, parsed.dtype, attacker_name);
         }
     } else {
-        player::record_damage_cause(p, parsed.dtype, attacker_name);
-        let dealt = player::apply_damage_with_epf(p, eff_amount, false, bypass_armor, 0);
-        if dealt <= 0.0 {
+        let dealt = player::apply_damage_with_epf_cause(p, amt_clamped, false, bypass_armor, 0, parsed.dtype);
+        if !dmg_is_finite(dealt) || !(dealt > 0.0) {
             return fail_cmd(res, "Unable to apply damage");
+        }
+        if attacker_name.len > 0 {
+            player::record_damage_cause(p, parsed.dtype, attacker_name);
         }
     }
 
@@ -190,12 +221,24 @@ fn apply_damage_to_mob(
     src_z:        f64,
     res:          CommandResult&,
 ) -> bool {
-    if midx < 0 || midx >= mobs.mobs.len || !mobs.mobs[midx].alive || !dmg_is_finite(parsed.amount) || parsed.amount <= 0.0 {
+    if midx < 0
+        || midx >= mobs.mobs.len
+        || !mobs.mobs[midx].alive
+        || !dmg_is_finite(mobs.mobs[midx].health)
+        || mobs.mobs[midx].health <= 0.0
+        || !dmg_is_finite(parsed.amount)
+        || !(parsed.amount > 0.0) {
         return fail_cmd(res, "Unable to apply damage");
     }
     let bypass_invuln = damage_type_bypasses_invulnerability(parsed.dtype);
     let amt_clamped = if parsed.amount > 1.0e30 { 1.0e30 } else { parsed.amount };
     let amt_f32 = amt_clamped as f32;
+    if !dmg_is_finite(amt_f32) || !(amt_f32 > 0.0) {
+        return fail_cmd(res, "Unable to apply damage");
+    }
+    if !bypass_invuln && damage_type_is_fire(parsed.dtype) && mob::def_by_id(mobs.mobs[midx].species).fire_immune {
+        return fail_cmd(res, "Unable to apply damage");
+    }
     let was_in_iframe = mobs.mobs[midx].invuln_ticks > 0;
     if !bypass_invuln && was_in_iframe && !mob::can_override_iframe(mobs.mobs[midx], amt_f32) {
         return fail_cmd(res, "Unable to apply damage");
@@ -224,12 +267,12 @@ fn apply_damage_to_mob(
     }
     let _, applied, _ = mob::damage_mob_by_attacker(mobs, midx, attacker_eid, amt_f32, kb_x, kb_z);
     if !applied {
-        if bypass_invuln { mobs.mobs[midx].invuln_ticks = prev_invuln; }
+        if bypass_invuln && midx < mobs.mobs.len { mobs.mobs[midx].invuln_ticks = prev_invuln; }
         return fail_cmd(res, "Unable to apply damage");
     }
     if bypass_invuln {
-        if mobs.mobs[midx].alive { mobs.mobs[midx].invuln_ticks = prev_invuln; }
-    } else if !was_in_iframe && mobs.mobs[midx].alive {
+        if midx < mobs.mobs.len && mobs.mobs[midx].alive { mobs.mobs[midx].invuln_ticks = prev_invuln; }
+    } else if !was_in_iframe && midx < mobs.mobs.len && mobs.mobs[midx].alive {
         mobs.mobs[midx].invuln_ticks = combat::INVULN_TICKS;
     }
 

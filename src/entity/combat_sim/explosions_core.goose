@@ -204,6 +204,9 @@ fn ray_unobstructed_dim(
             return false;
         }
     }
+    if steps >= EXPLOSION_MAX_RAY_STEPS && (bx != ex || by != ey || bz != ez) {
+        return false;
+    }
     return true;
 }
 
@@ -406,7 +409,8 @@ fn explode_internal_dim(
                             cached_is_air = blocks::is_air_like(bid);
                             if !cached_is_air {
                                 let bpr = blocks::props(bid);
-                                if !is_finite(bpr.hardness) || bpr.hardness < 0.0 {
+                                if !is_finite(bpr.hardness) || bpr.hardness < 0.0
+                                    || (!is_finite(bpr.resistance) && bpr.resistance > 0.0) {
                                     break; // Bedrock / barrier / unbreakable stops the ray completely
                                 }
                                 cached_liquid = bpr.liquid;

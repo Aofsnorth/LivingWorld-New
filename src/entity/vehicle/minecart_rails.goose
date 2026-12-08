@@ -225,7 +225,7 @@ fn is_rail_powered(block_state: u16) -> bool {
 }
 
 fn is_powered_rail_powered(block_state: u16) -> bool {
-    return is_rail_powered(block_state);
+    return is_powered_rail_state(block_state) && is_rail_powered(block_state);
 }
 
 fn set_rail_powered_state(block_state: u16, powered: bool) -> u16, bool {

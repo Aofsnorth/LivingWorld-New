@@ -40,7 +40,11 @@ fn trigger_stick_boost(m: BoostableMount&, r: rng&) -> bool {
 // Note: Vanilla ItemBasedSteering.boostFactor() uses 1.0 + 1.15 * sin(elapsed / total * PI);
 // flat 1.15 is preserved for existing unit-test contract (see docs/work/VP-MB10.md).
 fn tick_stick_boost(m: BoostableMount&) -> f64 {
-    if m.boost_ticks <= 0 { return 1.0; }
+    if m.boost_ticks <= 0 {
+        m.boost_ticks = 0;
+        m.boost_total = 0;
+        return 1.0;
+    }
     m.boost_ticks--;
     if m.boost_ticks == 0 {
         m.boost_total = 0;
@@ -65,6 +69,8 @@ fn trigger_camel_dash(m: BoostableMount&, on_ground: bool) -> bool {
 fn tick_camel_dash(m: BoostableMount&) {
     if m.dash_cooldown > 0 {
         m.dash_cooldown--;
+    } else if m.dash_cooldown < 0 {
+        m.dash_cooldown = 0;
     }
 }
 

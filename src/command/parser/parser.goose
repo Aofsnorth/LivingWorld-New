@@ -77,20 +77,43 @@ enum SnbtKind {
 }
 
 fn skip_snbt_ws(s: const u8[:], pos: i64&) {
+    if pos < 0 { return; }
     while pos < s.len && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' || s[pos] == '\n') {
         pos++;
     }
 }
 
+fn is_ascii_hex(c: u8) -> bool {
+    return (c >= '0' && c <= '9')
+        || (c >= 'a' && c <= 'f')
+        || (c >= 'A' && c <= 'F');
+}
+
 fn parse_snbt_quoted(s: const u8[:], pos: i64&) -> bool {
-    if pos >= s.len || (s[pos] != '"' && s[pos] != '\'') { return false; }
+    if pos < 0 || pos >= s.len || (s[pos] != '"' && s[pos] != '\'') { return false; }
     let q = s[pos];
     pos++;
     while pos < s.len {
         let c = s[pos];
         if c == '\\' {
-            pos += 2;
-            if pos > s.len { return false; }
+            if pos + 1 >= s.len { return false; }
+            let esc = s[pos + 1];
+            if esc == '"' || esc == '\'' || esc == '\\'
+                || esc == 'n' || esc == 'r' || esc == 't'
+                || esc == 'b' || esc == 'f' || esc == 's' {
+                pos += 2;
+                continue;
+            }
+            var hex_len: i64 = 0;
+            if esc == 'x' { hex_len = 2; }
+            else if esc == 'u' { hex_len = 4; }
+            else if esc == 'U' { hex_len = 8; }
+            else { return false; }
+            if pos + 2 + hex_len > s.len { return false; }
+            for k in hex_len {
+                if !is_ascii_hex(s[pos + 2 + k]) { return false; }
+            }
+            pos += 2 + hex_len;
             continue;
         }
         if c == q {
@@ -103,11 +126,56 @@ fn parse_snbt_quoted(s: const u8[:], pos: i64&) -> bool {
 }
 
 fn parse_snbt_unquoted_token(s: const u8[:], pos: i64&) -> i64, i64 {
+    if pos < 0 { return 0, 0; }
     let start = pos;
     while pos < s.len && is_brigadier_unquoted_char(s[pos]) {
         pos++;
     }
     return start, pos;
+}
+
+fn is_ascii_int_shape(tok: const u8[:]) -> bool {
+    if tok.len == 0 { return false; }
+    var i: i64 = 0;
+    if tok[0] == '-' || tok[0] == '+' { i = 1; }
+    if i >= tok.len { return false; }
+    while i < tok.len {
+        if tok[i] < '0' || tok[i] > '9' { return false; }
+        i++;
+    }
+    return true;
+}
+
+fn is_valid_snbt_i64(tok: const u8[:]) -> bool {
+    if tok.len == 0 { return false; }
+    var i: i64 = 0;
+    var neg = false;
+    if tok[0] == '-' {
+        neg = true;
+        i = 1;
+    } else if tok[0] == '+' {
+        i = 1;
+    }
+    if i >= tok.len { return false; }
+    var acc: u64 = 0;
+    let i64_max_u: u64 = 9223372036854775807;
+    let limit:     u64 = if neg { i64_max_u + 1 } else { i64_max_u };
+    while i < tok.len {
+        let c = tok[i];
+        if c < '0' || c > '9' { return false; }
+        let d: u64 = c - '0';
+        if acc > (limit - d) / 10 { return false; }
+        acc = acc * 10 + d;
+        i++;
+    }
+    return true;
+}
+
+fn has_ascii_dot(tok: const u8[:]) -> bool {
+    for i in tok.len {
+        if tok[i] == '.' { return true; }
+    }
+    return false;
 }
 
 fn classify_snbt_scalar(tok: const u8[:]) -> SnbtKind {
@@ -123,12 +191,14 @@ fn classify_snbt_scalar(tok: const u8[:]) -> SnbtKind {
     if suffix == 'b' {
         let v, ok = parse_strict_i64(body);
         if ok && v >= -128 && v <= 127 { return SnbtKind.Byte; }
+        if is_ascii_int_shape(body) { return SnbtKind.Invalid; }
     } else if suffix == 's' {
         let v, ok = parse_strict_i64(body);
         if ok && v >= -32768 && v <= 32767 { return SnbtKind.Short; }
+        if is_ascii_int_shape(body) { return SnbtKind.Invalid; }
     } else if suffix == 'l' {
-        let _, ok = parse_strict_i64(body);
-        if ok { return SnbtKind.Long; }
+        if is_valid_snbt_i64(body) { return SnbtKind.Long; }
+        if is_ascii_int_shape(body) { return SnbtKind.Invalid; }
     } else if suffix == 'f' {
         let _, ok = parse_f64(body);
         if ok { return SnbtKind.Float; }
@@ -138,8 +208,11 @@ fn classify_snbt_scalar(tok: const u8[:]) -> SnbtKind {
     } else {
         let v, ok_i = parse_strict_i64(tok);
         if ok_i && v >= -2147483648 && v <= 2147483647 { return SnbtKind.Int; }
-        let _, ok_f = parse_f64(tok);
-        if ok_f { return SnbtKind.Double; }
+        if is_ascii_int_shape(tok) { return SnbtKind.Invalid; }
+        if has_ascii_dot(tok) {
+            let _, ok_f = parse_f64(tok);
+            if ok_f { return SnbtKind.Double; }
+        }
     }
     return SnbtKind.String;
 }
@@ -164,9 +237,9 @@ fn snbt_array_element_valid(arr_kind: SnbtKind, elem_kind: SnbtKind) -> bool {
 }
 
 recursive fn parse_snbt_value(s: const u8[:], pos: i64&, depth: i32) -> SnbtKind, bool {
-    if depth > 32 { return SnbtKind.Invalid, false; }
+    if depth < 0 || depth > 32 { return SnbtKind.Invalid, false; }
     skip_snbt_ws(s, pos);
-    if pos >= s.len { return SnbtKind.Invalid, false; }
+    if pos < 0 || pos >= s.len { return SnbtKind.Invalid, false; }
     let c = s[pos];
 
     if c == '{' {
@@ -261,7 +334,10 @@ recursive fn parse_snbt_value(s: const u8[:], pos: i64&, depth: i32) -> SnbtKind
 
     let ts, te = parse_snbt_unquoted_token(s, pos);
     if te <= ts { return SnbtKind.Invalid, false; }
-    return classify_snbt_scalar(s[ts..te]), true;
+    let kind = classify_snbt_scalar(s[ts..te]);
+    let is_inv = match kind { Invalid => true, _ => false };
+    if is_inv { return SnbtKind.Invalid, false; }
+    return kind, true;
 }
 
 fn parse_snbt(raw: const u8[:]) -> SnbtKind, bool {
@@ -310,26 +386,42 @@ fn parse_block_predicate(tok: const u8[:]) -> BlockPredicate, bool {
     if pos < tok.len && tok[pos] == '[' {
         out.has_props = true;
         pos++;
+        while pos < tok.len && (tok[pos] == ' ' || tok[pos] == '\t') { pos++; }
         var pcount: i32 = 0;
         var closed = false;
-        while pos < tok.len {
-            if tok[pos] == ']' {
-                closed = true;
+        if pos < tok.len && tok[pos] == ']' {
+            closed = true;
+            pos++;
+        } else {
+            loop {
+                while pos < tok.len && (tok[pos] == ' ' || tok[pos] == '\t') { pos++; }
+                let key_start = pos;
+                while pos < tok.len && is_brigadier_unquoted_char(tok[pos]) {
+                    pos++;
+                }
+                if pos <= key_start { return out, false; }
+                while pos < tok.len && (tok[pos] == ' ' || tok[pos] == '\t') { pos++; }
+                if pos >= tok.len || tok[pos] != '=' { return out, false; }
                 pos++;
-                break;
-            }
-            var eq_pos: i64 = -1;
-            var seg_end = pos;
-            while seg_end < tok.len && tok[seg_end] != ',' && tok[seg_end] != ']' {
-                if tok[seg_end] == '=' && eq_pos < 0 { eq_pos = seg_end; }
-                seg_end++;
-            }
-            if eq_pos <= pos || eq_pos >= seg_end - 1 { return out, false; }
-            pcount++;
-            if seg_end < tok.len && tok[seg_end] == ',' {
-                pos = seg_end + 1;
-            } else {
-                pos = seg_end;
+                while pos < tok.len && (tok[pos] == ' ' || tok[pos] == '\t') { pos++; }
+                let val_start = pos;
+                while pos < tok.len && is_brigadier_unquoted_char(tok[pos]) {
+                    pos++;
+                }
+                if pos <= val_start { return out, false; }
+                pcount++;
+                while pos < tok.len && (tok[pos] == ' ' || tok[pos] == '\t') { pos++; }
+                if pos >= tok.len { return out, false; }
+                if tok[pos] == ',' {
+                    pos++;
+                    continue;
+                }
+                if tok[pos] == ']' {
+                    closed = true;
+                    pos++;
+                    break;
+                }
+                return out, false;
             }
         }
         if !closed { return out, false; }
@@ -373,42 +465,44 @@ fn parse_item_predicate(tok: const u8[:]) -> ItemPredicate, bool {
     out.id = rl;
     if !out.is_tag {
         let iid = item::id_by_name(lower_copy96(tok[id_start..pos]));
-        if iid == item::ITEM_AIR && rl.path != "air" { return out, false; }
+        if iid == item::ITEM_AIR && (rl.ns != "minecraft" || rl.path != "air") { return out, false; }
         out.item_id = iid;
     }
     if pos < tok.len && tok[pos] == '[' {
-        var bdepth: i32 = 0;
-        var cdepth: i32 = 0;
-        var qch:    u8  = 0;
-        var esc = false;
+        var stack: u8[..32] = "";
+        var has_entry = false;
+        var saw_comma = false;
         var i = pos;
         while i < tok.len {
             let ch = tok[i];
-            if esc {
-                esc = false;
-            } else if qch != 0 {
-                if ch == '\\' { esc = true; }
-                else if ch == qch { qch = 0; }
-            } else if ch == '"' || ch == '\'' {
-                qch = ch;
-            } else if ch == '[' {
-                bdepth++;
-            } else if ch == ']' {
-                bdepth--;
-                if bdepth < 0 { return out, false; }
-                if bdepth == 0 && cdepth == 0 {
+            if ch == '"' || ch == '\'' {
+                if !parse_snbt_quoted(tok, i) { return out, false; }
+                if stack.len == 1 { has_entry = true; }
+                continue;
+            }
+            if ch == '[' || ch == '{' || ch == '(' {
+                if stack.len == 1 { has_entry = true; }
+                if stack.len >= 32 { return out, false; }
+                stack.push(ch);
+            } else if ch == ']' || ch == '}' || ch == ')' {
+                let want: u8 = if ch == ']' { '[' } else if ch == '}' { '{' } else { '(' };
+                if stack.len == 0 || stack[stack.len - 1] != want { return out, false; }
+                if stack.len == 1 && saw_comma && !has_entry { return out, false; }
+                let _ = stack.pop();
+                if stack.len == 0 {
                     i++;
                     break;
                 }
-            } else if ch == '{' {
-                cdepth++;
-            } else if ch == '}' {
-                cdepth--;
-                if cdepth < 0 { return out, false; }
+            } else if ch == ',' && stack.len == 1 {
+                if !has_entry { return out, false; }
+                has_entry = false;
+                saw_comma = true;
+            } else if stack.len == 1 && ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' {
+                has_entry = true;
             }
             i++;
         }
-        if bdepth != 0 || cdepth != 0 || qch != 0 || i != tok.len { return out, false; }
+        if stack.len != 0 || i != tok.len { return out, false; }
         out.has_components = true;
         copy_u8_96(out.components_raw, tok[pos..]);
         pos = tok.len;

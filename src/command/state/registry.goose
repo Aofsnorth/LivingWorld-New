@@ -32,7 +32,9 @@ fn all_spec_count() -> i64 {
 }
 
 fn spec_allowed_for_op_level(sp: CommandSpec, op_level: u8) -> bool {
-    if sp.default_allowed || sp.op_level == 0 { return true; }
+    if sp.name.len == 0 || sp.perm_node.len == 0 { return false; }
+    if sp.default_allowed { return true; }
+    if sp.op_level == 0 { return false; }
     return op_level >= sp.op_level;
 }
 
@@ -73,7 +75,7 @@ fn spec_at(idx: i64) -> CommandSpec {
         return CommandSpec { name: "me", perm_node: "me", op_level: 0, default_allowed: true, usage: "/me <action>", description: "Broadcast an emote action" };
     }
     if idx == 5 {
-        return CommandSpec { name: "say", perm_node: "say", op_level: 0, default_allowed: true, usage: "/say <message>", description: "Broadcast a server chat message" };
+        return CommandSpec { name: "say", perm_node: "say", op_level: 2, default_allowed: false, usage: "/say <message>", description: "Broadcast a server chat message" };
     }
     if idx == 6 {
         return CommandSpec { name: "gamemode", perm_node: "gamemode", op_level: 2, default_allowed: false, usage: "/gamemode <mode> [targets]", description: "Change gamemode (alias: /gm)" };
@@ -112,7 +114,7 @@ fn spec_at(idx: i64) -> CommandSpec {
         return CommandSpec { name: "deop", perm_node: "deop", op_level: 3, default_allowed: false, usage: "/deop <player>", description: "Revoke operator privileges" };
     }
     if idx == 18 {
-        return CommandSpec { name: "ops", perm_node: "op", op_level: 3, default_allowed: false, optional_args: true, usage: "/ops", description: "List server operators" };
+        return CommandSpec { name: "ops", perm_node: "ops", op_level: 3, default_allowed: false, optional_args: true, usage: "/ops", description: "List server operators" };
     }
     if idx == 19 {
         return CommandSpec { name: "whitelist", perm_node: "whitelist", op_level: 3, default_allowed: false, usage: "/whitelist <on|off|add|remove|list>", description: "Manage server whitelist" };
@@ -148,7 +150,7 @@ fn spec_at(idx: i64) -> CommandSpec {
         return CommandSpec { name: "ban", perm_node: "ban", op_level: 3, default_allowed: false, usage: "/ban <player> [reason]", description: "Ban a player from the server" };
     }
     if idx == 30 {
-        return CommandSpec { name: "pardon", perm_node: "ban", op_level: 3, default_allowed: false, usage: "/pardon <player>", description: "Unban a player from the server" };
+        return CommandSpec { name: "pardon", perm_node: "pardon", op_level: 3, default_allowed: false, usage: "/pardon <player>", description: "Unban a player from the server" };
     }
     if idx == 31 {
         return CommandSpec { name: "tick", perm_node: "tick", op_level: 3, default_allowed: false, usage: "/tick <query|freeze|unfreeze|step|rate|sprint> [args]", description: "Control server tick rate, freezing, stepping, and sprinting" };
@@ -204,7 +206,7 @@ fn spec_at(idx: i64) -> CommandSpec {
     if idx == 80 { return CommandSpec { name: "random", perm_node: "random", op_level: 2, default_allowed: false, usage: "/random <value|roll|reset> <range|sequence> [args]", description: "Generate or reset deterministic random numbers" }; }
     if idx == 81 { return CommandSpec { name: "defaultgamemode", perm_node: "defaultgamemode", op_level: 2, default_allowed: false, usage: "/defaultgamemode <survival|creative|adventure|spectator>", description: "Set the default gamemode for new players" }; }
     if idx == 82 { return CommandSpec { name: "setidletimeout", perm_node: "setidletimeout", op_level: 3, default_allowed: false, usage: "/setidletimeout <minutes>", description: "Set idle kick timeout in minutes" }; }
-    if idx == 83 { return CommandSpec { name: "version", perm_node: "version", op_level: 0, default_allowed: true, optional_args: true, usage: "/version", description: "Display Minecraft Java 26.3 server version metadata" }; }
+    if idx == 83 { return CommandSpec { name: "version", perm_node: "version", op_level: 2, default_allowed: false, optional_args: true, usage: "/version", description: "Display Minecraft Java 26.3 server version metadata" }; }
     if idx == 84 { return CommandSpec { name: "stopwatch", perm_node: "stopwatch", op_level: 2, default_allowed: false, usage: "/stopwatch <create|query|restart|remove> <id> [scale]", description: "Create, query, restart, or remove named stopwatches" }; }
     if idx == 85 { return CommandSpec { name: "compute", perm_node: "compute", op_level: 2, default_allowed: false, usage: "/compute <expression>", description: "Evaluate an arithmetic expression" }; }
     if idx == 86 { return CommandSpec { name: "return", perm_node: "return", op_level: 2, default_allowed: false, usage: "/return (<value> | fail | run <command>)", description: "Control command execution return value" }; }
@@ -251,6 +253,23 @@ fn format_help_list(
 fn format_help_detail(raw_name: const u8[:], out: u8[>..]&) -> bool {
     let sp, ok = find_spec(raw_name);
     if !ok { return false; }
+    out.clear();
+    format(out, sp.usage, " — ", sp.description);
+    return true;
+}
+
+fn format_help_detail_for_sender(
+    sender:     const u8[:],
+    is_console: bool,
+    perms:      permission::Engine&,
+    raw_name:   const u8[:],
+    out:        u8[>..]&,
+) -> bool {
+    let sp, ok = find_spec(raw_name);
+    if !ok { return false; }
+    if !check_perm_level(sender, is_console, perms, sp.perm_node, sp.op_level, sp.default_allowed) {
+        return false;
+    }
     out.clear();
     format(out, sp.usage, " — ", sp.description);
     return true;

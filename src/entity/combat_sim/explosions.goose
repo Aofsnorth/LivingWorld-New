@@ -270,6 +270,7 @@ fn apply_explosion_tnt_knockback_dim(
     }
     let clamped_power: f32 = if power > EXPLOSION_MAX_POWER { EXPLOSION_MAX_POWER } else { power };
     let radius = (clamped_power as f64) * 2.0;
+    if !is_finite(radius) || !(radius > 0.0) { return; }
     for j in store.items.len {
         if j >= store.items.len { break; }
         let other .= store.items[j];
@@ -297,10 +298,15 @@ fn apply_explosion_tnt_knockback_dim(
         let ky = ny * impact;
         let kz = nz * impact;
         if is_finite(kx) && is_finite(ky) && is_finite(kz) {
-            other.vx = (if is_finite(other.vx) { other.vx } else { 0.0 }) + kx;
-            other.vy = (if is_finite(other.vy) { other.vy } else { 0.0 }) + ky;
-            other.vz = (if is_finite(other.vz) { other.vz } else { 0.0 }) + kz;
-            if ky > 0.0 { other.on_ground = false; }
+            let nvx = (if is_finite(other.vx) { other.vx } else { 0.0 }) + kx;
+            let nvy = (if is_finite(other.vy) { other.vy } else { 0.0 }) + ky;
+            let nvz = (if is_finite(other.vz) { other.vz } else { 0.0 }) + kz;
+            if is_finite(nvx) && is_finite(nvy) && is_finite(nvz) {
+                other.vx = nvx;
+                other.vy = nvy;
+                other.vz = nvz;
+                if ky > 0.0 { other.on_ground = false; }
+            }
         }
     }
 }
@@ -346,10 +352,13 @@ fn tick_primed_tnt(
 
         // 2. Axis-separated solid-block AABB collision (Y, X, Z)
         let ny = t.y + t.vy;
-        if tnt_aabb_hits_solid_dim(w, t_dim, t.x, ny, t.z) {
+        if !is_finite(ny) {
+            t.vy = 0.0;
+            t.on_ground = false;
+        } else if tnt_aabb_hits_solid_dim(w, t_dim, t.x, ny, t.z) {
             if t.vy < 0.0 {
                 let landed_y = floor(ny) + 1.0;
-                if !tnt_aabb_hits_solid_dim(w, t_dim, t.x, landed_y, t.z) {
+                if is_finite(landed_y) && !tnt_aabb_hits_solid_dim(w, t_dim, t.x, landed_y, t.z) {
                     t.y = landed_y;
                 }
                 t.on_ground = true;
@@ -363,14 +372,14 @@ fn tick_primed_tnt(
         }
 
         let nx = t.x + t.vx;
-        if tnt_aabb_hits_solid_dim(w, t_dim, nx, t.y, t.z) {
+        if !is_finite(nx) || tnt_aabb_hits_solid_dim(w, t_dim, nx, t.y, t.z) {
             t.vx = 0.0;
         } else {
             t.x = nx;
         }
 
         let nz = t.z + t.vz;
-        if tnt_aabb_hits_solid_dim(w, t_dim, t.x, t.y, nz) {
+        if !is_finite(nz) || tnt_aabb_hits_solid_dim(w, t_dim, t.x, t.y, nz) {
             t.vz = 0.0;
         } else {
             t.z = nz;

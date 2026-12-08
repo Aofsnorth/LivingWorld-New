@@ -83,12 +83,13 @@ fn group_requires_owner(perms: permission::Engine&, gidx: i64) -> i32 {
         }
         for pname in grp.parents {
             let pidx = permission::find_group_index(perms, pname);
-            if pidx < 0 { continue; }
+            if pidx < 0 || pidx >= perms.groups.len { continue; }
             var seen = false;
             for v in visited {
                 if v == pidx { seen = true; break; }
             }
-            if !seen && queue.len < 128 && visited.len < 128 {
+            if !seen {
+                if queue.len >= 128 || visited.len >= 128 { return 1; }
                 visited.push(pidx);
                 queue.push(pidx);
             }
@@ -322,6 +323,9 @@ fn dispatch_admin(
     // --- /ops -----------------------------------------------------------------------
     if cmd == "ops" {
         if !check_perm_level(sender, is_console, perms, "ops", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "ops"); return true; }
+        if nargs > 0 {
+            return fail_cmd(res, "Usage: /ops");
+        }
         g_cmd_admin_out.clear();
         g_cmd_admin_out.append("Operators: ");
         var count: i32 = 0;
@@ -333,6 +337,7 @@ fn dispatch_admin(
             }
         }
         if count == 0 { g_cmd_admin_out.append("none"); }
+        res.arg_i32 = count;
         set_out(res, g_cmd_admin_out);
         return true;
     }
@@ -357,13 +362,25 @@ fn dispatch_admin(
         } else {
             g_cmd_admin_arg.append("Kicked by an operator");
         }
+        let caller_level = effective_caller_op_level(sender, is_console, perms);
+        var rank_denied: i32 = 0;
         g_cmd_admin_targets.clear();
         for ti in targets.indices.len {
-            push_admin_target(pmgr.players[targets.indices[ti]].username);
+            let uname = pmgr.players[targets.indices[ti]].username;
+            if permission::op_level_of(perms, uname) > caller_level {
+                rank_denied++;
+                continue;
+            }
+            push_admin_target(uname);
         }
-        let first_idx = targets.indices[0];
+        if g_cmd_admin_targets.len == 0 {
+            if rank_denied > 0 {
+                return fail_cmd(res, "Cannot kick a higher-ranked operator");
+            }
+            return fail_cmd(res, "Player not found");
+        }
         res.action = CommandActionKind.KickPlayer;
-        set_target(res, pmgr.players[first_idx].username);
+        set_target(res, g_cmd_admin_targets[0]);
         set_extra(res, g_cmd_admin_arg);
         res.arg_i32 = g_cmd_admin_targets.len as i32;
         g_cmd_admin_out.clear();
@@ -390,12 +407,18 @@ fn dispatch_admin(
         } else {
             g_cmd_admin_arg.append("Banned by an operator");
         }
+        let caller_level = effective_caller_op_level(sender, is_console, perms);
         var first_target: u8[..32] = "";
         var added_cnt:    i32      = 0;
+        var rank_denied:  i32      = 0;
         let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[1]);
         if ok_sel && targets.indices.len > 0 {
             for ti in targets.indices.len {
                 let uname = pmgr.players[targets.indices[ti]].username;
+                if permission::op_level_of(perms, uname) > caller_level {
+                    rank_denied++;
+                    continue;
+                }
                 if ban_player(g_bans, uname, g_cmd_admin_arg) {
                     if added_cnt == 0 {
                         for i in uname.len { if i < 32 { first_target.push(uname[i]); } }
@@ -406,7 +429,9 @@ fn dispatch_admin(
         } else if args.tokens[1].len > 0 && args.tokens[1][0] != '@' {
             let raw = args.tokens[1];
             for i in raw.len { if i < 32 { first_target.push(raw[i]); } }
-            if ban_player(g_bans, first_target, g_cmd_admin_arg) {
+            if permission::op_level_of(perms, first_target) > caller_level {
+                rank_denied++;
+            } else if ban_player(g_bans, first_target, g_cmd_admin_arg) {
                 added_cnt = 1;
             }
         } else {
@@ -415,6 +440,9 @@ fn dispatch_admin(
             return true;
         }
         if added_cnt == 0 {
+            if rank_denied > 0 {
+                return fail_cmd(res, "Cannot ban a higher-ranked operator");
+            }
             set_i18n0(res, "commands.ban.failed");
             return fail_cmd(res, "Nothing changed. The player is already banned");
         }
@@ -497,11 +525,13 @@ fn dispatch_admin(
         for ti in targets.indices.len {
             push_admin_target(pmgr.players[targets.indices[ti]].username);
         }
-        let pidx = targets.indices[0];
+        if g_cmd_admin_targets.len == 0 {
+            return fail_cmd(res, "Player not found");
+        }
         g_cmd_admin_arg.clear();
         join_args(args, 2, g_cmd_admin_arg);
         res.action = CommandActionKind.PrivateMessage;
-        set_target(res, pmgr.players[pidx].username);
+        set_target(res, g_cmd_admin_targets[0]);
         res.arg_i32 = g_cmd_admin_targets.len as i32;
         g_cmd_admin_out.clear();
         format(g_cmd_admin_out, "[", sender, " -> you] ", g_cmd_admin_arg);
@@ -547,6 +577,12 @@ fn dispatch_admin(
         let sub = lower_copy32(args.tokens[1]);
         let target = args.tokens[2];
         let val = args.tokens[3];
+        if target.len == 0 {
+            return fail_cmd(res, "Invalid player name");
+        }
+        if val.len == 0 {
+            return fail_cmd(res, "Invalid permission value");
+        }
 
         if sub == "check" {
             let ok_allow = permission::allowed(perms, target, val, false, false);
@@ -561,11 +597,11 @@ fn dispatch_admin(
             return fail_cmd(res, "Cannot modify permissions of a higher-ranked operator");
         }
         if sub == "group" {
+            let gidx = permission::find_group_index(perms, val);
+            if gidx < 0 {
+                return fail_cmd(res, "Unknown permission group");
+            }
             if !is_owner {
-                let gidx = permission::find_group_index(perms, val);
-                if gidx < 0 {
-                    return fail_cmd(res, "Unknown permission group");
-                }
                 let req_owner = group_requires_owner(perms, gidx);
                 if req_owner == 1 {
                     return fail_cmd(res, "Only level-4 operators or console may assign high-privilege groups");

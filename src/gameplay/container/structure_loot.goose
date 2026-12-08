@@ -207,6 +207,7 @@ fn classify_structure_chest_kind(nearby_blocks: const u16[:], y: i32) -> i32 {
             continue;
         }
         let d = blocks::default_state_id(blk);
+        if d == blocks::AIR { continue; }
         if d == m.tnt || d == m.orange_terracotta || d == m.blue_terracotta || d == m.stone_pressure_plate {
             has_pyramid_marker = true;
         } else if d == m.sandstone || d == m.cut_sandstone || d == m.chiseled_sandstone || d == m.smooth_sandstone {
@@ -301,16 +302,17 @@ fn loot_rng_next(state: u64&) -> u64 {
 
 fn loot_rng_range(state: u64&, lo: i32, hi: i32) -> i32 {
     if hi <= lo { return lo; }
-    let span = (hi - lo + 1) as u64;
-    return lo + ((loot_rng_next(state) % span) as i32);
+    let span: u64 = ((hi as i64) - lo + 1) as u64;
+    return (lo + ((loot_rng_next(state) % span) as i64)) as i32;
 }
 
 fn loot_make_stack_id(id: u16, count: i32) -> item::ItemStack {
     if id == item::ITEM_AIR { return item::empty_stack(); }
     let max_st = item::max_stack(id) as i32;
+    let cap = if max_st > 0 { max_st } else { 64 };
     var cnt = count;
     if cnt < 1 { cnt = 1; }
-    if max_st > 0 && cnt > max_st { cnt = max_st; }
+    if cnt > cap { cnt = cap; }
     return item::ItemStack { item_id: id, count: cnt as u8, durability: 0 };
 }
 

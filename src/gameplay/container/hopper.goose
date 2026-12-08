@@ -121,8 +121,10 @@ fn remove_dispenser(s: Store&, x: i32, y: i32, z: i32) -> bool {
 fn hopper_insert_one_ex(h: HopperData&, item_id: u16, durability: i16, potion_id: i16) -> bool {
     if item_id == item::ITEM_AIR { return false; }
     let max_st = item::props(item_id).max_stack as i32;
+    if max_st <= 0 { return false; }
     for i in 5 {
-        if h.slots[i].item_id == item_id && h.slots[i].durability == durability
+        if !item::is_empty(h.slots[i])
+            && h.slots[i].item_id == item_id && h.slots[i].durability == durability
             && h.slots[i].potion_id == potion_id
             && h.slots[i].count < max_st {
             h.slots[i].count++;
@@ -202,6 +204,7 @@ fn hopper_push_to_hopper(s: Store&, src_idx: i64, dst_idx: i64, dst_already_tick
 
 // Push 1 item from a hopper reference into destination hopper (`dst_idx`) in `Store`.
 fn hopper_push_to_hopper_ref(s: Store&, h: HopperData&, dst_idx: i64, dst_already_ticked: bool) -> bool {
+    if !h.active { return false; }
     if dst_idx < 0 || dst_idx >= s.hoppers.len || !s.hoppers[dst_idx].active { return false; }
     if h.dim != s.hoppers[dst_idx].dim { return false; }
     if h.x == s.hoppers[dst_idx].x && h.y == s.hoppers[dst_idx].y && h.z == s.hoppers[dst_idx].z {
@@ -250,6 +253,7 @@ fn hopper_pull_from_hopper(s: Store&, dst_idx: i64, src_idx: i64) -> bool {
 
 // Pull 1 item from source hopper (`src_idx`) into a hopper reference.
 fn hopper_pull_from_hopper_ref(s: Store&, h: HopperData&, src_idx: i64) -> bool {
+    if !h.active { return false; }
     if src_idx < 0 || src_idx >= s.hoppers.len || !s.hoppers[src_idx].active { return false; }
     if h.dim != s.hoppers[src_idx].dim { return false; }
     if h.x == s.hoppers[src_idx].x && h.y == s.hoppers[src_idx].y && h.z == s.hoppers[src_idx].z {
@@ -274,6 +278,7 @@ fn hopper_pull_from_hopper_ref(s: Store&, h: HopperData&, src_idx: i64) -> bool 
 
 // Pull 1 item from a chest into this hopper (ignores cooldown; caller enforces cooldown).
 fn hopper_pull_from_chest(s: Store&, h: HopperData&, chest_idx: i64) -> bool {
+    if !h.active { return false; }
     if chest_idx < 0 || chest_idx >= s.chests.len || !s.chests[chest_idx].active { return false; }
     if s.chests[chest_idx].dim != h.dim { return false; }
     for i in 27 {
@@ -294,6 +299,7 @@ fn hopper_pull_from_chest(s: Store&, h: HopperData&, chest_idx: i64) -> bool {
 
 // Push 1 item from this hopper into a chest.
 fn hopper_push_to_chest(s: Store&, h: HopperData&, chest_idx: i64) -> bool {
+    if !h.active { return false; }
     if chest_idx < 0 || chest_idx >= s.chests.len || !s.chests[chest_idx].active { return false; }
     if s.chests[chest_idx].dim != h.dim { return false; }
     for i in 5 {
@@ -329,6 +335,7 @@ fn hopper_push_to_barrel(s: Store&, h: HopperData&, barrel_idx: i64) -> bool {
 
 // Pull 1 item from a persistent dispenser/dropper into this hopper.
 fn hopper_pull_from_dispenser(s: Store&, h: HopperData&, disp_idx: i64) -> bool {
+    if !h.active { return false; }
     if disp_idx < 0 || disp_idx >= s.dispensers.len || !s.dispensers[disp_idx].active { return false; }
     if s.dispensers[disp_idx].dim != h.dim { return false; }
     for i in DISPENSER_SLOTS {
@@ -349,6 +356,7 @@ fn hopper_pull_from_dispenser(s: Store&, h: HopperData&, disp_idx: i64) -> bool 
 
 // Push 1 item from this hopper into a persistent dispenser/dropper.
 fn hopper_push_to_dispenser(s: Store&, h: HopperData&, disp_idx: i64) -> bool {
+    if !h.active { return false; }
     if disp_idx < 0 || disp_idx >= s.dispensers.len || !s.dispensers[disp_idx].active { return false; }
     if s.dispensers[disp_idx].dim != h.dim { return false; }
     for i in HOPPER_SLOTS {
@@ -374,17 +382,19 @@ fn hopper_push_to_dispenser(s: Store&, h: HopperData&, disp_idx: i64) -> bool {
 
 // Push 1 item from hopper into a furnace (top -> input slot; side -> fuel slot).
 fn hopper_push_to_furnace(s: Store&, h: HopperData&, furnace_idx: i64, from_side: bool) -> bool {
+    if !h.active { return false; }
     if furnace_idx < 0 || furnace_idx >= s.furnaces.len || !s.furnaces[furnace_idx].active { return false; }
     if s.furnaces[furnace_idx].dim != h.dim { return false; }
     for i in 5 {
         let st = h.slots[i];
         if item::is_empty(st) { continue; }
+        let max_st = item::props(st.item_id).max_stack;
+        if max_st <= 0 { continue; }
         if from_side {
             // Vanilla Java 26.3 AbstractFurnaceBlockEntity: side insertion accepts valid fuel or empty bucket into empty fuel slot
             let is_empty_bucket = is_named(st.item_id, "minecraft:bucket");
             let cur = s.furnaces[furnace_idx].fuel;
             if fuel_burn_ticks(st.item_id) <= 0 && !(is_empty_bucket && item::is_empty(cur)) { continue; }
-            let max_st = item::props(st.item_id).max_stack;
             if item::is_empty(cur) {
                 s.furnaces[furnace_idx].fuel = item::ItemStack {
                     item_id:    st.item_id,
@@ -400,7 +410,6 @@ fn hopper_push_to_furnace(s: Store&, h: HopperData&, furnace_idx: i64, from_side
             }
         } else {
             let cur = s.furnaces[furnace_idx].input;
-            let max_st = item::props(st.item_id).max_stack;
             if item::is_empty(cur) {
                 s.furnaces[furnace_idx].input = item::ItemStack {
                     item_id:    st.item_id,
@@ -408,6 +417,7 @@ fn hopper_push_to_furnace(s: Store&, h: HopperData&, furnace_idx: i64, from_side
                     durability: st.durability,
                     potion_id:  st.potion_id,
                 };
+                s.furnaces[furnace_idx].cook_ticks = 0;
             } else if cur.item_id == st.item_id && cur.durability == st.durability
                 && cur.potion_id == st.potion_id && cur.count < max_st {
                 s.furnaces[furnace_idx].input.count++;
@@ -428,6 +438,7 @@ fn hopper_push_to_furnace(s: Store&, h: HopperData&, furnace_idx: i64, from_side
 
 // Pull 1 item from a furnace output slot (or an empty bucket left in the fuel slot) into this hopper.
 fn hopper_pull_from_furnace(s: Store&, h: HopperData&, furnace_idx: i64) -> bool {
+    if !h.active { return false; }
     if furnace_idx < 0 || furnace_idx >= s.furnaces.len || !s.furnaces[furnace_idx].active { return false; }
     if s.furnaces[furnace_idx].dim != h.dim { return false; }
     let out = s.furnaces[furnace_idx].output;
@@ -457,12 +468,13 @@ fn hopper_pull_from_furnace(s: Store&, h: HopperData&, furnace_idx: i64) -> bool
 // Vanilla Java 26.3 Crafter hopper push: respects `disabled_mask`, preferring the first empty
 // enabled slot (0..8), otherwise the enabled slot with the smallest non-full matching stack.
 fn hopper_push_to_crafter(h: HopperData&, c: crafting::CrafterData&) -> bool {
-    if c.dim != h.dim { return false; }
+    if !h.active || c.dim != h.dim { return false; }
     for hi in HOPPER_SLOTS {
         let st = h.slots[hi];
         if item::is_empty(st) { continue; }
 
         let max_st = item::props(st.item_id).max_stack as i32;
+        if max_st <= 0 { continue; }
         var target_slot: i32 = -1;
         var best_cnt:    i32 = 999;
 
@@ -505,7 +517,7 @@ fn hopper_push_to_crafter(h: HopperData&, c: crafting::CrafterData&) -> bool {
 
 // Vanilla Java 26.3 Crafter hopper pull: extracts 1 item from crafting slots `0..8` in order.
 fn hopper_pull_from_crafter(h: HopperData&, c: crafting::CrafterData&) -> bool {
-    if c.dim != h.dim { return false; }
+    if !h.active || c.dim != h.dim { return false; }
     for ci in 9 {
         let st = c.slots[ci];
         if item::is_empty(st) { continue; }
@@ -592,7 +604,7 @@ fn hopper_potion_slot_to_item(ps: PotionSlot) -> u16, i16 {
 // - `HopperFace.Side`: inserts `minecraft:blaze_powder` into slot 4 (`b.fuel`) or potion bottles into empty slots 0..2 (`b.bottles`).
 // - `HopperFace.Bottom`: no insertion (hoppers cannot push upward into brewing stands).
 fn hopper_push_to_brewing_stand(h: HopperData&, b: BrewingStandData&, face: HopperFace) -> bool {
-    if !b.active || b.dim != h.dim { return false; }
+    if !h.active || !b.active || b.dim != h.dim { return false; }
     if face == HopperFace.Bottom { return false; }
 
     for hi in HOPPER_SLOTS {
@@ -602,6 +614,7 @@ fn hopper_push_to_brewing_stand(h: HopperData&, b: BrewingStandData&, face: Hopp
         if face == HopperFace.Top {
             if !is_brewing_ingredient(st.item_id) { continue; }
             let max_st = item::props(st.item_id).max_stack;
+            if max_st <= 0 { continue; }
             if item::is_empty(b.ingredient) {
                 b.ingredient = item::ItemStack {
                     item_id:    st.item_id,
@@ -628,6 +641,7 @@ fn hopper_push_to_brewing_stand(h: HopperData&, b: BrewingStandData&, face: Hopp
         // Side insertion: blaze powder -> fuel slot 4; potion/splash/lingering bottles -> empty bottle slots 0..2
         if is_named(st.item_id, "minecraft:blaze_powder") {
             let max_st = item::props(st.item_id).max_stack;
+            if max_st <= 0 { continue; }
             if item::is_empty(b.fuel) {
                 b.fuel = item::ItemStack {
                     item_id:    st.item_id,
@@ -675,7 +689,7 @@ fn hopper_push_to_brewing_stand(h: HopperData&, b: BrewingStandData&, face: Hopp
 // Vanilla Java 26.3 Brewing Stand bottom pull: extracts bottles from slots 0..2 in order
 // (and any empty `minecraft:glass_bottle` remainder left in ingredient slot 3).
 fn hopper_pull_from_brewing_stand(h: HopperData&, b: BrewingStandData&) -> bool {
-    if !b.active || b.dim != h.dim { return false; }
+    if !h.active || !b.active || b.dim != h.dim { return false; }
 
     for bi in 3 {
         if b.bottles[bi].kind == PotionKind.Empty { continue; }
@@ -703,7 +717,9 @@ fn hopper_pull_from_brewing_stand(h: HopperData&, b: BrewingStandData&) -> bool 
 // Returns number of transfers performed this tick (0..2).
 fn tick_hopper_chests(s: Store&, h: HopperData&, src_chest: i64, dst_chest: i64) -> i32 {
     if !h.active { return 0; }
-    if h.cooldown_ticks > 0 {
+    if h.cooldown_ticks < 0 {
+        h.cooldown_ticks = 0;
+    } else if h.cooldown_ticks > 0 {
         h.cooldown_ticks--;
     }
     if h.locked || h.cooldown_ticks > 0 { return 0; }
