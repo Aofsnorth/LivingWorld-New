@@ -50,6 +50,7 @@ fn mlc_alloc_entity_id(s: Store&) -> i32 {
 
 fn mlc_insert_mob(s: Store&, fresh: MobEntity) -> i32 {
     let id = fresh.entity_id;
+    s.has_new_mobs = true;
     // Recycle settled dead/despawned slots (>= 2 ticks after death & net removal) to bound stack growth.
     for i in s.mobs.len {
         if i >= s.mobs.len { break; }

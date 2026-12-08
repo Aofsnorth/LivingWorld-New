@@ -494,6 +494,7 @@ struct MobEntity {
 
 root struct Store {
     next_id:             i32                    = 10000,
+    has_new_mobs:        bool                   = false,
     mobs:                MobEntity[>..]         = [],
     paths:               MobPath[>..]           = [],
     path_free:           i32[>..<]              = [],

@@ -210,6 +210,9 @@ fn tick_once(
         if drop_store.has_new_drops {
             crossplay::sync_new_drops_dim(java_srv, rt.bedrock_srv, players, drop_store);
         }
+        if mobs.has_new_mobs {
+            crossplay::sync_new_mobs_dim(java_srv, rt.bedrock_srv, players, mobs);
+        }
     }
     if w.tick_state_dirty {
         crossplay::broadcast_tick_state(java_srv, w.tick_rate, w.tick_frozen, w.tick_step_remaining);

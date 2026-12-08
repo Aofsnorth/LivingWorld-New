@@ -3,6 +3,13 @@
 > **Program Targets (re-verified 2026-12-07 against `main @ 3fee7e9` + VP Waves 1–8 working tree)**: Java `26.3` (protocol `777`, data version `5023`, data pack `121.0`, resource pack `97.1`) and Bedrock `26.66` (`1.26.66`, protocol `2225`, `Mojang/bedrock-protocol-docs` tag `v1.26.66`).
 > **Rules**: `AGENTS.md` + `docs/SUBAGENT_RULES.md`. Every WP has its brief + final report in `docs/work/<WP>.md`.
 
+## 2026-12-08 — Java 26.3 Lockstep Parity: `/give` Drops, Pre-Physics Mob Spawn Sync & Join Broadcast
+
+- **`/give` fake item drop parity (`src/command/handlers/player_inv.goose`)**: Removed the single-drop `emitted_fake` guard so every `max_stack_size` chunk emits a fake `ItemEntity`, matching pinned Java `26.3` `GiveCommand.giveItem` bytecode (offsets `82–216`) and closing the `anvil_combine` `entities` diff (`2` vs `1` for `/give @s iron_sword 2`).
+- **Pre-physics mob spawn broadcast parity (`src/entity/mob/types.goose`, `src/entity/mob/lifecycle.goose`, `src/protocol/crossplay/entities.goose`, `src/server/server_loop.goose`, `src/server/tick_world.goose`)**: Added `mob::Store.has_new_mobs` and `crossplay::sync_new_mobs_dim` to broadcast newly spawned mobs (Java `AddEntity` / Bedrock `AddActor`) before `mob::tick_all` applies gravity, closing the `zombie_vs_player` `entities` diff (`64.0` vs `63.92`).
+- **Java join chat exclusion (`src/protocol/java/transport_vitals.goose`, `src/protocol/java/handshake.goose`)**: Added `broadcast_system_chat_colored_except` so Java join announcements exclude the joining connection, matching pinned Java `26.3` `PlayerList.placeNewPlayer` bytecode (offsets `525–614`).
+- **Live Java `26.3` `--tick-lockstep 2` verification (`tools/difftest/scenarios/core_scenarios.json`, oracle SHA-1 `33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c`)**: **`10 / 10` scenarios with `0` non-chat diffs** (`health`, `food`, `saturation`, `xp_level`, `xp_total`, `block_updates`, `entities`, `open_windows`, `active_windows`, `closed_windows`, `containers`, `decode_errors` all 0-diff; `0` spurious self-join messages). Remaining `10` diffs are `chat_messages` only (Java plain-text command output vs translatable NBT components + lockstep console-vs-bot `/tick` channel asymmetry).
+
 ## 2026-12-08 — Bug-Hunter Round 2 Wave 43 SteelMC Queue Ownership
 
 - Synchronous SteelMC shutdown paths previously cleared native async requests while Goose still counted them as in flight. Reset and cancellation now stay with the async queue, which updates native and Goose records together.

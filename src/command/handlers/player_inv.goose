@@ -602,7 +602,6 @@ fn dispatch_player_inv(
                 pre_empty.push(st.item_id == item::ITEM_AIR || st.count == 0);
             }
             var rem = cnt;
-            var emitted_fake = false;
             while rem > 0 {
                 let stack_cnt = if rem > max_st { max_st } else { rem };
                 let leftover = player::give_item_remainder(pmgr.players[pidx], item::ItemStack {
@@ -611,21 +610,18 @@ fn dispatch_player_inv(
                     potion_id: pot_proto,
                 });
                 let is_fake = leftover == 0;
-                if !is_fake || !emitted_fake {
-                    let drop_y = give_drop_y(pmgr.players[pidx]);
-                    let drop_cnt: u8 = if is_fake { 1 } else { leftover };
-                    enqueue_pending_drop(
-                        pmgr.players[pidx].dim,
-                        pmgr.players[pidx].x,
-                        drop_y,
-                        pmgr.players[pidx].z,
-                        pmgr.players[pidx].yaw,
-                        pmgr.players[pidx].pitch,
-                        item::ItemStack { item_id: iid, count: drop_cnt, potion_id: pot_proto },
-                        is_fake,
-                    );
-                    if is_fake { emitted_fake = true; }
-                }
+                let drop_y = give_drop_y(pmgr.players[pidx]);
+                let drop_cnt: u8 = if is_fake { 1 } else { leftover };
+                enqueue_pending_drop(
+                    pmgr.players[pidx].dim,
+                    pmgr.players[pidx].x,
+                    drop_y,
+                    pmgr.players[pidx].z,
+                    pmgr.players[pidx].yaw,
+                    pmgr.players[pidx].pitch,
+                    item::ItemStack { item_id: iid, count: drop_cnt, potion_id: pot_proto },
+                    is_fake,
+                );
                 rem -= stack_cnt;
             }
             for si in pre_empty.len {

@@ -132,11 +132,15 @@ fn sync_hotbar(c: JavaConn&, p: player::Player&) {
     send_conn(c, g_transport_pkt);
 }
 
-fn broadcast_system_chat_colored(s: Server&, message: const u8[:], color: const u8[:]) {
+fn broadcast_system_chat_colored_except(s: Server&, exclude_fd: i64, message: const u8[:], color: const u8[:]) {
     if s.conns.len == 0 { return; }
     g_transport_pkt.clear();
     java_packets::encode_system_chat_colored(g_transport_pkt, message, color, false);
-    broadcast_play(s, g_transport_pkt);
+    broadcast_play_except(s, exclude_fd, g_transport_pkt);
+}
+
+fn broadcast_system_chat_colored(s: Server&, message: const u8[:], color: const u8[:]) {
+    broadcast_system_chat_colored_except(s, -1, message, color);
 }
 
 fn broadcast_system_chat(s: Server&, message: const u8[:]) {

@@ -28,6 +28,7 @@ import lw.protocol.java;
 import lw.protocol.java_packets;
 import lw.protocol.bedrock;
 import lw.protocol.bedrock_packets;
+import lw.protocol.crossplay;
 import lw.protocol.resourcepack;
 import lw.plugin.plugin;
 import lw.server.server;
@@ -47,6 +48,7 @@ fn run_all() {
     test_ban_online_kick_routing();
     test_save_off_and_incremental_player_autosave();
     test_java_pose_reach_and_spawn_protection();
+    test_java263_give_mob_spawn_and_join_chat_parity();
     test_headless_cross_edition_smoke();
     print("[PASS] test_server");
 }
@@ -1118,4 +1120,124 @@ fn test_java_pose_reach_and_spawn_protection() {
     access::g_ops.entries.clear();
     for e in saved_ops { access::g_ops.entries.push(e); }
     anticheat::g_engine.cfg.enabled = prev_ac_enabled;
+}
+
+fn test_java263_give_mob_spawn_and_join_chat_parity() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 26344);
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "DiffBot", version::Edition.Java, -1.5, -60.0, 12.5, 0);
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op_level(perms, "DiffBot", permission::OP_LEVEL_GAMEMASTER);
+
+    // 1. /give fake item drop count matches Java 26.3 GiveCommand.giveItem per-stack loop:
+    //    unstackable iron_sword x2 spawns 2 fake drops, while stackable coal x2 spawns 1.
+    var dstore = drops::Store {};
+    if command::has_pending_give_drops() {
+        command::flush_pending_give_drops(dstore);
+        dstore.items.clear();
+    }
+    let r_swords = command::dispatch("DiffBot", false, "/give @s iron_sword 2", w, pmgr, perms);
+    assert(r_swords.ok && command::has_pending_give_drops());
+    command::flush_pending_give_drops(dstore);
+    assert(dstore.items.len == 2);
+    assert(dstore.items[0].stack.item_id == item::id_by_name("minecraft:iron_sword"));
+    assert(dstore.items[1].stack.item_id == item::id_by_name("minecraft:iron_sword"));
+    assert(dstore.items[0].stack.count == 1 && dstore.items[1].stack.count == 1);
+    assert(dstore.items[0].age_ticks == drops::DESPAWN_TICKS - 1 && dstore.items[1].age_ticks == drops::DESPAWN_TICKS - 1);
+
+    dstore.items.clear();
+    let r_coal = command::dispatch("DiffBot", false, "/give @s coal 2", w, pmgr, perms);
+    assert(r_coal.ok && command::has_pending_give_drops());
+    command::flush_pending_give_drops(dstore);
+    assert(dstore.items.len == 1);
+    assert(dstore.items[0].stack.item_id == item::id_by_name("minecraft:coal"));
+
+    // 2. Newly spawned mobs broadcast AddEntity at exact spawn Y before mob::tick_all gravity runs.
+    let lfd = net::tcp_listen("127.0.0.1", 39441);
+    assert(lfd >= 0);
+    let cli_joiner = net::tcp_connect("127.0.0.1", 39441);
+    assert(cli_joiner >= 0);
+    var srv_joiner: i64 = -1;
+    var tries:      i32 = 0;
+    while srv_joiner < 0 && tries < 500 {
+        srv_joiner = net::tcp_accept(lfd);
+        if srv_joiner < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(srv_joiner >= 0);
+
+    let cli_watcher = net::tcp_connect("127.0.0.1", 39441);
+    assert(cli_watcher >= 0);
+    var srv_watcher: i64 = -1;
+    tries = 0;
+    while srv_watcher < 0 && tries < 500 {
+        srv_watcher = net::tcp_accept(lfd);
+        if srv_watcher < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(srv_watcher >= 0);
+
+    let widx = player::spawn_player(pmgr, "Watcher", version::Edition.Java, 0.5, -60.0, 0.5, 0);
+    var jsrv = java_proto::Server {};
+    var bsrv = bedrock_proto::Server {};
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    srv_joiner,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            pidx,
+        entity_id:             pmgr.players[pidx].entity_id,
+        compression_threshold: -1,
+    });
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    srv_watcher,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            widx,
+        entity_id:             pmgr.players[widx].entity_id,
+        compression_threshold: -1,
+    });
+
+    // 3. Java join message broadcast excludes the joining connection (Vanilla PlayerList.placeNewPlayer).
+    java_proto::broadcast_system_chat_colored_except(jsrv, srv_joiner, "DiffBot joined the game", "yellow");
+    var watcher_rx: u8[>..] = [];
+    var joiner_rx:  u8[>..] = [];
+    tries = 0;
+    while watcher_rx.len == 0 && tries < 500 {
+        let _ = net::tcp_recv(cli_watcher, watcher_rx, 2048);
+        let _ = net::tcp_recv(cli_joiner, joiner_rx, 2048);
+        if watcher_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    let _ = net::tcp_recv(cli_joiner, joiner_rx, 2048);
+    assert(watcher_rx.len > 0);
+    assert(joiner_rx.len == 0);
+
+    // Pre-physics mob spawn broadcast captures exact Y=64.0 before gravity drops it on subsequent ticks.
+    let _ = world::ensure_chunk(w, 0, 0);
+    var mobs = mob::Store {};
+    let zid = mob::spawn_by_name_dim(mobs, "zombie", 2.5, 64.0, 0.5, world::DIM_OVERWORLD);
+    assert(zid >= 0 && mobs.has_new_mobs && !mobs.mobs[0].spawned_net);
+    crossplay::sync_new_mobs_dim(jsrv, bsrv, pmgr, mobs);
+    java_proto::flush_all_tx(jsrv);
+    assert(!mobs.has_new_mobs && mobs.mobs[0].spawned_net);
+    assert(mobs.mobs[0].last_sync_y == 64.0);
+    mob::tick_all(mobs, w, pmgr, w.rng_state);
+    assert(mobs.mobs[0].vy < 0.0);
+    mob::tick_all(mobs, w, pmgr, w.rng_state);
+    assert(mobs.mobs[0].y < 64.0);
+
+    var mob_rx: u8[>..] = [];
+    tries = 0;
+    while mob_rx.len == 0 && tries < 500 {
+        let _ = net::tcp_recv(cli_joiner, mob_rx, 4096);
+        if mob_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(mob_rx.len > 0);
+
+    net::close(cli_joiner);
+    net::close(srv_joiner);
+    net::close(cli_watcher);
+    net::close(srv_watcher);
+    net::close(lfd);
 }

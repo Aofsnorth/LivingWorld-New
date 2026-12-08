@@ -7,6 +7,7 @@ import protocol.java;
 import protocol.java_packets;
 import protocol.bedrock;
 import protocol.bedrock_packets;
+import protocol.crossplay.common;
 import protocol.crossplay.entities_effects;
 import protocol.crossplay.entities_drops;
 import entity.mob;
@@ -254,6 +255,40 @@ fn sync_mob_entry(
     }
 }
 
+// Broadcast newly spawned mobs immediately (O(1) no-op when none pending) so Java (AddEntity)
+// and Bedrock (AddActor) observe exact spawn coordinates before physics ticks run.
+fn sync_new_mobs_dim(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+    pmgr: player::Manager&,
+    mobs: mob::Store&,
+) {
+    if !mobs.has_new_mobs { return; }
+    let has_java = has_active_java(jsrv);
+    let has_bedrock = has_active_bedrock(bsrv);
+    if !has_java && !has_bedrock { return; }
+    g_sync_jmob_wire.clear();
+    var has_cur_dim: bool = false;
+    var cur_dim:     i32  = 0;
+    for &m in mobs.mobs {
+        if !m.alive || m.spawned_net { continue; }
+        if has_cur_dim && m.dim != cur_dim && g_sync_jmob_wire.len > 0 {
+            if has_java {
+                java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_sync_jmob_wire);
+            }
+            g_sync_jmob_wire.clear();
+        }
+        cur_dim = m.dim;
+        has_cur_dim = true;
+        sync_mob_entry(bsrv, has_bedrock, m);
+    }
+    mobs.has_new_mobs = false;
+    if has_java && has_cur_dim && g_sync_jmob_wire.len > 0 {
+        java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_sync_jmob_wire);
+    }
+    g_sync_jmob_wire.clear();
+}
+
 // Synchronize live mobs with per-dimension filtering on both Java and Bedrock viewers.
 fn sync_mobs_dim(
     jsrv: java_proto::Server&,
@@ -275,6 +310,7 @@ fn sync_mobs_dim(
         has_cur_dim = true;
         sync_mob_entry(bsrv, has_bedrock, m);
     }
+    mobs.has_new_mobs = false;
     if has_cur_dim && g_sync_jmob_wire.len > 0 {
         java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_sync_jmob_wire);
     }
@@ -292,6 +328,7 @@ fn sync_mobs(
     for &m in mobs.mobs {
         sync_mob_entry(bsrv, has_bedrock, m);
     }
+    mobs.has_new_mobs = false;
     if g_sync_jmob_wire.len > 0 {
         java_proto::broadcast_play(jsrv, g_sync_jmob_wire);
     }

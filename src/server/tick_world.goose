@@ -648,6 +648,9 @@ fn tick_entities_phase(
     flush_pending_redstone_dispenses(drop_store);
     flush_pending_campfire_drops(drop_store);
     if mobs.mobs.len > 0 {
+        if has_online && mobs.has_new_mobs {
+            crossplay::sync_new_mobs_dim(java_srv, rt.bedrock_srv, players, mobs);
+        }
         mob::tick_all(mobs, w, players, w.rng_state);
         let sg_grief = command::g_gamerules.mob_griefing;
         let sg_melt_due = (w.age % mob::SNOW_GOLEM_MELT_INTERVAL) == 0;
@@ -746,6 +749,9 @@ fn tick_entities_phase(
         let _ = mobspawn::spawn_tick(w, players, mobs, w.rng_state, bedrock_spawn);
     }
     tick_boss_raid_and_spawners(g_boss_raid, rt, w, players, mobs, java_srv, has_online);
+    if has_online && mobs.has_new_mobs {
+        crossplay::sync_new_mobs_dim(java_srv, rt.bedrock_srv, players, mobs);
+    }
     if drop_store.items.len > 0 || drop_store.orbs.len > 0 {
         if has_online {
             crossplay::sync_new_drops_dim(java_srv, rt.bedrock_srv, players, drop_store);

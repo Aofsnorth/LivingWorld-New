@@ -1119,7 +1119,7 @@ fn handle_pre_play(
                 logging::info("java", g_jhs_text_buf);
                 g_jhs_text_buf.clear();
                 format(g_jhs_text_buf, c.username, " joined the game");
-                broadcast_system_chat_colored(s, g_jhs_text_buf, "yellow");
+                broadcast_system_chat_colored_except(s, c.fd, g_jhs_text_buf, "yellow");
                 let _ = plugin::emit_actor(plugin::EventKind.PlayerJoin, c.username);
             } else if pid == java_packets::SB_CFG_KNOWN_PACKS {
                 let _, ok = java_packets::decode_known_packs(payload);
