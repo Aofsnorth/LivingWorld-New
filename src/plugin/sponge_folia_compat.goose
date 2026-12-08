@@ -13,6 +13,9 @@ const FOLIA_MAX_REGION_TASKS:     i64 = 64;
 const FOLIA_REGION_SHIFT:         i32 = 5;
 const FOLIA_TASK_ERR_UNSUPPORTED: i32 = -1;
 const FOLIA_TASK_ERR_FULL:        i32 = -2;
+const PLSF_MAX_API_MAJOR:         u32 = 1000000;
+const PLSF_MAX_TASK_ID:           u32 = 2147483647;
+const PLSF_U64_MAX:               u64 = 0xFFFFFFFFFFFFFFFF;
 
 // ==================== Sponge API 11+ Metadata ====================
 
@@ -224,7 +227,7 @@ fn sponge_meta_is_api11_plus(meta: SpongePluginMeta&) -> bool {
     for i in meta.api_version.len {
         let c = meta.api_version[i];
         if c >= '0' && c <= '9' {
-            major = major * 10 + (c - '0');
+            if major < PLSF_MAX_API_MAJOR { major = major * 10 + (c - '0'); }
             digits++;
         } else if digits > 0 {
             break;
@@ -285,8 +288,9 @@ fn folia_schedule_chunk_task(sched: FoliaRegionScheduler&, folia_supported: bool
         if !sched.tasks[i].active { slot = i; break; }
     }
     if slot < 0 && sched.tasks.len >= FOLIA_MAX_REGION_TASKS { return FOLIA_TASK_ERR_FULL; }
+    if sched.next_task_id == 0 || sched.next_task_id > PLSF_MAX_TASK_ID { sched.next_task_id = 1; }
     let tid = sched.next_task_id;
-    sched.next_task_id++;
+    sched.next_task_id = if tid >= PLSF_MAX_TASK_ID { 1 } else { tid + 1 };
     let task = FoliaRegionTask { task_id: tid, owner_idx: owner_idx, tag: tag, region_x: r.rx, region_z: r.rz, next_tick: run_at_tick, interval: interval, active: true };
     if slot >= 0 { sched.tasks[slot] = task; } else { sched.tasks.push(task); }
     return tid as i32;
@@ -308,7 +312,15 @@ fn folia_tick_region(sched: FoliaRegionScheduler&, rx: i32, rz: i32, current_tic
         if !sched.tasks[i].active || sched.tasks[i].region_x != rx || sched.tasks[i].region_z != rz || current_tick < sched.tasks[i].next_tick { continue; }
         out_tags.push(sched.tasks[i].tag);
         out_owners.push(sched.tasks[i].owner_idx);
-        if sched.tasks[i].interval > 0 { sched.tasks[i].next_tick = current_tick + sched.tasks[i].interval; } else { sched.tasks[i].active = false; }
+        if sched.tasks[i].interval > 0 {
+            if sched.tasks[i].interval > PLSF_U64_MAX - current_tick {
+                sched.tasks[i].next_tick = PLSF_U64_MAX;
+            } else {
+                sched.tasks[i].next_tick = current_tick + sched.tasks[i].interval;
+            }
+        } else {
+            sched.tasks[i].active = false;
+        }
         sched.total_executed++;
         executed++;
     }

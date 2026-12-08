@@ -178,33 +178,35 @@ fn ext_bytes_exact_eq(a: const u8[:], b: const u8[:]) -> bool {
     return true;
 }
 
-fn add_manifest_dep(out: ExtensionManifest&, dep_id: const u8[:], optional: bool) {
+fn add_manifest_dep(out: ExtensionManifest&, dep_id: const u8[:], optional: bool) -> bool {
     let clean = ext_unquote(dep_id);
-    if clean.len == 0 || clean.len > MAX_EXT_ID_LEN { return; }
+    if clean.len == 0 || clean.len > MAX_EXT_ID_LEN { return false; }
     for i in out.deps.len {
         if ext_bytes_exact_eq(out.deps[i].id, clean) {
             if !optional { out.deps[i].optional = false; }
-            return;
+            return true;
         }
     }
-    if out.deps.len >= MAX_EXT_DEPS { return; }
+    if out.deps.len >= MAX_EXT_DEPS { return false; }
     var spec = DependencySpec { optional: optional };
     copy_ext_64(spec.id, clean);
     out.deps.push(spec);
     out.dep_count = out.deps.len as u8;
+    return true;
 }
 
-fn add_manifest_conflict(out: ExtensionManifest&, conflict_id: const u8[:]) {
+fn add_manifest_conflict(out: ExtensionManifest&, conflict_id: const u8[:]) -> bool {
     let clean = ext_unquote(conflict_id);
-    if clean.len == 0 || clean.len > MAX_EXT_ID_LEN { return; }
+    if clean.len == 0 || clean.len > MAX_EXT_ID_LEN { return false; }
     for i in out.conflicts.len {
-        if ext_bytes_exact_eq(out.conflicts[i], clean) { return; }
+        if ext_bytes_exact_eq(out.conflicts[i], clean) { return true; }
     }
-    if out.conflicts.len >= MAX_EXT_CONFLICTS { return; }
+    if out.conflicts.len >= MAX_EXT_CONFLICTS { return false; }
     var buf: u8[..64] = "";
     copy_ext_64(buf, clean);
     out.conflicts.push(buf);
     out.conflict_count = out.conflicts.len as u8;
+    return true;
 }
 
 fn apply_list_value(out: ExtensionManifest&, mode: i32, raw_val: const u8[:]) -> bool {
@@ -239,11 +241,11 @@ fn apply_list_value(out: ExtensionManifest&, mode: i32, raw_val: const u8[:]) ->
                     out.capabilities |= cap_bit;
                 }
             } else if mode == 2 {
-                add_manifest_dep(out, item, false);
+                if !add_manifest_dep(out, item, false) { all_ok = false; }
             } else if mode == 3 {
-                add_manifest_dep(out, item, true);
+                if !add_manifest_dep(out, item, true) { all_ok = false; }
             } else if mode == 4 {
-                add_manifest_conflict(out, item);
+                if !add_manifest_conflict(out, item) { all_ok = false; }
             }
         }
     }
@@ -291,7 +293,9 @@ fn parse_extension_manifest_kv(text: const u8[:], out: ExtensionManifest&) -> bo
         list_mode = 0;
 
         if ext_eq_ci(key, "id") {
-            copy_ext_64(out.id, ext_unquote(val));
+            let unq_id = ext_unquote(val);
+            if unq_id.len > MAX_EXT_ID_LEN { had_error = true; }
+            copy_ext_64(out.id, unq_id);
             saw_kv = true;
         } else if ext_eq_ci(key, "name") {
             copy_ext_64(out.name, ext_unquote(val));
@@ -304,6 +308,7 @@ fn parse_extension_manifest_kv(text: const u8[:], out: ExtensionManifest&) -> bo
             saw_kv = true;
         } else if ext_eq_ci(key, "provider") {
             out.provider = parse_provider_token(val);
+            if out.provider == PROVIDER_UNKNOWN { had_error = true; }
             saw_kv = true;
         } else if ext_eq_ci(key, "capabilities") {
             list_mode = 1;
@@ -377,6 +382,12 @@ fn validate_manifest(m: ExtensionManifest&, err_out: u8[..128]&) -> bool {
         if m.conflicts[i] == m.id {
             copy_ext_128(err_out, "extension cannot conflict with itself");
             return false;
+        }
+        for j in m.deps.len {
+            if !m.deps[j].optional && m.deps[j].id == m.conflicts[i] {
+                copy_ext_128(err_out, "required dependency also in conflicts");
+                return false;
+            }
         }
     }
     return true;

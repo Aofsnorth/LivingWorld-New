@@ -35,8 +35,22 @@ struct ExtScheduler {
     total_dispatched: u64            = 0,
 }
 
+fn plsh_id_in_use(sched: ExtScheduler&, id: u32) -> bool {
+    for i in sched.tasks.len {
+        if sched.tasks[i].active && sched.tasks[i].id == id {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn alloc_task_id(sched: ExtScheduler&) -> u32 {
-    let id = if sched.next_task_id == 0 { 1 } else { sched.next_task_id };
+    var id:     u32 = if sched.next_task_id == 0 { 1 } else { sched.next_task_id };
+    var probes: i64 = 0;
+    while probes <= MAX_EXT_TASKS && plsh_id_in_use(sched, id) {
+        id = if id == 0xFFFFFFFF { 1 } else { id + 1 };
+        probes++;
+    }
     sched.next_task_id = if id == 0xFFFFFFFF { 1 } else { id + 1 };
     return id;
 }

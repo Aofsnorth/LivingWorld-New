@@ -53,7 +53,7 @@ fn bh_normalize_id(dst: u8[..64]&, src: const u8[:]) {
         if dst.len >= MAX_EXT_ID_LEN { break; }
         let c = ext_ascii_lower(src[i]);
         let alnum = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
-        if alnum || c == '_' || c == '-' {
+        if alnum || ((c == '_' || c == '-') && dst.len > 0) {
             dst.push(c);
             prev_dot = false;
         } else if c == '.' && dst.len > 0 && !prev_dot {
@@ -182,6 +182,8 @@ fn bh_toml_find_eq(line: const u8[:]) -> i64 {
             in_dq = true;
         } else if c == '\'' {
             in_sq = true;
+        } else if c == '#' {
+            return -1;
         } else if c == '=' {
             return i;
         }

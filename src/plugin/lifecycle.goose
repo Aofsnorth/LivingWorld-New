@@ -251,7 +251,6 @@ fn unload_all_reverse(mgr: ExtensionManager&) -> u32 {
                 unloaded = unloaded + 1;
             }
         }
-        return unloaded;
     }
     var pos = mgr.records.len;
     while pos > 0 {
@@ -260,6 +259,8 @@ fn unload_all_reverse(mgr: ExtensionManager&) -> u32 {
             unloaded = unloaded + 1;
         }
     }
+    mgr.resolved = false;
+    reset_resolve_result(mgr.load_order);
     return unloaded;
 }
 

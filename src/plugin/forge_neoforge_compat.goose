@@ -90,7 +90,10 @@ fn fg_strip_comment(line: const u8[:]) -> const u8[:] {
 
 fn fg_unquote(s: const u8[:]) -> const u8[:] {
     let t: const u8[:] = fg_trim(s);
-    if t.len >= 6 && fg_starts_with(t, "\"\"\"") && fg_eq(t[t.len - 3..t.len], "\"\"\"") {
+    if t.len >= 6
+        && ((fg_starts_with(t, "\"\"\"") && fg_eq(t[t.len - 3..t.len], "\"\"\""))
+            || (fg_starts_with(t, "'''") && fg_eq(t[t.len - 3..t.len], "'''")))
+    {
         return t[3..t.len - 3];
     }
     if t.len >= 2 && ((t[0] == 34 && t[t.len - 1] == 34) || (t[0] == 39 && t[t.len - 1] == 39)) {
@@ -129,9 +132,12 @@ fn fg_extract_deps_target(clean: const u8[:], out_target: u8[..64]&) -> bool {
             if raw_target[i] == q { return false; }
             i += 1;
         }
-        copy_ext_64(out_target, raw_target[1..raw_target.len - 1]);
+        let inner: const u8[:] = raw_target[1..raw_target.len - 1];
+        if inner.len == 0 || inner.len > MAX_EXT_ID_LEN { return false; }
+        copy_ext_64(out_target, inner);
         return out_target.len > 0;
     }
+    if raw_target.len > MAX_EXT_ID_LEN { return false; }
     for i in raw_target.len {
         let c:  u8   = raw_target[i];
         let ok: bool = (c >= 97 && c <= 122) || (c >= 65 && c <= 90)
@@ -264,6 +270,10 @@ fn parse_mods_toml(toml_text: const u8[:], is_neoforge: bool, out: ForgeModMeta&
             }
         } else if sec == 1 {
             if fg_eq(key, "modId") {
+                if val.len > MAX_EXT_ID_LEN {
+                    out.mod_id.clear();
+                    return false;
+                }
                 copy_ext_64(out.mod_id, val);
             } else if fg_eq(key, "version") {
                 copy_ext_32(out.version, val);
@@ -319,7 +329,9 @@ fn forge_classify_compat_tier(meta: ForgeModMeta&) -> u8 {
 }
 
 fn forge_meta_to_manifest(meta: ForgeModMeta&, out: ExtensionManifest&) -> bool {
-    if meta.mod_id.len == 0 || forge_classify_compat_tier(meta) == FORGE_TIER_UNSUPPORTED {
+    if meta.mod_id.len == 0 || meta.mod_id.len > MAX_EXT_ID_LEN
+        || forge_classify_compat_tier(meta) == FORGE_TIER_UNSUPPORTED
+    {
         return false;
     }
 

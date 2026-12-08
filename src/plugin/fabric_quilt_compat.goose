@@ -193,7 +193,7 @@ fn fq_skip_value(src: const u8[:], pos: i64&) -> bool {
     let ch = src[pos];
     if ch == 34 { var tmp: u8[..128] = ""; return fq_parse_str(src, pos, tmp); }
     if ch == 123 || ch == 91 {
-        var depth: i32 = 0;
+        var stack: u8[..16] = [];
         var in_str = false;
         while pos < src.len {
             let c = src[pos];
@@ -202,17 +202,19 @@ fn fq_skip_value(src: const u8[:], pos: i64&) -> bool {
                 if c == 92 { if pos >= src.len { return false; } pos++; }
                 else if c == 34 { in_str = false; }
             } else if c == 34 { in_str = true; }
-            else if c == 123 || c == 91 { depth++; if depth > FQ_MAX_JSON_DEPTH { return false; } }
-            else if c == 125 || c == 93 { depth--; if depth == 0 { return true; } if depth < 0 { return false; } }
+            else if c == 123 || c == 91 {
+                if stack.len >= FQ_MAX_JSON_DEPTH { return false; }
+                stack.push(if c == 123 { 125 } else { 93 });
+            } else if c == 125 || c == 93 {
+                if stack.len == 0 || stack[stack.len - 1] != c { return false; }
+                stack.pop();
+                if stack.len == 0 { return true; }
+            }
         }
         return false;
     }
     let start = pos;
-    while pos < src.len {
-        let c = src[pos];
-        if fq_is_delim(c) { break; }
-        pos++;
-    }
+    while pos < src.len && !fq_is_delim(src[pos]) { pos++; }
     return pos > start;
 }
 
