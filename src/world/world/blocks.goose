@@ -137,7 +137,7 @@ fn update_bubble_column_at(w: World&, dim: i32, x: i32, y: i32, z: i32) {
         blocks::WATER
     };
 
-    var cy = base_y + 1;
+    var cy = if desired == blocks::WATER && blocks::is_bubble_column(base) { base_y } else { base_y + 1 };
     while cy <= max_y {
         let blk, ok_u = get_block_if_loaded_dim(w, dim, x, cy, z);
         if !ok_u { break; }

@@ -252,6 +252,14 @@ fn hash(k: WorldSchedKey) -> u64 {
 }
 
 const SCHED_MAX_CAP: i64 = 4096;
+const wwsc_i64_max:  i64 = 9223372036854775807;
+
+fn wwsc_saturating_due_tick(base_tick: i64, delay: i64) -> i64 {
+    if base_tick > 0 && delay > wwsc_i64_max - base_tick {
+        return wwsc_i64_max;
+    }
+    return base_tick + delay;
+}
 
 var g_next_sched_seq:  i64                            = 1;
 var g_sched_index:     dictionary<WorldSchedKey, i64> = dictionary<WorldSchedKey, i64> {};
@@ -381,7 +389,7 @@ fn scheduled_tick_count(w: World&) -> i64 {
 fn schedule_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, delay_ticks: i64, kind: u8, priority: i8) {
     let prio = tick_priority_clamp(priority);
     let d = if delay_ticks > 0 { delay_ticks } else { 1 };
-    let due = if w.age > 0 && d > 9223372036854775807 - w.age { 9223372036854775807 } else { w.age + d };
+    let due = wwsc_saturating_due_tick(w.age, d);
     let wid = world_sched_id(w);
     let key = WorldSchedKey { world_id: wid, dim: dim, x: x, y: y, z: z, kind: kind };
     // O(1) deduplication by (world_id, dim, x, y, z, kind)
@@ -574,6 +582,7 @@ fn pq_schedule(
         return false;
     }
     let delay = if delay_ticks > 0 { delay_ticks } else { 1 };
+    let due = wwsc_saturating_due_tick(current_tick, delay);
     let order = q.next_sub_order;
     q.next_sub_order++;
     q.ticks.push(OrderedScheduledTick {
@@ -581,7 +590,7 @@ fn pq_schedule(
         x:              x,
         y:              y,
         z:              z,
-        due_tick:       current_tick + delay,
+        due_tick:       due,
         block_kind:     block_kind,
         priority:       tick_priority_value(priority),
         sub_tick_order: order,

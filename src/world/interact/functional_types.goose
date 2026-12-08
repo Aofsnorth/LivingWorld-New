@@ -292,7 +292,8 @@ fn is_strippable_wood(bname: const u8[:]) -> bool {
     if str_has_prefix(bname, "minecraft:stripped_") { return false; }
     return str_has_suffix(bname, "_log")
         || str_has_suffix(bname, "_wood")
-        || str_has_suffix(bname, "_stem")
+        || bname == "minecraft:crimson_stem"
+        || bname == "minecraft:warped_stem"
         || str_has_suffix(bname, "_hyphae")
         || bname == "minecraft:bamboo_block";
 }

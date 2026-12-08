@@ -25,6 +25,14 @@ const DRIPLEAF_UNSTABLE_TICKS: i64 = 10;
 const DRIPLEAF_PARTIAL_TICKS:  i64 = 10;
 const DRIPLEAF_FULL_TICKS:     i64 = 100;
 const DRIPLEAF_MAX_ACTIVE:     i64 = 128;
+const widr_i64_max:            i64 = 9223372036854775807;
+
+fn widr_add_ticks(base: i64, delta: i64) -> i64 {
+    if delta > 0 && base > widr_i64_max - delta {
+        return widr_i64_max;
+    }
+    return base + delta;
+}
 
 struct DripleafEvent {
     x:             i32      = 0,
@@ -247,7 +255,7 @@ fn step_big_dripleaf_dim(
                 y:         y,
                 z:         z,
                 stage:     DRIPLEAF_UNSTABLE,
-                next_tick: w.age + DRIPLEAF_UNSTABLE_TICKS,
+                next_tick: widr_add_ticks(w.age, DRIPLEAF_UNSTABLE_TICKS),
                 occupied:  true,
             };
             upsert_dripleaf_entry(idx, entry);
@@ -265,7 +273,7 @@ fn step_big_dripleaf_dim(
                 y:         y,
                 z:         z,
                 stage:     cur_stage,
-                next_tick: w.age + delay,
+                next_tick: widr_add_ticks(w.age, delay),
                 occupied:  true,
             };
             upsert_dripleaf_entry(-1, entry);
@@ -276,7 +284,7 @@ fn step_big_dripleaf_dim(
                 y:         y,
                 z:         z,
                 stage:     DRIPLEAF_FULL,
-                next_tick: w.age + DRIPLEAF_FULL_TICKS,
+                next_tick: widr_add_ticks(w.age, DRIPLEAF_FULL_TICKS),
                 occupied:  false,
             };
             upsert_dripleaf_entry(-1, entry);
@@ -299,7 +307,7 @@ fn step_big_dripleaf_dim(
             y:         y,
             z:         z,
             stage:     DRIPLEAF_FULL,
-            next_tick: w.age + DRIPLEAF_FULL_TICKS,
+            next_tick: widr_add_ticks(w.age, DRIPLEAF_FULL_TICKS),
             occupied:  false,
         };
         upsert_dripleaf_entry(-1, entry);
@@ -380,7 +388,7 @@ fn tick_big_dripleaf(w: world::World&, out_events: DripleafEvent[>..]&) -> i32 {
                 if ok {
                     world::set_block_dim(w, e.dim, e.x, e.y, e.z, next);
                     g_dripleafs[i].stage = DRIPLEAF_PARTIAL;
-                    g_dripleafs[i].next_tick = w.age + DRIPLEAF_PARTIAL_TICKS;
+                    g_dripleafs[i].next_tick = widr_add_ticks(w.age, DRIPLEAF_PARTIAL_TICKS);
                     push_dripleaf_event(out_events, e.dim, e.x, e.y, e.z, next, true);
                     count++;
                 } else {
@@ -401,7 +409,7 @@ fn tick_big_dripleaf(w: world::World&, out_events: DripleafEvent[>..]&) -> i32 {
                 if ok {
                     world::set_block_dim(w, e.dim, e.x, e.y, e.z, next);
                     g_dripleafs[i].stage = DRIPLEAF_FULL;
-                    g_dripleafs[i].next_tick = w.age + DRIPLEAF_FULL_TICKS;
+                    g_dripleafs[i].next_tick = widr_add_ticks(w.age, DRIPLEAF_FULL_TICKS);
                     g_dripleafs[i].occupied = false;
                     push_dripleaf_event(out_events, e.dim, e.x, e.y, e.z, next, true);
                     count++;

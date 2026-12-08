@@ -167,7 +167,7 @@ fn interact_functional_blocks_part2(
     if bname == "minecraft:campfire" || bname == "minecraft:soul_campfire" {
         let lit = redstone::get_prop_bool(cur, "lit");
         let wl = redstone::get_prop_bool(cur, "waterlogged");
-        if lit && (is_shovel || iname == "minecraft:water_bucket") {
+        if lit && is_shovel {
             let next, ok = redstone::set_bool_prop(cur, "lit", false);
             if ok {
                 world::set_block_dim(w, dim, x, y, z, next);
@@ -176,6 +176,44 @@ fn interact_functional_blocks_part2(
                 res.new_state = next;
                 set_result_sound(res, "minecraft:block.fire.extinguish", "random.fizz", 0.5, 2.0);
                 return res;
+            }
+        } else if iname == "minecraft:water_bucket" {
+            if dim == world::DIM_NETHER {
+                res.handled = true;
+                res.replace_held_id = item::id_by_name("minecraft:bucket");
+                set_result_sound(res, "minecraft:block.fire.extinguish", "random.fizz", 0.5, 2.0);
+                return res;
+            }
+            if lit || !wl {
+                var next = cur;
+                var changed = false;
+                if lit {
+                    let st_unlit, ok_l = redstone::set_bool_prop(next, "lit", false);
+                    if ok_l {
+                        next = st_unlit;
+                        changed = true;
+                    }
+                }
+                if !wl {
+                    let st_wl, ok_w = redstone::set_bool_prop(next, "waterlogged", true);
+                    if ok_w {
+                        next = st_wl;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    world::set_block_dim(w, dim, x, y, z, next);
+                    res.handled = true;
+                    res.block_changed = true;
+                    res.new_state = next;
+                    res.replace_held_id = item::id_by_name("minecraft:bucket");
+                    if lit {
+                        set_result_sound(res, "minecraft:block.fire.extinguish", "random.fizz", 0.5, 2.0);
+                    } else {
+                        set_result_sound(res, "minecraft:item.bucket.empty", "bucket.empty_water", 1.0, 1.0);
+                    }
+                    return res;
+                }
             }
         } else if !lit && !wl && is_igniter {
             let next, ok = redstone::set_bool_prop(cur, "lit", true);
@@ -186,8 +224,10 @@ fn interact_functional_blocks_part2(
                 res.new_state = next;
                 if iname == "minecraft:fire_charge" {
                     res.consume_held = true;
+                    set_result_sound(res, "minecraft:item.firecharge.use", "mob.ghast.fireball", 1.0, 1.0);
+                } else {
+                    set_result_sound(res, "minecraft:item.flintandsteel.use", "fire.ignite", 1.0, 1.0);
                 }
-                set_result_sound(res, "minecraft:item.flintandsteel.use", "fire.ignite", 1.0, 1.0);
                 return res;
             }
         }
@@ -207,8 +247,10 @@ fn interact_functional_blocks_part2(
                 res.new_state = next;
                 if iname == "minecraft:fire_charge" {
                     res.consume_held = true;
+                    set_result_sound(res, "minecraft:item.firecharge.use", "mob.ghast.fireball", 1.0, 1.0);
+                } else {
+                    set_result_sound(res, "minecraft:item.flintandsteel.use", "fire.ignite", 1.0, 1.0);
                 }
-                set_result_sound(res, "minecraft:item.flintandsteel.use", "fire.ignite", 1.0, 1.0);
                 return res;
             }
         } else if lit && held_item == item::ITEM_AIR {

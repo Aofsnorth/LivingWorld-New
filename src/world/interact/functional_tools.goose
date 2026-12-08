@@ -19,6 +19,48 @@ import world.redstone;
 import world.interact.functional_types;
 import world.interact.functional_doors;
 
+fn wift_is_copper_or_rod(bname: const u8[:]) -> bool {
+    return redstone::has_sub(bname, "copper") || redstone::has_sub(bname, "lightning_rod");
+}
+
+fn wift_sync_copper_door_partner(
+    w:           world::World&,
+    dim:         i32,
+    x:           i32,
+    y:           i32,
+    z:           i32,
+    cur:         u16,
+    bname:       const u8[:],
+    target_name: const u8[:],
+    res:         InteractResult&,
+) {
+    if !str_has_suffix(bname, "_door") { return; }
+    var cur_state: u8[>..] = [];
+    blocks::append_canonical_state(cur, cur_state);
+    let is_lower = redstone::has_sub(cur_state, "half=lower");
+    let is_upper = !is_lower && redstone::has_sub(cur_state, "half=upper");
+    if !is_lower && !is_upper { return; }
+    let other_y = if is_lower { y + 1 } else { y - 1 };
+    if other_y < -64 || other_y > 319 { return; }
+    let other = world::get_block_dim(w, dim, x, other_y, z);
+    var other_name: u8[>..] = [];
+    blocks::append_name(other, other_name);
+    if other_name != bname { return; }
+    var other_state: u8[>..] = [];
+    blocks::append_canonical_state(other, other_state);
+    let want_half: const u8[:] = if is_lower { "half=upper" } else { "half=lower" };
+    if !redstone::has_sub(other_state, want_half) { return; }
+    let onext, ook = swap_block_base_name(other, target_name);
+    if ook {
+        world::set_block_dim(w, dim, x, other_y, z, onext);
+        res.has_second_block = true;
+        res.second_x = x;
+        res.second_y = other_y;
+        res.second_z = z;
+        res.second_state = onext;
+    }
+}
+
 fn interact_functional_blocks_part3(
     w:         world::World&,
     dim:       i32,
@@ -288,7 +330,7 @@ fn interact_functional_blocks_part3(
             return res;
         }
         let above = world::get_block_dim(w, dim, x, y + 1, z);
-        if blocks::is_air_like(above) || blocks::is_replaceable(above) {
+        if blocks::is_air_like(above) {
             if bname == "minecraft:dirt" || bname == "minecraft:grass_block" || bname == "minecraft:dirt_path" {
                 world::set_block_dim(w, dim, x, y, z, blocks::FARMLAND);
                 res.handled = true;
@@ -308,7 +350,7 @@ fn interact_functional_blocks_part3(
     }
     if is_shovel {
         let above = world::get_block_dim(w, dim, x, y + 1, z);
-        if (blocks::is_air_like(above) || blocks::is_replaceable(above))
+        if blocks::is_air_like(above)
             && (bname == "minecraft:grass_block"
                 || bname == "minecraft:dirt"
                 || bname == "minecraft:coarse_dirt"
@@ -327,7 +369,7 @@ fn interact_functional_blocks_part3(
             }
     }
     if is_axe {
-        if is_strippable_wood(bname) && bname.len > 10 {
+        if is_strippable_wood(bname) && str_has_prefix(bname, "minecraft:") && bname.len > 10 {
             var stripped: u8[>..] = [];
             format(stripped, "minecraft:stripped_", bname[10..]);
             let next, ok = swap_block_base_name(cur, stripped);
@@ -348,10 +390,11 @@ fn interact_functional_blocks_part3(
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
+                wift_sync_copper_door_partner(w, dim, x, y, z, cur, bname, unwaxed, res);
                 set_result_sound(res, "minecraft:item.axe.wax_off", "copper.wax.off", 1.0, 1.0);
                 return res;
             }
-        } else if redstone::has_sub(bname, "copper") {
+        } else if wift_is_copper_or_rod(bname) {
             var scraped: u8[>..] = [];
             if str_has_prefix(bname, "minecraft:oxidized_") && bname.len > 19 {
                 format(scraped, "minecraft:weathered_", bname[19..]);
@@ -369,14 +412,18 @@ fn interact_functional_blocks_part3(
                     res.handled = true;
                     res.block_changed = true;
                     res.new_state = next;
+                    wift_sync_copper_door_partner(w, dim, x, y, z, cur, bname, scraped, res);
                     set_result_sound(res, "minecraft:item.axe.scrape", "copper.wax.off", 1.0, 1.0);
                     return res;
                 }
             }
         }
     }
-    if iname == "minecraft:honeycomb" && !str_has_prefix(bname, "minecraft:waxed_") && bname.len > 10 {
-        if redstone::has_sub(bname, "copper") {
+    if iname == "minecraft:honeycomb"
+        && str_has_prefix(bname, "minecraft:")
+        && !str_has_prefix(bname, "minecraft:waxed_")
+        && bname.len > 10 {
+        if wift_is_copper_or_rod(bname) {
             var waxed: u8[>..] = [];
             format(waxed, "minecraft:waxed_", bname[10..]);
             let next, ok = swap_block_base_name(cur, waxed);
@@ -386,6 +433,7 @@ fn interact_functional_blocks_part3(
                 res.block_changed = true;
                 res.new_state = next;
                 res.consume_held = true;
+                wift_sync_copper_door_partner(w, dim, x, y, z, cur, bname, waxed, res);
                 set_result_sound(res, "minecraft:item.honeycomb.wax_on", "copper.wax.on", 1.0, 1.0);
                 return res;
             }

@@ -230,7 +230,8 @@ fn is_dry_biome_name(bname: const u8[:]) -> bool {
 
 // Vanilla #minecraft:increased_fire_burnout biome tag.
 fn is_humid_biome_name(bname: const u8[:]) -> bool {
-    return str_has_sub(bname, "jungle")
+    return bname == "minecraft:jungle"
+        || bname == "minecraft:bamboo_jungle"
         || str_has_sub(bname, "swamp")
         || str_has_sub(bname, "mushroom_fields")
         || str_has_sub(bname, "snowy_slopes")
@@ -461,7 +462,7 @@ fn tick_fire_block(
                         let enc = max_neighbor_encouragement(w, dim, nx, ny, nz);
                         if enc > 0 {
                             var spread_chance = (enc + 40 + diff * 7) / (age + 30);
-                            if is_humid_at(w, dim, nx, ny, nz) { spread_chance /= 2; }
+                            if humid { spread_chance /= 2; }
                             if spread_chance > 0
                                 && java_rng_next_int(r, threshold) <= spread_chance
                                 && (!is_raining_world || !is_near_rain(w, dim, nx, ny, nz)) {

@@ -50,39 +50,40 @@ fn note_block_instrument_for_below(below_id: u16) -> const u8[:], const u8[:] {
         || bn == "minecraft:beacon" {
         return "hat", "note.hat";
     }
-    if str_has_suffix(bn, "_planks")
-        || str_has_suffix(bn, "_log")
-        || str_has_suffix(bn, "_wood")
-        || str_has_suffix(bn, "_stem")
-        || str_has_suffix(bn, "_hyphae")
-        || str_has_suffix(bn, "_fence")
-        || str_has_suffix(bn, "_fence_gate")
-        || bn == "minecraft:bamboo_block"
-        || bn == "minecraft:stripped_bamboo_block"
-        || bn == "minecraft:bamboo_mosaic"
-        || bn == "minecraft:crafting_table"
-        || bn == "minecraft:bookshelf"
-        || bn == "minecraft:chiseled_bookshelf"
-        || bn == "minecraft:chest"
-        || bn == "minecraft:trapped_chest"
-        || bn == "minecraft:barrel"
-        || bn == "minecraft:jukebox"
-        || bn == "minecraft:note_block"
-        || bn == "minecraft:campfire"
-        || bn == "minecraft:soul_campfire"
-        || bn == "minecraft:lectern"
-        || bn == "minecraft:composter"
-        || bn == "minecraft:beehive"
-        || bn == "minecraft:bee_nest"
-        || bn == "minecraft:cartography_table"
-        || bn == "minecraft:fletching_table"
-        || bn == "minecraft:loom"
-        || bn == "minecraft:smithing_table"
-        || bn == "minecraft:daylight_detector"
-        || bn == "minecraft:brown_mushroom_block"
-        || bn == "minecraft:red_mushroom_block" {
-        return "bass", "note.bass";
-    }
+    if bn != "minecraft:nether_brick_fence"
+        && (str_has_suffix(bn, "_planks")
+            || str_has_suffix(bn, "_log")
+            || str_has_suffix(bn, "_wood")
+            || str_has_suffix(bn, "_stem")
+            || str_has_suffix(bn, "_hyphae")
+            || str_has_suffix(bn, "_fence")
+            || str_has_suffix(bn, "_fence_gate")
+            || bn == "minecraft:bamboo_block"
+            || bn == "minecraft:stripped_bamboo_block"
+            || bn == "minecraft:bamboo_mosaic"
+            || bn == "minecraft:crafting_table"
+            || bn == "minecraft:bookshelf"
+            || bn == "minecraft:chiseled_bookshelf"
+            || bn == "minecraft:chest"
+            || bn == "minecraft:trapped_chest"
+            || bn == "minecraft:barrel"
+            || bn == "minecraft:jukebox"
+            || bn == "minecraft:note_block"
+            || bn == "minecraft:campfire"
+            || bn == "minecraft:soul_campfire"
+            || bn == "minecraft:lectern"
+            || bn == "minecraft:composter"
+            || bn == "minecraft:beehive"
+            || bn == "minecraft:bee_nest"
+            || bn == "minecraft:cartography_table"
+            || bn == "minecraft:fletching_table"
+            || bn == "minecraft:loom"
+            || bn == "minecraft:smithing_table"
+            || bn == "minecraft:daylight_detector"
+            || bn == "minecraft:brown_mushroom_block"
+            || bn == "minecraft:red_mushroom_block") {
+            return "bass", "note.bass";
+        }
     if bn == "minecraft:stone"
         || bn == "minecraft:cobblestone"
         || bn == "minecraft:deepslate"
@@ -121,6 +122,10 @@ fn note_block_instrument_for_below(below_id: u16) -> const u8[:], const u8[:] {
         || bn == "minecraft:smooth_quartz"
         || bn == "minecraft:purpur_block"
         || bn == "minecraft:purpur_pillar"
+        || bn == "minecraft:nether_brick_fence"
+        || bn == "minecraft:bricks"
+        || bn == "minecraft:terracotta"
+        || bn == "minecraft:sandstone"
         || str_has_suffix(bn, "_bricks")
         || str_has_suffix(bn, "_ore")
         || str_has_suffix(bn, "_terracotta")
@@ -178,6 +183,10 @@ fn composter_chance(iname: const u8[:]) -> f32 {
         || iname == "minecraft:torchflower"
         || iname == "minecraft:pitcher_plant" {
         return 0.85;
+    }
+    // Non-compostable suffix-exception overrides (must precede 65% `_flower` / `_roots` checks)
+    if iname == "minecraft:chorus_flower" || iname == "minecraft:muddy_mangrove_roots" {
+        return 0.0;
     }
     // 30% suffix-exception overrides (must precede 65% `_flower` / `_roots` checks)
     if iname == "minecraft:cactus_flower"
@@ -359,8 +368,10 @@ fn interact_functional_blocks_part1(
         let below_inst, below_bsnd = note_block_instrument_for_below(below);
         let inst = if is_mob_head { mh_inst } else { below_inst };
         var updated = cur;
-        let s1, ok1 = redstone::set_prop_int(updated, "note", next_note);
-        if ok1 { updated = s1; }
+        if !is_mob_head {
+            let s1, ok1 = redstone::set_prop_int(updated, "note", next_note);
+            if ok1 { updated = s1; }
+        }
         let s2, ok2 = redstone::set_prop_str(updated, "instrument", inst);
         if ok2 { updated = s2; }
         if updated != cur {
@@ -447,7 +458,7 @@ fn interact_functional_blocks_part1(
                 return res;
             }
         }
-        if player_food < 20 || creative {
+        if !is_igniter && (player_food < 20 || creative) {
             let cake1 = blocks::id_by_state_str("minecraft:cake[bites=1]");
             let next_st = if cake1 >= 0 { cake1 as u16 } else { blocks::AIR };
             world::set_block_dim(w, dim, x, y, z, next_st);

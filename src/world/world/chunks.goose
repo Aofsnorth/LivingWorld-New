@@ -168,10 +168,10 @@ fn drain_async_chunks_budgeted(w: World&, max_drain: i32, budget_ns: i64) -> i32
         if !terrain::async_gen_poll(g_async_chunk_gen, c, meta) {
             break;
         }
-        // Discard stale-seed, non-Overworld (async worker only generates Overworld), or
-        // already-loaded chunks without leaking sparse section pool slots.
+        // Discard stale-seed, non-Overworld (async worker only generates Overworld), superflat,
+        // or already-loaded chunks without leaking sparse section pool slots.
         let dim = meta.dim;
-        if meta.seed != w.seed || dim != DIM_OVERWORLD || find_chunk_dim(w, dim, meta.cx, meta.cz) >= 0 {
+        if meta.seed != w.seed || dim != DIM_OVERWORLD || w.is_superflat || find_chunk_dim(w, dim, meta.cx, meta.cz) >= 0 {
             chunk::release_sections(c);
             continue;
         }
@@ -223,7 +223,7 @@ fn tick_async_chunk_gen_default(w: World&) -> i32 {
     if !async_chunk_gen_has_work() { return 0; }
     let _ = terrain::async_gen_step_nonblocking(
         g_async_chunk_gen,
-        ASYNC_CHUNK_GEN_MAX_DRAIN_TICK,
+        ASYNC_CHUNK_GEN_MAX_STEP_TICK,
         ASYNC_CHUNK_GEN_STEP_BUDGET_NS,
     );
     return drain_async_chunks_budgeted(w, ASYNC_CHUNK_GEN_MAX_DRAIN_TICK, ASYNC_CHUNK_GEN_DRAIN_BUDGET_NS);
@@ -241,13 +241,16 @@ fn ensure_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
     var dim_dir: u8[>..] = [];
     dimension_dir(w, dim, dim_dir);
 
-    if w.persistence_on && persistence::load_chunk_file(dim_dir, cx, cz, w.chunks[idx]) {
-        if dim == DIM_OVERWORLD {
-            let _ = terrain::async_gen_cancel_dim(g_async_chunk_gen, w.seed, dim, cx, cz);
+    if w.persistence_on {
+        if persistence::load_chunk_file(dim_dir, cx, cz, w.chunks[idx]) {
+            if dim == DIM_OVERWORLD {
+                let _ = terrain::async_gen_cancel_dim(g_async_chunk_gen, w.seed, dim, cx, cz);
+            }
+            w.chunks[idx].dim = dim;
+            let _ = relight_chunk_3x3(w, dim, cx, cz);
+            return idx;
         }
-        w.chunks[idx].dim = dim;
-        let _ = relight_chunk_3x3(w, dim, cx, cz);
-        return idx;
+        chunk::release_sections(w.chunks[idx]);
     }
 
     if dim == DIM_NETHER {
@@ -410,6 +413,7 @@ fn unload_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> bool {
 }
 
 fn remove_loaded_chunk(w: World&, idx: i64) {
+    if idx < 0 || idx >= w.chunks.len { return; }
     chunk::release_sections(w.chunks[idx]);
     let key = pack_chunk_key(w.chunks[idx].dim, w.chunks[idx].cx, w.chunks[idx].cz);
     let _ = remove(w.chunk_index, key);
@@ -460,6 +464,11 @@ fn evict_far_chunks_dim(w: World&, center_dim: i32, center_cx: i32, center_cz: i
     return evicted;
 }
 
+checkfree inline fn wwck_abs_diff_i64(a: i32, b: i32) -> i64 {
+    let d = (a as i64) - b;
+    return if d < 0 { -d } else { d };
+}
+
 // Budgeted dimension-aware chunk eviction: keeps only chunks in `center_dim` within `max_dist`
 // of `(center_cx, center_cz)` and attempts at most `max_chunks`, retaining failed writes in memory.
 fn evict_far_chunks_dim_budgeted(
@@ -475,11 +484,12 @@ fn evict_far_chunks_dim_budgeted(
     var evicted:   i64     = 0;
     var attempted: i64     = 0;
     var dim_dir:   u8[>..] = [];
+    let max_dist64 = max_dist as i64;
     while w.eviction_chunk_cursor < w.chunks.len {
         let i = w.eviction_chunk_cursor;
-        let dx = abs_i32(w.chunks[i].cx - center_cx);
-        let dz = abs_i32(w.chunks[i].cz - center_cz);
-        if w.chunks[i].dim == center_dim && dx <= max_dist && dz <= max_dist {
+        let dx = wwck_abs_diff_i64(w.chunks[i].cx, center_cx);
+        let dz = wwck_abs_diff_i64(w.chunks[i].cz, center_cz);
+        if w.chunks[i].dim == center_dim && dx <= max_dist64 && dz <= max_dist64 {
             w.eviction_chunk_cursor++;
             continue;
         }

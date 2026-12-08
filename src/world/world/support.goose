@@ -330,9 +330,22 @@ fn can_survive_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) -> b
         return wsup_is_sturdy_side_support(sup, wsup_dir_from_xz(fdx, fdz));
     }
 
-    // 9. Crops -> farmland below
+    // 9. Crops -> farmland below (pitcher_crop upper half requires pitcher_crop lower half below)
     if is_crop_block_name(g_sup_surv_name) {
-        return y > min_y && is_farmland_block(below);
+        if y <= min_y { return false; }
+        if g_sup_surv_name == "minecraft:pitcher_crop" {
+            g_sup_surv_state.clear();
+            blocks::append_canonical_state(state, g_sup_surv_state);
+            if sup_str_has_sub(g_sup_surv_state, "half=upper") {
+                g_sup_surv_nb_name.clear();
+                blocks::append_name(below, g_sup_surv_nb_name);
+                if g_sup_surv_nb_name != g_sup_surv_name { return false; }
+                g_sup_surv_nb_state.clear();
+                blocks::append_canonical_state(below, g_sup_surv_nb_state);
+                return sup_str_has_sub(g_sup_surv_nb_state, "half=lower");
+            }
+        }
+        return is_farmland_block(below);
     }
 
     // 10. Saplings & azaleas -> valid soil below
