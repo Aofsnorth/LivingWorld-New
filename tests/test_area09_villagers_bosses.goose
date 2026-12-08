@@ -679,9 +679,11 @@ fn test_iron_golem_combat_repair_cracks_and_village_spawn() {
     // 3 villagers who slept + panic -> spawns inside 16x13x16 box.
     let geid = mob::try_spawn_village_iron_golem(vs, w, 0.0, -60.0, 0.0, 3, true, true, r);
     assert(geid > 0 && vs.mobs.len == 1 && vs.mobs[0].species == mob::MOB_IRON_GOLEM);
-    assert(vs.mobs[0].x >= -8.0 && vs.mobs[0].x <= 8.0);
+    // Vanilla offsets are Mth.randomBetweenInclusive(-8, 8) block columns; the entity
+    // sits at block center (+0.5), so x/z are in [-7.5, 8.5].
+    assert(vs.mobs[0].x >= -7.5 && vs.mobs[0].x <= 8.5);
     assert(vs.mobs[0].y >= -66.0 && vs.mobs[0].y <= -54.0);
-    assert(vs.mobs[0].z >= -8.0 && vs.mobs[0].z <= 8.0);
+    assert(vs.mobs[0].z >= -7.5 && vs.mobs[0].z <= 8.5);
     // Second spawn blocked because an iron golem is already within 16 blocks.
     assert(mob::try_spawn_village_iron_golem(vs, w, 0.0, -60.0, 0.0, 5, true, true, r) < 0);
 }

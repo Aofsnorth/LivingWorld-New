@@ -18,7 +18,7 @@ fn is_repairable_gear(id: u16) -> bool {
 
 // Vanilla RepairItemRecipe durability formula (`ItemStack.durability` is damage taken: 0 = new, max_d = broken).
 fn compute_repair_damage(item_id: u16, d1: i16, d2: i16) -> i16 {
-    let max_d = item::max_durability(item_id);
+    let max_d = item::max_durability(item_id) as i64;
     if max_d <= 0 { return 0; }
     let raw_rem1 = max_d - d1;
     let raw_rem2 = max_d - d2;
@@ -28,16 +28,16 @@ fn compute_repair_damage(item_id: u16, d1: i16, d2: i16) -> i16 {
     var new_rem = rem1 + rem2 + bonus;
     if new_rem > max_d { new_rem = max_d; }
     let new_damage = max_d - new_rem;
-    if new_damage < 0 { return 0; }
-    if new_damage > max_d { return max_d as i16; }
+    if new_damage <= 0 { return 0; }
+    if new_damage > 32767 { return 32767; }
     return new_damage as i16;
 }
 
 // Match vanilla shapeless 2-item gear repair from live ItemStacks, applying the 5% durability bonus.
 fn match_shapeless_repair_stacks(grid: const item::ItemStack[:], total: i64) -> item::ItemStack {
-    var limit = if total < grid.len { total } else { grid.len };
+    if total <= 0 || total > 9 { return item::empty_stack(); }
+    let limit = if total < grid.len { total } else { grid.len };
     if limit <= 0 { return item::empty_stack(); }
-    if limit > 9 { limit = 9; }
     var non_empty: i32 = 0;
     var idx0:      i64 = -1;
     var idx1:      i64 = -1;
@@ -118,6 +118,18 @@ fn crms_match_recolor_pair(target: u16, dye: u16) -> item::ItemStack {
             return item::ItemStack { item_id: recolored, count: 1 };
         }
     }
+    if is_named(target, "minecraft:shulker_box") || replace_suffix_item(target, "_shulker_box", "_dye") != item::ITEM_AIR {
+        let recolored = replace_suffix_item(dye, "_dye", "_shulker_box");
+        if recolored != item::ITEM_AIR && recolored != target {
+            return item::ItemStack { item_id: recolored, count: 1 };
+        }
+    }
+    if is_named(target, "minecraft:bundle") || replace_suffix_item(target, "_bundle", "_dye") != item::ITEM_AIR {
+        let recolored = replace_suffix_item(dye, "_dye", "_bundle");
+        if recolored != item::ITEM_AIR && recolored != target {
+            return item::ItemStack { item_id: recolored, count: 1 };
+        }
+    }
     return item::empty_stack();
 }
 
@@ -169,9 +181,9 @@ fn crms_match_special_shapeless(items: const u16[:], non_empty: i32) -> item::It
 }
 
 fn match_shapeless(grid: const u16[:], total: i64) -> item::ItemStack {
-    var limit = if total < grid.len { total } else { grid.len };
+    if total <= 0 || total > 9 { return item::empty_stack(); }
+    let limit = if total < grid.len { total } else { grid.len };
     if limit <= 0 { return item::empty_stack(); }
-    if limit > 9 { limit = 9; }
     var non_empty: i32    = 0;
     var items:     u16[9] = [0; 9];
     for i in limit {
@@ -282,6 +294,37 @@ fn match_shapeless(grid: const u16[:], total: i64) -> item::ItemStack {
         }
         if paper_cnt == 3 && leather_cnt == 1 {
             return stack_named("minecraft:book", 1);
+        }
+    }
+    if non_empty == 7 {
+        // Beetroot Soup: 1 bowl + 6 beetroot
+        var bowl_cnt: i32 = 0;
+        var beet_cnt: i32 = 0;
+        for i in 7 {
+            if is_named(items[i], "minecraft:bowl") { bowl_cnt++; }
+            else if is_named(items[i], "minecraft:beetroot") { beet_cnt++; }
+        }
+        if bowl_cnt == 1 && beet_cnt == 6 {
+            return stack_named("minecraft:beetroot_soup", 1);
+        }
+    }
+    if non_empty == 9 {
+        // Concrete Powder: 1 dye + 4 sand + 4 gravel -> 8 <color>_concrete_powder
+        var dye_id:     u16 = item::ITEM_AIR;
+        var dye_cnt:    i32 = 0;
+        var sand_cnt:   i32 = 0;
+        var gravel_cnt: i32 = 0;
+        for i in 9 {
+            let it = items[i];
+            if crms_is_dye(it) { dye_id = it; dye_cnt++; }
+            else if is_named(it, "minecraft:sand") { sand_cnt++; }
+            else if is_named(it, "minecraft:gravel") { gravel_cnt++; }
+        }
+        if dye_cnt == 1 && sand_cnt == 4 && gravel_cnt == 4 {
+            let powder = replace_suffix_item(dye_id, "_dye", "_concrete_powder");
+            if powder != item::ITEM_AIR {
+                return item::ItemStack { item_id: powder, count: 8 };
+            }
         }
     }
     if non_empty >= 2 {

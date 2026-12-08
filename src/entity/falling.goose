@@ -506,18 +506,28 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
             fb.alive = false;
             continue;
         }
+        if !is_finite(fb.x) || !is_finite(fb.y) || !is_finite(fb.z) || !is_finite(fb.vy)
+            || fb.x < -30000000.0 || fb.x > 30000000.0 || fb.z < -30000000.0 || fb.z > 30000000.0 {
+            fb.alive = false;
+            continue;
+        }
+        if !is_finite(fb.start_y) { fb.start_y = fb.y; }
         fb.age_ticks++;
         fb.vy -= FALLING_GRAVITY;
         let next_y = fb.y + fb.vy;
+        if !is_finite(next_y) {
+            fb.alive = false;
+            continue;
+        }
         let bx = floor(fb.x) as i32;
         let bz = floor(fb.z) as i32;
 
         let min_y = dim_min_y(fb.dim);
         let max_y = dim_max_y(fb.dim);
-        let raw_start = floor(fb.y) as i32;
-        let raw_end = floor(next_y) as i32;
-        let start_cell_y = if raw_start > max_y { max_y } else { raw_start };
-        let end_cell_y = if raw_end < min_y { min_y } else { raw_end };
+        let fy_start = floor(fb.y);
+        let fy_end = floor(next_y);
+        let start_cell_y: i32 = if fy_start > max_y { max_y } else if fy_start < min_y - 1 { min_y - 1 } else { fy_start as i32 };
+        let end_cell_y:   i32 = if fy_end < min_y { min_y } else if fy_end > max_y + 1 { max_y + 1 } else { fy_end as i32 };
         let concrete_id, is_powder = concrete_powder_to_concrete(fb.block_state);
         var sy = start_cell_y;
         var resolved = false;
@@ -609,7 +619,7 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
         if !resolved {
             fb.y = next_y;
             fb.vy *= FALLING_AIR_DRAG;
-            if fb.age_ticks > MAX_FALLING_TICKS || (fb.age_ticks > 100 && raw_end > max_y) {
+            if fb.age_ticks > MAX_FALLING_TICKS || (fb.age_ticks > 100 && fy_end > max_y) {
                 drop_broken_falling_block(w, drop_store, fb.dim, bx, fb.y, bz, fb.block_state);
                 fb.alive = false;
             } else if next_y < min_y {

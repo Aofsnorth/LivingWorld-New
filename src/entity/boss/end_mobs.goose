@@ -49,10 +49,16 @@ struct ElderGuardian {
 
 // Returns true when Mining Fatigue III (6000t) should be inflicted on a Survival/Adventure player.
 fn tick_elder_guardian_curse_dim(eg: ElderGuardian&, px: f64, py: f64, pz: f64, is_survival_or_adv: bool, player_dim: i32) -> bool {
-    if !eg.alive || player_dim != eg.dim { return false; }
+    if !eg.alive { return false; }
+    if !is_finite(eg.health) || !(eg.health > 0.0) {
+        eg.health = 0.0;
+        eg.alive = false;
+        return false;
+    }
+    if player_dim != eg.dim { return false; }
     if eg.curse_timer < 0 { eg.curse_timer = 0; }
-    eg.curse_timer++;
-    if eg.curse_timer < ELDER_GUARDIAN_CURSE_INTERVAL {
+    if eg.curse_timer < ELDER_GUARDIAN_CURSE_INTERVAL - 1 {
+        eg.curse_timer++;
         return false;
     }
     eg.curse_timer = 0;
@@ -157,12 +163,19 @@ struct Endermite {
 
 // Returns true when Endermite despawns from 2400-tick lifetime expiration.
 fn tick_endermite(em: Endermite&) -> bool {
-    if !em.alive || em.persistent { return false; }
-    if em.life_ticks < 0 { em.life_ticks = 0; }
-    em.life_ticks++;
-    if em.life_ticks >= ENDERMITE_LIFETIME_TICKS {
+    if !em.alive { return false; }
+    if !is_finite(em.health) || !(em.health > 0.0) {
+        em.health = 0.0;
         em.alive = false;
-        return true;
+        return false;
     }
-    return false;
+    if em.persistent { return false; }
+    if em.life_ticks < 0 { em.life_ticks = 0; }
+    if em.life_ticks < ENDERMITE_LIFETIME_TICKS - 1 {
+        em.life_ticks++;
+        return false;
+    }
+    em.life_ticks = ENDERMITE_LIFETIME_TICKS;
+    em.alive = false;
+    return true;
 }

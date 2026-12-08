@@ -151,6 +151,10 @@ fn compute_door_hinge(
 }
 
 fn door_toggle_sounds(bname: const u8[:], is_open: bool) -> const u8[:], const u8[:] {
+    if redstone::has_sub(bname, "iron") {
+        return if is_open { "minecraft:block.iron_door.open" } else { "minecraft:block.iron_door.close" },
+               if is_open { "open.iron_door" } else { "close.iron_door" };
+    }
     if redstone::has_sub(bname, "copper") {
         return if is_open { "minecraft:block.copper_door.open" } else { "minecraft:block.copper_door.close" },
                if is_open { "open.copper_door" } else { "close.copper_door" };
@@ -172,6 +176,10 @@ fn door_toggle_sounds(bname: const u8[:], is_open: bool) -> const u8[:], const u
 }
 
 fn trapdoor_toggle_sounds(bname: const u8[:], is_open: bool) -> const u8[:], const u8[:] {
+    if redstone::has_sub(bname, "iron") {
+        return if is_open { "minecraft:block.iron_trapdoor.open" } else { "minecraft:block.iron_trapdoor.close" },
+               if is_open { "open.iron_trapdoor" } else { "close.iron_trapdoor" };
+    }
     if redstone::has_sub(bname, "copper") {
         return if is_open { "minecraft:block.copper_trapdoor.open" } else { "minecraft:block.copper_trapdoor.close" },
                if is_open { "open.copper_trapdoor" } else { "close.copper_trapdoor" };
@@ -368,6 +376,25 @@ fn find_bed_other_half(cur: u16, x: i32, y: i32, z: i32) -> i32, i32, i32, bool 
     return x, y, z, false;
 }
 
+fn is_bed_partner_half(cur: u16, other: u16) -> bool {
+    if !is_bed_block(other) { return false; }
+    g_fd_state.clear();
+    blocks::append_canonical_state(cur, g_fd_state);
+    let cur_is_foot = redstone::has_sub(g_fd_state, "part=foot");
+    let cur_is_head = !cur_is_foot && redstone::has_sub(g_fd_state, "part=head");
+    if !cur_is_foot && !cur_is_head { return false; }
+    g_fd_prop.clear();
+    if !redstone::get_prop_value(g_fd_state, "facing", g_fd_prop) { return false; }
+    let want_part: const u8[:] = if cur_is_foot { "part=head" } else { "part=foot" };
+
+    g_fd_state.clear();
+    blocks::append_canonical_state(other, g_fd_state);
+    if !redstone::has_sub(g_fd_state, want_part) { return false; }
+    g_fd_other_name.clear();
+    if !redstone::get_prop_value(g_fd_state, "facing", g_fd_other_name) { return false; }
+    return g_fd_other_name == g_fd_prop;
+}
+
 // Vanilla Java 26.3 Bed interaction:
 //   - Nether / End: destroys both halves and triggers power-5.0 fiery explosion
 //   - Overworld: sets respawn point; starts sleep only at night or during thunderstorm; rejects if occupied
@@ -385,7 +412,7 @@ fn interact_bed(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> InteractR
         res.trigger_explosion = true;
         res.explosion_power = 5.0;
         let ox, oy, oz, has_other = find_bed_other_half(cur, x, y, z);
-        if has_other && is_bed_block(world::get_block_dim(w, dim, ox, oy, oz)) {
+        if has_other && is_bed_partner_half(cur, world::get_block_dim(w, dim, ox, oy, oz)) {
             world::set_block_dim(w, dim, ox, oy, oz, blocks::AIR);
             res.has_second_block = true;
             res.second_x = ox;
@@ -402,7 +429,7 @@ fn interact_bed(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> InteractR
         let ox, oy, oz, has_other = find_bed_other_half(cur, x, y, z);
         if has_other {
             let other = world::get_block_dim(w, dim, ox, oy, oz);
-            if is_bed_block(other) && redstone::get_prop_bool(other, "occupied") {
+            if is_bed_partner_half(cur, other) && redstone::get_prop_bool(other, "occupied") {
                 is_occ = true;
             }
         }

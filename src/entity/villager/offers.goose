@@ -84,6 +84,13 @@ fn viof_sanitize_multiplier(mult: f32) -> f32 {
     return mult;
 }
 
+fn viof_sanitize_coord(v: f64, fallback: f64) -> f64 {
+    if !(v == v) || v > 30000000.0 || v < -30000000.0 {
+        return fallback;
+    }
+    return v;
+}
+
 fn push_wt_offer(
     wt:          WanderingTrader&,
     buy_a_name:  const u8[:],
@@ -122,7 +129,8 @@ fn add_wt_buying_entry(wt: WanderingTrader&, idx: i32) -> bool {
     if idx == 2 { return push_wt_offer(wt, "milk_bucket", 1, "emerald", 2, 2, 0.05); }
     if idx == 3 { return push_wt_offer(wt, "fermented_spider_eye", 1, "emerald", 3, 2, 0.05); }
     if idx == 4 { return push_wt_offer(wt, "baked_potato", 4, "emerald", 1, 2, 0.05); }
-    return push_wt_offer(wt, "hay_block", 1, "emerald", 1, 2, 0.05);
+    if idx == 5 { return push_wt_offer(wt, "hay_block", 1, "emerald", 1, 2, 0.05); }
+    return false;
 }
 
 fn add_wt_common_entry(wt: WanderingTrader&, idx: i32) -> bool {
@@ -145,7 +153,8 @@ fn add_wt_common_entry(wt: WanderingTrader&, idx: i32) -> bool {
     if idx == 16 { return push_wt_offer(wt, "emerald", 3, "bubble_coral_block", 1, 8, 0.05); }
     if idx == 17 { return push_wt_offer(wt, "emerald", 1, "brown_mushroom", 3, 4, 0.05); }
     if idx == 18 { return push_wt_offer(wt, "emerald", 1, "beetroot_seeds", 1, 12, 0.05); }
-    return push_wt_offer(wt, "emerald", 1, "moss_block", 2, 5, 0.05);
+    if idx == 19 { return push_wt_offer(wt, "emerald", 1, "moss_block", 2, 5, 0.05); }
+    return false;
 }
 
 fn add_wt_uncommon_entry(wt: WanderingTrader&, idx: i32) -> bool {
@@ -164,16 +173,17 @@ fn add_wt_uncommon_entry(wt: WanderingTrader&, idx: i32) -> bool {
     if idx == 12 { return push_wt_offer(wt, "emerald", 1, "pale_oak_log", 8, 4, 0.05); }
     if idx == 13 { return push_wt_offer(wt, "emerald", 1, "poplar_log", 8, 4, 0.05); }
     if idx == 14 { return push_wt_offer(wt, "emerald", 1, "iron_pickaxe", 1, 1, 0.2); }
-    return push_wt_offer(wt, "emerald", 5, "potion", 1, 1, 0.05);
+    if idx == 15 { return push_wt_offer(wt, "emerald", 5, "potion", 1, 1, 0.05); }
+    return false;
 }
 
 // Spawns a Java 26.3 Wandering Trader with 2 buying + 5 common + 2 uncommon = 9 unique offers.
 fn spawn_wandering_trader(id: i64, x: f64, y: f64, z: f64, r: rng&) -> WanderingTrader {
     var wt = WanderingTrader {
         id:            id,
-        x:             x,
-        y:             y,
-        z:             z,
+        x:             viof_sanitize_coord(x, 0.0),
+        y:             viof_sanitize_coord(y, 64.0),
+        z:             viof_sanitize_coord(z, 0.0),
         alive:         true,
         despawn_delay: WANDERING_TRADER_DESPAWN_TICKS,
     };
@@ -311,7 +321,7 @@ fn unlock_tier_offers(v: Villager&, tier: u8) {
         },
         Cartographer => {
             if tier == 1 {
-                push_offer(v, 1, "paper", 24, "", 0, "emerald", 1, 12, 2, 0.05, ExplorerMapTarget.None);
+                push_offer(v, 1, "paper", 24, "", 0, "emerald", 1, 16, 2, 0.05, ExplorerMapTarget.None);
                 push_offer(v, 1, "emerald", 7, "", 0, "map", 1, 12, 1, 0.05, ExplorerMapTarget.None);
             } else if tier == 2 {
                 push_offer(v, 2, "glass_pane", 11, "", 0, "emerald", 1, 12, 10, 0.05, ExplorerMapTarget.None);

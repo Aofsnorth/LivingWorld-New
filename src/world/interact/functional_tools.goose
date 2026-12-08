@@ -20,6 +20,13 @@ import world.interact.functional_types;
 import world.interact.functional_doors;
 
 fn wift_is_copper_or_rod(bname: const u8[:]) -> bool {
+    if bname == "minecraft:copper_ore"
+        || bname == "minecraft:deepslate_copper_ore"
+        || bname == "minecraft:raw_copper_block"
+        || bname == "minecraft:copper_torch"
+        || bname == "minecraft:copper_wall_torch" {
+        return false;
+    }
     return redstone::has_sub(bname, "copper") || redstone::has_sub(bname, "lightning_rod");
 }
 
@@ -40,6 +47,7 @@ fn wift_sync_copper_door_partner(
     let is_lower = redstone::has_sub(cur_state, "half=lower");
     let is_upper = !is_lower && redstone::has_sub(cur_state, "half=upper");
     if !is_lower && !is_upper { return; }
+    if (is_lower && y >= 319) || (is_upper && y <= -64) { return; }
     let other_y = if is_lower { y + 1 } else { y - 1 };
     if other_y < -64 || other_y > 319 { return; }
     let other = world::get_block_dim(w, dim, x, other_y, z);
@@ -79,6 +87,7 @@ fn interact_functional_blocks_part3(
     // 11. Sweet Berry Bush harvest
     if bname == "minecraft:sweet_berry_bush" {
         let age = redstone::get_prop_int(cur, "age", 0);
+        if age == 2 && iname == "minecraft:bone_meal" { return res; }
         if age >= 2 {
             let next, ok = redstone::set_prop_int(cur, "age", 1);
             if ok {
@@ -120,8 +129,8 @@ fn interact_functional_blocks_part3(
             var has_campfire = false;
             var dy: i32 = 1;
             while dy <= 5 {
+                if y < -64 + dy { break; }
                 let cy = y - dy;
-                if cy < -64 { break; }
                 let cb = world::get_block_dim(w, dim, x, cy, z);
                 var cname: u8[>..] = [];
                 blocks::append_name(cb, cname);
@@ -324,12 +333,15 @@ fn interact_functional_blocks_part3(
             res.handled = true;
             res.block_changed = true;
             res.new_state = blocks::DIRT;
-            res.give_item_id = item::id_by_name("minecraft:hanging_roots");
-            res.give_item_count = 1;
+            let roots_id = item::id_by_name("minecraft:hanging_roots");
+            if roots_id != item::ITEM_AIR {
+                res.give_item_id = roots_id;
+                res.give_item_count = 1;
+            }
             set_result_sound(res, "minecraft:item.hoe.till", "use.gravel", 1.0, 1.0);
             return res;
         }
-        let above = world::get_block_dim(w, dim, x, y + 1, z);
+        let above = if y >= 319 { blocks::AIR } else { world::get_block_dim(w, dim, x, y + 1, z) };
         if blocks::is_air_like(above) {
             if bname == "minecraft:dirt" || bname == "minecraft:grass_block" || bname == "minecraft:dirt_path" {
                 world::set_block_dim(w, dim, x, y, z, blocks::FARMLAND);
@@ -349,7 +361,7 @@ fn interact_functional_blocks_part3(
         }
     }
     if is_shovel {
-        let above = world::get_block_dim(w, dim, x, y + 1, z);
+        let above = if y >= 319 { blocks::AIR } else { world::get_block_dim(w, dim, x, y + 1, z) };
         if blocks::is_air_like(above)
             && (bname == "minecraft:grass_block"
                 || bname == "minecraft:dirt"
@@ -373,7 +385,7 @@ fn interact_functional_blocks_part3(
             var stripped: u8[>..] = [];
             format(stripped, "minecraft:stripped_", bname[10..]);
             let next, ok = swap_block_base_name(cur, stripped);
-            if ok {
+            if ok && next != cur {
                 world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
@@ -385,7 +397,7 @@ fn interact_functional_blocks_part3(
             var unwaxed: u8[>..] = [];
             format(unwaxed, "minecraft:", bname[16..]);
             let next, ok = swap_block_base_name(cur, unwaxed);
-            if ok {
+            if ok && next != cur {
                 world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;
@@ -407,13 +419,13 @@ fn interact_functional_blocks_part3(
             }
             if scraped.len > 0 {
                 let next, ok = swap_block_base_name(cur, scraped);
-                if ok {
+                if ok && next != cur {
                     world::set_block_dim(w, dim, x, y, z, next);
                     res.handled = true;
                     res.block_changed = true;
                     res.new_state = next;
                     wift_sync_copper_door_partner(w, dim, x, y, z, cur, bname, scraped, res);
-                    set_result_sound(res, "minecraft:item.axe.scrape", "copper.wax.off", 1.0, 1.0);
+                    set_result_sound(res, "minecraft:item.axe.scrape", "scrape", 1.0, 1.0);
                     return res;
                 }
             }
@@ -427,7 +439,7 @@ fn interact_functional_blocks_part3(
             var waxed: u8[>..] = [];
             format(waxed, "minecraft:waxed_", bname[10..]);
             let next, ok = swap_block_base_name(cur, waxed);
-            if ok {
+            if ok && next != cur {
                 world::set_block_dim(w, dim, x, y, z, next);
                 res.handled = true;
                 res.block_changed = true;

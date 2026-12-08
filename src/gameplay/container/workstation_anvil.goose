@@ -160,9 +160,9 @@ fn anvil_process(
                     out.durability = new_dmg as i16;
                     work_cost += 2;
                     changed = true;
+                    used_right = true;
+                    res.material_consumed = 1;
                 }
-                used_right = true;
-                res.material_consumed = 1;
             }
 
             // Combine enchantments from right onto left
@@ -170,7 +170,7 @@ fn anvil_process(
             for s in right_ench.entries {
                 let cap = enchant::max_level(s.id);
                 if cap == 0 || s.level == 0 { continue; }
-                if !is_left_book && !enchant::is_applicable_to_item(s.id, left.item_id) {
+                if !is_left_book && !creative && !enchant::is_applicable_to_item(s.id, left.item_id) {
                     continue;
                 }
 

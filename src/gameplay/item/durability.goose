@@ -98,7 +98,7 @@ fn is_fire_resistant(id: u16) -> bool {
 // Tools/weapons: 1 / (level + 1); Armor: 0.6 + 0.4 / (level + 1).
 fn unbreaking_damage_chance(unbreaking_level: i32, is_armor: bool) -> f64 {
     if unbreaking_level <= 0 { return 1.0; }
-    let denom = (unbreaking_level + 1) as f64;
+    let denom = (unbreaking_level as f64) + 1.0;
     if is_armor {
         return 0.6 + 0.4 / denom;
     }
@@ -120,10 +120,12 @@ fn damage_stack(stack: ItemStack&, amount: i32, unbreaking_level: i32, r: rng&) 
         return false;
     }
 
-    let is_arm = armor_slot(stack.item_id) > 0;
+    let is_arm = !is_elytra && armor_slot(stack.item_id) > 0;
     let ub = if unbreaking_level > 1000000 { 1000000 } else { unbreaking_level };
+    let steps = if amount > 65535 { 65535 } else { amount };
+    let break_at: i64 = if is_elytra { max_d - 1 } else { max_d };
     var dmg_applied: i64 = 0;
-    for _ in amount {
+    for _ in steps {
         var prevented = false;
         if ub > 0 {
             if is_arm {
@@ -138,7 +140,7 @@ fn damage_stack(stack: ItemStack&, amount: i32, unbreaking_level: i32, r: rng&) 
         }
         if !prevented {
             dmg_applied++;
-            if cur_dmg + dmg_applied >= max_d { break; }
+            if cur_dmg + dmg_applied >= break_at { break; }
         }
     }
 
@@ -192,10 +194,11 @@ fn repair_with_mending(stack: ItemStack&, xp_points: i32) -> i32 {
     if is_empty(stack) || xp_points <= 0 || stack.durability <= 0 {
         return xp_points;
     }
-    if max_durability(stack.item_id) <= 0 {
+    let max_d: i64 = max_durability(stack.item_id);
+    if max_d <= 0 {
         return xp_points;
     }
-    let cur_dmg:    i64 = stack.durability;
+    let cur_dmg:    i64 = if stack.durability > max_d { max_d } else { stack.durability };
     let xp64:       i64 = xp_points;
     let max_repair: i64 = xp64 * MENDING_DURABILITY_PER_XP;
     let repaired = if max_repair < cur_dmg { max_repair } else { cur_dmg };

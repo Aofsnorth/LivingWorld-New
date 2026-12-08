@@ -127,6 +127,9 @@ fn is_waterloggable(id: u16) -> bool {
 }
 
 fn set_waterlogged(id: u16, waterlogged: bool) -> u16, bool {
+    if blocks::is_air_like(id) || is_water_liquid(id) || is_lava_liquid(id) {
+        return id, false;
+    }
     var st: u8[>..] = [];
     blocks::append_canonical_state(id, st);
     if str_has_sub(st, "type=double") { return id, false; }
@@ -149,7 +152,7 @@ fn set_waterlogged(id: u16, waterlogged: bool) -> u16, bool {
         k++;
     }
     let nid = blocks::id_by_state_str(out);
-    if nid < 0 { return id, false; }
+    if nid < 0 || nid > 65535 { return id, false; }
     return nid as u16, true;
 }
 
@@ -175,10 +178,11 @@ fn try_drain_waterlogged(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> 
     return true;
 }
 
-// Vanilla placement waterlogging: placing a waterloggable block into a water source (or bubble column)
-// sets waterlogged=true; placing into flowing water (level 1..8) leaves waterlogged=false.
+// Vanilla placement waterlogging: placing a waterloggable block into a water source, bubble column,
+// or waterlogged replaceable block (e.g. seagrass) sets waterlogged=true; placing into flowing water
+// (level 1..8) leaves waterlogged=false.
 fn waterlog_on_place(placed_state: u16, existing_state: u16) -> u16 {
-    if existing_state != blocks::WATER && !blocks::is_bubble_column(existing_state) {
+    if existing_state != blocks::WATER && !blocks::is_bubble_column(existing_state) && !blocks::is_waterlogged(existing_state) {
         return placed_state;
     }
     if !is_waterloggable(placed_state) { return placed_state; }
@@ -266,10 +270,18 @@ fn is_washable(id: u16) -> bool {
            name == "minecraft:end_gateway" ||
            name == "minecraft:structure_void" ||
            name == "minecraft:scaffolding" ||
-           name == "minecraft:powder_snow" {
+           name == "minecraft:powder_snow" ||
+           name == "minecraft:light" ||
+           name == "minecraft:glow_lichen" ||
+           name == "minecraft:sculk_vein" {
             return false;
         }
         return true;
+    }
+    if name == "minecraft:snow" {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(id, st);
+        return !str_has_sub(st, "layers=8");
     }
     return name == "minecraft:end_rod" ||
            name == "minecraft:sulfur_spike" ||
@@ -277,8 +289,7 @@ fn is_washable(id: u16) -> bool {
            str_has_sub(name, "potted_") ||
            ((str_ends_with(name, "_head") || str_ends_with(name, "_skull")) && name != "minecraft:piston_head") ||
            name == "minecraft:repeater" ||
-           name == "minecraft:comparator" ||
-           name == "minecraft:snow";
+           name == "minecraft:comparator";
 }
 
 fn can_flow_into(id: u16, is_lava: bool) -> bool {
@@ -286,9 +297,6 @@ fn can_flow_into(id: u16, is_lava: bool) -> bool {
     if is_lava && is_lava_liquid(id) { return true; }
     if !is_lava && is_water_liquid(id) { return true; }
     if blocks::is_fluid(id) || blocks::is_waterlogged(id) { return false; }
-    if blocks::is_replaceable(id) && !blocks::is_solid(id) {
-        return true;
-    }
     return is_washable(id);
 }
 

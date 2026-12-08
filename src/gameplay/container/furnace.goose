@@ -78,6 +78,7 @@ fn remove_furnace(s: Store&, x: i32, y: i32, z: i32) -> bool {
 
 // Blast-furnace-eligible ore/metal smelting recipes.
 fn smelt_ore_result(input_id: u16) -> u16 {
+    if input_id == item::ITEM_AIR { return item::ITEM_AIR; }
     if input_id == item::ITEM_RAW_IRON || is_named(input_id, "minecraft:iron_ore") || is_named(input_id, "minecraft:deepslate_iron_ore") {
         return item::ITEM_IRON_INGOT;
     }
@@ -353,6 +354,8 @@ fn fuel_burn_ticks(fuel_id: u16) -> i32 {
         || is_named(fuel_id, "minecraft:fletching_table")
         || is_named(fuel_id, "minecraft:smithing_table")
         || is_named(fuel_id, "minecraft:chiseled_bookshelf")
+        || is_named(fuel_id, "minecraft:bee_nest")
+        || is_named(fuel_id, "minecraft:beehive")
         || is_named(fuel_id, "minecraft:mangrove_roots")
         || is_named(fuel_id, "minecraft:bamboo_block")
         || is_named(fuel_id, "minecraft:stripped_bamboo_block")
@@ -444,7 +447,8 @@ fn furnace_lit_block_state(current_sid: u16, lit: bool) -> u16 {
 
 fn peek_furnace_xp(s: Store&, furnace_idx: i64) -> f32 {
     if furnace_idx < 0 || furnace_idx >= s.furnaces.len || !s.furnaces[furnace_idx].active { return 0.0; }
-    return s.furnaces[furnace_idx].stored_xp;
+    let xp = s.furnaces[furnace_idx].stored_xp;
+    return if xp > 0.0 { xp } else { 0.0 };
 }
 
 // Extract stored smelting XP on output removal using vanilla's fractional-roll rounding.
@@ -500,6 +504,7 @@ fn tick_furnaces(s: Store&) -> i32 {
             f.burn_ticks--;
         } else if f.burn_ticks < 0 {
             f.burn_ticks = 0;
+            s.dirty = true;
         }
         if f.burn_ticks == 0 && can_smelt && !item::is_empty(f.fuel) {
             let bt = fuel_burn_ticks_for_kind(f.fuel.item_id, f.kind);
@@ -550,6 +555,7 @@ fn tick_furnaces(s: Store&) -> i32 {
                         f.fuel = item::ItemStack { item_id: wb, count: 1 };
                     }
                 }
+                if !(f.stored_xp >= 0.0) { f.stored_xp = 0.0; }
                 f.stored_xp += smelt_xp(smelted_input);
                 smelted++;
                 s.dirty = true;

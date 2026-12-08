@@ -284,17 +284,18 @@ fn potion_effect_spec(slot: PotionSlot) -> PotionEffectSpec {
 }
 
 struct BrewingStandData {
-    x:                 i32             = 0,
-    y:                 i32             = 0,
-    z:                 i32             = 0,
-    active:            bool            = true,
-    bottles:           PotionSlot[3]   = [PotionSlot {}; 3],
-    ingredient:        item::ItemStack = item::ItemStack {},
-    fuel:              item::ItemStack = item::ItemStack {},
-    fuel_uses:         i32             = 0,
-    brew_ticks:        i32             = 0,
-    dim:               i32             = 0,
-    pending_remainder: item::ItemStack = item::ItemStack {},
+    x:                     i32             = 0,
+    y:                     i32             = 0,
+    z:                     i32             = 0,
+    active:                bool            = true,
+    bottles:               PotionSlot[3]   = [PotionSlot {}; 3],
+    ingredient:            item::ItemStack = item::ItemStack {},
+    fuel:                  item::ItemStack = item::ItemStack {},
+    fuel_uses:             i32             = 0,
+    brew_ticks:            i32             = 0,
+    dim:                   i32             = 0,
+    pending_remainder:     item::ItemStack = item::ItemStack {},
+    brewing_ingredient_id: u16             = 0,
 }
 
 fn brew_potion_slot(slot: PotionSlot, ingredient_id: u16) -> PotionSlot, bool {
@@ -323,6 +324,8 @@ fn brew_potion_slot(slot: PotionSlot, ingredient_id: u16) -> PotionSlot, bool {
     // Base water recipes (checked before duration/potency modifiers so Water + Redstone -> Mundane
     // and Water + Glowstone Dust -> Thick)
     if slot.kind == PotionKind.Water {
+        out.extended = false;
+        out.amplified = false;
         if is_named(ingredient_id, "minecraft:nether_wart") {
             out.kind = PotionKind.Awkward;
             return out, true;
@@ -395,6 +398,8 @@ fn brew_potion_slot(slot: PotionSlot, ingredient_id: u16) -> PotionSlot, bool {
 
     // Awkward potion -> primary effects
     if slot.kind == PotionKind.Awkward {
+        out.extended = false;
+        out.amplified = false;
         if is_named(ingredient_id, "minecraft:sugar") { out.kind = PotionKind.Swiftness; return out, true; }
         if is_named(ingredient_id, "minecraft:blaze_powder") { out.kind = PotionKind.Strength; return out, true; }
         if is_named(ingredient_id, "minecraft:glistering_melon_slice") { out.kind = PotionKind.Healing; return out, true; }
@@ -415,7 +420,11 @@ fn brew_potion_slot(slot: PotionSlot, ingredient_id: u16) -> PotionSlot, bool {
 
     // Fermented spider eye corruption
     if is_named(ingredient_id, "minecraft:fermented_spider_eye") {
-        if slot.kind == PotionKind.NightVision { out.kind = PotionKind.Invisibility; return out, true; }
+        if slot.kind == PotionKind.NightVision {
+            out.kind = PotionKind.Invisibility;
+            out.amplified = false;
+            return out, true;
+        }
         if slot.kind == PotionKind.Swiftness || slot.kind == PotionKind.Leaping {
             out.kind = PotionKind.Slowness;
             // Vanilla 26.3: strong_swiftness/strong_leaping -> base slowness (not strong_slowness)
@@ -455,18 +464,24 @@ fn brewing_comparator_signal(b: BrewingStandData&) -> i32 {
     }
     if !item::is_empty(b.ingredient) {
         let max_st = item::props(b.ingredient.item_id).max_stack as f64;
-        if max_st > 0.0 { total_fill += b.ingredient.count / max_st; }
+        if max_st > 0.0 {
+            let ratio = b.ingredient.count / max_st;
+            total_fill += if ratio > 1.0 { 1.0 } else if ratio < 0.0 { 0.0 } else { ratio };
+        }
         non_empty++;
     }
     if !item::is_empty(b.fuel) {
         let max_st = item::props(b.fuel.item_id).max_stack as f64;
-        if max_st > 0.0 { total_fill += b.fuel.count / max_st; }
+        if max_st > 0.0 {
+            let ratio = b.fuel.count / max_st;
+            total_fill += if ratio > 1.0 { 1.0 } else if ratio < 0.0 { 0.0 } else { ratio };
+        }
         non_empty++;
     }
     if non_empty == 0 { return 0; }
     let avg = total_fill / 5.0;
     let sig = (1.0 + avg * 14.0) as i32;
-    return if sig > 15 { 15 } else { sig };
+    return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig };
 }
 
 fn can_brew_stand(b: BrewingStandData&) -> bool {
@@ -483,6 +498,9 @@ fn can_brew_stand(b: BrewingStandData&) -> bool {
 fn tick_brewing_stand(b: BrewingStandData&) -> bool {
     if !b.active { return false; }
 
+    if b.fuel_uses < 0 { b.fuel_uses = 0; }
+    if b.brew_ticks < 0 { b.brew_ticks = 0; }
+
     // Refuel from blaze powder whenever fuel_uses == 0
     if b.fuel_uses <= 0 && !item::is_empty(b.fuel) && is_named(b.fuel.item_id, "minecraft:blaze_powder") {
         b.fuel_uses = BLAZE_POWDER_FUEL_USES;
@@ -495,13 +513,23 @@ fn tick_brewing_stand(b: BrewingStandData&) -> bool {
 
     if b.fuel_uses <= 0 || !can_brew_stand(b) {
         b.brew_ticks = 0;
+        b.brewing_ingredient_id = item::ITEM_AIR;
         return false;
     }
+
+    // Vanilla 26.3: swapping the ingredient mid-brew resets progress to 0
+    if b.brew_ticks > 0 && b.brewing_ingredient_id != item::ITEM_AIR && b.ingredient.item_id != b.brewing_ingredient_id {
+        b.brew_ticks = 0;
+        b.brewing_ingredient_id = item::ITEM_AIR;
+        return false;
+    }
+    b.brewing_ingredient_id = b.ingredient.item_id;
 
     b.brew_ticks++;
     if b.brew_ticks < BREW_TIME_TICKS { return false; }
 
     b.brew_ticks = 0;
+    b.brewing_ingredient_id = item::ITEM_AIR;
     let ing = b.ingredient.item_id;
     for i in 3 {
         let next, ok = brew_potion_slot(b.bottles[i], ing);

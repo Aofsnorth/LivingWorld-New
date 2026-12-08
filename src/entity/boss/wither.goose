@@ -10,12 +10,15 @@ import math;
 import entity.boss.dragon;
 
 fn spawn_wither_dim(x: f64, y: f64, z: f64, dim: i32) -> Wither {
+    let sx = if is_finite(x) { x } else { 0.0 };
+    let sy = if is_finite(y) { y } else { 64.0 };
+    let sz = if is_finite(z) { z } else { 0.0 };
     return Wither {
         health:         WITHER_SPAWN_HP,
         max_health:     WITHER_MAX_HP,
-        x:              x,
-        y:              y,
-        z:              z,
+        x:              sx,
+        y:              sy,
+        z:              sz,
         invuln_ticks:   WITHER_INVULN_TICKS,
         spawn_exploded: false,
         skull_cooldown: WITHER_SKULL_COOLDOWN,
@@ -31,12 +34,15 @@ fn spawn_wither(x: f64, y: f64, z: f64) -> Wither {
 // Vanilla Java 26.3 `/summon minecraft:wither` spawns at full 300.0 HP with invuln_ticks = 0
 // (unlike soul-sand construction via spawn_wither which charges 100 -> 300 HP over 220 ticks).
 fn spawn_wither_summoned_dim(x: f64, y: f64, z: f64, dim: i32) -> Wither {
+    let sx = if is_finite(x) { x } else { 0.0 };
+    let sy = if is_finite(y) { y } else { 64.0 };
+    let sz = if is_finite(z) { z } else { 0.0 };
     return Wither {
         health:         WITHER_MAX_HP,
         max_health:     WITHER_MAX_HP,
-        x:              x,
-        y:              y,
-        z:              z,
+        x:              sx,
+        y:              sy,
+        z:              sz,
         invuln_ticks:   0,
         spawn_exploded: true,
         skull_cooldown: WITHER_SKULL_COOLDOWN,
@@ -56,7 +62,7 @@ fn is_wither_invulnerable(w: Wither&) -> bool {
 // Vanilla Wither Armor activates at <= half HP (150 Java / 300 Bedrock) once spawn invuln ends:
 // deflects arrows/projectiles, forcing melee combat.
 fn is_wither_armored(w: Wither&) -> bool {
-    return w.alive && w.invuln_ticks <= 0 && is_finite(w.health) && is_finite(w.max_health) && w.max_health > 0.0 && w.health <= (w.max_health * 0.5);
+    return w.alive && w.invuln_ticks <= 0 && is_finite(w.health) && w.health > 0.0 && is_finite(w.max_health) && w.max_health > 0.0 && w.health <= (w.max_health * 0.5);
 }
 
 fn finalize_wither_death(w: Wither&) {
@@ -75,6 +81,9 @@ fn damage_wither(w: Wither&, amount: f32, is_projectile: bool) -> f32 {
         finalize_wither_death(w);
         return 0.0;
     }
+    if !is_finite(w.max_health) || !(w.max_health > 0.0) {
+        w.max_health = WITHER_MAX_HP;
+    }
     if is_projectile && is_wither_armored(w) {
         return 0.0;
     }
@@ -87,9 +96,10 @@ fn damage_wither(w: Wither&, amount: f32, is_projectile: bool) -> f32 {
 }
 
 fn fire_wither_skull(w: Wither&, target_x: f64, target_y: f64, target_z: f64, is_blue: bool) -> WitherSkull {
-    let origin_valid = is_finite(w.x) && is_finite(w.y) && is_finite(w.z);
+    let raw_origin_y = if is_finite(w.y) { w.y + WITHER_MAIN_HEAD_Y_OFFSET } else { WITHER_MAIN_HEAD_Y_OFFSET };
+    let origin_valid = is_finite(w.x) && is_finite(w.y) && is_finite(raw_origin_y) && is_finite(w.z);
     let origin_x = if is_finite(w.x) { w.x } else { 0.0 };
-    let origin_y = if is_finite(w.y) { w.y + WITHER_MAIN_HEAD_Y_OFFSET } else { WITHER_MAIN_HEAD_Y_OFFSET };
+    let origin_y = if is_finite(raw_origin_y) { raw_origin_y } else { WITHER_MAIN_HEAD_Y_OFFSET };
     let origin_z = if is_finite(w.z) { w.z } else { 0.0 };
     let dx = target_x - origin_x;
     let dy = target_y - origin_y;
@@ -99,7 +109,12 @@ fn fire_wither_skull(w: Wither&, target_x: f64, target_y: f64, target_z: f64, is
     let ndx = if valid_dir { dx / dist } else { 0.0 };
     let ndy = if valid_dir { dy / dist } else { 0.0 };
     let ndz = if valid_dir { dz / dist } else { 1.0 };
-    w.shots_fired++;
+    if w.shots_fired < 0 {
+        w.shots_fired = 0;
+    }
+    if w.shots_fired < 2147483647 {
+        w.shots_fired++;
+    }
     return WitherSkull {
         kind:            if is_blue { WitherSkullKind.Blue } else { WitherSkullKind.Black },
         x:               origin_x,
@@ -162,6 +177,9 @@ fn tick_wither(
         finalize_wither_death(w);
         return WitherSkull {}, false, false;
     }
+    if !is_finite(w.max_health) || !(w.max_health > 0.0) {
+        w.max_health = WITHER_MAX_HP;
+    }
 
     // Passive 1 HP / 20 ticks regeneration.
     if w.regen_timer < 0 { w.regen_timer = 0; }
@@ -175,7 +193,9 @@ fn tick_wither(
     }
 
     // Skull firing cooldown.
-    if w.skull_cooldown > 0 {
+    if w.skull_cooldown < 0 {
+        w.skull_cooldown = 0;
+    } else if w.skull_cooldown > 0 {
         w.skull_cooldown--;
     }
     let target_valid = has_target && is_finite(target_x) && is_finite(target_y) && is_finite(target_z);

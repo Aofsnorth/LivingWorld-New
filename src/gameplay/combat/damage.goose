@@ -10,14 +10,20 @@ namespace combat;
 import math;
 import gameplay.combat.types;
 
-// Vanilla Java armor + toughness damage reduction formula:
-// reduced = dmg * (1 - min(20, max(def/5, def - 4*dmg/(tough+8))) / 25)
+// Vanilla armor + toughness damage reduction formula:
+// Java 26.3: reduced = dmg * (1 - min(20, max(def/5, def - dmg/(2 + tough/4))) / 25)
+// Bedrock 26.66 (when g_bedrock_mechanics): flat 4% per armor point, capped at 80% (no toughness penetration).
 fn after_armor(damage: f64, armor_points: f64, armor_toughness: f64) -> f64 {
     if !is_finite(damage) || !(damage > 0.0) { return 0.0; }
     let pts = if !is_finite(armor_points) || armor_points < 0.0 { 0.0 } else { armor_points };
+    if g_bedrock_mechanics {
+        let reduction = if pts < ARMOR_REDUCTION_CAP { pts } else { ARMOR_REDUCTION_CAP };
+        return damage * (1.0 - reduction / PROTECTION_EPF_DIVISOR);
+    }
     let tough = if !is_finite(armor_toughness) || armor_toughness < 0.0 { 0.0 } else { armor_toughness };
     let a = pts / 5.0;
-    let b = pts - (4.0 * damage) / (tough + 8.0);
+    let f = 2.0 + tough / 4.0;
+    let b = pts - damage / f;
     var m = if a > b { a } else { b };
     if m < 0.0 { m = 0.0; }
     let reduction = if m < ARMOR_REDUCTION_CAP { m } else { ARMOR_REDUCTION_CAP };
@@ -163,10 +169,12 @@ fn knockback(
         let up = base_vel.y / 2.0 + eff;
         ny = if up < KNOCKBACK_UPWARD_CAP { up } else { KNOCKBACK_UPWARD_CAP };
     }
+    let nx = base_vel.x / 2.0 - px;
+    let nz = base_vel.z / 2.0 - pz;
     return Vec3 {
-        x: base_vel.x / 2.0 - px,
+        x: if is_finite(nx) { nx } else { base_vel.x },
         y: ny,
-        z: base_vel.z / 2.0 - pz,
+        z: if is_finite(nz) { nz } else { base_vel.z },
     };
 }
 
@@ -242,8 +250,10 @@ fn pvp_knockback(
         if resist > 1.0 { resist = 1.0; }
         let push = extra * EXTRA_KNOCKBACK_PER_LEVEL * (1.0 - resist);
         if is_finite(push) {
-            out.x += -sx * push;
-            out.z += cz * push;
+            let nx = out.x - sx * push;
+            let nz = out.z + cz * push;
+            if is_finite(nx) { out.x = nx; }
+            if is_finite(nz) { out.z = nz; }
         }
     }
     return out;

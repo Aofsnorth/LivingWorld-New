@@ -184,10 +184,12 @@ fn world_sched_id(w: World&) -> i64 {
         return w.chunk_index.slots[slot].val;
     }
     let id = g_next_world_sched_id;
-    g_next_world_sched_id++;
+    if g_next_world_sched_id < wwsc_i64_max { g_next_world_sched_id++; }
     let _ = insert(w.chunk_index, WORLD_SCHED_ID_SENTINEL, id);
     return id;
 }
+
+const DUE_FIRE_MAX_CAP: i64 = 65536;
 
 struct WorldDueFire {
     world_id: i64 = 0,
@@ -198,6 +200,7 @@ var g_due_fire:                  WorldDueFire[>..<] = [];
 var g_last_popped_fire_world_id: i64                = 0;
 
 fn push_due_fire(st: ScheduledTick) {
+    if g_due_fire.len >= DUE_FIRE_MAX_CAP { return; }
     g_due_fire.push(WorldDueFire { world_id: g_last_popped_fire_world_id, tick: st });
 }
 
@@ -403,10 +406,12 @@ fn schedule_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, delay_ticks: i64, 
                     w.scheduled[idx].due_tick = due;
                     w.scheduled[idx].priority = prio;
                     let seq = g_next_sched_seq;
-                    g_next_sched_seq++;
+                    if g_next_sched_seq < wwsc_i64_max { g_next_sched_seq++; }
                     let base = sched_seq_base(wid);
-                    g_sched_seqs[base + idx] = seq;
-                    sched_sift_up(w, wid, base, idx);
+                    if idx < SCHED_MAX_CAP {
+                        g_sched_seqs[base + idx] = seq;
+                        sched_sift_up(w, wid, base, idx);
+                    }
                 }
                 return;
             }
@@ -424,7 +429,7 @@ fn schedule_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, delay_ticks: i64, 
     };
     let idx = w.scheduled.len;
     let seq = g_next_sched_seq;
-    g_next_sched_seq++;
+    if g_next_sched_seq < wwsc_i64_max { g_next_sched_seq++; }
     let base = sched_seq_base(wid);
     w.scheduled.push(entry);
     g_sched_seqs[base + idx] = seq;
@@ -454,7 +459,7 @@ fn pop_scheduled_tick(w: World&) -> ScheduledTick, bool {
     let _ = remove(g_sched_index, sched_key_of(wid, top));
     let base = sched_seq_base(wid);
     let last_idx = w.scheduled.len - 1;
-    let last_seq = g_sched_seqs[base + last_idx];
+    let last_seq = if last_idx < SCHED_MAX_CAP { g_sched_seqs[base + last_idx] } else { 0 };
     let last = w.scheduled.pop();
     if w.scheduled.len > 0 {
         w.scheduled[0] = last;
@@ -547,6 +552,7 @@ fn pq_sift_down(q: PriorityTickQueue&, start: i64) {
 fn pq_clear(q: PriorityTickQueue&) {
     q.ticks.clear();
     q.pending.clear();
+    q.pending.slots.clear();
     q.next_sub_order = 0;
 }
 
@@ -584,7 +590,7 @@ fn pq_schedule(
     let delay = if delay_ticks > 0 { delay_ticks } else { 1 };
     let due = wwsc_saturating_due_tick(current_tick, delay);
     let order = q.next_sub_order;
-    q.next_sub_order++;
+    if q.next_sub_order < wwsc_i64_max { q.next_sub_order++; }
     q.ticks.push(OrderedScheduledTick {
         dim:            dim,
         x:              x,
@@ -608,6 +614,8 @@ fn pq_pop(q: PriorityTickQueue&) -> OrderedScheduledTick, bool {
     if q.ticks.len > 0 {
         q.ticks[0] = last;
         pq_sift_down(q, 0);
+    } else if q.pending.count == 0 && q.pending.slots.len > 256 {
+        q.pending.slots.clear();
     }
     return top, true;
 }
