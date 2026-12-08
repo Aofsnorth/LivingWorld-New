@@ -2,6 +2,7 @@
 namespace test_async_terrain;
 
 import std;
+import os;
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.world.chunk;
@@ -14,6 +15,7 @@ fn run_all() {
     test_zero_diff_determinism_multi_seed();
     test_section_pool_zero_leak();
     test_steel_ctx_worker_handles_zero_diff();
+    test_sync_context_release_preserves_async_request();
     test_world_async_wiring_bounded_drain();
     test_world_async_vs_sync_zero_diff_determinism();
     print("[PASS] test_async_terrain (backend=", terrain::worldgen_backend_name(), ")");
@@ -256,6 +258,31 @@ fn test_steel_ctx_worker_handles_zero_diff() {
 
     assert(chunk::pool_active_block_sections() == before_blocks);
     assert(chunk::pool_active_light_sections() == before_lights);
+}
+
+fn test_sync_context_release_preserves_async_request() {
+    if terrain::worldgen_backend_name() != "steelmc-native" { return; }
+    let seed: i64 = 424242;
+    var q = terrain::AsyncChunkGenQueue {};
+    terrain::async_gen_init(q, 1, 1);
+    assert(terrain::ensure_steel_ready(777777));
+    assert(terrain::async_gen_enqueue(q, seed, 0, 0, 0) == terrain::ASYNC_ENQUEUE_OK);
+    assert(terrain::async_gen_step_nonblocking(q, 1, 3000000) == 0);
+    assert(terrain::async_gen_find_inflight(q, seed, 0, 0) >= 0);
+    terrain::release_steel_if_idle(0);
+
+    let start_ns = clock_ns();
+    while terrain::async_gen_completed_count(q) == 0 && clock_ns() - start_ns < terrain::STEEL_DEFAULT_TIMEOUT_NS {
+        if terrain::async_gen_step_nonblocking(q, 1, 3000000) == 0 { sleep_ms(5); }
+    }
+
+    var c = chunk::Chunk {};
+    var meta = terrain::AsyncGenMeta {};
+    let completed = terrain::async_gen_poll(q, c, meta);
+    chunk::release_sections(c);
+    terrain::async_gen_reset(q);
+    assert(completed);
+    assert(meta.seed == seed && meta.cx == 0 && meta.cz == 0);
 }
 
 fn test_world_async_wiring_bounded_drain() {

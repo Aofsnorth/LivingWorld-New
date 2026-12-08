@@ -889,6 +889,19 @@ fn test_dripleaf_and_functional_blocks() {
     assert(r_nb.handled && r_nb.block_changed && r_nb.java_sound == "minecraft:block.note_block.bell" && r_nb.bedrock_sound == "note.bell");
     assert(redstone::get_prop_int(world::get_block(w, 12, -60, 10), "note", 0) == 1);
 
+    // Mob-head sounds stay at pitch 1.0 while the stored note still wraps.
+    let zombie_head = blocks::id_by_state_str("minecraft:zombie_head[powered=false,rotation=0]");
+    let zombie_note_24 = blocks::id_by_state_str("minecraft:note_block[instrument=zombie,note=24,powered=false]");
+    let zombie_note_0 = blocks::id_by_state_str("minecraft:note_block[instrument=zombie,note=0,powered=false]");
+    assert(zombie_head >= 0 && zombie_note_24 >= 0 && zombie_note_0 >= 0);
+    world::set_block(w, 12, -60, 10, zombie_note_24 as u16);
+    world::set_block(w, 12, -59, 10, zombie_head as u16);
+    let r_zombie_note = interact::interact_functional_block(w, 12, -60, 10, item::ITEM_AIR, 20, false, false);
+    assert(world::get_block(w, 12, -60, 10) == zombie_note_0 as u16);
+    assert(r_zombie_note.handled && r_zombie_note.block_changed && r_zombie_note.new_state == zombie_note_0 as u16);
+    assert(r_zombie_note.has_sound && r_zombie_note.sound_pitch == 1.0);
+    assert(r_zombie_note.java_sound == "minecraft:block.note_block.imitate.zombie" && r_zombie_note.bedrock_sound == "mob.zombie.say");
+
     // 5. Cake eating & candle cake
     let cake0 = blocks::id_by_state_str("minecraft:cake[bites=0]");
     world::set_block(w, 13, -60, 10, cake0 as u16);

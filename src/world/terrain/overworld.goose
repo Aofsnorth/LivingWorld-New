@@ -4,6 +4,7 @@
 // - Selects `steelmc-native` when available unless `LW_WORLDGEN` is `"fast"`/`"pure"`, falling back seamlessly to pure-Goose.
 // - `ensure_steel_ready` reinitializes the native generator whenever `seed` changes; `release_steel_if_idle` frees
 //   native halo cache after `idle_ns` without affecting future regeneration determinism.
+// - The async queue owns cancellation of its worker requests separately from the synchronous context.
 namespace terrain;
 
 import std;
@@ -112,7 +113,6 @@ fn steel_record_failure_at(now_ns: i64, timed_out: bool) {
     if timed_out || g_steel_consecutive_failures >= STEEL_FAILURE_THRESHOLD {
         g_steel_circuit_trips++;
         g_steel_circuit_open_until = now_ns + steel_cooldown_for_trip(g_steel_circuit_trips);
-        blocks::steel_async_reset();
         if g_steel_inited {
             blocks::steel_shutdown();
         }
@@ -123,7 +123,6 @@ fn steel_record_failure_at(now_ns: i64, timed_out: bool) {
 }
 
 fn steel_reset_health_state() {
-    blocks::steel_async_reset();
     if g_steel_inited {
         blocks::steel_shutdown();
     }
@@ -179,7 +178,6 @@ fn steel_validate_decoded_chunk(tmp_blocks: const u16[:], tmp_biomes: const u8[:
 fn release_steel_if_idle(idle_ns: i64) {
     if !g_steel_inited { return; }
     if idle_ns <= 0 || (g_steel_last_use_ns > 0 && (clock_ns() - g_steel_last_use_ns) >= idle_ns) {
-        blocks::steel_async_reset();
         blocks::steel_shutdown();
         g_steel_inited = false;
         g_steel_ok = false;
@@ -214,7 +212,6 @@ fn ensure_steel_ready(seed: i64) -> bool {
     if !blocks::steel_available() { return false; }
     if g_steel_inited && g_steel_seed == seed && g_steel_ok { return true; }
     if g_steel_inited {
-        blocks::steel_async_reset();
         blocks::steel_shutdown();
         g_steel_inited = false;
         g_steel_ok = false;
@@ -480,7 +477,6 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
             // default 16,384-chunk / 1.3 GB limit) without stalling mid-join, while
             // `release_steel_if_idle` drops the entire Rust cache 3s after streaming ends.
             if g_steel_chunks_since_reset >= STEEL_EPOCH_RECYCLE_CHUNKS {
-                blocks::steel_async_reset();
                 blocks::steel_shutdown();
                 g_steel_inited = false;
                 g_steel_ok = false;

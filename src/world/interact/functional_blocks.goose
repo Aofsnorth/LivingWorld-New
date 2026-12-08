@@ -368,10 +368,8 @@ fn interact_functional_blocks_part1(
         let below_inst, below_bsnd = note_block_instrument_for_below(below);
         let inst = if is_mob_head { mh_inst } else { below_inst };
         var updated = cur;
-        if !is_mob_head {
-            let s1, ok1 = redstone::set_prop_int(updated, "note", next_note);
-            if ok1 { updated = s1; }
-        }
+        let s1, ok1 = redstone::set_prop_int(updated, "note", next_note);
+        if ok1 { updated = s1; }
         let s2, ok2 = redstone::set_prop_str(updated, "instrument", inst);
         if ok2 { updated = s2; }
         if updated != cur {

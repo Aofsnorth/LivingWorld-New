@@ -41,6 +41,8 @@ owned_paths:
 
 ## 2. Code Changes Made
 
+> The Step 8 interpretation below is historical. Wave 42 corrected the source position based on the pinned Java `26.3` `FireBlock.tick` bytecode. See the [Wave 42 fire spread follow-up](../PROGRESS.md#2026-12-08--bug-hunter-round-2-wave-42-fire-spread-follow-up).
+
 - **`src/world/fire_tick.goose`** (`tick_fire_block`, Step 8): Fixed regression where Step 8 fire-spread humidity halving checked source cell `humid` (`(x, y, z)`) instead of target cell `is_humid_at(w, dim, nx, ny, nz)` (matching Vanilla Java 26.3 `FireBlock.tick` `level.isHumidAt(mutablePos)`).
 - **`tests/test_area04_block_physics.goose`**: Added `test_fire_target_humidity_border_parity()` verifying across a Plains (`chunk 0,0`) / Jungle (`chunk 1,0`) border over 200 deterministic JavaRng ticks that Jungle-to-Plains spread strictly exceeds Plains-to-Jungle spread (`jungle_to_plains > plains_to_jungle`).
 

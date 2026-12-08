@@ -3,6 +3,20 @@
 > **Program Targets (re-verified 2026-12-07 against `main @ 3fee7e9` + VP Waves 1–8 working tree)**: Java `26.3` (protocol `777`, data version `5023`, data pack `121.0`, resource pack `97.1`) and Bedrock `26.66` (`1.26.66`, protocol `2225`, `Mojang/bedrock-protocol-docs` tag `v1.26.66`).
 > **Rules**: `AGENTS.md` + `docs/SUBAGENT_RULES.md`. Every WP has its brief + final report in `docs/work/<WP>.md`.
 
+## 2026-12-08 — Bug-Hunter Round 2 Wave 43 SteelMC Queue Ownership
+
+- Synchronous SteelMC shutdown paths previously cleared native async requests while Goose still counted them as in flight. Reset and cancellation now stay with the async queue, which updates native and Goose records together.
+- With the local native bridge loaded, the regression submits one async chunk before releasing the separate synchronous context. The old source lost the request and reached the 30-second deadline. The fix preserved the request and returned matching seed and chunk coordinates.
+
+## 2026-12-08 — Bug-Hunter Round 2 Wave 42 Fire Spread Follow-Up
+
+- Wave 42 (`609d1a0`) restored the source-biome penalty for fire spread. The existing standalone biome-border test still expected the target-biome penalty and failed in the [Wave 42 Ubuntu job](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47965190431/job/147137192909).
+- In the official Java `26.3` server JAR (SHA-256 `a362163eec5d1612d520772bc16e5b39c09e3b234fdc045f56bf544284ee8ae6` for the inner JAR), `FireBlock.tick` reads `INCREASED_FIRE_BURNOUT` at the source at bytecode offsets `274–291` and reuses it for each spread candidate at `550–559`. The updated standalone regression checks that Plains-to-Jungle spread exceeds Jungle-to-Plains spread under the same initial RNG seed.
+
+### Note Blocks Under Mob Heads
+
+- Java `26.3` `NoteBlock.useWithoutItem` cycles the stored `note` property before playback. The shared interaction now wraps `24` to `0` under a zombie head and retains fixed-pitch playback. The regression checks the block state and both edition-specific sound outputs.
+
 ## 2026-12-07 — Vanilla Parity Campaign Waves 1–8 Checkpoint (`main @ 3fee7e9` + Active Wave 1–8 Tree, `80` Subagents Completed)
 
 - [x] **Waves 1–8 Campaign Complete (`80` Coding-Agent Subagents Completed Across Waves 1–8; Wave 1 `100 / 100` WPs Landed)**:

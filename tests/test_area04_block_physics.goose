@@ -776,11 +776,9 @@ fn test_anvil_fall_damage_and_degrade_parity() {
     assert(dstore.items.len == drops_s1 + 1 && dstore.items[drops_s1].stack.item_id == chipped_item);
 }
 
-fn test_fire_target_humidity_border_parity() {
-    // Vanilla Java 26.3 FireBlock.tick Step 8 evaluates humidity at the target cell (nx, ny, nz).
-    // Across a Plains (chunk 0,0) / Jungle (chunk 1,0) border, fire at x=15 (Plains) spreading
-    // into x=16 (Jungle) takes the humid penalty, whereas fire at x=16 (Jungle) spreading into
-    // x=15 (Plains) does not.
+fn test_fire_source_humidity_border_parity() {
+    // Java 26.3 reads increased_fire_burnout at the source before checking spread targets.
+    // Fire at x=16 (Jungle) has lower spread odds across the border than fire at x=15 (Plains).
     var w = world::World {};
     init_superflat_world(w, 26303);
     let c_plains = world::find_chunk_dim(w, world::DIM_OVERWORLD, 0, 0);
@@ -816,7 +814,7 @@ fn test_fire_target_humidity_border_parity() {
         let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, 16, 65, 12, r2, rules, players, tnt_out);
         if fire::is_normal_fire(world::get_block(w, 15, 65, 12)) { jungle_to_plains++; }
     }
-    assert(jungle_to_plains > plains_to_jungle);
+    assert(plains_to_jungle > jungle_to_plains);
 }
 
 fn test_can_sleep_negative_daytime_regression() {
@@ -972,7 +970,7 @@ fn run_all() {
     test_fluid_flow_and_washing();
     test_fire_and_random_ticks();
     test_wilderness_bound_26_3_blocks_and_support();
-    test_fire_target_humidity_border_parity();
+    test_fire_source_humidity_border_parity();
     test_can_sleep_negative_daytime_regression();
     test_aquifer_select_block_subzero_regression();
     test_y319_grass_spread_and_world_scheduler_isolation();

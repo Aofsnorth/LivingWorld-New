@@ -228,7 +228,7 @@ fn is_dry_biome_name(bname: const u8[:]) -> bool {
         || str_has_sub(bname, "the_void");
 }
 
-// Vanilla #minecraft:increased_fire_burnout biome tag.
+// Biomes that enable minecraft:gameplay/increased_fire_burnout in Java 26.3.
 fn is_humid_biome_name(bname: const u8[:]) -> bool {
     return bname == "minecraft:jungle"
         || bname == "minecraft:bamboo_jungle"
