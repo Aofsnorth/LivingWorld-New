@@ -7,15 +7,24 @@ import lw.core.version;
 import lw.gameplay.blocks;
 import lw.gameplay.combat;
 import lw.gameplay.enchant;
+import lw.gameplay.permission;
 import lw.world.world;
 import lw.world.redstone;
 import lw.entity.player;
+import lw.entity.mob;
 import lw.entity.boss;
+import lw.command.command;
+import lw.plugin.plugin;
+import lw.plugin.bridge;
 import lw.protocol.codec;
+import lw.protocol.java;
 import lw.protocol.java_packets;
 import lw.protocol.resourcepack;
 import lw.protocol.resourcepack_auto;
+import lw.server.tick_state;
 import lw.server.tick_boss_raid;
+import lw.server.extension_host;
+import lw.server.server_loop;
 
 fn test_parse_and_name_server_mode() {
     assert(config::parse_server_mode("crossplay") == config::SERVER_MODE_CROSSPLAY);
@@ -273,14 +282,38 @@ fn test_edition_logic_modes_and_pack_skip() {
     assert(reg_br.packs.len == 1 && !reg_br.packs[0].java_only);
 
     // Java-only mode: skips Bedrock registration (1 java_only pack, 0 bedrock packs).
+    // Also verifies RPC-03 on-disk conversion cache (cold miss -> warm hit -> mutated pack invalidates).
+    resourcepack::rp_cache_reset_stats();
+    var c_meta: u8[>..] = [];
+    var c_zip:  u8[>..] = [];
+    resourcepack::rp_cache_paths(norm_zip, "java", c_meta, c_zip);
+    let _ = delete_file(c_meta);
+    let _ = delete_file(c_zip);
+
     var reg_jv = resourcepack::Registry {};
     resourcepack::prepare_local_pack_for_editions(reg_jv, entry, "http://127.0.0.1:25567", true, false);
     assert(reg_jv.packs.len == 1 && reg_jv.packs[0].java_only);
+    assert(resourcepack::g_rp_cache_misses == 1 && resourcepack::g_rp_cache_hits == 0);
 
-    // Crossplay mode: registers both converted Java pack and native Bedrock pack.
+    // Crossplay mode: warm cache hit for converted Java pack (0 new misses, 1 hit) + native Bedrock pack.
     var reg_both = resourcepack::Registry {};
     resourcepack::prepare_local_pack_for_editions(reg_both, entry, "http://127.0.0.1:25567", true, true);
     assert(reg_both.packs.len == 2 && reg_both.packs[0].java_only && !reg_both.packs[1].java_only);
+    assert(resourcepack::g_rp_cache_hits == 1 && resourcepack::g_rp_cache_misses == 1);
+    assert(reg_both.packs[0].uuid == reg_jv.packs[0].uuid && reg_both.packs[0].size == reg_jv.packs[0].size);
+
+    // Mutating the source pack invalidates the cached conversion and regenerates cleanly.
+    assert(write_file(".cache/tmp/test_elm_packs/regular_pack/textures/blocks/stone.png", "PNG_STONE_TILE_V2_UPDATED"));
+    var norm_bytes_v2: u8[>..] = [];
+    assert(resourcepack::pack_dir_to_zip(norm_dir, norm_bytes_v2));
+    assert(write_file(norm_zip, norm_bytes_v2));
+    var reg_jv_v2 = resourcepack::Registry {};
+    resourcepack::prepare_local_pack_for_editions(reg_jv_v2, entry, "http://127.0.0.1:25567", true, false);
+    assert(reg_jv_v2.packs.len == 1 && reg_jv_v2.packs[0].java_only);
+    assert(resourcepack::g_rp_cache_misses == 2 && resourcepack::g_rp_cache_hits == 1);
+    assert(reg_jv_v2.packs[0].uuid != reg_jv.packs[0].uuid);
+    let _ = delete_file(c_meta);
+    let _ = delete_file(c_zip);
 
     // Boss Cooldown pack: suppressed when Bedrock mechanics are active, loaded when Java mechanics are active.
     var boss_entry = config::ResourcePackConfig {};
@@ -306,6 +339,125 @@ fn test_edition_logic_modes_and_pack_skip() {
     combat::set_bedrock_mechanics(false);
 }
 
+fn test_ext01_to_ext04_live_datapack_and_js_sidecar() {
+    command::reset_parity_stores();
+    server::ext_runtime_shutdown(server::g_ext_runtime);
+
+    // 1. EXT-03: Live disk Java datapack .mcfunction + #minecraft:load + #minecraft:tick
+    let dp_root = ".cache/tmp/test_ext_live_dp";
+    resourcepack::make_dir_all(".cache/tmp/test_ext_live_dp/demo_dp/data/demo/function");
+    resourcepack::make_dir_all(".cache/tmp/test_ext_live_dp/demo_dp/data/minecraft/tags/function");
+    assert(write_file(
+        ".cache/tmp/test_ext_live_dp/demo_dp/pack.mcmeta",
+        "{\"pack\":{\"pack_format\":121,\"description\":\"EXT-03 Live Test\"}}",
+    ));
+    assert(write_file(
+        ".cache/tmp/test_ext_live_dp/demo_dp/data/demo/function/init.mcfunction",
+        "# load hook\nsetblock 4 64 4 minecraft:gold_block\n",
+    ));
+    assert(write_file(
+        ".cache/tmp/test_ext_live_dp/demo_dp/data/demo/function/pulse.mcfunction",
+        "setblock 5 64 5 minecraft:diamond_block\n",
+    ));
+    assert(write_file(
+        ".cache/tmp/test_ext_live_dp/demo_dp/data/minecraft/tags/function/load.json",
+        "{\"values\":[\"demo:init\"]}",
+    ));
+    assert(write_file(
+        ".cache/tmp/test_ext_live_dp/demo_dp/data/minecraft/tags/function/tick.json",
+        "{\"values\":[\"demo:pulse\"]}",
+    ));
+
+    var cfg_dp = config::default_config();
+    cfg_dp.extensions.enabled = true;
+    cfg_dp.extensions.auto_discover = true;
+    config::copy_limited128(cfg_dp.extensions.directory, dp_root);
+    cfg_dp.extensions.providers.java_data_packs_enabled = true;
+    assert(server::ext_runtime_init(server::g_ext_runtime, cfg_dp));
+    assert(server::g_ext_runtime.datapack_rt.functions.len == 2);
+    assert(server::g_ext_runtime.datapack_rt.load_tag.len == 1);
+    assert(server::g_ext_runtime.datapack_rt.tick_tag.len == 1);
+
+    var rt = server::Runtime {};
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 26305);
+    let _ = world::ensure_chunk(w, 0, 0);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    var mobs = mob::Store {};
+    var jsrv = java_proto::Server {};
+
+    let gold_id = blocks::id_by_name("minecraft:gold_block");
+    let diam_id = blocks::id_by_name("minecraft:diamond_block");
+    let emer_id = blocks::id_by_name("minecraft:emerald_block");
+    let iron_id = blocks::id_by_name("minecraft:iron_block");
+    let lapis_id = blocks::id_by_name("minecraft:lapis_block");
+
+    // Tick 1 executes #minecraft:load (once) + #minecraft:tick.
+    server::flush_ext_sidecar_actions_and_datapacks(rt, w, pmgr, perms, mobs, jsrv, false);
+    assert(world::get_block(w, 4, 64, 4) == gold_id);
+    assert(world::get_block(w, 5, 64, 5) == diam_id);
+    assert(server::g_ext_runtime.datapack_load_ran);
+
+    // Direct /function demo:init invocation still executes loaded .mcfunction from disk.
+    world::set_block(w, 4, 64, 4, blocks::AIR);
+    let fn_res = command::dispatch("Server", true, "/function demo:init", w, pmgr, perms);
+    assert(fn_res.ok && world::get_block(w, 4, 64, 4) == gold_id);
+
+    // 2. EXT-01 & EXT-04: Inbound ABI v1 frame parsing (cancelled + all 4 action types) & execution.
+    let sample_frame = "{\"abi\":1,\"type\":\"dispatch_event_result\",\"seq\":11,\"provider\":\"lw.js_script_host\",\"body\":{\"ok\":true,\"event\":\"chatSend\",\"cancelled\":true,\"actions\":[{\"type\":\"run_command\",\"command\":\"setblock 6 64 6 minecraft:emerald_block\"},{\"type\":\"set_block\",\"dimension\":\"minecraft:overworld\",\"location\":{\"x\":7,\"y\":64,\"z\":7},\"block_id\":\"minecraft:iron_block\"},{\"type\":\"spawn_entity\",\"type_id\":\"minecraft:zombie\",\"dimension\":\"minecraft:overworld\",\"location\":{\"x\":8,\"y\":64,\"z\":8}},{\"type\":\"send_message\",\"target\":\"all\",\"message\":\"OldAlpha ping\"}]}}";
+    var was_cancelled = false;
+    let qcnt = plugin::bridge_parse_inbound_frame(sample_frame, was_cancelled);
+    assert(was_cancelled && qcnt == 4);
+    server::flush_ext_sidecar_actions_and_datapacks(rt, w, pmgr, perms, mobs, jsrv, false);
+    assert(world::get_block(w, 6, 64, 6) == emer_id);
+    assert(world::get_block(w, 7, 64, 7) == iron_id);
+    assert(mobs.mobs.len == 1);
+
+    server::ext_runtime_shutdown(server::g_ext_runtime);
+
+    // 3. EXT-02 + Live Node.js js_host.mjs beforeEvents.chatSend cancellation + world mutation E2E.
+    let js_root = ".cache/tmp/test_ext_live_js";
+    resourcepack::make_dir_all(".cache/tmp/test_ext_live_js/demo_js/scripts");
+    assert(write_file(
+        ".cache/tmp/test_ext_live_js/demo_js/manifest.json",
+        "{\"format_version\":2,\"header\":{\"name\":\"DemoJS\",\"description\":\"EXT-02 E2E\",\"uuid\":\"11111111-2222-4333-8444-555555555556\",\"version\":[1,0,0],\"min_engine_version\":[1,21,50]},\"modules\":[{\"type\":\"script\",\"language\":\"javascript\",\"uuid\":\"11111111-2222-4333-8444-666666666667\",\"version\":[1,0,0],\"entry\":\"scripts/main.js\"}],\"dependencies\":[{\"module_name\":\"@minecraft/server\",\"version\":\"2.0.0\"}]}",
+    ));
+    assert(write_file(
+        ".cache/tmp/test_ext_live_js/demo_js/scripts/main.js",
+        "import { world } from \"@minecraft/server\";\nworld.beforeEvents.chatSend.subscribe((ev) => {\n  if (ev.message === \"!oldalpha test\") {\n    ev.cancel = true;\n    world.getDimension(\"overworld\").setBlockType({ x: 9, y: 64, z: 9 }, \"minecraft:lapis_block\");\n  }\n});\n",
+    ));
+
+    var cfg_js = config::default_config();
+    cfg_js.extensions.enabled = true;
+    cfg_js.extensions.auto_discover = true;
+    config::copy_limited128(cfg_js.extensions.directory, js_root);
+    cfg_js.extensions.providers.bedrock_addons_enabled = true;
+    assert(server::ext_runtime_init(server::g_ext_runtime, cfg_js));
+    assert(server::g_ext_runtime.sidecars.len == 1);
+    assert(server::g_ext_runtime.sidecars[0].runtime == "node");
+    assert(server::g_ext_runtime.sidecars[0].protocol == "lw.js_script_host");
+
+    // Spawn live Node.js js_host.mjs when node is installed on the test host.
+    if server::ext_host_spawn_sidecar(server::g_ext_runtime, 0) {
+        assert(plugin::emit_message(plugin::EventKind.Chat, "Steve", "normal chat"));
+        assert(!plugin::emit_message(plugin::EventKind.Chat, "Steve", "!oldalpha test"));
+        server::flush_ext_sidecar_actions_and_datapacks(rt, w, pmgr, perms, mobs, jsrv, false);
+        assert(world::get_block(w, 9, 64, 9) == lapis_id);
+    }
+
+    server::ext_runtime_shutdown(server::g_ext_runtime);
+    command::reset_parity_stores();
+    let _ = delete_file(".cache/tmp/test_ext_live_dp/demo_dp/pack.mcmeta");
+    let _ = delete_file(".cache/tmp/test_ext_live_dp/demo_dp/data/demo/function/init.mcfunction");
+    let _ = delete_file(".cache/tmp/test_ext_live_dp/demo_dp/data/demo/function/pulse.mcfunction");
+    let _ = delete_file(".cache/tmp/test_ext_live_dp/demo_dp/data/minecraft/tags/function/load.json");
+    let _ = delete_file(".cache/tmp/test_ext_live_dp/demo_dp/data/minecraft/tags/function/tick.json");
+    let _ = delete_file(".cache/tmp/test_ext_live_js/demo_js/manifest.json");
+    let _ = delete_file(".cache/tmp/test_ext_live_js/demo_js/scripts/main.js");
+}
+
 fn main() {
     print("=== M1 Server Modes & Extensions Config Tests ===");
     test_parse_and_name_server_mode();
@@ -314,5 +466,6 @@ fn main() {
     test_yaml_server_mode_and_extensions();
     test_plugins_dir_fallback();
     test_edition_logic_modes_and_pack_skip();
+    test_ext01_to_ext04_live_datapack_and_js_sidecar();
     print("[PASS] test_server_modes");
 }

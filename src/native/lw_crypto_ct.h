@@ -217,4 +217,20 @@ static inline bool lw_os_csprng_fill(uint8_t *buf, size_t len) {
 #endif
 }
 
+/* ==================== Shared Internal Primitives (implemented in lw_crypto.c) ==================== */
+
+typedef struct {
+    uint32_t state[8];
+    uint8_t buf[64];
+    uint64_t total;
+    size_t used;
+} lw_sha256_ctx;
+
+void lw_sha256_init(lw_sha256_ctx *ctx);
+void lw_sha256_update(lw_sha256_ctx *ctx, const uint8_t *data, size_t len);
+void lw_sha256_final(lw_sha256_ctx *ctx, uint8_t out[32]);
+
+void lw_aes128_expand(const uint8_t key[16], uint8_t rk[176]);
+void lw_aes128_encrypt_block(const uint8_t rk[176], const uint8_t in[16], uint8_t out[16]);
+
 #endif /* LW_CRYPTO_CT_H */

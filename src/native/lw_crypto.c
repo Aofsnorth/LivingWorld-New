@@ -224,13 +224,6 @@ static const uint32_t k_c_sha256[64] = {
     0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
 };
 
-typedef struct {
-    uint32_t state[8];
-    uint8_t buf[64];
-    uint64_t total;
-    size_t used;
-} lw_sha256_ctx;
-
 static void lw_c_sha256_block(uint32_t state[8], const uint8_t blk[64]) {
     uint32_t w[64];
     for (int i = 0; i < 16; i++) {
@@ -258,7 +251,7 @@ static void lw_c_sha256_block(uint32_t state[8], const uint8_t blk[64]) {
     lw_secure_zero(w, sizeof(w));
 }
 
-static void lw_sha256_init(lw_sha256_ctx *ctx) {
+void lw_sha256_init(lw_sha256_ctx *ctx) {
     ctx->state[0]=0x6a09e667u; ctx->state[1]=0xbb67ae85u;
     ctx->state[2]=0x3c6ef372u; ctx->state[3]=0xa54ff53au;
     ctx->state[4]=0x510e527fu; ctx->state[5]=0x9b05688cu;
@@ -267,7 +260,8 @@ static void lw_sha256_init(lw_sha256_ctx *ctx) {
     ctx->used = 0;
 }
 
-static void lw_sha256_update(lw_sha256_ctx *ctx, const uint8_t *data, size_t len) {
+void lw_sha256_update(lw_sha256_ctx *ctx, const uint8_t *data, size_t len) {
+    if (len == 0) return;
     ctx->total += (uint64_t)len;
     size_t pos = 0;
     if (ctx->used > 0) {
@@ -291,7 +285,7 @@ static void lw_sha256_update(lw_sha256_ctx *ctx, const uint8_t *data, size_t len
     }
 }
 
-static void lw_sha256_final(lw_sha256_ctx *ctx, uint8_t out[32]) {
+void lw_sha256_final(lw_sha256_ctx *ctx, uint8_t out[32]) {
     uint64_t bits = ctx->total * 8u;
     ctx->buf[ctx->used++] = 0x80u;
     if (ctx->used > 56) {
@@ -510,7 +504,7 @@ static void lw_aes_encrypt_rounds(const uint8_t *rk, int nr, const uint8_t in[16
     lw_secure_zero(s, sizeof(s));
 }
 
-static void lw_aes128_expand(const uint8_t key[16], uint8_t rk[176]) {
+void lw_aes128_expand(const uint8_t key[16], uint8_t rk[176]) {
     static const uint8_t rcon[10] = { 0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36 };
     memcpy(rk, key, 16);
     uint8_t t[4];
@@ -526,6 +520,10 @@ static void lw_aes128_expand(const uint8_t key[16], uint8_t rk[176]) {
         for (int j = 0; j < 4; j++) rk[i * 4 + j] = rk[(i - 4) * 4 + j] ^ t[j];
     }
     lw_secure_zero(t, sizeof(t));
+}
+
+void lw_aes128_encrypt_block(const uint8_t rk[176], const uint8_t in[16], uint8_t out[16]) {
+    lw_aes_encrypt_rounds(rk, 10, in, out);
 }
 
 static void lw_aes256_expand(const uint8_t key[32], uint8_t rk[240]) {

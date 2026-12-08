@@ -84,6 +84,22 @@ fn write_translate_component(out: u8[>..]&, key: const u8[:], arg_text: const u8
     end_compound(out);
 }
 
+// Network NBT translate text component with 0..N string arguments (Java 26.3 CommandSourceStack).
+fn write_translate_component_params(out: u8[>..]&, key: const u8[:], params: const u8[..64][:]) {
+    begin_network_compound(out);
+    write_string(out, "translate", key);
+    if params.len > 0 {
+        write_tag_header(out, TAG_LIST, "with");
+        out.push(TAG_COMPOUND);
+        binary::write_i32be(out, params.len as i32);
+        for i in params.len {
+            write_string(out, "text", params[i]);
+            end_compound(out);
+        }
+    }
+    end_compound(out);
+}
+
 fn write_byte_array(out: u8[>..]&, name: const u8[:], vals: const i8[:]) {
     write_tag_header(out, TAG_BYTE_ARRAY, name);
     binary::write_i32be(out, vals.len as i32);

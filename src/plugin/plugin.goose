@@ -30,6 +30,7 @@ import plugin.discovery;
 import plugin.event_bus;
 import plugin.reload_manager;
 import plugin.resource_pack_host;
+import plugin.bridge;
 
 enum EventKind {
     ServerStart,
@@ -265,7 +266,11 @@ fn emit_message(kind: EventKind, actor: const u8[:], message: const u8[:]) -> bo
     var ev = Event { kind: kind };
     copy_actor(ev.actor, actor);
     copy_msg(ev.message, message);
-    return dispatch(g_bus, ev);
+    if !dispatch(g_bus, ev) { return false; }
+    if kind == EventKind.Chat && !bridge_dispatch_chat_event(actor, message) {
+        return false;
+    }
+    return true;
 }
 
 fn emit_block(kind: EventKind, actor: const u8[:], x: i32, y: i32, z: i32, block_id: u16) -> bool {

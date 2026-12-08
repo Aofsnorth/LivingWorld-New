@@ -631,7 +631,11 @@ fn handle_java_chat_cmd(
     let res = command::dispatch(c.username, false, cmd_str, w, pmgr, perms);
     if temp_ban_ok { command::clear_online_peer_ip(temp_ban_user); }
     if trace_command { damage_trace_command(c.username, cmd_str, false, pmgr); }
-    if res.output.len > 0 {
+    if res.i18n_key.len > 0 {
+        _chat_pkt_buf.clear();
+        java_packets::encode_system_chat_translate_params(_chat_pkt_buf, res.i18n_key, res.i18n_params, false);
+        send_conn(c, _chat_pkt_buf);
+    } else if res.output.len > 0 {
         _chat_pkt_buf.clear();
         java_packets::encode_system_chat(_chat_pkt_buf, res.output, false);
         send_conn(c, _chat_pkt_buf);

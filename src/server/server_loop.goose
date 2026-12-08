@@ -4,9 +4,11 @@ namespace server;
 import std;
 import core.config;
 import core.version;
+import gameplay.blocks;
 import gameplay.permission;
 import gameplay.container;
 import gameplay.anticheat;
+import plugin.bridge;
 import command.command;
 import world.world;
 import world.crack;
@@ -23,9 +25,55 @@ import server.tick_world;
 import server.tick_players;
 
 // Reusable zero-allocation CSR scratch for O(P + M) per-tick player entity cramming (VP-PF06).
-var g_cram_scratch:     spatial::CrammingScratch = spatial::CrammingScratch {};
-var g_cram_player_body: i32[>..]                 = [];
-var g_cram_victim_idxs: i64[>..]                 = [];
+var g_cram_scratch:     spatial::CrammingScratch   = spatial::CrammingScratch {};
+var g_cram_player_body: i32[>..]                   = [];
+var g_cram_victim_idxs: i64[>..]                   = [];
+var g_ext_actions_buf:  plugin::SidecarAction[>..] = [];
+var g_ext_cmd_buf:      u8[>..]                    = [];
+
+// Executes live Java datapack #minecraft:load / #minecraft:tick tags (EXT-03) and
+// drains inbound sidecar actions (EXT-04: runCommand, sendMessage, setBlock, spawnEntity).
+fn flush_ext_sidecar_actions_and_datapacks(
+    rt:         Runtime&,
+    w:          world::World&,
+    players:    player::Manager&,
+    perms:      permission::Engine&,
+    mobs:       mob::Store&,
+    java_srv:   java_proto::Server&,
+    sim_paused: bool,
+) {
+    if g_ext_runtime.enabled && g_ext_runtime.initialized {
+        if !g_ext_runtime.datapack_load_ran && g_ext_runtime.datapack_rt.load_tag.len > 0 {
+            g_ext_runtime.datapack_load_ran = true;
+            let _ = command::dispatch("Server", true, "/function #minecraft:load", w, players, perms);
+        }
+        if !sim_paused && g_ext_runtime.datapack_rt.tick_tag.len > 0 {
+            let _ = command::dispatch("Server", true, "/function #minecraft:tick", w, players, perms);
+        }
+    }
+    if !plugin::bridge_has_sidecar_actions() { return; }
+    g_ext_actions_buf.clear();
+    let _ = plugin::bridge_drain_sidecar_actions(g_ext_actions_buf);
+    for i in g_ext_actions_buf.len {
+        let act = g_ext_actions_buf[i];
+        if act.kind == plugin::SIDECAR_ACT_RUN_COMMAND && act.text.len > 0 {
+            g_ext_cmd_buf.clear();
+            if act.text[0] != 47 { g_ext_cmd_buf.push(47); }
+            g_ext_cmd_buf.append(act.text);
+            let _ = command::dispatch("Server", true, g_ext_cmd_buf, w, players, perms);
+        } else if act.kind == plugin::SIDECAR_ACT_SEND_MESSAGE && act.text.len > 0 {
+            crossplay::broadcast_system_message(java_srv, rt.bedrock_srv, act.text);
+        } else if act.kind == plugin::SIDECAR_ACT_SET_BLOCK && act.text.len > 0 {
+            let bid = blocks::id_by_name(act.text);
+            if bid != blocks::AIR || act.text == "minecraft:air" || act.text == "air" {
+                world::set_block_dim(w, act.dim, act.x, act.y, act.z, bid);
+            }
+        } else if act.kind == plugin::SIDECAR_ACT_SPAWN_ENTITY && act.text.len > 0 {
+            let _ = mob::spawn_by_name_dim(mobs, act.text, act.x + 0.5, act.y + 0.0, act.z + 0.5, act.dim);
+        }
+    }
+    g_ext_actions_buf.clear();
+}
 
 // Vanilla Java 26.3 LivingEntity.pushEntities / GameRules.RULE_MAX_ENTITY_CRAMMING player hook.
 fn tick_player_entity_cramming(
@@ -200,6 +248,7 @@ fn tick_once(
     if redstone::has_pending_popped_drops() {
         flush_pending_redstone_popped_drops(w, drop_store);
     }
+    flush_ext_sidecar_actions_and_datapacks(rt, w, players, perms, mobs, java_srv, sim_paused);
     let online_cnt, has_bedrock_player, has_pending_combat = scan_player_presence(players);
     rt.last_online_count = online_cnt;
     let has_online = online_cnt > 0;

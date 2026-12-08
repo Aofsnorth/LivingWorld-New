@@ -125,6 +125,14 @@ fn set_i18n2(res: CommandResult&, key: const u8[:], p0: const u8[:], p1: const u
     res.i18n_params.push(copy_i18n64(p1));
 }
 
+fn set_i18n3(res: CommandResult&, key: const u8[:], p0: const u8[:], p1: const u8[:], p2: const u8[:]) {
+    res.i18n_key = copy_i18n64(key);
+    res.i18n_params.clear();
+    res.i18n_params.push(copy_i18n64(p0));
+    res.i18n_params.push(copy_i18n64(p1));
+    res.i18n_params.push(copy_i18n64(p2));
+}
+
 fn set_extra_i18n(res: CommandResult&, key: const u8[:]) {
     res.extra_i18n_key = copy_i18n64(key);
 }

@@ -11,6 +11,7 @@
 namespace plugin;
 
 import std;
+import os;
 import plugin.types;
 import plugin.datapack_loader;
 
@@ -395,4 +396,207 @@ fn datapack_register_loot_table(
     if rt.loot_tables.len >= DP_MAX_LOOT_TABLES { return false; }
     rt.loot_tables.push(entry);
     return true;
+}
+
+// ==================== Disk .mcfunction & Function-Tag Loader (EXT-03) ====================
+
+const DP_MAX_MCFUNC_FILE_BYTES: i64 = 65536;
+const DP_MAX_SCAN_DEPTH:        i32 = 4;
+
+struct DpWalkFrame {
+    dir:    u8[..192] = "",
+    prefix: u8[..64]  = "",
+    depth:  i32       = 0,
+}
+
+fn dpr_copy_64(dst: u8[..64]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 64 { src.len } else { 64 };
+    for i in n { dst.push(src[i]); }
+}
+
+fn dpr_copy_192(dst: u8[..192]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 192 { src.len } else { 192 };
+    for i in n { dst.push(src[i]); }
+}
+
+// Parses a Vanilla function tag JSON (`{"values": ["ns:fn", ...]}`) into `rt.load_tag` or `rt.tick_tag`.
+fn parse_function_tag_json(json_text: const u8[:], tag_kind: u8, rt: DatapackRuntime&) -> i32 {
+    var added: i32 = 0;
+    var i:     i64 = dp_skip_ws(json_text, 0);
+    if i >= json_text.len || json_text[i] != 123 { return 0; }
+    i += 1;
+    var key: u8[..128] = "";
+    var val: u8[..128] = "";
+    while i < json_text.len {
+        i = dp_skip_ws(json_text, i);
+        if i >= json_text.len || json_text[i] == 125 { break; }
+        var next_i: i64 = i;
+        if !dp_parse_json_str(json_text, i, key, next_i) { break; }
+        i = dp_skip_ws(json_text, next_i);
+        if i >= json_text.len || json_text[i] != 58 { break; }
+        i = dp_skip_ws(json_text, i + 1);
+        if dpr_eq(key, "values") && i < json_text.len && json_text[i] == 91 {
+            i += 1;
+            while i < json_text.len {
+                i = dp_skip_ws(json_text, i);
+                if i >= json_text.len || json_text[i] == 93 {
+                    if i < json_text.len { i += 1; }
+                    break;
+                }
+                if json_text[i] == 34 {
+                    var vn: i64 = i;
+                    if !dp_parse_json_str(json_text, i, val, vn) { break; }
+                    i = vn;
+                    if val.len > 0 && val.len <= DP_MAX_ID_LEN && !dp_has_traversal(val) {
+                        var fid: u8[..64] = "";
+                        if val[0] == 35 {
+                            dpr_copy_64(fid, val[1..]);
+                        } else {
+                            dpr_copy_64(fid, val);
+                        }
+                        if fid.len > 0 && datapack_add_tag_entry(rt, tag_kind, fid) {
+                            added += 1;
+                        }
+                    }
+                } else {
+                    var sn: i64 = i;
+                    if !dp_skip_json_val_checked(json_text, i, sn) { break; }
+                    i = sn;
+                }
+                i = dp_skip_ws(json_text, i);
+                if i < json_text.len && json_text[i] == 44 { i += 1; }
+            }
+        } else {
+            var sn: i64 = i;
+            if !dp_skip_json_val_checked(json_text, i, sn) { break; }
+            i = sn;
+        }
+        i = dp_skip_ws(json_text, i);
+        if i < json_text.len && json_text[i] == 44 { i += 1; }
+    }
+    return added;
+}
+
+fn dpr_load_mcfunction_tree(
+    base_dir: const u8[:],
+    ns:       const u8[:],
+    rt:       DatapackRuntime&,
+) -> i32 {
+    if !is_dir(base_dir) { return 0; }
+    var loaded: i32               = 0;
+    var stack:  DpWalkFrame[..32] = [];
+    var root_fr = DpWalkFrame { depth: 0 };
+    dpr_copy_192(root_fr.dir, base_dir);
+    stack.push(root_fr);
+
+    var listing:  u8[>..]          = [];
+    var full_buf: u8[>..]          = [];
+    var file_buf: u8[>..]          = [];
+    var id_buf:   u8[>..]          = [];
+    var sub_buf:  u8[>..]          = [];
+    var names:    DpScanName[..64] = [];
+
+    while stack.len > 0 {
+        let cur = stack[stack.len - 1];
+        let _ = stack.pop();
+
+        // 1. Load *.mcfunction files in `cur.dir`.
+        dp_collect_dir_names(cur.dir, false, ".mcfunction", false, listing, full_buf, names);
+        for fi in names.len {
+            let fname = names[fi].text;
+            if fname.len <= 11 { continue; }
+            let stem = fname[..fname.len - 11];
+            full_buf.clear();
+            format(full_buf, cur.dir, "/", fname);
+            file_buf.clear();
+            let nread = read_file(full_buf, 0, DP_MAX_MCFUNC_FILE_BYTES, file_buf);
+            if nread < 0 { continue; }
+            var script = McFunctionScript {};
+            let _ = parse_mcfunction(file_buf, script);
+            id_buf.clear();
+            if cur.prefix.len > 0 {
+                format(id_buf, ns, ":", cur.prefix, "/", stem);
+            } else {
+                format(id_buf, ns, ":", stem);
+            }
+            if id_buf.len > 0 && id_buf.len <= DP_MAX_ID_LEN && !dp_has_traversal(id_buf) {
+                if datapack_register_function(rt, id_buf, script) {
+                    loaded += 1;
+                }
+            }
+        }
+
+        // 2. Recurse into subdirectories up to DP_MAX_SCAN_DEPTH.
+        if cur.depth < DP_MAX_SCAN_DEPTH {
+            dp_collect_dir_names(cur.dir, true, "", false, listing, full_buf, names);
+            for di in names.len {
+                if stack.len >= 32 { break; }
+                let dname = names[di].text;
+                full_buf.clear();
+                format(full_buf, cur.dir, "/", dname);
+                sub_buf.clear();
+                if cur.prefix.len > 0 {
+                    format(sub_buf, cur.prefix, "/", dname);
+                } else {
+                    sub_buf.append(dname);
+                }
+                if full_buf.len <= 192 && sub_buf.len <= 64 {
+                    var nf = DpWalkFrame { depth: cur.depth + 1 };
+                    dpr_copy_192(nf.dir, full_buf);
+                    dpr_copy_64(nf.prefix, sub_buf);
+                    stack.push(nf);
+                }
+            }
+        }
+    }
+    return loaded;
+}
+
+// Loads `data/<ns>/function(s)/**/*.mcfunction` and `#minecraft:load` / `#minecraft:tick`
+// function tags from an unpacked Java datapack directory into `rt`.
+fn load_datapack_functions_dir(pack_root: const u8[:], rt: DatapackRuntime&) -> i32 {
+    if pack_root.len == 0 || dp_has_traversal(pack_root) { return 0; }
+    var data_dir: u8[>..] = [];
+    format(data_dir, pack_root, "/data");
+    if !is_dir(data_dir) { return 0; }
+
+    var listing:  u8[>..]          = [];
+    var full_buf: u8[>..]          = [];
+    var ns_names: DpScanName[..64] = [];
+    dp_collect_dir_names(data_dir, true, "", true, listing, full_buf, ns_names);
+
+    var loaded: i32     = 0;
+    var fn_dir: u8[>..] = [];
+    for i in ns_names.len {
+        let ns = ns_names[i].text;
+        fn_dir.clear();
+        format(fn_dir, data_dir, "/", ns, "/function");
+        loaded += dpr_load_mcfunction_tree(fn_dir, ns, rt);
+        fn_dir.clear();
+        format(fn_dir, data_dir, "/", ns, "/functions");
+        loaded += dpr_load_mcfunction_tree(fn_dir, ns, rt);
+    }
+
+    // Load #minecraft:load and #minecraft:tick function tags (1.21+ `function/` and legacy `functions/`).
+    var tag_path: u8[>..] = [];
+    var tag_buf:  u8[>..] = [];
+    let tag_paths: const u8[:][4] = [
+        "/minecraft/tags/function/load.json",
+        "/minecraft/tags/functions/load.json",
+        "/minecraft/tags/function/tick.json",
+        "/minecraft/tags/functions/tick.json",
+    ];
+    for ti in 4 {
+        tag_path.clear();
+        format(tag_path, data_dir, tag_paths[ti]);
+        if !file_exists(tag_path) { continue; }
+        tag_buf.clear();
+        let nread = read_file(tag_path, 0, DP_MAX_MCFUNC_FILE_BYTES, tag_buf);
+        if nread <= 0 { continue; }
+        let kind: u8 = if ti < 2 { DP_TAG_LOAD } else { DP_TAG_TICK };
+        let _ = parse_function_tag_json(tag_buf, kind, rt);
+    }
+    return loaded;
 }

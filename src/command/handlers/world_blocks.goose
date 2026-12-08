@@ -367,6 +367,13 @@ fn dispatch_world_blocks(
         g_wb_out_buf.clear();
         format(g_wb_out_buf, "Set block at ", x, " ", y, " ", z);
         set_out(res, g_wb_out_buf);
+        var px_s: u8[>..] = [];
+        var py_s: u8[>..] = [];
+        var pz_s: u8[>..] = [];
+        format(px_s, x);
+        format(py_s, y);
+        format(pz_s, z);
+        set_i18n3(res, "commands.setblock.success", px_s, py_s, pz_s);
         return true;
     }
 
@@ -493,6 +500,9 @@ fn dispatch_world_blocks(
         g_wb_out_buf.clear();
         format(g_wb_out_buf, "Filled ", placed, " block(s)");
         set_out(res, g_wb_out_buf);
+        var cnt_s: u8[>..] = [];
+        format(cnt_s, placed);
+        set_i18n1(res, "commands.fill.success", cnt_s);
         return true;
     }
 
@@ -525,6 +535,7 @@ fn dispatch_world_blocks(
             res.action = CommandActionKind.TickChange;
             res.arg_i32 = 0;
             set_out(res, "The game is frozen");
+            set_i18n0(res, "commands.tick.status.frozen");
             return true;
         }
         if sub == "unfreeze" {
@@ -534,6 +545,7 @@ fn dispatch_world_blocks(
             res.action = CommandActionKind.TickChange;
             res.arg_i32 = 0;
             set_out(res, "The game is running normally");
+            set_i18n0(res, "commands.tick.status.running");
             return true;
         }
         if sub == "step" {
@@ -575,6 +587,9 @@ fn dispatch_world_blocks(
             g_wb_out_buf.clear();
             format(g_wb_out_buf, "Stepping ", step_ticks, " tick(s)");
             set_out(res, g_wb_out_buf);
+            var st_s: u8[>..] = [];
+            format(st_s, step_ticks);
+            set_i18n1(res, "commands.tick.step.success", st_s);
             return true;
         }
         if sub == "rate" {

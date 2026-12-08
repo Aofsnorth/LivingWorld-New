@@ -1358,6 +1358,27 @@ fn test_java263_xp_set_and_container_close_parity() {
     assert(world::get_block(w, 12, 64, 6) == blocks::AIR);
     assert(dstore.items.len == 2);
 
+    // 5. Java 26.3 translatable NBT system chat for commands with i18n_key (/setblock, /fill, /tick).
+    let sb_res = command::dispatch("XpBot", false, "/setblock 2 64 2 minecraft:stone", w, pmgr, perms);
+    assert(sb_res.ok && sb_res.i18n_key == "commands.setblock.success" && sb_res.i18n_params.len == 3);
+    assert(sb_res.i18n_params[0] == "2" && sb_res.i18n_params[1] == "64" && sb_res.i18n_params[2] == "2");
+    var tr_pkt: u8[>..] = [];
+    java_packets::encode_system_chat_translate_params(tr_pkt, sb_res.i18n_key, sb_res.i18n_params, false);
+    let tr_len, tr_o1, tr_ok1 = codec::read_i32(tr_pkt, 0);
+    let tr_pid, _, tr_ok2 = codec::read_i32(tr_pkt, tr_o1);
+    assert(tr_ok1 && tr_ok2 && tr_len > 0 && tr_pid == java_packets::CB_PLAY_SYSTEM_CHAT);
+    var found_key = false;
+    let needle = "commands.setblock.success";
+    if tr_pkt.len >= needle.len {
+        for ti in tr_pkt.len - needle.len + 1 {
+            if tr_pkt[ti..ti + needle.len] == needle {
+                found_key = true;
+                break;
+            }
+        }
+    }
+    assert(found_key);
+
     net::close(cli);
     net::close(srv);
     net::close(lfd);

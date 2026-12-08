@@ -24,6 +24,8 @@ import plugin.coexistence;
 import plugin.telemetry;
 import plugin.persistence;
 import plugin.bridge;
+import plugin.datapack_runtime;
+import command.state.parity_store;
 
 const EXT_DEFAULT_TICK_BUDGET_NS:  i64 = 2000000; // 2 ms max per-tick extension budget
 const EXT_BREAKER_COOLDOWN_TICKS:  u64 = 200;     // 10 s recovery cooldown at 20 TPS
@@ -89,6 +91,8 @@ struct ExtensionRuntime {
     enabled_count:       u32                             = 0,
     auto_spawn_sidecars: bool                            = false,
     sidecars_running:    u32                             = 0,
+    datapack_rt:         plugin::DatapackRuntime         = plugin::DatapackRuntime {},
+    datapack_load_ran:   bool                            = false,
 }
 
 // Global dormant-by-default extension runtime host.
@@ -239,6 +243,95 @@ fn ext_build_sibling_dir(parent: const u8[:], leaf: const u8[:], out: u8[..128]&
     plugin::copy_ext_128(out, tmp);
 }
 
+const EXT_JS_SCRIPT_HOST_ENTRY: const u8[:] = "tools/hosts/js_script_host/js_host.mjs";
+
+fn ext_dir_has_js_file(dir_path: const u8[:]) -> bool {
+    if !is_dir(dir_path) { return false; }
+    var listing: u8[>..] = [];
+    if !list_dir(dir_path, listing) { return false; }
+    var pos: i64 = 0;
+    while pos < listing.len {
+        var end = pos;
+        while end < listing.len && listing[end] != 10 { end += 1; }
+        var trim_end = end;
+        if trim_end > pos && listing[trim_end - 1] == 13 { trim_end -= 1; }
+        let name = listing[pos..trim_end];
+        pos = if end < listing.len { end + 1 } else { listing.len };
+        if name.len >= 3 && (plugin::disc_eq_ci(name[name.len - 3..], ".js") || (name.len >= 4 && plugin::disc_eq_ci(name[name.len - 4..], ".mjs"))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn ext_find_bedrock_js_addon_root(root_path: const u8[:], out_root: u8[..128]&) -> bool {
+    out_root.clear();
+    if root_path.len == 0 || !file_exists(EXT_JS_SCRIPT_HOST_ENTRY) { return false; }
+    var probe: u8[>..] = [];
+    format(probe, root_path, "/scripts");
+    if ext_dir_has_js_file(probe) {
+        plugin::copy_ext_128(out_root, root_path);
+        return true;
+    }
+    probe.clear();
+    format(probe, root_path, "/behavior_pack/scripts");
+    if ext_dir_has_js_file(probe) {
+        var bp: u8[>..] = [];
+        format(bp, root_path, "/behavior_pack");
+        plugin::copy_ext_128(out_root, bp);
+        return true;
+    }
+    return false;
+}
+
+fn ext_record_js_addon_sidecar(rt: ExtensionRuntime&, owner_idx: u16, id: const u8[:], addon_root: const u8[:]) -> bool {
+    if rt.sidecars.len >= EXT_MAX_SIDECARS { return false; }
+    var desc = SidecarDescriptor {};
+    plugin::copy_ext_64(desc.id, id);
+    plugin::copy_ext_128(desc.root_path, ".");
+    plugin::copy_ext_128(desc.entry_path, EXT_JS_SCRIPT_HOST_ENTRY);
+    plugin::copy_ext_128(desc.data_file, addon_root);
+    plugin::copy_ext_32(desc.runtime, "node");
+    plugin::copy_ext_64(desc.protocol, "lw.js_script_host");
+    desc.owner_idx = owner_idx;
+    desc.provider = plugin::PROVIDER_BEDROCK_ADDON;
+    desc.active = true;
+    rt.sidecars.push(desc);
+    return true;
+}
+
+fn ext_sync_datapack_functions_to_commands(rt: ExtensionRuntime&) -> i32 {
+    var added: i32 = 0;
+    for fi in rt.datapack_rt.functions.len {
+        let fn_ent .= rt.datapack_rt.functions[fi];
+        for li in fn_ent.script.lines.len {
+            if command::g_parity_store.functions.len >= command::PARST_MAX_FUNCTIONS { break; }
+            var fe = command::FunctionEntry {};
+            command::copy_p64(fe.id, fn_ent.id);
+            command::copy_p128(fe.command_line, fn_ent.script.lines[li].text);
+            command::g_parity_store.functions.push(fe);
+            added += 1;
+        }
+    }
+    for li in rt.datapack_rt.load_tag.len {
+        if command::g_parity_store.functions.len >= command::PARST_MAX_FUNCTIONS { break; }
+        var fe = command::FunctionEntry {};
+        command::copy_p64(fe.id, "#minecraft:load");
+        command::copy_p128(fe.command_line, rt.datapack_rt.load_tag[li]);
+        command::g_parity_store.functions.push(fe);
+        added += 1;
+    }
+    for ti in rt.datapack_rt.tick_tag.len {
+        if command::g_parity_store.functions.len >= command::PARST_MAX_FUNCTIONS { break; }
+        var fe = command::FunctionEntry {};
+        command::copy_p64(fe.id, "#minecraft:tick");
+        command::copy_p128(fe.command_line, rt.datapack_rt.tick_tag[ti]);
+        command::g_parity_store.functions.push(fe);
+        added += 1;
+    }
+    return added;
+}
+
 fn ext_record_sidecar(rt: ExtensionRuntime&, owner_idx: u16, item: const plugin::DiskExtensionMeta&) -> bool {
     if rt.sidecars.len >= EXT_MAX_SIDECARS { return false; }
     var desc = SidecarDescriptor {};
@@ -383,6 +476,24 @@ fn ext_host_spawn_sidecar(rt: ExtensionRuntime&, sidecar_idx: i64) -> bool {
     rt.sidecars[sidecar_idx].last_error_code = plugin::BRIDGE_OK;
     rt.sidecars[sidecar_idx].last_error.clear();
     rt.sidecars_running++;
+    plugin::bridge_register_live_host(handle);
+    if plugin::disc_eq_ci(rt.sidecars[sidecar_idx].protocol, "lw.js_script_host") && rt.sidecars[sidecar_idx].data_file.len > 0 {
+        var load_req: u8[>..] = [];
+        var load_rep: u8[>..] = [];
+        plugin::bridge_build_load_addon_json(rt.sidecars[sidecar_idx].data_file, load_req);
+        if plugin::lw_ext_host_push_outbound(handle, load_req) == plugin::BRIDGE_OK {
+            for attempt in 40 {
+                let _ = plugin::lw_ext_host_poll_io(handle, 4);
+                load_rep.clear();
+                if plugin::lw_ext_host_pop_inbound(handle, load_rep) == plugin::BRIDGE_OK {
+                    var cflag = false;
+                    let _ = plugin::bridge_parse_inbound_frame(load_rep, cflag);
+                    break;
+                }
+                if attempt + 1 < 40 { sleep_ms(5); }
+            }
+        }
+    }
     var imsg: u8[>..] = [];
     format(imsg, "Sidecar spawned: ", rt.sidecars[sidecar_idx].id, " (handle=", handle, ", runtime=", rt.sidecars[sidecar_idx].runtime, ")");
     logging::info("extensions", imsg);
@@ -404,6 +515,7 @@ fn ext_host_stop_sidecar(rt: ExtensionRuntime&, sidecar_idx: i64) -> bool {
         if rt.sidecars[sidecar_idx].status == EXT_SIDECAR_RUNNING { rt.sidecars[sidecar_idx].status = EXT_SIDECAR_STOPPED; }
         return false;
     }
+    plugin::bridge_unregister_live_host(h);
     ext_sidecar_close_handle(h);
     rt.sidecars[sidecar_idx].host_handle = -1;
     rt.sidecars[sidecar_idx].spawned = false;
@@ -427,6 +539,7 @@ fn ext_host_poll_sidecars(rt: ExtensionRuntime&, max_frames_per_host: u32) -> i3
         if !rt.sidecars[i].active || h <= 0 { continue; }
         let rc = plugin::lw_ext_host_poll_io(h, max_frames_per_host);
         if rc < 0 || (rc == 0 && plugin::lw_ext_host_is_alive(h) == 0) {
+            plugin::bridge_unregister_live_host(h);
             ext_sidecar_close_handle(h);
             if rt.sidecars_running > 0 { rt.sidecars_running--; }
             rt.telemetry.total_ipc_drops++;
@@ -434,6 +547,14 @@ fn ext_host_poll_sidecars(rt: ExtensionRuntime&, max_frames_per_host: u32) -> i3
             let msg: const u8[:] = if code == plugin::BRIDGE_ERR_EOF { "sidecar exited or closed stdio" } else { "sidecar stdio poll error" };
             ext_sidecar_fail(rt, i, code, msg);
             continue;
+        }
+        if rc > 0 {
+            var in_frame: u8[>..] = [];
+            while plugin::lw_ext_host_pop_inbound(h, in_frame) == plugin::BRIDGE_OK {
+                var cflag = false;
+                let _ = plugin::bridge_parse_inbound_frame(in_frame, cflag);
+                in_frame.clear();
+            }
         }
         total_frames += rc;
     }
@@ -620,11 +741,29 @@ fn ext_host_discover_and_load(rt: ExtensionRuntime&, cfg: config::Config) -> u32
                     var smsg: u8[>..] = [];
                     format(smsg, "Sidecar registered: ", rt.sidecars[sidx].id, "@", item.version, " (runtime=", rt.sidecars[sidx].runtime, ", protocol=", rt.sidecars[sidx].protocol, ", entry=", rt.sidecars[sidx].entry_path, ")");
                     logging::info("extensions", smsg);
+                } else if item.provider == plugin::PROVIDER_BEDROCK_ADDON && !item.is_archive {
+                    var js_root: u8[..128] = "";
+                    if ext_find_bedrock_js_addon_root(item.root_path, js_root)
+                        && ext_record_js_addon_sidecar(rt, rec_idx as u16, item.id, js_root) {
+                        var jmsg: u8[>..] = [];
+                        format(jmsg, "Bedrock Script API sidecar staged: ", item.id, " (addon=", js_root, ")");
+                        logging::info("extensions", jmsg);
+                    }
+                } else if item.provider == plugin::PROVIDER_JAVA_DATAPACK && !item.is_archive && item.root_path.len > 0 {
+                    let dp_fns = plugin::load_datapack_functions_dir(item.root_path, rt.datapack_rt);
+                    if dp_fns > 0 {
+                        var dmsg: u8[>..] = [];
+                        format(dmsg, "Loaded ", dp_fns, " Java datapack function(s) from ", item.id);
+                        logging::info("extensions", dmsg);
+                    }
                 }
             }
         }
     }
 
+    if rt.datapack_rt.functions.len > 0 || rt.datapack_rt.load_tag.len > 0 || rt.datapack_rt.tick_tag.len > 0 {
+        let _ = ext_sync_datapack_functions_to_commands(rt);
+    }
     var spawned_sidecars: u32 = 0;
     if rt.auto_spawn_sidecars && rt.sidecars.len > 0 { spawned_sidecars = ext_host_spawn_all_sidecars(rt); }
     rt.enabled_count = plugin::count_by_state(rt.manager, plugin::EXT_STATE_ENABLED);
@@ -844,6 +983,8 @@ fn ext_runtime_init(rt: ExtensionRuntime&, cfg: config::Config) -> bool {
     rt.enabled_count = 0;
     rt.auto_spawn_sidecars = want_auto_spawn;
     rt.sidecars_running = 0;
+    plugin::datapack_runtime_reset(rt.datapack_rt);
+    rt.datapack_load_ran = false;
     rt.enabled = true;
     rt.initialized = true;
 
@@ -858,6 +999,9 @@ fn ext_runtime_shutdown(rt: ExtensionRuntime&) {
     rt.sidecars.clear();
     rt.auto_spawn_sidecars = false;
     rt.sidecars_running = 0;
+    plugin::bridge_clear_live_hosts();
+    plugin::datapack_runtime_reset(rt.datapack_rt);
+    rt.datapack_load_ran = false;
     if !rt.enabled && !rt.initialized { return; }
     let _ = plugin::unload_all_reverse(rt.manager);
     rt.scheduler.tasks.clear();
